@@ -890,6 +890,24 @@ fn base64_url(data: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
 }
 
+/// Template placeholder of `config_templates/config.yml`; the reference replaces it with a
+/// generated key when it creates `airflow.cfg`, so a value still holding it is unset.
+const SECRET_KEY_PLACEHOLDER: &str = "{SECRET_KEY}";
+
+fn configured_secret(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty() && value != SECRET_KEY_PLACEHOLDER)
+}
+
+/// `get_mandatory_value("api", "secret_key")`: an unconfigured key is an error, never an empty
+/// signing key (a token signed with the placeholder is forgeable by every reader of the template).
+fn signing_secret() -> Result<String, sqlx::Error> {
+    configured_secret(airflow_config::get("api", "secret_key")).ok_or_else(|| {
+        sqlx::Error::Protocol("the [api] secret_key is not configured".to_string())
+    })
+}
+
 /// itsdangerous `URLSafeSerializer(secret).dumps({"bundle_name", "relative_fileloc"})`, uncompressed
 /// (`datamodels/import_error.py:38-44`, `datamodels/dags.py:55-64`).
 fn file_token(secret: &str, bundle_name: Option<&str>, relative_fileloc: &str) -> String {
@@ -961,7 +979,7 @@ pub async fn import_error(id: i32) -> Result<Option<ImportError>, String> {
     .fetch_optional(pool)
     .await
     .map_err(|err| err.to_string())?;
-    let secret = airflow_config::get("api", "secret_key").unwrap_or_default();
+    let secret = signing_secret().map_err(|err| err.to_string())?;
     row.as_ref()
         .map(|row| import_error_from_row(row, &secret))
         .transpose()
@@ -1016,9 +1034,9 @@ async fn list_import_errors(
         .fetch_all(pool)
         .await?;
 
-    // The original resolves the key with `get_mandatory_value` (`datamodels/dags.py:64`); an
-    // unconfigured secret is a deployment error the glue owns.
-    let secret = airflow_config::get("api", "secret_key").unwrap_or_default();
+    // The original resolves the key with `get_mandatory_value` (`datamodels/dags.py:64`): an
+    // unconfigured secret is an error, because the token would otherwise be forgeable.
+    let secret = signing_secret()?;
     let mut import_errors = Vec::with_capacity(rows.len());
     for row in &rows {
         import_errors.push(import_error_from_row(row, &secret)?);
@@ -1555,6 +1573,23 @@ mod tests {
                     .to_utc()
             ),
             "2026-11-19T16:56:07Z"
+        );
+    }
+
+    /// `[api] secret_key` defaults to the template's `{SECRET_KEY}` placeholder, which every
+    /// reader of the template knows: it must never be used as the HMAC key (`get_mandatory_value`
+    /// in the reference), or the file token's signature means nothing.
+    #[test]
+    fn a_placeholder_secret_key_cannot_sign() {
+        assert_eq!(
+            configured_secret(Some("{SECRET_KEY}".to_string())),
+            None
+        );
+        assert_eq!(configured_secret(Some(String::new())), None);
+        assert_eq!(configured_secret(None), None);
+        assert_eq!(
+            configured_secret(Some(" generated-secret ".to_string())),
+            Some("generated-secret".to_string())
         );
     }
 

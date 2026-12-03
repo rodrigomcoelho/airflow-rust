@@ -8,6 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const DEFAULT_QUEUE: &str = "default";
 /// One-off container from the worker image, so the task keeps the dags folder, logs volume and env.
@@ -34,8 +35,12 @@ const BRIDGE_PREFIX: [&str; 14] = [
 fn spawn_pidbox(url: &str, node: String) {
     let url = url.to_string();
     std::thread::spawn(move || {
-        if let Err(err) = pidbox_loop(&url, &node) {
-            eprintln!("airflow-worker: pidbox stopped: {err}");
+        // A lost connection must not silence the healthcheck for the process's lifetime.
+        loop {
+            if let Err(err) = pidbox_loop(&url, &node) {
+                eprintln!("airflow-worker: pidbox reconnecting: {err}");
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
     });
 }
@@ -115,108 +120,158 @@ fn answer(
     Ok(())
 }
 
+/// `redis://user:password@host` with the password masked, for logs: the broker URL is a secret
+/// when it carries credentials and the worker prints it at startup.
+fn redact(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let (authority, tail) = match rest.split_once('/') {
+        Some((authority, tail)) => (authority, Some(tail)),
+        None => (rest, None),
+    };
+    let Some((userinfo, host)) = authority.rsplit_once('@') else {
+        return url.to_string();
+    };
+    let user = userinfo.split_once(':').map_or("", |(user, _)| user);
+    let mut redacted = format!("{scheme}://{user}:***@{host}");
+    if let Some(tail) = tail {
+        redacted.push('/');
+        redacted.push_str(tail);
+    }
+    redacted
+}
+
+fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
+    redis::Client::open(url)?.get_connection()
+}
+
 /// One consumer slot: `worker_prefetch_multiplier=1` means one in-flight task per slot, so the
 /// slot blocks in `BRPOP` between tasks (ADR-046).
 fn consume(url: &str, queue: &str, slot: usize) {
-    let client = redis::Client::open(url).expect("redis url");
-    let mut connection = client.get_connection().expect("redis connection");
-    println!("airflow-worker: slot {slot} consuming {queue} from {url}");
+    println!(
+        "airflow-worker: slot {slot} consuming {queue} from {}",
+        redact(url)
+    );
+    // A broker restart must not kill the slot (and, with every slot dead, the process): reconnect
+    // and keep consuming instead of panicking out of the thread.
     loop {
-        let popped: Option<(String, String)> = redis::cmd("BRPOP")
-            .arg(queue)
-            .arg(1)
-            .query(&mut connection)
-            .expect("brpop");
-        let Some((_, raw)) = popped else {
-            continue;
-        };
-        let envelope: serde_json::Value = match serde_json::from_str(&raw) {
-            Ok(envelope) => envelope,
+        let mut connection = match connection(url) {
+            Ok(connection) => connection,
             Err(err) => {
-                eprintln!("airflow-worker: dropping a non-JSON frame: {err}");
+                eprintln!("airflow-worker: slot {slot} cannot reach the broker: {err}");
+                std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
         };
-        let workload = match airflow_worker::decode_envelope(&envelope) {
-            Ok(workload) => workload,
-            Err(err) => {
-                eprintln!("airflow-worker: dropping a frame: {err}");
-                continue;
-            }
-        };
-        let ti = workload.ti.clone();
-        println!(
-            "airflow-worker: slot {slot} running {}.{} try={}",
-            ti.dag_id, ti.task_id, ti.try_number
-        );
-        let payload = match serde_json::to_string(&workload) {
-            Ok(payload) => payload,
-            Err(err) => {
-                eprintln!("airflow-worker: cannot serialise the workload: {err}");
-                continue;
-            }
-        };
-        // The supervisor inside the bridge talks to the Execution API; point it at the native one
-        // without editing the compose file.
-        let execution_url = std::env::var("RUST_WORKER_EXECUTION_URL")
-            .unwrap_or_else(|_| "http://airflow-apiserver:8080/execution/".to_string());
-        // `RUST_WORKER_PYTHON` runs the bridge in this process's namespace (the worker is already
-        // inside the image); otherwise the harness starts a one-off container so a host worker can
-        // still reach the image's interpreter, dags and logs.
-        let python = std::env::var("RUST_WORKER_PYTHON").ok();
-        if let Some(python) = &python {
-            let spawned = Command::new(python)
-                .args(["-c", include_str!("../../../../scripts/worker_bridge.py")])
-                .env("AIRFLOW__CORE__EXECUTION_API_SERVER_URL", &execution_url)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .spawn();
-            if let Ok(mut child) = spawned {
-                if let Some(stdin) = child.stdin.as_mut()
-                    && let Err(err) = stdin.write_all(payload.as_bytes())
-                {
-                    eprintln!("airflow-worker: cannot feed the bridge: {err}");
+        loop {
+            let popped: Option<(String, String)> = match redis::cmd("BRPOP")
+                .arg(queue)
+                .arg(1)
+                .query(&mut connection)
+            {
+                Ok(popped) => popped,
+                Err(err) => {
+                    eprintln!("airflow-worker: slot {slot} lost the broker: {err}");
+                    break;
                 }
-                let status = child.wait();
-                println!(
-                    "airflow-worker: slot {slot} {}.{} exited {status:?}",
-                    ti.dag_id, ti.task_id
-                );
+            };
+            let Some((_, raw)) = popped else {
                 continue;
-            }
-            eprintln!("airflow-worker: cannot start {python}; falling back to the container bridge");
+            };
+            handle_frame(slot, &raw);
         }
-        let mut child = match Command::new(BRIDGE_PREFIX[0])
-            .args(&BRIDGE_PREFIX[1..])
-            .arg("-e")
-            .arg(format!(
-                "AIRFLOW__CORE__EXECUTION_API_SERVER_URL={execution_url}"
-            ))
-            .args(["--entrypoint", "python", "airflow-worker", "-c"])
-            .arg(include_str!("../../../../scripts/worker_bridge.py"))
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn handle_frame(slot: usize, raw: &str) {
+    let envelope: serde_json::Value = match serde_json::from_str(raw) {
+        Ok(envelope) => envelope,
+        Err(err) => {
+            eprintln!("airflow-worker: dropping a non-JSON frame: {err}");
+            return;
+        }
+    };
+    let workload = match airflow_worker::decode_envelope(&envelope) {
+        Ok(workload) => workload,
+        Err(err) => {
+            eprintln!("airflow-worker: dropping a frame: {err}");
+            return;
+        }
+    };
+    let ti = workload.ti.clone();
+    println!(
+        "airflow-worker: slot {slot} running {}.{} try={}",
+        ti.dag_id, ti.task_id, ti.try_number
+    );
+    let payload = match serde_json::to_string(&workload) {
+        Ok(payload) => payload,
+        Err(err) => {
+            eprintln!("airflow-worker: cannot serialise the workload: {err}");
+            return;
+        }
+    };
+    // The supervisor inside the bridge talks to the Execution API; point it at the native one
+    // without editing the compose file.
+    let execution_url = std::env::var("RUST_WORKER_EXECUTION_URL")
+        .unwrap_or_else(|_| "http://airflow-apiserver:8080/execution/".to_string());
+    // `RUST_WORKER_PYTHON` runs the bridge in this process's namespace (the worker is already
+    // inside the image); otherwise the harness starts a one-off container so a host worker can
+    // still reach the image's interpreter, dags and logs.
+    let python = std::env::var("RUST_WORKER_PYTHON").ok();
+    if let Some(python) = &python {
+        let spawned = Command::new(python)
+            .args(["-c", include_str!("../../../../scripts/worker_bridge.py")])
+            .env("AIRFLOW__CORE__EXECUTION_API_SERVER_URL", &execution_url)
             .stdin(Stdio::piped())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(err) => {
-                eprintln!("airflow-worker: cannot start the bridge: {err}");
-                continue;
+            .spawn();
+        if let Ok(mut child) = spawned {
+            if let Some(stdin) = child.stdin.as_mut()
+                && let Err(err) = stdin.write_all(payload.as_bytes())
+            {
+                eprintln!("airflow-worker: cannot feed the bridge: {err}");
             }
-        };
-        if let Some(stdin) = child.stdin.as_mut()
-            && let Err(err) = stdin.write_all(payload.as_bytes())
-        {
-            eprintln!("airflow-worker: cannot feed the bridge: {err}");
+            let status = child.wait();
+            println!(
+                "airflow-worker: slot {slot} {}.{} exited {status:?}",
+                ti.dag_id, ti.task_id
+            );
+            return;
         }
-        let status = child.wait();
-        println!(
-            "airflow-worker: slot {slot} {}.{} exited {status:?}",
-            ti.dag_id, ti.task_id
-        );
+        eprintln!("airflow-worker: cannot start {python}; falling back to the container bridge");
     }
+    let mut child = match Command::new(BRIDGE_PREFIX[0])
+        .args(&BRIDGE_PREFIX[1..])
+        .arg("-e")
+        .arg(format!(
+            "AIRFLOW__CORE__EXECUTION_API_SERVER_URL={execution_url}"
+        ))
+        .args(["--entrypoint", "python", "airflow-worker", "-c"])
+        .arg(include_str!("../../../../scripts/worker_bridge.py"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("airflow-worker: cannot start the bridge: {err}");
+            return;
+        }
+    };
+    if let Some(stdin) = child.stdin.as_mut()
+        && let Err(err) = stdin.write_all(payload.as_bytes())
+    {
+        eprintln!("airflow-worker: cannot feed the bridge: {err}");
+    }
+    let status = child.wait();
+    println!(
+        "airflow-worker: slot {slot} {}.{} exited {status:?}",
+        ti.dag_id, ti.task_id
+    );
 }
 
 fn main() {
@@ -246,5 +301,34 @@ fn main() {
     }
     for slot in slots {
         let _ = slot.join();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{connection, redact};
+
+    /// The broker URL is a secret when it carries a password; the startup line must not print it.
+    #[test]
+    fn the_broker_url_is_logged_without_its_password() {
+        assert_eq!(
+            redact("redis://:s3cret@localhost:16379/0"),
+            "redis://:***@localhost:16379/0"
+        );
+        assert_eq!(
+            redact("redis://user:s3cret@host:6379/1"),
+            "redis://user:***@host:6379/1"
+        );
+        assert_eq!(
+            redact("redis://localhost:6379/0"),
+            "redis://localhost:6379/0"
+        );
+        assert_eq!(redact("unix:///tmp/redis.sock"), "unix:///tmp/redis.sock");
+    }
+
+    /// A broker that is down is a logged error, not a panic that kills the slot thread.
+    #[test]
+    fn an_unreachable_broker_is_an_error() {
+        assert!(connection("redis://127.0.0.1:1/0").is_err());
     }
 }
