@@ -16,7 +16,7 @@ que continua fazendo parte do stack. A imagem é publicada em
 O contrato observável é testado contra o Apache Airflow 3.4.0: 387/387 casos HTTP gravados com 0%
 de fallback, 183/183 casos de CLI gravados (subcomandos não portados são reproduzidos pela CLI
 Python) e 73/73 goldens do harness. A UI é a do Airflow 3.4.0, servida pelo api-server. Estado,
-decisões e gaps aceitos estão em [`rust/MAP.md`](rust/MAP.md) e [`rust/DECISIONS.md`](rust/DECISIONS.md).
+decisões e gaps aceitos estão em [`docs/MAP.md`](docs/MAP.md) e [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 | Parte | Implementação |
 | --- | --- |
@@ -214,14 +214,15 @@ sh harness/all.sh            # 73 goldens; cada harness reseta o DB
 sh harness/all.sh --replay   # também os corpora HTTP e CLI gravados (lento)
 ```
 
-Cada crate tem a sua suíte. Não existe um Cargo workspace na raiz: rode `cargo test` no diretório
-do crate, por exemplo:
+Os crates vivem num único Cargo workspace na raiz. Compile e teste tudo de lá, ou escolha um crate:
 
 ```bash
-cd rust/auth && cargo test
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo test -p airflow-auth
 ```
 
-Estado e decisões: [`rust/MAP.md`](rust/MAP.md) e [`rust/DECISIONS.md`](rust/DECISIONS.md).
+Estado e decisões: [`docs/MAP.md`](docs/MAP.md) e [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ## Arquivos do compose
 
@@ -280,7 +281,7 @@ docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yam
 
 ## Segredos de desenvolvimento
 
-Os fixtures gravados em `rust/app-cases/`, `rust/inputs/` e `harness/`, e os scripts de harness,
+Os fixtures gravados em `harness/fixtures/rust/app-cases/`, `harness/fixtures/rust/inputs/` e `harness/`, e os scripts de harness,
 usam o segredo de desenvolvimento `rust-airflow-dev-jwt-secret-1f4b8c2e` para assinar os JWTs. É um
 valor público, usado só para replay e testes: **nunca use esse valor em um deployment**. O stack
 empacotado exige `AIRFLOW__API_AUTH__JWT_SECRET` no `.env`.

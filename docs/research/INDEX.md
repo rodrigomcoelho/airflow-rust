@@ -3,7 +3,7 @@
 Status 2026-11-19: `postgres-schema.md`, `api-v2-contract.md`, `execution-api.md`,
 `config-precedence.md` **entregues**. Os demais seguem na fila, na ordem P1 → P3.
 
-Regra: cada tópico vira `rust/research/<slug>.md`, escrito contra **fonte primária** (código e docs
+Regra: cada tópico vira `docs/research/<slug>.md`, escrito contra **fonte primária** (código e docs
 da versão 3.4.0 em `reference/airflow`, docs.rs, repositório do crate, specs), citando arquivo:linha
 ou URL. Nada de memória do Airflow 2.x. Um tópico só bloqueia as units que dependem dele.
 

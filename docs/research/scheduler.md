@@ -63,11 +63,11 @@ O worker grava o estado via `/execution/`; em retry, a **API** arquiva a tentati
 | unidade | escopo | gate |
 |---|---|---|
 | U0 | ADR-033 (feito) | — |
-| U1 | `rust/executor`: DTO + token + publish + poll | frame igual ao fixture (campos aleatórios normalizados); worker consome a mensagem |
-| U2 | `rust/dagview`: `serialized_dag.data` → `DagFacts` | projeção igual à do `SerializedDAG` para as 121 DAGs |
-| U3 | `rust/timetable`: cron/delta/none → `next_run_info` | casos puros, `now` como parâmetro, DST |
-| U4 | `rust/readiness`: as cinco `ti_deps` | matriz (grafo × estados upstream) gravada do original |
-| U5 | `rust/scheduler` escopo A: run manual ponta a ponta | canário + dump |
+| U1 | `crates/airflow-executor`: DTO + token + publish + poll | frame igual ao fixture (campos aleatórios normalizados); worker consome a mensagem |
+| U2 | `dagview`: `serialized_dag.data` → `DagFacts` | projeção igual à do `SerializedDAG` para as 121 DAGs |
+| U3 | `crates/airflow-timetable`: cron/delta/none → `next_run_info` | casos puros, `now` como parâmetro, DST |
+| U4 | `crates/airflow-readiness`: as cinco `ti_deps` | matriz (grafo × estados upstream) gravada do original |
+| U5 | `crates/airflow-scheduler` escopo A: run manual ponta a ponta | canário + dump |
 | U6 | criação de runs agendados | seed com `next_dagrun_create_after` no passado, dump |
 | U7 | pools/queues/concorrência/lock | 2 schedulers concorrentes, pools pequenos |
 | U8 | retries/recuperação | injeção de falha (worker/scheduler mortos) |

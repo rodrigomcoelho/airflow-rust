@@ -148,7 +148,7 @@ Evidence (verificado 2026-11-19, corrige a descrição acima): a ordem real é *
 `# key = `); `--show-values` descomenta. `getboolean` aceita só `t/true/1` e `f/false/0` — rejeita
 `yes/no/on/off`. `get-value` de chave inexistente loga em **stdout** e sai com **0**. `airflow
 version` é a única subcomando que **não** cria o cfg (`__main__.py:54-60`). Detalhe em
-`rust/research/config-precedence.md`.
+`docs/research/config-precedence.md`.
 
 ## ADR-013: Alvos
 
@@ -175,7 +175,7 @@ pool tokio; `serde` para JSON com validação escrita à mão para casar `{"deta
 pydantic; `jsonwebtoken` (HS512) para JWT e `fernet` — ou AES-128-CBC + HMAC-SHA256 com
 `aes`/`hmac`/`base64` — para Fernet; `thiserror` nas libs, `anyhow` só no binário;
 `#![deny(unsafe_code)]` por crate; `cron` + parser próprio de 6 campos. Sem ORM. Nenhuma dessas escolhas entra em código antes
-do research correspondente em `rust/research/`.
+do research correspondente em `docs/research/`.
 Consequences: validação e erros de `pydantic` não são replicáveis de graça — cada formato de erro
 que o cliente vê vira caso gravado.
 
@@ -237,7 +237,7 @@ reproduz** as 150 revisões. Com `--use-migration-files` ele replaya 152 upgrade
 tabelas; as 2 além das 73 do caminho default são `celery_taskmeta`/`celery_tasksetmeta`, criadas
 preguiçosamente pelo `DatabaseBackend` do celery no primeiro resultado gravado — habilitado pelo
 `AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql` do compose. Detalhe completo em
-`rust/research/postgres-schema.md` (75 tabelas, 540 colunas, 75 PK, 35 UQ, 77 FK, 4 CHECK, 32
+`docs/research/postgres-schema.md` (75 tabelas, 540 colunas, 75 PK, 35 UQ, 77 FK, 4 CHECK, 32
 sequences, zero enums nativos, 89 `timestamptz` + 7 `timestamp` naive, UUIDs v7 gerados no cliente).
 Decision: o golden é o schema do caminho default (o do stack vivo) + as linhas de seed que o stack
 cria. O `db migrate` do Rust cria esse schema diretamente e grava `alembic_version` =
@@ -259,7 +259,7 @@ celery, a UI/API mudam `dag_run`/`task_instance`). O `airflow-init` do compose j
 inicial canônico (schema + admin + pools/connections default).
 Decision: (a) `--db-reset` por **seed** — dump de um stack recém-inicializado, restaurado por caso,
 nunca `db migrate` por caso; (b) CLI gravada via `docker compose -p airflow-original exec -T
-airflow-apiserver airflow …`, HTTP em `--port 8080`; (c) corpus curado em `rust/inputs/http.jsonl`
+airflow-apiserver airflow …`, HTTP em `--port 8080`; (c) corpus curado em `harness/fixtures/rust/inputs/http.jsonl`
 (OpenAPI + caminhos de erro + traps), nunca varredura de docs; (d) duas camadas — leitura
 (HTTP+CLI, sem assíncrono) e canário (`--pace` + `--db-dump` ordenado/normalizado); (e) `app replay`
 tem que dar 100% no original antes do front door.
@@ -284,13 +284,13 @@ critério de aceite continua sendo a API, nunca a aparência.
 
 ### ADR-021 — resultados e correções (2026-11-19)
 
-- Medido: `rust/app-cases` (HTTP) **327/327** e `harness/cli/rust/app-cases` (CLI) **183/183** no
+- Medido: `harness/fixtures/rust/app-cases` (HTTP) **327/327** e `harness/cli/rust/app-cases` (CLI) **183/183** no
   original, inclusive depois de `scripts/db-reset.sh` (0,86 s, idempotente 3×). Os 289 casos de trap
   gerados pelo recorder são todos `GET` — o corpus HTTP é somente leitura.
-- **Um repositório guarda um modo só**: o manifesto dos casos em `rust/app-cases/` fixa `run` + `http.port`,
+- **Um repositório guarda um modo só**: o manifesto dos casos em `harness/fixtures/rust/app-cases/` fixa `run` + `http.port`,
   e um segundo `record` no mesmo root reinterpreta os `--inputs` no modo salvo (falhou com
   `missing field path`). Por isso o conjunto de CLI vive em `harness/cli/`, com o próprio
-  `rust/app-cases` e um wrapper de uma linha.
+  `harness/fixtures/rust/app-cases` e um wrapper de uma linha.
 - `scripts/db-reset.sh` precisa de `alter database airflow with allow_connections false` antes do
   drop: os daemons reconectam em milissegundos e o `drop` perde a corrida.
 - Normalizadores aprovados: `timestamps`, `uuids` e `parse-duration`
@@ -303,13 +303,16 @@ critério de aceite continua sendo a API, nunca a aparência.
 ## ADR-023: Layout do workspace
 
 Status: accepted (2026-11-19)
-Context: a estrutura do workspace reserva `rust/app` para o binário que possui o entrypoint, e o
+Context: o workspace tem um crate por unit e um crate para o binário que possui o entrypoint, e o
 ADR-016 já decidiu que as units são definidas por contrato, não pela análise automática. Não há
 `bridge`: nenhuma unit é chamada de Python.
-Decision: `rust/app` é o binário (api-server; depois o CLI `airflow` e os daemons como subcomandos).
-Cada unit é uma lib pura em `rust/units/<unit>` com `gate` próprio; o que é compartilhado (config,
-erros, schema, tipagem de domínio) fica em `rust/units/core`. Sem `cdylib`, sem bindings, sem
-shadow; `rust/app` chama `port` diretamente.
+Decision: `crates/airflow-api-server` é o binário (api-server; depois o CLI `airflow` e os daemons
+como subcomandos). Cada unit é uma lib pura em `crates/airflow-<unit>` com `gate` próprio; o que é
+compartilhado (config, erros, schema, tipagem de domínio) fica nos crates de base, como
+`crates/airflow-config` e `crates/airflow-db`. Sem `cdylib`, sem bindings, sem shadow;
+`crates/airflow-api-server` chama `port` diretamente. O plano original reservava `rust/app` e
+`rust/units/<unit>`; o refactor do Cargo workspace levou os crates para `crates/` sem mudar a
+decisão.
 Consequences: `app wire` liga cada unit ao front door e derruba o fallback dela; o `MAP.md` lista as
 units por caminho de crate.
 
@@ -335,7 +338,7 @@ e o front door roda na máquina, fora da rede do compose. Editar `docker-compose
 ADR-001.
 Decision: `compose.harness.yaml` sobrepõe apenas `postgres: 15432->5432` e `redis: 16379->6379`,
 usado por `scripts/*.sh` (`-f docker-compose.yaml -f compose.harness.yaml`). O DSN default do
-`rust/db` aponta para `localhost:15432`; `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN` continua vencendo,
+`crates/airflow-db` aponta para `localhost:15432`; `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN` continua vencendo,
 com o sufixo `+psycopg` removido.
 Consequences: o processo Rust fala com o mesmo banco que os daemons, sem tocar no compose de
 referência. Recriar `postgres` troca o hostname do container — por isso `hostname` é normalizado no
@@ -348,7 +351,7 @@ Context: o `airflow db migrate` do original imprime 14 linhas, duas das quais s�
 processo Python: um `py.warnings` do starlette (`filename=.../fastapi/middleware/wsgi.py linen=1`)
 e o DSN com host `postgres` (nome do container). Nenhum dos dois é comportamento do port, e o
 segundo é configuração de deployment.
-Decision: a unit `db migrate` cria o schema golden (`rust/db/assets/schema.sql`, 75 tabelas) e
+Decision: a unit `db migrate` cria o schema golden (`crates/airflow-db/assets/schema.sql`, 75 tabelas) e
 carimba `alembic_version = b4f1a7d2c903` / `alembic_version_fab = 02ca36b0235b`. A prova é
 `scripts/check-schema-parity.sh` — banco scratch, `db migrate` do Rust, `pg_dump --schema-only`
 comparado com o golden — mais os heads carimbados. O caso de CLI `db-migrate` foi retirado do
@@ -364,7 +367,7 @@ Status: accepted (2026-11-19)
 Context: só 3 das 134 operações de `/api/v2` são públicas; as demais exigem sessão/JWT do FAB
 (`Authorization: Bearer` ou cookie `_token`). As rotas portadas até aqui (`config`, `dags`) passavam
 porque os casos gravados levavam token — ou seja, sem auth o port responderia dados a qualquer um.
-Decision: `rust/auth` verifica HS512 com `[api_auth] jwt_secret`, exige `exp`/`iat`, valida `aud`
+Decision: `crates/airflow-auth` verifica HS512 com `[api_auth] jwt_secret`, exige `exp`/`iat`, valida `aud`
 (default `apache-airflow`, `[api_auth] jwt_audience`) e `iss` quando configurado. Toda rota nativa
 autenticada chama `crate::auth::require`; ausência de token é **rejeição** (fail closed). Rotas
 públicas: `/api/v2/version` e `/api/v2/monitor/health`.
@@ -531,7 +534,7 @@ Context: o supervisor do worker busca `GET /execution/variables/*` e
 `BaseHook.get_connection` e dos providers. O reference consulta os secrets backends na ordem do
 `DEFAULT_SECRETS_SEARCH_PATH` (env vars, depois metastore) e devolve o segredo **sem** mascarar,
 diferente da API v2, que mascara.
-Decision: `rust/execution` serve as duas famílias direto do metastore com Fernet
+Decision: `crates/airflow-execution` serve as duas famílias direto do metastore com Fernet
 (`[core] fernet_key`, MultiFernet) — chaves, leitura, PUT (upsert por `key`, criptografando como
 `Variable.set`) e DELETE para variáveis; leitura com `password`/`extra` decifrados para conexões.
 Variáveis consultam `AIRFLOW_VAR_<KEY>` antes do banco; conexões ficam só no banco
@@ -597,7 +600,7 @@ ordena listas de strings (é o que estabiliza `template_fields` de classes que u
 Decision: `airflow-daghash` reproduz exatamente essa forma canônica. A ordem é construída inserindo
 as chaves já ordenadas e a remoção de `fileloc`/`bundle_name` usa `shift_remove` (o `remove` do
 `IndexMap` é swap-remove e move a última chave para o buraco — o `dict.pop` do Python não).
-Consequences: `rust/daghash/tests/golden.rs` bate **121/122** `dag_hash` do seed. A linha
+Consequences: `crates/airflow-daghash/tests/golden.rs` bate **121/122** `dag_hash` do seed. A linha
 `example_deadline_alert` fica de fora porque o próprio reference não a reproduz: o hash gravado foi
 calculado antes de o manager reescrever o `deadline` para o UUID atual, então `SerializedDagModel.hash(data)`
 no Python também diverge do valor do banco. O `dagstore` (U2) deve usar esta função para os três
@@ -724,7 +727,7 @@ Consequences: `harness/dags/manual-interval.sh` compara ao vivo (api-server orig
 nativo, mesma `logical_date`, apagando a linha entre os dois por causa do único
 `(dag_id, logical_date)`) para `example_bash_operator`, `tutorial` e `canary`: os três batem. O caso
 que a mudança realmente altera (data-interval) não existe no corpus e fica coberto pelos 123 casos do
-`rust/timetable`. Pendência nomeada: um run manual **sem** `logical_date` usa
+`crates/airflow-timetable`. Pendência nomeada: um run manual **sem** `logical_date` usa
 `manual__<run_after>` aqui e `manual__<run_after>_<random>` no reference
 (`models/dagrun.py:965-978`).
 
@@ -927,7 +930,7 @@ lugar de `section`/`option`/`monitor`). O reference responde isso no catch-all
 `@app.get("/api/{_:path}")` com `{"error":"API route not found"}` (`core_api/app.py:221-224`) e
 `/api/v1/...` com a mensagem de remoção (`:213-219`). O front door só conhecia as rotas nativas e
 mandava todo o resto ao original, inclusive o que o original também trata como 404.
-Decision: `rust/app/src/api_routes.rs` guarda os 94 paths do OpenAPI gravado
+Decision: `crates/airflow-api-server/src/api_routes.rs` guarda os 94 paths do OpenAPI gravado
 (ADR-003) e um matcher de segmentos (estático, `{param}` de um
 segmento, `{param:path}` do resto). O `proxy` responde o catch-all sem tocar no original quando o
 GET começa em `/api/`, não é `/api/v1` e não casa com nenhuma rota do contrato; rotas do contrato
@@ -1011,7 +1014,7 @@ socket (`jobs/triggerer_job_runner.py:215-360,496-852`), roda os triggers do usu
 um evento, chama `Trigger.submit_event` (`models/trigger.py:291-326`), que retoma as TIs deferidas
 via `handle_event_submit`; um trigger que termina sem evento é falhado por `submit_failure`
 (`:328-365`). O kwargs do trigger é serde-encoded + Fernet no banco (`:96-180`).
-Decision: `rust/triggerer` implementa o job row `TriggererJob`, heartbeat, capacidade/
+Decision: `crates/airflow-triggerer` implementa o job row `TriggererJob`, heartbeat, capacidade/
 `assign_unassigned` (`:408-461`), `ids_for_triggerer` e `clean_unused` (`:252-289`); cada trigger
 atribuído roda em um processo Python próprio (`scripts/triggerer_child.py`, embutido no binário)
 que decripta o kwargs, importa a classe, roda o `run()` assíncrono e devolve uma linha JSON por
@@ -1059,7 +1062,7 @@ assets com hash). O reference monta `StaticFiles(directory=dist, html=True)` em 
 catch-all que devolve o `index.html` para qualquer `/ui/...` (`core_api/app.py:172-199,226-234`);
 o `index.html` é um template Jinja com `backend_server_base_url` e um loop de preload de bundles
 React, e o Jinja remove um newline final do template (`keep_trailing_newline=False`).
-Decision: `rust/app` serve `/ui`, `/ui/*` (shell + fallback SPA) e `/static/*` (arquivo com MIME por
+Decision: `crates/airflow-api-server` serve `/ui`, `/ui/*` (shell + fallback SPA) e `/static/*` (arquivo com MIME por
 extensão) a partir de `RUST_UI_DIST`; sem a variável, as rotas continuam no proxy. O `index.html` é
 renderizado em Rust (base `/` ou o path de `[api] base_url`, loop de preload vazio — não há
 plugin React no stack) e o caminho é validado contra `..`, `\` e segmentos vazios antes do join.
@@ -1078,9 +1081,9 @@ pydantic traz dois erros (`str-enum[DagWarningType]` e `constrained-str`). O fil
 o valor (`runtime%20varying%20value`). Favoritar grava `dag_favorite (user_id, dag_id)` com
 409/404 (`routes/public/dags.py:461-521`) e o `/details` já lê `is_favorite` para o usuário do
 token.
-Decision: `rust/dags::dag_warnings` serve a coleção com `dag_id`/`warning_type`, paginação,
+Decision: `crates/airflow-dags::dag_warnings` serve a coleção com `dag_id`/`warning_type`, paginação,
 order allow-list e o PK (`dag_id`) como tiebreaker, e reproduz o corpo de 422 dos dois ramos;
-`rust/dags::dag_favorite` grava/remove a linha do usuário. O front door liga as duas rotas.
+`crates/airflow-dags::dag_favorite` grava/remove a linha do usuário. O front door liga as duas rotas.
 Consequences: `harness/api/dag-warnings.sh` compara os 2 avisos do seed (mensagens multilinha),
 filtros, `order_by`, 422 e 400; `harness/api/favorites.sh` compara 204/409/404 e o `is_favorite`
 do `/details` antes/depois. Ficam abertos: filtro repetido (IN) e o `is_favorite` no filtro/lista
@@ -1098,7 +1101,7 @@ entidade (`DAG Runs`, `Task Instances`, `XComs`…), o DAG global `DAGs` ou o es
 e a lista usa `DAGs|can_read` ou qualquer `DAG:<id>|can_read`. O `clearTaskInstances` autoriza com
 método PUT e `TASK_INSTANCE`; favoritos com GET.
 Decision: `airflow_fab::authorize` carrega as permissões do usuário e reproduz `authorize_dag`;
-`rust/app/src/units/permissions.rs` mapeia cada rota nativa para `Public`/`Auth`/`Resource`/`Dag`;
+`crates/airflow-api-server/src/units/permissions.rs` mapeia cada rota nativa para `Public`/`Auth`/`Resource`/`Dag`;
 `auth::authorize` roda depois do `require` e responde 403 `{"detail":"Forbidden"}`. As rotas ainda
 não portadas continuam no proxy e são autorizadas pelo api-server original.
 Consequences: `harness/api/permissions.sh` cria um usuário Viewer e compara 30 chamadas nos dois
@@ -1113,7 +1116,7 @@ Status: accepted (2026-11-21)
 Context: o route de delete (`routes/public/dag_run.py:174-193`) apaga só runs em
 `queued`/`success`/`failed` (`DagRunMutableStates`), responde 409 para os outros estados e 404
 quando o run não existe; o `task_instance` tem FK `(dag_id, run_id)` com `ON DELETE CASCADE`.
-Decision: `rust/dags::delete_run` lê o estado, valida a lista mutável e apaga a linha; o glue
+Decision: `crates/airflow-dags::delete_run` lê o estado, valida a lista mutável e apaga a linha; o glue
 devolve 204/404/409 com as mensagens do reference. A autorização é `DELETE` + `DagAccessEntity.RUN`
 (`can_delete|DAG Runs` e `can_edit` no DAG), já coberta pelo mapa do ADR-067.
 Consequences: `harness/api/run-delete.sh` cria três runs (datas lógicas distintas — o índice
@@ -1129,7 +1132,7 @@ o valor bruto; a página do XCom usa `deserialize=true` e espera o valor renderi
 `airflow.serialization.stringify`. O reference lê a linha mais nova (`get_many(...).limit(1)`),
 resolve `map_index`/região e monta o `XComResponseNative`; o `OmitsMissingRegion` tira
 `region_id`/`region_index` das linhas fora de região.
-Decision: `rust/dags::xcom_detail` serve `deserialize=false` (valor jsonb bruto, linha mais nova por
+Decision: `crates/airflow-dags::xcom_detail` serve `deserialize=false` (valor jsonb bruto, linha mais nova por
 `timestamp`, `map_index` = `region_index`) com o mesmo 404; `deserialize=true`/`stringify=true`
 continuam no proxy até o stringifier do SDK ser portado. O `XcomEntry` da lista é reutilizado
 (`flatten`) e o campo `value` entra por último.
@@ -1148,7 +1151,7 @@ reference monta o `HITLDetail` a partir de `hitl_detail` + a TI (`hitl.py:120-15
 `datamodels/hitl.py:80-136`), com `working_set` na leitura simples e em todas as tentativas no
 histórico; a coleção ordena por `ti_id` por padrão e sempre acrescenta o PK como desempate
 (`sort.py:80-168`).
-Decision: `rust/dags::hitl` serve as três rotas. Os filtros reproduzem `_SearchParam` (`|` = OR,
+Decision: `crates/airflow-dags::hitl` serve as três rotas. Os filtros reproduzem `_SearchParam` (`|` = OR,
 `~` = tudo), `_PrefixSearchParam` (range case-sensitive) e `FilterParam` (`state` com
 `none`/`no_status` → NULL, `response_received`, `responded_by_*`, `created_at_*`, `region_*`);
 `map_index` usa a expressão pública (`models/task_coordinates.py:106-112`) e `rendered_map_index`
@@ -1191,7 +1194,7 @@ Context: a aba Task state store da UI lê e escreve
 `default_retention_days` para `expires_at="default"` e devolve `updated_at`/`expires_at` no formato
 do pydantic. Listar e ler não exigem que a TI exista; escrever e limpar exigem, com `working_set`
 (só a tentativa corrente).
-Decision: `rust/dags::task_state_store` serve as seis rotas. O valor é gravado com
+Decision: `crates/airflow-dags::task_state_store` serve as seis rotas. O valor é gravado com
 `airflow_daghash::python_json`; `expires_at` aceita `"default"`, `null`, datetime aware e o
 timestamp numérico que o pydantic coage; `all_map_indices` inválido repete o erro cinco vezes
 (as cinco dependências encadeadas). A resolução de região é direta por `region_index` (sem
@@ -1215,7 +1218,7 @@ prepende o grupo de fontes (`log.py:60-200`, `log_reader.py:65-180`,
 `file_task_handler.py:180-940`). A resposta JSON leva `{"content": [...], "continuation_token":
 null}` e o NDJSON usa `model_dump_json` (timestamp null incluído); o corpo de `try_number=0` tem as
 três mensagens de "sem log".
-Decision: `rust/dags::logs` serve nativamente **task terminada com arquivo local único**, template
+Decision: `crates/airflow-dags::logs` serve nativamente **task terminada com arquivo local único**, template
 de filename embutido (`log_template` 1 ou 2), sem região e sem token: parseia as linhas JSON/plain
 com o timestamp pegajoso, aplica a sort key e a dedupe do reference, e monta o gruppo de fontes com
 o caminho do container. O delete/`PUT` de `full_content` não muda a leitura local (o reference só o
@@ -1242,7 +1245,7 @@ uma tupla de um item (o JSON sai como `["..."]`). As deps leem o estado da TI/ru
 o pool (`open_slots`/`occupied_slots` com `include_deferred`), a contagem de TIs `running` da DAG e
 as datas da versão serializada (`max_active_tasks`, `start_date`); `dag.get_task` dá à task a
 `start_date` da DAG quando ela não tem a sua.
-Decision: `rust/dags::dependencies` reproduz esse conjunto para a forma suportada e devolve a
+Decision: `crates/airflow-dags::dependencies` reproduz esse conjunto para a forma suportada e devolve a
 coleção ordenada por nome. O glue pergunta `supported` e proxy os casos não modelados: região,
 `logical_date` no futuro (a razão imprime o relógio atual), `max_active_tis_per_dag*`, `end_date`
 da task/DAG, pool com `team_name` e versão ausente do `serialized_dag`.
@@ -1262,7 +1265,7 @@ lista/ordena por `key`, grava com `kind="api"` e atribuição de execução nula
 (`state/metastore.py:332-372`), valida `AssetStateStoreBody` (estrito, `value` não nulo,
 `max_value_storage_bytes`) e serializa `last_updated_by` com os campos de região omitidos quando
 `region_id` é nulo ou a região sentinela (`common/region.py:44-54`).
-Decision: `rust/assets::state_store` serve as cinco rotas (GET lista/chave, PUT chave, DELETE
+Decision: `crates/airflow-assets::state_store` serve as cinco rotas (GET lista/chave, PUT chave, DELETE
 chave/lista) sobre a tabela `asset_state_store`; o PUT grava o texto do `python_json` e
 `kind='api'`, e a leitura devolve a atribuição de escritores task/watcher que a Execution API já
 grava. O handler de assets passa a aceitar PUT/DELETE só nesse prefixo.
@@ -1283,7 +1286,7 @@ decodifica o `URLSafeSerializer` do `[api] secret_key`, resolve os Dags do arqui
 `file_token` mascarado como `***` pelo `secrets_masker`) e insere
 `dag_priority_parsing_request` com id `md5(f"{bundle}:{fileloc}")`, respondendo **201 com corpo
 `null`** (`dag_parsing.py:29-44`, `security.py:231-297`, `models/dagbag.py:292-320`).
-Decision: `rust/dags::parse` decodifica o token (HMAC-SHA1 do itsdangerous, payload sem
+Decision: `crates/airflow-dags::parse` decodifica o token (HMAC-SHA1 do itsdangerous, payload sem
 compressão), lista os Dags, checa o `import_error`, insere a linha com o md5 determinístico e o
 glue faz a autorização FAB e o `action_log` (path param mascarado) antes do insert. O id do
 registro e o `extra` do log são determinísticos.
@@ -1329,7 +1332,7 @@ quando não há linhas resolve a task da versão do run: 404 "Task id X not foun
 o `TaskInstanceResponse` inclui `region_id`/`region_index` só quando a linha tem região
 (`OmitsMissingRegion`) e o `rendered_map_index` público (`str(region_index)` quando o template não
 gravou um) (`task_instances.py:205-360`, `datamodels/task_instances.py:60-117`).
-Decision: `rust/dags::mapped_task_instances` serve a rota para `limit`/`offset`/`order_by`; qualquer
+Decision: `crates/airflow-dags::mapped_task_instances` serve a rota para `limit`/`offset`/`order_by`; qualquer
 outro filtro (`state`, `map_index`, região, datas, pool…) é recusado no glue e proxied. O
 serializador de TI passou a incluir os campos de região nas linhas regionais e a calcular o
 `rendered_map_index` público; `task_display_name` cai para `task_id` quando a expansão deixa a
@@ -1350,7 +1353,7 @@ consumidos pelo run. A resposta é `AssetEventCollectionResponse` com o asset (`
 a origem, `created_dagruns` e o flag `triggering`: só o evento **mais recente** consumido por cada
 run criado é o gatilho (`services/public/assets.py:31-71`, `common/db/assets.py:80-116`). A rota
 exige `can_read` em Assets **e** DAG Runs.
-Decision: `rust/assets::upstream_events` serve a rota para usuários com leitura global de DAGs
+Decision: `crates/airflow-assets::upstream_events` serve a rota para usuários com leitura global de DAGs
 (o admin e o Viewer do seed); um usuário só com grants por DAG continua no proxy, porque o
 reference filtra `created_dagruns` pelos Dags legíveis. O glue faz a checagem extra de Assets.
 Copiei a regra de gatilho com `not exists` sobre (timestamp, id) e ordenei os created runs por PK.
@@ -1369,7 +1372,7 @@ do run. A rota usa o mesmo `AssetEventCollectionResponse`/`serialize_asset_event
 partição, nome, `extra` e ranges. No nosso roteador axum `/api/v2/assets/{asset_id}` capturava
 `/assets/events` antes de qualquer literal, então a rota nativa nem podia existir sem uma rota
 literal própria.
-Decision: `rust/assets::upstream_events::asset_events` serve a lista para
+Decision: `crates/airflow-assets::upstream_events::asset_events` serve a lista para
 `source_dag_id`/`source_run_id` + `limit`/`offset`/`order_by` (default `timestamp` + PK), reusando
 o serializador e a regra de `triggering` do ADR-079. Qualquer outro filtro é recusado no glue e
 proxied; usuários sem leitura global de Dags também. A rota literal `/assets/events` foi registrada
@@ -1388,7 +1391,7 @@ autoriza por arquivo: com Dags registradas, o usuário precisa ler pelo menos um
 stacktrace é redigido se não lê todos); sem Dags, exige a view `All Import Errors`. Já
 `GET /eventLogs/{id}` (`event_logs.py:82-102`) lê uma linha `log` com `dttm` não nulo; um id não
 inteiro responde **400** `{"detail":"'event_log_id' must be an integer"}`, não o 422 do pydantic.
-Decision: `rust/ops` ganhou as duas leituras e o glue as serve para quem tem leitura global de
+Decision: `crates/airflow-ops` ganhou as duas leituras e o glue as serve para quem tem leitura global de
 Dags; leitores só com grants por Dag continuam no proxy (a redação parcial do stacktrace não está
 portada). Na branch sem Dag registrado o glue checa `can_read` em `All Import Errors` e devolve a
 mensagem do reference; o id inválido do event log reproduz o 400.
@@ -1406,7 +1409,7 @@ Context: o botão Clear da página do run chama
 real usa o mesmo `clear_task_instances` do `clearTaskInstances` (nosso `clear.rs`), mas devolve o
 **DagRun** e aplica a nota no run (`patch_dag_run_note`); `only_new` cria TIs das tasks novas e
 `dry_run` devolve a coleção de TIs.
-Decision: `rust/dags::clear_run` serve o clear completo (`dry_run=false`, `only_failed=false`,
+Decision: `crates/airflow-dags::clear_run` serve o clear completo (`dry_run=false`, `only_failed=false`,
 `only_new=false`, sem `run_on_latest_version`, DAG sem mapped) chamando o `clear()` existente com
 `only_failed=false` explícito (o default do corpo de `clearTaskInstances` é `true`), atualizando a
 nota e relendo o run. O glue decide pelo corpo e, quando o shape não é suportado, devolve a request
@@ -1429,7 +1432,7 @@ Context: o "Clear" da lista de runs chama `POST /dags/{dag}/clearDagRuns`
 da URL), o handler tem dois 400 (entrada sem `dag_id` com URL `~`; entrada divergente da URL) e a
 resposta é `DAGRunCollectionResponse`; a nota do corpo vale para todos os runs. O handler compartilha
 a sessão, então um 404 no meio não deixa runs anteriores limpos (`utils/session.py:32-48`).
-Decision: `rust/dags::bulk_clear` pré-valida run e Dag de todas as entradas (404 com as mensagens de
+Decision: `crates/airflow-dags::bulk_clear` pré-valida run e Dag de todas as entradas (404 com as mensagens de
 `get_dag_run_and_dag_for_clear`), limpa cada uma com o corpo interno já provado do clear de um run
 (`only_failed=false` explícito, `reset_dag_runs=true`), aplica a nota e devolve a coleção. O glue
 `POST /clearDagRuns` roda a autorização por entrada antes do audit (`bulk_clear_entities` reproduz
@@ -1545,7 +1548,7 @@ Context: o ADR-087 fez o init rodar o `python3.13 -m airflow db migrate` só par
 roles/permissões e o `slot_pool`; o `db migrate` Rust (ADR-020/026) cria o schema e carimba o head,
 mas o dump `schema.sql` não tem dados. Num banco fresco sem `slot_pool` o scheduler não enfileira
 nada (`queue_scheduled` lê a capacidade do pool) — foi o que travou o primeiro smoke.
-Decision: `rust/db/assets/fab_seed.sql` (extraído do `rust/db/seed.sql` canônico: `ab_permission`,
+Decision: `crates/airflow-db/assets/fab_seed.sql` (extraído do `crates/airflow-db/seed.sql` canônico: `ab_permission`,
 `ab_view_menu`, `ab_permission_view`, `ab_role`, `ab_permission_view_role` e `slot_pool`; sem
 `ab_user`/`ab_user_role`, que o init cria) entra na mesma transação do schema e do stamp. Os blocos
 são `COPY … FROM stdin` (protocolo de cliente, não SQL), então `seed_fab` os envia por
@@ -1667,7 +1670,7 @@ os payloads (defaults de Dag/operador, `client_defaults`, params legados, `__ver
 árvore, agrega os campos fora das allowlists em `custom_fields`, mascara os ids na visão sem valores,
 conta `occurrence_count`, trunca por `max_changes` e faz os digests SHA-256; os valores só saem para
 quem pode ler o `DAG Code`.
-Decision: `rust/dags/src/dag_version_diff.rs` porta o motor inteiro para os payloads `__version` 3
+Decision: `crates/airflow-dags/src/dag_version_diff.rs` porta o motor inteiro para os payloads `__version` 3
 (e 2, que só sobe a versão): os defaults de `schema.json` (Dag: 5, operador: 42), os renomes legados,
 os `timedelta`/`datetime`, as datas herdadas, os params ordenados, as listas-chave (tasks,
 dag_dependencies, tags, allowed_run_types), a gramática de `task_group`, as categorias/impactos e o
@@ -1718,7 +1721,7 @@ Context: `POST /backfills` (`routes/public/backfills.py:280-360`) cria a row `ba
 `already exists`/`in flight` no `reprocess_behavior="none"`) e o `dry_run`
 (`:378-405`) devolve os ticks sem escrever; `models/backfill.py:328-410,664-790` valida as datas, o
 `depends_on_past`, o `allowed_run_types` e a unicidade de backfill ativo.
-Decision: `rust/ops/src/backfill_create.rs` porta o corpo comum — `reprocess_behavior="none"`, sem
+Decision: `crates/airflow-ops/src/backfill_create.rs` porta o corpo comum — `reprocess_behavior="none"`, sem
 `dag_run_conf`, sem drain, timetable não-particionado — com `Timetable::run_infos_between`
 (`3a1f0ec`), o `allowed_run_types` da row `dag`, a contagem de backfills ativos, o run id
 `backfill__<run_after.isoformat()>` e a criação das TIs pelo `dags_write::create_task_instances`. As
@@ -1740,7 +1743,7 @@ Context: o `SerializedDagModel.write_dag` reescreve as definições inline de `d
 de `deadline_alert` antes do hash (`serialized_dag.py:413-513,657-821`), reusando os UUIDs quando as
 definições (reference/interval/callback) batem para o hash não mudar a cada parse; o writer nativo
 recusava qualquer documento com deadlines.
-Decision: `rust/serialized/src/port.rs` porta o plano: os `DeadlineAlert` armazenados são comparados
+Decision: `crates/airflow-serialized/src/port.rs` porta o plano: os `DeadlineAlert` armazenados são comparados
 por definição, os UUIDs existentes são reusados na lista do payload (com `name` updates) e, quando
 não há reuso, UUIDs v7 novos são gerados; um update in-place recria as rows do `serialized_dag` e uma
 versão nova gera UUIDs novos (as rows antigas não são compartilhadas). O `Outcome::UnsupportedDeadline`
@@ -1759,9 +1762,9 @@ Context: `DagRun.create_dagrun` cria uma `Deadline` por alerta do tipo DagRun
 executor/import_path, `state=scheduled`) e o `deadline_time`; o scheduler varre os vencidos e
 `Deadline.handle_miss` (`models/deadline.py:160-330`) marca `missed`, grava o contexto no callback e
 enfileira o triggerer (`Trigger` do `CallbackTrigger`) ou deixa o executor `pending`.
-Decision: `rust/dags/src/deadlines.rs` cria as rows nos quatro caminhos de criação de run (API
+Decision: `crates/airflow-dags/src/deadlines.rs` cria as rows nos quatro caminhos de criação de run (API
 trigger/materialize, scheduler, execution trigger e backfill) e avalia as quatro referências
-(intervalo timedelta/Variable); `rust/scheduler/src/deadlines.rs` processa os vencidos: o contexto
+(intervalo timedelta/Variable); `crates/airflow-scheduler/src/deadlines.rs` processa os vencidos: o contexto
 do callback (o `DAGRunResponse` + o deadline) no `ExtendedJSON` do `data`, o `missed`, o
 `state=queued` com o `Trigger` (`kwargs` Fernet/plain) para o triggerer, ou `pending` para o executor.
 Consequences: `harness/api/deadlines.sh` (4 referências + callbacks + o Dag sem deadline) e
@@ -1844,7 +1847,7 @@ Context: o patch de grupo (`routes/public/task_instances.py:1345-1440`) aplica o
 as tasks do grupo; a pertinência vem da árvore serializada `dag.task_group` (children
 `["operator", id]`/`["taskgroup", grupo]`, prefixo do pai em `group_id`) e o estado usa o
 `set_task_group_state` (409 "All task instances …", clear dos downstream failed).
-Decision: `rust/dags/src/task_instance_patch.rs` ganhou `patch_task_group`, que resolve os task ids
+Decision: `crates/airflow-dags/src/task_instance_patch.rs` ganhou `patch_task_group`, que resolve os task ids
 da árvore serializada, seleciona as TIs da run, aplica note antes do estado e reusa
 `candidates`/`set_states`/`clear_failed_downstream`. O dry run devolve as linhas que seriam
 alteradas sem gravar; a resposta normal devolve as alteradas. A resposta repete o detalhe do
@@ -1862,7 +1865,7 @@ Context: o `SerializedVariableInterval.resolve` lê `Variable.get(key)` (segredo
 decriptando quando `is_encrypted`), faz `int(value)` e `timedelta(seconds=…)`
 (`serialization/definitions/deadline.py:337-363`); qualquer erro só pula aquele alerta
 (`serialization/definitions/dag.py:800-860`).
-Decision: `rust/dags/src/deadlines.rs` lê `val`/`is_encrypted`, decripta com
+Decision: `crates/airflow-dags/src/deadlines.rs` lê `val`/`is_encrypted`, decripta com
 `airflow_fernet::decrypt` e `[core] fernet_key`, interpreta o texto como `Variable.get` faria
 (`json.loads` ou o texto cru) e aplica o `int()` do Python (trunca floats, aceita `_`/espaços em
 strings) com o limite do `timedelta`. Variável ausente, valor inválido, decriptação falha ou valor

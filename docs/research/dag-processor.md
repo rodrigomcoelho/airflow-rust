@@ -1,6 +1,6 @@
 # dag-processor nativo: fronteira, ordem e provas (2026-11-20)
 
-Fontes: `reference/airflow` 3.4.0, o seed (`rust/db/seed.sql`) e o port atual. Fecha a pesquisa da
+Fontes: `reference/airflow` 3.4.0, o seed (`crates/airflow-db/seed.sql`) e o port atual. Fecha a pesquisa da
 onda 5.
 
 ## Números que mandam
@@ -39,9 +39,9 @@ Stale: arquivo sumiu → `is_stale=true`; tempo (`stale_dag_threshold` 50 s) →
 
 | # | unidade | prova |
 |---|---|---|
-| U1 | `rust/dagrow`: projeção pura `data`+fatos → colunas de `dag` | 122/122 iguais ao seed (34 com `next_dagrun*`) |
-| U2 | `rust/dagstore`: hash + `min_serialized_dag_update_interval` + 3 ramos de versão + `dag_code` + erros/warnings | replay de payloads num DB scratch; segunda execução não escreve nada |
-| U3 | `rust/bundle`: config, sync/deactivate, descoberta, stale por arquivo, órfãos | 4 bundles, 71 arquivos; delete/rename |
+| U1 | `crates/airflow-dagrow`: projeção pura `data`+fatos → colunas de `dag` | 122/122 iguais ao seed (34 com `next_dagrun*`) |
+| U2 | `dagstore`: hash + `min_serialized_dag_update_interval` + 3 ramos de versão + `dag_code` + erros/warnings | replay de payloads num DB scratch; segunda execução não escreve nada |
+| U3 | `crates/airflow-bundle`: config, sync/deactivate, descoberta, stale por arquivo, órfãos | 4 bundles, 71 arquivos; delete/rename |
 | U4 | shim Python (`dagproc-child`): pooler + fork + parse + `next_run` | `serialized_dag.data` byte a byte para 122 DAGs + 5 casos de erro |
 | U5 | daemon: loop, fila, timeout kill, stale, job/heartbeat, log, `--num-runs` | dump de 9 tabelas vs referência; scheduler/canário verdes |
 | U6 | callbacks + priority parse | 1 callback; 1 priority request |

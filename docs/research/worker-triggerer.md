@@ -1,7 +1,7 @@
 # Worker Celery e triggerer nativos: fronteira, ordem e provas (2026-11-20)
 
-Fontes: `reference/airflow` 3.4.0 e o estado atual do port (`rust/execution`, `rust/executor`,
-`rust/scheduler`). Este documento fecha a pesquisa da onda 7 (worker/triggerer).
+Fontes: `reference/airflow` 3.4.0 e o estado atual do port (`crates/airflow-execution`, `crates/airflow-executor`,
+`crates/airflow-scheduler`). Este documento fecha a pesquisa da onda 7 (worker/triggerer).
 
 ## Worker
 
@@ -36,7 +36,7 @@ group, `SCM_RIGHTS`, `prctl`, signals). A forma recomendada:
 
 | # | unidade | prova |
 |---|---|---|
-| W1 | consumir/decodificar/ack (kombu v2 → `ExecuteTask`) | frame do fixture decodificado; publicar do `rust/executor` e consumir com o worker Rust |
+| W1 | consumir/decodificar/ack (kombu v2 → `ExecuteTask`) | frame do fixture decodificado; publicar do `crates/airflow-executor` e consumir com o worker Rust |
 | W2 | bridge (1 processo Python por task), SIGTERM/SIGINT, pid file | canário completo com o worker Rust |
 | W3 | pool de bridges, fair/prefetch 1, escalada de sinal, `TaskAlreadyRunningError`→`Ignore` | canário + latência p50/p95 + SIGKILL de bridge sem pendurar a TI |
 | W4 | pidbox (`celery inspect ping`), `revoke`, argv do `airflow celery worker` | healthcheck do compose + `airflow celery list-workers` |
