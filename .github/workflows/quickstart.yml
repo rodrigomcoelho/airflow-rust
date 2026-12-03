@@ -11,8 +11,18 @@ permissions:
 
 jobs:
   quickstart:
-    name: Run the tutorial
-    runs-on: ubuntu-latest
+    name: Run the tutorial (linux/${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
       AIRFLOW_IMAGE_NAME: rust-airflow:quickstart
@@ -32,11 +42,11 @@ jobs:
         with:
           context: .
           file: Dockerfile
-          platforms: linux/amd64
+          platforms: ${{ matrix.platform }}
           load: true
           tags: rust-airflow:quickstart
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=quickstart-${{ matrix.arch }}
+          cache-to: type=gha,scope=quickstart-${{ matrix.arch }},mode=max
 
       - name: Run the tutorial
         env:

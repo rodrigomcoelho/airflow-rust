@@ -9,7 +9,7 @@ api-server (API v2, UI and `/execution/`), CLI, PostgreSQL schema, authenticatio
 dag-processor, worker and triggerer. Every long-running service is a Rust binary. **DAGs and tasks
 stay in Python**: DAG parsing and task execution run on the CPython of the 3.4.0 image, which
 remains part of the stack. The image is published at `ghcr.io/rodrigomcoelho/airflow-rust` (`latest`
-and `3.4.0`, linux/amd64).
+and `3.4.0`, linux/amd64 and linux/arm64).
 
 ## Status
 
@@ -43,8 +43,8 @@ same sequence is in [`scripts/quickstart.sh`](scripts/quickstart.sh), which CI r
 - `curl` and `openssl`.
 - No Python, git clone or local build is needed for this path.
 
-The published image is `linux/amd64` only. On Apple Silicon Docker runs it under emulation; build
-from source for a native arm64 image (see [Build from source](#build-from-source)).
+The image is published for linux/amd64 and linux/arm64 (Apple Silicon runs it natively). Build from
+source only if you want a modified image (see [Build from source](#build-from-source)).
 
 ### Fetch the compose file
 
@@ -149,8 +149,8 @@ The commands above are the same sequence as [`scripts/quickstart.sh`](scripts/qu
 
 ## Build from source
 
-Use this path from a repository checkout when you want to build the image locally (including a
-native arm64 image) or work on the code:
+Use this path from a repository checkout when you want to build the image locally (including for
+your own architecture or a modified Dockerfile) or work on the code:
 
 ```bash
 git clone https://github.com/rodrigomcoelho/airflow-rust.git
@@ -200,7 +200,8 @@ packaged stack implements the commands above.
 - **First `up` is slow** — the image is large; the first pull depends on your network. A local build
   also compiles the Rust binaries in release.
 - **Permission denied on `dags/`/`logs/` (Linux)** — set `AIRFLOW_UID` in `.env` to `id -u`.
-- **Apple Silicon is slow** — the published image is `linux/amd64`; build from source for arm64.
+- **Apple Silicon** — the published image includes `linux/arm64`, so it runs natively; no emulation
+  or local build is needed.
 
 ## Development
 

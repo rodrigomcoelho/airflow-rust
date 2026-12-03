@@ -9,7 +9,7 @@ api-server (API v2, UI e `/execution/`), CLI, schema do PostgreSQL, autenticaç�
 dag-processor, worker e triggerer. Todo serviço de longa duração é um binário Rust. **DAGs e tasks
 continuam em Python**: o parsing das DAGs e a execução das tasks rodam no CPython da imagem 3.4.0,
 que continua fazendo parte do stack. A imagem é publicada em
-`ghcr.io/rodrigomcoelho/airflow-rust` (`latest` e `3.4.0`, linux/amd64).
+`ghcr.io/rodrigomcoelho/airflow-rust` (`latest` e `3.4.0`, linux/amd64 e linux/arm64).
 
 ## Status
 
@@ -44,8 +44,8 @@ a ponta.
 - `curl` e `openssl`.
 - Nenhum Python, git clone ou build local é necessário neste caminho.
 
-A imagem publicada é somente `linux/amd64`. No Apple Silicon o Docker a executa por emulação;
-compile a partir do código-fonte para uma imagem arm64 nativa (veja a seção Compilar a partir do
+A imagem é publicada para linux/amd64 e linux/arm64 (Apple Silicon a executa nativamente). Compile a
+partir do código-fonte só se quiser uma imagem modificada (veja a seção Compilar a partir do
 código-fonte).
 
 ### Baixar o arquivo do compose
@@ -150,7 +150,7 @@ Os comandos acima são a mesma sequência de [`scripts/quickstart.sh`](scripts/q
 ## Compilar a partir do código-fonte
 
 Use este caminho a partir de um checkout do repositório quando quiser compilar a imagem localmente
-(inclusive uma imagem arm64 nativa) ou trabalhar no código:
+(inclusive para a sua arquitetura ou com um Dockerfile modificado) ou trabalhar no código:
 
 ```bash
 git clone https://github.com/rodrigomcoelho/airflow-rust.git
@@ -200,8 +200,8 @@ de referência; o stack empacotado implementa os comandos acima.
 - **O primeiro `up` demora** — a imagem é grande; o primeiro pull depende da sua rede. Um build
   local também compila os binários Rust em release.
 - **Permissão negada em `dags/`/`logs/` (Linux)** — ajuste `AIRFLOW_UID` no `.env` para `id -u`.
-- **Apple Silicon fica lento** — a imagem publicada é `linux/amd64`; compile do código-fonte para
-  arm64.
+- **Apple Silicon** — a imagem publicada inclui `linux/arm64`, então roda nativamente; não é preciso
+  emulação nem build local.
 
 ## Desenvolvimento
 
