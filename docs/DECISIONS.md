@@ -1052,9 +1052,9 @@ errada, corpo incompleto, estatísticas no `ab_user`) e prova a interoperabilida
 idênticas, `token-on-original=200`; `harness/api/users.sh` prova o `users create` (criação,
 duplicado, role inválida e login do usuário novo no api-server original). Ficam abertos: sessão de
 UI (cookie assinado do Flask), roles/permissões e o refresh middleware. A sessão da UI ficou:
-`GET /api/v2/auth/login|logout` (redirects e cookie `_token`), `/auth/login/` com form e CSRF HMAC,
-`/ui/auth/me` e `/ui/auth/token` (`api` 24 h, `cli` 1 h) — `harness/api/session.sh` compara tudo no
-A/B e o cookie autentica nos dois servidores.
+`GET /api/v2/auth/login|logout` (redirects e cookie `_token`), `/ui/auth/me` e `/ui/auth/token`
+(`api` 24 h, `cli` 1 h) nativos; `/auth/login/` e `/auth/logout` caem no fallback FAB (ADR-106).
+`harness/api/session.sh` compara tudo no A/B e o cookie autentica nos dois servidores.
 
 ## ADR-065: O api-server nativo serve os assets 3.4.0 da UI
 
@@ -1892,3 +1892,21 @@ ordem de precedência do reference; `_is_mapped` continua explícito e o gate `c
 Consequences: os fixtures `diff_probe_v1/v2.py` ganharam uma task mapeada com `expand` e mudanças
 em `partial_kwargs`; `harness/api/dag-version-diff.sh` (24 chamadas) continua idêntico, agora
 exercitando o fold.
+
+## ADR-106: A página de login é a do FAB, servida pelo fallback
+
+Status: accepted (2026-12-03)
+Context: o front door respondia `GET /auth/login/` com um form mínimo próprio e `POST /auth/login/`
+com um 307; o resultado era uma página sem estilo e, no POST, o 307 reenviava o form para `/`
+(405). O reference renderiza o template Flask-AppBuilder com a marca do Airflow em `/auth/login/`,
+com CSRF e assets em `/auth/static/*`.
+Decision: `/auth/login/` e `/auth/logout` saem do roteador nativo e caem no proxy do api-server
+Python de fallback (`RUST_ORIGINAL_COMMAND`, ou o stack de referência no harness), que renderiza o
+template real e mantém o fluxo do cookie `_token`. Ficam nativos `GET /api/v2/auth/login|logout`,
+`POST /auth/token`, `/ui/auth/me` e `/ui/auth/token`. O proxy reescreve um `Location` do próprio
+fallback para caminho relativo, então nenhum redirect vaza `127.0.0.1:<porta>`; o `safe_next` do
+login da API aceita URL absoluta apenas com scheme http/https e host:porta iguais aos do request.
+Consequences: o HTML de `/auth/login/` é o do reference (o quickstart procura `id="loginbox"`), o
+POST termina em 302 e o browser faz GET de `next` (200, SPA), e `harness/api/session.sh` continua
+comparando redirects, CSRF, cookie, `/ui/auth/me`, menus e tokens. Ficam abertos: templates de
+erro/logout do FAB que o fallback já cobre e a sessão Flask fora do cookie `_token`.

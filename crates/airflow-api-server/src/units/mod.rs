@@ -75,8 +75,6 @@ pub fn router() -> Router<Original> {
         .route("/ui/auth/token", post(route_58).fallback(original::proxy))
         .route("/api/v2/auth/login", get(route_52).fallback(original::proxy))
         .route("/api/v2/auth/logout", get(route_53).fallback(original::proxy))
-        .route("/auth/login/", get(route_54).post(route_55).fallback(original::proxy))
-        .route("/auth/logout", get(route_56).fallback(original::proxy))
         .route("/api/v2/assets", get(route_33).fallback(original::proxy))
         .route("/api/v2/plugins", get(route_104).fallback(original::proxy))
         .route("/api/v2/providers", get(route_105).fallback(original::proxy))
@@ -910,27 +908,6 @@ async fn route_53(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     airflow_fab::handle_api_logout(req).await
-}
-
-async fn route_54(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_FAB") {
-        return original::proxy(State(original), req).await;
-    }
-    airflow_fab::handle_login_page(req).await
-}
-
-async fn route_55(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_FAB") {
-        return original::proxy(State(original), req).await;
-    }
-    airflow_fab::handle_login_submit(req).await
-}
-
-async fn route_56(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_FAB") {
-        return original::proxy(State(original), req).await;
-    }
-    airflow_fab::handle_fab_logout(req).await
 }
 
 async fn route_57(State(original): State<Original>, req: Request) -> Response {

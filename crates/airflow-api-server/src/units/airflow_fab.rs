@@ -56,15 +56,6 @@ pub async fn handle_login(req: Request) -> Response {
     }
 }
 
-fn html(status: StatusCode, body: String) -> Response {
-    (
-        status,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        body,
-    )
-        .into_response()
-}
-
 fn redirect(location: &str) -> Response {
     (
         StatusCode::TEMPORARY_REDIRECT,
@@ -78,15 +69,6 @@ fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or_default()
-}
-
-fn html_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
 }
 
 /// The host (with port) the request was addressed to. The `Host` header is what the browser used
@@ -138,17 +120,6 @@ fn safe_next(next: &str, host: Option<&str>) -> bool {
         && target.port_or_known_default() == base.port_or_known_default()
 }
 
-fn secure_cookie(req: &Request) -> bool {
-    let forwarded = req
-        .headers()
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("https"));
-    forwarded
-        || airflow_config::get("api", "base_url")
-            .is_some_and(|value| value.trim_start().starts_with("https://"))
-}
-
 fn query_value(query: &str, name: &str) -> Option<String> {
     form_urlencoded::parse(query.as_bytes())
         .find(|(key, _)| key == name)
@@ -175,125 +146,6 @@ pub async fn handle_api_login(req: Request) -> Response {
     }
 }
 
-/// `GET /auth/login/`: the form our login POST answers. FAB's HTML is not reproduced.
-pub async fn handle_login_page(req: Request) -> Response {
-    render_login(
-        StatusCode::OK,
-        query_value(req.uri().query().unwrap_or_default(), "next").as_deref(),
-        None,
-    )
-}
-
-fn render_login(status: StatusCode, next: Option<&str>, error: Option<&str>) -> Response {
-    let csrf = airflow_fab::csrf_token(now()).unwrap_or_default();
-    let next = html_escape(next.unwrap_or("/"));
-    let error = error
-        .map(|message| format!(r#"<p class="error">{}</p>"#, html_escape(message)))
-        .unwrap_or_default();
-    html(
-        status,
-        format!(
-            r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Sign In - Airflow</title></head>
-<body>
-<h1>Sign In</h1>
-{error}
-<form method="post" action="/auth/login/">
-<input type="hidden" name="next" value="{next}">
-<input type="hidden" name="csrf_token" value="{csrf}">
-<label>Username <input name="username" autocomplete="username" autofocus></label>
-<label>Password <input type="password" name="password" autocomplete="current-password"></label>
-<button type="submit">Sign In</button>
-</form>
-</body></html>
-"#
-        ),
-    )
-}
-
-/// `POST /auth/login/`: verify the form, then set the `_token` cookie the API reads
-/// (`fab/www/views.py:136-152`).
-pub async fn handle_login_submit(req: Request) -> Response {
-    // FAB's form posts to the URL that carries `?next=`; ours carries it as a hidden field.
-    let query_next = query_value(req.uri().query().unwrap_or_default(), "next");
-    let secure = secure_cookie(&req);
-    let host = request_host(&req);
-    let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
-        Ok(body) => body,
-        Err(_) => return render_login(StatusCode::BAD_REQUEST, None, Some("Invalid request body")),
-    };
-    let mut username = None;
-    let mut password = None;
-    let mut next = None;
-    let mut csrf = None;
-    for (key, value) in form_urlencoded::parse(&body) {
-        match key.as_ref() {
-            "username" => username = Some(value.into_owned()),
-            "password" => password = Some(value.into_owned()),
-            "next" => next = Some(value.into_owned()),
-            "csrf_token" => csrf = Some(value.into_owned()),
-            _ => {}
-        }
-    }
-    let next = next.or(query_next).unwrap_or_else(|| "/".to_string());
-    if !safe_next(&next, host.as_deref()) {
-        return json(
-            StatusCode::BAD_REQUEST,
-            detail("Invalid or unsafe next URL"),
-        );
-    }
-    if !csrf.is_some_and(|token| airflow_fab::verify_csrf(&token, now())) {
-        return render_login(
-            StatusCode::BAD_REQUEST,
-            Some(&next),
-            Some("CSRF token missing or invalid"),
-        );
-    }
-    let (Some(username), Some(password)) = (username, password) else {
-        return render_login(
-            StatusCode::BAD_REQUEST,
-            Some(&next),
-            Some("Username and password must be provided"),
-        );
-    };
-    match airflow_fab::authenticate(&username, &password).await {
-        Ok(Some(user_id)) => match airflow_auth::login_token(&user_id.to_string(), now()) {
-            Ok(token) => (
-                StatusCode::TEMPORARY_REDIRECT,
-                [
-                    (header::LOCATION, next),
-                    (
-                        header::SET_COOKIE,
-                        format!(
-                            "_token={token}; Path=/; HttpOnly; SameSite=lax{}",
-                            if secure { "; Secure" } else { "" }
-                        ),
-                    ),
-                ],
-            )
-                .into_response(),
-            Err(err) => render_login(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Some(&next),
-                Some(&err.message()),
-            ),
-        },
-        Ok(None) => render_login(
-            StatusCode::UNAUTHORIZED,
-            Some(&next),
-            Some("Invalid credentials"),
-        ),
-        Err(err) => {
-            eprintln!("airflow: login failed: {err}");
-            render_login(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Some(&next),
-                Some("Internal Server Error"),
-            )
-        }
-    }
-}
-
 fn clear_token_cookie() -> (header::HeaderName, String) {
     let expires = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT");
     (
@@ -310,19 +162,6 @@ pub async fn handle_api_logout(req: Request) -> Response {
         StatusCode::TEMPORARY_REDIRECT,
         [
             (header::LOCATION, "/auth/logout".to_string()),
-            clear_token_cookie(),
-        ],
-    )
-        .into_response()
-}
-
-/// `GET /auth/logout`: the last leg of the reference's logout redirect chain.
-pub async fn handle_fab_logout(req: Request) -> Response {
-    crate::auth::revoke_tokens(crate::auth::tokens(&req)).await;
-    (
-        StatusCode::TEMPORARY_REDIRECT,
-        [
-            (header::LOCATION, "/auth/login/".to_string()),
             clear_token_cookie(),
         ],
     )
@@ -417,7 +256,6 @@ pub async fn handle_ui_token(req: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Body;
 
     #[test]
     fn next_must_be_a_same_host_path() {
@@ -431,16 +269,5 @@ mod tests {
         assert!(!safe_next("/\\evil.example/", None));
         assert!(!safe_next("/\t/evil.example/", None));
         assert!(!safe_next("/ui/\r\nX-Injected: 1", None));
-    }
-
-    #[test]
-    fn secure_cookie_follows_the_forwarded_scheme() {
-        let https = Request::builder()
-            .header("x-forwarded-proto", "https")
-            .body(Body::empty())
-            .expect("request");
-        assert!(secure_cookie(&https));
-        let http = Request::builder().body(Body::empty()).expect("request");
-        assert!(!secure_cookie(&http));
     }
 }
