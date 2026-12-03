@@ -160,6 +160,30 @@ async fn bounded(body: Body, limit: usize) -> Option<axum::body::Bytes> {
     axum::body::to_bytes(body, limit).await.ok()
 }
 
+/// A redirect to the internal fallback must not leak its loopback origin. Keep only the path,
+/// query and fragment so the browser stays on the public host; absolute redirects to another
+/// origin are untouched.
+fn relative_location(location: &str, base: &str) -> Option<String> {
+    let base = reqwest::Url::parse(base).ok()?;
+    let target = reqwest::Url::parse(location).ok()?;
+    if target.origin() != base.origin() {
+        return None;
+    }
+    let mut path = target.path().to_string();
+    if path.is_empty() {
+        path.push('/');
+    }
+    if let Some(query) = target.query() {
+        path.push('?');
+        path.push_str(query);
+    }
+    if let Some(fragment) = target.fragment() {
+        path.push('#');
+        path.push_str(fragment);
+    }
+    Some(path)
+}
+
 /// The headers that stay on the front door: the body is reframed and hop-by-hop fields do not
 /// survive a proxy (RFC 9110 §7.6.1).
 fn forwardable(name: &axum::http::HeaderName) -> bool {
@@ -218,9 +242,19 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
         Ok(answer) => {
             let mut response = Response::builder().status(answer.status());
             for (name, value) in answer.headers() {
-                if name != header::TRANSFER_ENCODING && name != header::CONNECTION {
-                    response = response.header(name, value);
+                if name == header::TRANSFER_ENCODING || name == header::CONNECTION {
+                    continue;
                 }
+                if name == header::LOCATION
+                    && let Some(relative) = value
+                        .to_str()
+                        .ok()
+                        .and_then(|location| relative_location(location, &original.base))
+                {
+                    response = response.header(name, relative);
+                    continue;
+                }
+                response = response.header(name, value);
             }
             let body = answer.bytes().await.unwrap_or_default();
             response
@@ -270,5 +304,24 @@ mod tests {
         assert!(!forwardable(&header::TRANSFER_ENCODING));
         assert!(!forwardable(&header::HOST));
         assert!(!forwardable(&header::CONNECTION));
+    }
+
+    #[test]
+    fn internal_redirects_become_relative() {
+        let base = "http://127.0.0.1:33287";
+        assert_eq!(
+            relative_location("http://127.0.0.1:33287/auth/login/", base).as_deref(),
+            Some("/auth/login/")
+        );
+        assert_eq!(
+            relative_location("http://127.0.0.1:33287/auth/login/?next=%2Fui%2F", base).as_deref(),
+            Some("/auth/login/?next=%2Fui%2F")
+        );
+        assert_eq!(
+            relative_location("http://127.0.0.1:9999/auth/login/", base),
+            None
+        );
+        assert_eq!(relative_location("https://evil.example/", base), None);
+        assert_eq!(relative_location("/auth/login/", base), None);
     }
 }
