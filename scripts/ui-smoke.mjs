@@ -17,6 +17,12 @@ if (!token) {
 const problems = [];
 function watch(page, { allowUnauthorized = false } = {}) {
   page.on("pageerror", (error) => problems.push(`uncaught exception: ${error.message}`));
+  page.on("console", (message) => {
+    if (message.type() === "error") problems.push(`console error: ${message.text()}`);
+  });
+  page.on("requestfailed", (request) => {
+    problems.push(`request failed: ${request.url()} ${request.failure()?.errorText ?? ""}`);
+  });
   page.on("response", (response) => {
     const status = response.status();
     if (status < 400) return;
@@ -48,6 +54,16 @@ try {
     problems.push(`anonymous url: ${login.url()}`);
     const body = await login.evaluate(() => document.body.innerText).catch(() => "");
     problems.push(`anonymous body: ${body.slice(0, 500)}`);
+    const html = await login.content().catch(() => "");
+    problems.push(`anonymous html: ${html.slice(0, 800)}`);
+    const state = await login
+      .evaluate(() => ({
+        root: document.getElementById("root")?.outerHTML.slice(0, 200),
+        base: document.querySelector("head > base")?.getAttribute("href"),
+        scripts: [...document.scripts].map((script) => script.src),
+      }))
+      .catch(() => null);
+    problems.push(`anonymous state: ${JSON.stringify(state)}`);
   }
   await anonymous.close();
 
@@ -75,6 +91,16 @@ try {
     problems.push(`authenticated url: ${page.url()}`);
     const body = await page.evaluate(() => document.body.innerText).catch(() => "");
     problems.push(`authenticated body: ${body.slice(0, 500)}`);
+    const html = await page.content().catch(() => "");
+    problems.push(`authenticated html: ${html.slice(0, 800)}`);
+    const state = await page
+      .evaluate(() => ({
+        root: document.getElementById("root")?.outerHTML.slice(0, 200),
+        base: document.querySelector("head > base")?.getAttribute("href"),
+        scripts: [...document.scripts].map((script) => script.src),
+      }))
+      .catch(() => null);
+    problems.push(`authenticated state: ${JSON.stringify(state)}`);
   }
   await context.close();
 } finally {

@@ -111,6 +111,10 @@ case "$LOGIN_URL" in
   *) fail "api login redirected to '$LOGIN_URL'" ;;
 esac
 
+curl -fsS http://localhost:8080/ | grep -q '<div id="root"' || fail "/ did not serve the SPA shell"
+curl -fsS http://localhost:8080/static/i18n/languages.json \
+  | grep -q '"languages"' || fail "the UI translation languages route is missing"
+
 # `/auth/login` (no slash) must redirect to the form without leaking the fallback's loopback origin.
 AUTH_REDIRECT=$(curl -s -o /dev/null -w '%{redirect_url}' http://localhost:8080/auth/login)
 case "$AUTH_REDIRECT" in
