@@ -1927,25 +1927,44 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(status, err.body());
             }
         };
-        // `DagRunDep`: the list answers 404 when the run does not exist, not an empty page.
-        match airflow_dags::dag_run(dag_id, run_id).await {
-            Ok(None) => {
+        let task_id = form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == "task_id")
+            .map(|(_, value)| value.into_owned());
+        // `DagRunDep`: a concrete run answers 404 when absent; `~` skips both the lookup and the
+        // filter. A run id requires a concrete dag id (`task_instances.py:709-720`).
+        if run_id != "~" {
+            if dag_id == "~" {
                 return json(
-                    StatusCode::NOT_FOUND,
-                    format!(
-                        r#"{{"detail":"DagRun with dag_id: `{dag_id}` and run_id: `{run_id}` was not found"}}"#
-                    ),
+                    StatusCode::BAD_REQUEST,
+                    r#"{"detail":"dag_id is required when dag_run_id is specified"}"#.to_string(),
                 );
             }
-            Ok(Some(_)) => {}
-            Err(err) => {
-                return json(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    crate::error::body(&err),
-                );
+            match airflow_dags::dag_run(dag_id, run_id).await {
+                Ok(None) => {
+                    return json(
+                        StatusCode::NOT_FOUND,
+                        format!(
+                            r#"{{"detail":"DagRun with dag_id: `{dag_id}` and run_id: `{run_id}` was not found"}}"#
+                        ),
+                    );
+                }
+                Ok(Some(_)) => {}
+                Err(err) => {
+                    return json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        crate::error::body(&err),
+                    );
+                }
             }
         }
-        return match airflow_dags::task_instances_for(dag_id, run_id, &list_params).await {
+        return match airflow_dags::task_instances_for(
+            dag_id,
+            run_id,
+            task_id.as_deref(),
+            &list_params,
+        )
+        .await
+        {
             Ok(instances) => json(StatusCode::OK, instances.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,

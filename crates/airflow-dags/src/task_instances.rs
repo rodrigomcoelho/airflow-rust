@@ -415,19 +415,43 @@ pub async fn by_ids(pool: &PgPool, ids: &[String]) -> Result<TaskInstanceCollect
     })
 }
 
+/// `~` is the match-all alias: omit that scope from the query. `task_id` is the one extra filter
+/// the UI sends on the task view.
+fn task_instance_scope<'a>(
+    dag_id: &'a str,
+    run_id: &'a str,
+    task_id: Option<&'a str>,
+) -> (Vec<String>, Vec<&'a str>) {
+    let mut clauses = vec!["ti.working_set".to_string()];
+    let mut binds = Vec::new();
+    for (column, value) in [
+        ("ti.dag_id", (dag_id != "~").then_some(dag_id)),
+        ("ti.run_id", (run_id != "~").then_some(run_id)),
+        ("ti.task_id", task_id),
+    ] {
+        if let Some(value) = value {
+            binds.push(value);
+            clauses.push(format!("{column} = ${}", binds.len()));
+        }
+    }
+    (clauses, binds)
+}
+
 pub async fn task_instances(
     pool: &PgPool,
     dag_id: &str,
     run_id: &str,
+    task_id: Option<&str>,
     params: &ListParams,
 ) -> Result<TaskInstanceCollection, sqlx::Error> {
-    let total_entries: i64 = sqlx::query_scalar(
-        "select count(*) from task_instance where dag_id = $1 and run_id = $2 and working_set",
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .fetch_one(pool)
-    .await?;
+    let (clauses, binds) = task_instance_scope(dag_id, run_id, task_id);
+    let where_clause = clauses.join(" and ");
+    let count_sql = format!("select count(*) from task_instance ti where {where_clause}");
+    let mut count = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql));
+    for value in &binds {
+        count = count.bind(*value);
+    }
+    let total_entries: i64 = count.fetch_one(pool).await?;
 
     let order = if params.order.is_empty() {
         "order by ti.id".to_string()
@@ -438,11 +462,15 @@ pub async fn task_instances(
     };
 
     let sql = format!(
-        "{TI_FROM} where ti.dag_id = $1 and ti.run_id = $2 and ti.working_set {order} limit $3 offset $4"
+        "{TI_FROM} where {where_clause} {order} limit ${} offset ${}",
+        binds.len() + 1,
+        binds.len() + 2
     );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(dag_id)
-        .bind(run_id)
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for value in &binds {
+        query = query.bind(*value);
+    }
+    let rows = query
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)
@@ -517,12 +545,13 @@ pub async fn task_instance(
 pub async fn task_instances_for(
     dag_id: &str,
     run_id: &str,
+    task_id: Option<&str>,
     params: &ListParams,
 ) -> Result<TaskInstanceCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    task_instances(pool, dag_id, run_id, params)
+    task_instances(pool, dag_id, run_id, task_id, params)
         .await
         .map_err(|err| err.to_string())
 }
@@ -544,6 +573,19 @@ pub async fn dag_task_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_scope_drops_the_dag_and_run_filters() {
+        let (clauses, binds) = task_instance_scope("~", "~", None);
+        assert_eq!(clauses, vec!["ti.working_set"]);
+        assert!(binds.is_empty());
+
+        let (clauses, binds) = task_instance_scope("canary", "~", Some("consume"));
+        assert!(clauses.iter().any(|clause| clause == "ti.dag_id = $1"));
+        assert!(!clauses.iter().any(|clause| clause.starts_with("ti.run_id")));
+        assert!(clauses.iter().any(|clause| clause == "ti.task_id = $2"));
+        assert_eq!(binds, vec!["canary", "consume"]);
+    }
 
     #[test]
     fn order_allow_list() {
