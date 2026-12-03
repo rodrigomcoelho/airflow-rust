@@ -128,6 +128,9 @@ jobs:
             tags+=(-t "$IMAGE:latest")
           fi
 
+          # A single manifest-list source is copied byte for byte, so every new
+          # tag keeps DIGEST and with it the cosign signature and the
+          # SBOM/provenance attestations. The loop below proves the digest.
           docker buildx imagetools create "${tags[@]}" "$IMAGE@$DIGEST"
 
           promoted=("$VERSION" "$major.$minor")
