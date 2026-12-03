@@ -191,15 +191,27 @@ fn run_from_row(row: &sqlx::postgres::PgRow) -> Result<DagRun, sqlx::Error> {
     })
 }
 
+/// `~` is the match-all alias: omit the dag filter.
+fn dag_filter(dag_id: &str) -> Option<&str> {
+    (dag_id != "~").then_some(dag_id)
+}
+
 pub async fn runs(
     pool: &PgPool,
     dag_id: &str,
     params: &ListParams,
 ) -> Result<DagRunCollection, sqlx::Error> {
-    let total_entries: i64 = sqlx::query_scalar("select count(*) from dag_run where dag_id = $1")
-        .bind(dag_id)
-        .fetch_one(pool)
-        .await?;
+    let filter = dag_filter(dag_id);
+    let count_sql = if filter.is_some() {
+        "select count(*) from dag_run where dag_id = $1"
+    } else {
+        "select count(*) from dag_run"
+    };
+    let mut count = sqlx::query_scalar(count_sql);
+    if let Some(dag_id) = filter {
+        count = count.bind(dag_id);
+    }
+    let total_entries: i64 = count.fetch_one(pool).await?;
 
     let order = if params.order.is_empty() {
         "order by dr.id".to_string()
@@ -207,6 +219,13 @@ pub async fn runs(
         format!("order by {}", order_clause(params))
     };
 
+    let where_clause = if filter.is_some() {
+        "where dr.dag_id = $1"
+    } else {
+        ""
+    };
+    let limit_at = usize::from(filter.is_some()) + 1;
+    let offset_at = limit_at + 1;
     let sql = format!(
         r#"
         select dr.run_id, dr.dag_id, dr.logical_date, dr.queued_at, dr.start_date, dr.end_date,
@@ -218,13 +237,16 @@ pub async fn runs(
         from dag_run dr
         join dag d on d.dag_id = dr.dag_id
         left join dag_run_note n on n.dag_run_id = dr.id
-        where dr.dag_id = $1
+        {where_clause}
         {order}
-        limit $2 offset $3
+        limit ${limit_at} offset ${offset_at}
         "#
     );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(dag_id)
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    if let Some(dag_id) = filter {
+        query = query.bind(dag_id);
+    }
+    let rows = query
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)
@@ -235,7 +257,7 @@ pub async fn runs(
     let mut dag_runs = Vec::with_capacity(rows.len());
     for row in &rows {
         let mut run = run_from_row(row)?;
-        run.dag_versions = versions_for(pool, dag_id, &run.dag_run_id).await?;
+        run.dag_versions = versions_for(pool, &run.dag_id, &run.dag_run_id).await?;
         dag_runs.push(run);
     }
 
@@ -421,6 +443,12 @@ pub async fn wait_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_runs_drop_the_dag_filter() {
+        assert_eq!(dag_filter("canary"), Some("canary"));
+        assert_eq!(dag_filter("~"), None);
+    }
 
     #[test]
     fn order_allow_list_and_alias() {

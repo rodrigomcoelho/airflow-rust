@@ -513,12 +513,13 @@ async fn route_15(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
-        "GET /api/v2/dags/{dag_id}/dagRuns",
-        path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path()),
-        req,
-    )
-    .await
+    let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
+    if params.get("dag_id").map(String::as_str) == Some("~")
+        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagRuns", params, req).await
 }
 
 async fn route_16(State(original): State<Original>, req: Request) -> Response {
