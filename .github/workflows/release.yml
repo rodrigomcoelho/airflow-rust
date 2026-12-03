@@ -30,6 +30,7 @@ jobs:
       packages: write
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       IMAGE: ghcr.io/rodrigomcoelho/airflow-rust
       TAG: ${{ inputs.tag }}
     steps:
