@@ -177,12 +177,17 @@ As imagens são publicadas para linux/amd64 e linux/arm64 em
 | `sha-<short>` | build de desenvolvimento de um commit |
 
 Release candidates são anunciadas como pré-releases do GitHub com um compose fixado na imagem da RC
-e `SHA256SUMS`. Teste uma com:
+e `SHA256SUMS`. Teste uma em um diretório com o `.env` do início rápido:
 
 ```bash
-docker pull ghcr.io/rodrigomcoelho/airflow-rust:0.1.0-rc.1
-AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:0.1.0-rc.1 docker compose up -d
+curl -Lfo docker-compose.yaml \
+  https://github.com/rodrigomcoelho/airflow-rust/releases/download/v0.1.0-rc.1/docker-compose.yaml
+docker compose up airflow-init
+docker compose up -d
 ```
+
+Para reaproveitar um compose existente, use
+`AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:0.1.0-rc.1`.
 
 Toda imagem de RC é assinada com cosign keyless (OIDC do GitHub) e carrega atestados de SBOM e
 proveniência do build nativo. Verifique a assinatura antes de rodar uma release:
