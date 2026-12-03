@@ -49,6 +49,27 @@ fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
     crate::dag_list::isoformat_z(value)
 }
 
+/// `~` is the match-all alias: omit that scope from the query.
+fn xcom_scope<'a>(
+    dag_id: &'a str,
+    run_id: &'a str,
+    task_id: &'a str,
+) -> (Vec<String>, Vec<&'a str>) {
+    let mut clauses = Vec::new();
+    let mut binds = Vec::new();
+    for (column, value) in [
+        ("t.dag_id", (dag_id != "~").then_some(dag_id)),
+        ("t.run_id", (run_id != "~").then_some(run_id)),
+        ("t.task_id", (task_id != "~").then_some(task_id)),
+    ] {
+        if let Some(value) = value {
+            binds.push(value);
+            clauses.push(format!("{column} = ${}", binds.len()));
+        }
+    }
+    (clauses, binds)
+}
+
 pub async fn entries(
     pool: &PgPool,
     dag_id: &str,
@@ -56,21 +77,24 @@ pub async fn entries(
     task_id: &str,
     params: &ListParams,
 ) -> Result<XcomCollection, sqlx::Error> {
-    let total_entries: i64 = sqlx::query_scalar(
-        r#"
-        select count(*)
-        from xcom_v2 x
-        join task_instance t on t.id = x.task_instance_id
-        where t.dag_id = $1 and t.run_id = $2 and t.task_id = $3
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(task_id)
-    .fetch_one(pool)
-    .await?;
+    let (clauses, binds) = xcom_scope(dag_id, run_id, task_id);
+    let where_clause = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!("where {}", clauses.join(" and "))
+    };
+    let count_sql = format!(
+        "select count(*) from xcom_v2 x join task_instance t on t.id = x.task_instance_id {where_clause}"
+    );
+    let mut count = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql));
+    for value in &binds {
+        count = count.bind(*value);
+    }
+    let total_entries: i64 = count.fetch_one(pool).await?;
 
-    let rows = sqlx::query(
+    let limit_at = binds.len() + 1;
+    let offset_at = limit_at + 1;
+    let sql = format!(
         r#"
         select x.key, x.timestamp, dr.logical_date, t.region_index as map_index, t.task_id,
                t.dag_id, t.run_id,
@@ -87,17 +111,19 @@ pub async fn entries(
         join task_instance t on t.id = x.task_instance_id
         join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id
         join dag d on d.dag_id = t.dag_id
-        where t.dag_id = $1 and t.run_id = $2 and t.task_id = $3
-        limit $4 offset $5
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(task_id)
-    .bind(params.limit)
-    .bind(params.offset)
-    .fetch_all(pool)
-    .await?;
+        {where_clause}
+        limit ${limit_at} offset ${offset_at}
+        "#
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for value in &binds {
+        query = query.bind(*value);
+    }
+    let rows = query
+        .bind(params.limit)
+        .bind(params.offset)
+        .fetch_all(pool)
+        .await?;
 
     let mut xcom_entries = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -227,6 +253,19 @@ pub async fn xcom_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_scope_drops_the_dag_run_and_task_filters() {
+        let (clauses, binds) = xcom_scope("~", "~", "~");
+        assert!(clauses.is_empty());
+        assert!(binds.is_empty());
+
+        let (clauses, binds) = xcom_scope("canary", "~", "consume");
+        assert!(clauses.iter().any(|clause| clause == "t.dag_id = $1"));
+        assert!(!clauses.iter().any(|clause| clause.starts_with("t.run_id")));
+        assert!(clauses.iter().any(|clause| clause == "t.task_id = $2"));
+        assert_eq!(binds, vec!["canary", "consume"]);
+    }
 
     #[test]
     fn envelope_key_order() {

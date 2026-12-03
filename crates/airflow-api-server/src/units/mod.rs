@@ -417,12 +417,20 @@ async fn route_9(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+        req.uri().path(),
+    );
+    // The wildcard must apply the reference's readable-Dag filter; only a global reader gets the
+    // native unfiltered page.
+    if params.get("dag_id").map(String::as_str) == Some("~")
+        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+    {
+        return original::proxy(State(original), req).await;
+    }
     airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
-        path_params(
-            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
-            req.uri().path(),
-        ),
+        params,
         req,
     )
     .await
@@ -484,12 +492,18 @@ async fn route_14(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
+        req.uri().path(),
+    );
+    if params.get("dag_id").map(String::as_str) == Some("~")
+        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+    {
+        return original::proxy(State(original), req).await;
+    }
     airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
-        path_params(
-            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
-            req.uri().path(),
-        ),
+        params,
         req,
     )
     .await
@@ -553,12 +567,13 @@ async fn route_19(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
-        "GET /api/v2/dags/{dag_id}/dagVersions",
-        path_params("/api/v2/dags/{dag_id}/dagVersions", req.uri().path()),
-        req,
-    )
-    .await
+    let params = path_params("/api/v2/dags/{dag_id}/dagVersions", req.uri().path());
+    if params.get("dag_id").map(String::as_str) == Some("~")
+        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagVersions", params, req).await
 }
 
 async fn route_20(State(original): State<Original>, req: Request) -> Response {

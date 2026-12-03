@@ -66,16 +66,27 @@ pub(crate) fn from_row(row: &sqlx::postgres::PgRow) -> Result<DagVersion, sqlx::
     })
 }
 
+/// `~` is the match-all alias: omit the dag filter.
+fn dag_filter(dag_id: &str) -> Option<&str> {
+    (dag_id != "~").then_some(dag_id)
+}
+
 pub async fn versions(
     pool: &PgPool,
     dag_id: &str,
     params: &ListParams,
 ) -> Result<DagVersionCollection, sqlx::Error> {
-    let total_entries: i64 =
-        sqlx::query_scalar("select count(*) from dag_version where dag_id = $1")
-            .bind(dag_id)
-            .fetch_one(pool)
-            .await?;
+    let filter = dag_filter(dag_id);
+    let count_sql = if filter.is_some() {
+        "select count(*) from dag_version where dag_id = $1"
+    } else {
+        "select count(*) from dag_version"
+    };
+    let mut count = sqlx::query_scalar(count_sql);
+    if let Some(dag_id) = filter {
+        count = count.bind(dag_id);
+    }
+    let total_entries: i64 = count.fetch_one(pool).await?;
 
     let order = if params.order.is_empty() {
         // No ORDER BY in the original either; the table's own order is creation order.
@@ -91,19 +102,29 @@ pub async fn versions(
         format!("order by {}", clauses.join(", "))
     };
 
+    let where_clause = if filter.is_some() {
+        "where v.dag_id = $1"
+    } else {
+        ""
+    };
+    let limit_at = usize::from(filter.is_some()) + 1;
+    let offset_at = limit_at + 1;
     let sql = format!(
         r#"
         select v.id::text as id, v.version_number, v.dag_id, v.bundle_name, v.bundle_version,
                v.created_at, coalesce(d.dag_display_name, d.dag_id) as dag_display_name
         from dag_version v
         join dag d on d.dag_id = v.dag_id
-        where v.dag_id = $1
+        {where_clause}
         {order}
-        limit $2 offset $3
+        limit ${limit_at} offset ${offset_at}
         "#
     );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(dag_id)
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    if let Some(dag_id) = filter {
+        query = query.bind(dag_id);
+    }
+    let rows = query
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)
@@ -167,6 +188,12 @@ pub async fn dag_version(dag_id: &str, version_number: i32) -> Result<Option<Dag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_versions_drop_the_dag_filter() {
+        assert_eq!(dag_filter("canary"), Some("canary"));
+        assert_eq!(dag_filter("~"), None);
+    }
 
     #[test]
     fn order_allow_list_is_the_route_s_own() {
