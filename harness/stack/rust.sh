@@ -8,7 +8,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 ORIGINAL="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
-RUST="docker compose -p airflow-rust -f compose.rust.yaml"
+RUST="docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml"
 BASE="http://localhost:8080"
 TOKEN="$(cat rust/.dev-token)"
 
