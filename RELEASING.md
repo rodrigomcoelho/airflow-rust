@@ -198,15 +198,37 @@ tree, quickstart, signature and digest checks.
 - **Permissions.** Workflows default to `contents: read`; `packages: write` is limited to the image
   and signing jobs, `id-token: write` only to the RC signing job, and `contents: write` only to the
   release PR, RC and promotion jobs.
-- **Concurrency.** `release-please`, `release-candidate` and `release` use fixed groups with
-  `cancel-in-progress: false`, so two release runs cannot race.
+- **Concurrency.** `release-please` has its own fixed group; release candidates and releases share
+  `release-flow`, both with `cancel-in-progress: false`, so two RCs or two releases cannot race and a
+  new RC cannot run in the middle of a promotion.
 - **No visible commits.** release-please only opens a release PR when there is a commit in a visible
   changelog section (`feat`, `fix`, `perf`, `refactor`, `docs`, `ci`, `chore`). `build`, `test` and
-  `style` are hidden.
+  `style` are hidden. Dependabot writes `chore(deps)`, which release-please parses as `chore`; that
+  section is named **Dependencies**.
+- **Image labels.** RC images carry the target stable version in `org.opencontainers.image.version`
+  (`0.1.0`) and the RC tag in `org.opencontainers.image.ref.name` (`0.1.0-rc.1`). That way the
+  promoted stable image keeps the correct version label without a rebuild.
 - **First release.** `.release-please-manifest.json` starts empty and `initial-version` is `0.1.0`,
   so the first release PR is `0.1.0` even though the workspace already carries that version.
 - **Failed RC.** The git tag is only created after the image, signature and quickstart pass. If an
   earlier step fails, rerun the workflow with the same RC number (or leave it empty).
+
+## Troubleshooting
+
+- **Promotion fails with a tree mismatch.** The tested tree is not the released tree. If the release
+  PR is still open, do not merge it: run the RC workflow again on the current PR head. If the PR was
+  already merged, release-please already created `vX.Y.Z`; the stable image tags were not moved.
+  Do not advertise that release. Cut the next patch from `main` and release it with its own RC, or
+  delete the untested GitHub release and tag explicitly before retrying the same version.
+- **Promotion fails on the signature.** The identity is
+  `release-candidate.yml@refs/heads/main`; an RC dispatched from another branch or tag is rejected.
+  Re-cut the RC from `main`.
+- **The RC workflow cannot find a release PR.** release-please only opens one when there is a
+  visible commit since the last release. Merge a `feat`, `fix`, `perf`, `refactor`, `docs`, `ci` or
+  `chore` commit, or wait for the next feature.
+- **An RC failed before the tag was created.** Rerun the workflow with the same RC number (leave the
+  input empty); the image tag is overwritten with the same tree. If the release PR changed, the
+  empty input also picks the next number because the failed run did not create a tag.
 
 ## Local validation
 
