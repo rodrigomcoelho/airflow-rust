@@ -41,7 +41,7 @@ jobs:
       - name: Run the tutorial
         env:
           QUICKSTART_DIR: ${{ runner.temp }}/quickstart
-        run: sh scripts/quickstart.sh
+        run: bash scripts/quickstart.sh
 
       - name: Verify the pushed commit tag
         if: github.event_name == 'push'
