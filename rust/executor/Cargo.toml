@@ -14,7 +14,7 @@ airflow-config = { path = "../config" }
 airflow-db = { path = "../db" }
 base64 = "0.22"
 chrono = "0.4"
-jsonwebtoken = "9"
+jsonwebtoken = "10"
 redis = { version = "0.32", default-features = false, features = ["tokio-comp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
