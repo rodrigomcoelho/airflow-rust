@@ -7,7 +7,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 BASE="${1:-http://localhost:8080}"
-TOKEN="${2:-$(cat rust/.dev-token)}"
+TOKEN="${2:-$(cat .dev-token)}"
 COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
 HOME_DIR="$(mktemp -d)"
 
@@ -27,7 +27,7 @@ done
   AIRFLOW__CORE__EXECUTION_API_SERVER_URL="http://localhost:18093/execution/" \
   RUST_WORKER_PYTHON="$PWD/.venv/bin/python" \
   RUST_WORKER_EXECUTION_URL="http://localhost:18093/execution/" \
-  rust/worker/target/debug/airflow-worker > /tmp/worker-local.log 2>&1 &)
+  target/debug/airflow-worker > /tmp/worker-local.log 2>&1 &)
 cleanup() {
   pkill -f "target/debug/airflow-worker" 2>/dev/null || true
   pkill -f airflow-execution 2>/dev/null || true

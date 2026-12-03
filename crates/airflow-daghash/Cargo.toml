@@ -1,0 +1,18 @@
+[package]
+name = "airflow-daghash"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The serialized DAG hash the dag-processor stores and compares"
+
+[lib]
+name = "airflow_daghash"
+path = "src/lib.rs"
+
+[dependencies]
+# `preserve_order`: the canonical form is built by inserting keys in sorted order.
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+md-5 = { workspace = true }

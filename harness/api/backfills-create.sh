@@ -29,7 +29,7 @@ trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
 $COMPOSE stop airflow-scheduler >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 
 call() {
   local label="$1" method="$2" path="$3" body="${4:-}"

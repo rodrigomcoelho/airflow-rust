@@ -24,7 +24,7 @@ cleanup() { pkill -f "run-original-stack" 2>/dev/null || true; }
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 psql_q "update dag set is_paused=false where dag_id='example_task_state_store_mapped'" >/dev/null
 # Run creation goes through the reference api-server: the mapped expansion is the scheduler's job
 # and this harness proves the read route, not our manual-run writer.

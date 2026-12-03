@@ -30,7 +30,7 @@ if [ "$MODE" = "--rust" ]; then
   done
 fi
 
-CANARY_SKIP_RESET=1 sh harness/canary/run.sh http://localhost:8080 "$(cat rust/.dev-token)" > /tmp/triggerer-canary.txt
+CANARY_SKIP_RESET=1 sh harness/canary/run.sh http://localhost:8080 "$(cat .dev-token)" > /tmp/triggerer-canary.txt
 diff /tmp/triggerer-canary.txt harness/canary/expected.txt && echo "CANARY MATCHES"
 
 # The trigger row is gone once no task is deferred; the job row is alive.

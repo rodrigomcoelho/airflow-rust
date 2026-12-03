@@ -21,7 +21,7 @@ cleanup() { pkill -f "run-original-stack" 2>/dev/null || true; }
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 post() {
   printf '### POST %s -> ' "$1"
   curl -sS -o /tmp/favorites-body.json -w '%{http_code}\n' -X POST \

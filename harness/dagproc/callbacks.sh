@@ -50,7 +50,7 @@ if [ "$MODE" = "--rust" ]; then
   RUST_DAGPROC_CHILD="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml run --rm -T --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python3.13 airflow-dag-processor /scripts/dagproc_child.py" \
   RUST_DAGPROC_WORKDIR="$WORK" \
   RUST_DAGPROC_CHILD_WORK=/work \
-    rust/dagproc/target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-callbacks.log 2>&1 || {
+    target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-callbacks.log 2>&1 || {
     tail -20 /tmp/dagproc-callbacks.log; exit 1; }
   grep -q "callback group(s)" /tmp/dagproc-callbacks.log || {
     echo "the native pass did not claim the callback" >&2; exit 1; }

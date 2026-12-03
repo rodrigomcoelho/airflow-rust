@@ -1,0 +1,23 @@
+[package]
+name = "airflow-assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Assets and asset aliases read from the metadata database"
+
+[lib]
+name = "airflow_assets"
+path = "src/lib.rs"
+
+[dependencies]
+airflow-config = { workspace = true }
+airflow-daghash = { workspace = true }
+airflow-db = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }
+# `preserve_order`: `extra` is re-serialised from the JSON document and keeps its key order.
+serde_json = { workspace = true, features = ["preserve_order"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }

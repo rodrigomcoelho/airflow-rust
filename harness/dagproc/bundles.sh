@@ -26,9 +26,9 @@ psql_q "select json_agg(json_build_object('name', name, 'active', active, 'signe
 $COMPOSE exec -T postgres psql -U airflow -d postgres -X -q -v ON_ERROR_STOP=1 \
   -c "drop database if exists bundle_check" -c "create database bundle_check owner airflow" < /dev/null >/dev/null 2>&1
 AIRFLOW__DATABASE__SQL_ALCHEMY_CONN='postgresql+psycopg://airflow:airflow@localhost:15432/bundle_check' \
-  rust/app/target/debug/airflow db migrate > /tmp/bundle-migrate.log
+  target/debug/airflow db migrate > /tmp/bundle-migrate.log
 DAGBUNDLE_DSN='postgresql://airflow:airflow@localhost:15432/bundle_check' BUNDLE_SPECS="$WORK/bundles.json" \
-  cargo test --manifest-path rust/bundle/Cargo.toml --test sync_golden -- --ignored --nocapture \
+  cargo test --manifest-path crates/airflow-bundle/Cargo.toml --test sync_golden -- --ignored --nocapture \
   > /tmp/bundle-sync.log 2>&1 || { tail -20 /tmp/bundle-sync.log; exit 1; }
 synced=$($COMPOSE exec -T postgres psql -U airflow -d bundle_check -X -q -A -t \
   -c "select json_agg(json_build_object('name', name, 'active', active, 'signed_url_template', signed_url_template, 'template_params', template_params) order by name)::text from dag_bundle where active" < /dev/null)

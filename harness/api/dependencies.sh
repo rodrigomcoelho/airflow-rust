@@ -29,7 +29,7 @@ cleanup() {
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
   -d '{"dag_run_id":"deps_1","logical_date":"2026-11-19T00:00:00Z"}' \
   "$BASE/api/v2/dags/canary/dagRuns"

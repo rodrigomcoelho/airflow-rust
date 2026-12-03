@@ -1,0 +1,17 @@
+[package]
+name = "airflow-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Configuration resolution (`airflow.cfg` + AIRFLOW__SECAO__CHAVE) and `airflow config list`"
+
+[lib]
+name = "airflow_config"
+path = "src/lib.rs"
+
+[dependencies]
+chrono = { workspace = true }
+serde_json = { workspace = true }

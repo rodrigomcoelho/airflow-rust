@@ -7,7 +7,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 BASE="${1:-http://localhost:8080}"
-TOKEN="${2:-$(cat rust/.dev-token)}"
+TOKEN="${2:-$(cat .dev-token)}"
 COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
 
 sh scripts/db-reset.sh >/dev/null
@@ -26,7 +26,7 @@ for _ in $(seq 1 30); do
 done
 (sh scripts/run-rust-scheduler.sh > /tmp/all-native-scheduler.log 2>&1 &)
 (RUST_WORKER_EXECUTION_URL="http://host.docker.internal:18093/execution/" \
-  rust/worker/target/debug/airflow-worker > /tmp/all-native-worker.log 2>&1 &)
+  target/debug/airflow-worker > /tmp/all-native-worker.log 2>&1 &)
 (sh scripts/run-rust-triggerer.sh > /tmp/all-native-triggerer.log 2>&1 &)
 
 cleanup() {

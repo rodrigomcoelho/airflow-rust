@@ -42,7 +42,7 @@ if [ "$MODE" = "--rust" ]; then
   RUST_DAGPROC_CHILD="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml run --rm -T --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
   RUST_DAGPROC_WORKDIR="$WORK" \
   RUST_DAGPROC_CHILD_WORK=/work \
-    rust/dagproc/target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-priority.log 2>&1 || {
+    target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-priority.log 2>&1 || {
     tail -20 /tmp/dagproc-priority.log; exit 1; }
   grep -q "priority file(s)" /tmp/dagproc-priority.log || {
     echo "the native pass did not parse the priority file" >&2; exit 1; }

@@ -1,0 +1,31 @@
+[package]
+name = "airflow-scheduler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Native scheduler: job row, run/TI state machine and Celery dispatch"
+
+[lib]
+name = "airflow_scheduler"
+path = "src/lib.rs"
+
+[[bin]]
+name = "airflow-scheduler"
+path = "src/main.rs"
+
+[dependencies]
+airflow-config = { workspace = true }
+airflow-db = { workspace = true }
+airflow-executor = { workspace = true }
+airflow-fernet = { workspace = true }
+airflow-readiness = { workspace = true }
+airflow-timetable = { workspace = true }
+airflow-dags = { workspace = true }
+chrono = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
+uuid = { workspace = true, features = ["v4"] }

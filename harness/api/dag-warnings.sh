@@ -28,7 +28,7 @@ for _ in $(seq 1 90); do
   [ "$(psql_q "select count(*) from dag_warning")" -ge 2 ] && break
   sleep 2
 done
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 hit() {
   printf '### %s\n' "$1"
   curl -sS -o /tmp/warnings-body.json -w 'status=%{http_code}\n' \

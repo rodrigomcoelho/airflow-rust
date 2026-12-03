@@ -28,7 +28,7 @@ cleanup() {
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 for _ in $(seq 1 60); do
   [ "$(psql_q "select count(*) from dag where dag_id='canary'")" = "1" ] && break
   sleep 2

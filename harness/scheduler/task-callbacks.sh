@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
 BASE="http://localhost:8080"
-TOKEN="$(cat rust/.dev-token)"
+TOKEN="$(cat .dev-token)"
 WORK=""
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 cleanup() {
@@ -47,7 +47,7 @@ if [ "$MODE" = "--rust" ]; then
   done
   (sh scripts/run-rust-scheduler.sh > /tmp/task-callback-scheduler.log 2>&1 &)
   (RUST_WORKER_EXECUTION_URL="http://host.docker.internal:18093/execution/" \
-    rust/worker/target/debug/airflow-worker > /tmp/task-callback-worker.log 2>&1 &)
+    target/debug/airflow-worker > /tmp/task-callback-worker.log 2>&1 &)
   (sh scripts/run-rust-triggerer.sh > /tmp/task-callback-triggerer.log 2>&1 &)
   sleep 3
 fi
@@ -87,7 +87,7 @@ if [ "$MODE" = "--rust" ]; then
   (RUST_DAGPROC_CHILD="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml run --rm -T --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python3.13 airflow-dag-processor /scripts/dagproc_child.py" \
     RUST_DAGPROC_WORKDIR="$WORK" \
     RUST_DAGPROC_CHILD_WORK=/work \
-    rust/dagproc/target/debug/airflow-dagproc --num-runs 1 > /tmp/task-callback-dagproc.log 2>&1 &)
+    target/debug/airflow-dagproc --num-runs 1 > /tmp/task-callback-dagproc.log 2>&1 &)
 fi
 
 for _ in $(seq 1 120); do

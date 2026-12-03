@@ -6,7 +6,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
 HOME_DIR="$(mktemp -d)"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
@@ -45,7 +45,7 @@ if [ "$MODE" = "--rust" ]; then
     AIRFLOW__LOGGING__BASE_LOG_FOLDER="$HOME_DIR/logs" \
     RUST_WORKER_PYTHON="$PWD/.venv/bin/python" \
     RUST_WORKER_EXECUTION_URL="http://localhost:18093/execution/" \
-    rust/worker/target/debug/airflow-worker > /tmp/hitl-worker.log 2>&1 &)
+    target/debug/airflow-worker > /tmp/hitl-worker.log 2>&1 &)
   sleep 3
 fi
 

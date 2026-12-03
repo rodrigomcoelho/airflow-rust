@@ -27,7 +27,7 @@ sh scripts/run-original-cli.sh users create --username plugin_viewer --firstname
 VIEWER=$(curl -sS -X POST -H 'Content-Type: application/json' \
   -d '{"username":"plugin_viewer","password":"pluginpw"}' "$BASE/auth/token" \
   | .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 
 call() {
   local label="$1" path="$2" token="${3:-$REST}"

@@ -24,7 +24,7 @@ cleanup() { pkill -f "run-original-stack" 2>/dev/null || true; }
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 for _ in $(seq 1 60); do
   ASSET=$(psql_q "select id from asset order by id limit 1")
   [ -n "$ASSET" ] && break

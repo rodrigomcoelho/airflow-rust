@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate rust/config/assets from the pinned reference.
+"""Generate crates/airflow-config/assets from the pinned reference.
 
 - options.txt: the known option inventory, exactly as `airflow config list` prints it with values
   hidden. It is a schema artifact: which sections and keys exist is fixed by the provider set the

@@ -30,7 +30,7 @@ trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
 rm -f dags/deadlines_probe.py
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 cp harness/api/fixtures/deadlines_probe.py dags/deadlines_probe.py
 for _ in $(seq 1 60); do
   $COMPOSE exec -T airflow-dag-processor airflow dags reserialize >/dev/null 2>&1 || true

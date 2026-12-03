@@ -24,7 +24,7 @@ cleanup() { pkill -f "run-original-stack" 2>/dev/null || true; }
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 for _ in $(seq 1 60); do
   [ "$(psql_q "select count(*) from task_outlet_asset_reference")" -gt 0 ] && break
   sleep 1

@@ -1,0 +1,24 @@
+[package]
+name = "airflow-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Celery worker: consume execute_workload and hand it to the Python bridge"
+
+[lib]
+name = "airflow_worker"
+path = "src/lib.rs"
+
+[dependencies]
+airflow-executor = { workspace = true }
+base64 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+redis = { workspace = true }
+
+[[bin]]
+name = "airflow-worker"
+path = "src/bin/airflow-worker.rs"

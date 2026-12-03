@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build rust/inputs/http.jsonl: the curated corpus for app record --http.
+"""Build harness/fixtures/rust/inputs/http.jsonl: the curated corpus for app record --http.
 
 Read-only on purpose: layer A (this corpus) never mutates the stack, so it can run on a warm
 stack without --db-reset. Auth uses a dev-only token with exp=2100 signed with the .env
@@ -9,7 +9,7 @@ import json
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOKEN = (ROOT / "rust" / ".dev-token").read_text().strip()
+TOKEN = (ROOT / ".dev-token").read_text().strip()
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 DAG = "example_bash_operator"
 
@@ -59,7 +59,7 @@ CASES = [
     ("HEAD", "/api/v2/version", {}),                         # method not allowed
 ]
 
-out = ROOT / "rust" / "inputs" / "http.jsonl"
+out = ROOT / "harness" / "fixtures" / "rust" / "inputs" / "http.jsonl"
 out.parent.mkdir(parents=True, exist_ok=True)
 with out.open("w") as f:
     for method, path, headers in CASES:

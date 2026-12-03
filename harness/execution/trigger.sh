@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 
 BASE="${1:-http://localhost:8080}"
 NATIVE="${2:-http://localhost:18093}"
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 SECRET="${AIRFLOW__API_AUTH__JWT_SECRET:-rust-airflow-dev-jwt-secret-1f4b8c2e}"
 COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
 WORK="$(pwd)/harness/execution"

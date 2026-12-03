@@ -1,0 +1,24 @@
+[package]
+name = "airflow-conn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Pools, Variables and Connections read from the metadata database"
+
+[lib]
+name = "airflow_conn"
+path = "src/lib.rs"
+
+[dependencies]
+airflow-config = { workspace = true }
+airflow-db = { workspace = true }
+airflow-fernet = { workspace = true }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+serde = { workspace = true }
+# `preserve_order`: the original re-serialises `extra` and JSON variable values with
+# `json.dumps`, which keeps the document's key order (connections.py:120, variables.py:49).
+serde_json = { workspace = true, features = ["preserve_order"] }
+chrono = { workspace = true }

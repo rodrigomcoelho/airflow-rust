@@ -10,7 +10,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 BASE="${1:-http://localhost:8080}"
-TOKEN="${2:-$(cat rust/.dev-token)}"
+TOKEN="${2:-$(cat .dev-token)}"
 COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
 
 api() { curl -sS -m 30 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$@"; }

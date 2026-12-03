@@ -22,4 +22,4 @@ if [ -z "${RUST_API_METADATA_CHILD:-}" ]; then
   export RUST_API_METADATA_CHILD="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml exec -T airflow-apiserver python3 -c \"import base64;exec(base64.b64decode('$metadata_b64'))\""
 fi
 export AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="${AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:-postgresql+psycopg://airflow:airflow@localhost:15432/airflow}"
-exec rust/app/target/debug/run-original-stack
+exec target/debug/run-original-stack

@@ -1,0 +1,24 @@
+[package]
+name = "airflow-triggerer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Native triggerer: TriggererJob row, trigger assignment and Python trigger children"
+
+[lib]
+name = "airflow_triggerer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "airflow-triggerer"
+path = "src/main.rs"
+
+[dependencies]
+airflow-config = { workspace = true }
+airflow-db = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "process", "io-util", "sync", "signal"] }

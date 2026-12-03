@@ -41,7 +41,7 @@ done
 }
 
 $COMPOSE stop airflow-scheduler >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
   -d '{"dag_run_id":"group_1","logical_date":"2026-11-23T00:00:00Z"}' \
   "$BASE/api/v2/dags/task_group_probe/dagRuns"

@@ -31,7 +31,7 @@ done
   exit 1
 }
 $COMPOSE stop airflow-triggerer >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 
 if [ "$MODE" = "--rust" ]; then
   pkill -f "run-original-stack" 2>/dev/null || true

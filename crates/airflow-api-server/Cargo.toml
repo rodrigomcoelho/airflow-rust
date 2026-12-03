@@ -1,0 +1,39 @@
+[package]
+name = "airflow-api-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The API server front door: Rust owns the server, the original answers what is not ported yet"
+
+[[bin]]
+name = "run-original-stack"
+path = "src/main.rs"
+
+[[bin]]
+name = "airflow"
+path = "src/bin/airflow.rs"
+
+[dependencies]
+axum = { workspace = true }
+futures-core = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+chrono = { workspace = true }
+form_urlencoded = { workspace = true }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+airflow-version = { workspace = true }
+airflow-db = { workspace = true }
+airflow-fab = { workspace = true }
+airflow-auth = { workspace = true }
+airflow-cli-dags = { workspace = true }
+airflow-conn = { workspace = true }
+airflow-ops = { workspace = true }
+airflow-config = { workspace = true }
+airflow-dags = { workspace = true }
+airflow-scheduler = { workspace = true }
+airflow-triggerer = { workspace = true }
+airflow-assets = { workspace = true }

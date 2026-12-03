@@ -1,0 +1,26 @@
+[package]
+name = "airflow-executor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Workload JWT, Celery `execute_workload` frames and `celery_taskmeta` polling"
+
+[lib]
+name = "airflow_executor"
+path = "src/lib.rs"
+
+[dependencies]
+airflow-config = { workspace = true }
+airflow-db = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+jsonwebtoken = { workspace = true }
+redis = { workspace = true, features = ["tokio-comp"] }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+uuid = { workspace = true, features = ["v4"] }
