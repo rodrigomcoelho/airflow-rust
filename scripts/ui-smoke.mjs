@@ -57,7 +57,7 @@ try {
     // The user path: fill the real FAB form and submit; FAB answers 302 back to next.
     await login.fill('form[name="login"] input[name="username"]', "airflow");
     await login.fill('form[name="login"] input[name="password"]', "airflow");
-    await login.click('form[name="login"] button[type="submit"]');
+    await login.click('form[name="login"] input[type="submit"]');
     await login.waitForURL((url) => !url.pathname.startsWith("/auth/login"), { timeout: 60_000 });
     await login.waitForFunction(
       () => (document.getElementById("root")?.children.length ?? 0) > 0,
