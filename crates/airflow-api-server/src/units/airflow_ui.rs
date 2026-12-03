@@ -130,6 +130,13 @@ pub async fn static_file(dist: &str, raw: &str) -> Response {
     }
 }
 
+/// `core_api/app.py:init_ui_translation_views` registers these before the static mount:
+/// `languages.json` always, and the merged plugin locale files when a plugin contributes. The
+/// dist alone cannot answer them, so the fallback keeps them.
+fn dynamic_translation_path(path: &str) -> bool {
+    path == "i18n/languages.json" || path.starts_with("i18n/locales/")
+}
+
 /// Proxies when no dist is configured, otherwise answers from it.
 pub async fn ui_or_proxy(original: Original, req: axum::extract::Request) -> Response {
     match dist() {
@@ -143,6 +150,9 @@ pub async fn static_or_proxy(
     path: String,
     req: axum::extract::Request,
 ) -> Response {
+    if dynamic_translation_path(&path) {
+        return crate::original::proxy(axum::extract::State(original), req).await;
+    }
     match dist() {
         Some(dist) => static_file(&dist, &path).await,
         None => crate::original::proxy(axum::extract::State(original), req).await,
@@ -152,6 +162,14 @@ pub async fn static_or_proxy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translation_routes_stay_on_the_fallback() {
+        assert!(dynamic_translation_path("i18n/languages.json"));
+        assert!(dynamic_translation_path("i18n/locales/pt-BR/common.json"));
+        assert!(!dynamic_translation_path("assets/index-abc.js"));
+        assert!(!dynamic_translation_path("pin_32.png"));
+    }
 
     #[test]
     fn paths_stay_inside_the_dist() {

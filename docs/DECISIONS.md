@@ -1069,8 +1069,11 @@ extensão) a partir de `RUST_UI_DIST`; sem a variável, as rotas continuam no pr
 renderizado em Rust (base `/` ou o path de `[api] base_url`, loop de preload vazio — não há
 plugin React no stack) e o caminho é validado contra `..`, `\` e segmentos vazios antes do join.
 Consequences: `harness/api/ui.sh` copia o dist do container com `docker cp` e compara shell, ícone,
-bundle, 404 e fallback: 7 linhas idênticas, incluindo o sha256 do bundle de 6,4 MB. Fica aberto:
-bundles de React de plugin no preload e o `index.html` de dev mode.
+bundle, 404 e fallback: 7 linhas idênticas, incluindo o sha256 do bundle de 6,4 MB.
+`/static/i18n/languages.json` e `/static/i18n/locales/*` ficam no fallback: o upstream registra
+essas rotas dinâmicas (plugins) antes do mount estático, e o dist não contém `languages.json`; sem
+elas o i18next não inicializa e o `#root` do React fica vazio. Fica aberto: bundles de React de
+plugin no preload e o `index.html` de dev mode.
 
 ## ADR-066: `dagWarnings` e favoritos nativos
 
