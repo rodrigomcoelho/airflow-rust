@@ -35,13 +35,20 @@ try {
   const anonymous = await browser.newContext();
   const login = await anonymous.newPage();
   watch(login, { allowUnauthorized: true });
-  await login.goto(`${base}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-  await login.locator("#loginbox").waitFor({ timeout: 60_000 });
-  await login.locator('form[name="login"] input[name="username"]').waitFor({ timeout: 10_000 });
-  if (!login.url().includes("/auth/login")) {
-    problems.push(`unauthenticated / ended on ${login.url()}`);
+  try {
+    await login.goto(`${base}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await login.locator("#loginbox").waitFor({ timeout: 60_000 });
+    await login.locator('form[name="login"] input[name="username"]').waitFor({ timeout: 10_000 });
+    if (!login.url().includes("/auth/login")) {
+      problems.push(`unauthenticated / ended on ${login.url()}`);
+    }
+    console.log(`login page: ${login.url()}`);
+  } catch (error) {
+    problems.push(`anonymous flow: ${error.message}`);
+    problems.push(`anonymous url: ${login.url()}`);
+    const body = await login.evaluate(() => document.body.innerText).catch(() => "");
+    problems.push(`anonymous body: ${body.slice(0, 500)}`);
   }
-  console.log(`login page: ${login.url()}`);
   await anonymous.close();
 
   // Authenticated: React must render (`#root` non-empty) and show the canary DAG.
@@ -51,17 +58,24 @@ try {
   ]);
   const page = await context.newPage();
   watch(page);
-  await page.goto(`${base}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-  await page.waitForFunction(
-    () => (document.getElementById("root")?.children.length ?? 0) > 0,
-    null,
-    { timeout: 90_000 },
-  );
-  await page.waitForFunction(() => document.body.innerText.includes("canary"), null, {
-    timeout: 90_000,
-  });
-  const children = await page.evaluate(() => document.getElementById("root")?.children.length ?? 0);
-  console.log(`authenticated page: root children=${children}, url=${page.url()}`);
+  try {
+    await page.goto(`${base}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await page.waitForFunction(
+      () => (document.getElementById("root")?.children.length ?? 0) > 0,
+      null,
+      { timeout: 90_000 },
+    );
+    await page.waitForFunction(() => document.body.innerText.includes("canary"), null, {
+      timeout: 90_000,
+    });
+    const children = await page.evaluate(() => document.getElementById("root")?.children.length ?? 0);
+    console.log(`authenticated page: root children=${children}, url=${page.url()}`);
+  } catch (error) {
+    problems.push(`authenticated flow: ${error.message}`);
+    problems.push(`authenticated url: ${page.url()}`);
+    const body = await page.evaluate(() => document.body.innerText).catch(() => "");
+    problems.push(`authenticated body: ${body.slice(0, 500)}`);
+  }
   await context.close();
 } finally {
   await browser.close();
