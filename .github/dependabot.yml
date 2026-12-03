@@ -1,0 +1,12 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories:
+      - "/rust/*"
+    schedule:
+      interval: weekly
+    # Security updates only; version-update PRs stay off.
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: "chore"
+      include: scope
