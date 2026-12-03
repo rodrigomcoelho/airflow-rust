@@ -3,16 +3,15 @@
 # environment of the 3.4.0 image stays for the DAG parser, the worker bridge, the triggerer child
 # and the Celery healthcheck.
 #
-#   docker compose -p airflow-rust -f compose.rust.yaml up -d --build
+#   docker compose -p airflow-rust -f compose.rust.yaml up -d
+#
+# Local build from a checkout: add `-f compose.build.yaml` and `--build`.
 #
 # It uses the same host port 8080 as the reference stack: stop that one first.
 ---
 x-rust-common:
   &rust-common
-  build:
-    context: .
-    dockerfile: Dockerfile
-  image: rust-airflow:3.4.0
+  image: ${AIRFLOW_IMAGE_NAME:-ghcr.io/rodrigomcoelho/airflow-rust:latest}
   env_file:
     - ${ENV_FILE_PATH:-.env}
   environment:
@@ -24,7 +23,7 @@ x-rust-common:
     AIRFLOW__CELERY__BROKER_URL: redis://:@redis:6379/0
     AIRFLOW__CORE__FERNET_KEY: ${FERNET_KEY}
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
-    AIRFLOW__CORE__LOAD_EXAMPLES: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: ${AIRFLOW__CORE__LOAD_EXAMPLES:-true}
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:?set AIRFLOW__API_AUTH__JWT_SECRET in .env (openssl rand -hex 32)}
     AIRFLOW__API_AUTH__JWT_ISSUER: ${AIRFLOW__API_AUTH__JWT_ISSUER:-airflow}
@@ -184,11 +183,12 @@ services:
   airflow-init:
     <<: *rust-common
     entrypoint: ["/bin/bash", "-c"]
-    # `db migrate` then the admin user; a second `up` hits the duplicate user, which the reference
-    # entrypoint also tolerates.
+    # Seeds config/airflow.cfg with the 3.4.0 Python CLI, then `db migrate` and the admin user; a
+    # second `up` hits the duplicate user, which the reference entrypoint also tolerates.
     command:
       - |
         set -e
+        python3.13 -m airflow config list >/dev/null
         airflow db migrate
         airflow users create --username "${_AIRFLOW_WWW_USER_USERNAME:-airflow}" \
           --firstname Airflow --lastname Admin --email admin@example.com \
