@@ -2,7 +2,7 @@ name: Quick start
 
 on:
   push:
-    branches: [main, docs/quickstart-tutorial]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
