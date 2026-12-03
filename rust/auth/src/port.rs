@@ -23,6 +23,8 @@ pub struct Claims {
     #[serde(default)]
     pub aud: Option<serde_json::Value>,
     #[serde(default)]
+    pub jti: Option<String>,
+    #[serde(default)]
     pub scope: Option<String>,
 }
 
@@ -74,10 +76,16 @@ struct LoginClaims<'a> {
     jti: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     iss: Option<String>,
-    aud: &'static str,
+    aud: &'a str,
     nbf: i64,
     exp: i64,
     iat: i64,
+}
+
+fn configured_audience(default: &str) -> String {
+    airflow_config::get("api_auth", "jwt_audience")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| default.to_string())
 }
 
 /// `FabAuthManager.generate_jwt` (`base_auth_manager.py:189-200`): HS512 with
@@ -92,16 +100,16 @@ pub fn login_token(sub: &str, now: i64) -> Result<String, AuthError> {
 
 /// `/ui/auth/token` picks the CLI TTL for `token_type=cli` (`routes/public/auth.py:80-95`).
 pub fn login_token_with_ttl(sub: &str, now: i64, ttl: i64) -> Result<String, AuthError> {
-    let secret = airflow_config::get("api_auth", "jwt_secret")
-        .filter(|value| !value.is_empty())
-        .ok_or(AuthError::MissingSecret)?;
+    let secret =
+        airflow_config::secret("api_auth", "jwt_secret").ok_or(AuthError::MissingSecret)?;
+    let audience = configured_audience(DEFAULT_AUDIENCE);
     let mut header = jsonwebtoken::Header::new(Algorithm::HS512);
     header.kid = Some("not-used".to_string());
     let claims = LoginClaims {
         sub,
         jti: uuid::Uuid::new_v4().simple().to_string(),
         iss: airflow_config::get("api_auth", "jwt_issuer"),
-        aud: DEFAULT_AUDIENCE,
+        aud: &audience,
         nbf: now,
         exp: now + ttl,
         iat: now,
@@ -114,21 +122,26 @@ pub fn login_token_with_ttl(sub: &str, now: i64, ttl: i64) -> Result<String, Aut
     .map_err(|err| AuthError::Invalid(err.to_string()))
 }
 
-/// Verifies signature, required claims, expiry and audience; `iss` only when configured.
+/// Verifies signature, required claims, expiry and audience; `iss` only when configured. `nbf` is
+/// required, like `JWTValidator.required_claims` for the REST surface (`auth/tokens.py:277`).
 pub fn verify(token: &str) -> Result<Claims, AuthError> {
-    verify_with(token, "api_auth", DEFAULT_AUDIENCE)
+    verify_with(token, "api_auth", DEFAULT_AUDIENCE, true)
 }
 
 /// The Execution API surface uses `[execution_api] jwt_audience`, not the REST one
-/// (`execution_api/app.py:73`).
+/// (`execution_api/app.py:73`), and requires only `aud`/`exp`/`iat`.
 pub fn verify_execution(token: &str) -> Result<Claims, AuthError> {
-    verify_with(token, "execution_api", EXECUTION_AUDIENCE)
+    verify_with(token, "execution_api", EXECUTION_AUDIENCE, false)
 }
 
-fn verify_with(token: &str, section: &str, default_audience: &str) -> Result<Claims, AuthError> {
-    let secret = airflow_config::get("api_auth", "jwt_secret")
-        .filter(|value| !value.is_empty())
-        .ok_or(AuthError::MissingSecret)?;
+fn verify_with(
+    token: &str,
+    section: &str,
+    default_audience: &str,
+    require_nbf: bool,
+) -> Result<Claims, AuthError> {
+    let secret =
+        airflow_config::secret("api_auth", "jwt_secret").ok_or(AuthError::MissingSecret)?;
     let audience = airflow_config::get(section, "jwt_audience")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| default_audience.into());
@@ -139,12 +152,20 @@ fn verify_with(token: &str, section: &str, default_audience: &str) -> Result<Cla
     let leeway = airflow_config::get("api_auth", "jwt_leeway")
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(10);
+    let issuer = airflow_config::get("api_auth", "jwt_issuer").filter(|v| !v.is_empty());
+    let mut required = vec!["exp", "iat"];
+    if require_nbf {
+        required.push("nbf");
+    }
+    if issuer.is_some() {
+        required.push("iss");
+    }
     let mut validation = Validation::new(Algorithm::HS512);
-    validation.set_required_spec_claims(&["exp", "iat"]);
+    validation.set_required_spec_claims(&required);
     validation.set_audience(&[audience.as_str()]);
     validation.validate_exp = true;
     validation.leeway = leeway;
-    if let Some(issuer) = airflow_config::get("api_auth", "jwt_issuer").filter(|v| !v.is_empty()) {
+    if let Some(issuer) = issuer {
         validation.set_issuer(&[issuer]);
     }
 
@@ -172,6 +193,9 @@ fn verify_with(token: &str, section: &str, default_audience: &str) -> Result<Cla
 mod tests {
     use super::*;
 
+    // The tests that configure the JWT through the environment must not interleave.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn claims(iat: i64, nbf: Option<i64>) -> Claims {
         Claims {
             sub: None,
@@ -180,6 +204,7 @@ mod tests {
             nbf,
             iss: None,
             aud: None,
+            jti: None,
             scope: None,
         }
     }
@@ -191,6 +216,92 @@ mod tests {
         assert!(validate_clock(&claims(now, Some(now + 30)), now, 10).is_err());
         assert!(validate_clock(&claims(now + 5, None), now, 10).is_ok());
         assert!(validate_clock(&claims(now + 30, None), now, 10).is_err());
+    }
+
+    #[test]
+    fn a_placeholder_secret_is_missing() {
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        unsafe {
+            std::env::set_var("AIRFLOW__API_AUTH__JWT_SECRET", "{JWT_SECRET_KEY}");
+        }
+        assert_eq!(
+            verify("not.a.token"),
+            Err(AuthError::MissingSecret),
+            "the config template's placeholder is not a secret"
+        );
+        assert_eq!(
+            login_token_with_ttl("1", 0, 600),
+            Err(AuthError::MissingSecret)
+        );
+    }
+
+    #[test]
+    fn rest_requires_nbf_and_mints_the_configured_audience() {
+        // The environment is the only configuration input available to this crate's tests; the
+        // other tests here do not read these options.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        unsafe {
+            std::env::set_var("AIRFLOW__API_AUTH__JWT_SECRET", "unit-test-jwt-secret");
+            std::env::set_var("AIRFLOW__API_AUTH__JWT_AUDIENCE", "unit-test-audience");
+            std::env::set_var("AIRFLOW__API_AUTH__JWT_ISSUER", "unit-test-issuer");
+        }
+        let now = jsonwebtoken::get_current_timestamp() as i64;
+        let minted = login_token_with_ttl("1", now, 600).expect("mints");
+        let mut unvalidated = Validation::new(Algorithm::HS512);
+        unvalidated.insecure_disable_signature_validation();
+        unvalidated.validate_aud = false;
+        unvalidated.set_required_spec_claims::<&str>(&[]);
+        let decoded =
+            decode::<serde_json::Value>(&minted, &DecodingKey::from_secret(b""), &unvalidated)
+                .expect("decodes")
+                .claims;
+        assert_eq!(decoded["aud"], "unit-test-audience");
+        assert!(verify(&minted).is_ok());
+
+        let header = jsonwebtoken::Header::new(Algorithm::HS512);
+        let encode = |claims: &serde_json::Value| {
+            jsonwebtoken::encode(
+                &header,
+                claims,
+                &jsonwebtoken::EncodingKey::from_secret(b"unit-test-jwt-secret"),
+            )
+            .expect("encodes")
+        };
+        let without_nbf = serde_json::json!({
+            "sub": "1",
+            "exp": now + 600,
+            "iat": now,
+            "iss": "unit-test-issuer",
+            "aud": "unit-test-audience",
+        });
+        assert!(
+            verify(&encode(&without_nbf)).is_err(),
+            "the REST surface requires nbf"
+        );
+
+        let without_iss = serde_json::json!({
+            "sub": "1",
+            "exp": now + 600,
+            "iat": now,
+            "nbf": now,
+            "aud": "unit-test-audience",
+        });
+        assert!(
+            verify(&encode(&without_iss)).is_err(),
+            "a configured issuer must be present"
+        );
+
+        let execution = serde_json::json!({
+            "sub": "1",
+            "exp": now + 600,
+            "iat": now,
+            "iss": "unit-test-issuer",
+            "aud": EXECUTION_AUDIENCE,
+        });
+        assert!(
+            verify_execution(&encode(&execution)).is_ok(),
+            "the execution surface does not require nbf"
+        );
     }
 
     #[test]

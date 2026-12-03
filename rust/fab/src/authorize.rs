@@ -68,15 +68,18 @@ impl Permissions {
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| "database unavailable".to_string())?;
+        // `deserialize_user` re-reads the account on every request and rejects an inactive one
+        // (`fab_auth_manager.py:314-327`); the join keeps the same rule for the permission set.
         let rows = sqlx::query(
             r#"
             select p.name as action, vm.name as resource
-              from ab_user_role ur
+              from ab_user u
+              join ab_user_role ur on ur.user_id = u.id
               join ab_permission_view_role pvr on pvr.role_id = ur.role_id
               join ab_permission_view pv on pv.id = pvr.permission_view_id
               join ab_permission p on p.id = pv.permission_id
               join ab_view_menu vm on vm.id = pv.view_menu_id
-             where ur.user_id = $1
+             where u.id = $1 and u.active
             "#,
         )
         .bind(id)

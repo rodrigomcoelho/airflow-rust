@@ -84,14 +84,14 @@ pub fn decrypt(token: &str, keys: &str) -> Result<Vec<u8>, DecryptError> {
     Err(last_error)
 }
 
-/// Encrypts with the first key and a zero IV, for reproducing fixtures. Never use this at rest:
-/// the zero IV makes equal plaintexts equal ciphertexts, so writes go through [`encrypt_new`].
+/// Encrypts with a fresh IV and the current timestamp, like [`encrypt_new`]. Kept as the short name
+/// callers already use; a deterministic IV would make equal plaintexts equal ciphertexts.
 pub fn encrypt(plaintext: &[u8], keys: &str) -> Result<String, DecryptError> {
-    encrypt_with(plaintext, keys, [0u8; IV_LEN], 0)
+    encrypt_new(plaintext, keys)
 }
 
 /// Encrypts with a fresh IV from the OS CSPRNG and the current timestamp, as
-/// `cryptography.fernet.Fernet.encrypt` does. This is the function for stored secrets.
+/// `cryptography.fernet.Fernet.encrypt` does.
 pub fn encrypt_new(plaintext: &[u8], keys: &str) -> Result<String, DecryptError> {
     let mut iv = [0u8; IV_LEN];
     getrandom::fill(&mut iv).map_err(|_| DecryptError::BadKey("rng".into()))?;
@@ -167,6 +167,13 @@ mod tests {
     fn round_trips() {
         let token = encrypt(b"hello", KEY).expect("encrypts");
         assert_eq!(decrypt(&token, KEY).expect("decrypts"), b"hello");
+    }
+
+    #[test]
+    fn encrypt_never_reuses_the_iv() {
+        let first = encrypt(b"same", KEY).expect("encrypts");
+        let second = encrypt(b"same", KEY).expect("encrypts");
+        assert_ne!(first, second);
     }
 
     #[test]
