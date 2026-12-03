@@ -39,6 +39,9 @@ a ponta.
 ### Pré-requisitos
 
 - Docker Engine com Compose v2.14 ou mais novo (Docker Desktop ou colima no macOS).
+- No macOS com colima, rode o quick start dentro do seu diretório home (por exemplo `~/airflow`): o
+  colima compartilha apenas o home com os containers por padrão, então em `/tmp` ou outros caminhos
+  os mounts de `dags/`, `logs/` e `config/` ficam vazios e a DAG nunca aparece.
 - Pelo menos 4 GB de memória para o Docker (8 GB recomendado) e cerca de 10 GB de disco.
 - Porta **8080** livre.
 - `curl` e `openssl`.

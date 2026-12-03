@@ -38,6 +38,9 @@ same sequence is in [`scripts/quickstart.sh`](scripts/quickstart.sh), which CI r
 ### Prerequisites
 
 - Docker Engine with Compose v2.14 or newer (Docker Desktop or colima on macOS).
+- On macOS with colima, run the quick start under your home directory (for example `~/airflow`):
+  colima shares only the home directory with containers by default, so in `/tmp` or other paths the
+  `dags/`, `logs/` and `config/` mounts are empty and the DAG never appears.
 - At least 4 GB of memory for Docker (8 GB recommended) and about 10 GB of disk.
 - Port **8080** free.
 - `curl` and `openssl`.
