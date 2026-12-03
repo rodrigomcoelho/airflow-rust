@@ -150,10 +150,7 @@ code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8080$ASSET")
 
 # 10. Headless browser: the login page renders and the authenticated SPA lists the canary.
 if [ "${QUICKSTART_UI_SMOKE:-0}" = "1" ]; then
-  UI_TOKEN=$(awk '$6 == "_token" { print $7 }' "$COOKIES" | tail -1)
-  [ -n "$UI_TOKEN" ] || fail "no _token cookie for the UI smoke"
-  node "$SCRIPT_DIR/ui-smoke.mjs" "http://localhost:8080" "$UI_TOKEN" \
-    || fail "headless browser check failed"
+  node "$SCRIPT_DIR/ui-smoke.mjs" "http://localhost:8080" || fail "headless browser check failed"
 fi
 
 # 11. Clean up.

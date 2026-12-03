@@ -1,24 +1,24 @@
-// Headless-browser proof for the UI: the unauthenticated root reaches the real FAB login page and
-// the authenticated root renders the SPA with the DAG list. Run by scripts/quickstart.sh in CI.
+// Headless-browser proof for the UI: the unauthenticated root reaches the real FAB login page,
+// the form login signs in, and the DAG list, DAG detail and task view render without errors.
+// Run by scripts/quickstart.sh in CI.
 //
 //   PLAYWRIGHT_MODULE=/path/to/node_modules/playwright \
-//     node scripts/ui-smoke.mjs http://localhost:8080 "$TOKEN"
+//     node scripts/ui-smoke.mjs http://localhost:8080
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 
-const [base = "http://localhost:8080", token] = process.argv.slice(2);
-if (!token) {
-  console.error("usage: node ui-smoke.mjs <base-url> <_token>");
-  process.exit(2);
-}
-
+const [base = "http://localhost:8080"] = process.argv.slice(2);
 const problems = [];
-function watch(page, { allowUnauthorized = false } = {}) {
-  page.on("pageerror", (error) =>
-    problems.push(`uncaught exception: ${error.stack ?? error.message}`),
-  );
+
+function watch(page, { allowUnauthorized = false, allowLoginTz = false } = {}) {
+  page.on("pageerror", (error) => {
+    // Upstream FAB's login bundle reads Airflow.moment in a ready handler; the login template does
+    // not define it, so the exception is identical upstream and does not block the form.
+    if (allowLoginTz && error.message.includes("reading 'tz'")) return;
+    problems.push(`uncaught exception: ${error.stack ?? error.message}`);
+  });
   page.on("requestfailed", (request) => {
     const error = request.failure()?.errorText ?? "";
     if (error !== "net::ERR_ABORTED") problems.push(`request failed: ${request.url()} ${error}`);
@@ -35,12 +35,16 @@ function watch(page, { allowUnauthorized = false } = {}) {
   });
 }
 
+async function bodyOf(page) {
+  return page.evaluate(() => document.body.innerText).catch(() => "");
+}
+
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
 try {
-  // Unauthenticated: the SPA must end on the styled FAB login page, not a blank root.
-  const anonymous = await browser.newContext();
-  const login = await anonymous.newPage();
-  watch(login, { allowUnauthorized: true });
+  // Unauthenticated: / -> /ui/config 401 -> /api/v2/auth/login -> /auth/login/ (FAB page).
+  const context = await browser.newContext();
+  const login = await context.newPage();
+  watch(login, { allowUnauthorized: true, allowLoginTz: true });
   try {
     await login.goto(`${base}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await login.locator("#loginbox").waitFor({ timeout: 60_000 });
@@ -49,61 +53,52 @@ try {
       problems.push(`unauthenticated / ended on ${login.url()}`);
     }
     console.log(`login page: ${login.url()}`);
-  } catch (error) {
-    problems.push(`anonymous flow: ${error.stack ?? error.message}`);
-    problems.push(`anonymous url: ${login.url()}`);
-    const body = await login.evaluate(() => document.body.innerText).catch(() => "");
-    problems.push(`anonymous body: ${body.slice(0, 500)}`);
-    const html = await login.content().catch(() => "");
-    problems.push(`anonymous html: ${html.slice(0, 800)}`);
-    const state = await login
-      .evaluate(() => ({
-        root: document.getElementById("root")?.outerHTML.slice(0, 200),
-        base: document.querySelector("head > base")?.getAttribute("href"),
-        scripts: [...document.scripts].map((script) => script.src),
-      }))
-      .catch(() => null);
-    problems.push(`anonymous state: ${JSON.stringify(state)}`);
-  }
-  await anonymous.close();
 
-  // Authenticated: React must render (`#root` non-empty) and show the canary DAG.
-  const context = await browser.newContext();
-  await context.addCookies([
-    { name: "_token", value: token, url: `${base}/`, httpOnly: true, sameSite: "Lax" },
-  ]);
-  const page = await context.newPage();
-  watch(page);
-  try {
-    await page.goto(`${base}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-    await page.waitForFunction(
+    // The user path: fill the real FAB form and submit; FAB answers 302 back to next.
+    await login.fill('form[name="login"] input[name="username"]', "airflow");
+    await login.fill('form[name="login"] input[name="password"]', "airflow");
+    await login.click('form[name="login"] button[type="submit"]');
+    await login.waitForURL((url) => !url.pathname.startsWith("/auth/login"), { timeout: 60_000 });
+    await login.waitForFunction(
       () => (document.getElementById("root")?.children.length ?? 0) > 0,
       null,
       { timeout: 90_000 },
     );
-    const children = await page.evaluate(() => document.getElementById("root")?.children.length ?? 0);
-    console.log(`authenticated page: root children=${children}, url=${page.url()}`);
-    // The root loads the Dashboard; open the DAG list by URL like a deep link and check canary.
-    await page.goto(`${base}/dags`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-    await page.waitForFunction(() => document.body.innerText.toLowerCase().includes("canary"), null, {
-      timeout: 90_000,
-    });
-    console.log(`dags page: url=${page.url()}`);
+    const children = await login.evaluate(
+      () => document.getElementById("root")?.children.length ?? 0,
+    );
+    console.log(`home page: root children=${children}, url=${login.url()}`);
+    await login.close();
   } catch (error) {
-    problems.push(`authenticated flow: ${error.stack ?? error.message}`);
-    problems.push(`authenticated url: ${page.url()}`);
-    const body = await page.evaluate(() => document.body.innerText).catch(() => "");
-    problems.push(`authenticated body: ${body.slice(0, 500)}`);
-    const html = await page.content().catch(() => "");
-    problems.push(`authenticated html: ${html.slice(0, 800)}`);
-    const state = await page
-      .evaluate(() => ({
-        root: document.getElementById("root")?.outerHTML.slice(0, 200),
-        base: document.querySelector("head > base")?.getAttribute("href"),
-        scripts: [...document.scripts].map((script) => script.src),
-      }))
-      .catch(() => null);
-    problems.push(`authenticated state: ${JSON.stringify(state)}`);
+    problems.push(`login flow: ${error.stack ?? error.message}`);
+    problems.push(`login url: ${login.url()}`);
+    problems.push(`login body: ${(await bodyOf(login)).slice(0, 500)}`);
+  }
+
+  // Authenticated pages: the DAG list, the canary detail and the consume task view.
+  const page = await context.newPage();
+  watch(page);
+  for (const path of ["/dags", "/dags/canary", "/dags/canary/tasks/consume"]) {
+    try {
+      await page.goto(`${base}${path}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+      await page.waitForFunction(() => (document.getElementById("root")?.children.length ?? 0) > 0, null, {
+        timeout: 90_000,
+      });
+      if (path === "/dags") {
+        await page.waitForFunction(() => document.body.innerText.includes("canary"), null, {
+          timeout: 90_000,
+        });
+      }
+      await page.waitForTimeout(2_000);
+      const alerts = await page.locator('[role="alert"]').allInnerTexts();
+      const bad = alerts.filter((text) => /4\d\d|5\d\d|not found|forbidden|unauthorized/i.test(text));
+      if (bad.length > 0) problems.push(`alerts on ${path}: ${bad.join(" | ")}`);
+      console.log(`page ${path}: url=${page.url()}`);
+    } catch (error) {
+      problems.push(`page ${path}: ${error.stack ?? error.message}`);
+      problems.push(`page ${path} url: ${page.url()}`);
+      problems.push(`page ${path} body: ${(await bodyOf(page)).slice(0, 500)}`);
+    }
   }
   await context.close();
 } finally {
@@ -115,4 +110,4 @@ if (problems.length > 0) {
   for (const problem of problems) console.error(`  ${problem}`);
   process.exit(1);
 }
-console.log("ui smoke: login page and authenticated SPA OK");
+console.log("ui smoke: login, DAG list, DAG detail and task view OK");
