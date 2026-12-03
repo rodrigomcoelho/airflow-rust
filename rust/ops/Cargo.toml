@@ -17,8 +17,8 @@ airflow-config = { path = "../config" }
 airflow-db = { path = "../db" }
 airflow-timetable = { path = "../timetable" }
 airflow-dags = { path = "../dags" }
-base64 = "0.22"
-hmac = "0.12"
-sha1 = "0.10"
+base64 = "0.23"
+hmac = "0.13"
+sha1 = "0.11"
 uuid = { version = "1", features = ["v4"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }

@@ -12,4 +12,4 @@ path = "src/lib.rs"
 [dependencies]
 # `preserve_order`: the canonical form is built by inserting keys in sorted order.
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
-md-5 = "0.10"
+md-5 = "0.11"

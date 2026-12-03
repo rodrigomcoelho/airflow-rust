@@ -95,7 +95,7 @@ async fn backfills(
             limit $2 offset $3"#,
         crate::port::order_clause(&params.list.order)
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&params.dag_id)
         .bind(params.list.limit)
         .bind(params.list.offset)
@@ -191,9 +191,9 @@ pub async fn backfill_dag_id(id: i32) -> Result<Option<String>, String> {
 }
 
 pub(crate) async fn backfill_row(pool: &PgPool, id: i32) -> Result<Option<Backfill>, sqlx::Error> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"select {COLUMNS} from backfill b left join dag d on d.dag_id = b.dag_id where b.id = $1"#
-    ))
+    )))
     .bind(id)
     .fetch_optional(pool)
     .await?;
@@ -277,7 +277,7 @@ pub async fn backfill_dag_runs(
             limit $2 offset $3"#,
         crate::port::order_clause(&params.order)
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .bind(params.limit)
         .bind(params.offset)
@@ -330,9 +330,9 @@ pub async fn set_paused(id: i32, paused: bool) -> Result<Backfill, LifecycleErro
         .begin()
         .await
         .map_err(|err| LifecycleError::Internal(err.to_string()))?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select {COLUMNS} from backfill b left join dag d on d.dag_id = b.dag_id where b.id = $1 for update of b"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await
@@ -375,9 +375,9 @@ pub async fn cancel(id: i32) -> Result<Backfill, LifecycleError> {
             .begin()
             .await
             .map_err(|err| LifecycleError::Internal(err.to_string()))?;
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "select {COLUMNS} from backfill b left join dag d on d.dag_id = b.dag_id where b.id = $1 for update of b"
-        ))
+        )))
         .bind(id)
         .fetch_optional(&mut *tx)
         .await

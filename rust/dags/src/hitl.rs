@@ -887,7 +887,7 @@ async fn task_instance_id(
         sql.push_str(" and ti.working_set");
     }
     sql.push_str(" order by ti.id limit 1");
-    let mut query = sqlx::query_scalar(&sql)
+    let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(dag_id)
         .bind(run_id)
         .bind(task_id)
@@ -942,7 +942,7 @@ pub async fn details(
 ) -> Result<Collection<TaskInstance>, sqlx::Error> {
     let (where_sql, binds) = where_clause(dag_id, run_id, params);
     let count_sql = format!("select count(*){FROM}{where_sql}");
-    let mut count = sqlx::query_scalar::<_, i64>(&count_sql);
+    let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
     for bind in binds.clone() {
         count = bound_scalar(count, bind);
     }
@@ -953,7 +953,7 @@ pub async fn details(
         "select h.ti_id::text as ti_id{FROM}{where_sql} order by {order} limit {} offset {}",
         params.limit, params.offset
     );
-    let mut page = sqlx::query(&page_sql);
+    let mut page = sqlx::query(sqlx::AssertSqlSafe(page_sql));
     for bind in binds {
         page = bound(page, bind);
     }

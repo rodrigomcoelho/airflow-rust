@@ -42,7 +42,7 @@ pub fn verify_password(stored: &str, password: &str) -> bool {
             if n != 1u32 << log_n {
                 return false;
             }
-            let Ok(params) = Params::new(log_n as u8, r, p, 64) else {
+            let Ok(params) = Params::new(log_n as u8, r, p) else {
                 return false;
             };
             let mut output = [0u8; 64];
@@ -86,7 +86,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 /// The login form's CSRF token: `timestamp.hmac`, valid for an hour. The form is ours, so the
 /// token only has to bind the browser's POST to a page this server rendered.
 pub fn csrf_token(now: i64) -> Option<String> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     let secret = csrf_secret()?;
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
@@ -98,7 +98,7 @@ pub fn csrf_token(now: i64) -> Option<String> {
 }
 
 pub fn verify_csrf(token: &str, now: i64) -> bool {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     let Some((timestamp, signature)) = token.split_once('.') else {
         return false;
@@ -206,7 +206,7 @@ pub fn hash_password(password: &str) -> Result<String, String> {
             salt.push(SALT_CHARS[(byte[0] % 62) as usize] as char);
         }
     }
-    let params = Params::new(15, 8, 1, 64).map_err(|err| err.to_string())?;
+    let params = Params::new(15, 8, 1).map_err(|err| err.to_string())?;
     let mut output = [0u8; 64];
     scrypt(password.as_bytes(), salt.as_bytes(), &params, &mut output)
         .map_err(|err| err.to_string())?;

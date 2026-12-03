@@ -13,7 +13,7 @@ path = "src/lib.rs"
 airflow-config = { path = "../config" }
 airflow-db = { path = "../db" }
 airflow-fernet = { path = "../fernet" }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order`: the original re-serialises `extra` and JSON variable values with
 # `json.dumps`, which keeps the document's key order (connections.py:120, variables.py:49).

@@ -274,7 +274,7 @@ fn bind<'a>(
 pub async fn jobs(pool: &PgPool, params: &JobParams) -> Result<JobCollection, sqlx::Error> {
     let (where_clause, binds) = where_clause(params, &alive_thresholds());
     let count_sql = format!("select count(*) from job j where {where_clause}");
-    let total_entries: i64 = bind(sqlx::query(&count_sql), &binds)
+    let total_entries: i64 = bind(sqlx::query(sqlx::AssertSqlSafe(count_sql)), &binds)
         .fetch_one(pool)
         .await?
         .try_get(0)?;
@@ -301,7 +301,7 @@ pub async fn jobs(pool: &PgPool, params: &JobParams) -> Result<JobCollection, sq
         binds.len() + 1,
         binds.len() + 2
     );
-    let rows = bind(sqlx::query(&sql), &binds)
+    let rows = bind(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)
@@ -362,7 +362,7 @@ pub async fn alive_job_count(
             " limit $3"
         });
     }
-    let mut query = sqlx::query(&sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     if !job_type.is_empty() {
         query = query.bind(job_type);
     }

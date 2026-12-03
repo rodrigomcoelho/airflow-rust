@@ -52,7 +52,10 @@ impl From<sqlx::Error> for WriteError {
 }
 
 fn source_hash(source: &str) -> String {
-    format!("{:x}", Md5::digest(source.as_bytes()))
+    Md5::digest(source.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// `DagCode.update_source_code` (`models/dagcode.py:205-241`): the latest code row of the dag.

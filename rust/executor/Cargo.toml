@@ -12,12 +12,12 @@ path = "src/lib.rs"
 [dependencies]
 airflow-config = { path = "../config" }
 airflow-db = { path = "../db" }
-base64 = "0.22"
+base64 = "0.23"
 chrono = "0.4"
-jsonwebtoken = { version = "10", features = ["rust_crypto"] }
-redis = { version = "0.32", default-features = false, features = ["tokio-comp"] }
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
+redis = { version = "1", default-features = false, features = ["tokio-comp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
 uuid = { version = "1", features = ["v4"] }

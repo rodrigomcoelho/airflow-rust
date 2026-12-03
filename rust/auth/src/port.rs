@@ -114,12 +114,9 @@ pub fn login_token_with_ttl(sub: &str, now: i64, ttl: i64) -> Result<String, Aut
         exp: now + ttl,
         iat: now,
     };
-    jsonwebtoken::encode(
-        &header,
-        &claims,
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .map_err(|err| AuthError::Invalid(err.to_string()))
+    let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes())
+        .map_err(|err| AuthError::Invalid(err.to_string()))?;
+    jsonwebtoken::encode(&header, &claims, &key).map_err(|err| AuthError::Invalid(err.to_string()))
 }
 
 /// Verifies signature, required claims, expiry and audience; `iss` only when configured. `nbf` is
@@ -169,13 +166,11 @@ fn verify_with(
         validation.set_issuer(&[issuer]);
     }
 
-    let claims = decode::<Claims>(
-        token,
-        &DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map_err(|err| AuthError::Invalid(err.to_string()))?
-    .claims;
+    let key = DecodingKey::from_secret(secret.as_bytes())
+        .map_err(|err| AuthError::Invalid(err.to_string()))?;
+    let claims = decode::<Claims>(token, &key, &validation)
+        .map_err(|err| AuthError::Invalid(err.to_string()))?
+        .claims;
 
     validate_clock(
         &claims,
@@ -247,14 +242,9 @@ mod tests {
         }
         let now = jsonwebtoken::get_current_timestamp() as i64;
         let minted = login_token_with_ttl("1", now, 600).expect("mints");
-        let mut unvalidated = Validation::new(Algorithm::HS512);
-        unvalidated.insecure_disable_signature_validation();
-        unvalidated.validate_aud = false;
-        unvalidated.set_required_spec_claims::<&str>(&[]);
-        let decoded =
-            decode::<serde_json::Value>(&minted, &DecodingKey::from_secret(b""), &unvalidated)
-                .expect("decodes")
-                .claims;
+        let decoded = jsonwebtoken::dangerous::insecure_decode::<serde_json::Value>(&minted)
+            .expect("decodes")
+            .claims;
         assert_eq!(decoded["aud"], "unit-test-audience");
         assert!(verify(&minted).is_ok());
 
@@ -263,7 +253,7 @@ mod tests {
             jsonwebtoken::encode(
                 &header,
                 claims,
-                &jsonwebtoken::EncodingKey::from_secret(b"unit-test-jwt-secret"),
+                &jsonwebtoken::EncodingKey::from_secret(b"unit-test-jwt-secret").expect("key"),
             )
             .expect("encodes")
         };

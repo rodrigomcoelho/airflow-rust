@@ -207,12 +207,8 @@ fn mint(
     let mut header = Header::new(Algorithm::HS512);
     // A symmetric key has no thumbprint to derive a `kid` from (`tokens.py:404-410`).
     header.kid = Some("not-used".into());
-    encode(
-        &header,
-        &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .map_err(TokenError::Encode)
+    let key = EncodingKey::from_secret(secret.as_bytes()).map_err(TokenError::Encode)?;
+    encode(&header, &claims, &key).map_err(TokenError::Encode)
 }
 
 /// Builds the kombu protocol v2 envelope for `ExecuteTask`.
@@ -427,13 +423,8 @@ mod tests {
         let mut validation = Validation::new(Algorithm::HS512);
         validation.set_audience(&[WORKLOAD_AUDIENCE]);
         validation.set_required_spec_claims(&["exp", "iat"]);
-        let claims = decode::<Value>(
-            &token,
-            &DecodingKey::from_secret(SECRET.as_bytes()),
-            &validation,
-        )
-        .unwrap()
-        .claims;
+        let key = DecodingKey::from_secret(SECRET.as_bytes()).unwrap();
+        let claims = decode::<Value>(&token, &key, &validation).unwrap().claims;
         assert_eq!(claims["sub"].as_str(), Some(workload.ti.id.as_str()));
         assert_eq!(claims["scope"].as_str(), Some("workload"));
         assert_eq!(claims["iss"].as_str(), Some("airflow"));

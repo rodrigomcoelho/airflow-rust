@@ -759,7 +759,10 @@ pub async fn patch(
          from task_instance where dag_id = $1 and run_id = $2 and task_id = $3 {map_index_filter} \
          order by region_index"
     );
-    let mut query = sqlx::query(&sql).bind(dag_id).bind(run_id).bind(task_id);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(task_id);
     if let Some(index) = map_index {
         query = query.bind(index);
     }
