@@ -8,15 +8,14 @@
 # syntax=docker/dockerfile:1
 FROM rust:1.99-bookworm AS build
 WORKDIR /build
-COPY rust/ /build/rust/
+COPY Cargo.toml Cargo.lock /build/
+COPY crates/ /build/crates/
 # `include_str!` embeds the worker bridge and the triggerer child from this directory.
 COPY scripts/ /build/scripts/
-# One shared target dir: the five binaries reuse the compiled dependencies.
-RUN set -eux; \
-    for crate in app scheduler worker triggerer dagproc; do \
-      cd "/build/rust/$crate"; \
-      CARGO_TARGET_DIR=/build/target cargo build --release --locked; \
-    done
+# One workspace build: the six binaries share the compiled dependencies.
+RUN cargo build --release --locked \
+      --bin run-original-stack --bin airflow --bin airflow-scheduler \
+      --bin airflow-worker --bin airflow-triggerer --bin airflow-dagproc
 
 FROM apache/airflow:3.4.0
 USER root

@@ -1,8 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directories:
-      - "/rust/*"
+    directory: "/"
     schedule:
       interval: weekly
     # Security updates only; version-update PRs stay off.
