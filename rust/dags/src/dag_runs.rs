@@ -80,6 +80,24 @@ pub fn parse_run_params(query: &str) -> Result<ListParams, ListError> {
     parse_params_allowing(query, &ORDER_FIELDS)
 }
 
+/// The `to_replace` entries of the route's `SortParam`: `duration` is the model's expression, not
+/// a column, and `dag_run_id` is the response alias of `run_id`.
+fn order_clause(params: &ListParams) -> String {
+    params
+        .order
+        .iter()
+        .map(|(name, descending)| {
+            let column = match name.as_str() {
+                "dag_run_id" => "dr.run_id".to_string(),
+                "duration" => "extract(epoch from dr.end_date - dr.start_date)".to_string(),
+                other => format!("dr.{other}"),
+            };
+            format!("{column} {}", if *descending { "desc" } else { "asc" })
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The database stores the enum *name* (`REST_API`, `BACKFILL_JOB`); the API answers the value
 /// (`rest_api`, `backfill`) — `utils/types.py:25-33,55-65`.
 fn enum_value(raw: &str) -> String {
@@ -186,19 +204,7 @@ pub async fn runs(
     let order = if params.order.is_empty() {
         "order by dr.id".to_string()
     } else {
-        let clauses: Vec<String> = params
-            .order
-            .iter()
-            .map(|(name, descending)| {
-                let column = if name == "dag_run_id" {
-                    "run_id"
-                } else {
-                    name.as_str()
-                };
-                format!("dr.{column} {}", if *descending { "desc" } else { "asc" })
-            })
-            .collect();
-        format!("order by {}", clauses.join(", "))
+        format!("order by {}", order_clause(params))
     };
 
     let sql = format!(
@@ -421,6 +427,17 @@ mod tests {
         assert!(parse_run_params("order_by=dag_run_id").is_ok());
         assert!(parse_run_params("order_by=duration").is_ok());
         assert!(parse_run_params("order_by=nope").is_err());
+    }
+
+    #[test]
+    fn duration_orders_by_the_model_expression() {
+        let params = parse_run_params("order_by=duration").expect("allowed");
+        assert_eq!(
+            order_clause(&params),
+            "extract(epoch from dr.end_date - dr.start_date) asc"
+        );
+        let params = parse_run_params("order_by=-dag_run_id").expect("allowed");
+        assert_eq!(order_clause(&params), "dr.run_id desc");
     }
 
     #[test]

@@ -28,6 +28,25 @@ const DAG_SELECT: &str = r#"
 
 const FILE_TOKEN_SALT: &[u8] = b"itsdangerous";
 const ORDER_FIELDS: [&str; 3] = ["dag_id", "dag_display_name", "next_dagrun"];
+/// `config_templates/config.yml` ships this placeholder and `airflow db init` replaces it with a
+/// generated key; a value still holding it is an unset secret, not a signing key.
+const SECRET_KEY_PLACEHOLDER: &str = "{SECRET_KEY}";
+
+/// The configured secret, or `None` for empty and placeholder values: `get_mandatory_value`
+/// (`api_fastapi/core_api/datamodels/dags.py:64`) never signs with the shipped placeholder.
+pub(crate) fn configured_secret(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != SECRET_KEY_PLACEHOLDER)
+        .map(str::to_string)
+}
+
+/// The `[api] secret_key`; an unconfigured value is the route's own error, never an empty key.
+fn signing_secret() -> Result<String, sqlx::Error> {
+    configured_secret(airflow_config::get("api", "secret_key").as_deref()).ok_or_else(|| {
+        sqlx::Error::Protocol("the [api] secret_key is not configured".to_string())
+    })
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DagTag {
@@ -105,23 +124,28 @@ pub enum ListError {
 impl ListError {
     pub fn body(&self) -> String {
         match self {
-            ListError::Disallowed(name) => format!(
-                r#"{{"detail":"Ordering with '{name}' is disallowed or the attribute does not exist on the model"}}"#
-            ),
+            ListError::Disallowed(name) => serde_json::json!({
+                "detail": format!(
+                    "Ordering with '{name}' is disallowed or the attribute does not exist on the model"
+                ),
+            })
+            .to_string(),
             ListError::Invalid {
                 field,
                 input,
                 message,
                 kind,
             } => {
-                let ctx = if *kind == "greater_than_equal" {
-                    r#","ctx":{"ge":0}"#
-                } else {
-                    ""
-                };
-                format!(
-                    r#"{{"detail":[{{"type":"{kind}","loc":["query","{field}"],"msg":"{message}","input":"{input}"{ctx}}}]}}"#
-                )
+                let mut error = serde_json::json!({
+                    "type": kind,
+                    "loc": ["query", field],
+                    "msg": message,
+                    "input": input,
+                });
+                if *kind == "greater_than_equal" {
+                    error["ctx"] = serde_json::json!({ "ge": 0 });
+                }
+                serde_json::json!({ "detail": [error] }).to_string()
             }
         }
     }
@@ -448,7 +472,7 @@ pub async fn list(pool: &PgPool, params: &ListParams) -> Result<DagCollection, s
         .await?;
 
     let mut tags = tags_for(pool, &rows).await?;
-    let secret = airflow_config::get("api", "secret_key").unwrap_or_default();
+    let secret = signing_secret()?;
     let mut dags = Vec::with_capacity(rows.len());
     for row in &rows {
         let dag_id: String = row.try_get("dag_id")?;
@@ -588,7 +612,7 @@ pub async fn get(pool: &PgPool, dag_id: &str) -> Result<Option<Dag>, sqlx::Error
             dag_display_name: row.try_get("dag_display_name")?,
         });
     }
-    let secret = airflow_config::get("api", "secret_key").unwrap_or_default();
+    let secret = signing_secret()?;
     Ok(Some(build_dag(&row, tags, &secret)?))
 }
 
@@ -652,6 +676,19 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_query_value_cannot_break_the_error_json() {
+        for query in [r#"limit=1""#, r#"order_by=dag_id""#] {
+            let err = parse_params(query).expect_err("invalid");
+            let body: serde_json::Value =
+                serde_json::from_str(&err.body()).expect("the error body is valid JSON");
+            assert!(body.get("detail").is_some(), "{body}");
+        }
+        let err = parse_params(r#"limit=1""#).expect_err("invalid");
+        let body: serde_json::Value = serde_json::from_str(&err.body()).expect("valid JSON");
+        assert_eq!(body["detail"][0]["input"], "1\"");
+    }
+
+    #[test]
     fn empty_order_field_is_a_400() {
         let err = parse_params("order_by=").expect_err("invalid");
         assert_eq!(err.status(), 400);
@@ -678,6 +715,17 @@ mod tests {
         assert_eq!(
             token,
             "eyJidW5kbGVfbmFtZSI6ImV4YW1wbGVfZGFncyIsInJlbGF0aXZlX2ZpbGVsb2MiOiJleGFtcGxlX2Fzc2V0X3BhcnRpdGlvbi5weSJ9.dJZQF6OmW_-zAjgrMYkFF0LiB2I"
+        );
+    }
+
+    #[test]
+    fn a_placeholder_secret_is_not_a_signing_key() {
+        assert_eq!(configured_secret(Some("{SECRET_KEY}")), None);
+        assert_eq!(configured_secret(Some(" ")), None);
+        assert_eq!(configured_secret(None), None);
+        assert_eq!(
+            configured_secret(Some(" generated-secret ")),
+            Some("generated-secret".to_string())
         );
     }
 
