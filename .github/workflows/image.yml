@@ -121,5 +121,4 @@ jobs:
 
       - name: Inspect image
         run: |
-          tag=$(jq -r '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
-          docker buildx imagetools inspect "ghcr.io/rodrigomcoelho/airflow-rust:$tag"
+          docker buildx imagetools inspect "$(jq -r '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")"
