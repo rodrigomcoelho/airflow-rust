@@ -157,8 +157,9 @@ released tree.
 
 ### `0.1.0-rc.1`
 
-1. Merge the release-flow PR to `main` with a squash merge. Do not add `Release-As`: the first
-   release is `0.1.0` by configuration.
+1. Merge the release-flow PR to `main` with a squash merge and a visible conventional title (for
+   example `ci: add the release flow`). Do not add `Release-As`: the first release is `0.1.0` by
+   configuration.
 2. Wait for **Release please** to open `chore: release 0.1.0`. Confirm it is the only open PR with
    the `autorelease: pending` label.
 3. Actions → **Release candidate** → *Run workflow*, branch `main`, `rc` empty.
@@ -226,9 +227,9 @@ tree, quickstart, signature and digest checks.
 - **The RC workflow cannot find a release PR.** release-please only opens one when there is a
   visible commit since the last release. Merge a `feat`, `fix`, `perf`, `refactor`, `docs`, `ci` or
   `chore` commit, or wait for the next feature.
-- **An RC failed before the tag was created.** Rerun the workflow with the same RC number (leave the
-  input empty); the image tag is overwritten with the same tree. If the release PR changed, the
-  empty input also picks the next number because the failed run did not create a tag.
+- **An RC failed before the tag was created.** Rerun the workflow with the RC input empty; it reuses
+  the same number until a tag exists and overwrites the image tag with the current release PR tree.
+  Set the input explicitly only to skip a number on purpose.
 
 ## Local validation
 
