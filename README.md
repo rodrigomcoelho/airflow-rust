@@ -8,14 +8,15 @@ The repository implements the stack defined by the Apache Airflow 3.4.0 quicksta
 api-server (API v2, UI and `/execution/`), CLI, PostgreSQL schema, authentication, scheduler,
 dag-processor, worker and triggerer. Every long-running service is a Rust binary. **DAGs and tasks
 stay in Python**: DAG parsing and task execution run on the CPython of the 3.4.0 image, which
-remains part of the stack.
+remains part of the stack. The image is published at `ghcr.io/rodrigomcoelho/airflow-rust` (`latest`
+and `3.4.0`, linux/amd64).
 
 ## Status
 
 The observable contract is tested against Apache Airflow 3.4.0: 387/387 recorded HTTP cases with
 0% fallback, 183/183 recorded CLI cases (unported subcommands are replayed through the Python CLI),
-and 73/73 harness goldens. The UI is the 3.4.0 UI served by the api-server. State, decisions and accepted gaps are in [`rust/MAP.md`](rust/MAP.md) and
-[`rust/DECISIONS.md`](rust/DECISIONS.md).
+and 73/73 harness goldens. The UI is the 3.4.0 UI served by the api-server. State, decisions and
+accepted gaps are in [`rust/MAP.md`](rust/MAP.md) and [`rust/DECISIONS.md`](rust/DECISIONS.md).
 
 | Part | Implementation |
 | --- | --- |
@@ -25,94 +26,162 @@ and 73/73 harness goldens. The UI is the 3.4.0 UI served by the api-server. Stat
 | worker | Rust worker; a CPython child runs each task |
 | triggerer | Rust manager; a CPython child runs each trigger |
 | CLI | Rust binary for the commands the stack uses |
-| init (`db migrate`, admin user) | Rust |
+| init (`db migrate`, admin user) | Rust; the one-time `config/airflow.cfg` seed uses the 3.4.0 Python CLI |
 | DAGs and tasks | Python, unchanged `airflow.sdk` code |
 
 ## Quick start
 
-Prerequisites:
+This follows the Apache Airflow Docker Compose guide: fetch one compose file, initialize the
+environment, initialize the database, start the stack, open the UI, run a DAG and clean up. The
+same sequence is in [`scripts/quickstart.sh`](scripts/quickstart.sh), which CI runs end to end.
 
-- Docker Engine with Compose v2 (Docker Desktop or colima on macOS).
-- Port **8080** free: stop the reference stack first
-  (`docker compose -p airflow-original -f docker-compose.yaml down`).
-- A few GB of disk and a few minutes for the first build (compiles the Rust binaries in release).
-- No Python on the host is needed to run the stack; Python stays inside the image.
+### Prerequisites
 
-Create `.env` and fill it in:
+- Docker Engine with Compose v2.14 or newer (Docker Desktop or colima on macOS).
+- At least 4 GB of memory for Docker (8 GB recommended) and about 10 GB of disk.
+- Port **8080** free.
+- `curl` and `openssl`.
+- No Python, git clone or local build is needed for this path.
 
-```bash
-cp .env.example .env
-```
+The published image is `linux/amd64` only. On Apple Silicon Docker runs it under emulation; build
+from source for a native arm64 image (see [Build from source](#build-from-source)).
 
-- `FERNET_KEY` encrypts variables and connections at rest. Generate one:
-  `python3 -c "import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`.
-- `AIRFLOW__API_AUTH__JWT_SECRET` signs API tokens. Generate one with `openssl rand -hex 32`.
-- `_AIRFLOW_WWW_USER_USERNAME` / `_AIRFLOW_WWW_USER_PASSWORD` are the admin created on first boot
-  (default `airflow`/`airflow`).
-
-Start the stack (`airflow-init` runs `db migrate` and creates the admin):
+### Fetch the compose file
 
 ```bash
-docker compose -p airflow-rust -f compose.rust.yaml up -d --build
-docker compose -p airflow-rust -f compose.rust.yaml ps   # wait for every service to be healthy
-curl -s http://localhost:8080/api/v2/monitor/health
+curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/main/compose.rust.yaml'
 ```
 
-## Access the UI and API
+The file is saved as `docker-compose.yaml` so the `docker compose` commands below find it without
+`-f`.
 
-- **UI:** <http://localhost:8080> — sign in with the credentials from `.env`.
+### Initialize the environment
+
+```bash
+mkdir -p ./dags ./logs ./plugins ./config
+
+cat > .env <<EOF
+AIRFLOW_UID=$(id -u)
+FERNET_KEY=$(openssl rand -base64 32 | tr '+/' '-_')
+AIRFLOW__API_AUTH__JWT_SECRET=$(openssl rand -hex 32)
+_AIRFLOW_WWW_USER_USERNAME=airflow
+_AIRFLOW_WWW_USER_PASSWORD=airflow
+EOF
+
+curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/main/dags/canary.py'
+```
+
+`AIRFLOW_UID` owns the bind-mounted directories; on macOS set it to `50000` if you see file
+ownership warnings. `FERNET_KEY` encrypts variables and connections at rest, and
+`AIRFLOW__API_AUTH__JWT_SECRET` signs API tokens. The last `curl` puts the example DAG used below in
+`dags/`.
+
+The compose file defaults to the published `latest` image. To pin the version, add
+`AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:3.4.0` to `.env`.
+
+### Initialize the database
+
+```bash
+docker compose up airflow-init
+```
+
+The init service seeds `config/airflow.cfg`, runs `db migrate` and creates the admin user
+(`airflow`/`airflow`). It exits with code 0 when done.
+
+### Start the stack
+
+```bash
+docker compose up -d
+docker compose ps   # wait until the seven services are healthy
+```
+
+### Access the UI and API
+
+- **UI:** <http://localhost:8080> — sign in with `airflow`/`airflow` (or the credentials from
+  `.env`).
 - **API v2:** get a token and send it as `Authorization: Bearer`:
 
 ```bash
+curl -s http://localhost:8080/api/v2/monitor/health
+
 TOKEN=$(curl -s -X POST http://localhost:8080/auth/token \
   -H 'Content-Type: application/json' \
   -d '{"username":"airflow","password":"airflow"}' \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
 
 curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v2/dags
 curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v2/version
 ```
 
-If you changed the admin credentials, use them in the token request.
+### Run the example DAG
 
-## Run the canary DAG
-
-`dags/canary.py` ships with the repository (Bash, XCom, retry and an async sensor). It starts
-paused; unpause it in the UI or through the API, then create a manual run:
+The canary is manual-only and starts paused. Unpause it and create a run:
 
 ```bash
 curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"is_paused":false}' http://localhost:8080/api/v2/dags/canary
 
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"dag_run_id":"first","logical_date":"2026-11-26T00:00:00Z"}' \
+  -d '{"dag_run_id":"quickstart","logical_date":"2026-11-26T00:00:00Z"}' \
   http://localhost:8080/api/v2/dags/canary/dagRuns
 
 curl -s -H "Authorization: Bearer $TOKEN" \
-  http://localhost:8080/api/v2/dags/canary/dagRuns/first
-curl -s -H "Authorization: Bearer $TOKEN" \
-  http://localhost:8080/api/v2/dags/canary/dagRuns/first/taskInstances
+  http://localhost:8080/api/v2/dags/canary/dagRuns/quickstart
 ```
 
-Follow the run in the UI (Graph/Grid) or through the endpoints above. Task logs are in `logs/`.
+Repeat the last command (or watch Graph/Grid in the UI) until `state` is `success`. The retry task
+fails once on purpose and the deferred sensor waits five seconds, so the run takes a few seconds.
+Task logs are in `logs/`. The script waits with a timeout.
+
+### Clean up
+
+```bash
+docker compose down -v
+```
+
+This removes the containers and the Postgres volume. Remove the directory as well to start from
+scratch.
+
+The commands above are the same sequence as [`scripts/quickstart.sh`](scripts/quickstart.sh);
+`.github/workflows/quickstart.yml` runs that script in a fresh directory on every change.
+
+## Build from source
+
+Use this path from a repository checkout when you want to build the image locally (including a
+native arm64 image) or work on the code:
+
+```bash
+git clone https://github.com/rodrigomcoelho/airflow-rust.git
+cd airflow-rust
+
+cp .env.example .env
+# Fill FERNET_KEY and AIRFLOW__API_AUTH__JWT_SECRET with the openssl commands from the quick start.
+# On Linux, set AIRFLOW_UID to `id -u`; on macOS, 50000 is fine.
+
+docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml up -d --build
+docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml ps
+```
+
+`compose.build.yaml` adds the Dockerfile context and tags the image `rust-airflow:local`. The
+published stack needs only `compose.rust.yaml`.
 
 ## Add your DAGs
 
 Put a `.py` file in `dags/` (bind mount). The dag-processor parses the `dags-folder` bundle and the
 DAG shows up in the UI/API after the next parse. Use `airflow.sdk` and the providers already in the
 3.4.0 image. The packaged compose pins `_PIP_ADDITIONAL_REQUIREMENTS` to empty; to add Python
-packages, extend the `Dockerfile`.
+packages, extend the `Dockerfile` and build with `compose.build.yaml`.
 
 ## CLI
 
-The image ships the Rust `airflow` binary:
+Run these from the directory with your compose file:
 
 ```bash
-docker compose -p airflow-rust -f compose.rust.yaml exec airflow-apiserver airflow version
-docker compose -p airflow-rust -f compose.rust.yaml exec airflow-apiserver airflow dags list
+docker compose exec airflow-apiserver airflow version
+docker compose exec airflow-apiserver airflow dags list
 
 # isolated shell (profile debug)
-docker compose -p airflow-rust -f compose.rust.yaml run --rm airflow-cli airflow dags list
+docker compose run --rm airflow-cli airflow dags list
 ```
 
 `version`, `config`, `db migrate`, `dags list`, `pools|connections|variables list`, `users create`,
@@ -120,21 +189,16 @@ docker compose -p airflow-rust -f compose.rust.yaml run --rm airflow-cli airflow
 development checkout, unported subcommands are routed to the Python CLI of the reference stack; the
 packaged stack implements the commands above.
 
-## Stop and clean
-
-```bash
-docker compose -p airflow-rust -f compose.rust.yaml down      # keeps the Postgres volume
-docker compose -p airflow-rust -f compose.rust.yaml down -v   # deletes the database and starts over
-```
-
 ## Troubleshooting
 
 - **Port 8080 busy** — it is the reference stack; stop it first (project `airflow-original`).
-- **Service unhealthy** — check `docker compose -p airflow-rust -f compose.rust.yaml logs <service>`;
-  the api-server only starts after `airflow-init` completes.
+- **Service unhealthy** — check `docker compose logs <service>`; the api-server only starts after
+  `airflow-init` completes.
 - **Variables/connections fail to save** — `FERNET_KEY` is empty or invalid in `.env`.
-- **First `up` is slow** — it is the release build of the Rust binaries.
+- **First `up` is slow** — the image is large; the first pull depends on your network. A local build
+  also compiles the Rust binaries in release.
 - **Permission denied on `dags/`/`logs/` (Linux)** — set `AIRFLOW_UID` in `.env` to `id -u`.
+- **Apple Silicon is slow** — the published image is `linux/amd64`; build from source for arm64.
 
 ## Development
 
@@ -158,7 +222,8 @@ State and decisions: [`rust/MAP.md`](rust/MAP.md) and [`rust/DECISIONS.md`](rust
 
 ## Compose files
 
-Four compose files; `compose.rust.yaml` is the one you run.
+Five files: the reference stack, the published-image stack, a local build overlay, and two harness
+overlays. `compose.rust.yaml` is the one users run.
 
 ### `docker-compose.yaml`
 
@@ -171,12 +236,22 @@ docker compose -p airflow-original -f docker-compose.yaml up -d
 
 ### `compose.rust.yaml`
 
-The Rust stack. Same services, ports, volumes and Airflow environment as the reference, with
-equivalent healthchecks; every long-running service is a Rust binary and Python stays only for DAG
-parsing and task execution. This is the stack users run:
+The Rust stack, pulled from `ghcr.io/rodrigomcoelho/airflow-rust:latest` by default. Same services,
+ports, volumes and Airflow environment as the reference, with equivalent healthchecks; every
+long-running service is a Rust binary and Python stays for DAG parsing, task execution and the
+one-time `airflow.cfg` seed. This is the stack users run:
 
 ```bash
-docker compose -p airflow-rust -f compose.rust.yaml up -d --build
+docker compose -p airflow-rust -f compose.rust.yaml up -d
+```
+
+### `compose.build.yaml`
+
+The local build overlay. It adds the Dockerfile context to the services and tags the image
+`rust-airflow:local`; use it from a checkout:
+
+```bash
+docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml up -d --build
 ```
 
 ### `compose.harness.yaml`
