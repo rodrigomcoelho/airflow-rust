@@ -6,8 +6,8 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 BASE="http://localhost:8080"
-TOKEN="$(cat rust/.dev-token)"
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+TOKEN="$(cat .dev-token)"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 HOME_DIR="$(mktemp -d)"
 psql_q() {
   $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null
@@ -49,7 +49,7 @@ run_once() {
     RUST_WORKER_PYTHON="$PWD/.venv/bin/python" \
     RUST_WORKER_EXECUTION_URL="http://localhost:18093/execution/" \
     RUST_WORKER_CONCURRENCY="$slots" \
-    rust/worker/target/debug/airflow-worker > "/tmp/concurrency-worker-$slots.log" 2>&1 &)
+    target/debug/airflow-worker > "/tmp/concurrency-worker-$slots.log" 2>&1 &)
   sleep 2
   local run_id="slots_$slots"
   psql_q "update dag set is_paused = false where dag_id = 'concurrency'" >/dev/null

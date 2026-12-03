@@ -1,0 +1,24 @@
+[package]
+name = "airflow-fab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "FAB password verification and the /auth/token login"
+
+[lib]
+name = "airflow_fab"
+path = "src/lib.rs"
+
+[dependencies]
+airflow-config = { workspace = true }
+airflow-db = { workspace = true }
+getrandom = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+pbkdf2 = { workspace = true }
+scrypt = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }

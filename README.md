@@ -9,14 +9,14 @@ api-server (API v2, UI and `/execution/`), CLI, PostgreSQL schema, authenticatio
 dag-processor, worker and triggerer. Every long-running service is a Rust binary. **DAGs and tasks
 stay in Python**: DAG parsing and task execution run on the CPython of the 3.4.0 image, which
 remains part of the stack. The image is published at `ghcr.io/rodrigomcoelho/airflow-rust` (`latest`
-and `3.4.0`, linux/amd64).
+and `3.4.0`, linux/amd64 and linux/arm64).
 
 ## Status
 
 The observable contract is tested against Apache Airflow 3.4.0: 387/387 recorded HTTP cases with
 0% fallback, 183/183 recorded CLI cases (unported subcommands are replayed through the Python CLI),
 and 73/73 harness goldens. The UI is the 3.4.0 UI served by the api-server. State, decisions and
-accepted gaps are in [`rust/MAP.md`](rust/MAP.md) and [`rust/DECISIONS.md`](rust/DECISIONS.md).
+accepted gaps are in [`docs/MAP.md`](docs/MAP.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 | Part | Implementation |
 | --- | --- |
@@ -38,18 +38,21 @@ same sequence is in [`scripts/quickstart.sh`](scripts/quickstart.sh), which CI r
 ### Prerequisites
 
 - Docker Engine with Compose v2.14 or newer (Docker Desktop or colima on macOS).
+- On macOS with colima, run the quick start under your home directory (for example `~/airflow`):
+  colima shares only the home directory with containers by default, so in `/tmp` or other paths the
+  `dags/`, `logs/` and `config/` mounts are empty and the DAG never appears.
 - At least 4 GB of memory for Docker (8 GB recommended) and about 10 GB of disk.
 - Port **8080** free.
 - `curl` and `openssl`.
 - No Python, git clone or local build is needed for this path.
 
-The published image is `linux/amd64` only. On Apple Silicon Docker runs it under emulation; build
-from source for a native arm64 image (see [Build from source](#build-from-source)).
+The image is published for linux/amd64 and linux/arm64 (Apple Silicon runs it natively). Build from
+source only if you want a modified image (see [Build from source](#build-from-source)).
 
 ### Fetch the compose file
 
 ```bash
-curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/main/compose.rust.yaml'
+curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/main/docker-compose.yaml'
 ```
 
 The file is saved as `docker-compose.yaml` so the `docker compose` commands below find it without
@@ -149,8 +152,8 @@ The commands above are the same sequence as [`scripts/quickstart.sh`](scripts/qu
 
 ## Build from source
 
-Use this path from a repository checkout when you want to build the image locally (including a
-native arm64 image) or work on the code:
+Use this path from a repository checkout when you want to build the image locally (including for
+your own architecture or a modified Dockerfile) or work on the code:
 
 ```bash
 git clone https://github.com/rodrigomcoelho/airflow-rust.git
@@ -160,12 +163,12 @@ cp .env.example .env
 # Fill FERNET_KEY and AIRFLOW__API_AUTH__JWT_SECRET with the openssl commands from the quick start.
 # On Linux, set AIRFLOW_UID to `id -u`; on macOS, 50000 is fine.
 
-docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml up -d --build
-docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml ps
+docker compose -p airflow-rust -f docker-compose.yaml -f compose.build.yaml up -d --build
+docker compose -p airflow-rust -f docker-compose.yaml -f compose.build.yaml ps
 ```
 
 `compose.build.yaml` adds the Dockerfile context and tags the image `rust-airflow:local`. The
-published stack needs only `compose.rust.yaml`.
+published stack needs only `docker-compose.yaml`.
 
 ## Add your DAGs
 
@@ -200,7 +203,8 @@ packaged stack implements the commands above.
 - **First `up` is slow** — the image is large; the first pull depends on your network. A local build
   also compiles the Rust binaries in release.
 - **Permission denied on `dags/`/`logs/` (Linux)** — set `AIRFLOW_UID` in `.env` to `id -u`.
-- **Apple Silicon is slow** — the published image is `linux/amd64`; build from source for arm64.
+- **Apple Silicon** — the published image includes `linux/arm64`, so it runs natively; no emulation
+  or local build is needed.
 
 ## Development
 
@@ -213,30 +217,23 @@ sh harness/all.sh            # 73 goldens; each harness resets the DB
 sh harness/all.sh --replay   # also the recorded HTTP and CLI corpora (slow)
 ```
 
-Every crate has its own suite. There is no Cargo workspace at the root: run `cargo test` from the
-crate directory, for example:
+The crates live in one Cargo workspace at the root. Build and test everything from there, or pick
+one crate:
 
 ```bash
-cd rust/auth && cargo test
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo test -p airflow-auth
 ```
 
-State and decisions: [`rust/MAP.md`](rust/MAP.md) and [`rust/DECISIONS.md`](rust/DECISIONS.md).
+State and decisions: [`docs/MAP.md`](docs/MAP.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ## Compose files
 
-Five files: the reference stack, the published-image stack, a local build overlay, and two harness
-overlays. `compose.rust.yaml` is the one users run.
+Five files: the published Rust stack, the reference stack, a local build overlay, and two harness
+overlays. `docker-compose.yaml` is the one users run.
 
 ### `docker-compose.yaml`
-
-The unmodified Apache Airflow 3.4.0 quickstart compose. It is the reference stack the port is
-compared against and runs as project `airflow-original`:
-
-```bash
-docker compose -p airflow-original -f docker-compose.yaml up -d
-```
-
-### `compose.rust.yaml`
 
 The Rust stack, pulled from `ghcr.io/rodrigomcoelho/airflow-rust:latest` by default. Same services,
 ports, volumes and Airflow environment as the reference, with equivalent healthchecks; every
@@ -244,7 +241,16 @@ long-running service is a Rust binary and Python stays for DAG parsing, task exe
 one-time `airflow.cfg` seed. This is the stack users run:
 
 ```bash
-docker compose -p airflow-rust -f compose.rust.yaml up -d
+docker compose -p airflow-rust -f docker-compose.yaml up -d
+```
+
+### `compose.reference.yaml`
+
+The unmodified Apache Airflow 3.4.0 quickstart compose. It is the reference stack the port is
+compared against and runs as project `airflow-original`:
+
+```bash
+docker compose -p airflow-original -f compose.reference.yaml up -d
 ```
 
 ### `compose.build.yaml`
@@ -253,7 +259,7 @@ The local build overlay. It adds the Dockerfile context to the services and tags
 `rust-airflow:local`; use it from a checkout:
 
 ```bash
-docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml up -d --build
+docker compose -p airflow-rust -f docker-compose.yaml -f compose.build.yaml up -d --build
 ```
 
 ### `compose.harness.yaml`
@@ -264,7 +270,7 @@ Rust binaries on the host can reach them; the loopback binding keeps the develop
 off the LAN:
 
 ```bash
-docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml up -d
+docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml up -d
 ```
 
 ### `compose.execution.yaml`
@@ -273,13 +279,14 @@ Overlay for the reference stack that points the Python Celery worker at the nati
 API on the host (`host.docker.internal:18093`). `harness/execution/run.sh` uses it:
 
 ```bash
-docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml \
+docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml \
   -f compose.execution.yaml up -d airflow-worker
 ```
 
 ## Development secrets
 
-The fixtures recorded in `rust/app-cases/`, `rust/inputs/` and `harness/`, and the harness scripts,
+The fixtures recorded in `harness/fixtures/rust/app-cases/`, `harness/fixtures/rust/inputs/` and
+`harness/`, and the harness scripts,
 use the development secret `rust-airflow-dev-jwt-secret-1f4b8c2e` to sign JWTs. It is a public
 value, used only for replay and tests: **never use it in a deployment**. The packaged stack requires
 `AIRFLOW__API_AUTH__JWT_SECRET` in `.env`.

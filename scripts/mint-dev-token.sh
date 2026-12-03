@@ -12,8 +12,8 @@ tok = jwt.encode(
     {"sub": "1", "jti": "00000000000000000000000000000001", "iss": "airflow",
      "aud": "apache-airflow", "nbf": now, "exp": 4102444800, "iat": now},
     secret, algorithm="HS512")
-token_path = pathlib.Path("rust/.dev-token")
+token_path = pathlib.Path(".dev-token")
 token_path.write_text(tok)
 os.chmod(token_path, 0o600)
-print(f"{len(tok)} bytes -> rust/.dev-token")
+print(f"{len(tok)} bytes -> .dev-token")
 PY

@@ -6,7 +6,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
@@ -32,7 +32,7 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 $COMPOSE stop airflow-scheduler >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 CREATE=$(curl -sS -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
   -d '{"dag_id":"example_bash_operator","from_date":"2026-11-18T00:00:00Z","to_date":"2026-11-19T00:00:00Z","max_active_runs":3}' \
   "$BASE/api/v2/backfills")

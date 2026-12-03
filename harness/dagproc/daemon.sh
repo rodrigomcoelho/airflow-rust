@@ -5,14 +5,14 @@ set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
 
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 WORK="$(pwd)/harness/dagproc"
 psql_q() {
   $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null
 }
 
 # `airflow dag-processor` dispatches to the binary with the same arguments.
-dispatch=$(AIRFLOW_DAGPROC_BIN=/bin/echo rust/app/target/debug/airflow dag-processor --num-runs 1)
+dispatch=$(AIRFLOW_DAGPROC_BIN=/bin/echo target/debug/airflow dag-processor --num-runs 1)
 [ "$dispatch" = "--num-runs 1" ] || { echo "airflow dag-processor dispatch: $dispatch" >&2; exit 1; }
 echo "cli=--num-runs 1"
 
@@ -36,10 +36,10 @@ dump "$WORK/daemon-before"
 # The original processor must not race the native one.
 $COMPOSE stop airflow-dag-processor >/dev/null
 
-RUST_DAGPROC_CHILD="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml run --rm -T --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
+RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
 RUST_DAGPROC_WORKDIR="$WORK" \
 RUST_DAGPROC_CHILD_WORK=/work \
-  rust/dagproc/target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-daemon.log 2>&1 || {
+  target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-daemon.log 2>&1 || {
   tail -20 /tmp/dagproc-daemon.log; $COMPOSE start airflow-dag-processor >/dev/null 2>&1; exit 1; }
 
 dump "$WORK/daemon-after"

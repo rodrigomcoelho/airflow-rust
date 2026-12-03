@@ -5,7 +5,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
@@ -28,7 +28,7 @@ trap cleanup EXIT
 sh scripts/db-reset.sh >/dev/null
 # The dag-processor drops an import error once its file parses again; keep the seeded rows.
 $COMPOSE stop airflow-dag-processor >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 psql_q "insert into import_error (id, \"timestamp\", filename, source_reference, bundle_name, stacktrace)
         values (9001, '2026-11-19T00:00:00Z', 'no_dag.py', null, 'dags-folder', 'Traceback: boom'),
                (9002, '2026-11-19T00:00:01Z', 'canary.py', null, 'dags-folder', 'Traceback: canary')" >/dev/null

@@ -1,0 +1,20 @@
+[package]
+name = "airflow-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "JWT verification for the API v2 surface (HS512, FAB tokens)"
+
+[lib]
+name = "airflow_auth"
+path = "src/lib.rs"
+
+[dependencies]
+airflow-config = { workspace = true }
+jsonwebtoken = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }

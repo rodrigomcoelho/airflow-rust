@@ -5,14 +5,14 @@ set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
 
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 NODE="celery@rust-probe"
 
 $COMPOSE up -d airflow-worker >/dev/null 2>&1
 pkill -f "target/debug/airflow-worker" 2>/dev/null || true
 # Started the way the compose does: `command: celery worker` -> `airflow celery worker`.
-(AIRFLOW_WORKER_BIN="$PWD/rust/worker/target/debug/airflow-worker" RUST_WORKER_NODENAME="$NODE" \
-  rust/app/target/debug/airflow celery worker > /tmp/worker-pidbox.log 2>&1 &)
+(AIRFLOW_WORKER_BIN="$PWD/target/debug/airflow-worker" RUST_WORKER_NODENAME="$NODE" \
+  target/debug/airflow celery worker > /tmp/worker-pidbox.log 2>&1 &)
 cleanup() {
   pkill -f "target/debug/airflow-worker" 2>/dev/null || true
 }

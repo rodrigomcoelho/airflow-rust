@@ -6,7 +6,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
@@ -24,7 +24,7 @@ cleanup() { pkill -f "run-original-stack" 2>/dev/null || true; }
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
   -d '{"dag_run_id":"hitl_1","logical_date":"2026-11-19T00:00:00Z"}' \
   "$BASE/api/v2/dags/canary/dagRuns"

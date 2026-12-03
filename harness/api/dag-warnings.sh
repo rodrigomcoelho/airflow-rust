@@ -5,7 +5,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
@@ -28,7 +28,7 @@ for _ in $(seq 1 90); do
   [ "$(psql_q "select count(*) from dag_warning")" -ge 2 ] && break
   sleep 2
 done
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 hit() {
   printf '### %s\n' "$1"
   curl -sS -o /tmp/warnings-body.json -w 'status=%{http_code}\n' \

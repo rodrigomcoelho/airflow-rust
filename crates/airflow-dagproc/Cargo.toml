@@ -1,0 +1,29 @@
+[package]
+name = "airflow-dagproc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The dag-processor manager loop: bundles, parse child, persistence, staleness"
+
+[lib]
+name = "airflow_dagproc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "airflow-dagproc"
+path = "src/main.rs"
+
+[dependencies]
+airflow-bundle = { workspace = true }
+airflow-config = { workspace = true }
+airflow-dagrow = { workspace = true }
+airflow-db = { workspace = true }
+airflow-serialized = { workspace = true }
+chrono = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json", "uuid"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "process", "io-util"] }

@@ -6,9 +6,9 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 BASE="http://localhost:8080"
-TOKEN="$(cat rust/.dev-token)"
+TOKEN="$(cat .dev-token)"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 cleanup() {
   pkill -f "airflow-scheduler" 2>/dev/null || true
@@ -43,7 +43,7 @@ if [ "$MODE" = "--rust" ]; then
   done
   (sh scripts/run-rust-scheduler.sh > /tmp/backfill-scheduler.log 2>&1 &)
   (RUST_WORKER_EXECUTION_URL="http://host.docker.internal:18093/execution/" \
-    rust/worker/target/debug/airflow-worker > /tmp/backfill-worker.log 2>&1 &)
+    target/debug/airflow-worker > /tmp/backfill-worker.log 2>&1 &)
   (sh scripts/run-rust-triggerer.sh > /tmp/backfill-triggerer.log 2>&1 &)
   sleep 3
 fi

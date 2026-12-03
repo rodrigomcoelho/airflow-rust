@@ -6,7 +6,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 HOME_DIR="$(mktemp -d)"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 
@@ -30,7 +30,7 @@ if [ "$MODE" = "--rust" ]; then
   done
 fi
 
-CANARY_SKIP_RESET=1 sh harness/canary/run.sh http://localhost:8080 "$(cat rust/.dev-token)" > /tmp/triggerer-canary.txt
+CANARY_SKIP_RESET=1 sh harness/canary/run.sh http://localhost:8080 "$(cat .dev-token)" > /tmp/triggerer-canary.txt
 diff /tmp/triggerer-canary.txt harness/canary/expected.txt && echo "CANARY MATCHES"
 
 # The trigger row is gone once no task is deferred; the job row is alive.

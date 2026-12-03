@@ -5,7 +5,7 @@ set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
 
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 WORK="$(pwd)/harness/dagproc"
 FIXTURES="$WORK/fixtures"
 psql_q() {
@@ -48,10 +48,10 @@ remove_fixtures
 sh scripts/db-reset.sh >/dev/null
 $COMPOSE stop airflow-dag-processor >/dev/null
 install_fixtures
-RUST_DAGPROC_CHILD="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml run --rm -T --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
+RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
 RUST_DAGPROC_WORKDIR="$WORK" \
 RUST_DAGPROC_CHILD_WORK=/work \
-  rust/dagproc/target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-errors.log 2>&1 || {
+  target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-errors.log 2>&1 || {
   tail -20 /tmp/dagproc-errors.log; exit 1; }
 dump "$WORK/errors-native"
 

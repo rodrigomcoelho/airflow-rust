@@ -1,0 +1,19 @@
+[package]
+name = "airflow-cli-dags"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "`airflow dags list` stdout: the DAG table as rich's SimpleTable renders it"
+
+[lib]
+name = "airflow_cli_dags"
+path = "src/lib.rs"
+
+[dependencies]
+airflow-db = { workspace = true }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres"] }
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -7,12 +7,12 @@
 # because the schema is applied by SQLx, not by psql.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p rust/db/assets
-docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml exec -T postgres \
+mkdir -p crates/airflow-db/assets
+docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml exec -T postgres \
   pg_dump -U airflow -d airflow --schema-only --no-owner --no-privileges \
-  | awk '!/^\\restrict/ && !/^\\unrestrict/' > rust/db/assets/schema.sql
-cat > rust/db/assets/stamp.sql <<'SQL'
+  | awk '!/^\\restrict/ && !/^\\unrestrict/' > crates/airflow-db/assets/schema.sql
+cat > crates/airflow-db/assets/stamp.sql <<'SQL'
 insert into alembic_version (version_num) values ('b4f1a7d2c903') on conflict do nothing;
 insert into alembic_version_fab (version_num) values ('02ca36b0235b') on conflict do nothing;
 SQL
-wc -c rust/db/assets/schema.sql
+wc -c crates/airflow-db/assets/schema.sql

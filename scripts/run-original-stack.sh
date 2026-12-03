@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 
 # No --wait: after a database reset the daemons are briefly unhealthy (their job rows are
 # gone), and --wait would block on healthchecks that do not matter for the API port.
-docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml up -d
+docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml up -d
 
 for _ in $(seq 1 60); do
   code=$(curl -s -o /dev/null -m 2 -w '%{http_code}' http://localhost:8080/api/v2/monitor/health || true)

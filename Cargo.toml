@@ -1,0 +1,61 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/rodrigomcoelho/airflow-rust"
+rust-version = "1.94"
+
+[workspace.dependencies]
+# External crates: one version per dependency; members add the features they use.
+aes = "0.9"
+axum = "0.8"
+base64 = "0.23"
+cbc = { version = "0.2", features = ["alloc"] }
+chrono = "0.4"
+chrono-tz = "0.10"
+cipher = { version = "0.5", features = ["alloc"] }
+croner = "5"
+form_urlencoded = "1"
+futures-core = "0.3"
+getrandom = "0.4"
+hex = "0.4"
+hmac = "0.13"
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
+md-5 = "0.11"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+redis = { version = "1", default-features = false }
+reqwest = { version = "0.13", default-features = false }
+scrypt = { version = "0.12", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.11"
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false }
+tokio = "1"
+uuid = "1"
+
+# Workspace crates.
+airflow-assets = { path = "crates/airflow-assets" }
+airflow-auth = { path = "crates/airflow-auth" }
+airflow-bundle = { path = "crates/airflow-bundle" }
+airflow-cli-dags = { path = "crates/airflow-cli-dags" }
+airflow-config = { path = "crates/airflow-config" }
+airflow-conn = { path = "crates/airflow-conn" }
+airflow-daghash = { path = "crates/airflow-daghash" }
+airflow-dagrow = { path = "crates/airflow-dagrow" }
+airflow-dags = { path = "crates/airflow-dags" }
+airflow-db = { path = "crates/airflow-db" }
+airflow-executor = { path = "crates/airflow-executor" }
+airflow-fab = { path = "crates/airflow-fab" }
+airflow-fernet = { path = "crates/airflow-fernet" }
+airflow-ops = { path = "crates/airflow-ops" }
+airflow-readiness = { path = "crates/airflow-readiness" }
+airflow-scheduler = { path = "crates/airflow-scheduler" }
+airflow-serialized = { path = "crates/airflow-serialized" }
+airflow-timetable = { path = "crates/airflow-timetable" }
+airflow-triggerer = { path = "crates/airflow-triggerer" }
+airflow-version = { path = "crates/airflow-version" }

@@ -6,7 +6,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
@@ -28,7 +28,7 @@ trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
 rm -f dags/extra_links_probe.py
-REST="$(cat rust/.dev-token)"
+REST="$(cat .dev-token)"
 cp harness/api/fixtures/extra_links_probe.py dags/extra_links_probe.py
 for _ in $(seq 1 60); do
   $COMPOSE exec -T airflow-dag-processor airflow dags reserialize >/dev/null 2>&1 || true

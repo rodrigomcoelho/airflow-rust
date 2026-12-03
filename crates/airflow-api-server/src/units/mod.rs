@@ -1,0 +1,1998 @@
+//! Route wiring: each unit is dispatched to its native handler or back to the original.
+
+use std::collections::HashMap;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Request, State};
+use axum::http::request::Parts;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post, put};
+
+use crate::original::{self, Original};
+
+mod airflow_assets;
+mod airflow_config;
+mod airflow_conn;
+mod airflow_dags;
+mod airflow_db;
+mod airflow_fab;
+mod airflow_ops;
+mod airflow_ui;
+mod airflow_version;
+pub mod permissions;
+
+/// `RUST_ORIGINAL_UNIT_<NAME>=original` sends that unit back to the original.
+fn sent_to_original(unit: &str) -> bool {
+    std::env::var(format!("RUST_ORIGINAL_UNIT_{unit}")).is_ok_and(|v| v == "original")
+}
+
+/// The parameters of `route` (`/users/{id}`, `/files/{*rest}`) in `path`, percent-decoded; one
+/// whose escapes are not UTF-8 stays as sent.
+fn path_params(route: &str, path: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut segments = path.trim_start_matches('/').split('/');
+    for part in route.trim_start_matches('/').split('/') {
+        if let Some(name) = part.strip_prefix("{*").and_then(|p| p.strip_suffix('}')) {
+            let rest: Vec<&str> = segments.by_ref().collect();
+            out.insert(name.to_string(), decode(&rest.join("/")));
+            break;
+        }
+        let segment = segments.next().unwrap_or_default();
+        if let Some(name) = part.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
+            out.insert(name.to_string(), decode(segment));
+        }
+    }
+    out
+}
+
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16));
+        if bytes[i] == b'%'
+            && let (Some(high), Some(low)) = (hex(i + 1), hex(i + 2))
+        {
+            out.push((high * 16 + low) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
+pub fn router() -> Router<Original> {
+    Router::new()
+        .route("/ui", get(route_59).fallback(original::proxy))
+        .route("/ui/{*path}", get(route_60).fallback(original::proxy))
+        .route("/static/{*path}", get(route_61).fallback(original::proxy))
+        .route("/auth/token", post(route_51).fallback(original::proxy))
+        .route("/ui/auth/me", get(route_57).fallback(original::proxy))
+        .route("/ui/auth/token", post(route_58).fallback(original::proxy))
+        .route("/api/v2/auth/login", get(route_52).fallback(original::proxy))
+        .route("/api/v2/auth/logout", get(route_53).fallback(original::proxy))
+        .route("/api/v2/assets", get(route_33).fallback(original::proxy))
+        .route("/api/v2/plugins", get(route_104).fallback(original::proxy))
+        .route("/api/v2/providers", get(route_105).fallback(original::proxy))
+        .route(
+            "/api/v2/backfills",
+            get(route_38).post(route_102).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/backfills/dry_run",
+            post(route_103).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/backfills/{backfill_id}",
+            get(route_94).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/backfills/{backfill_id}/dag_runs",
+            get(route_95).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/backfills/{backfill_id}/pause",
+            put(route_96).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/backfills/{backfill_id}/unpause",
+            put(route_97).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/backfills/{backfill_id}/cancel",
+            put(route_98).fallback(original::proxy),
+        )
+        .route("/api/v2/assets/aliases", get(route_34).fallback(original::proxy))
+        .route("/api/v2/assets/aliases/{asset_alias_id}", get(route_35).fallback(original::proxy))
+        .route("/api/v2/assets/{asset_id}", get(route_36).fallback(original::proxy))
+        .route("/api/v2/assets/{asset_id}/queuedEvents", get(route_37).fallback(original::proxy))
+        .route(
+            "/api/v2/assets/events",
+            get(route_89).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/upstreamAssetEvents",
+            get(route_88).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/assets/{asset_id}/materialize",
+            post(route_86).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/assets/{asset_id}/state-store",
+            get(route_80).delete(route_81).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/assets/{asset_id}/state-store/{*key}",
+            get(route_82)
+                .put(route_83)
+                .delete(route_84)
+                .fallback(original::proxy),
+        )
+        .route("/api/v2/config", get(route_2).fallback(original::proxy))
+        .route("/api/v2/config/section/{section}/option/{option}", get(route_3).fallback(original::proxy))
+        .route(
+            "/api/v2/connections",
+            get(route_29).post(route_46).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/connections/{*connection_id}",
+            get(route_47).patch(route_50).delete(route_48).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/pools/{pool_name}",
+            get(route_39).patch(route_49).delete(route_41).fallback(original::proxy),
+        )
+        .route("/api/v2/dagBundles", get(route_26).fallback(original::proxy))
+        .route("/api/v2/dagSources/{dag_id}", get(route_4).fallback(original::proxy))
+        .route("/api/v2/dagStats", get(route_8).fallback(original::proxy))
+        .route("/api/v2/dagTags", get(route_25).fallback(original::proxy))
+        .route("/api/v2/dagWarnings", get(route_62).fallback(original::proxy))
+        .route("/api/v2/dags", get(route_21).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}/favorite",
+            post(route_63).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/unfavorite",
+            post(route_64).fallback(original::proxy),
+        )
+        .route("/api/v2/dags/{dag_id}", get(route_22).patch(route_23).fallback(original::proxy))
+        .route("/api/v2/dags/{dag_id}/clearTaskInstances", post(route_24).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}/clearDagRuns",
+            post(route_93).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/clearPartitions",
+            post(route_99).fallback(original::proxy),
+        )
+        .route("/api/v2/dags/{dag_id}/dagRuns", get(route_15).post(route_16).fallback(original::proxy))
+        .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}", get(route_17).patch(route_18).delete(route_65).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/wait",
+            get(route_108).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/clear",
+            post(route_92).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails",
+            get(route_67).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails",
+            get(route_68).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}",
+            get(route_69).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store",
+            get(route_70).delete(route_71).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+            get(route_72)
+                .put(route_73)
+                .patch(route_74)
+                .delete(route_75)
+                .fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/parseDagFile/{file_token}",
+            put(route_85).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped",
+            get(route_87).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dependencies",
+            get(route_78).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dependencies",
+            get(route_79).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/logs/{try_number}",
+            get(route_76).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/externalLogUrl/{try_number}",
+            get(route_77).fallback(original::proxy),
+        )
+        .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances", get(route_9).fallback(original::proxy))
+        .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}", get(route_10).patch(route_13).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}",
+            patch(route_109).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}/dry_run",
+            patch(route_110).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dry_run",
+            patch(route_106).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dry_run",
+            patch(route_107).fallback(original::proxy),
+        )
+        .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries", get(route_11).fallback(original::proxy))
+        .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{task_try_number}", get(route_12).fallback(original::proxy))
+        .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries", get(route_14).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
+            get(route_66).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/links",
+            get(route_101).fallback(original::proxy),
+        )
+        .route("/api/v2/dags/{dag_id}/dagVersions", get(route_19).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}/dagVersions/diff",
+            get(route_100).fallback(original::proxy),
+        )
+        .route("/api/v2/dags/{dag_id}/dagVersions/{version_number}", get(route_20).fallback(original::proxy))
+        .route("/api/v2/dags/{dag_id}/details", get(route_7).fallback(original::proxy))
+        .route("/api/v2/dags/{dag_id}/tasks", get(route_5).fallback(original::proxy))
+        .route("/api/v2/dags/{dag_id}/tasks/{task_id}", get(route_6).fallback(original::proxy))
+        .route("/api/v2/eventLogs", get(route_31).fallback(original::proxy))
+        .route("/api/v2/importErrors", get(route_30).fallback(original::proxy))
+        .route(
+            "/api/v2/importErrors/{import_error_id}",
+            get(route_90).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/eventLogs/{event_log_id}",
+            get(route_91).fallback(original::proxy),
+        )
+        .route("/api/v2/jobs", get(route_32).fallback(original::proxy))
+        .route("/api/v2/monitor/health", get(route_1).fallback(original::proxy))
+        .route("/api/v2/pools", get(route_27).post(route_40).fallback(original::proxy))
+        .route(
+            "/api/v2/variables",
+            get(route_28).post(route_43).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/variables/{*variable_key}",
+            get(route_42).patch(route_44).delete(route_45).fallback(original::proxy),
+        )
+        .route("/api/v2/version", get(route_0).fallback(original::proxy))
+        .fallback(original::proxy)
+}
+
+async fn route_0(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_VERSION") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_version::handle("GET /api/v2/version", HashMap::new(), req).await
+}
+
+async fn route_1(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DB") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_db::handle("GET /api/v2/monitor/health", HashMap::new(), req).await
+}
+
+async fn route_2(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONFIG") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_config::handle("GET /api/v2/config", HashMap::new(), req).await
+}
+
+async fn route_3(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONFIG") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_config::handle(
+        "GET /api/v2/config/section/{section}/option/{option}",
+        path_params(
+            "/api/v2/config/section/{section}/option/{option}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_4(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    // One source file can define Dags the caller cannot read; the reference redacts it unless the
+    // file's Dag set is a subset of the caller's readable Dags (`dag_sources.py:96-107`), and only
+    // the original can compute that set here.
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    airflow_dags::handle(
+        "GET /api/v2/dagSources/{dag_id}",
+        path_params("/api/v2/dagSources/{dag_id}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_5(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/tasks",
+        path_params("/api/v2/dags/{dag_id}/tasks", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_6(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/tasks/{task_id}",
+        path_params("/api/v2/dags/{dag_id}/tasks/{task_id}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_7(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/details",
+        path_params("/api/v2/dags/{dag_id}/details", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+/// Proxies the request when the caller lacks the global `DAGs` read: the reference's `readable_*`
+/// filters (and its per-file Dag checks) only exist there, so a native answer would disclose rows
+/// the caller may not see. A global reader gets the native answer unchanged.
+async fn require_all_dags(original: Original, req: Request) -> Result<Request, Response> {
+    require_unfiltered(original, req, None).await
+}
+
+/// `require_all_dags` plus the `All ...` view a family needs for rows that belong to no Dag.
+async fn require_unfiltered(
+    original: Original,
+    req: Request,
+    extra: Option<&str>,
+) -> Result<Request, Response> {
+    if crate::auth::reads_everything(crate::auth::user_id(&req), extra).await {
+        return Ok(req);
+    }
+    Err(original::proxy(State(original), req).await)
+}
+
+async fn route_8(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    airflow_dags::handle("GET /api/v2/dagStats", HashMap::new(), req).await
+}
+
+async fn route_9(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+        req.uri().path(),
+    );
+    // The wildcard must apply the reference's readable-Dag filter; only a global reader gets the
+    // native unfiltered page.
+    if params.get("dag_id").map(String::as_str) == Some("~")
+        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+        params,
+        req,
+    )
+    .await
+}
+
+async fn route_10(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_11(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_12(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{task_try_number}", path_params("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{task_try_number}", req.uri().path()), req).await
+}
+
+async fn route_13(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_14(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
+        req.uri().path(),
+    );
+    if params.get("dag_id").map(String::as_str) == Some("~")
+        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
+        params,
+        req,
+    )
+    .await
+}
+
+async fn route_15(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
+    if params.get("dag_id").map(String::as_str) == Some("~")
+        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagRuns", params, req).await
+}
+
+async fn route_16(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "POST /api/v2/dags/{dag_id}/dagRuns",
+        path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_17(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_18(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_19(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/dags/{dag_id}/dagVersions", req.uri().path());
+    if params.get("dag_id").map(String::as_str) == Some("~")
+        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagVersions", params, req).await
+}
+
+async fn route_20(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagVersions/{version_number}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagVersions/{version_number}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_21(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    airflow_dags::handle("GET /api/v2/dags", HashMap::new(), req).await
+}
+
+async fn route_22(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}",
+        path_params("/api/v2/dags/{dag_id}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_23(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}",
+        path_params("/api/v2/dags/{dag_id}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_24(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "POST /api/v2/dags/{dag_id}/clearTaskInstances",
+        path_params("/api/v2/dags/{dag_id}/clearTaskInstances", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_25(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    airflow_dags::handle("GET /api/v2/dagTags", HashMap::new(), req).await
+}
+
+async fn route_26(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let req = match require_unfiltered(original.clone(), req, Some("All Import Errors")).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    airflow_dags::handle("GET /api/v2/dagBundles", HashMap::new(), req).await
+}
+
+async fn route_27(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_conn::handle("GET /api/v2/pools", HashMap::new(), req).await
+}
+
+async fn route_28(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_conn::handle("GET /api/v2/variables", HashMap::new(), req).await
+}
+
+async fn route_29(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_conn::handle("GET /api/v2/connections", HashMap::new(), req).await
+}
+
+async fn route_30(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    let req = match require_unfiltered(original.clone(), req, Some("All Import Errors")).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    airflow_ops::handle("GET /api/v2/importErrors", HashMap::new(), req).await
+}
+
+async fn route_31(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    let req = match require_unfiltered(original.clone(), req, Some("All Audit Logs")).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    airflow_ops::handle("GET /api/v2/eventLogs", HashMap::new(), req).await
+}
+
+async fn route_32(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_ops::handle("GET /api/v2/jobs", HashMap::new(), req).await
+}
+
+async fn route_33(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    airflow_assets::handle("GET /api/v2/assets", HashMap::new(), req).await
+}
+
+async fn route_34(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle("GET /api/v2/assets/aliases", HashMap::new(), req).await
+}
+
+async fn route_35(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle(
+        "GET /api/v2/assets/aliases/{asset_alias_id}",
+        path_params("/api/v2/assets/aliases/{asset_alias_id}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_36(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle(
+        "GET /api/v2/assets/{asset_id}",
+        path_params("/api/v2/assets/{asset_id}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_37(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle(
+        "GET /api/v2/assets/{asset_id}/queuedEvents",
+        path_params("/api/v2/assets/{asset_id}/queuedEvents", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_38(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    airflow_ops::handle("GET /api/v2/backfills", HashMap::new(), req).await
+}
+
+async fn route_39(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_conn::handle(
+        "GET /api/v2/pools/{pool_name}",
+        path_params("/api/v2/pools/{pool_name}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_40(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    match airflow_conn::handle_write("POST /api/v2/pools", HashMap::new(), req).await {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
+async fn route_41(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/pools/{pool_name}", req.uri().path());
+    match airflow_conn::handle_write("DELETE /api/v2/pools/{pool_name}", params, req).await {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
+async fn route_42(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/variables/{*variable_key}", req.uri().path());
+    airflow_conn::handle("GET /api/v2/variables/{*variable_key}", params, req).await
+}
+
+async fn route_43(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    match airflow_conn::handle_write("POST /api/v2/variables", HashMap::new(), req).await {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
+async fn route_44(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/variables/{*variable_key}", req.uri().path());
+    match airflow_conn::handle_write("PATCH /api/v2/variables/{*variable_key}", params, req).await {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
+async fn route_45(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/variables/{*variable_key}", req.uri().path());
+    match airflow_conn::handle_write("DELETE /api/v2/variables/{*variable_key}", params, req).await
+    {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
+async fn route_46(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    match airflow_conn::handle_write("POST /api/v2/connections", HashMap::new(), req).await {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
+async fn route_47(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/connections/{*connection_id}", req.uri().path());
+    airflow_conn::handle("GET /api/v2/connections/{*connection_id}", params, req).await
+}
+
+async fn route_48(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/connections/{*connection_id}", req.uri().path());
+    match airflow_conn::handle_write("DELETE /api/v2/connections/{*connection_id}", params, req)
+        .await
+    {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
+async fn route_49(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/pools/{pool_name}", req.uri().path());
+    match airflow_conn::handle_write("PATCH /api/v2/pools/{pool_name}", params, req).await {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
+async fn route_50(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/connections/{*connection_id}", req.uri().path());
+    match airflow_conn::handle_write("PATCH /api/v2/connections/{*connection_id}", params, req)
+        .await
+    {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
+async fn route_51(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_FAB") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_fab::handle_login(req).await
+}
+
+async fn route_52(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_FAB") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_fab::handle_api_login(req).await
+}
+
+async fn route_53(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_FAB") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_fab::handle_api_logout(req).await
+}
+
+async fn route_57(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_FAB") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_fab::handle_me(req).await
+}
+
+async fn route_58(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_FAB") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_fab::handle_ui_token(req).await
+}
+
+async fn route_59(State(original): State<Original>, req: Request) -> Response {
+    airflow_ui::ui_or_proxy(original, req).await
+}
+
+async fn route_60(State(original): State<Original>, req: Request) -> Response {
+    // Upstream registers its UI API router before the SPA catch-all, so an API path must never
+    // get `index.html`; the front door proxies those to the fallback and only unmatched paths
+    // get the shell.
+    let path = path_params("/ui/{*path}", req.uri().path())
+        .remove("path")
+        .unwrap_or_default();
+    if airflow_ui::api_path(&path) {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_ui::ui_or_proxy(original, req).await
+}
+
+async fn route_61(State(original): State<Original>, req: Request) -> Response {
+    let path = path_params("/static/{*path}", req.uri().path())
+        .remove("path")
+        .unwrap_or_default();
+    airflow_ui::static_or_proxy(original, path, req).await
+}
+
+async fn route_62(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    airflow_dags::handle("GET /api/v2/dagWarnings", HashMap::new(), req).await
+}
+
+async fn route_63(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/dags/{dag_id}/favorite", req.uri().path());
+    airflow_dags::handle("POST /api/v2/dags/{dag_id}/favorite", params, req).await
+}
+
+async fn route_64(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/dags/{dag_id}/unfavorite", req.uri().path());
+    airflow_dags::handle("POST /api/v2/dags/{dag_id}/unfavorite", params, req).await
+}
+
+async fn route_65(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}",
+        req.uri().path(),
+    );
+    airflow_dags::handle(
+        "DELETE /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}",
+        params,
+        req,
+    )
+    .await
+}
+
+async fn route_66(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    // `deserialize`/`stringify` render the SDK stringifier; until it is ported they keep proxying.
+    let wants_rendered = req
+        .uri()
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .any(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            matches!(key, "deserialize" | "stringify")
+                && matches!(value, "true" | "True" | "1" | "on" | "yes")
+        });
+    if wants_rendered {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
+        req.uri().path(),
+    );
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
+        params,
+        req,
+    )
+    .await
+}
+
+async fn route_67(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails",
+        req.uri().path(),
+    );
+    // `dag_id=~` asks for every Dag's HITL rows; the reference narrows them with the caller's
+    // readable Dag ids (`ReadableTIFilterDep`, `hitl.py:400-470`), so a non-global reader proxies.
+    if hitl_wildcard_needs_proxy(params.get("dag_id").map(String::as_str))
+        && !crate::auth::reads_all_dags(crate::auth::user_id(&req)).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails",
+        params,
+        req,
+    )
+    .await
+}
+
+/// The wildcard HITL list is the one route whose path filter the port cannot apply natively.
+fn hitl_wildcard_needs_proxy(dag_id: Option<&str>) -> bool {
+    dag_id == Some("~")
+}
+
+async fn route_68(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_69(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_70(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_71(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "DELETE /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_72(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_73(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PUT /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_74(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_75(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "DELETE /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_76(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/logs/{try_number}",
+        req.uri().path(),
+    );
+    let query = req.uri().query().unwrap_or_default().to_string();
+    let native = match (
+        params.get("dag_id"),
+        params.get("dag_run_id"),
+        params.get("task_id"),
+        params.get("try_number"),
+    ) {
+        (Some(dag_id), Some(run_id), Some(task_id), Some(try_number)) => {
+            ::airflow_dags::logs::supported(dag_id, run_id, task_id, try_number, &query).await
+        }
+        _ => false,
+    };
+    if !native {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/logs/{try_number}",
+        params,
+        req,
+    )
+    .await
+}
+
+async fn route_77(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let query = req.uri().query().unwrap_or_default().to_string();
+    if !::airflow_dags::logs::external_supported() || ::airflow_dags::logs::has_scope_param(&query)
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/externalLogUrl/{try_number}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/externalLogUrl/{try_number}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_78(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dependencies",
+        req.uri().path(),
+    );
+    let query = req.uri().query().unwrap_or_default().to_string();
+    let native = match (
+        params.get("dag_id"),
+        params.get("dag_run_id"),
+        params.get("task_id"),
+    ) {
+        (Some(dag_id), Some(run_id), Some(task_id)) => {
+            ::airflow_dags::dependencies::supported(dag_id, run_id, task_id, -1, &query).await
+        }
+        _ => false,
+    };
+    if !native {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dependencies",
+        params,
+        req,
+    )
+    .await
+}
+
+async fn route_79(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dependencies",
+        req.uri().path(),
+    );
+    let query = req.uri().query().unwrap_or_default().to_string();
+    let map_index = params
+        .get("map_index")
+        .and_then(|raw| raw.parse::<i32>().ok());
+    let native = match (
+        map_index,
+        params.get("dag_id"),
+        params.get("dag_run_id"),
+        params.get("task_id"),
+    ) {
+        (Some(map_index), Some(dag_id), Some(run_id), Some(task_id)) => {
+            ::airflow_dags::dependencies::supported(dag_id, run_id, task_id, map_index, &query)
+                .await
+        }
+        _ => true,
+    };
+    if !native {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dependencies",
+        params,
+        req,
+    )
+    .await
+}
+
+async fn route_80(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle(
+        "GET /api/v2/assets/{asset_id}/state-store",
+        path_params("/api/v2/assets/{asset_id}/state-store", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_81(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle(
+        "DELETE /api/v2/assets/{asset_id}/state-store",
+        path_params("/api/v2/assets/{asset_id}/state-store", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_82(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle(
+        "GET /api/v2/assets/{asset_id}/state-store/{*key}",
+        path_params(
+            "/api/v2/assets/{asset_id}/state-store/{*key}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_83(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle(
+        "PUT /api/v2/assets/{asset_id}/state-store/{*key}",
+        path_params(
+            "/api/v2/assets/{asset_id}/state-store/{*key}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_84(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle(
+        "DELETE /api/v2/assets/{asset_id}/state-store/{*key}",
+        path_params(
+            "/api/v2/assets/{asset_id}/state-store/{*key}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_85(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PUT /api/v2/parseDagFile/{file_token}",
+        path_params("/api/v2/parseDagFile/{file_token}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_86(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "POST /api/v2/assets/{asset_id}/materialize",
+        path_params("/api/v2/assets/{asset_id}/materialize", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_87(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let query = req.uri().query().unwrap_or_default();
+    let supported = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .all(|pair| {
+            let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+            matches!(key, "limit" | "offset" | "order_by")
+        });
+    if !supported {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_88(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    let global_dags = match crate::auth::user_id(&req) {
+        Some(user) => ::airflow_fab::authorize::Permissions::load(&user)
+            .await
+            .map(|permissions| permissions.has("can_read", "DAGs"))
+            .unwrap_or(false),
+        None => false,
+    };
+    if !global_dags {
+        // A per-Dag reader sees only the created runs of the Dags it can read; that narrowing is
+        // still the reference's.
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/upstreamAssetEvents",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/upstreamAssetEvents",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_89(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    let query = req.uri().query().unwrap_or_default().to_string();
+    let supported = ::airflow_assets::upstream_events::asset_events_supported(&query);
+    let global_dags = match crate::auth::user_id(&req) {
+        Some(user) => ::airflow_fab::authorize::Permissions::load(&user)
+            .await
+            .map(|permissions| permissions.has("can_read", "DAGs"))
+            .unwrap_or(false),
+        None => false,
+    };
+    if !supported || !global_dags {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle("GET /api/v2/assets/events", HashMap::new(), req).await
+}
+
+async fn route_90(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    let global_dags = match crate::auth::user_id(&req) {
+        Some(user) => ::airflow_fab::authorize::Permissions::load(&user)
+            .await
+            .map(|permissions| permissions.has("can_read", "DAGs"))
+            .unwrap_or(false),
+        None => false,
+    };
+    if !global_dags {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_ops::handle(
+        "GET /api/v2/importErrors/{import_error_id}",
+        path_params("/api/v2/importErrors/{import_error_id}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_91(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    let req = match require_unfiltered(original.clone(), req, Some("All Audit Logs")).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    airflow_ops::handle(
+        "GET /api/v2/eventLogs/{event_log_id}",
+        path_params("/api/v2/eventLogs/{event_log_id}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+fn rebuild(parts: &Parts, body: Bytes) -> Request {
+    let mut request = Request::builder()
+        .method(parts.method.clone())
+        .uri(parts.uri.clone())
+        .version(parts.version);
+    for (name, value) in &parts.headers {
+        request = request.header(name, value);
+    }
+    request
+        .body(axum::body::Body::from(body))
+        .unwrap_or_else(|_| Request::new(axum::body::Body::empty()))
+}
+
+async fn route_92(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/clear",
+        req.uri().path(),
+    );
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                r#"{"detail":"body too large"}"#,
+            )
+                .into_response();
+        }
+    };
+    let native = match (params.get("dag_id"), params.get("dag_run_id")) {
+        (Some(dag_id), Some(run_id)) => {
+            ::airflow_dags::clear_run_supported(dag_id, run_id, &bytes).await
+        }
+        _ => false,
+    };
+    if !native {
+        return original::proxy(State(original), rebuild(&parts, bytes)).await;
+    }
+    airflow_dags::handle(
+        "POST /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/clear",
+        params,
+        rebuild(&parts, bytes),
+    )
+    .await
+}
+
+async fn route_93(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/dags/{dag_id}/clearDagRuns", req.uri().path());
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                r#"{"detail":"body too large"}"#,
+            )
+                .into_response();
+        }
+    };
+    let native = match params.get("dag_id") {
+        Some(dag_id) => ::airflow_dags::bulk_clear_supported(dag_id, &bytes).await,
+        None => false,
+    };
+    if !native {
+        return original::proxy(State(original), rebuild(&parts, bytes)).await;
+    }
+    airflow_dags::handle(
+        "POST /api/v2/dags/{dag_id}/clearDagRuns",
+        params,
+        rebuild(&parts, bytes),
+    )
+    .await
+}
+
+async fn route_94(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_ops::handle(
+        "GET /api/v2/backfills/{backfill_id}",
+        path_params("/api/v2/backfills/{backfill_id}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_95(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_ops::handle(
+        "GET /api/v2/backfills/{backfill_id}/dag_runs",
+        path_params("/api/v2/backfills/{backfill_id}/dag_runs", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_96(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_ops::handle(
+        "PUT /api/v2/backfills/{backfill_id}/pause",
+        path_params("/api/v2/backfills/{backfill_id}/pause", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_97(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_ops::handle(
+        "PUT /api/v2/backfills/{backfill_id}/unpause",
+        path_params("/api/v2/backfills/{backfill_id}/unpause", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_98(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_ops::handle(
+        "PUT /api/v2/backfills/{backfill_id}/cancel",
+        path_params("/api/v2/backfills/{backfill_id}/cancel", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_99(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/dags/{dag_id}/clearPartitions", req.uri().path());
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                r#"{"detail":"body too large"}"#,
+            )
+                .into_response();
+        }
+    };
+    if !::airflow_dags::clear_partitions_supported(&bytes) {
+        return original::proxy(State(original), rebuild(&parts, bytes)).await;
+    }
+    airflow_dags::handle(
+        "POST /api/v2/dags/{dag_id}/clearPartitions",
+        params,
+        rebuild(&parts, bytes),
+    )
+    .await
+}
+
+async fn route_100(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let params = path_params("/api/v2/dags/{dag_id}/dagVersions/diff", req.uri().path());
+    let Some(dag_id) = params.get("dag_id") else {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            r#"{"error":"API route not found"}"#,
+        )
+            .into_response();
+    };
+    let query = req.uri().query().unwrap_or_default().to_string();
+    if let Some((base, target)) = crate::units::airflow_dags::diff_version_pair(&query)
+        && ::airflow_dags::unavailable_native(dag_id, base, target).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagVersions/diff", params, req).await
+}
+
+async fn route_101(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") || !::airflow_dags::extra_links_native() {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/links",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/links",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+fn json_response(status: axum::http::StatusCode, body: String) -> Response {
+    // `GZipMiddleware(minimum_size=1024)` advertises the encoding on eligible bodies.
+    let eligible = body.len() >= 1024;
+    let mut response = (
+        status,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response();
+    if eligible {
+        response.headers_mut().insert(
+            axum::http::header::VARY,
+            "Accept-Encoding".parse().expect("static header"),
+        );
+    }
+    response
+}
+
+/// `POST /api/v2/backfills`: the native create for the common body; the rest goes to the proxy.
+async fn route_102(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
+        return response;
+    }
+    let user_id = crate::auth::user_id(&req);
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+        Ok(bytes) => bytes,
+        Err(_) => return json_response(axum::http::StatusCode::BAD_REQUEST, r#"{"detail":"body too large"}"#.to_string()),
+    };
+    let Some(create) = ::airflow_ops::parse_create_backfill(&bytes) else {
+        return original::proxy(State(original), rebuild(&parts, bytes)).await;
+    };
+    if let Some(response) = authorize_backfill_body(&create.dag_id, user_id.as_deref()).await {
+        return response;
+    }
+    let user_name = crate::action_log::user_display_name(user_id.as_deref())
+        .await
+        .unwrap_or_default();
+    let result = ::airflow_ops::create_backfill(&create, &user_name).await;
+    if let Err(::airflow_ops::BackfillError::Unsupported) = result {
+        return original::proxy(State(original), rebuild(&parts, bytes)).await;
+    }
+    let query = parts.uri.query().unwrap_or_default().to_string();
+    crate::action_log::record_parts(
+        "create_backfill",
+        "POST",
+        &query,
+        &HashMap::new(),
+        &bytes,
+        user_id.as_deref(),
+    )
+    .await;
+    match result {
+        Ok(body) => json_response(axum::http::StatusCode::OK, body),
+        Err(err) => json_response(
+            axum::http::StatusCode::from_u16(err.status()).unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+            err.body(),
+        ),
+    }
+}
+
+/// `POST /api/v2/backfills/dry_run`: the same filter without writes and without `action_logging`.
+async fn route_103(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_OPS") {
+        return original::proxy(State(original), req).await;
+    }
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
+        return response;
+    }
+    let user_id = crate::auth::user_id(&req);
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+        Ok(bytes) => bytes,
+        Err(_) => return json_response(axum::http::StatusCode::BAD_REQUEST, r#"{"detail":"body too large"}"#.to_string()),
+    };
+    let Some(create) = ::airflow_ops::parse_create_backfill(&bytes) else {
+        return original::proxy(State(original), rebuild(&parts, bytes)).await;
+    };
+    if let Some(response) = authorize_backfill_body(&create.dag_id, user_id.as_deref()).await {
+        return response;
+    }
+    match ::airflow_ops::dry_run_backfill(&create).await {
+        Ok(body) => json_response(axum::http::StatusCode::OK, body),
+        Err(::airflow_ops::BackfillError::Unsupported) => {
+            original::proxy(State(original), rebuild(&parts, bytes)).await
+        }
+        Err(err) => json_response(
+            axum::http::StatusCode::from_u16(err.status()).unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+            err.body(),
+        ),
+    }
+}
+
+/// `requires_access_backfill(method="POST")`: RUN on the Dag named in the body.
+async fn authorize_backfill_body(dag_id: &str, user_id: Option<&str>) -> Option<Response> {
+    let Some(user_id) = user_id else {
+        return Some(json_response(
+            axum::http::StatusCode::FORBIDDEN,
+            r#"{"detail":"Forbidden"}"#.to_string(),
+        ));
+    };
+    let permissions = match ::airflow_fab::authorize::Permissions::load(user_id).await {
+        Ok(permissions) => permissions,
+        Err(err) => {
+            return Some(json_response(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ));
+        }
+    };
+    if ::airflow_fab::authorize::authorize_dag(
+        &permissions,
+        "POST",
+        Some(dag_id),
+        ::airflow_fab::authorize::Entity::Run,
+    ) {
+        None
+    } else {
+        Some(json_response(
+            axum::http::StatusCode::FORBIDDEN,
+            r#"{"detail":"Forbidden"}"#.to_string(),
+        ))
+    }
+}
+
+async fn route_106(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dry_run",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dry_run",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_107(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dry_run",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dry_run",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+fn metadata_params(query: &str) -> Option<(Option<i64>, Option<i64>)> {
+    let mut limit = None;
+    let mut offset = None;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match key {
+            "limit" | "offset" => {
+                let parsed = value.parse::<i64>().ok().filter(|value| *value >= 0)?;
+                if key == "limit" {
+                    limit = Some(parsed);
+                } else {
+                    offset = Some(parsed);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some((limit, offset))
+}
+
+fn metadata_multi_team() -> bool {
+    ::airflow_config::get("core", "multi_team")
+        .is_some_and(|value| matches!(value.trim().to_lowercase().as_str(), "true" | "t" | "1" | "yes" | "on"))
+}
+
+async fn metadata_route(
+    original: Original,
+    req: Request,
+    mode: &'static str,
+    route: &'static str,
+) -> Response {
+    if sent_to_original("AIRFLOW_METADATA")
+        || !::airflow_dags::metadata_native()
+        || metadata_multi_team()
+    {
+        return original::proxy(State(original), req).await;
+    }
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
+        return response;
+    }
+    let query = req.uri().query().unwrap_or_default().to_string();
+    let Some((limit, offset)) = metadata_params(&query) else {
+        return original::proxy(State(original), req).await;
+    };
+    if let Some(response) = crate::auth::authorize(
+        route,
+        req.method().as_str(),
+        crate::auth::user_id(&req),
+        &HashMap::new(),
+    )
+    .await
+    {
+        return response;
+    }
+    match ::airflow_dags::fetch_metadata(mode, limit, offset).await {
+        Ok(body) => json_response(axum::http::StatusCode::OK, body),
+        Err(err) => json_response(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            crate::error::body(&err),
+        ),
+    }
+}
+
+async fn route_104(State(original): State<Original>, req: Request) -> Response {
+    metadata_route(original, req, "plugins", "GET /api/v2/plugins").await
+}
+
+async fn route_105(State(original): State<Original>, req: Request) -> Response {
+    metadata_route(original, req, "providers", "GET /api/v2/providers").await
+}
+
+async fn route_108(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/wait",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/wait",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_109(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_110(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}/dry_run",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}/dry_run",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_hitl_wildcard_needs_the_readable_dag_filter() {
+        assert!(hitl_wildcard_needs_proxy(Some("~")));
+        assert!(!hitl_wildcard_needs_proxy(Some("canary")));
+        assert!(!hitl_wildcard_needs_proxy(None));
+    }
+}

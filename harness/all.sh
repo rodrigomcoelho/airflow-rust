@@ -259,7 +259,7 @@ all_native() {
     diff -q harness/canary/expected.txt /tmp/suite-all-native.txt
 }
 http_replay() {
-  app replay . --build "sh $PWD/scripts/run-rust-server.sh"
+  app replay harness/fixtures --build "sh $PWD/scripts/run-rust-server.sh"
 }
 cli_replay() {
   app replay harness/cli --build "sh $PWD/scripts/run-rust-cli.sh"
@@ -302,8 +302,8 @@ step "scheduler/callbacks" scheduler_callbacks_ab
 step "scheduler/backfills" scheduler_backfills_ab
 step "scheduler/deadlines" scheduler_deadlines_ab
 step "scheduler/task-callbacks" scheduler_task_callbacks_ab
-step "auth" cargo test --manifest-path rust/auth/Cargo.toml
-step "daghash" cargo test --manifest-path rust/daghash/Cargo.toml
+step "auth" cargo test --manifest-path crates/airflow-auth/Cargo.toml
+step "daghash" cargo test --manifest-path crates/airflow-daghash/Cargo.toml
 step "dagproc/serialized" sh harness/dagproc/serialized.sh
 step "dags/manual-interval" sh harness/dags/manual-interval.sh
 step "canary" canary_diff

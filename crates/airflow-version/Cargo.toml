@@ -1,0 +1,17 @@
+[package]
+name = "airflow-version"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Port of airflow's version surface: `airflow version` and GET /api/v2/version"
+
+[lib]
+name = "airflow_version"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

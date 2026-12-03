@@ -8,5 +8,4 @@ harness
 logs
 plugins
 node_modules
-rust/*/target
 **/target
