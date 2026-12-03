@@ -35,7 +35,18 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get clean
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - uses: docker/setup-buildx-action@v3
+
+      - name: Install the UI smoke browser
+        env:
+          PLAYWRIGHT_DIR: ${{ runner.temp }}/ui-smoke
+        run: |
+          npm install --prefix "$PLAYWRIGHT_DIR" --no-audit --no-fund playwright@1.65.2
+          "$PLAYWRIGHT_DIR/node_modules/.bin/playwright" install --with-deps chromium
 
       - name: Build the image
         uses: docker/build-push-action@v6
@@ -51,6 +62,8 @@ jobs:
       - name: Run the tutorial
         env:
           QUICKSTART_DIR: ${{ runner.temp }}/quickstart
+          QUICKSTART_UI_SMOKE: "1"
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/ui-smoke/node_modules/playwright
         run: bash scripts/quickstart.sh
 
       - name: Verify the pushed commit tag
