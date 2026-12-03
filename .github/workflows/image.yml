@@ -5,13 +5,111 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build (defaults to the workflow SHA)
+        type: string
+        required: false
+        default: ""
+      tags:
+        description: Newline-separated image tags, without the repository prefix
+        type: string
+        required: true
+      version:
+        description: OCI version label for the built image
+        type: string
+        required: true
+    outputs:
+      digest:
+        description: Digest of the published manifest list
+        value: ${{ jobs.merge.outputs.digest }}
 
 permissions:
   contents: read
 
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  meta:
+    name: Resolve tags and labels
+    runs-on: ubuntu-latest
+    outputs:
+      push: ${{ steps.meta.outputs.push }}
+      tags: ${{ steps.meta.outputs.tags }}
+      version: ${{ steps.meta.outputs.version }}
+      ref_name: ${{ steps.meta.outputs.ref_name }}
+      revision: ${{ steps.meta.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Resolve
+        id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          INPUT_TAGS: ${{ inputs.tags }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          short=$(git rev-parse --short=7 HEAD)
+          revision=$(git rev-parse HEAD)
+          project_version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ -n "$project_version" ] || { echo "::error::cannot read [workspace.package] version"; exit 1; }
+
+          # A reusable workflow sees the caller's github.event_name, so the
+          # presence of the required tags input is what marks a called build.
+          if [ -n "$INPUT_TAGS" ]; then
+            [ -n "$INPUT_VERSION" ] || { echo "::error::a called build needs a version"; exit 1; }
+            tags="$INPUT_TAGS"
+            push=true
+            version="$INPUT_VERSION"
+            ref_name=$(printf '%s\n' "$INPUT_TAGS" | head -1)
+          else
+            case "$EVENT" in
+              pull_request)
+                tags=""
+                push=false
+                version="${project_version}-dev.${short}"
+                ref_name="pr-${short}"
+                ;;
+              push)
+                if [ "$REF" = "refs/heads/main" ]; then
+                  tags=$'main\nsha-'"$short"
+                  ref_name="main"
+                else
+                  tags="sha-${short}"
+                  ref_name="sha-${short}"
+                fi
+                push=true
+                version="${project_version}-dev.${short}"
+                ;;
+              *)
+                tags="sha-${short}"
+                push=true
+                version="${project_version}-dev.${short}"
+                ref_name="sha-${short}"
+                ;;
+            esac
+          fi
+
+          {
+            echo "push=$push"
+            echo "tags<<TAGS_EOF"
+            printf '%s\n' "$tags"
+            echo "TAGS_EOF"
+            echo "version=$version"
+            echo "ref_name=$ref_name"
+            echo "revision=$revision"
+          } >> "$GITHUB_OUTPUT"
+
   build:
     name: Build linux/${{ matrix.arch }}
+    needs: meta
     permissions:
       contents: read
       packages: write
@@ -29,6 +127,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
 
       - name: Free disk space
         run: |
@@ -38,22 +138,12 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
+        if: needs.meta.outputs.push == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Image tags
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/rodrigomcoelho/airflow-rust
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=3.4.0,enable={{is_default_branch}}
-            type=sha,prefix=sha-,format=short
 
       - name: Build and push by digest
         id: build
@@ -62,20 +152,31 @@ jobs:
           context: .
           file: Dockerfile
           platforms: ${{ matrix.platform }}
-          labels: ${{ steps.meta.outputs.labels }}
-          outputs: ${{ github.event_name == 'pull_request' && 'type=cacheonly' || 'type=image,name=ghcr.io/rodrigomcoelho/airflow-rust,push-by-digest=true,name-canonical=true,push=true' }}
+          labels: |
+            org.opencontainers.image.title=rust-airflow
+            org.opencontainers.image.description=Apache Airflow 3.4.0 rewritten in Rust
+            org.opencontainers.image.url=https://github.com/rodrigomcoelho/airflow-rust
+            org.opencontainers.image.source=https://github.com/rodrigomcoelho/airflow-rust
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.revision=${{ needs.meta.outputs.revision }}
+            org.opencontainers.image.version=${{ needs.meta.outputs.version }}
+            org.opencontainers.image.ref.name=${{ needs.meta.outputs.ref_name }}
+            io.github.rodrigomcoelho.airflow-rust.airflow-version=3.4.0
+          outputs: ${{ needs.meta.outputs.push == 'true' && 'type=image,name=ghcr.io/rodrigomcoelho/airflow-rust,push-by-digest=true,name-canonical=true,push=true' || 'type=cacheonly' }}
+          provenance: ${{ needs.meta.outputs.push == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ needs.meta.outputs.push == 'true' }}
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,scope=${{ matrix.arch }},mode=max
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: needs.meta.outputs.push == 'true'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
+        if: needs.meta.outputs.push == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digests-${{ matrix.arch }}
@@ -84,13 +185,15 @@ jobs:
           retention-days: 1
 
   merge:
-    name: Publish multi-arch manifest
-    if: github.event_name != 'pull_request'
-    needs: build
+    name: Publish the multi-arch manifest
+    needs: [meta, build]
+    if: needs.meta.outputs.push == 'true'
     permissions:
       contents: read
       packages: write
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.manifest.outputs.digest }}
     steps:
       - name: Download digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -108,22 +211,32 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Image tags
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/rodrigomcoelho/airflow-rust
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=3.4.0,enable={{is_default_branch}}
-            type=sha,prefix=sha-,format=short
-
-      - name: Create manifest list and push
-        working-directory: /tmp/digests
+      - name: Create the manifest
+        id: manifest
+        env:
+          IMAGE: ghcr.io/rodrigomcoelho/airflow-rust
+          TAGS: ${{ needs.meta.outputs.tags }}
         run: |
-          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf 'ghcr.io/rodrigomcoelho/airflow-rust@sha256:%s ' *)
+          set -euo pipefail
+          args=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && args+=(-t "$IMAGE:$tag")
+          done <<< "$TAGS"
+          [ "${#args[@]}" -gt 0 ] || { echo "::error::no image tags to publish"; exit 1; }
+
+          sources=()
+          for file in /tmp/digests/*; do
+            sources+=("$IMAGE@sha256:$(basename "$file")")
+          done
+          docker buildx imagetools create "${args[@]}" "${sources[@]}"
+
+          first_tag=$(printf '%s\n' "$TAGS" | head -1)
+          digest=$(docker buildx imagetools inspect "$IMAGE:$first_tag" --format '{{json .Manifest}}' | jq -r '.digest')
+          [ -n "$digest" ] && [ "$digest" != "null" ] || { echo "::error::cannot read the manifest digest"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Inspect image
+        env:
+          IMAGE: ghcr.io/rodrigomcoelho/airflow-rust
         run: |
-          docker buildx imagetools inspect "$(jq -r '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")"
+          docker buildx imagetools inspect "$IMAGE:${{ needs.meta.outputs.ref_name }}"
