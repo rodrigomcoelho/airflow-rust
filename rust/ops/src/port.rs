@@ -911,7 +911,7 @@ fn signing_secret() -> Result<String, sqlx::Error> {
 /// itsdangerous `URLSafeSerializer(secret).dumps({"bundle_name", "relative_fileloc"})`, uncompressed
 /// (`datamodels/import_error.py:38-44`, `datamodels/dags.py:55-64`).
 fn file_token(secret: &str, bundle_name: Option<&str>, relative_fileloc: &str) -> String {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha1::{Digest, Sha1};
 
     #[derive(Serialize)]
@@ -957,7 +957,7 @@ pub async fn import_errors(params: &ListParams) -> Result<ImportErrorCollection,
 pub async fn event_log(id: i32) -> Result<Option<EventLog>, String> {
     let pool = pool().await?;
     let sql = format!("{EVENT_LOG_SELECT} where l.id = $1 and l.dttm is not null");
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -1028,7 +1028,7 @@ async fn list_import_errors(
            limit $1 offset $2"#,
         order_clause(&params.order)
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)
@@ -1072,7 +1072,7 @@ async fn list_event_logs(
     let (where_sql, binds) = event_log_where(&params.filters);
 
     let count_sql = format!("select count(*) from log l {EVENT_LOG_WHERE}{where_sql}");
-    let total_entries: i64 = apply_binds(sqlx::query(&count_sql), &binds)
+    let total_entries: i64 = apply_binds(sqlx::query(sqlx::AssertSqlSafe(count_sql)), &binds)
         .fetch_one(pool)
         .await?
         .try_get(0)?;
@@ -1083,7 +1083,7 @@ async fn list_event_logs(
         binds.len() + 1,
         binds.len() + 2
     );
-    let rows = apply_binds(sqlx::query(&sql), &binds)
+    let rows = apply_binds(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)

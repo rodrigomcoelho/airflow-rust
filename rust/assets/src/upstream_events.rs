@@ -128,12 +128,12 @@ pub async fn upstream_events(
     let Some(run_pk) = run_pk else {
         return Ok(None);
     };
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select {EVENT_COLUMNS} from asset_event e \
          join dagrun_asset_event d on d.event_id = e.id \
          join asset a on a.id = e.asset_id \
          where d.dag_run_id = $1 order by e.id"
-    ))
+    )))
     .bind(run_pk)
     .fetch_all(pool)
     .await?;
@@ -512,7 +512,7 @@ fn order_clause(order: &[(String, bool)]) -> String {
 
 /// `_SearchParam` (`common/parameters/search.py:160-192`): `|` splits into an OR of `ILIKE`
 /// substrings, and an exact `~` means "match everything".
-fn push_name_pattern(qb: &mut QueryBuilder<'_, Postgres>, value: &str) {
+fn push_name_pattern(qb: &mut QueryBuilder<Postgres>, value: &str) {
     let value = if value == "~" { "%" } else { value };
     let terms = or_terms(value);
     if terms.is_empty() {
@@ -545,7 +545,7 @@ fn or_terms(value: &str) -> Vec<String> {
 /// `_PrefixPatternParam` (`common/parameters/search.py:34-152`): the trailing non-alphanumeric
 /// characters are dropped, the range is `>= lower` and `< bumped(lower)`, and `substr` narrows the
 /// widened range back. An exact `~` matches every non-null name.
-fn push_prefix_pattern(qb: &mut QueryBuilder<'_, Postgres>, value: &str) {
+fn push_prefix_pattern(qb: &mut QueryBuilder<Postgres>, value: &str) {
     let value = if value == "~" { "" } else { value };
     let terms = or_terms(value);
     if terms.is_empty() {
@@ -563,7 +563,7 @@ fn push_prefix_pattern(qb: &mut QueryBuilder<'_, Postgres>, value: &str) {
     qb.push(")");
 }
 
-fn push_prefix_clause(qb: &mut QueryBuilder<'_, Postgres>, term: &str) {
+fn push_prefix_clause(qb: &mut QueryBuilder<Postgres>, term: &str) {
     let lower: String = term
         .trim_end_matches(|character: char| !character.is_alphanumeric())
         .to_string();
@@ -602,7 +602,7 @@ fn prefix_upper(term: &str) -> Option<String> {
     }
 }
 
-fn push_filters(qb: &mut QueryBuilder<'_, Postgres>, params: &Params) {
+fn push_filters(qb: &mut QueryBuilder<Postgres>, params: &Params) {
     if let Some(value) = &params.source_dag_id {
         qb.push(" and e.source_dag_id = ").push_bind(value.clone());
     }

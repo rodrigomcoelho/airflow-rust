@@ -168,7 +168,7 @@ async fn list_warnings(
     .bind(&params.warning_type)
     .fetch_one(pool)
     .await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select w.dag_id, w.warning_type, w.message, w.timestamp,
                coalesce(d.dag_display_name, w.dag_id) as dag_display_name
@@ -180,7 +180,7 @@ async fn list_warnings(
          limit $3 offset $4
         "#,
         order_clause(&params.list)
-    ))
+    )))
     .bind(&params.dag_id)
     .bind(&params.warning_type)
     .bind(params.list.limit)

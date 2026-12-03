@@ -19,7 +19,7 @@ pub fn hash(data: &Value) -> String {
         dag.shift_remove("bundle_name");
     }
     let digest = Md5::digest(python_json(&document).as_bytes());
-    format!("{digest:x}")
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// `_sort_serialized_dag_dict`: dictionaries by key, task lists by `__var.task_id`, string lists

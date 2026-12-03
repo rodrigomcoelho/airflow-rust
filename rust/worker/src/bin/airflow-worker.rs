@@ -47,7 +47,7 @@ fn spawn_pidbox(url: &str, node: String) {
 
 fn pidbox_loop(url: &str, node: &str) -> Result<(), Box<dyn std::error::Error>> {
     let client = redis::Client::open(url)?;
-    let db = client.get_connection_info().redis.db;
+    let db = client.get_connection_info().redis_settings().db();
     let mut subscriber = client.get_connection()?;
     let mut publisher = client.get_connection()?;
     let mut pubsub = subscriber.as_pubsub();

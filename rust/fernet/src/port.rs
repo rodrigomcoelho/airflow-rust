@@ -10,8 +10,8 @@
 use aes::Aes128;
 use base64::Engine;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
-use hmac::{Hmac, Mac};
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 /// Python's Fernet emits urlsafe base64 **with** padding and accepts either on the way in.
@@ -62,6 +62,9 @@ pub fn decrypt(token: &str, keys: &str) -> Result<Vec<u8>, DecryptError> {
     for key in keys.split(',').filter(|key| !key.trim().is_empty()) {
         let key = decode_key(key)?;
         let (signing, encryption) = key.split_at(16);
+        let encryption: &[u8; 16] = encryption
+            .try_into()
+            .map_err(|_| DecryptError::BadKey("key is not 32 bytes".into()))?;
         let mut mac = Hmac::<Sha256>::new_from_slice(signing)
             .map_err(|_| DecryptError::BadKey("hmac".into()))?;
         mac.update(signed);
@@ -73,11 +76,13 @@ pub fn decrypt(token: &str, keys: &str) -> Result<Vec<u8>, DecryptError> {
             return Err(DecryptError::UnsupportedVersion);
         }
         // version || timestamp || iv || ciphertext
-        let iv = &signed[9..9 + IV_LEN];
+        let iv: &[u8; IV_LEN] = (&signed[9..9 + IV_LEN])
+            .try_into()
+            .map_err(|_| DecryptError::Malformed)?;
         let ciphertext = &signed[9 + IV_LEN..];
         let mut buffer = ciphertext.to_vec();
         let plaintext = Decryptor::new(encryption.into(), iv.into())
-            .decrypt_padded_mut::<Pkcs7>(&mut buffer)
+            .decrypt_padded::<Pkcs7>(&mut buffer)
             .map_err(|_| DecryptError::Malformed)?;
         return Ok(plaintext.to_vec());
     }
@@ -114,14 +119,16 @@ fn encrypt_with(
         .ok_or_else(|| DecryptError::BadKey("no key".into()))?;
     let key = decode_key(first)?;
     let (signing, encryption) = key.split_at(16);
+    let encryption: &[u8; 16] = encryption
+        .try_into()
+        .map_err(|_| DecryptError::BadKey("key is not 32 bytes".into()))?;
 
     let mut signed = Vec::with_capacity(9 + IV_LEN + plaintext.len() + 16);
     signed.push(VERSION);
     signed.extend_from_slice(&timestamp.to_be_bytes());
     signed.extend_from_slice(&iv);
     signed.extend_from_slice(
-        &Encryptor::new(encryption.into(), iv[..].into())
-            .encrypt_padded_vec_mut::<Pkcs7>(plaintext),
+        &Encryptor::new(encryption.into(), (&iv).into()).encrypt_padded_vec::<Pkcs7>(plaintext),
     );
 
     let mut mac =

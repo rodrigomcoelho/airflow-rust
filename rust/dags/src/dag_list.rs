@@ -10,7 +10,7 @@
 //! the original and needs no zlib here.
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use sqlx::{PgPool, Row};
@@ -465,7 +465,7 @@ pub async fn list(pool: &PgPool, params: &ListParams) -> Result<DagCollection, s
     };
 
     let sql = format!("{DAG_SELECT} {order} limit $1 offset $2");
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)
@@ -591,10 +591,12 @@ fn build_dag(
 
 /// One Dag by id, or `None` (the route answers 404).
 pub async fn get(pool: &PgPool, dag_id: &str) -> Result<Option<Dag>, sqlx::Error> {
-    let row = sqlx::query(&format!("{DAG_SELECT} where dag_id = $1"))
-        .bind(dag_id)
-        .fetch_optional(pool)
-        .await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{DAG_SELECT} where dag_id = $1"
+    )))
+    .bind(dag_id)
+    .fetch_optional(pool)
+    .await?;
     let Some(row) = row else {
         return Ok(None);
     };

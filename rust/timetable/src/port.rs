@@ -139,15 +139,20 @@ impl CronSchedule {
                  ported with five fields only (seconds are not enabled in croner)"
             )));
         }
-        let mut parser = croner::Cron::new(&normalized);
-        let cron = parser.parse().map_err(|error| {
-            TimetableError::Invalid(format!("invalid cron {expanded:?}: {error}"))
-        })?;
+        // `sloppy_ranges`: Airflow's croniter accepts `5/15` (start 5, step 15); croner 5 rejects
+        // it by default. Keep the croner 2.x parsing Airflow parity was written against.
+        let cron = croner::parser::CronParser::builder()
+            .sloppy_ranges(true)
+            .build()
+            .parse(&normalized)
+            .map_err(|error| {
+                TimetableError::Invalid(format!("invalid cron {expanded:?}: {error}"))
+            })?;
         // croniter normalizes a field to ["*"] when it covers its whole range
         // (`croniter.py:_expand`), and `_covers_every_hour` tests `expanded[1] == ["*"]`.
-        // croner's `is_bit_set` takes the per-value bit flag; ALL_BIT is 1 in croner 2.x.
+        // croner's `is_bit_set` takes the per-value bit flag; ALL_BIT is 1.
         let covers_every_hour =
-            (0..24u8).all(|hour| matches!(cron.pattern.hours.is_bit_set(hour, 1), Ok(true)));
+            (0..24u16).all(|hour| matches!(cron.pattern.hours.is_bit_set(hour, 1), Ok(true)));
         let timezone_name = timezone_name(timezone);
         Ok(Self {
             expression: expanded,
@@ -271,7 +276,14 @@ impl CronSchedule {
             if !self
                 .cron
                 .pattern
-                .day_match(candidate.year(), month, candidate.day())
+                .day_match(
+                    candidate.year(),
+                    month,
+                    candidate.day(),
+                    croner::time::Weekday::from_days_from_sunday(
+                        candidate.weekday().num_days_from_sunday(),
+                    ),
+                )
                 .map_err(cron_error)?
             {
                 candidate = candidate

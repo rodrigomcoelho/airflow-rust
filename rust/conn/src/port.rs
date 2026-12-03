@@ -135,11 +135,13 @@ pub async fn variable(key: &str) -> Result<Option<VariableResponse>, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    let row = sqlx::query(&format!("{VARIABLE_SELECT} where key = $1"))
-        .bind(key)
-        .fetch_optional(pool)
-        .await
-        .map_err(database_error)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{VARIABLE_SELECT} where key = $1"
+    )))
+    .bind(key)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?;
     row.as_ref()
         .map(variable_response)
         .transpose()
@@ -246,11 +248,13 @@ pub async fn connection(name: &str) -> Result<Option<ConnectionResponse>, String
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    let row = sqlx::query(&format!("{CONNECTION_SELECT} where conn_id = $1"))
-        .bind(name)
-        .fetch_optional(pool)
-        .await
-        .map_err(database_error)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{CONNECTION_SELECT} where conn_id = $1"
+    )))
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?;
     row.as_ref().map(connection_from_row).transpose()
 }
 
@@ -421,11 +425,13 @@ pub async fn pool(name: &str) -> Result<Option<PoolResponse>, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    let row = sqlx::query(&format!("{POOL_SELECT} where p.pool = $1"))
-        .bind(name)
-        .fetch_optional(pool)
-        .await
-        .map_err(database_error)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{POOL_SELECT} where p.pool = $1"
+    )))
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?;
     row.as_ref()
         .map(pool_response)
         .transpose()
@@ -509,11 +515,13 @@ pub async fn update_pool(
     .execute(pool)
     .await
     .map_err(database_error)?;
-    let row = sqlx::query(&format!("{POOL_SELECT} where p.pool = $1"))
-        .bind(name)
-        .fetch_optional(pool)
-        .await
-        .map_err(database_error)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{POOL_SELECT} where p.pool = $1"
+    )))
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?;
     row.as_ref()
         .map(pool_response)
         .transpose()
@@ -612,10 +620,12 @@ async fn pool_collection(pool: &PgPool) -> Result<PoolCollection, sqlx::Error> {
     let total_entries: i64 = sqlx::query_scalar("select count(*) from slot_pool")
         .fetch_one(pool)
         .await?;
-    let rows = sqlx::query(&format!("{POOL_SELECT} order by p.id limit $1"))
-        .bind(page_limit())
-        .fetch_all(pool)
-        .await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{POOL_SELECT} order by p.id limit $1"
+    )))
+    .bind(page_limit())
+    .fetch_all(pool)
+    .await?;
     let mut pools = Vec::with_capacity(rows.len());
     for row in &rows {
         pools.push(pool_response(row)?);
@@ -645,10 +655,12 @@ async fn variable_collection(pool: &PgPool) -> Result<VariableCollection, sqlx::
     let total_entries: i64 = sqlx::query_scalar("select count(*) from variable")
         .fetch_one(pool)
         .await?;
-    let rows = sqlx::query(&format!("{VARIABLE_SELECT} order by id limit $1"))
-        .bind(page_limit())
-        .fetch_all(pool)
-        .await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{VARIABLE_SELECT} order by id limit $1"
+    )))
+    .bind(page_limit())
+    .fetch_all(pool)
+    .await?;
     let mut variables = Vec::with_capacity(rows.len());
     for row in &rows {
         variables.push(variable_response(row)?);
@@ -671,11 +683,13 @@ async fn connection_collection(pool: &PgPool) -> Result<ConnectionCollection, St
         .await
         .map_err(database_error)?;
 
-    let rows = sqlx::query(&format!("{CONNECTION_SELECT} order by id limit $1"))
-        .bind(page_limit())
-        .fetch_all(pool)
-        .await
-        .map_err(database_error)?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{CONNECTION_SELECT} order by id limit $1"
+    )))
+    .bind(page_limit())
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
 
     let mut connections = Vec::with_capacity(rows.len());
     for row in &rows {

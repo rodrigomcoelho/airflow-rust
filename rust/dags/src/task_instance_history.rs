@@ -145,7 +145,10 @@ pub(crate) async fn by_id(
     id: &str,
 ) -> Result<Option<TaskInstanceHistory>, sqlx::Error> {
     let sql = format!("{HISTORY_SELECT} where ti.id = $1::uuid");
-    let row = sqlx::query(&sql).bind(id).fetch_optional(pool).await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
     match row {
         Some(row) => history_from_row(pool, &row).await.map(Some),
         None => Ok(None),
@@ -169,7 +172,7 @@ pub async fn tries(
          and ti.region_index = $4 and ti.region_id = '00000000-0000-0000-0000-000000000000'::uuid \
          order by ti.try_number"
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(dag_id)
         .bind(run_id)
         .bind(task_id)
@@ -196,7 +199,7 @@ pub async fn try_number(
          and ti.try_number = $4 and ti.region_index = $5 \
          and ti.region_id = '00000000-0000-0000-0000-000000000000'::uuid"
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(dag_id)
         .bind(run_id)
         .bind(task_id)

@@ -57,7 +57,7 @@ pub async fn count(
     states: Option<&[String]>,
 ) -> Result<i64, ExecutionError> {
     let (null_state, states) = split_null(states);
-    let count: i64 = sqlx::query_scalar(&format!(
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"
         select count(*)
           from task_instance ti
@@ -72,7 +72,7 @@ pub async fn count(
                      else ($7::text[] is null or ti.state = any($7)) end)
            and ($8::text is null or (ti.task_id = $8 and {PUBLIC_INDEX} = -1))
         "#
-    ))
+    )))
     .bind(dag_id)
     .bind(filters.map_index)
     .bind(&filters.task_ids)
@@ -92,7 +92,7 @@ pub async fn states(
     dag_id: &str,
     filters: &Filters,
 ) -> Result<Value, ExecutionError> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select ti.run_id, ti.task_id, ti.state, {PUBLIC_INDEX} as public_index
           from task_instance ti
@@ -107,7 +107,7 @@ pub async fn states(
            and ($6::text[] is null or ti.run_id = any($6))
          order by ti.run_id, ti.task_id, public_index
         "#
-    ))
+    )))
     .bind(dag_id)
     .bind(filters.map_index)
     .bind(&filters.task_ids)
@@ -143,7 +143,7 @@ pub async fn breadcrumbs(
     dag_id: &str,
     run_id: &str,
 ) -> Result<Value, ExecutionError> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select ti.task_id, {PUBLIC_INDEX} as map_index, ti.state, ti.operator, ti.duration
           from task_instance ti
@@ -151,7 +151,7 @@ pub async fn breadcrumbs(
            and ti.state = any($3::text[])
          order by ti.task_id, map_index
         "#
-    ))
+    )))
     .bind(dag_id)
     .bind(run_id)
     .bind(["success", "failed", "skipped", "upstream_failed", "removed"])
@@ -182,7 +182,7 @@ pub async fn previous(
     map_index: i32,
     state: Option<&str>,
 ) -> Result<Value, ExecutionError> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select ti.task_id, ti.dag_id, ti.run_id, dr.logical_date, ti.start_date, ti.end_date,
                ti.state, ti.try_number, {PUBLIC_INDEX} as map_index, ti.duration
@@ -195,7 +195,7 @@ pub async fn previous(
          order by dr.logical_date desc, ti.region_index desc
          limit 1
         "#
-    ))
+    )))
     .bind(dag_id)
     .bind(task_id)
     .bind(map_index)
@@ -290,13 +290,13 @@ pub async fn delete_xcom(
     key: &str,
     map_index: i32,
 ) -> Result<Value, ExecutionError> {
-    let caller = sqlx::query(&format!(
+    let caller = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select id::text as id, {PUBLIC_INDEX} as public_index
           from task_instance ti
          where ti.id = $1::uuid and ti.dag_id = $2 and ti.run_id = $3 and ti.task_id = $4
         "#
-    ))
+    )))
     .bind(token_id)
     .bind(dag_id)
     .bind(run_id)
@@ -311,7 +311,7 @@ pub async fn delete_xcom(
     let target = if let Some(row) = caller.filter(|_| caller_matches) {
         Some(row.try_get::<String, _>("id")?)
     } else {
-        let ids = sqlx::query(&format!(
+        let ids = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"
             select ti.id::text as id
               from task_instance ti
@@ -319,7 +319,7 @@ pub async fn delete_xcom(
                and {PUBLIC_INDEX} = $4
              limit 2
             "#
-        ))
+        )))
         .bind(dag_id)
         .bind(run_id)
         .bind(task_id)

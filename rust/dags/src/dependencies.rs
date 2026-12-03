@@ -58,7 +58,7 @@ async fn load(
          order by ti.id limit 1
         "#
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(dag_id)
         .bind(run_id)
         .bind(task_id)

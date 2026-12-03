@@ -197,12 +197,8 @@ pub fn execution_token(sub: &str, refresh: &Refresh, now: i64) -> Result<String,
     };
     let mut header = Header::new(Algorithm::HS512);
     header.kid = Some("not-used".into());
-    encode(
-        &header,
-        &claims,
-        &EncodingKey::from_secret(refresh.secret.as_bytes()),
-    )
-    .map_err(|err| err.to_string())
+    let key = EncodingKey::from_secret(refresh.secret.as_bytes()).map_err(|err| err.to_string())?;
+    encode(&header, &claims, &key).map_err(|err| err.to_string())
 }
 
 pub async fn run_task_instance(
@@ -1105,7 +1101,8 @@ mod tests {
         let mut validation = Validation::new(Algorithm::HS512);
         validation.set_audience(&["urn:airflow.apache.org:task"]);
         validation.set_issuer(&["airflow"]);
-        let claims = decode::<Value>(&token, &DecodingKey::from_secret(b"secret"), &validation)
+        let key = DecodingKey::from_secret(b"secret").expect("key");
+        let claims = decode::<Value>(&token, &key, &validation)
             .expect("decode")
             .claims;
         assert_eq!(claims["scope"], "execution");

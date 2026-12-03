@@ -252,7 +252,7 @@ async fn terminal_task_instances(
                 or (state not in ({FINISHED_TI_STATES}) and state not in ({RUNNING_TI_STATES})))
         "#
     );
-    sqlx::query(&pending)
+    sqlx::query(sqlx::AssertSqlSafe(pending))
         .bind(dag_id)
         .bind(run_id)
         .bind(now)
@@ -271,7 +271,7 @@ async fn terminal_task_instances(
            and state in ({RUNNING_TI_STATES})
         "#
     );
-    sqlx::query(&running)
+    sqlx::query(sqlx::AssertSqlSafe(running))
         .bind(dag_id)
         .bind(run_id)
         .bind(state)
