@@ -26,6 +26,38 @@ const SKIP: [&str; 8] = [
 /// Events the reference skips when the body asks for a dry run (`decorators.py:243`).
 const DRY_RUN_EVENTS: [&str; 2] = ["clear_dag_run", "post_clear_task_instances"];
 
+/// The replacement `secrets_masker` writes.
+const MASK: &str = "***";
+
+/// `SecretsMasker.MAX_RECURSION_DEPTH` (`secrets_masker.py:203`).
+const MAX_REDACTION_DEPTH: usize = 5;
+
+/// Field names deemed sensitive (`secrets_masker.py:51-76`).
+const SENSITIVE_FIELDS: [&str; 22] = [
+    "access_key",
+    "access_token",
+    "api_key",
+    "apikey",
+    "auth_header",
+    "authorization",
+    "bearer",
+    "connection_string",
+    "dsn",
+    "passphrase",
+    "passwd",
+    "password",
+    "private_key",
+    "proxy",
+    "proxy_password",
+    "proxies",
+    "secret",
+    "service_account",
+    "service_key",
+    "token",
+    "keyfile_dict",
+    "webhook_url",
+];
+
 pub struct Action<'a> {
     pub event: &'a str,
     pub method: &'a str,
@@ -186,6 +218,199 @@ async fn addressed_attempt(
     Ok(Some((rows[0].get("id"), rows[0].get("region_index"))))
 }
 
+/// `SecretsMasker.should_hide_value_for_key` (`secrets_masker.py:588-602`): a substring match on the
+/// separator-normalised lowercase name and on its camelCase-split form.
+fn hide_value_for_key(name: &str) -> bool {
+    let normalized = normalize_name(name, false);
+    let split = normalize_name(name, true);
+    SENSITIVE_FIELDS
+        .iter()
+        .any(|field| normalized.contains(field) || split.contains(field))
+}
+
+/// Lowercase, non-word runs to `_`, and (when `split_camel`) `privateKey`/`APIKey` → `private_Key`
+/// before lowercasing (`secrets_masker.py:85-87,596-598`).
+fn normalize_name(name: &str, split_camel: bool) -> String {
+    let chars: Vec<char> = name.trim().chars().collect();
+    let mut out = String::with_capacity(chars.len() + 4);
+    let mut after_non_word = false;
+    for (index, &c) in chars.iter().enumerate() {
+        if split_camel && c.is_ascii_uppercase() {
+            let previous = index.checked_sub(1).map(|at| chars[at]);
+            let next = chars.get(index + 1).copied();
+            let boundary = match (previous, next) {
+                (Some(p), _) if p.is_ascii_lowercase() || p.is_ascii_digit() => true,
+                (Some(p), Some(n)) if p.is_ascii_uppercase() && n.is_ascii_lowercase() => true,
+                _ => false,
+            };
+            if boundary {
+                out.push('_');
+                after_non_word = false;
+            }
+        }
+        if c.is_alphanumeric() || c == '_' {
+            out.extend(c.to_lowercase());
+            after_non_word = false;
+        } else if !after_non_word {
+            out.push('_');
+            after_non_word = true;
+        }
+    }
+    out
+}
+
+/// `SecretsMasker._redact` (`secrets_masker.py:362-427`): a sensitive key hides its whole value;
+/// every object and array is walked so a nested key is still caught.
+fn redact(value: &Value, name: &str, depth: usize) -> Value {
+    if hide_value_for_key(name) {
+        return redact_all(value, depth);
+    }
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, sub)| (key.clone(), redact(sub, key, depth + 1)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|sub| redact(sub, "", depth + 1))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// `SecretsMasker._redact_all` (`secrets_masker.py:336-360`): every string, and anything deeper than
+/// the recursion limit, becomes the mask; other scalars are kept.
+fn redact_all(value: &Value, depth: usize) -> Value {
+    if depth > MAX_REDACTION_DEPTH {
+        return Value::String(MASK.to_string());
+    }
+    match value {
+        Value::String(_) => Value::String(MASK.to_string()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, sub)| (key.clone(), redact_all(sub, depth + 1)))
+                .collect(),
+        ),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|sub| redact_all(sub, depth + 1)).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// `_mask_variable_entity` (`decorators.py:149-169`): the value is masked under any key name, so a
+/// secret stored in a Variable never reaches the audit log.
+fn mask_variable_fields(map: &Map<String, Value>) -> Map<String, Value> {
+    map.iter()
+        .map(|(key, value)| {
+            let value = if matches!(key.as_str(), "val" | "value") {
+                Value::String(MASK.to_string())
+            } else {
+                value.clone()
+            };
+            (key.clone(), value)
+        })
+        .collect()
+}
+
+/// `_mask_connection_entity` (`decorators.py:100-133`): a sensitive field is masked by name and the
+/// `extra` JSON keeps only the keys of its values, which can hide under any name.
+fn mask_connection_fields(map: &Map<String, Value>) -> Map<String, Value> {
+    map.iter()
+        .map(|(key, value)| {
+            if key == "extra" && value.as_str().is_some_and(|text| !text.is_empty()) {
+                let masked = match value.as_str().map(serde_json::from_str::<Value>) {
+                    Some(Ok(Value::Object(extra))) => Value::Object(
+                        extra
+                            .keys()
+                            .map(|key| (key.clone(), Value::String(MASK.to_string())))
+                            .collect(),
+                    ),
+                    Some(Ok(_)) => {
+                        Value::String("Expected JSON object in `extra` field, got non-dict JSON".into())
+                    }
+                    _ => Value::String("Encountered non-JSON in `extra` field".into()),
+                };
+                return (key.clone(), masked);
+            }
+            (key.clone(), redact(value, key, 0))
+        })
+        .collect()
+}
+
+/// `_mask_xcom_fields` (`decorators.py:187-199`): the payload is masked whatever its key.
+fn mask_xcom_fields(map: &Map<String, Value>) -> Map<String, Value> {
+    map.iter()
+        .map(|(key, value)| {
+            let value = if key == "value" {
+                Value::String(MASK.to_string())
+            } else {
+                value.clone()
+            };
+            (key.clone(), value)
+        })
+        .collect()
+}
+
+/// The `extra` column of the audit row, after `secrets_masker`: query and path values are redacted
+/// by name, the body by key, and the Variable/Connection/XCom families get their own entity masking
+/// (`decorators.py:265-300`). Returns whether `is_paused` was named, which the caller re-adds.
+fn masked_extra(
+    event: &str,
+    query: &str,
+    path_params: &HashMap<String, String>,
+    body: Option<&Map<String, Value>>,
+) -> (Map<String, Value>, bool) {
+    let mut extra: Map<String, Value> = Map::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = decode(key);
+        if !SKIP.contains(&key.as_str()) {
+            let value = Value::String(decode(value));
+            extra.insert(key.clone(), redact(&value, &key, 0));
+        }
+    }
+    for (key, value) in path_params {
+        if !SKIP.contains(&key.as_str()) {
+            let value = Value::String(value.clone());
+            extra.insert(key.clone(), redact(&value, key, 0));
+        }
+    }
+    let has_is_paused = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .any(|(key, _)| key == "is_paused")
+        || body.is_some_and(|map| map.contains_key("is_paused"));
+    let masked_body: Option<Map<String, Value>> = body.map(|map| {
+        map.iter()
+            .map(|(key, value)| (key.clone(), redact(value, key, 0)))
+            .collect()
+    });
+    // The reference swaps the entity in for these families (a body replaces the query/path fields)
+    // so a secret whose key name carries no hint is still hidden.
+    if event.contains("variable") {
+        let entity = body.cloned().unwrap_or_else(|| extra.clone());
+        return (mask_variable_fields(&entity), has_is_paused);
+    }
+    if event.contains("connection") {
+        let entity = body.cloned().unwrap_or_else(|| extra.clone());
+        return (mask_connection_fields(&entity), has_is_paused);
+    }
+    let mut merged = extra;
+    if let Some(masked_body) = &masked_body {
+        for (key, value) in masked_body {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    if event.contains("xcom") {
+        return (mask_xcom_fields(&merged), has_is_paused);
+    }
+    (merged, has_is_paused)
+}
+
 /// Insert the audit row; a database failure must never fail the request it audits.
 pub async fn record(action: Action<'_>, user_id: Option<&str>) {
     let Some(pool) = airflow_db::pool().await else {
@@ -196,33 +421,12 @@ pub async fn record(action: Action<'_>, user_id: Option<&str>) {
         return;
     }
 
-    let mut extra: Map<String, Value> = Map::new();
-    for pair in action.query.split('&').filter(|pair| !pair.is_empty()) {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = decode(key);
-        if !SKIP.contains(&key.as_str()) {
-            extra.insert(key, Value::String(decode(value)));
-        }
-    }
-    for (key, value) in action.path_params {
-        if !SKIP.contains(&key.as_str()) {
-            extra.insert(key.clone(), Value::String(value.clone()));
-        }
-    }
-    let mut has_is_paused = action
-        .query
-        .split('&')
-        .filter_map(|pair| pair.split_once('='))
-        .any(|(key, _)| key == "is_paused");
-    if let Some(map) = &body {
-        // The reference's skip list only filters query/path parameters; the whole body is merged.
-        for (key, value) in map {
-            extra.insert(key.clone(), value.clone());
-            if key == "is_paused" {
-                has_is_paused = true;
-            }
-        }
-    }
+    let (mut extra, has_is_paused) = masked_extra(
+        action.event,
+        action.query,
+        action.path_params,
+        body.as_ref(),
+    );
     if has_is_paused
         && let Some(value) = body
             .as_ref()
@@ -303,6 +507,32 @@ mod tests {
     #[test]
     fn percent_decoding() {
         assert_eq!(decode("a%20b+c"), "a b c");
+    }
+
+    #[test]
+    fn audit_extra_masks_secrets() {
+        let body = parse_body(
+            br#"{"connection_id":"c","conn_type":"http","password":"hunter2","extra":"{\"a\":1,\"api_key\":\"k\"}"}"#,
+        )
+        .expect("body");
+        let (extra, _) = masked_extra("post_connection", "", &HashMap::new(), Some(&body));
+        assert_eq!(extra["password"], Value::String(MASK.into()));
+        assert_eq!(extra["extra"], serde_json::json!({"a": MASK, "api_key": MASK}));
+        assert_eq!(extra["conn_type"], Value::String("http".into()));
+
+        let body = parse_body(br#"{"key":"k","value":"hunter2","description":"kept"}"#).expect("body");
+        let (extra, _) = masked_extra("post_variable", "", &HashMap::new(), Some(&body));
+        assert_eq!(extra["value"], Value::String(MASK.into()));
+        assert_eq!(extra["description"], Value::String("kept".into()));
+
+        let (extra, _) = masked_extra(
+            "patch_dag_run",
+            "dag_id=canary",
+            &HashMap::new(),
+            Some(&parse_body(br#"{"note":"n","conf":{"api_token":"t"}}"#).expect("body")),
+        );
+        assert_eq!(extra["conf"], serde_json::json!({"api_token": MASK}));
+        assert_eq!(extra["note"], Value::String("n".into()));
     }
 }
 

@@ -40,7 +40,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let refresh = config_value("api_auth", "jwt_secret").map(|secret| Refresh {
+    let refresh = airflow_config::secret("api_auth", "jwt_secret").map(|secret| Refresh {
         secret,
         issuer: config_value("api_auth", "jwt_issuer"),
         audience: config_value("execution_api", "jwt_audience")
@@ -233,7 +233,7 @@ async fn run(
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":"{err}"}}"#),
+                serde_json::json!({"detail": err.to_string()}).to_string(),
             )
                 .into_response();
         }
@@ -273,7 +273,7 @@ async fn state(
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":"{err}"}}"#),
+                serde_json::json!({"detail": err.to_string()}).to_string(),
             )
                 .into_response();
         }
@@ -312,6 +312,11 @@ fn authenticate(headers: &HeaderMap, id: Option<&str>) -> Result<airflow_auth::C
             return Err(unauthorized());
         }
     };
+    // `TIToken.id` is the required `sub` (`datamodels/token.py:44-51`): a signed token that names
+    // no task identity cannot act as one.
+    if subject(&claims).is_err() {
+        return Err(unauthorized());
+    }
     if let Some(id) = id
         && claims.sub.as_deref() != Some(id)
     {
@@ -326,6 +331,12 @@ fn authenticate(headers: &HeaderMap, id: Option<&str>) -> Result<airflow_auth::C
         return Err(response);
     }
     Ok(claims)
+}
+
+/// The token's task-instance id: every Execution API token must carry one.
+#[expect(clippy::result_large_err)]
+fn subject(claims: &airflow_auth::Claims) -> Result<&str, Response> {
+    claims.sub.as_deref().ok_or_else(unauthorized)
 }
 
 /// `require_auth` token-type gate (`execution_api/security.py:214-237`): every endpoint except
@@ -408,7 +419,7 @@ async fn skip_downstream(
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":"{err}"}}"#),
+                serde_json::json!({"detail": err.to_string()}).to_string(),
             )
                 .into_response();
         }
@@ -435,7 +446,7 @@ async fn rendered_map_index(
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":"{err}"}}"#),
+                serde_json::json!({"detail": err.to_string()}).to_string(),
             )
                 .into_response();
         }
@@ -706,7 +717,7 @@ async fn put_variable(
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":"{err}"}}"#),
+                serde_json::json!({"detail": err.to_string()}).to_string(),
             )
                 .into_response();
         }
@@ -758,7 +769,7 @@ async fn create_hitl(
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":"{err}"}}"#),
+                serde_json::json!({"detail": err.to_string()}).to_string(),
             )
                 .into_response();
         }
@@ -819,7 +830,7 @@ async fn respond_hitl(
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":"{err}"}}"#),
+                serde_json::json!({"detail": err.to_string()}).to_string(),
             )
                 .into_response();
         }
@@ -1147,7 +1158,7 @@ async fn set_dag_run_note_route(
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":"{err}"}}"#),
+                serde_json::json!({"detail": err.to_string()}).to_string(),
             )
                 .into_response();
         }
@@ -1213,7 +1224,7 @@ async fn trigger_run(
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":"{err}"}}"#),
+                serde_json::json!({"detail": err.to_string()}).to_string(),
             )
                 .into_response();
         }
@@ -1513,7 +1524,7 @@ async fn put_asset(
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":"{err}"}}"#),
+                serde_json::json!({"detail": err.to_string()}).to_string(),
             )
                 .into_response();
         }
@@ -1658,7 +1669,7 @@ async fn put_task_state(
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":"{err}"}}"#),
+                serde_json::json!({"detail": err.to_string()}).to_string(),
             )
                 .into_response();
         }
@@ -1732,5 +1743,35 @@ async fn get_connection(
         )
             .into_response(),
         Err(err) => execution_error(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn claims(sub: Option<&str>) -> airflow_auth::Claims {
+        airflow_auth::Claims {
+            sub: sub.map(str::to_string),
+            exp: 0,
+            iat: 0,
+            nbf: None,
+            iss: None,
+            aud: None,
+            scope: None,
+            jti: None,
+        }
+    }
+
+    #[test]
+    fn a_token_without_a_subject_is_rejected() {
+        assert!(subject(&claims(None)).is_err());
+        assert_eq!(subject(&claims(Some("ti-1"))).expect("subject"), "ti-1");
+    }
+
+    #[test]
+    fn database_errors_do_not_reach_the_response() {
+        let body = ExecutionError::Database(sqlx::Error::RowNotFound).body();
+        assert_eq!(body, r#"{"detail":"Internal Server Error"}"#);
     }
 }

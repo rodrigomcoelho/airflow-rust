@@ -47,6 +47,7 @@ dependencies = [
  "airflow-config",
  "airflow-daghash",
  "airflow-db",
+ "airflow-fernet",
  "airflow-timetable",
  "base64",
  "chrono",

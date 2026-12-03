@@ -152,6 +152,31 @@ fn api_catch_all(path: &str) -> Option<Response> {
     )
 }
 
+/// The largest body the front door buffers before handing it to the original. The native routes cap
+/// at 1 MiB; a bound here keeps one client from pinning the process with an unbounded proxied body.
+const MAX_PROXY_BODY: usize = 16 << 20;
+
+async fn bounded(body: Body, limit: usize) -> Option<axum::body::Bytes> {
+    axum::body::to_bytes(body, limit).await.ok()
+}
+
+/// The headers that stay on the front door: the body is reframed and hop-by-hop fields do not
+/// survive a proxy (RFC 9110 §7.6.1).
+fn forwardable(name: &axum::http::HeaderName) -> bool {
+    !matches!(
+        *name,
+        header::HOST
+            | header::CONTENT_LENGTH
+            | header::TRANSFER_ENCODING
+            | header::CONNECTION
+            | header::TE
+            | header::TRAILER
+            | header::UPGRADE
+            | header::PROXY_AUTHENTICATE
+            | header::PROXY_AUTHORIZATION
+    )
+}
+
 /// Sends the request to the original and passes its answer through. Each call is one fallback.
 pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
@@ -170,10 +195,11 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
     if let Some(mut file) = log() {
         let _ = writeln!(file, "{} {target}", parts.method);
     }
-    let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
+    let Some(body) = bounded(body, MAX_PROXY_BODY).await else {
         return (
-            StatusCode::BAD_REQUEST,
-            "front door: unreadable request body",
+            StatusCode::PAYLOAD_TOO_LARGE,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"detail":"Request body too large"}"#,
         )
             .into_response();
     };
@@ -182,7 +208,9 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
         .request(parts.method, format!("{}{target}", original.base))
         .body(body);
     for (name, value) in &parts.headers {
-        if name != header::HOST {
+        // The body was read and reframed by `body(...)`, so the client's framing headers are stale;
+        // forwarding them with reqwest's own Content-Length is a request-smuggling shape.
+        if forwardable(name) {
             request = request.header(name, value);
         }
     }
@@ -221,5 +249,26 @@ pub async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn proxied_bodies_are_bounded() {
+        assert!(bounded(Body::from(vec![0u8; 8]), 8).await.is_some());
+        assert!(bounded(Body::from(vec![0u8; 9]), 8).await.is_none());
+    }
+
+    #[test]
+    fn framing_headers_do_not_cross_the_proxy() {
+        assert!(forwardable(&header::AUTHORIZATION));
+        assert!(forwardable(&header::CONTENT_TYPE));
+        assert!(!forwardable(&header::CONTENT_LENGTH));
+        assert!(!forwardable(&header::TRANSFER_ENCODING));
+        assert!(!forwardable(&header::HOST));
+        assert!(!forwardable(&header::CONNECTION));
     }
 }

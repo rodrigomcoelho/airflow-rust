@@ -1,6 +1,7 @@
 mod action_log;
 mod api_routes;
 mod auth;
+mod error;
 mod original;
 mod units;
 

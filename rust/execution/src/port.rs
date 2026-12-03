@@ -84,7 +84,11 @@ impl ExecutionError {
             | ExecutionError::BadRequest(message)
             | ExecutionError::Unprocessable(message)
             | ExecutionError::NotPorted(message) => json!({ "detail": message }).to_string(),
-            ExecutionError::Database(err) => json!({ "detail": err.to_string() }).to_string(),
+            // Same rule as `Internal`: the cause stays in the log, not in the worker's response.
+            ExecutionError::Database(err) => {
+                eprintln!("airflow-execution: database error: {err}");
+                json!({ "detail": "Internal Server Error" }).to_string()
+            }
         }
     }
 }
@@ -974,7 +978,13 @@ fn py_slice(
     if step == 0 {
         return Vec::new();
     }
-    let normalize = |index: i64| if index < 0 { length + index } else { index };
+    let normalize = |index: i64| {
+        if index < 0 {
+            length.saturating_add(index)
+        } else {
+            index
+        }
+    };
     let (mut start, mut stop) = match step {
         _ if step > 0 => (
             start.map_or(0, normalize).max(0),
@@ -990,7 +1000,7 @@ fn py_slice(
         if let Some(value) = values.get(start as usize) {
             out.push(value.clone());
         }
-        start += step;
+        start = start.saturating_add(step);
         if step > 0 && start >= length {
             break;
         }
@@ -1001,7 +1011,6 @@ fn py_slice(
     let _ = (&mut start, &mut stop);
     out
 }
-
 /// `GET /execution/xcoms/{dag_id}/{run_id}/{task_id}/{key}/slice`: a bare JSON array of values.
 #[expect(clippy::too_many_arguments)]
 pub async fn get_xcom_slice(
@@ -1067,6 +1076,19 @@ mod tests {
         assert_eq!(
             python_json(&json!({"host_name": "worker"})),
             r#"{"host_name": "worker"}"#
+        );
+    }
+
+    #[test]
+    fn python_slice_does_not_overflow() {
+        let values = vec![json!(1), json!(2), json!(3)];
+        assert_eq!(
+            py_slice(&values, Some(1), None, Some(i64::MAX)),
+            vec![json!(2)]
+        );
+        assert_eq!(
+            py_slice(&values, Some(i64::MIN), None, None),
+            vec![json!(1), json!(2), json!(3)]
         );
     }
 

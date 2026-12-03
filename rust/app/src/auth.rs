@@ -1,7 +1,8 @@
 //! Bearer/cookie token check for the API routes this front door answers natively.
 //!
 //! The tokens are FAB's: `Authorization: Bearer <jwt>` or the `_token` cookie, HS512 signed with
-//! `[api_auth] jwt_secret`. Verification lives in `airflow-auth`; this module only extracts.
+//! `[api_auth] jwt_secret`. Signature and claim validation live in `airflow-auth`; this module
+//! extracts the credential and rejects a `jti` recorded by a logout.
 
 use axum::extract::Request;
 use axum::http::{StatusCode, header};
@@ -32,18 +33,68 @@ pub fn token(req: &Request) -> Option<String> {
         .find_map(|(name, value)| (name == "_token").then(|| value.to_string()))
 }
 
+/// Every distinct credential on the request, bearer first (`collect_request_tokens`): logout ends
+/// both of them, not only the one authentication would have preferred.
+pub fn tokens(req: &Request) -> Vec<String> {
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::to_string);
+    let cookie = req
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|cookies| {
+            cookies
+                .split(';')
+                .filter_map(|cookie| cookie.trim().split_once('='))
+                .find_map(|(name, value)| (name == "_token").then(|| value.to_string()))
+        });
+    let mut tokens = Vec::with_capacity(2);
+    for token in [bearer, cookie].into_iter().flatten() {
+        if !tokens.contains(&token) {
+            tokens.push(token);
+        }
+    }
+    tokens
+}
+
+async fn revoked(claims: &airflow_auth::Claims) -> bool {
+    match claims.jti.as_deref() {
+        Some(jti) => airflow_db::revoked(jti).await.unwrap_or(true),
+        None => false,
+    }
+}
+
 /// `None` means the request may proceed.
-pub fn require(req: &Request) -> Option<Response> {
+pub async fn require(token: Option<String>) -> Option<Response> {
     // Fail closed: no token is a rejection, never "allowed".
-    let Some(token) = token(req) else {
+    let Some(token) = token else {
         return Some(unauthorized());
     };
-    match airflow_auth::verify(&token) {
-        Ok(_) => None,
+    let claims = match airflow_auth::verify(&token) {
+        Ok(claims) => claims,
         Err(err) => {
             eprintln!("airflow: rejected token: {}", err.message());
-            Some(unauthorized())
+            return Some(unauthorized());
         }
+    };
+    revoked(&claims).await.then(unauthorized)
+}
+
+/// `POST /api/v2/auth/logout` and `/auth/logout`: persist the `jti` of every valid credential so
+/// the token stops working everywhere before its `exp` (`auth/tokens.py:355-376`).
+pub async fn revoke_tokens(tokens: Vec<String>) {
+    for token in tokens {
+        let Ok(claims) = airflow_auth::verify(&token) else {
+            continue;
+        };
+        let Some(jti) = claims.jti.as_deref() else {
+            continue;
+        };
+        let _ = airflow_db::revoke(jti, claims.exp).await;
     }
 }
 
@@ -87,7 +138,7 @@ pub async fn authorize(
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     [(header::CONTENT_TYPE, "application/json")],
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 )
                     .into_response(),
             );
@@ -120,10 +171,10 @@ fn forbidden() -> Response {
         .into_response()
 }
 
-/// The verified claims of the request's Bearer token or `_token` cookie.
-pub fn claims(req: &Request) -> Option<airflow_auth::Claims> {
-    let token = token(req)?;
-    airflow_auth::verify(&token).ok()
+/// The verified, non-revoked claims of the request's Bearer token or `_token` cookie.
+pub async fn claims(token: Option<String>) -> Option<airflow_auth::Claims> {
+    let claims = airflow_auth::verify(&token?).ok()?;
+    (!revoked(&claims).await).then_some(claims)
 }
 
 /// The verified token's `sub`, for endpoints that scope data to the caller.
@@ -132,15 +183,38 @@ pub fn user_id(req: &Request) -> Option<String> {
     airflow_auth::verify(&token).ok()?.sub
 }
 
+/// Whether the caller can read every Dag: with the global `DAGs` read the reference's `readable_*`
+/// filters are empty, so a native list answer is byte-identical. A caller with only per-Dag grants
+/// must be proxied, because those routes filter (or per-Dag authorize) rows the port cannot.
+pub async fn reads_all_dags(user: Option<String>) -> bool {
+    reads_everything(user, None).await
+}
+
+/// Whether the caller's answer is the reference's unfiltered one: the global `DAGs` read empties the
+/// `readable_*` filters, and `extra` names the view some of those filters additionally require for
+/// rows that belong to no Dag (`All Import Errors`, `All Audit Logs`).
+pub async fn reads_everything(user: Option<String>, extra: Option<&str>) -> bool {
+    let Some(user) = user else {
+        return false;
+    };
+    airflow_fab::authorize::Permissions::load(&user)
+        .await
+        .map(|permissions| {
+            permissions.has("can_read", "DAGs")
+                && extra.is_none_or(|resource| permissions.has("can_read", resource))
+        })
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::Body;
 
-    #[test]
-    fn no_token_is_rejected() {
+    #[tokio::test]
+    async fn no_token_is_rejected() {
         let request = Request::builder().body(Body::empty()).expect("request");
-        let response = require(&request).expect("must reject");
+        let response = require(token(&request)).await.expect("must reject");
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -157,5 +231,43 @@ mod tests {
             .body(Body::empty())
             .expect("request");
         assert_eq!(token(&request).as_deref(), Some("xyz"));
+    }
+
+    #[test]
+    fn logout_sees_both_credentials() {
+        let request = Request::builder()
+            .header(header::AUTHORIZATION, "Bearer abc")
+            .header(header::COOKIE, "_token=xyz")
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(tokens(&request), ["abc", "xyz"]);
+
+        let request = Request::builder()
+            .header(header::AUTHORIZATION, "Bearer abc")
+            .header(header::COOKIE, "_token=abc")
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(tokens(&request), ["abc"]);
+    }
+
+    #[tokio::test]
+    async fn unreadable_dag_scope_fails_closed() {
+        assert!(!reads_all_dags(None).await);
+        assert!(!reads_everything(None, Some("All Audit Logs")).await);
+        assert!(!reads_all_dags(Some("not-a-user-id".into())).await);
+        assert!(!reads_everything(Some("not-a-user-id".into()), Some("All Import Errors")).await);
+    }
+}
+
+#[cfg(test)]
+mod send_probe {
+    use super::*;
+    use axum::body::Body;
+
+    #[test]
+    fn require_future_is_send() {
+        fn is_send<T: Send>(_: T) {}
+        let request = Request::builder().body(Body::empty()).expect("request");
+        is_send(require(token(&request)));
     }
 }
