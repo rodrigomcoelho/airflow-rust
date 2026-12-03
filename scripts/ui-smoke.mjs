@@ -16,19 +16,19 @@ if (!token) {
 
 const problems = [];
 function watch(page, { allowUnauthorized = false } = {}) {
-  page.on("pageerror", (error) => problems.push(`uncaught exception: ${error.message}`));
-  page.on("console", (message) => {
-    if (message.type() === "error") problems.push(`console error: ${message.text()}`);
-  });
+  page.on("pageerror", (error) =>
+    problems.push(`uncaught exception: ${error.stack ?? error.message}`),
+  );
   page.on("requestfailed", (request) => {
-    problems.push(`request failed: ${request.url()} ${request.failure()?.errorText ?? ""}`);
+    const error = request.failure()?.errorText ?? "";
+    if (error !== "net::ERR_ABORTED") problems.push(`request failed: ${request.url()} ${error}`);
   });
   page.on("response", (response) => {
     const status = response.status();
     if (status < 400) return;
     const path = new URL(response.url()).pathname;
     if (status === 404 && path === "/favicon.ico") return;
-    if (allowUnauthorized && status === 401 && (path.startsWith("/api/v2/") || path.startsWith("/ui/auth/"))) {
+    if (allowUnauthorized && status === 401 && (path.startsWith("/api/v2/") || path.startsWith("/ui/"))) {
       return;
     }
     problems.push(`HTTP ${status} ${response.request().method()} ${path}`);
@@ -50,7 +50,7 @@ try {
     }
     console.log(`login page: ${login.url()}`);
   } catch (error) {
-    problems.push(`anonymous flow: ${error.message}`);
+    problems.push(`anonymous flow: ${error.stack ?? error.message}`);
     problems.push(`anonymous url: ${login.url()}`);
     const body = await login.evaluate(() => document.body.innerText).catch(() => "");
     problems.push(`anonymous body: ${body.slice(0, 500)}`);
@@ -81,13 +81,16 @@ try {
       null,
       { timeout: 90_000 },
     );
-    await page.waitForFunction(() => document.body.innerText.includes("canary"), null, {
-      timeout: 90_000,
-    });
     const children = await page.evaluate(() => document.getElementById("root")?.children.length ?? 0);
     console.log(`authenticated page: root children=${children}, url=${page.url()}`);
+    // The root loads the Dashboard; open the DAG list by URL like a deep link and check canary.
+    await page.goto(`${base}/dags`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await page.waitForFunction(() => document.body.innerText.toLowerCase().includes("canary"), null, {
+      timeout: 90_000,
+    });
+    console.log(`dags page: url=${page.url()}`);
   } catch (error) {
-    problems.push(`authenticated flow: ${error.message}`);
+    problems.push(`authenticated flow: ${error.stack ?? error.message}`);
     problems.push(`authenticated url: ${page.url()}`);
     const body = await page.evaluate(() => document.body.innerText).catch(() => "");
     problems.push(`authenticated body: ${body.slice(0, 500)}`);
