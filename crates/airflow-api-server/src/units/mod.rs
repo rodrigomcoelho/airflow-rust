@@ -929,12 +929,13 @@ async fn route_59(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_60(State(original): State<Original>, req: Request) -> Response {
-    // `/ui/auth/*` is the UI backend, not the SPA shell: `me`/`token` have their own routes and
-    // the rest (menus) is still the original's.
+    // Upstream registers its UI API router before the SPA catch-all, so an API path must never
+    // get `index.html`; the front door proxies those to the fallback and only unmatched paths
+    // get the shell.
     let path = path_params("/ui/{*path}", req.uri().path())
         .remove("path")
         .unwrap_or_default();
-    if path.starts_with("auth/") {
+    if airflow_ui::api_path(&path) {
         return original::proxy(State(original), req).await;
     }
     airflow_ui::ui_or_proxy(original, req).await

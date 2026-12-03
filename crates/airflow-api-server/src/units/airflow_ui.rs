@@ -137,6 +137,59 @@ fn dynamic_translation_path(path: &str) -> bool {
     path == "i18n/languages.json" || path.starts_with("i18n/locales/")
 }
 
+/// Every path served by upstream's `ui_router` (`api_fastapi/core_api/routes/ui/*.py`). The
+/// upstream app registers the UI API before the SPA catch-all, so these must go to the Python
+/// fallback, never get `index.html`; `{param}` matches one non-empty segment.
+const UI_API_PATTERNS: &[&str] = &[
+    "assets",
+    "next_run_assets/{dag_id}",
+    "auth/menus",
+    "auth/me",
+    "auth/token",
+    "backfills",
+    "calendar/{dag_id}",
+    "calendar/{dag_id}/deadlines",
+    "config",
+    "connections/hook_meta",
+    "dags",
+    "dags/timetable_types",
+    "dags/folders",
+    "dags/run_state_counts",
+    "dags/recent_task_instance_state_counts",
+    "dags/{dag_id}/latest_run",
+    "dags/{dag_id}/dagRuns/{dag_run_id}/stats",
+    "dags/{dag_id}/dagRuns/{dag_run_id}/deadlines",
+    "dags/{dag_id}/dagRuns/{dag_run_id}/execution",
+    "dags/{dag_id}/dagRuns/{dag_run_id}/callbacks/{callback_id}/logs",
+    "dags/{dag_id}/deadlineAlerts",
+    "dashboard/historical_metrics_data",
+    "dashboard/dag_stats",
+    "dependencies",
+    "gantt/{dag_id}/{run_id}",
+    "grid/structure/{dag_id}",
+    "grid/runs/{dag_id}",
+    "grid/ti_summaries/{dag_id}",
+    "grid/loop/{dag_id}/{run_id}/{group_id}",
+    "grid/loop-history/{dag_id}/{group_id}",
+    "partitioned_dag_runs",
+    "pending_partitioned_dag_run/{dag_id}",
+    "structure/structure_data",
+    "teams",
+];
+
+pub(crate) fn api_path(path: &str) -> bool {
+    let path = path.trim_end_matches('/');
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    UI_API_PATTERNS.iter().any(|pattern| {
+        let pattern: Vec<&str> = pattern.split('/').collect();
+        pattern.len() == segments.len()
+            && pattern
+                .iter()
+                .zip(&segments)
+                .all(|(expected, actual)| expected.starts_with('{') || expected == actual)
+    })
+}
+
 /// Proxies when no dist is configured, otherwise answers from it.
 pub async fn ui_or_proxy(original: Original, req: axum::extract::Request) -> Response {
     match dist() {
@@ -162,6 +215,32 @@ pub async fn static_or_proxy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_api_paths_are_not_the_spa() {
+        for path in [
+            "config",
+            "dags",
+            "dags/timetable_types",
+            "dashboard/dag_stats",
+            "grid/runs/canary",
+            "partitioned_dag_runs",
+            "teams",
+            "auth/menus",
+        ] {
+            assert!(api_path(path), "{path} must be an API path");
+        }
+        for path in [
+            "",
+            "home",
+            "dags/canary",
+            "dags/canary/grid",
+            "some/unknown/page",
+            "assets/foo",
+        ] {
+            assert!(!api_path(path), "{path} must get the shell");
+        }
+    }
 
     #[test]
     fn translation_routes_stay_on_the_fallback() {

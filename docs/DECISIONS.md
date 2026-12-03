@@ -1072,8 +1072,12 @@ Consequences: `harness/api/ui.sh` copia o dist do container com `docker cp` e co
 bundle, 404 e fallback: 7 linhas idênticas, incluindo o sha256 do bundle de 6,4 MB.
 `/static/i18n/languages.json` e `/static/i18n/locales/*` ficam no fallback: o upstream registra
 essas rotas dinâmicas (plugins) antes do mount estático, e o dist não contém `languages.json`; sem
-elas o i18next não inicializa e o `#root` do React fica vazio. Fica aberto: bundles de React de
-plugin no preload e o `index.html` de dev mode.
+elas o i18next não inicializa e o `#root` do React fica vazio. As rotas do `ui_router` do upstream
+(`/ui/config`, `/ui/dags`, `/ui/assets`, `/ui/calendar/*`, `/ui/dashboard/*`, `/ui/dependencies`,
+`/ui/gantt/*`, `/ui/grid/*`, `/ui/partitioned_dag_runs`, `/ui/structure/*`, `/ui/teams`,
+`/ui/auth/menus`, listadas em `crates/airflow-api-server/src/units/airflow_ui.rs`) também ficam no
+fallback, porque o upstream registra o `ui_router` antes do catch-all: só um path sem rota recebe o
+`index.html`. Fica aberto: bundles de React de plugin no preload e o `index.html` de dev mode.
 
 ## ADR-066: `dagWarnings` e favoritos nativos
 
