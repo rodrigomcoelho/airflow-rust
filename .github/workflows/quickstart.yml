@@ -15,7 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      QUICKSTART_DIR: ${{ runner.temp }}/quickstart
       AIRFLOW_IMAGE_NAME: rust-airflow:quickstart
       QUICKSTART_COMPOSE_URL: https://raw.githubusercontent.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}/${{ github.event.pull_request.head.sha || github.sha }}/compose.rust.yaml
     steps:
@@ -40,6 +39,8 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Run the tutorial
+        env:
+          QUICKSTART_DIR: ${{ runner.temp }}/quickstart
         run: sh scripts/quickstart.sh
 
       - name: Verify the pushed commit tag
@@ -69,6 +70,8 @@ jobs:
 
       - name: Dump compose logs
         if: failure()
+        env:
+          QUICKSTART_DIR: ${{ runner.temp }}/quickstart
         run: |
           cd "$QUICKSTART_DIR" || exit 0
           docker compose ps || true
