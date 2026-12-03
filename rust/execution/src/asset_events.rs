@@ -129,7 +129,7 @@ async fn run(
     if let Some(limit) = query.limit.filter(|limit| *limit > 0) {
         sql.push_str(&format!(" limit {limit}"));
     }
-    let mut statement = sqlx::query(&sql);
+    let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
     for bind in binds {
         statement = match bind {
             Bind::Text(text) => statement.bind(text),

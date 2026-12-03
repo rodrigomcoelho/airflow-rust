@@ -257,7 +257,7 @@ pub async fn list(
         "select {COLUMNS} from asset_state_store where asset_id = $1 \
          order by key asc limit $2 offset $3"
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(asset_id)
         .bind(limit)
         .bind(offset)
@@ -275,7 +275,7 @@ pub async fn list(
 
 pub async fn get(pool: &PgPool, asset_id: i32, key: &str) -> Result<Option<Entry>, sqlx::Error> {
     let sql = format!("select {COLUMNS} from asset_state_store where asset_id = $1 and key = $2");
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(asset_id)
         .bind(key)
         .fetch_optional(pool)

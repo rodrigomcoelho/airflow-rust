@@ -102,7 +102,7 @@ pub async fn versions(
         limit $2 offset $3
         "#
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(dag_id)
         .bind(params.limit)
         .bind(params.offset)

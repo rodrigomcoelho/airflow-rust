@@ -17,5 +17,5 @@ path = "src/main.rs"
 airflow-config = { path = "../config" }
 airflow-db = { path = "../db" }
 serde_json = { version = "1", features = ["preserve_order"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "process", "io-util", "sync", "signal"] }

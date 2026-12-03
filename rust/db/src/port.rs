@@ -221,9 +221,9 @@ async fn seed_fab(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), 
         "ab_permission_view_role",
         "slot_pool",
     ] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "select setval('public.{table}_id_seq', (select max(id) from public.{table}))"
-        ))
+        )))
         .execute(&mut **tx)
         .await?;
     }

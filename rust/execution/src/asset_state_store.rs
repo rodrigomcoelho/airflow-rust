@@ -34,7 +34,7 @@ async fn resolve(pool: &PgPool, column: &str, value: &str) -> Result<i64, Execut
     let query = format!(
         "select a.id from asset a join asset_active aa on aa.name = a.name and aa.uri = a.uri where a.{column} = $1 limit 1"
     );
-    let id: Option<i32> = sqlx::query_scalar(&query)
+    let id: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
         .bind(value)
         .fetch_optional(pool)
         .await?;

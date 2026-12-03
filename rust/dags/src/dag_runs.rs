@@ -223,7 +223,7 @@ pub async fn runs(
         limit $2 offset $3
         "#
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(dag_id)
         .bind(params.limit)
         .bind(params.offset)
@@ -321,7 +321,7 @@ async fn wait_results(
     "#;
     let rows = match result_task_ids {
         Some(ids) => {
-            sqlx::query(&format!("{base} and ti.task_id = any($3) order by ti.task_id, ti.region_index"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("{base} and ti.task_id = any($3) order by ti.task_id, ti.region_index")))
                 .bind(dag_id)
                 .bind(run_id)
                 .bind(ids)
@@ -329,7 +329,7 @@ async fn wait_results(
                 .await?
         }
         None => {
-            sqlx::query(&format!("{base} and x.dag_result is true order by ti.task_id, ti.region_index"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("{base} and x.dag_result is true order by ti.task_id, ti.region_index")))
                 .bind(dag_id)
                 .bind(run_id)
                 .fetch_all(pool)

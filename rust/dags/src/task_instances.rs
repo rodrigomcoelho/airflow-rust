@@ -317,11 +317,11 @@ pub async fn mapped_task_instances(
             previous_cursor: None,
         }
     };
-    let total: i64 = sqlx::query_scalar(&format!(
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "select count(*) from task_instance ti where ti.dag_id = $1 and ti.run_id = $2 \
          and ti.task_id = $3 and {} >= 0",
         crate::hitl::PUBLIC_MAP_INDEX
-    ))
+    )))
     .bind(dag_id)
     .bind(run_id)
     .bind(task_id)
@@ -346,7 +346,7 @@ pub async fn mapped_task_instances(
         crate::hitl::PUBLIC_MAP_INDEX,
         mapped_order_clause(params)
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(dag_id)
         .bind(run_id)
         .bind(task_id)
@@ -375,7 +375,10 @@ pub async fn mapped_task_instances(
 /// One task instance by id, archived attempts included (HITL details hang off the attempt row).
 pub(crate) async fn by_id(pool: &PgPool, id: &str) -> Result<Option<TaskInstance>, sqlx::Error> {
     let sql = format!("{TI_FROM} where ti.id = $1::uuid");
-    let row = sqlx::query(&sql).bind(id).fetch_optional(pool).await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
     match row {
         Some(row) => row_to_ti(pool, &row).await.map(Some),
         None => Ok(None),
@@ -394,7 +397,10 @@ pub async fn by_ids(pool: &PgPool, ids: &[String]) -> Result<TaskInstanceCollect
         });
     }
     let sql = format!("{TI_FROM} where ti.id = any($1::uuid[]) and ti.working_set order by ti.id");
-    let rows = sqlx::query(&sql).bind(ids).fetch_all(pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(ids)
+        .fetch_all(pool)
+        .await?;
     let mut task_instances = Vec::with_capacity(rows.len());
     for row in &rows {
         task_instances.push(row_to_ti(pool, row).await?);
@@ -434,7 +440,7 @@ pub async fn task_instances(
     let sql = format!(
         "{TI_FROM} where ti.dag_id = $1 and ti.run_id = $2 and ti.working_set {order} limit $3 offset $4"
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(dag_id)
         .bind(run_id)
         .bind(params.limit)
@@ -496,7 +502,10 @@ pub async fn task_instance(
     map_index: Option<i32>,
 ) -> Result<Option<TaskInstance>, sqlx::Error> {
     let sql = ti_by_id_sql(map_index);
-    let mut query = sqlx::query(&sql).bind(dag_id).bind(run_id).bind(task_id);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(task_id);
     if let Some(map_index) = map_index {
         query = query.bind(map_index);
     }

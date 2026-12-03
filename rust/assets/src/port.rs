@@ -790,7 +790,7 @@ pub async fn assets(pool: &PgPool, params: &AssetParams) -> Result<AssetCollecti
     let (where_sql, binds) = asset_where(params);
 
     let count_sql = format!("select count(*) from asset a where {where_sql}");
-    let total_entries: i64 = apply_binds(sqlx::query(&count_sql), &binds)
+    let total_entries: i64 = apply_binds(sqlx::query(sqlx::AssertSqlSafe(count_sql)), &binds)
         .fetch_one(pool)
         .await?
         .try_get(0)?;
@@ -803,7 +803,7 @@ pub async fn assets(pool: &PgPool, params: &AssetParams) -> Result<AssetCollecti
         binds.len() + 1,
         binds.len() + 2
     );
-    let rows = apply_binds(sqlx::query(&sql), &binds)
+    let rows = apply_binds(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)
@@ -870,10 +870,12 @@ async fn hydrate(pool: &PgPool, rows: &[PgRow]) -> Result<Vec<Asset>, sqlx::Erro
 
 /// `GET /assets/{asset_id}` (`routes/public/assets.py:583-624`); `None` means the 404.
 pub async fn asset(pool: &PgPool, id: i32) -> Result<Option<Asset>, sqlx::Error> {
-    let row = sqlx::query(&format!("{ASSET_SELECT} where a.id = $1"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{ASSET_SELECT} where a.id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -902,7 +904,7 @@ pub async fn queued_events(
     };
     let count_sql =
         format!("select count(*) from asset_dag_run_queue q where q.asset_id = $1 {filter}");
-    let mut count = sqlx::query(&count_sql).bind(asset_id);
+    let mut count = sqlx::query(sqlx::AssertSqlSafe(count_sql)).bind(asset_id);
     if let Some(before) = before {
         count = count.bind(before);
     }
@@ -915,7 +917,7 @@ pub async fn queued_events(
            join dag d on d.dag_id = q.target_dag_id
            where q.asset_id = $1 {filter}"#
     );
-    let mut query = sqlx::query(&sql).bind(asset_id);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(asset_id);
     if let Some(before) = before {
         query = query.bind(before);
     }
@@ -1098,7 +1100,7 @@ pub async fn aliases(
     let (where_sql, binds) = alias_where(params);
 
     let count_sql = format!("select count(*) from asset_alias where {where_sql}");
-    let total_entries: i64 = apply_binds(sqlx::query(&count_sql), &binds)
+    let total_entries: i64 = apply_binds(sqlx::query(sqlx::AssertSqlSafe(count_sql)), &binds)
         .fetch_one(pool)
         .await?
         .try_get(0)?;
@@ -1111,7 +1113,7 @@ pub async fn aliases(
         binds.len() + 1,
         binds.len() + 2
     );
-    let rows = apply_binds(sqlx::query(&sql), &binds)
+    let rows = apply_binds(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)

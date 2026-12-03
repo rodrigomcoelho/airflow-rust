@@ -543,7 +543,7 @@ pub async fn task_instance_exists(
         sql.push_str(" and ti.region_index = $5");
     }
     sql.push(')');
-    let mut query = sqlx::query_scalar::<_, bool>(&sql)
+    let mut query = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
         .bind(&scope.dag_id)
         .bind(&scope.run_id)
         .bind(&scope.task_id)
@@ -764,7 +764,7 @@ pub async fn clear(pool: &PgPool, scope: &Scope, all_map_indices: bool) -> Resul
     if !all_map_indices {
         sql.push_str(" and region_index = $5");
     }
-    let mut query = sqlx::query(&sql)
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&scope.dag_id)
         .bind(&scope.run_id)
         .bind(&scope.task_id)
