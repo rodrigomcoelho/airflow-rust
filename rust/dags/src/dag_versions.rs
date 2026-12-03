@@ -1,0 +1,217 @@
+//! `GET /api/v2/dags/{dag_id}/dagVersions` and
+//! `GET /api/v2/dags/{dag_id}/dagVersions/{version_number}`.
+//!
+//! Source: `core_api/routes/public/dag_versions.py:53,144-200` (prefix, `SortParam` allow-list) and
+//! the `DagVersionCollectionResponse` datamodel; the single route is `:144-171` and answers the
+//! same `DagVersionResponse` item. `bundle_url` is null without a signed URL template, as in
+//! `dagBundles`.
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use sqlx::{PgPool, Row};
+
+use crate::dag_list::{ListParams, parse_params_allowing};
+
+const ORDER_FIELDS: [&str; 4] = ["id", "version_number", "bundle_name", "bundle_version"];
+
+#[derive(Debug, Serialize)]
+pub struct DagVersion {
+    pub id: String,
+    pub version_number: i32,
+    pub dag_id: String,
+    pub bundle_name: Option<String>,
+    pub bundle_version: Option<String>,
+    pub created_at: Option<String>,
+    pub dag_display_name: String,
+    pub bundle_url: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DagVersionCollection {
+    pub dag_versions: Vec<DagVersion>,
+    pub total_entries: i64,
+}
+
+impl DagVersion {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("DagVersion always serialises")
+    }
+}
+
+impl DagVersionCollection {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("DagVersionCollection always serialises")
+    }
+}
+
+pub fn parse_version_params(query: &str) -> Result<ListParams, crate::dag_list::ListError> {
+    parse_params_allowing(query, &ORDER_FIELDS)
+}
+
+fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
+    crate::dag_list::isoformat_z(value)
+}
+
+/// The columns `DagVersionResponse` reads, shared by the list and the single-version query.
+pub(crate) fn from_row(row: &sqlx::postgres::PgRow) -> Result<DagVersion, sqlx::Error> {
+    Ok(DagVersion {
+        id: row.try_get("id")?,
+        version_number: row.try_get("version_number")?,
+        dag_id: row.try_get("dag_id")?,
+        bundle_name: row.try_get("bundle_name")?,
+        bundle_version: row.try_get("bundle_version")?,
+        created_at: isoformat_z(row.try_get("created_at")?),
+        dag_display_name: row.try_get("dag_display_name")?,
+        bundle_url: None,
+    })
+}
+
+pub async fn versions(
+    pool: &PgPool,
+    dag_id: &str,
+    params: &ListParams,
+) -> Result<DagVersionCollection, sqlx::Error> {
+    let total_entries: i64 =
+        sqlx::query_scalar("select count(*) from dag_version where dag_id = $1")
+            .bind(dag_id)
+            .fetch_one(pool)
+            .await?;
+
+    let order = if params.order.is_empty() {
+        // No ORDER BY in the original either; the table's own order is creation order.
+        String::new()
+    } else {
+        let clauses: Vec<String> = params
+            .order
+            .iter()
+            .map(|(name, descending)| {
+                format!("{name} {}", if *descending { "desc" } else { "asc" })
+            })
+            .collect();
+        format!("order by {}", clauses.join(", "))
+    };
+
+    let sql = format!(
+        r#"
+        select v.id::text as id, v.version_number, v.dag_id, v.bundle_name, v.bundle_version,
+               v.created_at, coalesce(d.dag_display_name, d.dag_id) as dag_display_name
+        from dag_version v
+        join dag d on d.dag_id = v.dag_id
+        where v.dag_id = $1
+        {order}
+        limit $2 offset $3
+        "#
+    );
+    let rows = sqlx::query(&sql)
+        .bind(dag_id)
+        .bind(params.limit)
+        .bind(params.offset)
+        .fetch_all(pool)
+        .await?;
+
+    let mut dag_versions = Vec::with_capacity(rows.len());
+    for row in &rows {
+        dag_versions.push(from_row(row)?);
+    }
+
+    Ok(DagVersionCollection {
+        dag_versions,
+        total_entries,
+    })
+}
+
+/// One Dag version by number, or `None` (the route answers 404).
+pub async fn version(
+    pool: &PgPool,
+    dag_id: &str,
+    version_number: i32,
+) -> Result<Option<DagVersion>, sqlx::Error> {
+    let row = sqlx::query(
+        r#"
+        select v.id::text as id, v.version_number, v.dag_id, v.bundle_name, v.bundle_version,
+               v.created_at, coalesce(d.dag_display_name, d.dag_id) as dag_display_name
+        from dag_version v
+        join dag d on d.dag_id = v.dag_id
+        where v.dag_id = $1 and v.version_number = $2
+        "#,
+    )
+    .bind(dag_id)
+    .bind(version_number)
+    .fetch_optional(pool)
+    .await?;
+
+    row.as_ref().map(from_row).transpose()
+}
+
+pub async fn dag_versions(
+    dag_id: &str,
+    params: &ListParams,
+) -> Result<DagVersionCollection, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    versions(pool, dag_id, params)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+pub async fn dag_version(dag_id: &str, version_number: i32) -> Result<Option<DagVersion>, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    version(pool, dag_id, version_number)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn order_allow_list_is_the_route_s_own() {
+        assert!(parse_version_params("order_by=version_number").is_ok());
+        assert!(parse_version_params("order_by=dag_id").is_err());
+    }
+
+    #[test]
+    fn envelope_key_order() {
+        let body = DagVersionCollection {
+            dag_versions: vec![DagVersion {
+                id: "x".into(),
+                version_number: 1,
+                dag_id: "d".into(),
+                bundle_name: None,
+                bundle_version: None,
+                created_at: None,
+                dag_display_name: "d".into(),
+                bundle_url: None,
+            }],
+            total_entries: 1,
+        }
+        .to_json();
+        assert_eq!(
+            body,
+            r#"{"dag_versions":[{"id":"x","version_number":1,"dag_id":"d","bundle_name":null,"bundle_version":null,"created_at":null,"dag_display_name":"d","bundle_url":null}],"total_entries":1}"#
+        );
+    }
+
+    #[test]
+    fn single_version_body_is_the_item_not_the_envelope() {
+        let body = DagVersion {
+            id: "x".into(),
+            version_number: 2,
+            dag_id: "d".into(),
+            bundle_name: Some("b".into()),
+            bundle_version: None,
+            created_at: None,
+            dag_display_name: "dd".into(),
+            bundle_url: None,
+        }
+        .to_json();
+        assert_eq!(
+            body,
+            r#"{"id":"x","version_number":2,"dag_id":"d","bundle_name":"b","bundle_version":null,"created_at":null,"dag_display_name":"dd","bundle_url":null}"#
+        );
+    }
+}

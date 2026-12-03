@@ -1,0 +1,4 @@
+bin.name = "run-original-cli"
+args = ["dags", "ılık ırmak"]
+status.code = 2
+fs.sandbox = true

@@ -1,0 +1,26 @@
+Usage: airflow dags [-h] COMMAND ...
+
+Manage DAGs
+
+Positional Arguments:
+  COMMAND
+    clear               Clear Dag runs selected by run_id, partition_key, or a partition_date window
+    delete              Delete all DB records related to the specified DAG
+    details             Get DAG details given a DAG id
+    list                List all the DAGs
+    list-import-errors  List all the DAGs that have import errors
+    list-jobs           List the jobs
+    list-runs           List DAG runs given a DAG id
+    next-execution      Get the next logical datetimes of a DAG
+    pause               Pause DAG(s)
+    report              Show DagBag loading report
+    reserialize         Reserialize DAGs by parsing the DagBag files
+    show                Displays DAG's tasks with their dependencies
+    show-dependencies   Displays DAGs with their dependencies
+    state               Get the status of a dag run
+    test                Execute one single DagRun
+    trigger             Trigger a new DAG run. If DAG is paused then dagrun state will remain queued, and the task won't run.
+    unpause             Resume paused DAG(s)
+
+Options:
+  -h, --help            show this help message and exit

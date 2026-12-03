@@ -1,0 +1,14 @@
+[request]
+method = "PATCH"
+path = "/api/v2/dags/canary?update_mask=dag_id"
+body = '{"is_paused": true}'
+
+[request.headers]
+Authorization = "Bearer eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwianRpIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJpc3MiOiJhaXJmbG93IiwiYXVkIjoiYXBhY2hlLWFpcmZsb3ciLCJuYmYiOjE3OTUxMDg2NzEsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzk1MTA4NjcxfQ.wvkO6ZuDAGEzYECGjd8xuX3XvezmImFK6RoEPgqIyLqQM3CTMPsSTUhPPcf0_FFpc3zhmGmiBwh9gBpp9tDo6Q"
+Content-Type = "application/json"
+
+[response]
+status = 400
+
+[response.headers]
+content-type = "application/json"

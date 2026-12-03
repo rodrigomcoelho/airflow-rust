@@ -1,0 +1,24 @@
+Usage: airflow providers [-h] COMMAND ...
+
+Display providers
+
+Positional Arguments:
+  COMMAND
+    auth-managers  Get information about auth managers provided
+    behaviours     Get information about registered connection types with custom behaviours
+    configs        Get information about provider configuration
+    executors      Get information about executors provided
+    get            Get detailed information about a provider
+    hooks          List registered provider hooks
+    lazy-loaded    Checks that provider configuration is lazy loaded
+    links          List extra links registered by the providers
+    list           List installed providers
+    logging        Get information about task logging handlers provided
+    notifications  Get information about notifications provided
+    queues         Get information about queues provided
+    secrets        Get information about secrets backends provided
+    triggers       List registered provider triggers
+    widgets        Get information about registered connection form widgets
+
+Options:
+  -h, --help       show this help message and exit

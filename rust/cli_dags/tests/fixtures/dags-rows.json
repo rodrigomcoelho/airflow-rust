@@ -1,0 +1,978 @@
+[
+ {
+  "dag_id": "aggregate_regional_sales",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset1_producer",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_decorator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset2_producer",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_decorator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_alias_example_alias_consumer",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_alias.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_alias_example_alias_consumer_with_no_taskflow",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_alias_with_no_taskflow.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_alias_example_alias_producer",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_alias.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_alias_example_alias_producer_with_no_taskflow",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_alias_with_no_taskflow.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_consumes_1",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_assets.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_consumes_1_and_2",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_assets.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_consumes_1_never_scheduled",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_assets.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_consumes_unknown_never_scheduled",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_assets.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_produces_1",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_assets.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_produces_2",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_assets.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_s3_bucket_consumer",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_alias.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_s3_bucket_consumer_with_no_taskflow",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_alias_with_no_taskflow.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_s3_bucket_producer",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_alias.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_s3_bucket_producer_with_no_taskflow",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_alias_with_no_taskflow.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_with_extra_by_context",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_outlet_event_extra.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_with_extra_by_yield",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_outlet_event_extra.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "asset_with_extra_from_classic_operator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_outlet_event_extra.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "canary",
+  "fileloc": "/opt/airflow/dags/canary.py",
+  "owners": "airflow",
+  "is_paused": false,
+  "bundle_name": "dags-folder",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "child_dag",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_external_task_child_deferrable.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "clean_and_combine_player_stats",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "compute_player_odds",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "conditional_asset_and_time_based_timetable",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_assets.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "consume_1_and_2_with_asset_expressions",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_assets.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "consume_1_or_2_with_asset_expressions",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_assets.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "consume_1_or_both_2_and_3_with_asset_expressions",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_assets.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "consumes_asset_decorator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_decorator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "daily_inference",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "daily_team_a_rollup",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_analytics",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/common/sql/example_dags/example_analytics.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-common-sql-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_asset_state_store_consumer",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_state_store.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_asset_state_store_producer",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_state_store.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_asset_with_watchers",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_with_watchers.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_bash_decorator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_bash_decorator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_bash_operator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_bash_operator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_branch_datetime_operator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_branch_datetime_operator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_branch_datetime_operator_2",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_branch_datetime_operator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_branch_datetime_operator_3",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_branch_datetime_operator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_branch_dop_operator_v3",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_branch_python_dop_operator_3.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_branch_labels",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_branch_labels.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_branch_operator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_branch_operator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_branch_python_operator_decorator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_branch_operator_decorator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_complex",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_complex.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_custom_weight",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_custom_weight.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_dag_decorator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_dag_decorator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_deadline_alert",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_deadline_alert.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_display_name",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_display_name.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_dynamic_task_mapping",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_dynamic_task_mapping.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_dynamic_task_mapping_with_no_taskflow_operators",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_dynamic_task_mapping_with_no_taskflow_operators.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_external_task",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_external_task_parent_deferrable.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_external_task_marker_child",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_external_task_marker_dag.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_external_task_marker_parent",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_external_task_marker_dag.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_failed_dag",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_failed_dag.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_hitl_operator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_hitl_operator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_kubernetes_executor",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_kubernetes_executor.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_local_kubernetes_executor",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_local_kubernetes_executor.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_measurement_correction_decorator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_measurement_correction_decorator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_measurement_correction_operator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_measurement_correction_operator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_nested_branch_dag",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_nested_branch_dag.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_params_trigger_ui",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_params_trigger_ui.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_params_ui_tutorial",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_params_ui_tutorial.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_passing_params_via_test_command",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_passing_params_via_test_command.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_python_decorator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_python_decorator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_python_operator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_python_operator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_retry_policy",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_retry_policy.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_sensor_decorator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_sensor_decorator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_sensors",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_sensors.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_setup_teardown",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_setup_teardown.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_setup_teardown_taskflow",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_setup_teardown_taskflow.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_short_circuit_decorator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_short_circuit_decorator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_short_circuit_operator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_short_circuit_operator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_simplest_dag",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_simplest_dag.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_skip_dag",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_skip_dag.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_task_group",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_task_group.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_task_group_decorator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_task_group_decorator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_task_group_mapping",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_dynamic_task_mapping.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_task_mapping_second_order",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_dynamic_task_mapping.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_task_state_store",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_task_state_store.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_task_state_store_async",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_task_state_store_async.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_task_state_store_mapped",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_task_state_store_mapped.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_time_delta_sensor_async",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_time_delta_sensor_async.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_trigger_controller_dag",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_trigger_controller_dag.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_trigger_target_dag",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_trigger_target_dag.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_weekday_branch_operator",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_branch_day_of_week_operator.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_workday_timetable",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_workday_timetable.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_xcom",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_xcom.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_xcom_args",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_xcomargs.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "example_xcom_args_with_operators",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_xcomargs.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "fixed_task_loop",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_task_loops.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "ingest_regional_sales",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "ingest_region_stats",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "ingest_team_a_player_stats",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "latest_only",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/providers/standard/example_dags/example_latest_only.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "apache-airflow-providers-standard-example-dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "latest_only_with_trigger",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_latest_only_with_trigger.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "live_region_player_stats",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "mapped_task_loop",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_task_loops.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "monthly_team_a_rollup",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "multi_region_player_stats",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "partial_override_loop",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_task_loops.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "player_odds_quality_check_wont_ever_to_trigger",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "read_asset_event",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_inlet_event_extra.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "read_asset_event_from_classic",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_inlet_event_extra.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "refine_estimate",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_task_loops.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "regional_stats_breakdown",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "scatter_live_region_to_segments",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "segment_region_stats_early_rollup",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "segment_region_stats_rollup",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "summarize_live_region_stats",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "team_analytics_producer",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_allow_teams.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "team_b_player_stats",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "team_c_player_stats",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "team_ml_consumer",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_allow_teams.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "trailing_week_inference",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "train_weekly_model",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/example_asset_partition.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "tutorial",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/tutorial.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "tutorial_dag",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/tutorial_dag.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "tutorial_objectstorage",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/tutorial_objectstorage.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "tutorial_taskflow_api",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/tutorial_taskflow_api.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "tutorial_taskflow_api_virtualenv",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/tutorial_taskflow_api_virtualenv.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ },
+ {
+  "dag_id": "tutorial_taskflow_templates",
+  "fileloc": "/home/airflow/.local/lib/python3.13/site-packages/airflow/example_dags/tutorial_taskflow_templates.py",
+  "owners": "airflow",
+  "is_paused": true,
+  "bundle_name": "example_dags",
+  "bundle_version": null
+ }
+]

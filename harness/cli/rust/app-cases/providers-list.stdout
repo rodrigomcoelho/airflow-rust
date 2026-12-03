@@ -1,0 +1,44 @@
+package_name                              | description                                                                                              | version
+==========================================+==========================================================================================================+========
+apache-airflow-providers-amazon           | Amazon integration (including Amazon Web Services (AWS) https://aws.amazon.com/)                         | 9.39.0 
+apache-airflow-providers-celery           | Celery https://docs.celeryq.dev/en/stable/                                                               | 3.26.0 
+apache-airflow-providers-cncf-kubernetes  | Kubernetes https://kubernetes.io/                                                                        | 10.25.0
+apache-airflow-providers-common-compat    | Common Compatibility Provider - providing compatibility code for previous Airflow versions               | 1.23.0 
+apache-airflow-providers-common-io        | Common IO Provider                                                                                       | 1.11.0 
+apache-airflow-providers-common-messaging | Common Messaging Provider                                                                                | 2.1.2  
+apache-airflow-providers-common-sql       | Common SQL Provider https://en.wikipedia.org/wiki/SQL                                                    | 2.4.0  
+apache-airflow-providers-docker           | Docker https://www.docker.com/                                                                           | 4.6.1  
+apache-airflow-providers-elasticsearch    | Elasticsearch https://www.elastic.co/elasticsearch                                                       | 6.10.0 
+apache-airflow-providers-fab              | Flask App Builder https://flask-appbuilder.readthedocs.io/                                               | 3.10.2 
+apache-airflow-providers-ftp              | File Transfer Protocol (FTP) https://tools.ietf.org/html/rfc114                                          | 3.16.1 
+apache-airflow-providers-git              | Distributed version control system (GIT) https://git-scm.com/                                            | 1.0.1  
+apache-airflow-providers-google           | Google services including:                                                                               | 22.8.0 
+                                          |                                                                                                          |        
+                                          |   - Google Ads https://ads.google.com/                                                                   |        
+                                          |   - Google Cloud (GCP) https://cloud.google.com/                                                         |        
+                                          |   - Google Firebase https://firebase.google.com/                                                         |        
+                                          |   - Google LevelDB https://github.com/google/leveldb/                                                    |        
+                                          |   - Google Marketing Platform https://marketingplatform.google.com/                                      |        
+                                          |   - Google Workspace https://workspace.google.com/ (formerly Google Suite)                               |        
+apache-airflow-providers-grpc             | gRPC https://grpc.io/                                                                                    | 3.10.1 
+apache-airflow-providers-hashicorp        | Hashicorp including Hashicorp Vault https://www.vaultproject.io/                                         | 4.8.4  
+apache-airflow-providers-http             | Hypertext Transfer Protocol (HTTP) https://www.w3.org/Protocols/                                         | 6.3.0  
+apache-airflow-providers-microsoft-azure  | Microsoft Azure https://azure.microsoft.com/                                                             | 15.3.0 
+apache-airflow-providers-mysql            | MySQL https://www.mysql.com/                                                                             | 6.7.1  
+apache-airflow-providers-odbc             | ODBC https://github.com/mkleehammer/pyodbc/wiki                                                          | 4.13.1 
+apache-airflow-providers-openlineage      | OpenLineage https://openlineage.io/docs/ is an open framework for data lineage collection.               | 2.21.0 
+                                          | At its core it is an extensible specification that systems can use to interoperate with lineage metadata |        
+apache-airflow-providers-opensearch       | OpenSearch https://opensearch.org/                                                                       | 1.15.0 
+apache-airflow-providers-postgres         | PostgreSQL https://www.postgresql.org/                                                                   | 7.1.1  
+apache-airflow-providers-redis            | Redis https://redis.io/                                                                                  | 4.7.1  
+apache-airflow-providers-sendgrid         | Sendgrid https://sendgrid.com/                                                                           | 4.2.5  
+apache-airflow-providers-sftp             | SSH File Transfer Protocol (SFTP) https://tools.ietf.org/wg/secsh/draft-ietf-secsh-filexfer/             | 7.0.0  
+apache-airflow-providers-slack            | Slack https://slack.com/ services integration including:                                                 | 9.11.1 
+                                          |                                                                                                          |        
+                                          |   - Slack API https://api.slack.com/                                                                     |        
+                                          |   - Slack Incoming Webhook https://api.slack.com/messaging/webhooks                                      |        
+apache-airflow-providers-smtp             | Simple Mail Transfer Protocol (SMTP) https://tools.ietf.org/html/rfc5321                                 | 3.2.0  
+apache-airflow-providers-snowflake        | Snowflake https://www.snowflake.com/                                                                     | 6.20.0 
+apache-airflow-providers-ssh              | Secure Shell (SSH) https://tools.ietf.org/html/rfc4251                                                   | 7.0.1  
+apache-airflow-providers-standard         | Airflow Standard Provider                                                                                | 1.21.0 
+                                                                                                                                                              

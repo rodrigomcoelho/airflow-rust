@@ -1,0 +1,4 @@
+bin.name = "run-original-cli"
+args = ["config", "get-value", "İstanbul", "executor"]
+status.code = 0
+fs.sandbox = true

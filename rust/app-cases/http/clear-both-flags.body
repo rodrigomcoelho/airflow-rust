@@ -1,0 +1,1 @@
+{"detail":[{"type":"value_error","loc":["body"],"msg":"Value error, only_failed and only_running both are set to True","input":{"only_failed":true,"only_running":true},"ctx":{"error":{}}}]}

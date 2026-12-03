@@ -1,0 +1,1 @@
+{"detail":[{"type":"value_error","loc":["body"],"msg":"Value error, Exactly one of `is_paused` or `scheduling_state` must be provided","input":{},"ctx":{"error":{}}}]}

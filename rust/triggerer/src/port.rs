@@ -1,0 +1,557 @@
+//! The triggerer loop: a TriggererJob row, trigger assignment and one Python child per trigger.
+//!
+//! Sources: `jobs/triggerer_job_runner.py:215-360,769-852` (job row, heartbeat, load/assign),
+//! `models/trigger.py:252-461` (cleanup, assignment, event/failure submit) and `:1738-1800`
+//! (running a trigger). The reference shares one asyncio loop in a subprocess; the port runs one
+//! child per trigger, so a misbehaving trigger cannot starve the others. Multi-event triggers are
+//! stopped after the first event (shortcut: the common operator/sensor contract; upgrade when a
+//! provider trigger needs several events from one run).
+
+use std::collections::{HashMap, HashSet};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use sqlx::{PgPool, Row};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{Mutex, mpsc};
+
+const CHILD: &str = include_str!("../../../scripts/triggerer_child.py");
+
+#[derive(Debug)]
+pub enum TriggererError {
+    Database(sqlx::Error),
+    Child(std::io::Error),
+}
+
+impl std::fmt::Display for TriggererError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TriggererError::Database(err) => write!(f, "database: {err}"),
+            TriggererError::Child(err) => write!(f, "child: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for TriggererError {}
+
+impl From<sqlx::Error> for TriggererError {
+    fn from(err: sqlx::Error) -> Self {
+        TriggererError::Database(err)
+    }
+}
+
+impl From<std::io::Error> for TriggererError {
+    fn from(err: std::io::Error) -> Self {
+        TriggererError::Child(err)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TriggererConfig {
+    pub capacity: i64,
+    pub heartbeat_secs: f64,
+    pub health_check_threshold_secs: f64,
+    pub idle_sleep_secs: f64,
+    pub python: String,
+}
+
+impl TriggererConfig {
+    pub fn from_config() -> Self {
+        let number = |section: &str, key: &str, fallback: f64| {
+            airflow_config::get(section, key)
+                .and_then(|value| value.trim().parse::<f64>().ok())
+                .filter(|value| *value > 0.0)
+                .unwrap_or(fallback)
+        };
+        TriggererConfig {
+            capacity: number("triggerer", "capacity", 1000.0) as i64,
+            heartbeat_secs: number("triggerer", "job_heartbeat_sec", 5.0),
+            health_check_threshold_secs: number(
+                "triggerer",
+                "triggerer_health_check_threshold",
+                30.0,
+            ),
+            idle_sleep_secs: number("triggerer", "triggerer_idle_sleep_time", 1.0),
+            python: std::env::var("RUST_TRIGGERER_PYTHON")
+                .or_else(|_| std::env::var("RUST_WORKER_PYTHON"))
+                .unwrap_or_else(|_| "python3".to_string()),
+        }
+    }
+}
+
+struct State {
+    children: HashMap<i32, Child>,
+    /// Triggers whose child already produced an event, a task end or an error.
+    finished: HashSet<i32>,
+    last_heartbeat: Option<Instant>,
+}
+
+struct ChildLine {
+    id: i32,
+    line: String,
+}
+
+pub struct Triggerer {
+    pool: &'static PgPool,
+    pub job_id: i32,
+    config: TriggererConfig,
+    state: Arc<Mutex<State>>,
+    sender: mpsc::UnboundedSender<ChildLine>,
+}
+
+impl Triggerer {
+    pub async fn start(config: TriggererConfig) -> Result<Self, TriggererError> {
+        let pool = airflow_db::pool()
+            .await
+            .ok_or(TriggererError::Database(sqlx::Error::PoolClosed))?;
+        let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
+        let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
+        // A previous triggerer whose heartbeat stopped is failed, as `Trigger.assign_unassigned`
+        // treats it as dead and reassigns its triggers.
+        sqlx::query(
+            "update job set state = 'failed', end_date = now()
+              where job_type = 'TriggererJob' and state = 'running'
+                and latest_heartbeat < now() - make_interval(secs => $1)",
+        )
+        .bind(config.health_check_threshold_secs)
+        .execute(pool)
+        .await?;
+        // `scripts/db-reset.sh` swaps in a template while daemons reconnect; keep the sequence
+        // ahead of the copied rows.
+        sqlx::query(
+            "select setval('job_id_seq', greatest((select coalesce(max(id), 1) from job), (select last_value from job_id_seq)), true)",
+        )
+        .execute(pool)
+        .await?;
+        let job_id: i32 = sqlx::query_scalar(
+            r#"
+            insert into job (state, job_type, start_date, latest_heartbeat, executor_class, hostname, unixname)
+            values ('running', 'TriggererJob', now(), now(), null, $1, $2)
+            returning id
+            "#,
+        )
+        .bind(hostname)
+        .bind(unixname)
+        .fetch_one(pool)
+        .await?;
+        println!("airflow-triggerer: job {job_id} started");
+        let (sender, receiver) = mpsc::unbounded_channel::<ChildLine>();
+        let state = Arc::new(Mutex::new(State {
+            children: HashMap::new(),
+            finished: HashSet::new(),
+            last_heartbeat: Some(Instant::now()),
+        }));
+        let dispatcher_state = state.clone();
+        tokio::spawn(async move {
+            let mut receiver = receiver;
+            while let Some(event) = receiver.recv().await {
+                handle_line(pool, job_id, &dispatcher_state, event).await;
+            }
+        });
+        Ok(Triggerer {
+            pool,
+            job_id,
+            config,
+            state,
+            sender,
+        })
+    }
+
+    pub async fn run(&self) -> Result<(), TriggererError> {
+        loop {
+            self.run_once().await?;
+            tokio::select! {
+                _ = shutdown() => break,
+                _ = tokio::time::sleep(Duration::from_secs_f64(self.config.idle_sleep_secs)) => {}
+            }
+        }
+        self.stop().await;
+        Ok(())
+    }
+
+    pub async fn run_once(&self) -> Result<(), TriggererError> {
+        self.heartbeat().await?;
+        self.assign_unassigned().await?;
+        self.clean_unused().await?;
+        let assigned = self.assigned().await?;
+        let assigned_ids: HashSet<i32> = assigned.iter().map(|(id, _, _)| *id).collect();
+        let mut to_spawn = Vec::new();
+        {
+            let mut state = self.state.lock().await;
+            let stale: Vec<i32> = state
+                .children
+                .keys()
+                .filter(|id| !assigned_ids.contains(id))
+                .copied()
+                .collect();
+            for id in stale {
+                if let Some(mut child) = state.children.remove(&id) {
+                    let _ = child.start_kill();
+                }
+            }
+            state
+                .children
+                .retain(|_, child| !matches!(child.try_wait(), Ok(Some(_))));
+            for (id, classpath, kwargs) in &assigned {
+                if !state.children.contains_key(id) {
+                    to_spawn.push((*id, classpath.clone(), kwargs.clone()));
+                }
+            }
+        }
+        for (id, classpath, kwargs) in to_spawn {
+            match spawn_child(&self.config.python, id, &classpath, &kwargs).await {
+                Ok((child, mut lines)) => {
+                    self.state.lock().await.children.insert(id, child);
+                    let sender = self.sender.clone();
+                    tokio::spawn(async move {
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            if sender.send(ChildLine { id, line }).is_err() {
+                                return;
+                            }
+                        }
+                        let _ = sender.send(ChildLine {
+                            id,
+                            line: r#"{"__eof":true}"#.to_string(),
+                        });
+                    });
+                }
+                Err(err) => eprintln!("airflow-triggerer: cannot start trigger {id}: {err}"),
+            }
+        }
+        Ok(())
+    }
+
+    async fn heartbeat(&self) -> Result<(), TriggererError> {
+        let mut state = self.state.lock().await;
+        let due = state
+            .last_heartbeat
+            .is_none_or(|last| last.elapsed().as_secs_f64() >= self.config.heartbeat_secs);
+        if due {
+            sqlx::query("update job set latest_heartbeat = now() where id = $1")
+                .bind(self.job_id)
+                .execute(self.pool)
+                .await?;
+            state.last_heartbeat = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// `Trigger.assign_unassigned` (`models/trigger.py:408-461`): fill the free capacity with
+    /// triggers no alive triggerer owns.
+    async fn assign_unassigned(&self) -> Result<(), TriggererError> {
+        let count: i64 = sqlx::query_scalar("select count(*) from trigger where triggerer_id = $1")
+            .bind(self.job_id)
+            .fetch_one(self.pool)
+            .await?;
+        let remaining = self.config.capacity - count;
+        if remaining <= 0 {
+            return Ok(());
+        }
+        sqlx::query(
+            r#"
+            with alive as (
+                select id from job
+                 where job_type = 'TriggererJob' and end_date is null
+                   and latest_heartbeat > now() - make_interval(secs => $2)
+            ),
+            free as (
+                select t.id from trigger t
+                 where (t.triggerer_id is null or t.triggerer_id not in (select id from alive))
+                   and t.queue is null
+                 order by t.id
+                 limit $3
+            )
+            update trigger set triggerer_id = $1 where id in (select id from free)
+            "#,
+        )
+        .bind(self.job_id)
+        .bind(self.config.health_check_threshold_secs)
+        .bind(remaining)
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn assigned(&self) -> Result<Vec<(i32, String, String)>, TriggererError> {
+        let rows = sqlx::query(
+            "select id, classpath, kwargs from trigger
+              where triggerer_id = $1 and queue is null
+              order by id",
+        )
+        .bind(self.job_id)
+        .fetch_all(self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                (
+                    row.get("id"),
+                    row.get::<String, _>("classpath"),
+                    row.get::<String, _>("kwargs"),
+                )
+            })
+            .collect())
+    }
+
+    /// `Trigger.clean_unused` (`models/trigger.py:252-289`).
+    async fn clean_unused(&self) -> Result<(), TriggererError> {
+        sqlx::query(
+            "update task_instance set trigger_id = null
+              where trigger_id is not null and state != 'deferred'",
+        )
+        .execute(self.pool)
+        .await?;
+        sqlx::query(
+            r#"
+            delete from trigger t
+             where t.id in (
+                 select t.id from trigger t
+                  where not exists (select 1 from task_instance ti where ti.trigger_id = t.id)
+                    and not exists (select 1 from asset_watcher aw where aw.trigger_id = t.id)
+                    and not exists (select 1 from callback c where c.trigger_id = t.id)
+                  order by t.id
+                  limit 500)
+            "#,
+        )
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn stop(&self) {
+        let mut state = self.state.lock().await;
+        for child in state.children.values_mut() {
+            let _ = child.start_kill();
+        }
+        state.children.clear();
+        drop(state);
+        let _ = sqlx::query("update job set state = 'success', end_date = now() where id = $1")
+            .bind(self.job_id)
+            .execute(self.pool)
+            .await;
+    }
+}
+
+async fn spawn_child(
+    python: &str,
+    id: i32,
+    classpath: &str,
+    kwargs: &str,
+) -> Result<
+    (
+        Child,
+        tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    ),
+    std::io::Error,
+> {
+    let mut child = Command::new(python)
+        .args(["-c", CHILD])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let command = json!({ "id": id, "classpath": classpath, "kwargs": kwargs });
+        let _ = stdin.write_all(command.to_string().as_bytes()).await;
+        let _ = stdin.write_all(b"\n").await;
+    }
+    let stdout = child
+        .stdout
+        .take()
+        .expect("the child was spawned with a pipe");
+    Ok((child, BufReader::new(stdout).lines()))
+}
+
+async fn handle_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>>, event: ChildLine) {
+    let Ok(value) = serde_json::from_str::<Value>(&event.line) else {
+        return;
+    };
+    let id = event.id;
+    if let Some(payload) = value.get("event") {
+        if let Some(terminal) = callback_event(pool, id, payload).await {
+            if !terminal {
+                // The callback reports `running` first; keep the child for its terminal event.
+                return;
+            }
+        } else {
+            dispatch_event(pool, id, payload).await;
+        }
+    } else if let Some(task_state) = value.get("task_end").and_then(Value::as_str) {
+        finish_task(pool, id, task_state).await;
+    } else if let Some(traceback) = value.get("error") {
+        submit_failure(pool, job_id, id, traceback.as_str()).await;
+    } else if value.get("__eof").is_some() || value.get("done").is_some() {
+        let mut guard = state.lock().await;
+        let first = guard.finished.insert(id);
+        guard.children.remove(&id);
+        drop(guard);
+        // A trigger that ended without an event leaves its deferred tasks hanging; the reference
+        // fails them (`jobs/triggerer_job_runner.py:834-851`).
+        if first && value.get("done").is_some() {
+            submit_failure(pool, job_id, id, None).await;
+        }
+        return;
+    } else {
+        return;
+    }
+    let mut guard = state.lock().await;
+    guard.finished.insert(id);
+    if let Some(mut child) = guard.children.remove(&id) {
+        let _ = child.start_kill();
+    }
+}
+
+/// `Callback.handle_event` (`models/callback.py:281-296`): the callback linked to this trigger takes
+/// the event's `state`/`body`; `Some(true)` means it reached a terminal state.
+async fn callback_event(pool: &PgPool, trigger_id: i32, payload: &Value) -> Option<bool> {
+    let callback_id: Option<String> =
+        sqlx::query_scalar("select id::text from callback where trigger_id = $1 limit 1")
+            .bind(trigger_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+    let callback_id = callback_id?;
+    let state = payload.get("state").and_then(Value::as_str)?;
+    if !matches!(state, "running" | "success" | "failed") {
+        return Some(false);
+    }
+    let terminal = matches!(state, "success" | "failed");
+    let output: Option<String> = match payload.get("body") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(other) => Some(other.to_string()),
+    };
+    let result = if terminal {
+        sqlx::query(
+            "update callback set state = $2, output = $3, trigger_id = null where id = $1::uuid",
+        )
+        .bind(&callback_id)
+        .bind(state)
+        .bind(output)
+        .execute(pool)
+        .await
+    } else {
+        sqlx::query("update callback set state = $2 where id = $1::uuid")
+            .bind(&callback_id)
+            .bind(state)
+            .execute(pool)
+            .await
+    };
+    if let Err(err) = result {
+        eprintln!("airflow-triggerer: cannot update callback {callback_id}: {err}");
+    }
+    Some(terminal)
+}
+
+/// `Trigger.submit_event` (`models/trigger.py:291-326`) for a normal event: resume every deferred
+/// TI with the payload in `next_kwargs["event"]`.
+async fn dispatch_event(pool: &PgPool, trigger_id: i32, payload: &Value) {
+    if let Err(err) = sqlx::query(
+        r#"
+        update task_instance
+           set state = 'scheduled',
+               next_kwargs = jsonb_set(coalesce(next_kwargs, '{}'::jsonb), '{event}', $2, true),
+               trigger_id = null,
+               scheduled_dttm = now()
+         where trigger_id = $1 and state = 'deferred'
+        "#,
+    )
+    .bind(trigger_id)
+    .bind(payload)
+    .execute(pool)
+    .await
+    {
+        eprintln!("airflow-triggerer: cannot submit event for trigger {trigger_id}: {err}");
+    }
+}
+
+/// `handle_event_submit` for a `BaseTaskEndEvent` (`models/trigger.py:660-720`): the task ends
+/// without a worker resume.
+async fn finish_task(pool: &PgPool, trigger_id: i32, task_state: &str) {
+    let state = if matches!(
+        task_state,
+        "success" | "failed" | "skipped" | "upstream_failed"
+    ) {
+        task_state
+    } else {
+        "failed"
+    };
+    if let Err(err) = sqlx::query(
+        r#"
+        update task_instance
+           set state = $2, end_date = now(),
+               duration = case when start_date is not null
+                               then extract(epoch from (now() - start_date))
+                               else duration end,
+               next_method = null, next_kwargs = null, trigger_id = null
+         where trigger_id = $1 and state = 'deferred'
+        "#,
+    )
+    .bind(trigger_id)
+    .bind(state)
+    .execute(pool)
+    .await
+    {
+        eprintln!("airflow-triggerer: cannot end task for trigger {trigger_id}: {err}");
+    }
+}
+
+/// `Trigger.submit_failure` (`models/trigger.py:328-365`): the worker fails the task through the
+/// `__fail__` sentinel, so callbacks still run.
+async fn submit_failure(pool: &PgPool, job_id: i32, trigger_id: i32, traceback: Option<&str>) {
+    let callback = sqlx::query(
+        "update callback set state = 'failed', output = $2, trigger_id = null \
+          where id = (select c.id from callback c join trigger t on t.id = c.trigger_id \
+                       where c.trigger_id = $1 and t.triggerer_id = $3)",
+    )
+    .bind(trigger_id)
+    .bind(traceback)
+    .bind(job_id)
+    .execute(pool)
+    .await;
+    match callback {
+        Ok(result) if result.rows_affected() > 0 => return,
+        Ok(_) => {}
+        Err(err) => eprintln!("airflow-triggerer: cannot fail callback of {trigger_id}: {err}"),
+    }
+    if let Err(err) = sqlx::query(
+        r#"
+        update task_instance
+           set state = 'scheduled',
+               next_method = '__fail__',
+               next_kwargs = jsonb_build_object('error', 'Trigger failure', 'traceback', $2::text),
+               trigger_id = null,
+               scheduled_dttm = now()
+         where trigger_id = $1 and state = 'deferred'
+           and exists (select 1 from trigger t where t.id = $1 and t.triggerer_id = $3)
+        "#,
+    )
+    .bind(trigger_id)
+    .bind(traceback)
+    .bind(job_id)
+    .execute(pool)
+    .await
+    {
+        eprintln!("airflow-triggerer: cannot fail trigger {trigger_id}: {err}");
+    }
+}
+
+async fn shutdown() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("a SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}

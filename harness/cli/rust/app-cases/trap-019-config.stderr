@@ -1,0 +1,2 @@
+
+airflow config command error: argument COMMAND: invalid choice: '👨\u200d👩\u200d👧 family' (choose from 'get-value', 'lint', 'list', 'update'), see help above.

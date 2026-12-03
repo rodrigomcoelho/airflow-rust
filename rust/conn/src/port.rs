@@ -1,0 +1,1148 @@
+//! `GET /api/v2/pools`, `GET /api/v2/variables` and `GET /api/v2/connections`.
+//!
+//! Sources, under `reference/airflow/`: `airflow-core/src/airflow/api_fastapi/core_api/routes/public/
+//! {pools,variables,connections}.py`, the sibling `core_api/datamodels/{pools,variables,connections}.py`,
+//! `airflow-core/src/airflow/models/{pool,variable,connection,crypto}.py` and
+//! `shared/secrets_masker/src/airflow_shared/secrets_masker/secrets_masker.py`. Citations below use the
+//! short form of those paths.
+//!
+//! Every list route is offset-paginated with no `order_by` in the recorded requests, so the page is
+//! the first `[api] fallback_page_limit` rows of `order by <primary key>` and `total_entries` is the
+//! unclamped count before the page (`parameters/sort.py:64-65,112-117`, `parameters/base.py:47,116-117`,
+//! `common/db/common.py:143`).
+
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row};
+
+const MASK: &str = "***";
+
+#[derive(Debug, Serialize)]
+pub struct PoolResponse {
+    /// Column `pool`; the wire name comes from `serialization_alias="name"` (`datamodels/pools.py:47`).
+    pub name: String,
+    pub slots: i64,
+    pub description: Option<String>,
+    pub include_deferred: bool,
+    pub occupied_slots: i64,
+    pub running_slots: i64,
+    pub queued_slots: i64,
+    pub scheduled_slots: i64,
+    pub open_slots: i64,
+    pub deferred_slots: i64,
+    pub team_name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PoolCollection {
+    pub pools: Vec<PoolResponse>,
+    pub total_entries: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VariableResponse {
+    pub key: String,
+    /// Wire name `value`: the model field `val` carries `alias="value"` (`datamodels/variables.py:37`).
+    pub value: Option<String>,
+    pub description: Option<String>,
+    pub is_encrypted: bool,
+    pub team_name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VariableCollection {
+    pub variables: Vec<VariableResponse>,
+    pub total_entries: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConnectionResponse {
+    /// Column `conn_id` (`datamodels/connections.py:80`).
+    pub connection_id: String,
+    pub conn_type: String,
+    pub description: Option<String>,
+    pub host: Option<String>,
+    pub login: Option<String>,
+    /// Column `schema` (`datamodels/connections.py:85`).
+    pub schema: Option<String>,
+    pub port: Option<i64>,
+    pub password: Option<String>,
+    /// JSON text, already redacted and re-dumped (`datamodels/connections.py:112-128`).
+    pub extra: Option<String>,
+    pub team_name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConnectionCollection {
+    pub connections: Vec<ConnectionResponse>,
+    pub total_entries: i64,
+}
+
+impl PoolCollection {
+    pub fn to_json(&self) -> String {
+        // INFALLIBLE: strings, integers and nulls always serialise.
+        serde_json::to_string(self).expect("PoolCollection always serialises")
+    }
+}
+
+impl VariableCollection {
+    pub fn to_json(&self) -> String {
+        // INFALLIBLE: strings, integers and nulls always serialise.
+        serde_json::to_string(self).expect("VariableCollection always serialises")
+    }
+}
+
+impl ConnectionCollection {
+    pub fn to_json(&self) -> String {
+        // INFALLIBLE: strings, integers and nulls always serialise.
+        serde_json::to_string(self).expect("ConnectionCollection always serialises")
+    }
+}
+
+/// `[api] fallback_page_limit` clamped by `[api] maximum_page_limit` — the page a request without
+/// `limit` gets (`parameters/base.py:47,116-117`).
+fn page_limit() -> i64 {
+    let conf = |key: &str, default: i64| {
+        std::env::var(key)
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    };
+    conf("AIRFLOW__API__FALLBACK_PAGE_LIMIT", 50).min(conf("AIRFLOW__API__MAXIMUM_PAGE_LIMIT", 100))
+}
+
+fn database_error(err: sqlx::Error) -> String {
+    err.to_string()
+}
+
+pub async fn pools() -> Result<PoolCollection, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    pool_collection(pool).await.map_err(database_error)
+}
+
+pub async fn variables() -> Result<VariableCollection, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    variable_collection(pool).await.map_err(database_error)
+}
+
+/// `GET /api/v2/variables/{variable_key}` (`routes/public/variables.py:81-98`), redacted.
+pub async fn variable(key: &str) -> Result<Option<VariableResponse>, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let row = sqlx::query(&format!("{VARIABLE_SELECT} where key = $1"))
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)?;
+    row.as_ref()
+        .map(variable_response)
+        .transpose()
+        .map_err(database_error)
+}
+
+pub async fn variable_exists(key: &str) -> Result<bool, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query_scalar("select exists(select 1 from variable where key = $1)")
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .map_err(database_error)
+}
+
+/// `Variable.set` (`models/variable.py:230-283`) and its Fernet encoding (`:111-121`).
+fn stored_value(value: &str) -> Result<(String, bool), String> {
+    match airflow_config::get("core", "fernet_key").filter(|key| !key.trim().is_empty()) {
+        Some(keys) => airflow_fernet::encrypt_new(value.as_bytes(), &keys)
+            .map(|token| (token, true))
+            .map_err(|err| format!("{err:?}")),
+        None => Ok((value.to_string(), false)),
+    }
+}
+
+/// `post_variable` (`routes/public/variables.py:171-189`): the value is encrypted at rest.
+pub async fn insert_variable(
+    key: &str,
+    value: &str,
+    description: Option<&str>,
+) -> Result<VariableResponse, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let (stored, is_encrypted) = stored_value(value)?;
+    sqlx::query(
+        "insert into variable (key, val, description, is_encrypted, team_name)
+         values ($1, $2, $3, $4, null)",
+    )
+    .bind(key)
+    .bind(&stored)
+    .bind(description)
+    .bind(is_encrypted)
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+    Ok(VariableResponse {
+        key: key.to_string(),
+        value: variable_value(key, &stored, is_encrypted),
+        description: description.map(str::to_string),
+        is_encrypted,
+        team_name: None,
+    })
+}
+
+/// `patch_variable` (`routes/public/variables.py:145-169`) without `update_mask`; `None` keeps the
+/// description untouched (`model_fields_set`).
+pub async fn update_variable(
+    key: &str,
+    value: &str,
+    description: Option<Option<&str>>,
+) -> Result<VariableResponse, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let (stored, is_encrypted) = stored_value(value)?;
+    sqlx::query(
+        "update variable
+            set val = $2, is_encrypted = $3,
+                description = case when $4 then $5 else description end
+          where key = $1",
+    )
+    .bind(key)
+    .bind(&stored)
+    .bind(is_encrypted)
+    .bind(description.is_some())
+    .bind(description.flatten())
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+    variable(key)
+        .await?
+        .ok_or_else(|| "the variable disappeared after the update".to_string())
+}
+
+/// `delete_variable` (`routes/public/variables.py:61-78`); `false` means the key was not there.
+pub async fn delete_variable_row(key: &str) -> Result<bool, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let deleted = sqlx::query("delete from variable where key = $1")
+        .bind(key)
+        .execute(pool)
+        .await
+        .map_err(database_error)?
+        .rows_affected();
+    Ok(deleted > 0)
+}
+
+/// `GET /api/v2/connections/{connection_id}` (`routes/public/connections.py:205-223`).
+pub async fn connection(name: &str) -> Result<Option<ConnectionResponse>, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let row = sqlx::query(&format!("{CONNECTION_SELECT} where conn_id = $1"))
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)?;
+    row.as_ref().map(connection_from_row).transpose()
+}
+
+pub async fn connection_exists(name: &str) -> Result<bool, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query_scalar("select exists(select 1 from connection where conn_id = $1)")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .map_err(database_error)
+}
+
+/// `post_connection` (`routes/public/connections.py:269-280`) with `FernetFieldsMixin`
+/// (`models/crypto.py:116-150`): a falsy password leaves the column NULL; a non-null `extra` is
+/// encrypted (the validator already turned `""` into `"{}"`).
+#[expect(clippy::too_many_arguments)]
+pub async fn insert_connection(
+    name: &str,
+    conn_type: &str,
+    description: Option<&str>,
+    host: Option<&str>,
+    login: Option<&str>,
+    password: Option<&str>,
+    schema: Option<&str>,
+    port: Option<i32>,
+    extra: Option<&str>,
+) -> Result<ConnectionResponse, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let (stored_password, is_encrypted) = match password.filter(|value| !value.is_empty()) {
+        Some(value) => encrypt_stored(value)?,
+        None => (None, false),
+    };
+    let (stored_extra, is_extra_encrypted) = match extra.filter(|value| !value.is_empty()) {
+        Some(value) => encrypt_stored(value)?,
+        None => (extra.map(str::to_string), false),
+    };
+    sqlx::query(
+        r#"
+        insert into connection (conn_id, conn_type, description, host, login, schema, port,
+                                password, is_encrypted, extra, is_extra_encrypted, team_name)
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, null)
+        "#,
+    )
+    .bind(name)
+    .bind(conn_type)
+    .bind(description)
+    .bind(host)
+    .bind(login)
+    .bind(schema)
+    .bind(port)
+    .bind(&stored_password)
+    .bind(is_encrypted)
+    .bind(&stored_extra)
+    .bind(is_extra_encrypted)
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+    connection(name)
+        .await?
+        .ok_or_else(|| "the connection disappeared after the insert".to_string())
+}
+
+fn encrypt_stored(value: &str) -> Result<(Option<String>, bool), String> {
+    match airflow_config::get("core", "fernet_key").filter(|key| !key.trim().is_empty()) {
+        Some(keys) => airflow_fernet::encrypt_new(value.as_bytes(), &keys)
+            .map(|token| (Some(token), true))
+            .map_err(|err| format!("{err:?}")),
+        None => Ok((Some(value.to_string()), false)),
+    }
+}
+
+/// `patch_connection` (`routes/public/connections.py:300-334`) without `update_mask`. The password
+/// setter ignores a falsy value (`models/crypto.py:116-121`), so an absent/empty password keeps the
+/// stored one; an explicit null `extra` clears it and `""` arrives here as `"{}"`.
+#[expect(clippy::too_many_arguments)]
+pub async fn update_connection(
+    name: &str,
+    conn_type: &str,
+    description: Option<Option<&str>>,
+    host: Option<Option<&str>>,
+    login: Option<Option<&str>>,
+    password: Option<&str>,
+    schema: Option<Option<&str>>,
+    port: Option<Option<i32>>,
+    extra: Option<Option<&str>>,
+) -> Result<ConnectionResponse, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let (stored_password, is_encrypted) = match password.filter(|value| !value.is_empty()) {
+        Some(value) => {
+            let (token, encrypted) = encrypt_stored(value)?;
+            (token, Some(encrypted))
+        }
+        None => (None, None),
+    };
+    let (stored_extra, is_extra_encrypted) = match extra {
+        Some(Some(value)) if !value.is_empty() => {
+            let (token, encrypted) = encrypt_stored(value)?;
+            (Some(token), Some(encrypted))
+        }
+        Some(_) => (None, Some(false)),
+        None => (None, None),
+    };
+    sqlx::query(
+        r#"
+        update connection
+           set conn_type = $2,
+               description = case when $3::bool then $4::text else description end,
+               host = case when $5::bool then $6::text else host end,
+               login = case when $7::bool then $8::text else login end,
+               schema = case when $9::bool then $10::text else schema end,
+               port = case when $11::bool then $12::int else port end,
+               password = coalesce($13::text, password),
+               is_encrypted = coalesce($14::bool, is_encrypted),
+               extra = case when $15::bool then $16::text else extra end,
+               is_extra_encrypted = coalesce($17::bool, is_extra_encrypted)
+         where conn_id = $1
+        "#,
+    )
+    .bind(name)
+    .bind(conn_type)
+    .bind(description.is_some())
+    .bind(description.flatten())
+    .bind(host.is_some())
+    .bind(host.flatten())
+    .bind(login.is_some())
+    .bind(login.flatten())
+    .bind(schema.is_some())
+    .bind(schema.flatten())
+    .bind(port.is_some())
+    .bind(port.flatten())
+    .bind(&stored_password)
+    .bind(is_encrypted)
+    .bind(extra.is_some())
+    .bind(&stored_extra)
+    .bind(is_extra_encrypted)
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+    connection(name)
+        .await?
+        .ok_or_else(|| "the connection disappeared after the update".to_string())
+}
+
+/// `delete_connection` (`routes/public/connections.py:148-165`); `false` means it was not there.
+pub async fn delete_connection_row(name: &str) -> Result<bool, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let deleted = sqlx::query("delete from connection where conn_id = $1")
+        .bind(name)
+        .execute(pool)
+        .await
+        .map_err(database_error)?
+        .rows_affected();
+    Ok(deleted > 0)
+}
+
+/// `airflow variables list` without `--show-values`: distinct keys, no ordering
+/// (`cli/commands/variable_command.py:95-102`).
+/// `GET /api/v2/pools/{pool_name}` (`routes/public/pools.py:84-98`).
+pub async fn pool(name: &str) -> Result<Option<PoolResponse>, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let row = sqlx::query(&format!("{POOL_SELECT} where p.pool = $1"))
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)?;
+    row.as_ref()
+        .map(pool_response)
+        .transpose()
+        .map_err(database_error)
+}
+
+/// Whether the name is taken (`post_pool` relies on the unique constraint, 409 through the global
+/// handler). The caller declines to the reference so the constraint message stays its own.
+pub async fn pool_exists(name: &str) -> Result<bool, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query_scalar("select exists(select 1 from slot_pool where pool = $1)")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .map_err(database_error)
+}
+
+/// `post_pool` (`routes/public/pools.py:173-181`): a fresh pool has no occupied slots.
+pub async fn insert_pool(
+    name: &str,
+    slots: i64,
+    description: Option<&str>,
+    include_deferred: bool,
+) -> Result<PoolResponse, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query(
+        "insert into slot_pool (pool, slots, description, include_deferred, team_name)
+         values ($1, $2, $3, $4, null)",
+    )
+    .bind(name)
+    .bind(slots as i32)
+    .bind(description)
+    .bind(include_deferred)
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+    Ok(PoolResponse {
+        name: name.to_string(),
+        slots,
+        description: description.map(str::to_string),
+        include_deferred,
+        occupied_slots: 0,
+        running_slots: 0,
+        queued_slots: 0,
+        scheduled_slots: 0,
+        open_slots: open_slots(slots, 0),
+        deferred_slots: 0,
+        team_name: None,
+    })
+}
+
+/// `patch_pool` (`routes/public/pools.py:140-171`) without `update_mask`: only the fields the body
+/// carried are written (`model_fields_set`).
+pub async fn update_pool(
+    name: &str,
+    slots: Option<i64>,
+    description: Option<Option<&str>>,
+    include_deferred: Option<bool>,
+) -> Result<PoolResponse, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query(
+        r#"
+        update slot_pool
+           set slots = coalesce($2::int, slots),
+               description = case when $3::bool then $4::text else description end,
+               include_deferred = coalesce($5::bool, include_deferred)
+         where pool = $1
+        "#,
+    )
+    .bind(name)
+    .bind(slots.map(|value| value as i32))
+    .bind(description.is_some())
+    .bind(description.flatten())
+    .bind(include_deferred)
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+    let row = sqlx::query(&format!("{POOL_SELECT} where p.pool = $1"))
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)?;
+    row.as_ref()
+        .map(pool_response)
+        .transpose()
+        .map_err(database_error)?
+        .ok_or_else(|| "the pool disappeared after the update".to_string())
+}
+
+/// `delete_pool` (`routes/public/pools.py:65-81`); `false` means the row was not there.
+pub async fn delete_pool(name: &str) -> Result<bool, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let deleted = sqlx::query("delete from slot_pool where pool = $1")
+        .bind(name)
+        .execute(pool)
+        .await
+        .map_err(database_error)?
+        .rows_affected();
+    Ok(deleted > 0)
+}
+
+pub async fn variable_keys() -> Result<Vec<String>, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query_scalar("select distinct key from variable")
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)
+}
+
+pub async fn connections() -> Result<ConnectionCollection, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    connection_collection(pool).await
+}
+
+/// Occupied slots: running + queued, plus deferred when the pool opts in
+/// (`models/pool.py:283-298`).
+fn occupied_slots(running: i64, queued: i64, deferred: i64, include_deferred: bool) -> i64 {
+    running + queued + if include_deferred { deferred } else { 0 }
+}
+
+/// `slots == -1` means unlimited: `open_slots` is `inf`, which `PoolResponse` sanitises to `-1`
+/// (`models/pool.py:385-387`, `datamodels/pools.py:53-56,66`).
+fn open_slots(slots: i64, occupied: i64) -> i64 {
+    if slots == -1 { -1 } else { slots - occupied }
+}
+
+/// One snapshot of the four slot counters per pool, instead of the six queries the ORM runs per
+/// row (`models/pool.py:272-387`).
+const POOL_SELECT: &str = r#"
+    select p.pool, p.slots, p.description, p.include_deferred, p.team_name,
+           coalesce(t.running, 0) as running_slots,
+           coalesce(t.queued, 0) as queued_slots,
+           coalesce(t.scheduled, 0) as scheduled_slots,
+           coalesce(t.deferred, 0) as deferred_slots
+    from slot_pool p
+    left join (
+        select pool,
+               sum(pool_slots) filter (where state = 'running') as running,
+               sum(pool_slots) filter (where state = 'queued') as queued,
+               sum(pool_slots) filter (where state = 'scheduled') as scheduled,
+               sum(pool_slots) filter (where state = 'deferred') as deferred
+        from task_instance
+        where state in ('running', 'queued', 'scheduled', 'deferred')
+        group by pool
+    ) t on t.pool = p.pool
+"#;
+
+fn pool_response(row: &PgRow) -> Result<PoolResponse, sqlx::Error> {
+    let slots = i64::from(row.try_get::<i32, _>("slots")?);
+    let include_deferred: bool = row.try_get("include_deferred")?;
+    let running = row.try_get::<i64, _>("running_slots")?;
+    let queued = row.try_get::<i64, _>("queued_slots")?;
+    let scheduled = row.try_get::<i64, _>("scheduled_slots")?;
+    let deferred = row.try_get::<i64, _>("deferred_slots")?;
+    let occupied = occupied_slots(running, queued, deferred, include_deferred);
+    Ok(PoolResponse {
+        name: row.try_get("pool")?,
+        slots,
+        description: row.try_get("description")?,
+        include_deferred,
+        occupied_slots: occupied,
+        running_slots: running,
+        queued_slots: queued,
+        scheduled_slots: scheduled,
+        open_slots: open_slots(slots, occupied),
+        deferred_slots: deferred,
+        team_name: row.try_get("team_name")?,
+    })
+}
+
+async fn pool_collection(pool: &PgPool) -> Result<PoolCollection, sqlx::Error> {
+    let total_entries: i64 = sqlx::query_scalar("select count(*) from slot_pool")
+        .fetch_one(pool)
+        .await?;
+    let rows = sqlx::query(&format!("{POOL_SELECT} order by p.id limit $1"))
+        .bind(page_limit())
+        .fetch_all(pool)
+        .await?;
+    let mut pools = Vec::with_capacity(rows.len());
+    for row in &rows {
+        pools.push(pool_response(row)?);
+    }
+    Ok(PoolCollection {
+        pools,
+        total_entries,
+    })
+}
+
+fn variable_response(row: &PgRow) -> Result<VariableResponse, sqlx::Error> {
+    let key: String = row.try_get("key")?;
+    let stored: String = row.try_get("val")?;
+    let is_encrypted: bool = row.try_get("is_encrypted")?;
+    Ok(VariableResponse {
+        value: variable_value(&key, &stored, is_encrypted),
+        key,
+        description: row.try_get("description")?,
+        is_encrypted,
+        team_name: row.try_get("team_name")?,
+    })
+}
+
+const VARIABLE_SELECT: &str = "select key, val, description, is_encrypted, team_name from variable";
+
+async fn variable_collection(pool: &PgPool) -> Result<VariableCollection, sqlx::Error> {
+    let total_entries: i64 = sqlx::query_scalar("select count(*) from variable")
+        .fetch_one(pool)
+        .await?;
+    let rows = sqlx::query(&format!("{VARIABLE_SELECT} order by id limit $1"))
+        .bind(page_limit())
+        .fetch_all(pool)
+        .await?;
+    let mut variables = Vec::with_capacity(rows.len());
+    for row in &rows {
+        variables.push(variable_response(row)?);
+    }
+    Ok(VariableCollection {
+        variables,
+        total_entries,
+    })
+}
+
+const CONNECTION_SELECT: &str = r#"
+    select conn_id, conn_type, description, host, login, schema, port,
+           password, extra, is_extra_encrypted, team_name
+    from connection
+"#;
+
+async fn connection_collection(pool: &PgPool) -> Result<ConnectionCollection, String> {
+    let total_entries: i64 = sqlx::query_scalar("select count(*) from connection")
+        .fetch_one(pool)
+        .await
+        .map_err(database_error)?;
+
+    let rows = sqlx::query(&format!("{CONNECTION_SELECT} order by id limit $1"))
+        .bind(page_limit())
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?;
+
+    let mut connections = Vec::with_capacity(rows.len());
+    for row in &rows {
+        connections.push(connection_from_row(row)?);
+    }
+
+    Ok(ConnectionCollection {
+        connections,
+        total_entries,
+    })
+}
+
+fn connection_from_row(row: &PgRow) -> Result<ConnectionResponse, String> {
+    let password: Option<String> = row.try_get("password").map_err(database_error)?;
+    let extra: Option<String> = row.try_get("extra").map_err(database_error)?;
+    let is_extra_encrypted: bool = row.try_get("is_extra_encrypted").map_err(database_error)?;
+    let port: Option<i32> = row.try_get("port").map_err(database_error)?;
+
+    Ok(ConnectionResponse {
+        connection_id: row.try_get("conn_id").map_err(database_error)?,
+        conn_type: row.try_get("conn_type").map_err(database_error)?,
+        description: row.try_get("description").map_err(database_error)?,
+        host: row.try_get("host").map_err(database_error)?,
+        login: row.try_get("login").map_err(database_error)?,
+        schema: row.try_get("schema").map_err(database_error)?,
+        port: port.map(i64::from),
+        password: connection_password(password.as_deref()),
+        extra: connection_extra(extra.as_deref(), is_extra_encrypted)?,
+        team_name: row.try_get("team_name").map_err(database_error)?,
+    })
+}
+
+/// Any non-null password is replaced by the mask; null stays null
+/// (`datamodels/connections.py:91-96`).
+fn connection_password(stored: Option<&str>) -> Option<String> {
+    stored.map(|_| MASK.to_string())
+}
+
+/// `extra` is redacted and re-dumped with `json.dumps` (`datamodels/connections.py:112-128`); an
+/// empty string is passed through unchanged (`:115-116`).
+fn connection_extra(
+    stored: Option<&str>,
+    is_extra_encrypted: bool,
+) -> Result<Option<String>, String> {
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    if stored.is_empty() {
+        return Ok(Some(String::new()));
+    }
+    // `models/crypto.py:128-135`: the stored `extra` is Fernet ciphertext when flagged.
+    let stored = if is_extra_encrypted {
+        match decrypt_to_string(stored) {
+            Some(plain) => plain,
+            None => return Ok(None),
+        }
+    } else {
+        stored.to_string()
+    };
+    let stored = stored.as_str();
+    let parsed: Value = serde_json::from_str(stored)
+        .map_err(|err| format!("connection extra is not JSON: {err}"))?;
+    Ok(Some(py_json_dumps(&redact(&parsed, None))))
+}
+
+/// The stored `val`, decrypted and redacted (`models/variable.py:94-109`,
+/// `datamodels/variables.py:42-54`).
+fn variable_value(key: &str, stored: &str, is_encrypted: bool) -> Option<String> {
+    let owned;
+    let stored = if is_encrypted {
+        // `models/variable.py:98-107`: decrypt with the configured keys; null when it fails.
+        owned = decrypt_to_string(stored)?;
+        owned.as_str()
+    } else {
+        stored
+    };
+    match serde_json::from_str::<Value>(stored) {
+        Ok(parsed) => Some(py_json_dumps(&redact(&parsed, Some(key)))),
+        Err(_) => Some(redact_text(stored, key)),
+    }
+}
+
+/// `[core] fernet_key` (comma separated, MultiFernet) and the decrypted text.
+fn decrypt_to_string(token: &str) -> Option<String> {
+    let keys = airflow_config::get("core", "fernet_key")?;
+    if keys.is_empty() {
+        return None;
+    }
+    let plain = airflow_fernet::decrypt(token, &keys).ok()?;
+    String::from_utf8(plain).ok()
+}
+
+/// `str(redact(value, key))` for a value that is not JSON (`datamodels/variables.py:51-53`).
+fn redact_text(text: &str, name: &str) -> String {
+    if should_hide_value_for_key(name) {
+        return MASK.to_string();
+    }
+    // shortcut: the process-wide masker patterns (secrets registered by the ORM while loading) are
+    // not reproduced; only name-based masking applies.
+    text.to_string()
+}
+
+/// Field names deemed sensitive (`shared/secrets_masker/.../secrets_masker.py:51-76`).
+const SENSITIVE_FIELDS: [&str; 22] = [
+    "access_key",
+    "access_token",
+    "api_key",
+    "apikey",
+    "auth_header",
+    "authorization",
+    "bearer",
+    "connection_string",
+    "dsn",
+    "passphrase",
+    "passwd",
+    "password",
+    "private_key",
+    "proxy",
+    "proxy_password",
+    "proxies",
+    "secret",
+    "service_account",
+    "service_key",
+    "token",
+    "keyfile_dict",
+    "webhook_url",
+];
+
+/// `SecretsMasker.should_hide_value_for_key` (`secrets_masker.py:588-602`): a substring match on the
+/// separator-normalised lowercase name and on its camelCase-split form.
+fn should_hide_value_for_key(name: &str) -> bool {
+    let normalized = normalize_name(name, false);
+    let split = normalize_name(name, true);
+    SENSITIVE_FIELDS
+        .iter()
+        .any(|field| normalized.contains(field) || split.contains(field))
+}
+
+/// Lowercase, non-word runs to `_`, and (when `split_camel`) `privateKey`/`APIKey` → `private_Key`
+/// before lowercasing (`secrets_masker.py:85-87,596-598`).
+fn normalize_name(name: &str, split_camel: bool) -> String {
+    let chars: Vec<char> = name.trim().chars().collect();
+    let mut out = String::with_capacity(chars.len() + 4);
+    let mut after_non_word = false;
+    for (index, &c) in chars.iter().enumerate() {
+        if split_camel && c.is_ascii_uppercase() {
+            let previous = index.checked_sub(1).map(|at| chars[at]);
+            let next = chars.get(index + 1).copied();
+            let boundary = match (previous, next) {
+                (Some(p), _) if p.is_ascii_lowercase() || p.is_ascii_digit() => true,
+                (Some(p), Some(n)) if p.is_ascii_uppercase() && n.is_ascii_lowercase() => true,
+                _ => false,
+            };
+            if boundary {
+                out.push('_');
+                after_non_word = false;
+            }
+        }
+        if c.is_alphanumeric() || c == '_' {
+            out.extend(c.to_lowercase());
+            after_non_word = false;
+        } else if !after_non_word {
+            out.push('_');
+            after_non_word = true;
+        }
+    }
+    out
+}
+
+/// `SecretsMasker._redact` (`secrets_masker.py:362-427`) over a JSON value.
+fn redact(value: &Value, name: Option<&str>) -> Value {
+    redact_at(value, name, 0)
+}
+
+fn redact_at(value: &Value, name: Option<&str>, depth: usize) -> Value {
+    if name.is_some_and(should_hide_value_for_key) {
+        return redact_all(value, depth);
+    }
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, sub)| (key.clone(), redact_at(sub, Some(key), depth + 1)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|sub| redact_at(sub, None, depth + 1))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// `SecretsMasker._redact_all` (`secrets_masker.py:336-360`): every string, and anything deeper than
+/// the recursion limit, becomes the replacement; other scalars are kept.
+fn redact_all(value: &Value, depth: usize) -> Value {
+    if depth > 5 {
+        return Value::String(MASK.to_string());
+    }
+    match value {
+        Value::String(_) => Value::String(MASK.to_string()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, sub)| (key.clone(), redact_all(sub, depth + 1)))
+                .collect(),
+        ),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|sub| redact_all(sub, depth + 1)).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Python `json.dumps(value)` with the defaults both datamodels use: `", "` / `": "` separators and
+/// `ensure_ascii=True` (`variables.py:49`, `connections.py:109,120`).
+fn py_json_dumps(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(inner) => inner.to_string(),
+        // shortcut: serde_json renders floats where Python's repr pads the exponent (`1e20` vs
+        // `1e+20`). Upgrade when a case carries a float in `extra` or in a JSON variable value.
+        Value::Number(inner) => inner.to_string(),
+        Value::String(inner) => py_json_string(inner),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(py_json_dumps).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Value::Object(map) => {
+            let parts: Vec<String> = map
+                .iter()
+                .map(|(key, sub)| format!("{}: {}", py_json_string(key), py_json_dumps(sub)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+    }
+}
+
+/// `json.dumps` escaping: short escapes for the common controls, `\uXXXX` below 0x20 and at or above
+/// 0x80, everything else verbatim.
+fn py_json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || (c as u32) >= 0x80 => push_unicode_escape(&mut out, c),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn push_unicode_escape(out: &mut String, c: char) {
+    let code = c as u32;
+    if code <= 0xFFFF {
+        out.push_str(&format!("\\u{code:04x}"));
+        return;
+    }
+    let code = code - 0x10000;
+    let high = 0xD800 + (code >> 10);
+    let low = 0xDC00 + (code & 0x3FF);
+    out.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json(value: &str) -> Value {
+        serde_json::from_str(value).expect("test fixture is JSON")
+    }
+
+    #[test]
+    fn pool_json_key_order_matches_the_recorded_body() {
+        // Same literal as rust/app-cases/http/input-025-get-api.body.
+        let body = PoolCollection {
+            pools: vec![PoolResponse {
+                name: "default_pool".into(),
+                slots: 128,
+                description: Some("Default pool".into()),
+                include_deferred: false,
+                occupied_slots: 0,
+                running_slots: 0,
+                queued_slots: 0,
+                scheduled_slots: 0,
+                open_slots: 128,
+                deferred_slots: 0,
+                team_name: None,
+            }],
+            total_entries: 1,
+        }
+        .to_json();
+        assert_eq!(
+            body,
+            r#"{"pools":[{"name":"default_pool","slots":128,"description":"Default pool","include_deferred":false,"occupied_slots":0,"running_slots":0,"queued_slots":0,"scheduled_slots":0,"open_slots":128,"deferred_slots":0,"team_name":null}],"total_entries":1}"#
+        );
+    }
+
+    #[test]
+    fn variable_json_key_order_matches_the_datamodel() {
+        let body = VariableCollection {
+            variables: vec![VariableResponse {
+                key: "k".into(),
+                value: Some("v".into()),
+                description: None,
+                is_encrypted: false,
+                team_name: None,
+            }],
+            total_entries: 1,
+        }
+        .to_json();
+        assert_eq!(
+            body,
+            r#"{"variables":[{"key":"k","value":"v","description":null,"is_encrypted":false,"team_name":null}],"total_entries":1}"#
+        );
+    }
+
+    #[test]
+    fn connection_json_key_order_matches_the_datamodel() {
+        let body = ConnectionCollection {
+            connections: vec![ConnectionResponse {
+                connection_id: "c".into(),
+                conn_type: "postgres".into(),
+                description: None,
+                host: Some("h".into()),
+                login: None,
+                schema: Some("s".into()),
+                port: Some(5432),
+                password: Some(MASK.into()),
+                extra: Some("{}".into()),
+                team_name: None,
+            }],
+            total_entries: 1,
+        }
+        .to_json();
+        assert_eq!(
+            body,
+            r#"{"connections":[{"connection_id":"c","conn_type":"postgres","description":null,"host":"h","login":null,"schema":"s","port":5432,"password":"***","extra":"{}","team_name":null}],"total_entries":1}"#
+        );
+    }
+
+    #[test]
+    fn empty_collections_match_the_recorded_bodies() {
+        // Same literals as input-026-get-api.body and input-027-get-api.body.
+        assert_eq!(
+            VariableCollection {
+                variables: vec![],
+                total_entries: 0
+            }
+            .to_json(),
+            r#"{"variables":[],"total_entries":0}"#
+        );
+        assert_eq!(
+            ConnectionCollection {
+                connections: vec![],
+                total_entries: 0
+            }
+            .to_json(),
+            r#"{"connections":[],"total_entries":0}"#
+        );
+    }
+
+    #[test]
+    fn slots_follow_the_pool_model() {
+        assert_eq!(occupied_slots(2, 3, 4, false), 5);
+        assert_eq!(occupied_slots(2, 3, 4, true), 9);
+        assert_eq!(open_slots(128, 5), 123);
+        assert_eq!(open_slots(-1, 5), -1);
+    }
+
+    #[test]
+    fn sensitive_names_match_like_the_masker() {
+        for name in [
+            "password",
+            "Password",
+            "my_token",
+            "privateKey",
+            "APIKey",
+            "proxy_url",
+        ] {
+            assert!(should_hide_value_for_key(name), "{name} should be hidden");
+        }
+        for name in ["host", "username", "monkey", "schema"] {
+            assert!(!should_hide_value_for_key(name), "{name} should be visible");
+        }
+    }
+
+    #[test]
+    fn redaction_masks_sensitive_leaves_and_keeps_the_rest() {
+        let value = json(
+            r#"{"password": "hunter2", "host": "h", "nested": {"token": "x", "n": 7}, "list": ["a", {"password": "y"}]}"#,
+        );
+        assert_eq!(
+            py_json_dumps(&redact(&value, None)),
+            r#"{"password": "***", "host": "h", "nested": {"token": "***", "n": 7}, "list": ["a", {"password": "***"}]}"#
+        );
+        // A sensitive name passed for the whole value masks every string below it.
+        assert_eq!(
+            py_json_dumps(&redact(
+                &json(r#"{"password": "x", "n": 2}"#),
+                Some("db_password")
+            )),
+            r#"{"password": "***", "n": 2}"#
+        );
+    }
+
+    #[test]
+    fn json_dumps_matches_python() {
+        // Expected strings produced by python3 -c 'import json; ...'.
+        let value = json(r#"{"a": 1, "b": [1, 2.5, "x"], "c": null, "d": true}"#);
+        assert_eq!(
+            py_json_dumps(&value),
+            r#"{"a": 1, "b": [1, 2.5, "x"], "c": null, "d": true}"#
+        );
+        let value = json(r#"{"é": "\u0001\t\"q\"", "n": -3, "g": 1.0}"#);
+        assert_eq!(
+            py_json_dumps(&value),
+            r#"{"\u00e9": "\u0001\t\"q\"", "n": -3, "g": 1.0}"#
+        );
+        assert_eq!(py_json_dumps(&json("123")), "123");
+        assert_eq!(py_json_dumps(&json(r#""plain""#)), r#""plain""#);
+        assert_eq!(py_json_dumps(&json("{}")), "{}");
+        assert_eq!(py_json_dumps(&json("[]")), "[]");
+    }
+
+    #[test]
+    fn variable_value_redacts_and_redumps() {
+        assert_eq!(
+            variable_value("plain", "hello", false).as_deref(),
+            Some("hello")
+        );
+        assert_eq!(
+            variable_value("conf", r#"{"a": 1,"b": [2]}"#, false).as_deref(),
+            Some(r#"{"a": 1, "b": [2]}"#)
+        );
+        assert_eq!(
+            variable_value("conf", r#"{"password": "x", "host": "h"}"#, false).as_deref(),
+            Some(r#"{"password": "***", "host": "h"}"#)
+        );
+        assert_eq!(
+            variable_value("db_password", "hunter2", false).as_deref(),
+            Some("***")
+        );
+        // Encrypted values are not decrypted (documented shortcut).
+        assert_eq!(variable_value("enc", "gAAAAA", true), None);
+    }
+
+    #[test]
+    fn connection_secrets_are_masked() {
+        assert_eq!(connection_password(Some("hunter2")).as_deref(), Some("***"));
+        assert_eq!(connection_password(None), None);
+        assert_eq!(connection_extra(None, false), Ok(None));
+        assert_eq!(connection_extra(Some(""), false), Ok(Some(String::new())));
+        assert_eq!(
+            connection_extra(Some(r#"{"password":"x","host":"h"}"#), false),
+            Ok(Some(r#"{"password": "***", "host": "h"}"#.to_string()))
+        );
+        // Encrypted extras are not decrypted (documented shortcut).
+        assert_eq!(connection_extra(Some(r#"{"a":1}"#), true), Ok(None));
+        assert!(connection_extra(Some("not json"), false).is_err());
+    }
+}

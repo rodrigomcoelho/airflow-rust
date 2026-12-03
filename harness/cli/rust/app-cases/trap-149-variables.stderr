@@ -1,0 +1,2 @@
+
+airflow variables command error: argument COMMAND: invalid choice: '👨\u200d👩\u200d👧 family' (choose from 'delete', 'export', 'get', 'import', 'list', 'set'), see help above.

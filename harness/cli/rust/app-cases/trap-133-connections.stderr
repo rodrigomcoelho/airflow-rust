@@ -1,0 +1,2 @@
+
+airflow connections command error: argument COMMAND: invalid choice: '日本語' (choose from 'add', 'create-default-connections', 'delete', 'export', 'get', 'import', 'list', 'test'), see help above.

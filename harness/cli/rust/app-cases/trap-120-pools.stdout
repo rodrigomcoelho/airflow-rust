@@ -1,0 +1,15 @@
+Usage: airflow pools [-h] COMMAND ...
+
+Manage pools
+
+Positional Arguments:
+  COMMAND
+    delete    Delete pool
+    export    Export all pools
+    get       Get pool size
+    import    Import pools
+    list      List pools
+    set       Configure pool
+
+Options:
+  -h, --help  show this help message and exit

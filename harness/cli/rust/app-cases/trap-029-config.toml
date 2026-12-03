@@ -1,0 +1,4 @@
+bin.name = "run-original-cli"
+args = ["config", "get-value", "👨‍👩‍👧 family", "executor"]
+status.code = 0
+fs.sandbox = true

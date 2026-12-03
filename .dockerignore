@@ -1,0 +1,12 @@
+# Build context for the Rust image: only the workspace sources and the Python child the
+# dag-processor embeds.
+.git
+.env
+.venv
+reference
+harness
+logs
+plugins
+node_modules
+rust/*/target
+**/target

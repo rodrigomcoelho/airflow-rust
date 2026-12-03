@@ -1,0 +1,1 @@
+{"dag_versions":[{"id":"[..]","version_number":1,"dag_id":"example_bash_operator","bundle_name":"apache-airflow-providers-standard-example-dags","bundle_version":null,"created_at":"[..]","dag_display_name":"example_bash_operator","bundle_url":null}],"total_entries":1}

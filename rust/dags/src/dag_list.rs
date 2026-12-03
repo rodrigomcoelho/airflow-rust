@@ -1,0 +1,690 @@
+//! `GET /api/v2/dags`: the Dag list with pagination, ordering and tags.
+//!
+//! Sources: `core_api/routes/public/dags.py:98-160` (params and order allow-list),
+//! `core_api/datamodels/dags.py:60-160` (field list, `file_token`, `is_backfillable`),
+//! `models/dag.py:500-506` (`scheduling_state`).
+//!
+//! `file_token` is a `URLSafeSerializer` from itsdangerous: base64url of the compact JSON plus a
+//! base64url HMAC-SHA1 whose key is `sha1(b"itsdangerous" + b"signer" + secret)`. Itsdangerous
+//! compresses when dumping, but decompressing is optional, so an uncompressed token is accepted by
+//! the original and needs no zlib here.
+
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use hmac::{Hmac, Mac};
+use serde::Serialize;
+use sha1::{Digest, Sha1};
+use sqlx::{PgPool, Row};
+
+const DAG_SELECT: &str = r#"
+        select dag_id, coalesce(dag_display_name, dag_id) as dag_display_name, is_paused, is_draining, is_stale, last_parsed_time,
+               last_parse_duration, last_expired, bundle_name, bundle_version, relative_fileloc,
+               fileloc, description, timetable_summary, timetable_description,
+               timetable_partitioned, timetable_periodic, max_active_tasks, max_active_runs,
+               max_consecutive_failed_dag_runs, has_task_concurrency_limits, has_import_errors,
+               next_dagrun, next_dagrun_data_interval_start, next_dagrun_data_interval_end,
+               next_dagrun_create_after, allowed_run_types, owners
+        from dag
+"#;
+
+const FILE_TOKEN_SALT: &[u8] = b"itsdangerous";
+const ORDER_FIELDS: [&str; 3] = ["dag_id", "dag_display_name", "next_dagrun"];
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DagTag {
+    pub name: String,
+    pub dag_id: String,
+    pub dag_display_name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Dag {
+    pub dag_id: String,
+    pub dag_display_name: String,
+    pub is_paused: bool,
+    pub scheduling_state: String,
+    pub is_stale: bool,
+    pub last_parsed_time: Option<String>,
+    pub last_parse_duration: Option<f64>,
+    pub last_expired: Option<String>,
+    pub bundle_name: Option<String>,
+    pub bundle_version: Option<String>,
+    pub relative_fileloc: Option<String>,
+    pub fileloc: Option<String>,
+    pub description: Option<String>,
+    pub timetable_summary: Option<String>,
+    pub timetable_description: Option<String>,
+    pub timetable_partitioned: bool,
+    pub timetable_periodic: bool,
+    pub tags: Vec<DagTag>,
+    pub max_active_tasks: i32,
+    pub max_active_runs: Option<i32>,
+    pub max_consecutive_failed_dag_runs: i32,
+    pub has_task_concurrency_limits: bool,
+    pub has_import_errors: bool,
+    pub next_dagrun_logical_date: Option<String>,
+    pub next_dagrun_data_interval_start: Option<String>,
+    pub next_dagrun_data_interval_end: Option<String>,
+    pub next_dagrun_run_after: Option<String>,
+    pub allowed_run_types: Option<serde_json::Value>,
+    pub owners: Vec<String>,
+    pub is_backfillable: bool,
+    pub file_token: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DagCollection {
+    pub dags: Vec<Dag>,
+    pub total_entries: i64,
+}
+
+impl Dag {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("Dag always serialises")
+    }
+}
+
+impl DagCollection {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("DagCollection always serialises")
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ListError {
+    /// 400: the ordering field is not in the allow-list.
+    Disallowed(String),
+    /// 422 in the pydantic shape.
+    Invalid {
+        field: &'static str,
+        input: String,
+        message: String,
+        kind: &'static str,
+    },
+}
+
+impl ListError {
+    pub fn body(&self) -> String {
+        match self {
+            ListError::Disallowed(name) => format!(
+                r#"{{"detail":"Ordering with '{name}' is disallowed or the attribute does not exist on the model"}}"#
+            ),
+            ListError::Invalid {
+                field,
+                input,
+                message,
+                kind,
+            } => {
+                let ctx = if *kind == "greater_than_equal" {
+                    r#","ctx":{"ge":0}"#
+                } else {
+                    ""
+                };
+                format!(
+                    r#"{{"detail":[{{"type":"{kind}","loc":["query","{field}"],"msg":"{message}","input":"{input}"{ctx}}}]}}"#
+                )
+            }
+        }
+    }
+
+    pub fn status(&self) -> u16 {
+        match self {
+            ListError::Disallowed(_) => 400,
+            ListError::Invalid { .. } => 422,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListParams {
+    pub limit: i64,
+    pub offset: i64,
+    pub order: Vec<(String, bool)>,
+}
+
+impl Default for ListParams {
+    fn default() -> Self {
+        Self {
+            limit: 50,
+            offset: 0,
+            order: Vec::new(),
+        }
+    }
+}
+
+/// Query parsing that matches FastAPI: unknown parameters are ignored, `limit` is clamped to 100,
+/// negatives are 422, and `order_by` accepts repeated values with a `-` for descending.
+pub fn parse_params(query: &str) -> Result<ListParams, ListError> {
+    parse_params_allowing(query, &ORDER_FIELDS)
+}
+
+/// Same parsing with a route's own ordering allow-list.
+pub fn parse_params_allowing(query: &str, order_fields: &[&str]) -> Result<ListParams, ListError> {
+    let mut params = ListParams::default();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = percent_decode(raw_key);
+        let value = percent_decode(raw_value);
+        match key.as_str() {
+            "limit" => {
+                let parsed = parse_non_negative("limit", &value)?;
+                params.limit = parsed.min(100) as i64;
+            }
+            "offset" => {
+                params.offset = parse_non_negative("offset", &value)?.min(i64::MAX as i128) as i64
+            }
+            "order_by" => {
+                for requested in value.split(',') {
+                    let requested = requested.trim();
+                    let (name, descending) = match requested.strip_prefix('-') {
+                        Some(rest) => (rest, true),
+                        None => (requested, false),
+                    };
+                    if !order_fields.contains(&name) {
+                        return Err(ListError::Disallowed(name.to_string()));
+                    }
+                    params.order.push((name.to_string(), descending));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(params)
+}
+
+/// Python integers have no width: `limit=18446744073709551616` is parsed and clamped to 100, while
+/// `limit=-9223372036854775808` is a valid integer that fails `ge=0`.
+fn parse_non_negative(field: &'static str, value: &str) -> Result<i128, ListError> {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let negative = || ListError::Invalid {
+        field,
+        input: value.to_string(),
+        message: "Input should be greater than or equal to 0".into(),
+        kind: "greater_than_equal",
+    };
+
+    if let Some(rest) = value.strip_prefix('-') {
+        if digits(rest) {
+            return Err(negative());
+        }
+    } else if digits(value) {
+        return Ok(value.parse::<i128>().unwrap_or(i128::MAX));
+    }
+
+    Err(ListError::Invalid {
+        field,
+        input: value.to_string(),
+        message: "Input should be a valid integer, unable to parse string as an integer".into(),
+        kind: "int_parsing",
+    })
+}
+
+pub(crate) fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(byte) => {
+                        out.push(byte);
+                        i += 3;
+                    }
+                    Err(_) => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `AwareDatetime` parsing: RFC 3339, a bare date (midnight UTC) or a naive timestamp (UTC).
+pub(crate) fn parse_datetime(value: &str) -> Option<DateTime<Utc>> {
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
+        return Some(parsed.with_timezone(&Utc));
+    }
+    if let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        return date.and_hms_opt(0, 0, 0).map(|naive| naive.and_utc());
+    }
+    for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(value, format) {
+            return Some(naive.and_utc());
+        }
+    }
+    None
+}
+
+/// `pydantic_core`'s UUID parser, returning its error text (`urn:uuid:` and `{...}` accepted).
+pub(crate) fn parse_uuid(value: &str) -> Result<uuid::Uuid, String> {
+    let mut text = value;
+    if let Some(rest) = text.strip_prefix("urn:uuid:") {
+        text = rest;
+    }
+    if text.len() >= 2 && text.starts_with('{') && text.ends_with('}') {
+        text = &text[1..text.len() - 1];
+    }
+    if let Some((index, character)) = text
+        .char_indices()
+        .find(|(_, character)| !(character.is_ascii_hexdigit() || *character == '-'))
+    {
+        return Err(format!("invalid character: found `{character}` at {index}"));
+    }
+    let groups: Vec<&str> = text.split('-').collect();
+    if groups.len() == 1 {
+        if text.len() != 32 {
+            return Err(format!("invalid length: found {}", text.len()));
+        }
+    } else {
+        if groups.len() != 5 {
+            return Err(format!(
+                "invalid group count: expected 5, found {}",
+                groups.len()
+            ));
+        }
+        for (index, (group, expected)) in groups.iter().zip([8, 4, 4, 4, 12]).enumerate() {
+            if group.len() != expected {
+                return Err(format!(
+                    "invalid group length in group {index}: expected {expected}, found {}",
+                    group.len()
+                ));
+            }
+        }
+    }
+    uuid::Uuid::parse_str(text).map_err(|err| err.to_string())
+}
+
+pub(crate) fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
+    value.map(|dt| {
+        let base = dt.format("%Y-%m-%dT%H:%M:%S").to_string();
+        let micros = dt.timestamp_subsec_micros();
+        if micros == 0 {
+            format!("{base}Z")
+        } else {
+            format!("{base}.{micros:06}Z")
+        }
+    })
+}
+
+fn base64_url(data: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
+}
+
+/// itsdangerous `URLSafeSerializer(secret).dumps({"bundle_name", "relative_fileloc"})`, uncompressed.
+pub fn file_token(secret: &str, bundle_name: &str, relative_fileloc: &str) -> String {
+    #[derive(Serialize)]
+    struct Payload<'a> {
+        bundle_name: &'a str,
+        relative_fileloc: &'a str,
+    }
+    let payload = serde_json::to_string(&Payload {
+        bundle_name,
+        relative_fileloc,
+    })
+    .expect("Payload always serialises");
+    let data = base64_url(payload.as_bytes());
+
+    let mut salt_hasher = Sha1::new();
+    salt_hasher.update(FILE_TOKEN_SALT);
+    salt_hasher.update(b"signer");
+    salt_hasher.update(secret.as_bytes());
+    let key = salt_hasher.finalize();
+
+    let mut mac = Hmac::<Sha1>::new_from_slice(&key).expect("HMAC accepts any key length");
+    mac.update(data.as_bytes());
+    let signature = mac.finalize().into_bytes();
+
+    format!("{data}.{}", base64_url(&signature))
+}
+
+/// `URLSafeSerializer(secret).loads`, with the same HMAC itsdangerous uses. Only the
+/// uncompressed payload this project emits is accepted.
+pub(crate) fn file_token_loads(secret: &str, token: &str) -> Option<(Option<String>, String)> {
+    use base64::Engine;
+    let (payload, signature) = token.rsplit_once('.')?;
+    let payload_bytes = match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload) {
+        Ok(bytes) => bytes,
+        Err(_) => base64::engine::general_purpose::URL_SAFE
+            .decode(payload)
+            .ok()?,
+    };
+    let signature = match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(signature) {
+        Ok(bytes) => bytes,
+        Err(_) => base64::engine::general_purpose::URL_SAFE
+            .decode(signature)
+            .ok()?,
+    };
+    let mut salt_hasher = Sha1::new();
+    salt_hasher.update(FILE_TOKEN_SALT);
+    salt_hasher.update(b"signer");
+    salt_hasher.update(secret.as_bytes());
+    let key = salt_hasher.finalize();
+    let mut mac = Hmac::<Sha1>::new_from_slice(&key).ok()?;
+    mac.update(payload.as_bytes());
+    mac.verify_slice(&signature).ok()?;
+    let json: serde_json::Value = serde_json::from_slice(&payload_bytes).ok()?;
+    let bundle_name = json
+        .get("bundle_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let relative_fileloc = json
+        .get("relative_fileloc")
+        .and_then(serde_json::Value::as_str)?
+        .to_string();
+    Some((bundle_name, relative_fileloc))
+}
+
+fn scheduling_state(is_paused: bool, is_draining: bool) -> &'static str {
+    if is_paused {
+        "paused"
+    } else if is_draining {
+        "draining"
+    } else {
+        "active"
+    }
+}
+
+fn is_backfillable(
+    timetable_periodic: bool,
+    allowed_run_types: &Option<serde_json::Value>,
+) -> bool {
+    if !timetable_periodic {
+        return false;
+    }
+    match allowed_run_types {
+        None => true,
+        Some(serde_json::Value::Array(types)) => {
+            types.iter().any(|value| value.as_str() == Some("backfill"))
+        }
+        Some(_) => true,
+    }
+}
+
+/// Convenience wrapper: resolve the shared pool, then list.
+pub async fn list_dags(params: &ListParams) -> Result<DagCollection, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    list(pool, params).await.map_err(|err| err.to_string())
+}
+
+pub async fn list(pool: &PgPool, params: &ListParams) -> Result<DagCollection, sqlx::Error> {
+    let total_entries: i64 = sqlx::query_scalar("select count(*) from dag")
+        .fetch_one(pool)
+        .await?;
+
+    // Without `order_by` the original still returns Dag id order: its query joins the latest Dag
+    // run and paginates in that order. Ordering by dag_id reproduces the recorded sequence.
+    let order = if params.order.is_empty() {
+        "order by dag_id".to_string()
+    } else {
+        let clauses: Vec<String> = params
+            .order
+            .iter()
+            .map(|(name, descending)| {
+                format!("{name} {}", if *descending { "desc" } else { "asc" })
+            })
+            .collect();
+        format!("order by {}", clauses.join(", "))
+    };
+
+    let sql = format!("{DAG_SELECT} {order} limit $1 offset $2");
+    let rows = sqlx::query(&sql)
+        .bind(params.limit)
+        .bind(params.offset)
+        .fetch_all(pool)
+        .await?;
+
+    let mut tags = tags_for(pool, &rows).await?;
+    let secret = airflow_config::get("api", "secret_key").unwrap_or_default();
+    let mut dags = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let dag_id: String = row.try_get("dag_id")?;
+        let tags = tags.remove(&dag_id).unwrap_or_default();
+        dags.push(build_dag(row, tags, &secret)?);
+    }
+
+    Ok(DagCollection {
+        dags,
+        total_entries,
+    })
+}
+
+/// Tags for the given Dag rows, grouped by Dag id and ordered byte-wise (the API's order).
+async fn tags_for(
+    pool: &PgPool,
+    rows: &[sqlx::postgres::PgRow],
+) -> Result<std::collections::HashMap<String, Vec<DagTag>>, sqlx::Error> {
+    let ids: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.try_get::<String, _>("dag_id").ok())
+        .collect();
+    let mut tags: std::collections::HashMap<String, Vec<DagTag>> = std::collections::HashMap::new();
+    if ids.is_empty() {
+        return Ok(tags);
+    }
+    let tag_rows = sqlx::query("select dag_id, name from dag_tag where dag_id = any($1)")
+        .bind(&ids)
+        .fetch_all(pool)
+        .await?;
+    for row in &tag_rows {
+        let dag_id: String = row.try_get("dag_id")?;
+        tags.entry(dag_id).or_default().push(DagTag {
+            name: row.try_get("name")?,
+            dag_id: row.try_get("dag_id")?,
+            dag_display_name: String::new(),
+        });
+    }
+    for group in tags.values_mut() {
+        group.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    Ok(tags)
+}
+
+fn build_dag(
+    row: &sqlx::postgres::PgRow,
+    tags: Vec<DagTag>,
+    secret: &str,
+) -> Result<Dag, sqlx::Error> {
+    let dag_id: String = row.try_get("dag_id")?;
+    let dag_display_name: String = row.try_get("dag_display_name")?;
+    let mut tags = tags;
+    for tag in &mut tags {
+        tag.dag_display_name = dag_display_name.clone();
+    }
+    let bundle_name: Option<String> = row.try_get("bundle_name")?;
+    let relative_fileloc: Option<String> = row.try_get("relative_fileloc")?;
+    let owners: Option<String> = row.try_get("owners")?;
+    let allowed_run_types: Option<serde_json::Value> = row.try_get("allowed_run_types")?;
+    let timetable_periodic: bool = row.try_get("timetable_periodic")?;
+    let is_paused: bool = row.try_get("is_paused")?;
+    let is_draining: bool = row.try_get("is_draining")?;
+
+    Ok(Dag {
+        dag_display_name,
+        is_paused,
+        scheduling_state: scheduling_state(is_paused, is_draining).to_string(),
+        is_stale: row.try_get("is_stale")?,
+        last_parsed_time: isoformat_z(row.try_get("last_parsed_time")?),
+        last_parse_duration: row.try_get("last_parse_duration")?,
+        last_expired: isoformat_z(row.try_get("last_expired")?),
+        bundle_name: bundle_name.clone(),
+        bundle_version: row.try_get("bundle_version")?,
+        relative_fileloc: relative_fileloc.clone(),
+        fileloc: row.try_get("fileloc")?,
+        description: row.try_get("description")?,
+        // The datamodel rejects the literal "None" the Dag record stores for schedules
+        // without a summary (`datamodels/dags.py:133-139`).
+        timetable_summary: row
+            .try_get::<Option<String>, _>("timetable_summary")?
+            .filter(|summary| summary != "None"),
+        timetable_description: row.try_get("timetable_description")?,
+        timetable_partitioned: row.try_get("timetable_partitioned")?,
+        timetable_periodic,
+        tags,
+        max_active_tasks: row.try_get("max_active_tasks")?,
+        max_active_runs: row.try_get("max_active_runs")?,
+        max_consecutive_failed_dag_runs: row.try_get("max_consecutive_failed_dag_runs")?,
+        has_task_concurrency_limits: row.try_get("has_task_concurrency_limits")?,
+        has_import_errors: row
+            .try_get::<Option<bool>, _>("has_import_errors")?
+            .unwrap_or(false),
+        next_dagrun_logical_date: isoformat_z(row.try_get("next_dagrun")?),
+        next_dagrun_data_interval_start: isoformat_z(
+            row.try_get("next_dagrun_data_interval_start")?,
+        ),
+        next_dagrun_data_interval_end: isoformat_z(row.try_get("next_dagrun_data_interval_end")?),
+        next_dagrun_run_after: isoformat_z(row.try_get("next_dagrun_create_after")?),
+        allowed_run_types: allowed_run_types.clone(),
+        owners: owners
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|owner| !owner.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        is_backfillable: is_backfillable(timetable_periodic, &allowed_run_types),
+        file_token: file_token(
+            secret,
+            bundle_name.as_deref().unwrap_or(""),
+            relative_fileloc.as_deref().unwrap_or(""),
+        ),
+        dag_id,
+    })
+}
+
+/// One Dag by id, or `None` (the route answers 404).
+pub async fn get(pool: &PgPool, dag_id: &str) -> Result<Option<Dag>, sqlx::Error> {
+    let row = sqlx::query(&format!("{DAG_SELECT} where dag_id = $1"))
+        .bind(dag_id)
+        .fetch_optional(pool)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let tag_rows = sqlx::query(
+        "select dag_id, name from dag_tag where dag_id = $1 order by name collate \"C\"",
+    )
+    .bind(dag_id)
+    .fetch_all(pool)
+    .await?;
+    let mut tags = Vec::with_capacity(tag_rows.len());
+    for tag in &tag_rows {
+        tags.push(DagTag {
+            name: tag.try_get("name")?,
+            dag_id: tag.try_get("dag_id")?,
+            dag_display_name: row.try_get("dag_display_name")?,
+        });
+    }
+    let secret = airflow_config::get("api", "secret_key").unwrap_or_default();
+    Ok(Some(build_dag(&row, tags, &secret)?))
+}
+
+pub async fn get_dag(dag_id: &str) -> Result<Option<Dag>, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    get(pool, dag_id).await.map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn params_follow_fastapi_defaults() {
+        let params = parse_params("").expect("defaults");
+        assert_eq!(params, ListParams::default());
+        assert_eq!(params.limit, 50);
+
+        let params = parse_params("limit=500&offset=3&order_by=-dag_id").expect("clamped");
+        assert_eq!(params.limit, 100);
+        assert_eq!(params.offset, 3);
+        assert_eq!(params.order, vec![("dag_id".to_string(), true)]);
+    }
+
+    #[test]
+    fn negative_limit_is_a_pydantic_422() {
+        let err = parse_params("limit=-1").expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        assert_eq!(
+            err.body(),
+            r#"{"detail":[{"type":"greater_than_equal","loc":["query","limit"],"msg":"Input should be greater than or equal to 0","input":"-1","ctx":{"ge":0}}]}"#
+        );
+    }
+
+    #[test]
+    fn huge_limit_is_clamped_not_rejected() {
+        assert_eq!(
+            parse_params("limit=18446744073709551616")
+                .expect("ok")
+                .limit,
+            100
+        );
+        assert_eq!(
+            parse_params("limit=-9223372036854775808")
+                .expect_err("neg")
+                .status(),
+            422
+        );
+    }
+
+    #[test]
+    fn unknown_order_field_is_a_400() {
+        let err = parse_params("order_by=nope").expect_err("invalid");
+        assert_eq!(err.status(), 400);
+        assert_eq!(
+            err.body(),
+            r#"{"detail":"Ordering with 'nope' is disallowed or the attribute does not exist on the model"}"#
+        );
+    }
+
+    #[test]
+    fn empty_order_field_is_a_400() {
+        let err = parse_params("order_by=").expect_err("invalid");
+        assert_eq!(err.status(), 400);
+    }
+
+    #[test]
+    fn unknown_parameters_are_ignored() {
+        let params = parse_params("dag_id=example_bash_operator&limit=1").expect("ok");
+        assert_eq!(params.limit, 1);
+    }
+
+    #[test]
+    fn file_token_is_ursafe_and_stable() {
+        let token = file_token("secret", "example_dags", "example_asset_partition.py");
+        assert_eq!(
+            file_token_loads("secret", &token),
+            Some((
+                Some("example_dags".to_string()),
+                "example_asset_partition.py".to_string()
+            ))
+        );
+        assert_eq!(file_token_loads("other", &token), None);
+        assert_eq!(file_token_loads("secret", "abc.def"), None);
+        assert_eq!(
+            token,
+            "eyJidW5kbGVfbmFtZSI6ImV4YW1wbGVfZGFncyIsInJlbGF0aXZlX2ZpbGVsb2MiOiJleGFtcGxlX2Fzc2V0X3BhcnRpdGlvbi5weSJ9.dJZQF6OmW_-zAjgrMYkFF0LiB2I"
+        );
+    }
+
+    #[test]
+    fn scheduling_state_follows_the_model() {
+        assert_eq!(scheduling_state(true, false), "paused");
+        assert_eq!(scheduling_state(false, true), "draining");
+        assert_eq!(scheduling_state(false, false), "active");
+    }
+}

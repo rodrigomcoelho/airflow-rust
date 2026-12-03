@@ -1,0 +1,417 @@
+//! Glue from the front door to `airflow-ops`: import errors and event logs.
+//!
+//! Auth is enforced here (ADR-027); parsing and queries live in the unit.
+
+use std::collections::HashMap;
+
+use axum::extract::Request;
+use axum::http::{Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+
+fn json(status: StatusCode, body: String) -> Response {
+    (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
+fn path_int(name: &str, raw: &str) -> Response {
+    json(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        serde_json::json!({
+            "detail": [{
+                "type": "int_parsing",
+                "loc": ["path", name],
+                "msg": "Input should be a valid integer, unable to parse string as an integer",
+                "input": raw,
+            }]
+        })
+        .to_string(),
+    )
+}
+
+fn forbidden() -> Response {
+    json(
+        StatusCode::FORBIDDEN,
+        r#"{"detail":"Forbidden"}"#.to_string(),
+    )
+}
+
+fn backfill_not_found() -> Response {
+    json(
+        StatusCode::NOT_FOUND,
+        r#"{"detail":"Backfill not found"}"#.to_string(),
+    )
+}
+
+fn path_non_negative(name: &str, raw: &str) -> Response {
+    json(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        serde_json::json!({
+            "detail": [{
+                "type": "greater_than_equal",
+                "loc": ["path", name],
+                "msg": "Input should be greater than or equal to 0",
+                "input": raw,
+                "ctx": {"ge": 0},
+            }]
+        })
+        .to_string(),
+    )
+}
+
+fn lifecycle_error(err: airflow_ops::LifecycleError) -> Response {
+    match err {
+        airflow_ops::LifecycleError::NotFound => backfill_not_found(),
+        airflow_ops::LifecycleError::Conflict(message) => json(
+            StatusCode::CONFLICT,
+            serde_json::json!({ "detail": message }).to_string(),
+        ),
+        airflow_ops::LifecycleError::Internal(message) => json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(r#"{{"detail":"{message}"}}"#),
+        ),
+    }
+}
+
+fn not_allowed() -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [
+            (header::ALLOW, "GET"),
+            (header::CONTENT_TYPE, "application/json"),
+        ],
+        r#"{"detail":"Method Not Allowed"}"#,
+    )
+        .into_response()
+}
+
+pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) -> Response {
+    if req.method() != Method::GET && req.method() != Method::PUT {
+        return not_allowed();
+    }
+    if let Some(response) = crate::auth::require(&req) {
+        return response;
+    }
+    if let Some(response) = crate::auth::authorize(
+        route,
+        req.method().as_str(),
+        crate::auth::user_id(&req),
+        &params,
+    )
+    .await
+    {
+        return response;
+    }
+
+    if route.ends_with("/eventLogs/{event_log_id}") {
+        let Some(raw) = params.get("event_log_id") else {
+            return json(
+                StatusCode::NOT_FOUND,
+                r#"{"error":"API route not found"}"#.to_string(),
+            );
+        };
+        let Ok(id) = raw.parse::<i32>() else {
+            return json(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "detail": "'event_log_id' must be an integer" }).to_string(),
+            );
+        };
+        return match airflow_ops::event_log(id).await {
+            Ok(Some(log)) => json(StatusCode::OK, log.to_json()),
+            Ok(None) => json(
+                StatusCode::NOT_FOUND,
+                format!(r#"{{"detail":"The Event Log with id: `{id}` not found"}}"#),
+            ),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(r#"{{"detail":"{err}"}}"#),
+            ),
+        };
+    }
+
+    if route.ends_with("/importErrors/{import_error_id}") {
+        let Some(raw) = params.get("import_error_id") else {
+            return json(
+                StatusCode::NOT_FOUND,
+                r#"{"error":"API route not found"}"#.to_string(),
+            );
+        };
+        let Ok(id) = raw.parse::<i32>() else {
+            return path_int("import_error_id", raw);
+        };
+        let error = match airflow_ops::import_error(id).await {
+            Ok(Some(error)) => error,
+            Ok(None) => {
+                return json(
+                    StatusCode::NOT_FOUND,
+                    format!(
+                        r#"{{"detail":"The ImportError with import_error_id: `{id}` was not found"}}"#
+                    ),
+                );
+            }
+            Err(err) => {
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(r#"{{"detail":"{err}"}}"#),
+                );
+            }
+        };
+        let dag_ids =
+            match airflow_ops::import_error_dag_ids(error.bundle_name.as_deref(), &error.filename)
+                .await
+            {
+                Ok(dag_ids) => dag_ids,
+                Err(err) => {
+                    return json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!(r#"{{"detail":"{err}"}}"#),
+                    );
+                }
+            };
+        if dag_ids.is_empty() {
+            let Some(user) = crate::auth::user_id(&req) else {
+                return json(
+                    StatusCode::FORBIDDEN,
+                    r#"{"detail":"Forbidden"}"#.to_string(),
+                );
+            };
+            let allowed = airflow_fab::authorize::Permissions::load(&user)
+                .await
+                .map(|permissions| permissions.has("can_read", "All Import Errors"))
+                .unwrap_or(false);
+            if !allowed {
+                return json(
+                    StatusCode::FORBIDDEN,
+                    r#"{"detail":"You do not have permission to view import errors for files with no registered Dag"}"#
+                        .to_string(),
+                );
+            }
+        }
+        return json(StatusCode::OK, error.to_json());
+    }
+
+    if let Some(raw_id) = params.get("backfill_id") {
+        return backfill(route, raw_id, params.clone(), req).await;
+    }
+
+    let query = req.uri().query().unwrap_or_default();
+    let body = if route.ends_with("importErrors") {
+        match airflow_ops::parse_import_error_params(query) {
+            Ok(params) => airflow_ops::import_errors(&params)
+                .await
+                .map(|errors| errors.to_json()),
+            Err(err) => {
+                return json(
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST),
+                    err.body(),
+                );
+            }
+        }
+    } else if route.ends_with("backfills") {
+        let params = match airflow_ops::parse_backfill_params(query) {
+            Ok(params) => params,
+            Err(err) => {
+                return json(
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST),
+                    err.body(),
+                );
+            }
+        };
+        // `requires_access_backfill` without an id reads the query dag
+        // (`security.py:213-215,597-640`): GET RUN on it, list semantics for `~`.
+        let Some(user_id) = crate::auth::user_id(&req) else {
+            return forbidden();
+        };
+        let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
+            Ok(permissions) => permissions,
+            Err(err) => {
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(r#"{{"detail":"{err}"}}"#),
+                );
+            }
+        };
+        let dag_id = if params.dag_id == "~" {
+            None
+        } else {
+            Some(params.dag_id.as_str())
+        };
+        if !airflow_fab::authorize::authorize_dag(
+            &permissions,
+            "GET",
+            dag_id,
+            airflow_fab::authorize::Entity::Run,
+        ) {
+            return forbidden();
+        }
+        airflow_ops::backfill_list(&params)
+            .await
+            .map(|backfills| backfills.to_json())
+    } else if route.ends_with("jobs") {
+        match airflow_ops::parse_job_params(query) {
+            Ok(params) => airflow_ops::job_list(&params)
+                .await
+                .map(|jobs| jobs.to_json()),
+            Err(err) => {
+                return json(
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST),
+                    err.body(),
+                );
+            }
+        }
+    } else {
+        match airflow_ops::parse_event_log_params(query) {
+            Ok(params) => airflow_ops::event_logs(&params)
+                .await
+                .map(|logs| logs.to_json()),
+            Err(err) => {
+                return json(
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST),
+                    err.body(),
+                );
+            }
+        }
+    };
+
+    match body {
+        Ok(body) => json(StatusCode::OK, body),
+        Err(err) => json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(r#"{{"detail":"{err}"}}"#),
+        ),
+    }
+}
+
+async fn backfill(
+    route: &str,
+    raw_id: &str,
+    params: HashMap<String, String>,
+    req: Request,
+) -> Response {
+    let method = if route.starts_with("PUT ") {
+        "PUT"
+    } else {
+        "GET"
+    };
+    let user_id = crate::auth::user_id(&req);
+    // The write routes list `action_logging()` before the access dependency
+    // (`routes/public/backfills.py:174-181`): a 403/404/409 is audited too.
+    if method == "PUT" {
+        let event = if route.ends_with("/pause") {
+            "pause_backfill"
+        } else if route.ends_with("/unpause") {
+            "unpause_backfill"
+        } else {
+            "cancel_backfill"
+        };
+        let query = req.uri().query().unwrap_or_default().to_string();
+        crate::action_log::record_parts(event, "PUT", &query, &params, b"", user_id.as_deref())
+            .await;
+    }
+    let Some(user_id) = user_id else {
+        return forbidden();
+    };
+    let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
+        Ok(permissions) => permissions,
+        Err(err) => {
+            return json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(r#"{{"detail":"{err}"}}"#),
+            );
+        }
+    };
+    let id = match raw_id.parse::<i32>() {
+        Ok(id) if id >= 0 => id,
+        Ok(_) => return backfill_invalid_id(method, &permissions, raw_id),
+        Err(_) => return backfill_invalid_id(method, &permissions, raw_id),
+    };
+    let dag_id = match airflow_ops::backfill_dag_id(id).await {
+        Ok(Some(dag_id)) => dag_id,
+        Ok(None) => return backfill_not_found(),
+        Err(err) => {
+            return json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(r#"{{"detail":"{err}"}}"#),
+            );
+        }
+    };
+    // `_authorize_backfill_in_path` (`security.py:565-584`).
+    if !airflow_fab::authorize::authorize_dag(
+        &permissions,
+        method,
+        Some(&dag_id),
+        airflow_fab::authorize::Entity::Run,
+    ) {
+        if method != "GET"
+            && airflow_fab::authorize::authorize_dag(
+                &permissions,
+                "GET",
+                Some(&dag_id),
+                airflow_fab::authorize::Entity::Run,
+            )
+        {
+            return forbidden();
+        }
+        return backfill_not_found();
+    }
+    if route.ends_with("/dag_runs") {
+        let query = req.uri().query().unwrap_or_default().to_string();
+        let params = match airflow_ops::parse_backfill_dag_run_params(&query) {
+            Ok(params) => params,
+            Err(err) => {
+                return json(
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST),
+                    err.body(),
+                );
+            }
+        };
+        return match airflow_ops::backfill_dag_runs(id, &params).await {
+            Ok(Some(runs)) => json(StatusCode::OK, runs.to_json()),
+            Ok(None) => backfill_not_found(),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(r#"{{"detail":"{err}"}}"#),
+            ),
+        };
+    }
+    if route.ends_with("/pause") || route.ends_with("/unpause") {
+        let paused = route.ends_with("/pause");
+        return match airflow_ops::set_paused(id, paused).await {
+            Ok(backfill) => json(StatusCode::OK, backfill.to_json()),
+            Err(err) => lifecycle_error(err),
+        };
+    }
+    if route.ends_with("/cancel") {
+        return match airflow_ops::cancel(id).await {
+            Ok(backfill) => json(StatusCode::OK, backfill.to_json()),
+            Err(err) => lifecycle_error(err),
+        };
+    }
+    match airflow_ops::backfill(id).await {
+        Ok(Some(backfill)) => json(StatusCode::OK, backfill.to_json()),
+        Ok(None) => backfill_not_found(),
+        Err(err) => json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(r#"{{"detail":"{err}"}}"#),
+        ),
+    }
+}
+
+fn backfill_invalid_id(
+    method: &str,
+    permissions: &airflow_fab::authorize::Permissions,
+    raw: &str,
+) -> Response {
+    // An id the handler's parser rejects skips `_authorize_backfill_in_path` and falls back to
+    // `requires_access_dag(method, RUN, None)` (`security.py:597-640`), then the 422.
+    if !airflow_fab::authorize::authorize_dag(
+        permissions,
+        method,
+        None,
+        airflow_fab::authorize::Entity::Run,
+    ) {
+        return forbidden();
+    }
+    if raw.parse::<i128>().is_err() {
+        return path_int("backfill_id", raw);
+    }
+    path_non_negative("backfill_id", raw)
+}

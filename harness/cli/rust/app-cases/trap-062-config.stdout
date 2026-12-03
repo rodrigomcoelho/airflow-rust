@@ -1,0 +1,13 @@
+Usage: airflow config [-h] COMMAND ...
+
+View configuration
+
+Positional Arguments:
+  COMMAND
+    get-value  Print the value of the configuration
+    lint       lint options for the configuration changes while migrating from Airflow 2.x to Airflow 3.0
+    list       List options for the configuration
+    update     update options for the configuration changes while migrating from Airflow 2.x to Airflow 3.0
+
+Options:
+  -h, --help   show this help message and exit

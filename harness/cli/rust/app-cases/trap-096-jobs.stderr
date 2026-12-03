@@ -1,0 +1,2 @@
+
+airflow jobs check command error: argument --job-type: invalid choice: 'İstanbul' (choose from 'SchedulerJob', 'TriggererJob', 'DagProcessorJob'), see help above.

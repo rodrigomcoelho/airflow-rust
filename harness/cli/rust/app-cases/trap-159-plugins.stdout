@@ -1,0 +1,48 @@
+Usage: airflow [-h] GROUP_OR_COMMAND ...
+
+Positional Arguments:
+  GROUP_OR_COMMAND
+
+    Groups
+      assets            Manage assets
+      aws-auth-manager  Manage resources used by AWS auth manager
+      backfill          Manage backfills
+      celery            Celery components
+      config            View configuration
+      connections       Manage connections
+      dags              Manage DAGs
+      db                Database operations
+      db-manager        Manage externally connected database managers
+      fab-db            Manage FAB
+      jobs              Manage jobs
+      kubernetes        Tools to help run the KubernetesExecutor
+      partitions        Manage Dag run partition metadata
+      pools             Manage pools
+      providers         Display providers
+      roles             Manage roles
+      state-store       Manage task and asset state storage
+      tasks             Manage tasks
+      teams             Manage teams
+      users             Manage users
+      variables         Manage variables
+
+    Commands:
+      api-server        Start an Airflow API server instance
+      cheat-sheet       Display cheat sheet
+      dag-processor     Start a dag processor instance
+      info              Show information about current Airflow and environment
+      kerberos          Start a kerberos ticket renewer
+      permissions-cleanup
+                        Clean up DAG permissions in Flask-AppBuilder tables
+      plugins           Dump information about loaded plugins
+      rotate-fernet-key
+                        Rotate encrypted connection credentials and variables
+      scheduler         Start a scheduler instance
+      standalone        Run an all-in-one copy of Airflow
+      sync-perm         Update permissions for existing roles and optionally
+                        DAGs
+      triggerer         Start a triggerer instance
+      version           Show the version
+
+Options:
+  -h, --help            show this help message and exit

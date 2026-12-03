@@ -1,0 +1,28 @@
+[package]
+name = "airflow-scheduler"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Native scheduler: job row, run/TI state machine and Celery dispatch"
+
+[lib]
+name = "airflow_scheduler"
+path = "src/lib.rs"
+
+[[bin]]
+name = "airflow-scheduler"
+path = "src/main.rs"
+
+[dependencies]
+airflow-config = { path = "../config" }
+airflow-db = { path = "../db" }
+airflow-executor = { path = "../executor" }
+airflow-fernet = { path = "../fernet" }
+airflow-readiness = { path = "../readiness" }
+airflow-timetable = { path = "../timetable" }
+airflow-dags = { path = "../dags" }
+chrono = "0.4"
+serde_json = { version = "1", features = ["preserve_order"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
+uuid = { version = "1", features = ["v4"] }

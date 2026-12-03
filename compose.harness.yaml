@@ -1,0 +1,10 @@
+# Harness overlay. The reference stack keeps its services private; the harness needs the
+# metadata database (and later the broker) reachable from the Rust process running on the host.
+# `docker-compose.yaml` itself is never edited.
+services:
+  postgres:
+    ports:
+      - "${AIRFLOW_DB_PORT:-15432}:5432"
+  redis:
+    ports:
+      - "${AIRFLOW_REDIS_PORT:-16379}:6379"

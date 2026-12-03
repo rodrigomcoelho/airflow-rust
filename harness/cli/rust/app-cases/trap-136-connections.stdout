@@ -1,0 +1,18 @@
+Usage: airflow connections [-h] COMMAND ...
+
+Manage connections
+
+Positional Arguments:
+  COMMAND
+    add                 Add a connection
+    create-default-connections
+                        Creates all the default connections from all the providers
+    delete              Delete a connection
+    export              Export all connections
+    get                 Get a connection
+    import              Import connections from a file
+    list                List connections
+    test                Test a connection
+
+Options:
+  -h, --help            show this help message and exit

@@ -1,0 +1,13 @@
+{"name": "version", "args": ["version"]}
+{"name": "config-list", "args": ["config", "list"]}
+{"name": "config-get-executor", "args": ["config", "get-value", "core", "executor"]}
+{"name": "config-get-dags-folder", "args": ["config", "get-value", "core", "dags_folder"]}
+{"name": "config-get-missing", "args": ["config", "get-value", "core", "does_not_exist"]}
+{"name": "jobs-check-scheduler", "args": ["jobs", "check", "--job-type", "SchedulerJob"]}
+{"name": "jobs-check-none", "args": ["jobs", "check", "--job-type", "NopeJob"]}
+{"name": "db-migrate", "args": ["db", "migrate"]}
+{"name": "pools-list", "args": ["pools", "list"]}
+{"name": "providers-list", "args": ["providers", "list"]}
+{"name": "connections-list", "args": ["connections", "list"]}
+{"name": "variables-list", "args": ["variables", "list"]}
+{"name": "plugins-list", "args": ["plugins", "list"]}

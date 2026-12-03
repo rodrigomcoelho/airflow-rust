@@ -1,0 +1,4 @@
+bin.name = "run-original-cli"
+args = ["config", "日本語"]
+status.code = 2
+fs.sandbox = true

@@ -1,0 +1,384 @@
+#!/usr/bin/env bash
+# Every golden in one pass. The harnesses share the compose project and the database, so they run
+# one at a time; each one resets the DB itself.
+#
+#   sh harness/all.sh                    # unit goldens only
+#   sh harness/all.sh --replay           # also the recorded HTTP and CLI corpora (slow, needs the front door)
+#   sh harness/all.sh --only '^api/'     # only the steps matching the regex (dev loop, not the gate)
+set -uo pipefail
+exec < /dev/null
+cd "$(dirname "$0")/.."
+
+WITH_REPLAY=0
+ONLY=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --replay) WITH_REPLAY=1; shift ;;
+    --only)
+      ONLY="${2:?--only needs a step pattern}"
+      shift 2
+      ;;
+    *) break ;;
+  esac
+done
+
+failures=()
+ran=0
+step() {
+  local name="$1"
+  if [ -n "$ONLY" ] && ! printf '%s\n' "$name" | grep -Eq -- "$ONLY"; then
+    return 0
+  fi
+  ran=$((ran + 1))
+  shift
+  local start
+  start=$(date +%s)
+  printf '%-34s ' "$name"
+  if "$@" > "/tmp/suite-${name//\//-}.log" 2>&1; then
+    echo "PASS ($(( $(date +%s) - start ))s)"
+  else
+    echo "FAIL ($(( $(date +%s) - start ))s)"
+    failures+=("$name")
+  fi
+}
+
+canary_diff() {
+  sh harness/canary/run.sh http://localhost:8080 > /tmp/suite-canary.txt &&
+    diff -q harness/canary/expected.txt /tmp/suite-canary.txt
+}
+worker_canary() {
+  sh harness/worker/run.sh http://localhost:8080 > /tmp/suite-worker-canary.txt &&
+    diff -q harness/canary/expected.txt /tmp/suite-worker-canary.txt
+}
+execution_canary() {
+  sh harness/execution/run.sh http://localhost:8080 > /tmp/suite-execution-canary.txt &&
+    diff -q harness/canary/expected.txt /tmp/suite-execution-canary.txt
+}
+triggerer_ab() {
+  sh harness/triggerer/run.sh original > /tmp/suite-triggerer-original.txt &&
+    sh harness/triggerer/run.sh --rust > /tmp/suite-triggerer-rust.txt &&
+    diff -q /tmp/suite-triggerer-original.txt /tmp/suite-triggerer-rust.txt
+}
+scheduler_canary() {
+  sh harness/scheduler/run.sh http://localhost:8080 > /tmp/suite-scheduler-canary.txt &&
+    diff -q harness/canary/expected.txt /tmp/suite-scheduler-canary.txt
+}
+scheduled_run() {
+  # Live A/B: the seed's slot moves with the day, so compare the two schedulers, masking dates.
+  sh harness/scheduler/scheduled-run.sh > /tmp/suite-scheduled-original.txt &&
+    sh harness/scheduler/scheduled-run.sh --rust > /tmp/suite-scheduled-rust.txt &&
+    mask_dates /tmp/suite-scheduled-original.txt > /tmp/suite-scheduled-original.masked &&
+    mask_dates /tmp/suite-scheduled-rust.txt > /tmp/suite-scheduled-rust.masked &&
+    diff -q /tmp/suite-scheduled-original.masked /tmp/suite-scheduled-rust.masked
+}
+mask_dates() {
+  sed -E 's/20[0-9]{2}-[0-9]{2}-[0-9]{2}[T ][0-9:.+]+/<t>/g' "$1"
+}
+xcom_ab() {
+  sh harness/api/xcom.sh original > /tmp/suite-xcom-original.txt &&
+    sh harness/api/xcom.sh --rust > /tmp/suite-xcom-rust.txt &&
+    diff -q /tmp/suite-xcom-original.txt /tmp/suite-xcom-rust.txt
+}
+run_delete_ab() {
+  sh harness/api/run-delete.sh original > /tmp/suite-run-delete-original.txt &&
+    sh harness/api/run-delete.sh --rust > /tmp/suite-run-delete-rust.txt &&
+    diff -q /tmp/suite-run-delete-original.txt /tmp/suite-run-delete-rust.txt
+}
+permissions_ab() {
+  sh harness/api/permissions.sh original > /tmp/suite-permissions-original.txt &&
+    sh harness/api/permissions.sh --rust > /tmp/suite-permissions-rust.txt &&
+    diff -q /tmp/suite-permissions-original.txt /tmp/suite-permissions-rust.txt
+}
+favorites_ab() {
+  sh harness/api/favorites.sh original > /tmp/suite-favorites-original.txt &&
+    sh harness/api/favorites.sh --rust > /tmp/suite-favorites-rust.txt &&
+    diff -q /tmp/suite-favorites-original.txt /tmp/suite-favorites-rust.txt
+}
+warnings_ab() {
+  sh harness/api/dag-warnings.sh original > /tmp/suite-warnings-original.txt &&
+    sh harness/api/dag-warnings.sh --rust > /tmp/suite-warnings-rust.txt &&
+    diff -q /tmp/suite-warnings-original.txt /tmp/suite-warnings-rust.txt
+}
+ui_ab() {
+  sh harness/api/ui.sh original > /tmp/suite-ui-original.txt &&
+    sh harness/api/ui.sh --rust > /tmp/suite-ui-rust.txt &&
+    diff -q /tmp/suite-ui-original.txt /tmp/suite-ui-rust.txt
+}
+session_ab() {
+  sh harness/api/session.sh original > /tmp/suite-session-original.txt &&
+    sh harness/api/session.sh --rust > /tmp/suite-session-rust.txt &&
+    diff -q /tmp/suite-session-original.txt /tmp/suite-session-rust.txt
+}
+users_ab() {
+  sh harness/api/users.sh original > /tmp/suite-users-original.txt &&
+    sh harness/api/users.sh --rust > /tmp/suite-users-rust.txt &&
+    diff -q /tmp/suite-users-original.txt /tmp/suite-users-rust.txt
+}
+auth_ab() {
+  sh harness/api/auth.sh original > /tmp/suite-auth-original.txt &&
+    sh harness/api/auth.sh --rust > /tmp/suite-auth-rust.txt &&
+    diff -q /tmp/suite-auth-original.txt /tmp/suite-auth-rust.txt
+}
+writes_ab() {
+  sh harness/api/writes.sh original > /tmp/suite-writes-original.txt &&
+    sh harness/api/writes.sh --rust > /tmp/suite-writes-rust.txt &&
+    diff -q /tmp/suite-writes-original.txt /tmp/suite-writes-rust.txt
+}
+hitl_ab() {
+  sh harness/execution/hitl.sh original > /tmp/suite-hitl-original.txt &&
+    sh harness/execution/hitl.sh --rust > /tmp/suite-hitl-rust.txt &&
+    diff -q /tmp/suite-hitl-original.txt /tmp/suite-hitl-rust.txt
+}
+hitl_details_ab() {
+  sh harness/api/hitl-details.sh original > /tmp/suite-hitl-details-original.txt &&
+    sh harness/api/hitl-details.sh --rust > /tmp/suite-hitl-details-rust.txt &&
+    diff -q /tmp/suite-hitl-details-original.txt /tmp/suite-hitl-details-rust.txt
+}
+task_state_store_ab() {
+  sh harness/api/task-state-store.sh original > /tmp/suite-task-state-store-original.txt &&
+    sh harness/api/task-state-store.sh --rust > /tmp/suite-task-state-store-rust.txt &&
+    diff -q /tmp/suite-task-state-store-original.txt /tmp/suite-task-state-store-rust.txt
+}
+logs_ab() {
+  sh harness/api/logs.sh original > /tmp/suite-logs-original.txt &&
+    sh harness/api/logs.sh --rust > /tmp/suite-logs-rust.txt &&
+    diff -q /tmp/suite-logs-original.txt /tmp/suite-logs-rust.txt
+}
+dependencies_ab() {
+  sh harness/api/dependencies.sh original > /tmp/suite-dependencies-original.txt &&
+    sh harness/api/dependencies.sh --rust > /tmp/suite-dependencies-rust.txt &&
+    diff -q /tmp/suite-dependencies-original.txt /tmp/suite-dependencies-rust.txt
+}
+parse_ab() {
+  sh harness/api/parse.sh original > /tmp/suite-parse-original.txt &&
+    sh harness/api/parse.sh --rust > /tmp/suite-parse-rust.txt &&
+    diff -q /tmp/suite-parse-original.txt /tmp/suite-parse-rust.txt
+}
+materialize_ab() {
+  sh harness/api/materialize.sh original > /tmp/suite-materialize-original.txt &&
+    sh harness/api/materialize.sh --rust > /tmp/suite-materialize-rust.txt &&
+    diff -q /tmp/suite-materialize-original.txt /tmp/suite-materialize-rust.txt
+}
+list_mapped_ab() {
+  sh harness/api/list-mapped.sh original > /tmp/suite-list-mapped-original.txt &&
+    sh harness/api/list-mapped.sh --rust > /tmp/suite-list-mapped-rust.txt &&
+    diff -q /tmp/suite-list-mapped-original.txt /tmp/suite-list-mapped-rust.txt
+}
+upstream_events_ab() {
+  sh harness/api/upstream-events.sh original > /tmp/suite-upstream-events-original.txt &&
+    sh harness/api/upstream-events.sh --rust > /tmp/suite-upstream-events-rust.txt &&
+    diff -q /tmp/suite-upstream-events-original.txt /tmp/suite-upstream-events-rust.txt
+}
+ops_reads_ab() {
+  sh harness/api/ops-reads.sh original > /tmp/suite-ops-reads-original.txt &&
+    sh harness/api/ops-reads.sh --rust > /tmp/suite-ops-reads-rust.txt &&
+    diff -q /tmp/suite-ops-reads-original.txt /tmp/suite-ops-reads-rust.txt
+}
+clear_run_ab() {
+  sh harness/api/clear-run.sh original > /tmp/suite-clear-run-original.txt &&
+    sh harness/api/clear-run.sh --rust > /tmp/suite-clear-run-rust.txt &&
+    diff -q /tmp/suite-clear-run-original.txt /tmp/suite-clear-run-rust.txt
+}
+dag_version_diff_ab() {
+  sh harness/api/dag-version-diff.sh original > /tmp/suite-dag-version-diff-original.txt &&
+    sh harness/api/dag-version-diff.sh --rust > /tmp/suite-dag-version-diff-rust.txt &&
+    diff -q /tmp/suite-dag-version-diff-original.txt /tmp/suite-dag-version-diff-rust.txt
+}
+extra_links_ab() {
+  sh harness/api/extra-links.sh original > /tmp/suite-extra-links-original.txt &&
+    sh harness/api/extra-links.sh --rust > /tmp/suite-extra-links-rust.txt &&
+    diff -q /tmp/suite-extra-links-original.txt /tmp/suite-extra-links-rust.txt
+}
+clear_partitions_ab() {
+  sh harness/api/clear-partitions.sh original > /tmp/suite-clear-partitions-original.txt &&
+    sh harness/api/clear-partitions.sh --rust > /tmp/suite-clear-partitions-rust.txt &&
+    diff -q /tmp/suite-clear-partitions-original.txt /tmp/suite-clear-partitions-rust.txt
+}
+bulk_clear_ab() {
+  sh harness/api/bulk-clear.sh original > /tmp/suite-bulk-clear-original.txt &&
+    sh harness/api/bulk-clear.sh --rust > /tmp/suite-bulk-clear-rust.txt &&
+    diff -q /tmp/suite-bulk-clear-original.txt /tmp/suite-bulk-clear-rust.txt
+}
+plugins_ab() {
+  sh harness/api/plugins.sh original > /tmp/suite-plugins-original.txt &&
+    sh harness/api/plugins.sh --rust > /tmp/suite-plugins-rust.txt &&
+    diff -q /tmp/suite-plugins-original.txt /tmp/suite-plugins-rust.txt
+}
+deadlines_ab() {
+  sh harness/api/deadlines.sh original > /tmp/suite-deadlines-original.txt &&
+    sh harness/api/deadlines.sh --rust > /tmp/suite-deadlines-rust.txt &&
+    diff -q /tmp/suite-deadlines-original.txt /tmp/suite-deadlines-rust.txt
+}
+scheduler_deadlines_ab() {
+  sh harness/scheduler/deadlines.sh original > /tmp/suite-scheduler-deadlines-original.txt &&
+    sh harness/scheduler/deadlines.sh --rust > /tmp/suite-scheduler-deadlines-rust.txt &&
+    diff -q /tmp/suite-scheduler-deadlines-original.txt /tmp/suite-scheduler-deadlines-rust.txt
+}
+backfills_create_ab() {
+  sh harness/api/backfills-create.sh original > /tmp/suite-backfills-create-original.txt &&
+    sh harness/api/backfills-create.sh --rust > /tmp/suite-backfills-create-rust.txt &&
+    diff -q /tmp/suite-backfills-create-original.txt /tmp/suite-backfills-create-rust.txt
+}
+backfills_ab() {
+  sh harness/api/backfills.sh original > /tmp/suite-backfills-original.txt &&
+    sh harness/api/backfills.sh --rust > /tmp/suite-backfills-rust.txt &&
+    diff -q /tmp/suite-backfills-original.txt /tmp/suite-backfills-rust.txt
+}
+asset_state_store_ab() {
+  sh harness/api/asset-state-store.sh original > /tmp/suite-asset-state-store-original.txt &&
+    sh harness/api/asset-state-store.sh --rust > /tmp/suite-asset-state-store-rust.txt &&
+    diff -q /tmp/suite-asset-state-store-original.txt /tmp/suite-asset-state-store-rust.txt
+}
+reschedule_ab() {
+  sh harness/scheduler/reschedule.sh original > /tmp/suite-reschedule-original.txt &&
+    sh harness/scheduler/reschedule.sh --rust > /tmp/suite-reschedule-rust.txt &&
+    diff -q /tmp/suite-reschedule-original.txt /tmp/suite-reschedule-rust.txt
+}
+heartbeat_ab() {
+  sh harness/scheduler/heartbeat.sh original >/dev/null 2>&1 &&
+    sh harness/scheduler/heartbeat.sh --rust >/dev/null 2>&1 &&
+    diff -q /tmp/heartbeat-original.txt /tmp/heartbeat---rust.txt
+}
+task_instance_dry_run_ab() {
+  sh harness/api/task-instance-dry-run.sh original > /tmp/suite-task-instance-dry-run-original.txt &&
+    sh harness/api/task-instance-dry-run.sh --rust > /tmp/suite-task-instance-dry-run-rust.txt &&
+    diff -q /tmp/suite-task-instance-dry-run-original.txt /tmp/suite-task-instance-dry-run-rust.txt
+}
+dag_run_wait_ab() {
+  sh harness/api/dag-run-wait.sh original > /tmp/suite-dag-run-wait-original.txt &&
+    sh harness/api/dag-run-wait.sh --rust > /tmp/suite-dag-run-wait-rust.txt &&
+    diff -q /tmp/suite-dag-run-wait-original.txt /tmp/suite-dag-run-wait-rust.txt
+}
+task_group_patch_ab() {
+  sh harness/api/task-group-patch.sh original > /tmp/suite-task-group-patch-original.txt &&
+    sh harness/api/task-group-patch.sh --rust > /tmp/suite-task-group-patch-rust.txt &&
+    diff -q /tmp/suite-task-group-patch-original.txt /tmp/suite-task-group-patch-rust.txt
+}
+all_native() {
+  sh harness/canary/all-native.sh http://localhost:8080 > /tmp/suite-all-native.txt &&
+    diff -q harness/canary/expected.txt /tmp/suite-all-native.txt
+}
+http_replay() {
+  app replay . --build "sh $PWD/scripts/run-rust-server.sh"
+}
+cli_replay() {
+  app replay harness/cli --build "sh $PWD/scripts/run-rust-cli.sh"
+}
+
+step "dagproc/parse" sh harness/dagproc/parse.sh
+step "dagproc/next-run" sh harness/dagproc/next-run.sh
+step "dagproc/bundles" sh harness/dagproc/bundles.sh
+step "dagproc/write" sh harness/dagproc/write.sh
+step "dagproc/daemon" sh harness/dagproc/daemon.sh
+callbacks_ab() {
+  sh harness/dagproc/callbacks.sh original > /tmp/suite-callbacks-original.txt &&
+    sh harness/dagproc/callbacks.sh --rust > /tmp/suite-callbacks-rust.txt &&
+    diff -q /tmp/suite-callbacks-original.txt /tmp/suite-callbacks-rust.txt
+}
+scheduler_task_callbacks_ab() {
+  sh harness/scheduler/task-callbacks.sh original > /tmp/suite-scheduler-task-callbacks-original.txt &&
+    sh harness/scheduler/task-callbacks.sh --rust > /tmp/suite-scheduler-task-callbacks-rust.txt &&
+    diff -q /tmp/suite-scheduler-task-callbacks-original.txt /tmp/suite-scheduler-task-callbacks-rust.txt
+}
+scheduler_backfills_ab() {
+  sh harness/scheduler/backfills.sh original > /tmp/suite-scheduler-backfills-original.txt &&
+    sh harness/scheduler/backfills.sh --rust > /tmp/suite-scheduler-backfills-rust.txt &&
+    diff -q /tmp/suite-scheduler-backfills-original.txt /tmp/suite-scheduler-backfills-rust.txt
+}
+scheduler_callbacks_ab() {
+  sh harness/scheduler/callbacks.sh original > /tmp/suite-scheduler-callbacks-original.txt &&
+    sh harness/scheduler/callbacks.sh --rust > /tmp/suite-scheduler-callbacks-rust.txt &&
+    diff -q /tmp/suite-scheduler-callbacks-original.txt /tmp/suite-scheduler-callbacks-rust.txt
+}
+priority_ab() {
+  sh harness/dagproc/priority.sh original > /tmp/suite-priority-original.txt &&
+    sh harness/dagproc/priority.sh --rust > /tmp/suite-priority-rust.txt &&
+    diff -q /tmp/suite-priority-original.txt /tmp/suite-priority-rust.txt
+}
+step "dagproc/errors" sh harness/dagproc/errors.sh
+step "dagproc/priority" priority_ab
+step "dagproc/callbacks" callbacks_ab
+step "scheduler/callbacks" scheduler_callbacks_ab
+step "scheduler/backfills" scheduler_backfills_ab
+step "scheduler/deadlines" scheduler_deadlines_ab
+step "scheduler/task-callbacks" scheduler_task_callbacks_ab
+step "auth" cargo test --manifest-path rust/auth/Cargo.toml
+step "daghash" cargo test --manifest-path rust/daghash/Cargo.toml
+step "dagproc/serialized" sh harness/dagproc/serialized.sh
+step "dags/manual-interval" sh harness/dags/manual-interval.sh
+step "canary" canary_diff
+step "execution/canary" execution_canary
+step "execution/secrets" sh harness/execution/secrets.sh
+[ -x harness/execution/routes.sh ] && step "execution/routes" sh harness/execution/routes.sh
+step "execution/trigger" sh harness/execution/trigger.sh
+step "execution/state-store" sh harness/execution/state-store.sh
+step "execution/asset-state-store" sh harness/execution/asset-state-store.sh
+step "execution/assets" sh harness/execution/assets.sh
+step "execution/asset-events" sh harness/execution/asset-events.sh
+step "execution/dag-runs" sh harness/execution/dag-runs.sh
+step "execution/reschedules" sh harness/execution/reschedules.sh
+step "execution/hitl" hitl_ab
+step "api/hitl-details" hitl_details_ab
+step "api/task-state-store" task_state_store_ab
+step "api/logs" logs_ab
+step "api/dependencies" dependencies_ab
+step "api/asset-state-store" asset_state_store_ab
+step "api/parse" parse_ab
+step "api/materialize" materialize_ab
+step "api/list-mapped" list_mapped_ab
+step "api/upstream-events" upstream_events_ab
+step "api/ops-reads" ops_reads_ab
+step "api/clear-run" clear_run_ab
+step "api/bulk-clear" bulk_clear_ab
+step "api/clear-partitions" clear_partitions_ab
+step "api/dag-version-diff" dag_version_diff_ab
+step "api/extra-links" extra_links_ab
+step "api/backfills" backfills_ab
+step "api/backfills-create" backfills_create_ab
+step "api/plugins" plugins_ab
+step "api/deadlines" deadlines_ab
+step "api/xcom" xcom_ab
+step "api/run-delete" run_delete_ab
+step "api/permissions" permissions_ab
+step "api/warnings" warnings_ab
+step "api/favorites" favorites_ab
+step "api/ui" ui_ab
+step "api/session" session_ab
+step "api/users" users_ab
+step "api/auth" auth_ab
+step "api/writes" writes_ab
+step "api/task-instance-dry-run" task_instance_dry_run_ab
+step "api/dag-run-wait" dag_run_wait_ab
+step "api/task-group-patch" task_group_patch_ab
+step "worker/pidbox" sh harness/worker/pidbox.sh
+step "worker/canary" worker_canary
+step "worker/local" sh harness/worker/local.sh
+step "worker/concurrency" sh harness/worker/concurrency.sh
+step "triggerer/run" triggerer_ab
+step "scheduler/canary" scheduler_canary
+step "scheduler/scheduled-run" scheduled_run
+step "scheduler/drain" sh harness/scheduler/drain.sh --rust
+step "scheduler/heartbeat" heartbeat_ab
+step "scheduler/reschedule" reschedule_ab
+step "triggerer/deadline-callback" sh scripts/deadline_trigger_probe.sh
+step "scheduler/executor-callback" sh scripts/executor_trigger_probe.sh
+step "canary/all-native" all_native
+step "schema-parity" bash scripts/check-schema-parity.sh
+if [ "$WITH_REPLAY" = "1" ]; then
+  step "http-replay" http_replay
+  step "cli-replay" cli_replay
+fi
+
+echo
+if [ "${#failures[@]}" -eq 0 ]; then
+  if [ -n "$ONLY" ]; then
+    [ "$ran" -eq 0 ] && { echo "NO STEP MATCHED: $ONLY"; exit 1; }
+    echo "SELECTED GOLDENS PASS ($ran steps, filter: $ONLY)"
+  else
+    echo "ALL GOLDENS PASS"
+  fi
+  exit 0
+fi
+printf 'FAILED: %s\n' "${failures[*]}"
+echo "logs: /tmp/suite-*.log"
+exit 1

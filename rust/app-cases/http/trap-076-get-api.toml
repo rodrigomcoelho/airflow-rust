@@ -1,0 +1,12 @@
+[request]
+method = "GET"
+path = "/api/%C4%B0stanbul/config/section/core/option/executor"
+
+[request.headers]
+Authorization = "Bearer eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwianRpIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJpc3MiOiJhaXJmbG93IiwiYXVkIjoiYXBhY2hlLWFpcmZsb3ciLCJuYmYiOjE3OTUxMDg2NzEsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzk1MTA4NjcxfQ.wvkO6ZuDAGEzYECGjd8xuX3XvezmImFK6RoEPgqIyLqQM3CTMPsSTUhPPcf0_FFpc3zhmGmiBwh9gBpp9tDo6Q"
+
+[response]
+status = 404
+
+[response.headers]
+content-type = "application/json"

@@ -1,0 +1,24 @@
+Usage: airflow jobs check [-h] [--allow-multiple] [--hostname HOSTNAME]
+                          [--job-type {SchedulerJob,TriggererJob,DagProcessorJob}]
+                          [--limit LIMIT] [--local] [-v]
+
+Checks if job(s) are still alive
+
+Options:
+  -h, --help            show this help message and exit
+  --allow-multiple      If passed, this command will be successful even if multiple matching alive jobs are found.
+  --hostname HOSTNAME   The hostname of job(s) that will be checked.
+  --job-type {SchedulerJob,TriggererJob,DagProcessorJob}
+                        The type of job(s) that will be checked.
+  --limit LIMIT         The number of recent jobs that will be checked. To disable limit, set 0.
+  --local               If passed, this command will only show jobs from the local host (those with a hostname matching what `hostname_callable` returns).
+  -v, --verbose         Make logging output more verbose
+
+examples:
+To check if the local scheduler is still working properly, run:
+
+    $ airflow jobs check --job-type SchedulerJob --local"
+
+To check if any scheduler is running when you are using high availability, run:
+
+    $ airflow jobs check --job-type SchedulerJob --allow-multiple --limit 100

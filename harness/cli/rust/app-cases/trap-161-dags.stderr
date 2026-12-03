@@ -1,0 +1,2 @@
+
+airflow dags command error: argument COMMAND: invalid choice: 'héllo wörld' (choose from 'clear', 'delete', 'details', 'list', 'list-import-errors', 'list-jobs', 'list-runs', 'next-execution', 'pause', 'report', 'reserialize', 'show', 'show-dependencies', 'state', 'test', 'trigger', 'unpause'), see help above.

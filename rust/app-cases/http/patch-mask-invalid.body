@@ -1,0 +1,1 @@
+{"detail":"Only one of `is_paused` or `scheduling_state` can be updated through the REST API"}

@@ -1,0 +1,1 @@
+{"detail":[{"type":"greater_than_equal","loc":["query","limit"],"msg":"Input should be greater than or equal to 0","input":"-7","ctx":{"ge":0}}]}

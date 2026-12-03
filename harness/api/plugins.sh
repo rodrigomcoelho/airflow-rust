@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# `/plugins` and `/providers`: the Python-defined metadata through the API child, the pagination
+# defaults, the FAB view authorization and the invalid query 422s.
+set -euo pipefail
+exec < /dev/null
+cd "$(dirname "$0")/../.."
+
+MODE="${1:-original}"
+COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+BASE="http://localhost:8080"
+if [ "$MODE" = "--rust" ]; then
+  pkill -f "run-original-stack" 2>/dev/null || true
+  (PORT=18080 sh scripts/run-rust-server.sh > /tmp/plugins-front.log 2>&1 &)
+  for _ in $(seq 1 90); do
+    code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
+    [ "$code" = "200" ] && break
+    sleep 2
+  done
+  [ "$code" = "200" ] || { echo "the front door did not become healthy" >&2; exit 1; }
+  BASE="http://localhost:18080"
+fi
+cleanup() { pkill -f "run-original-stack" 2>/dev/null || true; }
+trap cleanup EXIT
+
+sh scripts/run-original-cli.sh users create --username plugin_viewer --firstname Plugin \
+  --lastname Viewer --email plugin@example.com --role Viewer --password pluginpw >/dev/null 2>&1
+VIEWER=$(curl -sS -X POST -H 'Content-Type: application/json' \
+  -d '{"username":"plugin_viewer","password":"pluginpw"}' "$BASE/auth/token" \
+  | .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+REST="$(cat rust/.dev-token)"
+
+call() {
+  local label="$1" path="$2" token="${3:-$REST}"
+  printf '### %s\n' "$label"
+  curl -sS -o /tmp/plugins-body.json -w 'status=%{http_code}\n' \
+    -H "Authorization: Bearer $token" "$BASE$path"
+  .venv/bin/python -m json.tool /tmp/plugins-body.json 2>/dev/null || cat /tmp/plugins-body.json
+  echo
+}
+
+{
+  call plugins /api/v2/plugins
+  call plugins-limit '/api/v2/plugins?limit=1'
+  call plugins-page '/api/v2/plugins?limit=1&offset=1'
+  call providers /api/v2/providers
+  call providers-page '/api/v2/providers?limit=2&offset=1'
+  call providers-clamped '/api/v2/providers?limit=1000'
+  call plugins-viewer /api/v2/plugins "$VIEWER"
+  call providers-viewer /api/v2/providers "$VIEWER"
+  call plugins-invalid '/api/v2/plugins?limit=-1'
+  call providers-invalid '/api/v2/providers?offset=x'
+  printf '### no-token\n'
+  curl -sS -o /dev/null -w 'status=%{http_code}\n' "$BASE/api/v2/plugins"
+} > /tmp/plugins-out.txt
+cat /tmp/plugins-out.txt

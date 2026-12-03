@@ -1,0 +1,1 @@
+{"detail":[{"type":"value_error","loc":["body","new_state"],"msg":"Value error, 'running' is not one of ['success', 'failed', 'skipped']","input":"running","ctx":{"error":{}}}]}

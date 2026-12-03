@@ -1,0 +1,559 @@
+//! Health snapshot of the metadata database.
+//!
+//! Sources: `airflow-core/src/airflow/api/common/airflow_health.py:51-268`,
+//! `airflow-core/src/airflow/jobs/job.py:70-83,174-186,320-329` and
+//! `airflow-core/src/airflow/api_fastapi/core_api/routes/public/monitor.py:27-30`.
+//!
+//! Numbers observed in the reference stack: `job` holds one row per daemon with `end_date IS NULL`;
+//! `latest_heartbeat` moves every ~5 s; the thresholds are all 30 s by default.
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::Serialize;
+use sqlx::{PgPool, Row};
+
+const SCHEMA: &str = include_str!("../assets/schema.sql");
+const STAMP: &str = include_str!("../assets/stamp.sql");
+/// The FAB auth-manager rows and the default pool the reference's `db migrate` leaves behind.
+const FAB_SEED: &str = include_str!("../assets/fab_seed.sql");
+
+/// Harness overlay (`compose.harness.yaml`) exposes Postgres on 15432.
+pub const DEFAULT_DATABASE_URL: &str = "postgres://airflow:airflow@localhost:15432/airflow";
+
+const GRACE_MULTIPLIER: f64 = 2.1;
+
+/// The DSN as configured, `+driver` included: what log lines show.
+pub fn configured_dsn() -> String {
+    std::env::var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN").unwrap_or_else(|_| {
+        "postgresql+psycopg://airflow:airflow@localhost:15432/airflow".to_string()
+    })
+}
+
+fn stamp() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+}
+
+/// Password masked, as `airflow db migrate` prints it.
+pub fn mask_dsn(dsn: &str) -> String {
+    let Some((scheme, rest)) = dsn.split_once("://") else {
+        return dsn.to_string();
+    };
+    let Some((credentials, host)) = rest.split_once('@') else {
+        return dsn.to_string();
+    };
+    let user = credentials.split(':').next().unwrap_or(credentials);
+    format!("{scheme}://{user}:***@{host}")
+}
+
+/// The log lines `airflow db migrate` writes before doing the work. The reference run also
+/// printed a Python `py.warnings` line (starlette WSGI deprecation) that has no Rust counterpart;
+/// see ADR-026.
+pub fn migrate_banner(dsn: &str) -> String {
+    let url = mask_dsn(dsn);
+    let at = |loc: &str, event: &str, logger: &str| {
+        format!("{} [info     ] {event} [{logger}] loc={loc}\n", stamp())
+    };
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{} [info     ] Performing upgrade to the metadata database [airflow.cli.commands.db_command] loc=db_command.py:134 url={url}\n",
+        stamp()
+    ));
+    out.push_str(&at(
+        "migration.py:205",
+        "Context impl PostgresqlImpl.",
+        "alembic.runtime.migration",
+    ));
+    out.push_str(&at(
+        "migration.py:208",
+        "Will assume transactional DDL.",
+        "alembic.runtime.migration",
+    ));
+    out.push_str(&at(
+        "db.py:1237",
+        "Migrating the Airflow database",
+        "airflow.utils.db",
+    ));
+    for _ in 0..2 {
+        out.push_str(&at(
+            "migration.py:205",
+            "Context impl PostgresqlImpl.",
+            "alembic.runtime.migration",
+        ));
+        out.push_str(&at(
+            "migration.py:208",
+            "Will assume transactional DDL.",
+            "alembic.runtime.migration",
+        ));
+    }
+    out
+}
+
+pub fn migrate_done_line() -> String {
+    format!(
+        "{} [info     ] Database migration done!       [airflow.cli.commands.db_command] loc=db_command.py:152\n",
+        stamp()
+    )
+}
+
+pub fn database_url() -> String {
+    std::env::var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN")
+        .map(|dsn| normalize_dsn(&dsn))
+        .unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_string())
+}
+
+/// SQLAlchemy drivers carry a `+driver` suffix that libpq does not understand.
+pub fn normalize_dsn(dsn: &str) -> String {
+    match dsn.split_once("://") {
+        Some((scheme, rest))
+            if scheme.starts_with("postgresql") || scheme.starts_with("postgres") =>
+        {
+            format!("postgres://{rest}")
+        }
+        _ => dsn.to_string(),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Migrate {
+    Created,
+    AlreadyDone,
+}
+
+/// `airflow db migrate` on a fresh database: create the golden schema and stamp the heads.
+/// On a database that already has `alembic_version`, it does nothing (the original upgrades in
+/// place; we only need the create path today, and refuse nothing that already exists).
+pub async fn migrate(dsn: &str) -> Result<Migrate, sqlx::Error> {
+    let pool = sqlx::PgPool::connect_with(
+        dsn.parse::<sqlx::postgres::PgConnectOptions>()?
+            .statement_cache_capacity(0),
+    )
+    .await?;
+
+    let existing: Option<String> =
+        sqlx::query_scalar("select to_regclass('public.alembic_version')::text")
+            .fetch_one(&pool)
+            .await?;
+    if existing.is_some() {
+        let version: Option<String> =
+            sqlx::query_scalar("select version_num from alembic_version limit 1")
+                .fetch_optional(&pool)
+                .await?;
+        if version.is_some() {
+            // shortcut: any stamped database counts as done; the original upgrades between
+            // revisions. Upgrade path lands when a case needs it (ADR-026).
+            pool.close().await;
+            return Ok(Migrate::AlreadyDone);
+        }
+    }
+
+    // The reference runs the whole upgrade in one transaction ("Will assume transactional DDL");
+    // a half-written database would otherwise look stamped on the next attempt.
+    let mut tx = pool.begin().await?;
+    sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+    // The dump ends with `set_config('search_path', '', false)`; the stamp and the seed use
+    // unqualified names in places.
+    sqlx::query("set local search_path = public")
+        .execute(&mut *tx)
+        .await?;
+    seed_fab(&mut tx).await?;
+    sqlx::raw_sql(STAMP).execute(&mut *tx).await?;
+    tx.commit().await?;
+    pool.close().await;
+    Ok(Migrate::Created)
+}
+
+/// `COPY … FROM stdin` blocks are a client-side protocol, not SQL: each block goes through
+/// `copy_in_raw` and the sequences are moved past the explicit ids afterwards.
+async fn seed_fab(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), sqlx::Error> {
+    for block in FAB_SEED.split("\nCOPY public.").skip(1) {
+        let (header, data) = block.split_once('\n').unwrap_or((block, ""));
+        let data = match data.split_once("\n\\.") {
+            Some((data, _)) => format!("{data}\n"),
+            None => data.to_string(),
+        };
+        let mut copy = tx.copy_in_raw(&format!("COPY public.{header}")).await?;
+        copy.send(data.as_bytes()).await?;
+        copy.finish().await?;
+    }
+    for table in [
+        "ab_permission",
+        "ab_view_menu",
+        "ab_permission_view",
+        "ab_role",
+        "ab_permission_view_role",
+        "slot_pool",
+    ] {
+        sqlx::query(&format!(
+            "select setval('public.{table}_id_seq', (select max(id) from public.{table}))"
+        ))
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct MetaDatabase {
+    pub status: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SchedulerHealth {
+    pub status: &'static str,
+    pub latest_scheduler_heartbeat: Option<String>,
+    pub detailed_status: &'static str,
+    pub instances: Option<Vec<SchedulerInstance>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SchedulerInstance {
+    pub hostname: Option<String>,
+    pub latest_scheduler_heartbeat: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TriggererHealth {
+    pub status: &'static str,
+    pub latest_triggerer_heartbeat: Option<String>,
+    pub detailed_status: &'static str,
+    pub instances: Option<Vec<TriggererInstance>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TriggererInstance {
+    pub hostname: Option<String>,
+    pub latest_triggerer_heartbeat: Option<String>,
+    pub team_names: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DagProcessorHealth {
+    pub status: &'static str,
+    pub latest_dag_processor_heartbeat: Option<String>,
+    pub detailed_status: &'static str,
+    pub instances: Option<Vec<DagProcessorInstance>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DagProcessorInstance {
+    pub hostname: Option<String>,
+    pub latest_dag_processor_heartbeat: Option<String>,
+    pub bundle_names: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HealthResponse {
+    pub metadatabase: MetaDatabase,
+    pub scheduler: SchedulerHealth,
+    pub triggerer: TriggererHealth,
+    pub dag_processor: DagProcessorHealth,
+}
+
+static POOL: tokio::sync::OnceCell<PgPool> = tokio::sync::OnceCell::const_new();
+
+/// The shared pool, created on first use. `None` when the database cannot be reached.
+pub async fn pool() -> Option<&'static PgPool> {
+    POOL.get_or_try_init(|| async { PgPool::connect(&database_url()).await })
+        .await
+        .ok()
+}
+
+impl HealthResponse {
+    /// Body of `GET /api/v2/monitor/health`, fields in declaration order.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("HealthResponse always serialises")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct JobRow {
+    pub hostname: Option<String>,
+    pub state: Option<String>,
+    pub latest_heartbeat: Option<DateTime<Utc>>,
+    pub bundle_names: Option<serde_json::Value>,
+    pub team_names: Vec<String>,
+}
+
+impl JobRow {
+    fn is_alive(&self, threshold: f64) -> bool {
+        match (&self.state, self.latest_heartbeat) {
+            (Some(state), Some(heartbeat)) => {
+                state == "running"
+                    && (Utc::now() - heartbeat).num_milliseconds() as f64 / 1000.0 < threshold
+            }
+            _ => false,
+        }
+    }
+}
+
+fn threshold(job_type: &str) -> f64 {
+    let (section, key, default) = match job_type {
+        "SchedulerJob" => ("SCHEDULER", "SCHEDULER_HEALTH_CHECK_THRESHOLD", 30.0),
+        "TriggererJob" => ("TRIGGERER", "TRIGGERER_HEALTH_CHECK_THRESHOLD", 30.0),
+        "DagProcessorJob" => ("DAG_PROCESSOR", "HEALTH_CHECK_THRESHOLD", 30.0),
+        _ => {
+            return 10.0 * GRACE_MULTIPLIER;
+        }
+    };
+    std::env::var(format!("AIRFLOW__{section}__{key}"))
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Python's `datetime.isoformat()` on a UTC value: `+00:00`, microseconds when present.
+fn isoformat(value: Option<DateTime<Utc>>) -> Option<String> {
+    value.map(|dt| dt.to_rfc3339_opts(SecondsFormat::Micros, false))
+}
+
+async fn jobs(pool: &PgPool, job_type: &str) -> Result<Vec<JobRow>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"
+        select hostname, state, latest_heartbeat, bundle_names,
+               coalesce((select array_agg(team_name) from job_team jt where jt.job_id = job.id), '{}') as team_names
+        from job
+        where job_type = $1 and end_date is null
+        order by latest_heartbeat desc
+        "#,
+    )
+    .bind(job_type)
+    .fetch_all(pool)
+    .await?;
+
+    rows.iter()
+        .map(|row| {
+            Ok(JobRow {
+                hostname: row.try_get("hostname")?,
+                state: row.try_get("state")?,
+                latest_heartbeat: row.try_get("latest_heartbeat")?,
+                bundle_names: row.try_get("bundle_names")?,
+                team_names: row
+                    .try_get::<Vec<String>, _>("team_names")
+                    .unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+fn liveness(jobs: &[JobRow], threshold: f64) -> &'static str {
+    if jobs.iter().any(|job| job.is_alive(threshold)) {
+        "healthy"
+    } else {
+        "down"
+    }
+}
+
+fn legacy_status(jobs: &[JobRow], threshold: f64) -> &'static str {
+    if jobs.iter().any(|job| job.is_alive(threshold)) {
+        "healthy"
+    } else {
+        "unhealthy"
+    }
+}
+
+/// `[dag_processor] dag_bundle_config_list` names, empty when unreadable (liveness fallback).
+fn configured_bundles() -> Vec<String> {
+    let Ok(raw) = std::env::var("AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST") else {
+        return Vec::new();
+    };
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&raw)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| item.get("name")?.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn coverage(expected: &[String], covered: &[String]) -> &'static str {
+    let missing = expected.iter().any(|b| !covered.contains(b));
+    if !missing {
+        return "healthy";
+    }
+    if expected.iter().any(|b| covered.contains(b)) {
+        "degraded"
+    } else {
+        "down"
+    }
+}
+
+fn dag_processor_detailed(jobs: &[JobRow], threshold: f64) -> &'static str {
+    let expected = configured_bundles();
+    if expected.is_empty() {
+        return liveness(jobs, threshold);
+    }
+    let mut covered: Vec<String> = Vec::new();
+    for job in jobs.iter().filter(|job| job.is_alive(threshold)) {
+        match &job.bundle_names {
+            Some(serde_json::Value::Array(names)) => {
+                for name in names.iter().filter_map(|n| n.as_str()) {
+                    if expected.iter().any(|b| b == name) && !covered.iter().any(|c| c == name) {
+                        covered.push(name.to_owned());
+                    }
+                }
+            }
+            // A processor started without --bundle-name parses every configured bundle.
+            _ => return coverage(&expected, &expected),
+        }
+    }
+    coverage(&expected, &covered)
+}
+
+fn scheduler_section(jobs: Result<Vec<JobRow>, sqlx::Error>) -> SchedulerHealth {
+    let threshold = threshold("SchedulerJob");
+    match jobs {
+        Err(_) => SchedulerHealth {
+            status: "unhealthy",
+            latest_scheduler_heartbeat: None,
+            detailed_status: "down",
+            instances: None,
+        },
+        Ok(jobs) => {
+            let live: Vec<SchedulerInstance> = jobs
+                .iter()
+                .filter(|job| job.is_alive(threshold))
+                .map(|job| SchedulerInstance {
+                    hostname: job.hostname.clone(),
+                    latest_scheduler_heartbeat: isoformat(job.latest_heartbeat),
+                })
+                .collect();
+            SchedulerHealth {
+                status: legacy_status(&jobs, threshold),
+                latest_scheduler_heartbeat: jobs
+                    .first()
+                    .and_then(|job| isoformat(job.latest_heartbeat)),
+                detailed_status: liveness(&jobs, threshold),
+                instances: if live.is_empty() { None } else { Some(live) },
+            }
+        }
+    }
+}
+
+fn triggerer_section(jobs: Result<Vec<JobRow>, sqlx::Error>) -> TriggererHealth {
+    let threshold = threshold("TriggererJob");
+    match jobs {
+        Err(_) => TriggererHealth {
+            status: "unhealthy",
+            latest_triggerer_heartbeat: None,
+            detailed_status: "down",
+            instances: None,
+        },
+        Ok(jobs) => {
+            let live: Vec<TriggererInstance> = jobs
+                .iter()
+                .filter(|job| job.is_alive(threshold))
+                .map(|job| TriggererInstance {
+                    hostname: job.hostname.clone(),
+                    latest_triggerer_heartbeat: isoformat(job.latest_heartbeat),
+                    team_names: job.team_names.clone(),
+                })
+                .collect();
+            TriggererHealth {
+                status: legacy_status(&jobs, threshold),
+                latest_triggerer_heartbeat: jobs
+                    .first()
+                    .and_then(|job| isoformat(job.latest_heartbeat)),
+                // multi_team is off in this stack: any live triggerer serves every trigger.
+                detailed_status: liveness(&jobs, threshold),
+                instances: if live.is_empty() { None } else { Some(live) },
+            }
+        }
+    }
+}
+
+fn dag_processor_section(jobs: Result<Vec<JobRow>, sqlx::Error>) -> DagProcessorHealth {
+    let threshold = threshold("DagProcessorJob");
+    match jobs {
+        Err(_) => DagProcessorHealth {
+            status: "unhealthy",
+            latest_dag_processor_heartbeat: None,
+            detailed_status: "down",
+            instances: None,
+        },
+        Ok(jobs) => {
+            let live: Vec<DagProcessorInstance> = jobs
+                .iter()
+                .filter(|job| job.is_alive(threshold))
+                .map(|job| DagProcessorInstance {
+                    hostname: job.hostname.clone(),
+                    latest_dag_processor_heartbeat: isoformat(job.latest_heartbeat),
+                    bundle_names: job.bundle_names.clone(),
+                })
+                .collect();
+            DagProcessorHealth {
+                status: legacy_status(&jobs, threshold),
+                latest_dag_processor_heartbeat: jobs
+                    .first()
+                    .and_then(|job| isoformat(job.latest_heartbeat)),
+                detailed_status: dag_processor_detailed(&jobs, threshold),
+                instances: if live.is_empty() { None } else { Some(live) },
+            }
+        }
+    }
+}
+
+/// `None` means the database could not be reached: every component reports its error state.
+pub async fn health(pool: Option<&PgPool>) -> HealthResponse {
+    match pool {
+        None => HealthResponse {
+            metadatabase: MetaDatabase {
+                status: "unhealthy",
+            },
+            scheduler: scheduler_section(Err(sqlx::Error::PoolClosed)),
+            triggerer: triggerer_section(Err(sqlx::Error::PoolClosed)),
+            dag_processor: dag_processor_section(Err(sqlx::Error::PoolClosed)),
+        },
+        Some(pool) => {
+            let scheduler = jobs(pool, "SchedulerJob").await;
+            let triggerer = jobs(pool, "TriggererJob").await;
+            let dag_processor = jobs(pool, "DagProcessorJob").await;
+            let metadatabase = if scheduler.is_err() && triggerer.is_err() && dag_processor.is_err()
+            {
+                "unhealthy"
+            } else {
+                "healthy"
+            };
+            HealthResponse {
+                metadatabase: MetaDatabase {
+                    status: metadatabase,
+                },
+                scheduler: scheduler_section(scheduler),
+                triggerer: triggerer_section(triggerer),
+                dag_processor: dag_processor_section(dag_processor),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dsn_drops_the_sqlalchemy_driver() {
+        assert_eq!(
+            normalize_dsn("postgresql+psycopg://airflow:airflow@postgres/airflow"),
+            "postgres://airflow:airflow@postgres/airflow"
+        );
+        assert_eq!(normalize_dsn("postgres://a/b"), "postgres://a/b");
+        assert_eq!(normalize_dsn("sqlite:///x.db"), "sqlite:///x.db");
+    }
+
+    #[test]
+    fn isoformat_uses_python_shape() {
+        let dt: DateTime<Utc> = "2026-11-19T17:18:59.861139Z".parse().expect("parses");
+        assert_eq!(
+            isoformat(Some(dt)).as_deref(),
+            Some("2026-11-19T17:18:59.861139+00:00")
+        );
+        assert_eq!(isoformat(None), None);
+    }
+
+    #[test]
+    fn coverage_reports_healthy_degraded_and_down() {
+        let expected = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(coverage(&expected, &expected), "healthy");
+        assert_eq!(coverage(&expected, &["a".to_string()]), "degraded");
+        assert_eq!(coverage(&expected, &[]), "down");
+    }
+}

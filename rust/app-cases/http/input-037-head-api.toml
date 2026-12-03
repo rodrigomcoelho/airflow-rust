@@ -1,0 +1,10 @@
+[request]
+method = "HEAD"
+path = "/api/v2/version"
+
+[response]
+status = 405
+
+[response.headers]
+allow = "GET"
+content-type = "application/json"

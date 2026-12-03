@@ -1,0 +1,2420 @@
+[
+ {
+  "dag_id": "aggregate_regional_sales",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "uri": "file://incoming/sales/regional.csv",
+     "name": "regional_sales",
+     "extra": {},
+     "group": "asset",
+     "__type": "asset"
+    },
+    "batch_asset_events": false,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {
+      "mappers": [
+       {
+        "__var": {},
+        "__type": "airflow.partition_mappers.identity.IdentityMapper"
+       },
+       {
+        "__var": {
+         "timezone": "UTC",
+         "input_format": "%Y-%m-%dT%H:%M:%S",
+         "output_format": "%Y-%m-%d"
+        },
+        "__type": "airflow.partition_mappers.temporal.StartOfDayMapper"
+       }
+      ],
+      "delimiter": "|"
+     },
+     "__type": "airflow.partition_mappers.product.ProductMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset1_producer",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset2_producer",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_alias_example_alias_consumer",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "name": "example-alias",
+       "group": "asset",
+       "__type": "asset_alias"
+      }
+     ]
+    },
+    "batch_asset_events": false
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_alias_example_alias_consumer_with_no_taskflow",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "name": "example-alias-no-taskflow",
+       "group": "asset",
+       "__type": "asset_alias"
+      }
+     ]
+    },
+    "batch_asset_events": false
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_alias_example_alias_producer",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_alias_example_alias_producer_with_no_taskflow",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_consumes_1",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "s3://dag1/output_1.txt",
+       "name": "s3://dag1/output_1.txt",
+       "extra": {
+        "hi": "bye"
+       },
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": false
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_consumes_1_and_2",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "s3://dag1/output_1.txt",
+       "name": "s3://dag1/output_1.txt",
+       "extra": {
+        "hi": "bye"
+       },
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "uri": "s3://dag2/output_1.txt",
+       "name": "s3://dag2/output_1.txt",
+       "extra": {
+        "hi": "bye"
+       },
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": true
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_consumes_1_never_scheduled",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "s3://dag1/output_1.txt",
+       "name": "s3://dag1/output_1.txt",
+       "extra": {
+        "hi": "bye"
+       },
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "uri": "s3://unrelated/this-asset-doesnt-get-triggered",
+       "name": "s3://unrelated/this-asset-doesnt-get-triggered",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": true
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_consumes_unknown_never_scheduled",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "s3://unrelated/asset3.txt",
+       "name": "s3://unrelated/asset3.txt",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "uri": "s3://unrelated/asset_other_unknown.txt",
+       "name": "s3://unrelated/asset_other_unknown.txt",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": true
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_produces_1",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_produces_2",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_s3_bucket_consumer",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "s3://bucket/my-task",
+       "name": "s3://bucket/my-task",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": false
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_s3_bucket_consumer_with_no_taskflow",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "s3://bucket/my-task-with-no-taskflow",
+       "name": "s3://bucket/my-task-with-no-taskflow",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": false
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_s3_bucket_producer",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_s3_bucket_producer_with_no_taskflow",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_with_extra_by_context",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "0.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_with_extra_by_yield",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "0.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "asset_with_extra_from_classic_operator",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "0.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "canary",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1767225600.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "child_dag",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.OnceTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1640995200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "clean_and_combine_player_stats",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "file://incoming/player-stats/team_a.csv",
+       "name": "team_a_player_stats",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "uri": "file://incoming/player-stats/team_b.csv",
+       "name": "team_b_player_stats",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "uri": "file://incoming/player-stats/team_c.csv",
+       "name": "team_c_player_stats",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": true,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {
+      "timezone": "UTC",
+      "input_format": "%Y-%m-%dT%H:%M:%S",
+      "output_format": "%Y-%m-%dT%H"
+     },
+     "__type": "airflow.partition_mappers.temporal.StartOfHourMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "compute_player_odds",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "uri": "file://curated/player-stats/combined.csv",
+     "name": "combined_player_stats",
+     "extra": {},
+     "group": "asset",
+     "__type": "asset"
+    },
+    "batch_asset_events": false,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {},
+     "__type": "airflow.partition_mappers.identity.IdentityMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "conditional_asset_and_time_based_timetable",
+  "timetable": {
+   "__var": {
+    "timetable": {
+     "__var": {
+      "interval": 0.0,
+      "timezone": "UTC",
+      "expression": "0 1 * * 3",
+      "run_immediately": false
+     },
+     "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+    },
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "s3://dag1/output_1.txt",
+       "name": "s3://dag1/output_1.txt",
+       "extra": {
+        "hi": "bye"
+       },
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "uri": "s3://dag2/output_1.txt",
+       "name": "s3://dag2/output_1.txt",
+       "extra": {
+        "hi": "bye"
+       },
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": true
+   },
+   "__type": "airflow.timetables.assets.AssetOrTimeSchedule"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "consume_1_and_2_with_asset_expressions",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "s3://dag1/output_1.txt",
+       "name": "s3://dag1/output_1.txt",
+       "extra": {
+        "hi": "bye"
+       },
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "uri": "s3://dag2/output_1.txt",
+       "name": "s3://dag2/output_1.txt",
+       "extra": {
+        "hi": "bye"
+       },
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": true
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "consume_1_or_2_with_asset_expressions",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_any",
+     "objects": [
+      {
+       "uri": "s3://dag1/output_1.txt",
+       "name": "s3://dag1/output_1.txt",
+       "extra": {
+        "hi": "bye"
+       },
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "uri": "s3://dag2/output_1.txt",
+       "name": "s3://dag2/output_1.txt",
+       "extra": {
+        "hi": "bye"
+       },
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": false
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "consume_1_or_both_2_and_3_with_asset_expressions",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_any",
+     "objects": [
+      {
+       "uri": "s3://dag1/output_1.txt",
+       "name": "s3://dag1/output_1.txt",
+       "extra": {
+        "hi": "bye"
+       },
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "__type": "asset_all",
+       "objects": [
+        {
+         "uri": "s3://dag2/output_1.txt",
+         "name": "s3://dag2/output_1.txt",
+         "extra": {
+          "hi": "bye"
+         },
+         "group": "asset",
+         "__type": "asset"
+        },
+        {
+         "uri": "s3://dag3/output_3.txt",
+         "name": "s3://dag3/output_3.txt",
+         "extra": {
+          "hi": "bye"
+         },
+         "group": "asset",
+         "__type": "asset"
+        }
+       ]
+      }
+     ]
+    },
+    "batch_asset_events": true
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "consumes_asset_decorator",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_any",
+     "objects": [
+      {
+       "uri": "s3://bucket/asset1_producer",
+       "name": "asset1_producer",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "uri": "s3://bucket/object",
+       "name": "asset2_producer",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": false
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "daily_inference",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "uri": "file://artifacts/models/weekly.bin",
+     "name": "weekly_model_artifact",
+     "extra": {},
+     "group": "asset",
+     "__type": "asset"
+    },
+    "batch_asset_events": false,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {
+      "window": {
+       "__var": {
+        "direction": "forward"
+       },
+       "__type": "airflow.partition_mappers.window.WeekWindow"
+      },
+      "upstream_mapper": {
+       "__var": {
+        "timezone": "UTC",
+        "input_format": "%Y-%m-%dT%H:%M:%S",
+        "output_format": "%Y-%m-%d (W%V)"
+       },
+       "__type": "airflow.partition_mappers.temporal.StartOfWeekMapper"
+      },
+      "downstream_mapper": {
+       "__var": {
+        "timezone": "UTC",
+        "input_format": "%Y-%m-%dT%H:%M:%S",
+        "output_format": "%Y-%m-%d"
+       },
+       "__type": "airflow.partition_mappers.temporal.StartOfDayMapper"
+      },
+      "max_downstream_keys": 7
+     },
+     "__type": "airflow.partition_mappers.temporal.FanOutMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "daily_team_a_rollup",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "uri": "file://incoming/player-stats/team_a.csv",
+     "name": "team_a_player_stats",
+     "extra": {},
+     "group": "asset",
+     "__type": "asset"
+    },
+    "batch_asset_events": true,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {
+      "window": {
+       "__var": {
+        "direction": "forward"
+       },
+       "__type": "airflow.partition_mappers.window.DayWindow"
+      },
+      "wait_policy": {
+       "__var": {},
+       "__type": "airflow.partition_mappers.wait_policy.WaitForAll"
+      },
+      "upstream_mapper": {
+       "__var": {
+        "timezone": "UTC",
+        "input_format": "%Y-%m-%dT%H:%M:%S",
+        "output_format": "%Y-%m-%d"
+       },
+       "__type": "airflow.partition_mappers.temporal.StartOfDayMapper"
+      }
+     },
+     "__type": "airflow.partition_mappers.base.RollupMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_analytics",
+  "timetable": {
+   "__var": {
+    "delta": 14400.0,
+    "interval": 0.0
+   },
+   "__type": "airflow.timetables.trigger.DeltaTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_asset_state_store_consumer",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "s3://warehouse/orders/daily",
+       "name": "orders/daily",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      }
+     ]
+    },
+    "batch_asset_events": false
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1767225600.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_asset_state_store_producer",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1767225600.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_asset_with_watchers",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "example_asset",
+       "name": "example_asset",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset",
+       "watchers": [
+        {
+         "name": "test_asset_watcher",
+         "trigger": {
+          "kwargs": {
+           "filepath": "/tmp/test",
+           "poke_interval": 5.0
+          },
+          "classpath": "airflow.providers.standard.triggers.file.FileDeleteTrigger"
+         }
+        }
+       ]
+      },
+      {
+       "uri": "region_us_flag",
+       "name": "region_us_flag",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset",
+       "watchers": [
+        {
+         "name": "us_flag_watcher",
+         "trigger": {
+          "kwargs": {
+           "filename": "us.flag",
+           "directory": "/tmp/region-flags",
+           "poke_interval": 5.0
+          },
+          "classpath": "airflow.providers.standard.triggers.file.DirectoryFileDeleteTrigger"
+         }
+        }
+       ]
+      },
+      {
+       "uri": "region_eu_flag",
+       "name": "region_eu_flag",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset",
+       "watchers": [
+        {
+         "name": "eu_flag_watcher",
+         "trigger": {
+          "kwargs": {
+           "filename": "eu.flag",
+           "directory": "/tmp/region-flags",
+           "poke_interval": 5.0
+          },
+          "classpath": "airflow.providers.standard.triggers.file.DirectoryFileDeleteTrigger"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "batch_asset_events": true
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_bash_decorator",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1672531200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_bash_operator",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_branch_datetime_operator",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_branch_datetime_operator_2",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_branch_datetime_operator_3",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_branch_dop_operator_v3",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "*/1 * * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_branch_labels",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_branch_operator",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_branch_python_operator_decorator",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_complex",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_custom_weight",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_dag_decorator",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_deadline_alert",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1735689600.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_display_name",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_dynamic_task_mapping",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1646352000.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_dynamic_task_mapping_with_no_taskflow_operators",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1646352000.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_external_task",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.OnceTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1640995200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_external_task_marker_child",
+  "timetable": {
+   "__var": {
+    "delta": 1800.0,
+    "interval": 0.0
+   },
+   "__type": "airflow.timetables.trigger.DeltaTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_external_task_marker_parent",
+  "timetable": {
+   "__var": {
+    "delta": 1800.0,
+    "interval": 0.0
+   },
+   "__type": "airflow.timetables.trigger.DeltaTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_failed_dag",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.OnceTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_hitl_operator",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_kubernetes_executor",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_local_kubernetes_executor",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_measurement_correction_decorator",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1704067200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_measurement_correction_operator",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1704067200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_nested_branch_dag",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_params_trigger_ui",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1646352000.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_params_ui_tutorial",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1646352000.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_passing_params_via_test_command",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "*/1 * * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_python_decorator",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_python_operator",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_retry_policy",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_sensor_decorator",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_sensors",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_setup_teardown",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_setup_teardown_taskflow",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_short_circuit_decorator",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_short_circuit_operator",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_simplest_dag",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_skip_dag",
+  "timetable": {
+   "__var": {
+    "delta": 86400.0,
+    "interval": 0.0
+   },
+   "__type": "airflow.timetables.trigger.DeltaTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_task_group",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_task_group_decorator",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_task_group_mapping",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1646352000.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_task_mapping_second_order",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1646352000.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_task_state_store",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1767225600.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_task_state_store_async",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1767225600.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_task_state_store_mapped",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1767225600.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_time_delta_sensor_async",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_trigger_controller_dag",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.OnceTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_trigger_target_dag",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_weekday_branch_operator",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_workday_timetable",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.example_dags.plugins.workday.AfterWorkdayTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_xcom",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.OnceTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_xcom_args",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "example_xcom_args_with_operators",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "fixed_task_loop",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "ingest_regional_sales",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.PartitionedAtRuntime"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "ingest_region_stats",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.PartitionedAtRuntime"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "ingest_team_a_player_stats",
+  "timetable": {
+   "__var": {
+    "timezone": "UTC",
+    "expression": "0 * * * *",
+    "key_format": "%Y-%m-%dT%H:%M:%S",
+    "run_offset": null,
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronPartitionTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "latest_only",
+  "timetable": {
+   "__var": {
+    "delta": 14400.0,
+    "interval": 0.0
+   },
+   "__type": "airflow.timetables.trigger.DeltaTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "latest_only_with_trigger",
+  "timetable": {
+   "__var": {
+    "delta": 14400.0,
+    "interval": 0.0
+   },
+   "__type": "airflow.timetables.trigger.DeltaTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "live_region_player_stats",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.PartitionedAtRuntime"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "mapped_task_loop",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "monthly_team_a_rollup",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "uri": "s3://team-a/daily",
+     "name": "daily_team_a",
+     "extra": {},
+     "group": "asset",
+     "__type": "asset"
+    },
+    "batch_asset_events": true,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {
+      "window": {
+       "__var": {
+        "direction": "forward"
+       },
+       "__type": "airflow.partition_mappers.window.MonthWindow"
+      },
+      "wait_policy": {
+       "__var": {},
+       "__type": "airflow.partition_mappers.wait_policy.WaitForAll"
+      },
+      "upstream_mapper": {
+       "__var": {
+        "timezone": "UTC",
+        "input_format": "%Y-%m-%d",
+        "output_format": "%Y-%m"
+       },
+       "__type": "airflow.partition_mappers.temporal.StartOfMonthMapper"
+      }
+     },
+     "__type": "airflow.partition_mappers.base.RollupMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "multi_region_player_stats",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.PartitionedAtRuntime"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "partial_override_loop",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "player_odds_quality_check_wont_ever_to_trigger",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "file://curated/player-stats/combined.csv",
+       "name": "combined_player_stats",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "uri": "file://incoming/player-stats/team_a.csv",
+       "name": "team_a_player_stats",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "name": "team_b_player_stats",
+       "__type": "asset_ref"
+      }
+     ]
+    },
+    "batch_asset_events": true,
+    "partition_mapper_config": [
+     [
+      {
+       "uri": "file://curated/player-stats/combined.csv",
+       "name": "combined_player_stats",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "__var": {
+        "timezone": "UTC",
+        "input_format": "%Y-%m-%dT%H:%M:%S",
+        "output_format": "%Y"
+       },
+       "__type": "airflow.partition_mappers.temporal.StartOfYearMapper"
+      }
+     ],
+     [
+      {
+       "uri": "file://incoming/player-stats/team_a.csv",
+       "name": "team_a_player_stats",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset"
+      },
+      {
+       "__var": {
+        "timezone": "UTC",
+        "input_format": "%Y-%m-%dT%H:%M:%S",
+        "output_format": "%Y-%m-%dT%H"
+       },
+       "__type": "airflow.partition_mappers.temporal.StartOfHourMapper"
+      }
+     ],
+     [
+      {
+       "name": "team_b_player_stats",
+       "__type": "asset_ref"
+      },
+      {
+       "__var": {
+        "timezone": "UTC",
+        "input_format": "%Y-%m-%dT%H:%M:%S",
+        "output_format": "%Y-%m-%dT%H"
+       },
+       "__type": "airflow.partition_mappers.temporal.StartOfHourMapper"
+      }
+     ]
+    ],
+    "default_partition_mapper": {
+     "__var": {},
+     "__type": "airflow.partition_mappers.identity.IdentityMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "read_asset_event",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "0.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "read_asset_event_from_classic",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "0.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "refine_estimate",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "regional_stats_breakdown",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "uri": "file://incoming/player-stats/by-region.csv",
+     "name": "region_raw_stats",
+     "extra": {},
+     "group": "asset",
+     "__type": "asset"
+    },
+    "batch_asset_events": false,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {
+      "allowed_keys": [
+       "us",
+       "eu",
+       "apac"
+      ]
+     },
+     "__type": "airflow.partition_mappers.allowed_key.AllowedKeyMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "scatter_live_region_to_segments",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "name": "live_region_player_stats",
+     "__type": "asset_ref"
+    },
+    "batch_asset_events": false,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {
+      "window": {
+       "__var": {
+        "segments": [
+         "apac",
+         "eu",
+         "us"
+        ]
+       },
+       "__type": "airflow.partition_mappers.window.SegmentWindow"
+      },
+      "upstream_mapper": {
+       "__var": {},
+       "__type": "airflow.partition_mappers.identity.IdentityMapper"
+      },
+      "downstream_mapper": {
+       "__var": {},
+       "__type": "airflow.partition_mappers.identity.IdentityMapper"
+      }
+     },
+     "__type": "airflow.partition_mappers.temporal.FanOutMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "segment_region_stats_early_rollup",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "name": "multi_region_player_stats",
+     "__type": "asset_ref"
+    },
+    "batch_asset_events": true,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {
+      "window": {
+       "__var": {
+        "segments": [
+         "apac",
+         "eu",
+         "us"
+        ]
+       },
+       "__type": "airflow.partition_mappers.window.SegmentWindow"
+      },
+      "wait_policy": {
+       "__var": {
+        "n": 2
+       },
+       "__type": "airflow.partition_mappers.wait_policy.MinimumCount"
+      },
+      "upstream_mapper": {
+       "__var": {
+        "downstream_key": "all_regions"
+       },
+       "__type": "airflow.partition_mappers.fixed_key.FixedKeyMapper"
+      }
+     },
+     "__type": "airflow.partition_mappers.base.RollupMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "segment_region_stats_rollup",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "name": "multi_region_player_stats",
+     "__type": "asset_ref"
+    },
+    "batch_asset_events": true,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {
+      "window": {
+       "__var": {
+        "segments": [
+         "apac",
+         "eu",
+         "us"
+        ]
+       },
+       "__type": "airflow.partition_mappers.window.SegmentWindow"
+      },
+      "wait_policy": {
+       "__var": {},
+       "__type": "airflow.partition_mappers.wait_policy.WaitForAll"
+      },
+      "upstream_mapper": {
+       "__var": {
+        "downstream_key": "all_regions"
+       },
+       "__type": "airflow.partition_mappers.fixed_key.FixedKeyMapper"
+      }
+     },
+     "__type": "airflow.partition_mappers.base.RollupMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "summarize_live_region_stats",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "name": "live_region_player_stats",
+     "__type": "asset_ref"
+    },
+    "batch_asset_events": false,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {},
+     "__type": "airflow.partition_mappers.identity.IdentityMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "team_analytics_producer",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1704067200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "team_b_player_stats",
+  "timetable": {
+   "__var": {
+    "timezone": "UTC",
+    "expression": "15 * * * *",
+    "key_format": "%Y-%m-%dT%H:%M:%S",
+    "run_offset": null,
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronPartitionTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "team_c_player_stats",
+  "timetable": {
+   "__var": {
+    "timezone": "UTC",
+    "expression": "30 * * * *",
+    "key_format": "%Y-%m-%dT%H:%M:%S",
+    "run_offset": null,
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronPartitionTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "team_ml_consumer",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "__type": "asset_all",
+     "objects": [
+      {
+       "uri": "s3://data-lake/shared/output.csv",
+       "name": "shared_data",
+       "extra": {},
+       "group": "asset",
+       "__type": "asset",
+       "access_control": {
+        "allow_global": false,
+        "producer_teams": [
+         "team_analytics"
+        ]
+       }
+      }
+     ]
+    },
+    "batch_asset_events": false
+   },
+   "__type": "airflow.timetables.simple.AssetTriggeredTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1704067200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "trailing_week_inference",
+  "timetable": {
+   "__var": {
+    "asset_condition": {
+     "uri": "file://artifacts/models/weekly.bin",
+     "name": "weekly_model_artifact",
+     "extra": {},
+     "group": "asset",
+     "__type": "asset"
+    },
+    "batch_asset_events": false,
+    "partition_mapper_config": [],
+    "default_partition_mapper": {
+     "__var": {
+      "window": {
+       "__var": {
+        "direction": "backward"
+       },
+       "__type": "airflow.partition_mappers.window.WeekWindow"
+      },
+      "upstream_mapper": {
+       "__var": {
+        "timezone": "UTC",
+        "input_format": "%Y-%m-%dT%H:%M:%S",
+        "output_format": "%Y-%m-%d (W%V)"
+       },
+       "__type": "airflow.partition_mappers.temporal.StartOfWeekMapper"
+      },
+      "downstream_mapper": {
+       "__var": {
+        "timezone": "UTC",
+        "input_format": "%Y-%m-%dT%H:%M:%S",
+        "output_format": "%Y-%m-%d"
+       },
+       "__type": "airflow.partition_mappers.temporal.StartOfDayMapper"
+      }
+     },
+     "__type": "airflow.partition_mappers.temporal.FanOutMapper"
+    }
+   },
+   "__type": "airflow.timetables.simple.PartitionedAssetTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "train_weekly_model",
+  "timetable": {
+   "__var": {
+    "timezone": "UTC",
+    "expression": "0 0 * * 1",
+    "key_format": "%Y-%m-%dT%H:%M:%S",
+    "run_offset": null,
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronPartitionTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": null,
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "tutorial",
+  "timetable": {
+   "__var": {
+    "delta": 86400.0,
+    "interval": 0.0
+   },
+   "__type": "airflow.timetables.trigger.DeltaTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "tutorial_dag",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "tutorial_objectstorage",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "tutorial_taskflow_api",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "tutorial_taskflow_api_virtualenv",
+  "timetable": {
+   "__var": {},
+   "__type": "airflow.timetables.simple.NullTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ },
+ {
+  "dag_id": "tutorial_taskflow_templates",
+  "timetable": {
+   "__var": {
+    "interval": 0.0,
+    "timezone": "UTC",
+    "expression": "0 0 * * *",
+    "run_immediately": false
+   },
+   "__type": "airflow.timetables.trigger.CronTriggerTimetable"
+  },
+  "timezone": "UTC",
+  "start_date": "1609459200.0",
+  "end_date": null,
+  "catchup": false,
+  "schedule": null
+ }
+]

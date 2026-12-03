@@ -1,0 +1,681 @@
+//! `GET /dags/{dag_id}/dagRuns/{dag_run_id}/upstreamAssetEvents`.
+//!
+//! Sources: `core_api/routes/public/dag_run.py:275-320` (the join through `dagrun_asset_event`,
+//! order by event id, the 404), `core_api/services/public/assets.py:31-71` (the readable-Dag
+//! narrowing and the triggering flag) and `core_api/datamodels/assets.py:181-230` (field order).
+
+use chrono::{DateTime, TimeZone, Utc};
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+
+use crate::port::isoformat_z_opt;
+
+/// The event columns the serializer reads, shared by the per-run and the filtered list routes.
+const EVENT_COLUMNS: &str = r#"e.id, e.asset_id, a.uri, a.name, a."group", e.extra,
+       e.source_task_id, e.source_dag_id, e.source_run_id, e.source_map_index,
+       e.source_task_instance_id::text as source_task_instance_id, e.timestamp, e.partition_key"#;
+
+#[derive(Debug, Serialize)]
+pub struct DagRunRef {
+    pub run_id: String,
+    pub dag_id: String,
+    pub logical_date: Option<String>,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub state: String,
+    pub data_interval_start: Option<String>,
+    pub data_interval_end: Option<String>,
+    pub partition_key: Option<String>,
+    pub triggering: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetEvent {
+    pub id: i32,
+    pub asset_id: i32,
+    pub uri: Option<String>,
+    pub name: Option<String>,
+    pub group: Option<String>,
+    pub extra: Option<Value>,
+    pub source_task_id: Option<String>,
+    pub source_dag_id: Option<String>,
+    pub source_run_id: Option<String>,
+    pub source_map_index: i32,
+    pub source_task_instance_id: Option<String>,
+    pub created_dagruns: Vec<DagRunRef>,
+    pub timestamp: String,
+    pub partition_key: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Collection {
+    pub asset_events: Vec<AssetEvent>,
+    pub total_entries: i64,
+}
+
+impl Collection {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("AssetEventCollection always serialises")
+    }
+}
+
+pub fn missing_run(dag_id: &str, run_id: &str) -> String {
+    serde_json::json!({
+        "detail": format!("The DagRun with dag_id: `{dag_id}` and run_id: `{run_id}` was not found")
+    })
+    .to_string()
+}
+
+fn run_ref(row: &sqlx::postgres::PgRow, triggering: bool) -> Result<DagRunRef, sqlx::Error> {
+    Ok(DagRunRef {
+        run_id: row.try_get("run_id")?,
+        dag_id: row.try_get("dag_id")?,
+        logical_date: isoformat_z_opt(row.try_get("logical_date")?),
+        start_date: isoformat_z_opt(row.try_get("start_date")?),
+        end_date: isoformat_z_opt(row.try_get("end_date")?),
+        state: row
+            .try_get::<Option<String>, _>("state")?
+            .unwrap_or_default(),
+        data_interval_start: isoformat_z_opt(row.try_get("data_interval_start")?),
+        data_interval_end: isoformat_z_opt(row.try_get("data_interval_end")?),
+        partition_key: row.try_get("partition_key")?,
+        triggering,
+    })
+}
+
+/// The event that triggered each run of the given events' created runs: the most recent consumed
+/// event by `(timestamp, id)` (`common/db/assets.py:80-116`).
+async fn triggering_events(
+    pool: &PgPool,
+    run_ids: &[i32],
+) -> Result<std::collections::HashMap<i32, i32>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"
+        select d.dag_run_id, d.event_id
+          from dagrun_asset_event d
+          join asset_event e on e.id = d.event_id
+         where d.dag_run_id = any($1)
+           and not exists (
+               select 1 from dagrun_asset_event other
+                 join asset_event oe on oe.id = other.event_id
+                where other.dag_run_id = d.dag_run_id
+                  and (oe.timestamp, oe.id) > (e.timestamp, e.id)
+           )
+        "#,
+    )
+    .bind(run_ids)
+    .fetch_all(pool)
+    .await?;
+    let mut map = std::collections::HashMap::new();
+    for row in &rows {
+        map.insert(row.try_get("dag_run_id")?, row.try_get("event_id")?);
+    }
+    Ok(map)
+}
+
+pub async fn upstream_events(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+) -> Result<Option<Collection>, sqlx::Error> {
+    let run_pk: Option<i32> =
+        sqlx::query_scalar("select id from dag_run where dag_id = $1 and run_id = $2")
+            .bind(dag_id)
+            .bind(run_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some(run_pk) = run_pk else {
+        return Ok(None);
+    };
+    let rows = sqlx::query(&format!(
+        "select {EVENT_COLUMNS} from asset_event e \
+         join dagrun_asset_event d on d.event_id = e.id \
+         join asset a on a.id = e.asset_id \
+         where d.dag_run_id = $1 order by e.id"
+    ))
+    .bind(run_pk)
+    .fetch_all(pool)
+    .await?;
+    let asset_events = finish(pool, &rows).await?;
+    Ok(Some(Collection {
+        total_entries: asset_events.len() as i64,
+        asset_events,
+    }))
+}
+
+/// Serialize event rows: their created runs (ordered by PK) and the triggering flag.
+async fn finish(
+    pool: &PgPool,
+    rows: &[sqlx::postgres::PgRow],
+) -> Result<Vec<AssetEvent>, sqlx::Error> {
+    let mut created_pks: Vec<i32> = Vec::new();
+    let mut created_by_event: std::collections::HashMap<i32, Vec<sqlx::postgres::PgRow>> =
+        std::collections::HashMap::new();
+    for event in rows {
+        let event_id: i32 = event.try_get("id")?;
+        let runs = sqlx::query(
+            r#"
+            select dr.id, dr.dag_id, dr.run_id, dr.logical_date, dr.start_date, dr.end_date,
+                   dr.state, dr.data_interval_start, dr.data_interval_end, dr.partition_key
+              from dagrun_asset_event d
+              join dag_run dr on dr.id = d.dag_run_id
+             where d.event_id = $1
+             order by dr.id
+            "#,
+        )
+        .bind(event_id)
+        .fetch_all(pool)
+        .await?;
+        for run in &runs {
+            created_pks.push(run.try_get("id")?);
+        }
+        created_by_event.insert(event_id, runs);
+    }
+    created_pks.sort_unstable();
+    created_pks.dedup();
+    let triggering = triggering_events(pool, &created_pks).await?;
+    let mut asset_events = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: i32 = row.try_get("id")?;
+        let mut created_dagruns = Vec::new();
+        for created in created_by_event.get(&id).into_iter().flatten() {
+            let pk: i32 = created.try_get("id")?;
+            created_dagruns.push(run_ref(created, triggering.get(&pk) == Some(&id))?);
+        }
+        asset_events.push(AssetEvent {
+            id,
+            asset_id: row.try_get("asset_id")?,
+            uri: row.try_get("uri")?,
+            name: row.try_get("name")?,
+            group: row.try_get("group")?,
+            extra: row.try_get("extra")?,
+            source_task_id: row.try_get("source_task_id")?,
+            source_dag_id: row.try_get("source_dag_id")?,
+            source_run_id: row.try_get("source_run_id")?,
+            source_map_index: row.try_get("source_map_index")?,
+            source_task_instance_id: row.try_get("source_task_instance_id")?,
+            created_dagruns,
+            timestamp: isoformat_z_opt(row.try_get::<Option<DateTime<Utc>>, _>("timestamp")?)
+                .unwrap_or_default(),
+            partition_key: row.try_get("partition_key")?,
+        });
+    }
+    Ok(asset_events)
+}
+
+pub struct Params {
+    pub source_dag_id: Option<String>,
+    pub source_run_id: Option<String>,
+    pub source_task_id: Option<String>,
+    pub source_task_instance_id: Option<String>,
+    pub source_map_index: Option<i64>,
+    pub asset_id: Option<i64>,
+    pub partition_key: Option<String>,
+    pub name_pattern: Option<String>,
+    pub name_prefix_pattern: Option<String>,
+    pub extra: Vec<(String, String)>,
+    pub timestamp_gte: Option<DateTime<Utc>>,
+    pub timestamp_gt: Option<DateTime<Utc>>,
+    pub timestamp_lte: Option<DateTime<Utc>>,
+    pub timestamp_lt: Option<DateTime<Utc>>,
+    pub limit: i64,
+    pub offset: i64,
+    pub order: Vec<(String, bool)>,
+}
+
+pub struct QueryError {
+    pub status: u16,
+    pub body: String,
+}
+
+fn query_value(query: &str, name: &str) -> Option<String> {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (crate::port::percent_decode(key) == name).then(|| crate::port::percent_decode(value))
+        })
+        .next_back()
+}
+
+fn query_number(name: &str, value: &str) -> Result<i64, QueryError> {
+    let parsed = value.parse::<i128>().map_err(|_| QueryError {
+        status: 422,
+        body: serde_json::json!({
+            "detail": [{
+                "type": "int_parsing",
+                "loc": ["query", name],
+                "msg": "Input should be a valid integer, unable to parse string as an integer",
+                "input": value,
+            }]
+        })
+        .to_string(),
+    })?;
+    if parsed < 0 {
+        return Err(QueryError {
+            status: 422,
+            body: serde_json::json!({
+                "detail": [{
+                    "type": "greater_than_equal",
+                    "loc": ["query", name],
+                    "msg": "Input should be greater than or equal to 0",
+                    "input": value,
+                    "ctx": {"ge": 0},
+                }]
+            })
+            .to_string(),
+        });
+    }
+    Ok(parsed.min(i64::MAX as i128) as i64)
+}
+
+/// `FilterParam[int | None]`: any signed integer, no lower bound.
+fn query_int(name: &str, value: &str) -> Result<i64, QueryError> {
+    value.parse::<i64>().map_err(|_| QueryError {
+        status: 422,
+        body: serde_json::json!({
+            "detail": [{
+                "type": "int_parsing",
+                "loc": ["query", name],
+                "msg": "Input should be a valid integer, unable to parse string as an integer",
+                "input": value,
+            }]
+        })
+        .to_string(),
+    })
+}
+
+/// The UUID forms the reference's pydantic field accepts that this port answers natively (the
+/// canonical hyphenated form and 32 bare hex digits); any other form stays on the proxy.
+fn is_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let canonical = bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        });
+    canonical || (bytes.len() == 32 && bytes.iter().all(u8::is_ascii_hexdigit))
+}
+
+/// The datetime forms the reference's pydantic field accepts that this port answers natively; any
+/// other form stays on the proxy (`asset_events_supported`).
+fn parse_datetime(value: &str) -> Option<DateTime<Utc>> {
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
+        return Some(parsed.with_timezone(&Utc));
+    }
+    for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(value, format) {
+            return Some(Utc.from_utc_datetime(&naive));
+        }
+    }
+    None
+}
+
+fn query_datetime(name: &str, value: &str) -> Result<DateTime<Utc>, QueryError> {
+    parse_datetime(value).ok_or_else(|| QueryError {
+        status: 422,
+        body: serde_json::json!({
+            "detail": [{
+                "type": "datetime_parsing",
+                "loc": ["query", name],
+                "msg": "Input should be a valid datetime, input is too short",
+                "input": value,
+            }]
+        })
+        .to_string(),
+    })
+}
+
+/// `extra` is a repeated `key=value` pair (`common/parameters/filter.py:69-90`).
+fn query_extra(query: &str) -> Result<Vec<(String, String)>, QueryError> {
+    let mut pairs = Vec::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if crate::port::percent_decode(key) != "extra" {
+            continue;
+        }
+        let value = crate::port::percent_decode(value);
+        let Some((key, value)) = value.split_once('=') else {
+            return Err(QueryError {
+                status: 422,
+                body: serde_json::json!({
+                    "detail": format!(
+                        "Invalid extra parameter format: '{value}'. Expected 'key=value'."
+                    )
+                })
+                .to_string(),
+            });
+        };
+        pairs.push((key.to_string(), value.to_string()));
+    }
+    Ok(pairs)
+}
+
+const ORDER_FIELDS: [&str; 5] = [
+    "source_task_id",
+    "source_dag_id",
+    "source_run_id",
+    "source_map_index",
+    "timestamp",
+];
+
+/// The query parameters `GET /assets/events` answers natively (`routes/public/assets.py:298-345`).
+/// `partition_key_regexp_pattern` stays on the proxy: it runs under `[api] regexp_query_timeout`,
+/// which a single sqlx statement cannot set. Values pydantic would reject (UUID, datetime) also
+/// stay on the proxy so the reference's 422 body is the one returned.
+pub fn asset_events_supported(query: &str) -> bool {
+    const KEYS: [&str; 17] = [
+        "limit",
+        "offset",
+        "order_by",
+        "asset_id",
+        "source_dag_id",
+        "source_task_id",
+        "source_task_instance_id",
+        "source_run_id",
+        "source_map_index",
+        "partition_key",
+        "name_pattern",
+        "name_prefix_pattern",
+        "extra",
+        "timestamp_gte",
+        "timestamp_gt",
+        "timestamp_lte",
+        "timestamp_lt",
+    ];
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = crate::port::percent_decode(key);
+        if !KEYS.contains(&key.as_str()) {
+            return false;
+        }
+        let value = crate::port::percent_decode(value);
+        let parsed = match key.as_str() {
+            "source_task_instance_id" => is_uuid(&value),
+            "timestamp_gte" | "timestamp_gt" | "timestamp_lte" | "timestamp_lt" => {
+                parse_datetime(&value).is_some()
+            }
+            _ => true,
+        };
+        if !parsed {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn parse(query: &str) -> Result<Params, QueryError> {
+    let mut order = Vec::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if crate::port::percent_decode(key) == "order_by" {
+            for requested in crate::port::percent_decode(value).split(',') {
+                let requested = requested.trim();
+                let (name, descending) = match requested.strip_prefix('-') {
+                    Some(rest) => (rest, true),
+                    None => (requested, false),
+                };
+                if !ORDER_FIELDS.contains(&name) {
+                    return Err(QueryError {
+                        status: 400,
+                        body: serde_json::json!({
+                            "detail": format!(
+                                "Ordering with '{name}' is disallowed or the attribute does not exist on the model"
+                            )
+                        })
+                        .to_string(),
+                    });
+                }
+                order.push((name.to_string(), descending));
+            }
+        }
+    }
+    let limit = match query_value(query, "limit") {
+        Some(value) => query_number("limit", &value)?.min(100),
+        None => 50,
+    };
+    let offset = match query_value(query, "offset") {
+        Some(value) => query_number("offset", &value)?,
+        None => 0,
+    };
+    let source_task_instance_id = match query_value(query, "source_task_instance_id") {
+        Some(value) if is_uuid(&value) => Some(value),
+        Some(value) => {
+            return Err(QueryError {
+                status: 422,
+                body: serde_json::json!({
+                    "detail": [{
+                        "type": "uuid_parsing",
+                        "loc": ["query", "source_task_instance_id"],
+                        "msg": "Input should be a valid UUID",
+                        "input": value,
+                    }]
+                })
+                .to_string(),
+            });
+        }
+        None => None,
+    };
+    let datetime = |name: &str| match query_value(query, name) {
+        Some(value) => query_datetime(name, &value).map(Some),
+        None => Ok(None),
+    };
+    Ok(Params {
+        source_dag_id: query_value(query, "source_dag_id"),
+        source_run_id: query_value(query, "source_run_id"),
+        source_task_id: query_value(query, "source_task_id"),
+        source_task_instance_id,
+        source_map_index: match query_value(query, "source_map_index") {
+            Some(value) => Some(query_int("source_map_index", &value)?),
+            None => None,
+        },
+        asset_id: match query_value(query, "asset_id") {
+            Some(value) => Some(query_int("asset_id", &value)?),
+            None => None,
+        },
+        partition_key: query_value(query, "partition_key"),
+        name_pattern: query_value(query, "name_pattern"),
+        name_prefix_pattern: query_value(query, "name_prefix_pattern"),
+        extra: query_extra(query)?,
+        timestamp_gte: datetime("timestamp_gte")?,
+        timestamp_gt: datetime("timestamp_gt")?,
+        timestamp_lte: datetime("timestamp_lte")?,
+        timestamp_lt: datetime("timestamp_lt")?,
+        limit,
+        offset,
+        order,
+    })
+}
+
+fn order_clause(order: &[(String, bool)]) -> String {
+    let mut clauses: Vec<String> = if order.is_empty() {
+        vec!["e.timestamp asc".to_string()]
+    } else {
+        order
+            .iter()
+            .map(|(name, descending)| {
+                format!("e.{name} {}", if *descending { "desc" } else { "asc" })
+            })
+            .collect()
+    };
+    if !order.iter().any(|(name, _)| name == "id") {
+        let descending = order.first().is_some_and(|(_, descending)| *descending);
+        clauses.push(format!("e.id {}", if descending { "desc" } else { "asc" }));
+    }
+    clauses.join(", ")
+}
+
+/// `_SearchParam` (`common/parameters/search.py:160-192`): `|` splits into an OR of `ILIKE`
+/// substrings, and an exact `~` means "match everything".
+fn push_name_pattern(qb: &mut QueryBuilder<'_, Postgres>, value: &str) {
+    let value = if value == "~" { "%" } else { value };
+    let terms = or_terms(value);
+    if terms.is_empty() {
+        qb.push(" and a.name ILIKE ")
+            .push_bind(format!("%{value}%"));
+        return;
+    }
+    qb.push(" and (");
+    for (index, term) in terms.iter().enumerate() {
+        if index > 0 {
+            qb.push(" or ");
+        }
+        qb.push("a.name ILIKE ").push_bind(format!("%{term}%"));
+    }
+    qb.push(")");
+}
+
+fn or_terms(value: &str) -> Vec<String> {
+    if !value.contains('|') {
+        return Vec::new();
+    }
+    value
+        .split('|')
+        .map(str::trim)
+        .filter(|term| !term.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// `_PrefixPatternParam` (`common/parameters/search.py:34-152`): the trailing non-alphanumeric
+/// characters are dropped, the range is `>= lower` and `< bumped(lower)`, and `substr` narrows the
+/// widened range back. An exact `~` matches every non-null name.
+fn push_prefix_pattern(qb: &mut QueryBuilder<'_, Postgres>, value: &str) {
+    let value = if value == "~" { "" } else { value };
+    let terms = or_terms(value);
+    if terms.is_empty() {
+        qb.push(" and ");
+        push_prefix_clause(qb, value);
+        return;
+    }
+    qb.push(" and (");
+    for (index, term) in terms.iter().enumerate() {
+        if index > 0 {
+            qb.push(" or ");
+        }
+        push_prefix_clause(qb, term);
+    }
+    qb.push(")");
+}
+
+fn push_prefix_clause(qb: &mut QueryBuilder<'_, Postgres>, term: &str) {
+    let lower: String = term
+        .trim_end_matches(|character: char| !character.is_alphanumeric())
+        .to_string();
+    if lower.is_empty() {
+        qb.push("a.name is not null");
+        return;
+    }
+    qb.push("(a.name >= ").push_bind(lower.clone());
+    if let Some(upper) = prefix_upper(&lower) {
+        qb.push(" and a.name < ").push_bind(upper);
+    }
+    qb.push(" and substr(a.name, 1, ")
+        .push_bind(lower.chars().count() as i32)
+        .push(") = ")
+        .push_bind(lower)
+        .push(")");
+}
+
+/// `_prefix_range_upper`: bump the last alphanumeric character, dropping it while the bump leaves
+/// the alphanumeric range (`"a9"` yields `"b"`, `"z"` yields none).
+fn prefix_upper(term: &str) -> Option<String> {
+    let mut chars: Vec<char> = term.chars().collect();
+    loop {
+        let last = *chars.last()?;
+        let Some(bumped) = (last as u32).checked_add(1).and_then(char::from_u32) else {
+            chars.pop();
+            continue;
+        };
+        if !bumped.is_alphanumeric() {
+            chars.pop();
+            continue;
+        }
+        let mut out: String = chars[..chars.len() - 1].iter().collect();
+        out.push(bumped);
+        return Some(out);
+    }
+}
+
+fn push_filters(qb: &mut QueryBuilder<'_, Postgres>, params: &Params) {
+    if let Some(value) = &params.source_dag_id {
+        qb.push(" and e.source_dag_id = ").push_bind(value.clone());
+    }
+    if let Some(value) = &params.source_run_id {
+        qb.push(" and e.source_run_id = ").push_bind(value.clone());
+    }
+    if let Some(value) = &params.source_task_id {
+        qb.push(" and e.source_task_id = ").push_bind(value.clone());
+    }
+    if let Some(value) = &params.source_task_instance_id {
+        qb.push(" and e.source_task_instance_id = ")
+            .push_bind(value.clone())
+            .push("::uuid");
+    }
+    if let Some(value) = params.source_map_index {
+        qb.push(" and e.source_map_index = ").push_bind(value);
+    }
+    if let Some(value) = params.asset_id {
+        qb.push(" and e.asset_id = ").push_bind(value);
+    }
+    if let Some(value) = &params.partition_key {
+        qb.push(" and e.partition_key = ").push_bind(value.clone());
+    }
+    if let Some(value) = &params.name_pattern {
+        push_name_pattern(qb, value);
+    }
+    if let Some(value) = &params.name_prefix_pattern {
+        push_prefix_pattern(qb, value);
+    }
+    if !params.extra.is_empty() {
+        let map: serde_json::Map<String, Value> = params
+            .extra
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .collect();
+        qb.push(" and e.extra::jsonb @> ")
+            .push_bind(sqlx::types::Json(Value::Object(map)));
+    }
+    if let Some(value) = params.timestamp_gte {
+        qb.push(" and e.timestamp >= ").push_bind(value);
+    }
+    if let Some(value) = params.timestamp_gt {
+        qb.push(" and e.timestamp > ").push_bind(value);
+    }
+    if let Some(value) = params.timestamp_lte {
+        qb.push(" and e.timestamp <= ").push_bind(value);
+    }
+    if let Some(value) = params.timestamp_lt {
+        qb.push(" and e.timestamp < ").push_bind(value);
+    }
+}
+
+pub async fn asset_events(pool: &PgPool, params: &Params) -> Result<Collection, sqlx::Error> {
+    let mut count = QueryBuilder::new(
+        "select count(*) from asset_event e join asset a on a.id = e.asset_id where true",
+    );
+    push_filters(&mut count, params);
+    let total_entries: i64 = count.build_query_scalar().fetch_one(pool).await?;
+
+    let mut list = QueryBuilder::new(format!(
+        "select {EVENT_COLUMNS} from asset_event e join asset a on a.id = e.asset_id where true"
+    ));
+    push_filters(&mut list, params);
+    list.push(" order by ")
+        .push(order_clause(&params.order))
+        .push(" limit ")
+        .push_bind(params.limit)
+        .push(" offset ")
+        .push_bind(params.offset);
+    let rows = list.build().fetch_all(pool).await?;
+    let asset_events = finish(pool, &rows).await?;
+    Ok(Collection {
+        total_entries,
+        asset_events,
+    })
+}

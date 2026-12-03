@@ -1,0 +1,294 @@
+//! The `dag`/`import_error`/staleness writes the manager owns besides the per-document writes.
+
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::PgPool;
+
+/// `DagModelOperation.deactivate_deleted_dags` (`manager.py:1054-1079`): a file that no longer
+/// exists marks its DAGs stale instead of deleting them.
+pub async fn mark_stale(
+    pool: &PgPool,
+    bundle_name: &str,
+    live: &[String],
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        r#"
+        update dag set is_stale = true
+         where bundle_name = $1 and not is_stale
+           and relative_fileloc is not null and not (relative_fileloc = any($2))
+        returning dag_id
+        "#,
+    )
+    .bind(bundle_name)
+    .bind(live)
+    .fetch_all(pool)
+    .await
+}
+
+/// `clear_orphaned_import_errors` (`manager.py:1088-1108`) + `_update_import_errors`
+/// (`collection.py:386-478`): the errors of a file that parsed cleanly are removed.
+pub async fn clear_import_errors(
+    pool: &PgPool,
+    bundle_name: &str,
+    filename: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("delete from import_error where bundle_name = $1 and filename = $2")
+        .bind(bundle_name)
+        .bind(filename)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Persist one file's errors and flag the DAGs it declares (`collection.py:467-478`).
+pub async fn import_errors(
+    pool: &PgPool,
+    bundle_name: &str,
+    filename: &str,
+    errors: &[(String, String)],
+) -> sqlx::Result<()> {
+    if errors.is_empty() {
+        return clear_import_errors(pool, bundle_name, filename).await;
+    }
+    for (source_reference, stacktrace) in errors {
+        sqlx::query(
+            r#"
+            delete from import_error
+             where bundle_name = $1 and filename = $2 and source_reference is not distinct from $3
+            "#,
+        )
+        .bind(bundle_name)
+        .bind(filename)
+        .bind(source_reference)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"
+            insert into import_error (timestamp, filename, source_reference, bundle_name, stacktrace)
+            values (now(), $1, $2, $3, $4)
+            "#,
+        )
+        .bind(filename)
+        .bind(source_reference)
+        .bind(bundle_name)
+        .bind(stacktrace)
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(
+        "update dag set has_import_errors = true, is_stale = true where bundle_name = $1 and relative_fileloc = $2",
+    )
+    .bind(bundle_name)
+    .bind(filename)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NextRunRow {
+    pub dag_id: String,
+    pub next: Option<Value>,
+}
+
+/// `collection.py:833-835`: the columns `calculate_dagrun_date_fields` writes.
+pub async fn upsert_next_run(pool: &PgPool, row: &NextRunRow) -> sqlx::Result<()> {
+    let next = row.next.as_ref();
+    let field = |name: &str| -> Option<String> {
+        next.and_then(|value| value.get(name))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let date = |name: &str| -> sqlx::Result<Option<chrono::DateTime<chrono::Utc>>> {
+        match field(name) {
+            None => Ok(None),
+            Some(text) => text.parse().map(Some).map_err(|err| {
+                sqlx::Error::Decode(Box::new(std::io::Error::other(format!("{err}"))))
+            }),
+        }
+    };
+    sqlx::query(
+        r#"
+        update dag
+           set next_dagrun = $2, next_dagrun_data_interval_start = $3,
+               next_dagrun_data_interval_end = $4, next_dagrun_create_after = $5,
+               next_dagrun_partition_key = $6, next_dagrun_partition_date = $7
+         where dag_id = $1
+        "#,
+    )
+    .bind(&row.dag_id)
+    .bind(date("next_dagrun")?)
+    .bind(date("next_dagrun_data_interval_start")?)
+    .bind(date("next_dagrun_data_interval_end")?)
+    .bind(date("next_dagrun_create_after")?)
+    .bind(field("next_dagrun_partition_key"))
+    .bind(date("next_dagrun_partition_date")?)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// `_RunInfo.calculate` (`collection.py:121-206`) for one dag: the latest automated run, as the
+/// child's `next_run` expects it.
+pub async fn next_run_rows(pool: &PgPool) -> sqlx::Result<Vec<(String, Option<Value>)>> {
+    let rows = sqlx::query(
+        r#"
+        select d.dag_id,
+               (select json_build_object(
+                    'run_after', r.run_after, 'data_interval_start', r.data_interval_start,
+                    'data_interval_end', r.data_interval_end, 'logical_date', r.logical_date,
+                    'partition_key', r.partition_key, 'partition_date', r.partition_date)
+                  from dag_run r
+                 where r.dag_id = d.dag_id and r.run_type in ('scheduled', 'backfill')
+                 order by r.logical_date desc limit 1) as reference_run
+          from dag d
+         order by d.dag_id
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+    use sqlx::Row;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            (
+                row.get::<String, _>("dag_id"),
+                row.try_get::<Option<Value>, _>("reference_run")
+                    .unwrap_or(None),
+            )
+        })
+        .collect())
+}
+
+/// Warning types `update_dag_parsing_results_in_db` owns (`collection.py:616-621`).
+pub const WARNING_TYPES: [&str; 4] = [
+    "duplicate dag id",
+    "non-existent pool",
+    "runtime varying value",
+    "task group cycle",
+];
+
+/// `_update_dag_warnings` (`collection.py:351-384`): set-diff on `(dag_id, warning_type)` — the
+/// message of an existing type is refreshed, the others are dropped.
+pub async fn replace_warnings(
+    pool: &PgPool,
+    dag_id: &str,
+    warnings: &[(String, String)],
+) -> sqlx::Result<()> {
+    let types: Vec<&str> = warnings.iter().map(|(kind, _)| kind.as_str()).collect();
+    sqlx::query(
+        "delete from dag_warning where dag_id = $1 and warning_type = any($2) and not (warning_type = any($3))",
+    )
+    .bind(dag_id)
+    .bind(&WARNING_TYPES[..])
+    .bind(&types)
+    .execute(pool)
+    .await?;
+    for (kind, message) in warnings {
+        sqlx::query(
+            r#"
+            insert into dag_warning (dag_id, warning_type, message, timestamp)
+            values ($1, $2, $3, now())
+            on conflict (dag_id, warning_type) do update
+               set message = excluded.message, timestamp = excluded.timestamp
+            "#,
+        )
+        .bind(dag_id)
+        .bind(kind)
+        .bind(message)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// `_build_duplicate_dag_id_warnings` (`collection.py:314-357`): a dag_id registered from another
+/// file (or bundle) warns before this file overwrites it.
+pub async fn duplicate_warnings(
+    pool: &PgPool,
+    bundle_name: &str,
+    parsed: &[(String, String)],
+) -> sqlx::Result<Vec<(String, String)>> {
+    let mut warnings = Vec::new();
+    for (dag_id, relative_fileloc) in parsed {
+        let existing: Option<(String, Option<String>)> = sqlx::query_as(
+            "select bundle_name, relative_fileloc from dag where dag_id = $1 and not is_stale",
+        )
+        .bind(dag_id)
+        .fetch_optional(pool)
+        .await?;
+        let Some((existing_bundle, existing_file)) = existing else {
+            continue;
+        };
+        if existing_bundle == bundle_name
+            && existing_file.as_deref() == Some(relative_fileloc.as_str())
+        {
+            continue;
+        }
+        let message = format!(
+            "Also registered from '{}' (bundle: '{}'), which is now overwritten by this file. See the FAQ on duplicate dag_id warnings for details.",
+            existing_file.unwrap_or_default(),
+            existing_bundle
+        );
+        warnings.push((dag_id.clone(), message));
+    }
+    Ok(warnings)
+}
+
+/// `_claim_priority_files` (`manager.py:691-704`): claim the reparse requests of known bundles and
+/// delete them; a request for a bundle this processor does not own stays for its owner.
+pub async fn claim_priority_files(
+    pool: &PgPool,
+    bundle_names: &[String],
+) -> sqlx::Result<Vec<(String, String)>> {
+    sqlx::query_as(
+        "delete from dag_priority_parsing_request where bundle_name = any($1) \
+         returning bundle_name, relative_fileloc",
+    )
+    .bind(bundle_names)
+    .fetch_all(pool)
+    .await
+}
+
+/// One claimed `dag_processor` callback: the request class and its JSON payload, as stored by
+/// `DagProcessorCallback` (`models/callback.py:331-350`).
+pub struct CallbackRow {
+    pub bundle_name: String,
+    pub req_class: String,
+    pub req_data: String,
+}
+
+/// `_fetch_callbacks_from_db` (`manager.py:722-761`): claim the requests of known bundles by
+/// priority and delete them, leaving the rest for another processor. `data` is the FAB
+/// `ExtendedJSON` envelope (`{"__var": {...}, "__type": "dict"}`).
+pub async fn claim_callbacks(
+    pool: &PgPool,
+    bundle_names: &[String],
+    limit: i64,
+) -> sqlx::Result<Vec<CallbackRow>> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        r#"
+        delete from callback
+         where id in (
+               select id from callback
+                where type = 'dag_processor' and bundle_name = any($1)
+                order by priority_weight desc, created_at, id
+                limit $2
+                  for update skip locked
+         )
+        returning bundle_name, data #>> '{__var,req_class}', data #>> '{__var,req_data}'
+        "#,
+    )
+    .bind(bundle_names)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(bundle_name, req_class, req_data)| CallbackRow {
+            bundle_name,
+            req_class,
+            req_data,
+        })
+        .collect())
+}

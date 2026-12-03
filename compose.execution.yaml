@@ -1,0 +1,7 @@
+# Points the Python worker at the native Execution API on the host (E0/E6 harness).
+services:
+  airflow-worker:
+    environment:
+      AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://host.docker.internal:18093/execution/'
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

@@ -1,0 +1,4 @@
+pool         | slots | description  | include_deferred | team_name
+=============+=======+==============+==================+==========
+default_pool | 128   | Default pool | False            | None     
+                                                                  

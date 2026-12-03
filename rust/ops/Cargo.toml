@@ -1,0 +1,24 @@
+[package]
+name = "airflow-ops"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Import errors and event logs read from the metadata database"
+
+[lib]
+name = "airflow_ops"
+path = "src/lib.rs"
+
+[dependencies]
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+airflow-config = { path = "../config" }
+airflow-db = { path = "../db" }
+airflow-timetable = { path = "../timetable" }
+airflow-dags = { path = "../dags" }
+base64 = "0.22"
+hmac = "0.12"
+sha1 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }

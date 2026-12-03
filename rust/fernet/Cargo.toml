@@ -1,0 +1,19 @@
+[package]
+name = "airflow-fernet"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Fernet (AES-128-CBC + HMAC-SHA256) as Python's cryptography writes it"
+
+[lib]
+name = "airflow_fernet"
+path = "src/lib.rs"
+
+[dependencies]
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+cipher = { version = "0.4", features = ["alloc"] }
+base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"
+getrandom = "0.4"

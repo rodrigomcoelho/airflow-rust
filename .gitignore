@@ -1,0 +1,22 @@
+.opencode/
+reference/
+.venv/
+.env
+logs/
+__pycache__/
+*.pyc
+config/airflow.cfg
+dags/*.pyc
+rust/.dev-token
+rust/db/seed.sql
+**/app-cases/replay-report.md
+
+# Local tooling and generated analysis
+prompt.md
+**/rust-anything.json
+rust/analyze/
+rust/HANDOFF.md
+harness/dagproc/dag-rows.json
+
+# Rust build artifacts
+target/

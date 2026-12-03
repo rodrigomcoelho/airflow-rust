@@ -1,0 +1,4 @@
+bin.name = "run-original-cli"
+args = ["config", "get-value", "é", "does_not_exist"]
+status.code = 0
+fs.sandbox = true

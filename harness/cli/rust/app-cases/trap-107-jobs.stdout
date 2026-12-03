@@ -1,0 +1,10 @@
+Usage: airflow jobs [-h] COMMAND ...
+
+Manage jobs
+
+Positional Arguments:
+  COMMAND
+    check     Checks if job(s) are still alive
+
+Options:
+  -h, --help  show this help message and exit

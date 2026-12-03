@@ -1,0 +1,57 @@
+{
+ "captured": "canary dag, task bash, attempt 1, executed by the reference stack on 2026-11-20",
+ "source": "redis-cli monitor on the airflow-original redis while harness/canary/run.sh ran",
+ "outer": {
+  "body": "W1sie1widG9rZW5cIjpcImV5SmhiR2NpT2lKSVV6VXhNaUlzSW10cFpDSTZJbTV2ZEMxMWMyVmtJaXdpZEhsd0lqb2lTbGRVSW4wLmV5SnpkV0lpT2lJd01XRXhaamhtTXkxa1pUSTRMVGN4TmpNdE9ESmpaUzB6WVRjd1lUSmxZak5pTmpraUxDSnpZMjl3WlNJNkluZHZjbXRzYjJGa0lpd2lhblJwSWpvaU1EUXlPV0UxTWpNM056YzBOREJrTkdFMVlUVTJNMkprWWpCaFpESmhPR0lpTENKcGMzTWlPaUpoYVhKbWJHOTNJaXdpWVhWa0lqb2lkWEp1T21GcGNtWnNiM2N1WVhCaFkyaGxMbTl5WnpwMFlYTnJJaXdpYm1KbUlqb3hOemsxTVRjNE1EazBMQ0psZUhBaU9qRTNPVFV4TnpnMk9UUXNJbWxoZENJNk1UYzVOVEUzT0RBNU5IMC4wOW9PN1d1bXdRdzB1V2oxcDRoYkdGcFNNdXNZY1VwaEpUVExhVzFQVjhwa2VRUzRvUlVxNGlTaTNwT29qcm9IQUVJdk1pb2ROSmM0VTRCNG54OVZLUVwiLFwiZGFnX3JlbF9wYXRoXCI6XCJjYW5hcnkucHlcIixcImJ1bmRsZV9pbmZvXCI6e1wibmFtZVwiOlwiZGFncy1mb2xkZXJcIixcInZlcnNpb25cIjpudWxsLFwidmVyc2lvbl9kYXRhXCI6bnVsbH0sXCJsb2dfcGF0aFwiOlwiZGFnX2lkPWNhbmFyeS9ydW5faWQ9Y2FuYXJ5X21hbnVhbF8xL3Rhc2tfaWQ9YmFzaC9hdHRlbXB0PTEubG9nXCIsXCJ0aVwiOntcImlkXCI6XCIwMWExZjhmMy1kZTI4LTcxNjMtODJjZS0zYTcwYTJlYjNiNjlcIixcInRhc2tfaWRcIjpcImJhc2hcIixcImRhZ19pZFwiOlwiY2FuYXJ5XCIsXCJydW5faWRcIjpcImNhbmFyeV9tYW51YWxfMVwiLFwidHJ5X251bWJlclwiOjEsXCJkYWdfdmVyc2lvbl9pZFwiOlwiMDFhMWY1MjktMTIzZi03M2YwLWE4Y2QtOWY5M2FlMzhlZmNiXCIsXCJtYXBfaW5kZXhcIjotMSxcImhvc3RuYW1lXCI6XCJcIixcImNvbnRleHRfY2FycmllclwiOntcInRyYWNlcGFyZW50XCI6XCIwMC0yNDQ5Yjc2OTEyODhhYTQ1YjQ4NjM5MTFmN2JlZmI1Zi1mOGM1NjVhNzM4ZWU2Yzg0LTAwXCJ9LFwicXVldWVcIjpcImRlZmF1bHRcIixcInBvb2xfc2xvdHNcIjoxLFwicHJpb3JpdHlfd2VpZ2h0XCI6NX0sXCJzZW50cnlfaW50ZWdyYXRpb25cIjpcInNlbnRyeV9zZGsuaW50ZWdyYXRpb25zLmNlbGVyeS5DZWxlcnlJbnRlZ3JhdGlvblwiLFwidHlwZVwiOlwiRXhlY3V0ZVRhc2tcIn0iXSwge30sIHsiY2FsbGJhY2tzIjogbnVsbCwgImVycmJhY2tzIjogbnVsbCwgImNoYWluIjogbnVsbCwgImNob3JkIjogbnVsbH1d",
+  "content-encoding": "utf-8",
+  "content-type": "application/json",
+  "headers": {
+   "lang": "py",
+   "task": "execute_workload",
+   "id": "0769a300-858b-4564-ad42-80f392e9152f",
+   "shadow": null,
+   "eta": null,
+   "expires": null,
+   "group": null,
+   "group_index": null,
+   "retries": 0,
+   "timelimit": [
+    null,
+    null
+   ],
+   "root_id": "0769a300-858b-4564-ad42-80f392e9152f",
+   "parent_id": null,
+   "argsrepr": "('{\"token\":\"eyJhbGciOiJIUzUxMiIsImtpZCI6Im5vdC11c2VkIiwidHlwIjoiSldUIn0.eyJzdWIiOiIwMWExZjhmMy1kZTI4LTcxNjMtODJjZS0zYTcwYTJlYjNiNjkiLCJzY29wZSI6Indvcmtsb2FkIiwianRpIjoiMDQyOWE1MjM3Nzc0NDBkNGE1YTU2M2JkYjBhZDJhOGIiLCJpc3MiOiJhaXJmbG93IiwiYXVkIjoidXJuOmFpcmZsb3cuYXBhY2hlLm9yZzp0YXNrIiwibmJmIjoxNzk1MTc4MDk0LCJleHAiOjE3OTUxNzg2OTQsImlhdCI6MTc5NTE3ODA5NH0.09oO7WumwQw0uWj1p4hbGFpSMusYcUphJTTLaW1PV8pkeQS4oRUq4iSi3pOojroHAEIvMiodNJc4U4B4nx9VKQ\",\"dag_rel_path\":\"canary.py\",\"bundle_info\":{\"name\":\"dags-folder\",\"version\":null,\"version_data\":null},\"log_path\":\"dag_id=canary/run_id=canary_manual_1/task_id=bash/attempt=1.log\",\"ti\":{\"id\":\"01a1f8f3-de28-7163-82ce-3a70a2eb3b69\",\"task_id\":\"bash\",\"dag_id\":\"canary\",\"run_id\":\"canary_manual_1\",\"try_number\":1,\"dag_version_id\":\"01a1f529-123f-73f0-a8cd-9f93ae38efcb\",\"map_index\":-1,\"hostname\":\"\",\"context_carrier\":{\"traceparent\":\"00-2449b7691288aa45b4863911f7befb5f-f8c565a738ee6c84-00\"},\"queue\":\"default\",\"pool_slots\":1,\"priority_weight\":5},\"sentry_integration\":\"sentry_sdk.integrations.celer...', ...",
+   "kwargsrepr": "{}",
+   "origin": "gen7@991477e8d8aa",
+   "ignore_result": false,
+   "replaced_task_nesting": 0,
+   "stamped_headers": null,
+   "stamps": {}
+  },
+  "properties": {
+   "correlation_id": "0769a300-858b-4564-ad42-80f392e9152f",
+   "reply_to": "bdd40ddc-ba4b-3d44-a726-90e817a0cce6",
+   "delivery_mode": 2,
+   "delivery_info": {
+    "exchange": "",
+    "routing_key": "default"
+   },
+   "priority": 0,
+   "body_encoding": "base64",
+   "delivery_tag": "a83c91ac-b611-4df1-9b79-bbcf9d583282"
+  }
+ },
+ "message": [
+  [
+   "{\"token\":\"eyJhbGciOiJIUzUxMiIsImtpZCI6Im5vdC11c2VkIiwidHlwIjoiSldUIn0.eyJzdWIiOiIwMWExZjhmMy1kZTI4LTcxNjMtODJjZS0zYTcwYTJlYjNiNjkiLCJzY29wZSI6Indvcmtsb2FkIiwianRpIjoiMDQyOWE1MjM3Nzc0NDBkNGE1YTU2M2JkYjBhZDJhOGIiLCJpc3MiOiJhaXJmbG93IiwiYXVkIjoidXJuOmFpcmZsb3cuYXBhY2hlLm9yZzp0YXNrIiwibmJmIjoxNzk1MTc4MDk0LCJleHAiOjE3OTUxNzg2OTQsImlhdCI6MTc5NTE3ODA5NH0.09oO7WumwQw0uWj1p4hbGFpSMusYcUphJTTLaW1PV8pkeQS4oRUq4iSi3pOojroHAEIvMiodNJc4U4B4nx9VKQ\",\"dag_rel_path\":\"canary.py\",\"bundle_info\":{\"name\":\"dags-folder\",\"version\":null,\"version_data\":null},\"log_path\":\"dag_id=canary/run_id=canary_manual_1/task_id=bash/attempt=1.log\",\"ti\":{\"id\":\"01a1f8f3-de28-7163-82ce-3a70a2eb3b69\",\"task_id\":\"bash\",\"dag_id\":\"canary\",\"run_id\":\"canary_manual_1\",\"try_number\":1,\"dag_version_id\":\"01a1f529-123f-73f0-a8cd-9f93ae38efcb\",\"map_index\":-1,\"hostname\":\"\",\"context_carrier\":{\"traceparent\":\"00-2449b7691288aa45b4863911f7befb5f-f8c565a738ee6c84-00\"},\"queue\":\"default\",\"pool_slots\":1,\"priority_weight\":5},\"sentry_integration\":\"sentry_sdk.integrations.celery.CeleryIntegration\",\"type\":\"ExecuteTask\"}"
+  ],
+  {},
+  {
+   "callbacks": null,
+   "errbacks": null,
+   "chain": null,
+   "chord": null
+  }
+ ]
+}

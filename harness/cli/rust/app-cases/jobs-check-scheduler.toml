@@ -1,0 +1,4 @@
+bin.name = "run-original-cli"
+args = ["jobs", "check", "--job-type", "SchedulerJob"]
+status.code = 0
+fs.sandbox = true

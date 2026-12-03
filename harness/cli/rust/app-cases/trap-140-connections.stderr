@@ -1,0 +1,2 @@
+
+airflow connections command error: argument COMMAND: invalid choice: 'a\xa0b' (choose from 'add', 'create-default-connections', 'delete', 'export', 'get', 'import', 'list', 'test'), see help above.

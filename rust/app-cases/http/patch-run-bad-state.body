@@ -1,0 +1,1 @@
+{"detail":[{"type":"enum","loc":["body","state"],"msg":"Input should be 'queued', 'success' or 'failed'","input":"nope","ctx":{"expected":"'queued', 'success' or 'failed'"}}]}

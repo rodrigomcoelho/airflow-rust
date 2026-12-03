@@ -1,0 +1,21 @@
+[package]
+name = "airflow-fab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "FAB password verification and the /auth/token login"
+
+[lib]
+name = "airflow_fab"
+path = "src/lib.rs"
+
+[dependencies]
+airflow-config = { path = "../config" }
+airflow-db = { path = "../db" }
+getrandom = "0.4"
+hex = "0.4"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+scrypt = { version = "0.11", default-features = false }
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }

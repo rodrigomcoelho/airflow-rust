@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# `GET .../taskInstances/{task}/listMapped`: the expansion rows with their public map index and
+# rendered map index, ordering/pagination, the two 404s and the shapes the unit proxies.
+set -euo pipefail
+exec < /dev/null
+cd "$(dirname "$0")/../.."
+
+MODE="${1:-original}"
+COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
+BASE="http://localhost:8080"
+if [ "$MODE" = "--rust" ]; then
+  pkill -f "run-original-stack" 2>/dev/null || true
+  (PORT=18080 sh scripts/run-rust-server.sh > /tmp/list-mapped-front.log 2>&1 &)
+  for _ in $(seq 1 90); do
+    code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
+    [ "$code" = "200" ] && break
+    sleep 2
+  done
+  [ "$code" = "200" ] || { echo "the front door did not become healthy" >&2; exit 1; }
+  BASE="http://localhost:18080"
+fi
+cleanup() { pkill -f "run-original-stack" 2>/dev/null || true; }
+trap cleanup EXIT
+
+sh scripts/db-reset.sh >/dev/null
+REST="$(cat rust/.dev-token)"
+psql_q "update dag set is_paused=false where dag_id='example_task_state_store_mapped'" >/dev/null
+# Run creation goes through the reference api-server: the mapped expansion is the scheduler's job
+# and this harness proves the read route, not our manual-run writer.
+curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
+  -d '{"dag_run_id":"mapped_1","logical_date":"2026-11-19T00:00:00Z"}' \
+  'http://localhost:8080/api/v2/dags/example_task_state_store_mapped/dagRuns'
+for _ in $(seq 1 120); do
+  [ "$(psql_q "select count(*) from task_instance where run_id='mapped_1' and task_id='process_table' and state='success'")" -ge 3 ] && break
+  sleep 2
+done
+[ "$(psql_q "select count(*) from task_instance where run_id='mapped_1' and task_id='process_table' and state='success'")" -ge 3 ] || {
+  echo "the mapped task did not expand and finish" >&2; exit 1; }
+psql_q "update task_instance set start_date='2026-11-19T00:00:01Z', end_date='2026-11-19T00:00:02Z',
+               duration=1.0, queued_dttm='2026-11-19T00:00:00.5Z',
+               scheduled_dttm='2026-11-19T00:00:00.4Z', pid=123, hostname='worker-host',
+               unixname='default'
+         where dag_id='example_task_state_store_mapped' and run_id='mapped_1'" >/dev/null
+psql_q "update dag_run set run_after='2026-11-19T00:00:00.000001Z'
+         where dag_id='example_task_state_store_mapped' and run_id='mapped_1'" >/dev/null
+psql_q "update dag_version set created_at='2026-11-19T00:00:00Z'
+         where dag_id='example_task_state_store_mapped'" >/dev/null
+
+TI='/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/process_table'
+hit() {
+  printf '### %s\n' "$1"
+  curl -sS -o /tmp/list-mapped-body.json -w 'status=%{http_code}\n' \
+    -H "Authorization: Bearer $REST" "$BASE$1"
+  sed -E 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<uuid>/g' \
+    /tmp/list-mapped-body.json
+  echo
+}
+
+{
+  hit "$TI/listMapped"
+  hit "$TI/listMapped?limit=1&offset=1"
+  hit "$TI/listMapped?order_by=-map_index"
+  hit "$TI/listMapped?order_by=rendered_map_index"
+  hit "$TI/listMapped?state=success"
+  hit "$TI/listMapped?map_index=1"
+  hit "$TI/listMapped?region_id=00000000-0000-0000-0000-000000000000&region_index=1"
+  hit "$TI/listMapped?order_by=nope"
+  hit "$TI/listMapped?limit=-1"
+  hit '/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/get_tables/listMapped'
+  hit '/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/nope/listMapped'
+} > /tmp/list-mapped-out.txt
+cat /tmp/list-mapped-out.txt

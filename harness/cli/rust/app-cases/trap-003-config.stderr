@@ -1,0 +1,2 @@
+
+airflow config command error: argument COMMAND: invalid choice: '日本語' (choose from 'get-value', 'lint', 'list', 'update'), see help above.

@@ -1,0 +1,1 @@
+{"detail":[{"type":"value_error","loc":["body"],"msg":"Value error, Either both data_interval_start and data_interval_end must be provided or both must be None","input":{"dag_run_id":"api_write_4","logical_date":null,"data_interval_start":"[..]"},"ctx":{"error":{}}}]}

@@ -1,0 +1,194 @@
+//! FAB authorization: the `(action, resource)` set of a user's roles and the DAG checks.
+//!
+//! Sources: `fab_auth_manager.py:456-514` (`is_authorized_dag`), `:786-805`
+//! (`_is_authorized`), `:832-848` (list DAGs), `:851-875` (method/action and access-entity
+//! resources), `airflow/security/permissions.py:34-70` (resource names).
+
+use std::collections::HashSet;
+
+use sqlx::Row;
+
+/// `DagAccessEntity` members we serve, with their FAB resource types (`_MAP_...:131-147`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entity {
+    None,
+    AuditLog,
+    Code,
+    Dependencies,
+    HitlDetail,
+    Run,
+    Task,
+    TaskInstance,
+    TaskLogs,
+    Version,
+    Warning,
+    Xcom,
+}
+
+impl Entity {
+    fn resources(self) -> &'static [&'static str] {
+        match self {
+            Entity::None => &[],
+            Entity::AuditLog => &["Audit Logs"],
+            Entity::Code => &["DAG Code"],
+            Entity::Dependencies => &["DAG Dependencies"],
+            Entity::HitlDetail => &["HITL Detail"],
+            Entity::Run => &["DAG Runs"],
+            // TASK was historically the task-instance resource (`:136-142`).
+            Entity::Task => &["Task Instances"],
+            Entity::TaskInstance => &["DAG Runs", "Task Instances"],
+            Entity::TaskLogs => &["Task Logs"],
+            Entity::Version => &["DAG Versions"],
+            Entity::Warning => &["DAG Warnings"],
+            Entity::Xcom => &["XComs"],
+        }
+    }
+}
+
+/// `_MAP_METHOD_NAME_TO_FAB_ACTION_NAME` (`fab/www/utils.py:40-47`).
+pub fn action(method: &str) -> &'static str {
+    match method {
+        "POST" => "can_create",
+        "PUT" | "PATCH" => "can_edit",
+        "DELETE" => "can_delete",
+        _ => "can_read",
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Permissions {
+    allowed: HashSet<(String, String)>,
+}
+
+impl Permissions {
+    pub async fn load(user_id: &str) -> Result<Self, String> {
+        let Ok(id) = user_id.parse::<i32>() else {
+            return Ok(Permissions::default());
+        };
+        let pool = airflow_db::pool()
+            .await
+            .ok_or_else(|| "database unavailable".to_string())?;
+        let rows = sqlx::query(
+            r#"
+            select p.name as action, vm.name as resource
+              from ab_user_role ur
+              join ab_permission_view_role pvr on pvr.role_id = ur.role_id
+              join ab_permission_view pv on pv.id = pvr.permission_view_id
+              join ab_permission p on p.id = pv.permission_id
+              join ab_view_menu vm on vm.id = pv.view_menu_id
+             where ur.user_id = $1
+            "#,
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let mut allowed = HashSet::with_capacity(rows.len());
+        for row in &rows {
+            allowed.insert((
+                row.try_get::<String, _>("action")
+                    .map_err(|err| err.to_string())?,
+                row.try_get::<String, _>("resource")
+                    .map_err(|err| err.to_string())?,
+            ));
+        }
+        Ok(Permissions { allowed })
+    }
+
+    pub fn has(&self, action: &str, resource: &str) -> bool {
+        self.allowed
+            .contains(&(action.to_string(), resource.to_string()))
+    }
+
+    fn has_read_on_any_dag(&self) -> bool {
+        self.allowed.iter().any(|(action, resource)| {
+            action == "can_read" && resource.starts_with("DAG:")
+        })
+    }
+}
+
+/// `is_authorized_dag` (`:456-514`).
+pub fn authorize_dag(
+    permissions: &Permissions,
+    method: &str,
+    dag_id: Option<&str>,
+    entity: Entity,
+) -> bool {
+    let act = action(method);
+    if entity != Entity::None {
+        let entity_ok = entity.resources().iter().all(|resource| permissions.has(act, resource));
+        if entity == Entity::Run
+            && let Some(dag_id) = dag_id
+        {
+            let deprecated = permissions.has(act, &format!("DAG Run:{dag_id}"));
+            if !(deprecated || entity_ok) {
+                return false;
+            }
+        } else if !entity_ok {
+            return false;
+        }
+    }
+    if method == "GET" && dag_id.is_none() {
+        // `_is_authorized_list_dags`: the global `DAGs` read or any per-DAG read.
+        return permissions.has("can_read", "DAGs") || permissions.has_read_on_any_dag();
+    }
+    if entity == Entity::None {
+        return dag_object(permissions, method, dag_id);
+    }
+    let dag_method = if method == "GET" { "GET" } else { "PUT" };
+    match dag_id {
+        Some(dag_id) => dag_object(permissions, dag_method, Some(dag_id)),
+        None => true,
+    }
+}
+
+fn dag_object(permissions: &Permissions, method: &str, dag_id: Option<&str>) -> bool {
+    let act = action(method);
+    if permissions.has(act, "DAGs") {
+        return true;
+    }
+    match dag_id {
+        Some(dag_id) => permissions.has(act, &format!("DAG:{dag_id}")),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn perms(items: &[(&str, &str)]) -> Permissions {
+        Permissions {
+            allowed: items
+                .iter()
+                .map(|(action, resource)| (action.to_string(), resource.to_string()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn viewer_reads_a_dag_but_cannot_edit_it() {
+        let viewer = perms(&[("can_read", "DAGs"), ("can_read", "DAG Runs"), ("can_read", "Task Instances")]);
+        assert!(authorize_dag(&viewer, "GET", Some("canary"), Entity::None));
+        assert!(!authorize_dag(&viewer, "PATCH", Some("canary"), Entity::None));
+        assert!(authorize_dag(&viewer, "GET", Some("canary"), Entity::Run));
+        assert!(!authorize_dag(&viewer, "POST", Some("canary"), Entity::Run));
+    }
+
+    #[test]
+    fn per_dag_grant_does_not_leak_to_another_dag() {
+        let limited = perms(&[("can_read", "DAG:canary"), ("can_read", "DAGs")]);
+        assert!(authorize_dag(&limited, "GET", Some("other"), Entity::None));
+        let only_canary = perms(&[("can_read", "DAG:canary")]);
+        assert!(authorize_dag(&only_canary, "GET", Some("canary"), Entity::None));
+        assert!(!authorize_dag(&only_canary, "GET", Some("other"), Entity::None));
+        assert!(authorize_dag(&only_canary, "GET", None, Entity::None), "any DAG read lists DAGs");
+    }
+
+    #[test]
+    fn xcom_and_warning_need_their_entity() {
+        let reader = perms(&[("can_read", "DAGs"), ("can_read", "XComs")]);
+        assert!(authorize_dag(&reader, "GET", Some("canary"), Entity::Xcom));
+        assert!(!authorize_dag(&reader, "GET", Some("canary"), Entity::Warning));
+    }
+}

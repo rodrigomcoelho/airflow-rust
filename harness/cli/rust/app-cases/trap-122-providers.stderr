@@ -1,0 +1,2 @@
+
+airflow providers command error: argument COMMAND: invalid choice: '👍🏽 thumbs' (choose from 'auth-managers', 'behaviours', 'configs', 'executors', 'get', 'hooks', 'lazy-loaded', 'links', 'list', 'logging', 'notifications', 'queues', 'secrets', 'triggers', 'widgets'), see help above.

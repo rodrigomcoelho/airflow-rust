@@ -1,0 +1,1092 @@
+//! `PATCH /execution/task-instances/{id}/run` — the worker's first call for a task.
+//!
+//! Sources: `execution_api/routes/task_instances.py:135-433` (state checks, update, RUNNING log,
+//! `TIRunContext`, `Refreshed-API-Token`), the datamodels in
+//! `execution_api/datamodels/taskinstance.py:262-570` (payload and context field order), and
+//! `execution_api/security.py:145-360` (audience, scopes, `ti:self`).
+//!
+//! Scope: the payload/context of a queued, unmapped Python task. Regions/loops, mapped expansion,
+//! stub tasks and HITL are refused (501) instead of guessed.
+
+use chrono::{DateTime, Utc};
+use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sqlx::{PgPool, Row};
+
+/// `TIEnterRunningPayload` (`datamodels/taskinstance.py:262-275`), `extra="forbid"`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunPayload {
+    pub state: String,
+    pub hostname: String,
+    pub unixname: String,
+    pub pid: i32,
+    pub start_date: Option<DateTime<Utc>>,
+}
+
+/// `TIRunContext` (`datamodels/taskinstance.py:495-570`) plus the refreshed execution token.
+pub struct RunContext {
+    pub body: String,
+    pub refresh: Option<String>,
+}
+
+/// The refreshed execution token (`scope=execution`) the worker swaps in after `/run`.
+pub struct Refresh {
+    pub secret: String,
+    pub issuer: Option<String>,
+    pub audience: String,
+    pub ttl_secs: i64,
+}
+
+#[derive(Debug)]
+pub enum ExecutionError {
+    NotFound(Value),
+    Conflict(Value),
+    Forbidden(String),
+    Gone(Value),
+    BadRequest(String),
+    /// A 400 whose `detail` is a `{reason, message}` object (the executing routes' shape).
+    Refused(Value),
+    Unprocessable(String),
+    NotPorted(String),
+    Internal(String),
+    Database(sqlx::Error),
+}
+
+impl ExecutionError {
+    pub fn status(&self) -> u16 {
+        match self {
+            ExecutionError::NotFound(_) => 404,
+            ExecutionError::Conflict(_) => 409,
+            ExecutionError::Forbidden(_) => 403,
+            ExecutionError::Gone(_) => 410,
+            ExecutionError::BadRequest(_) | ExecutionError::Refused(_) => 400,
+            ExecutionError::Unprocessable(_) => 422,
+            ExecutionError::NotPorted(_) => 501,
+            ExecutionError::Internal(_) => 500,
+            ExecutionError::Database(_) => 500,
+        }
+    }
+
+    pub fn body(&self) -> String {
+        match self {
+            ExecutionError::NotFound(detail)
+            | ExecutionError::Conflict(detail)
+            | ExecutionError::Gone(detail)
+            | ExecutionError::Refused(detail) => json!({ "detail": detail }).to_string(),
+            // FastAPI's unhandled-error body names nothing (`starlette`'s 500 handler).
+            ExecutionError::Internal(message) => {
+                eprintln!("airflow-execution: {message}");
+                json!({ "detail": "Internal Server Error" }).to_string()
+            }
+            ExecutionError::Forbidden(message)
+            | ExecutionError::BadRequest(message)
+            | ExecutionError::Unprocessable(message)
+            | ExecutionError::NotPorted(message) => json!({ "detail": message }).to_string(),
+            ExecutionError::Database(err) => json!({ "detail": err.to_string() }).to_string(),
+        }
+    }
+}
+
+impl From<sqlx::Error> for ExecutionError {
+    fn from(err: sqlx::Error) -> Self {
+        ExecutionError::Database(err)
+    }
+}
+
+/// `UtcDateTime` (`api_fastapi/common/types.py`): six fraction digits when the microsecond is
+/// non-zero, none when it is zero — the reference never trims a trailing zero.
+pub(crate) fn isoformat_utc(value: Option<DateTime<Utc>>) -> Value {
+    match value {
+        None => Value::Null,
+        Some(datetime) => {
+            let base = datetime.format("%Y-%m-%dT%H:%M:%S").to_string();
+            let micros = datetime.timestamp_subsec_micros();
+            if micros == 0 {
+                Value::String(format!("{base}Z"))
+            } else {
+                Value::String(format!("{base}.{micros:06}Z"))
+            }
+        }
+    }
+}
+
+/// `utils/types.py`: the enum *value* for `run_type`/`state`.
+pub(crate) fn enum_value(raw: &str) -> String {
+    match raw {
+        "BACKFILL_JOB" => "backfill".to_string(),
+        other => other.to_lowercase(),
+    }
+}
+
+pub(crate) fn dag_run_json(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
+    let run_type: String = row.try_get("run_type")?;
+    let state: Option<String> = row.try_get("run_state")?;
+    Ok(json!({
+        "dag_id": row.try_get::<String, _>("dag_id")?,
+        "run_id": row.try_get::<String, _>("run_id")?,
+        "logical_date": isoformat_utc(row.try_get("logical_date")?),
+        "data_interval_start": isoformat_utc(row.try_get("data_interval_start")?),
+        "data_interval_end": isoformat_utc(row.try_get("data_interval_end")?),
+        "run_after": isoformat_utc(row.try_get("run_after")?),
+        "start_date": isoformat_utc(row.try_get("dr_start_date")?),
+        "end_date": isoformat_utc(row.try_get("dr_end_date")?),
+        "clear_number": row.try_get::<i32, _>("clear_number")?,
+        "run_type": enum_value(&run_type),
+        "state": match state {
+            Some(state) => Value::String(enum_value(&state)),
+            None => Value::Null,
+        },
+        "conf": row.try_get::<Option<Value>, _>("conf")?.unwrap_or_else(|| json!({})),
+        "triggering_user_name": row.try_get::<Option<String>, _>("triggering_user_name")?,
+        "consumed_asset_events": [],
+        "partition_key": row.try_get::<Option<String>, _>("partition_key")?,
+        "partition_date": isoformat_utc(row.try_get("partition_date")?),
+        "note": row.try_get::<Option<String>, _>("note")?,
+        "team_name": Value::Null,
+    }))
+}
+
+fn python_json(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let fields: Vec<String> = map
+                .iter()
+                .map(|(key, value)| {
+                    format!(
+                        "{}: {}",
+                        serde_json::to_string(key).unwrap_or_default(),
+                        python_json(value)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// `issue_execution_token`: same signer, `scope=execution`, `exp=now+ttl`.
+pub fn execution_token(sub: &str, refresh: &Refresh, now: i64) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct Claims<'a> {
+        sub: &'a str,
+        scope: &'a str,
+        jti: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        iss: Option<&'a str>,
+        aud: &'a str,
+        nbf: i64,
+        exp: i64,
+        iat: i64,
+    }
+    let claims = Claims {
+        sub,
+        scope: "execution",
+        jti: uuid::Uuid::new_v4().simple().to_string(),
+        iss: refresh.issuer.as_deref(),
+        aud: &refresh.audience,
+        nbf: now,
+        exp: now + refresh.ttl_secs,
+        iat: now,
+    };
+    let mut header = Header::new(Algorithm::HS512);
+    header.kid = Some("not-used".into());
+    encode(
+        &header,
+        &claims,
+        &EncodingKey::from_secret(refresh.secret.as_bytes()),
+    )
+    .map_err(|err| err.to_string())
+}
+
+pub async fn run_task_instance(
+    pool: &PgPool,
+    id: &str,
+    scope: &str,
+    payload: &RunPayload,
+    refresh: Option<&Refresh>,
+) -> Result<RunContext, ExecutionError> {
+    if scope != "workload" && scope != "execution" {
+        return Err(ExecutionError::Forbidden(format!(
+            "Scope '{scope}' is not allowed for this endpoint"
+        )));
+    }
+    if payload.state != "running" {
+        return Err(ExecutionError::BadRequest(format!(
+            "Invalid state: {}",
+            payload.state
+        )));
+    }
+    let ti_id = uuid::Uuid::parse_str(id).map_err(|_| {
+        ExecutionError::NotFound(
+            json!({ "reason": "not_found", "message": "Task Instance not found" }),
+        )
+    })?;
+
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        r#"
+        select ti.state, ti.dag_id, ti.run_id, ti.task_id, ti.region_id, ti.region_index,
+               ti.try_number, ti.max_tries, ti.start_date as ti_start_date, ti.next_method, ti.next_kwargs,
+               ti.hostname, ti.unixname, ti.pid, ti.dag_version_id, ti.is_stub,
+               dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
+               dr.start_date as dr_start_date, dr.end_date as dr_end_date,
+               dr.clear_number, dr.run_type, dr.state as run_state, dr.conf,
+               dr.triggering_user_name, dr.partition_key, dr.partition_date,
+               (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note,
+               d.owners
+        from task_instance ti
+        join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+        join dag d on d.dag_id = ti.dag_id
+        where ti.id = $1
+        for update of ti
+        "#,
+    )
+    .bind(ti_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Err(ExecutionError::NotFound(json!({
+            "reason": "not_found",
+            "message": "Task Instance not found",
+        })));
+    };
+    let region_id: uuid::Uuid = row.try_get("region_id")?;
+    if region_id != uuid::Uuid::nil() {
+        return Err(ExecutionError::NotPorted(
+            "regional task instances are not ported".to_string(),
+        ));
+    }
+    if row.try_get::<Option<bool>, _>("is_stub")?.unwrap_or(false) {
+        return Err(ExecutionError::NotPorted(
+            "stub tasks are not ported".to_string(),
+        ));
+    }
+
+    let previous_state: Option<String> = row.try_get("state")?;
+    let hostname: String = row.try_get("hostname")?;
+    let unixname: String = row.try_get("unixname")?;
+    let pid: Option<i32> = row.try_get("pid")?;
+    let resuming = row.try_get::<Option<Value>, _>("next_kwargs")?.is_some();
+
+    let same_client =
+        hostname == payload.hostname && unixname == payload.unixname && pid == Some(payload.pid);
+    if previous_state.as_deref() == Some("restarting") && !same_client {
+        return Err(ExecutionError::Conflict(json!({
+            "reason": "running_elsewhere",
+            "previous_state": "restarting",
+        })));
+    }
+    let duplicate = previous_state.as_deref() == Some("running") && same_client;
+    if !duplicate && previous_state.as_deref() != Some("queued") {
+        return Err(ExecutionError::Conflict(json!({
+            "reason": "invalid_state",
+            "message": "TI was not in a state where it could be marked as running",
+            "previous_state": previous_state,
+        })));
+    }
+
+    let start_date = if resuming { None } else { payload.start_date };
+    sqlx::query(
+        r#"
+        update task_instance
+           set state = 'running', hostname = $2, unixname = $3, pid = $4,
+               start_date = $5, end_date = null, last_heartbeat_at = now(),
+               retry_delay_override = null, retry_at = null, retry_reason = null
+         where id = $1
+        "#,
+    )
+    .bind(ti_id)
+    .bind(&payload.hostname)
+    .bind(&payload.unixname)
+    .bind(payload.pid)
+    .bind(start_date)
+    .execute(&mut *tx)
+    .await?;
+
+    if !duplicate {
+        let logical_date: Option<DateTime<Utc>> = row.try_get("logical_date")?;
+        let owners: Option<String> = row.try_get("owners")?;
+        let extra = if payload.hostname.is_empty() {
+            Value::Null
+        } else {
+            Value::String(python_json(&json!({ "host_name": payload.hostname })))
+        };
+        sqlx::query(
+            r#"
+            insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
+                             try_number, logical_date, owner, extra)
+            values (now(), 'running', $1, $2, $3, $4, $5, $6, $7, $8, $9)
+            "#,
+        )
+        .bind(ti_id)
+        .bind(row.try_get::<String, _>("task_id")?)
+        .bind(row.try_get::<String, _>("dag_id")?)
+        .bind(row.try_get::<String, _>("run_id")?)
+        .bind(row.try_get::<i32, _>("region_index")?)
+        .bind(row.try_get::<i32, _>("try_number")?)
+        .bind(logical_date)
+        .bind(owners)
+        .bind(extra.as_str())
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    // `xcom_keys_to_clear` is skipped when resuming from a trigger.
+    let next_method: Option<String> = row.try_get("next_method")?;
+    let xcom_keys: Vec<String> = if next_method.is_some() {
+        Vec::new()
+    } else {
+        sqlx::query_scalar("select key from xcom_v2 where task_instance_id = $1")
+            .bind(ti_id)
+            .fetch_all(&mut *tx)
+            .await?
+    };
+    let (reschedule_count, first_reschedule): (i64, Option<DateTime<Utc>>) =
+        sqlx::query_as("select count(*), min(start_date) from task_reschedule where ti_id = $1")
+            .bind(ti_id)
+            .fetch_one(&mut *tx)
+            .await?;
+
+    let dag_run = dag_run_json(&row)?;
+    let try_number: i32 = row.try_get("try_number")?;
+    let max_tries: i32 = row.try_get("max_tries")?;
+    let should_retry = previous_state.as_deref() == Some("restarting")
+        || (max_tries != 0 && try_number <= max_tries);
+
+    let mut context = Map::new();
+    context.insert("dag_run".into(), dag_run);
+    context.insert("task_reschedule_count".into(), json!(reschedule_count));
+    if first_reschedule.is_some() {
+        context.insert(
+            "first_task_reschedule_start_date".into(),
+            isoformat_utc(first_reschedule),
+        );
+    }
+    context.insert("max_tries".into(), json!(max_tries));
+    context.insert("variables".into(), json!([]));
+    context.insert("connections".into(), json!([]));
+    if next_method.is_some() {
+        context.insert("next_method".into(), json!(next_method));
+        context.insert(
+            "next_kwargs".into(),
+            row.try_get::<Option<Value>, _>("next_kwargs")?
+                .unwrap_or(Value::Null),
+        );
+    }
+    context.insert("xcom_keys_to_clear".into(), json!(xcom_keys));
+    context.insert("should_retry".into(), json!(should_retry));
+    if next_method.is_some() {
+        context.insert(
+            "start_date".into(),
+            isoformat_utc(row.try_get("ti_start_date")?),
+        );
+    }
+    context.insert("multi_team".into(), json!(false));
+
+    tx.commit().await?;
+
+    let refresh = match (scope, refresh) {
+        ("workload", Some(refresh)) => {
+            let now = Utc::now().timestamp();
+            execution_token(&ti_id.to_string(), refresh, now).ok()
+        }
+        _ => None,
+    };
+    Ok(RunContext {
+        body: Value::Object(context).to_string(),
+        refresh,
+    })
+}
+
+/// Outcome of `PATCH /task-instances/{id}/state`: 204, or 200 for a duplicate state.
+pub struct StateOutcome {
+    pub duplicate: bool,
+}
+
+/// `PATCH /execution/task-instances/{id}/state` for the canary's four transitions.
+///
+/// Sources: `execution_api/routes/task_instances.py:895-1000` (terminal/retry/deferred), the
+/// duration SQL at `models/taskinstance.py:3481-3487`, the retry archive/successor at
+/// `models/taskinstance.py:1773-1812` and the duplicate/invalid guards at `:605-631`.
+pub async fn update_state(
+    pool: &PgPool,
+    id: &str,
+    scope: &str,
+    body: &Value,
+) -> Result<StateOutcome, ExecutionError> {
+    // Only `/run` opts into workload tokens (`task_instances.py:138`).
+    if scope != "execution" {
+        return Err(ExecutionError::Forbidden(format!(
+            "Scope '{scope}' is not allowed for this endpoint"
+        )));
+    }
+    let Some(state) = body.get("state").and_then(Value::as_str) else {
+        return Err(ExecutionError::BadRequest("state is required".to_string()));
+    };
+    let ti_id = uuid::Uuid::parse_str(id).map_err(|_| {
+        ExecutionError::NotFound(
+            json!({ "reason": "not_found", "message": "Task Instance not found" }),
+        )
+    })?;
+
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        r#"
+        select ti.state, ti.working_set, ti.dag_id, ti.run_id, ti.task_id,
+               ti.region_index, ti.try_number, ti.max_tries, ti.hostname, ti.start_date,
+               ti.next_method, ti.next_kwargs, ti.dag_version_id, ti.context_carrier,
+               dr.logical_date, d.owners
+        from task_instance ti
+        join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+        join dag d on d.dag_id = ti.dag_id
+        where ti.id = $1
+        for update of ti
+        "#,
+    )
+    .bind(ti_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Err(ExecutionError::NotFound(json!({
+            "reason": "not_found",
+            "message": "Task Instance not found",
+        })));
+    };
+    if !row
+        .try_get::<Option<bool>, _>("working_set")?
+        .unwrap_or(false)
+    {
+        return Err(ExecutionError::NotFound(json!({
+            "reason": "not_found",
+            "message": "Task Instance not found",
+        })));
+    }
+    let previous_state: Option<String> = row.try_get("state")?;
+    if previous_state.as_deref() == Some(state) {
+        tx.commit().await?;
+        return Ok(StateOutcome { duplicate: true });
+    }
+    if previous_state.as_deref() != Some("running") {
+        return Err(ExecutionError::Conflict(json!({
+            "reason": "invalid_state",
+            "message": "TI was not in the running state so it cannot be updated",
+            "previous_state": previous_state,
+        })));
+    }
+
+    let end_date = body
+        .get("end_date")
+        .and_then(|value| serde_json::from_value::<DateTime<Utc>>(value.clone()).ok());
+    let rendered_map_index = body.get("rendered_map_index").and_then(Value::as_str);
+    let retry_reason = body
+        .get("retry_reason")
+        .and_then(Value::as_str)
+        .map(|reason| reason.chars().take(500).collect::<String>());
+    let hostname: Option<String> = row.try_get("hostname")?;
+
+    match state {
+        "success" | "failed" | "up_for_retry" => {
+            let Some(end_date) = end_date else {
+                return Err(ExecutionError::BadRequest(
+                    "end_date is required".to_string(),
+                ));
+            };
+            sqlx::query(
+                r#"
+                update task_instance
+                   set state = $2, end_date = $3,
+                       duration = case when start_date is not null
+                                       then extract(epoch from ($3::timestamptz - start_date))
+                                       else duration end,
+                       retry_delay_override = coalesce($4, retry_delay_override),
+                       retry_reason = coalesce($5, retry_reason),
+                       next_method = null, next_kwargs = null,
+                       rendered_map_index = coalesce($6, rendered_map_index)
+                 where id = $1
+                "#,
+            )
+            .bind(ti_id)
+            .bind(state)
+            .bind(end_date)
+            .bind(body.get("retry_delay_seconds").and_then(Value::as_f64))
+            .bind(&retry_reason)
+            .bind(rendered_map_index)
+            .execute(&mut *tx)
+            .await?;
+
+            if state == "up_for_retry" {
+                successor(&mut tx, ti_id).await?;
+            }
+        }
+        "awaiting_input" => {
+            // `TIAwaitingInputStatePayload` (`datamodels/taskinstance.py:209-228`): park with the
+            // human deadline; the Core API response or the scheduler sweep resumes it.
+            let next_method = body
+                .get("next_method")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ExecutionError::BadRequest("next_method is required".to_string()))?;
+            let next_kwargs = body
+                .get("next_kwargs")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let timeout = body.get("timeout").and_then(iso_duration_seconds);
+            sqlx::query(
+                r#"
+                update task_instance
+                   set state = 'awaiting_input', trigger_id = null,
+                       next_method = $2, next_kwargs = $3,
+                       trigger_timeout = case when $4::double precision is null then null
+                                              else now() + make_interval(secs => $4) end
+                 where id = $1
+                "#,
+            )
+            .bind(ti_id)
+            .bind(next_method)
+            .bind(&next_kwargs)
+            .bind(timeout)
+            .execute(&mut *tx)
+            .await?;
+        }
+        "up_for_reschedule" => {
+            // `TIRescheduleStatePayload` (`datamodels/taskinstance.py:191-205`): one
+            // `task_reschedule` row plus the TI's own end/duration (`routes/task_instances.py:1042-1072`).
+            let Some(end_date) = end_date else {
+                return Err(ExecutionError::BadRequest(
+                    "end_date is required".to_string(),
+                ));
+            };
+            let reschedule_date = body
+                .get("reschedule_date")
+                .and_then(|value| serde_json::from_value::<DateTime<Utc>>(value.clone()).ok())
+                .ok_or_else(|| {
+                    ExecutionError::BadRequest("reschedule_date is required".to_string())
+                })?;
+            sqlx::query(
+                r#"
+                insert into task_reschedule (ti_id, start_date, end_date, duration, reschedule_date)
+                values ($1, now(), $2, trunc(extract(epoch from ($2::timestamptz - now())))::int, $3)
+                "#,
+            )
+            .bind(ti_id)
+            .bind(end_date)
+            .bind(reschedule_date)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                r#"
+                update task_instance
+                   set state = 'up_for_reschedule', end_date = $2,
+                       duration = case when start_date is not null
+                                       then extract(epoch from ($2::timestamptz - start_date))
+                                       else duration end,
+                       next_method = null, next_kwargs = null
+                 where id = $1
+                "#,
+            )
+            .bind(ti_id)
+            .bind(end_date)
+            .execute(&mut *tx)
+            .await?;
+        }
+        "deferred" => {
+            let classpath = body
+                .get("classpath")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ExecutionError::BadRequest("classpath is required".to_string()))?;
+            let trigger_kwargs = body.get("trigger_kwargs").cloned().unwrap_or(Value::Null);
+            let kwargs = match &trigger_kwargs {
+                Value::String(text) => text.clone(),
+                other => python_json(other),
+            };
+            let queue = body.get("queue").and_then(Value::as_str);
+            // `kwargs` is the text column the model maps as `encrypted_kwargs`; plain JSON is
+            // accepted when it starts with `{` (`models/trigger.py:169-186`).
+            let trigger_id: i32 = sqlx::query_scalar(
+                r#"
+                insert into trigger (classpath, kwargs, queue, created_date)
+                values ($1, $2, $3, now())
+                returning id
+                "#,
+            )
+            .bind(classpath)
+            .bind(&kwargs)
+            .bind(queue)
+            .fetch_one(&mut *tx)
+            .await?;
+            let timeout_secs = body
+                .get("trigger_timeout")
+                .and_then(Value::as_f64)
+                .map(|seconds| seconds as i64);
+            sqlx::query(
+                r#"
+                update task_instance
+                   set state = 'deferred', trigger_id = $2, next_method = $3,
+                       next_kwargs = $4,
+                       trigger_timeout = case when $5::bigint is null then null
+                                              else now() + make_interval(secs => $5) end
+                 where id = $1
+                "#,
+            )
+            .bind(ti_id)
+            .bind(trigger_id)
+            .bind(body.get("next_method").and_then(Value::as_str))
+            .bind(body.get("next_kwargs").cloned())
+            .bind(timeout_secs)
+            .execute(&mut *tx)
+            .await?;
+        }
+        other => {
+            return Err(ExecutionError::NotPorted(format!(
+                "state '{other}' is not ported"
+            )));
+        }
+    }
+
+    // The reference logs the original attempt, including for `up_for_retry`.
+    let extra = hostname
+        .as_deref()
+        .filter(|host| !host.is_empty())
+        .map(|host| python_json(&json!({ "host_name": host })));
+    sqlx::query(
+        r#"
+        insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
+                         try_number, logical_date, owner, extra)
+        values (now(), $2, $1, $3, $4, $5, $6, $7, $8, $9, $10)
+        "#,
+    )
+    .bind(ti_id)
+    .bind(state)
+    .bind(row.try_get::<String, _>("task_id")?)
+    .bind(row.try_get::<String, _>("dag_id")?)
+    .bind(row.try_get::<String, _>("run_id")?)
+    .bind(row.try_get::<i32, _>("region_index")?)
+    .bind(row.try_get::<i32, _>("try_number")?)
+    .bind(row.try_get::<Option<DateTime<Utc>>, _>("logical_date")?)
+    .bind(row.try_get::<Option<String>, _>("owners")?)
+    .bind(extra)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(StateOutcome { duplicate: false })
+}
+
+/// `prepare_db_for_next_try`: archive the attempt and insert its successor as `up_for_retry`.
+async fn successor(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    old_id: uuid::Uuid,
+) -> Result<(), sqlx::Error> {
+    let old_try: i32 = sqlx::query_scalar("select try_number from task_instance where id = $1")
+        .bind(old_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    sqlx::query(
+        r#"
+        update task_instance
+           set working_set = null, archived_reason = 'retry',
+               state = case when state in ('success', 'failed', 'skipped', 'removed', 'upstream_failed')
+                            then state else 'failed' end,
+               end_date = coalesce(end_date, now()),
+               duration = coalesce(duration, case when start_date is not null
+                                 then extract(epoch from (now() - start_date)) end),
+               trigger_id = null
+         where id = $1
+        "#,
+    )
+    .bind(old_id)
+    .execute(&mut **tx)
+    .await?;
+    let new_id = uuid::Uuid::now_v7().to_string();
+    sqlx::query(
+        r#"
+        insert into task_instance (
+            id, task_id, dag_id, run_id, region_index, region_id, state, try_number, max_tries,
+            working_set, archived_reason, hostname, unixname, pool, pool_slots, queue,
+            priority_weight, operator, custom_operator_name, is_stub, executor, executor_config,
+            start_date, end_date, duration, queued_dttm, scheduled_dttm, queued_by_job_id,
+            last_heartbeat_at, pid, dag_version_id, context_carrier, task_display_name,
+            retry_reason, retry_at, retry_delay_override, external_executor_id, trigger_id,
+            trigger_timeout, next_method, next_kwargs, rendered_map_index, updated_at
+        )
+        select $1::uuid, ti.task_id, ti.dag_id, ti.run_id, ti.region_index, ti.region_id,
+               'up_for_retry', $2, ti.max_tries, true, null, ti.hostname, ti.unixname, ti.pool,
+               ti.pool_slots, ti.queue, ti.priority_weight, ti.operator, ti.custom_operator_name,
+               ti.is_stub, ti.executor, ti.executor_config, null, null, null, null, null, null,
+               null, null, ti.dag_version_id, ti.context_carrier, ti.task_display_name,
+               ti.retry_reason,
+               case when ti.retry_delay_override is not null
+                    then coalesce(ti.end_date, now()) + make_interval(secs => ti.retry_delay_override)
+                    else null end,
+               ti.retry_delay_override, null, null, ti.trigger_timeout,
+               ti.next_method, ti.next_kwargs, ti.rendered_map_index, now()
+        from task_instance ti where ti.id = $3
+        "#,
+    )
+    .bind(&new_id)
+    .bind(old_try + 1)
+    .bind(old_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// `TIAwaitingInputStatePayload.timeout`: Pydantic writes a `timedelta` as ISO 8601 (`PT5S`); a
+/// numeric JSON value is accepted as seconds too.
+fn iso_duration_seconds(value: &Value) -> Option<f64> {
+    if let Some(seconds) = value.as_f64() {
+        return Some(seconds);
+    }
+    let rest = value.as_str()?.strip_prefix("PT")?;
+    let mut total = 0.0;
+    let mut number = String::new();
+    for c in rest.chars() {
+        match c {
+            'H' => {
+                total += number.parse::<f64>().ok()? * 3600.0;
+                number.clear();
+            }
+            'M' => {
+                total += number.parse::<f64>().ok()? * 60.0;
+                number.clear();
+            }
+            'S' => {
+                total += number.parse::<f64>().ok()?;
+                number.clear();
+            }
+            c if c.is_ascii_digit() || c == '.' => number.push(c),
+            _ => return None,
+        }
+    }
+    if number.is_empty() { Some(total) } else { None }
+}
+
+/// `PUT /execution/task-instances/{id}/heartbeat`.
+pub async fn heartbeat(
+    pool: &PgPool,
+    id: &str,
+    hostname: &str,
+    pid: i32,
+) -> Result<(), ExecutionError> {
+    let ti_id = uuid::Uuid::parse_str(id).map_err(|_| {
+        ExecutionError::NotFound(
+            json!({ "reason": "not_found", "message": "Task Instance not found" }),
+        )
+    })?;
+    let updated = sqlx::query(
+        "update task_instance set last_heartbeat_at = now() where id = $1 and state = 'running' and hostname = $2 and pid = $3",
+    )
+    .bind(ti_id)
+    .bind(hostname)
+    .bind(pid)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if updated > 0 {
+        return Ok(());
+    }
+    let row =
+        sqlx::query("select state, hostname, pid, working_set from task_instance where id = $1")
+            .bind(ti_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some(row) = row else {
+        return Err(ExecutionError::NotFound(json!({
+            "reason": "not_found",
+            "message": "Task Instance not found",
+        })));
+    };
+    if !row
+        .try_get::<Option<bool>, _>("working_set")?
+        .unwrap_or(false)
+    {
+        return Err(ExecutionError::Gone(json!({
+            "reason": "not_found",
+            "message": "Task Instance not found in the working set; its attempt has been archived",
+        })));
+    }
+    let current_hostname: String = row.try_get("hostname")?;
+    let current_pid: Option<i32> = row.try_get("pid")?;
+    if current_hostname != hostname || current_pid != Some(pid) {
+        return Err(ExecutionError::Conflict(json!({
+            "reason": "running_elsewhere",
+            "message": "TI is already running elsewhere",
+            "current_hostname": current_hostname,
+            "current_pid": current_pid,
+        })));
+    }
+    let previous_state: Option<String> = row.try_get("state")?;
+    Err(ExecutionError::Conflict(json!({
+        "reason": "not_running",
+        "message": "TI is no longer in the running state and task should terminate",
+        "current_state": previous_state,
+    })))
+}
+
+/// `PUT /execution/task-instances/{id}/rtif`: upsert the rendered fields (`rtif_v2`).
+pub async fn rtif(pool: &PgPool, id: &str, rendered_fields: &Value) -> Result<(), ExecutionError> {
+    let ti_id = uuid::Uuid::parse_str(id).map_err(|_| {
+        ExecutionError::NotFound(
+            json!({ "reason": "not_found", "message": "Task Instance not found" }),
+        )
+    })?;
+    sqlx::query(
+        r#"
+        insert into rtif_v2 (id, task_instance_id, rendered_fields, k8s_pod_yaml)
+        values ($1, $2, $3, null)
+        on conflict (task_instance_id) do update set rendered_fields = excluded.rendered_fields
+        "#,
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(ti_id)
+    .bind(rendered_fields)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// `GET /execution/xcoms/{dag_id}/{run_id}/{task_id}/{key}`.
+pub async fn get_xcom(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    key: &str,
+    map_index: i32,
+    include_prior_dates: bool,
+) -> Result<Value, ExecutionError> {
+    let value: Option<Value> = sqlx::query_scalar(
+        r#"
+        select x.value from xcom_v2 x
+        join task_instance ti on ti.id = x.task_instance_id
+        where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3
+          and ti.region_index = $4 and x.key = $5
+        limit 1
+        "#,
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(map_index)
+    .bind(key)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    if value.is_some() {
+        return Ok(json!({ "key": key, "value": value }));
+    }
+    if include_prior_dates {
+        let value: Option<Value> = sqlx::query_scalar(
+            r#"
+            select x.value from xcom_v2 x
+            join task_instance ti on ti.id = x.task_instance_id
+            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+            join dag_run cur on cur.dag_id = $1 and cur.run_id = $2
+            where ti.dag_id = $1 and ti.task_id = $3 and ti.region_index = $4 and x.key = $5
+              and cur.logical_date is not null and dr.logical_date < cur.logical_date
+            order by dr.logical_date desc
+            limit 1
+            "#,
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(task_id)
+        .bind(map_index)
+        .bind(key)
+        .fetch_optional(pool)
+        .await?
+        .flatten();
+        if value.is_some() {
+            return Ok(json!({ "key": key, "value": value }));
+        }
+    }
+    Err(ExecutionError::NotFound(json!({
+        "reason": "not_found",
+        "message": format!("XCom with key: {key} not found"),
+    })))
+}
+
+/// `POST /execution/xcoms/...`: the writer is the token's task instance (`_find_writer_id`).
+#[expect(clippy::too_many_arguments)]
+pub async fn set_xcom(
+    pool: &PgPool,
+    token_id: &str,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    key: &str,
+    value: &Value,
+    dag_result: bool,
+    mapped_length: Option<i32>,
+) -> Result<(), ExecutionError> {
+    if key.is_empty() {
+        return Err(ExecutionError::BadRequest(
+            "XCom key must be a non-empty string.".to_string(),
+        ));
+    }
+    let writer = sqlx::query(
+        "select id::text, region_index from task_instance where id = $1::uuid and dag_id = $2 and run_id = $3 and task_id = $4",
+    )
+    .bind(token_id)
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(task_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(writer) = writer else {
+        return Err(ExecutionError::NotFound(json!({
+            "reason": "not_found",
+            "message": format!("Task Instance '{task_id}' not found in '{run_id}'"),
+        })));
+    };
+    let writer_id: String = writer.try_get("id")?;
+    sqlx::query(
+        r#"
+        insert into xcom_v2 (id, task_instance_id, key, value, "timestamp", dag_result, mapped_length)
+        values ($1, $2::uuid, $3, $4, now(), $5, $6)
+        on conflict (task_instance_id, key) do update
+           set value = excluded.value, "timestamp" = excluded."timestamp",
+               dag_result = excluded.dag_result, mapped_length = excluded.mapped_length
+        "#,
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(&writer_id)
+    .bind(key)
+    .bind(value)
+    .bind(dag_result)
+    .bind(mapped_length)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Python slice semantics for `start:stop:step`, used by the XCom sequence endpoint.
+fn py_slice(
+    values: &[Value],
+    start: Option<i64>,
+    stop: Option<i64>,
+    step: Option<i64>,
+) -> Vec<Value> {
+    let length = values.len() as i64;
+    let step = step.unwrap_or(1);
+    if step == 0 {
+        return Vec::new();
+    }
+    let normalize = |index: i64| if index < 0 { length + index } else { index };
+    let (mut start, mut stop) = match step {
+        _ if step > 0 => (
+            start.map_or(0, normalize).max(0),
+            stop.map_or(length, normalize).min(length),
+        ),
+        _ => (
+            start.map_or(length - 1, normalize).min(length - 1),
+            stop.map_or(-1, normalize).max(-1),
+        ),
+    };
+    let mut out = Vec::new();
+    while (step > 0 && start < stop) || (step < 0 && start > stop) {
+        if let Some(value) = values.get(start as usize) {
+            out.push(value.clone());
+        }
+        start += step;
+        if step > 0 && start >= length {
+            break;
+        }
+        if step < 0 && start < 0 {
+            break;
+        }
+    }
+    let _ = (&mut start, &mut stop);
+    out
+}
+
+/// `GET /execution/xcoms/{dag_id}/{run_id}/{task_id}/{key}/slice`: a bare JSON array of values.
+#[expect(clippy::too_many_arguments)]
+pub async fn get_xcom_slice(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    key: &str,
+    start: Option<i64>,
+    stop: Option<i64>,
+    step: Option<i64>,
+    include_prior_dates: bool,
+) -> Result<Value, ExecutionError> {
+    let rows: Vec<Value> = if include_prior_dates {
+        sqlx::query_scalar(
+            r#"
+            select x.value from xcom_v2 x
+            join task_instance ti on ti.id = x.task_instance_id
+            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+            join dag_run cur on cur.dag_id = $1 and cur.run_id = $2
+            where ti.dag_id = $1 and ti.task_id = $3 and x.key = $4
+              and cur.logical_date is not null and dr.logical_date <= cur.logical_date
+            order by dr.logical_date desc, ti.region_index
+            "#,
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(task_id)
+        .bind(key)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            r#"
+            select x.value from xcom_v2 x
+            join task_instance ti on ti.id = x.task_instance_id
+            where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and x.key = $4
+            order by ti.region_index
+            "#,
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(task_id)
+        .bind(key)
+        .fetch_all(pool)
+        .await?
+    };
+    Ok(Value::Array(py_slice(&rows, start, stop, step)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enums_lowercase_except_backfill() {
+        assert_eq!(enum_value("MANUAL"), "manual");
+        assert_eq!(enum_value("BACKFILL_JOB"), "backfill");
+    }
+
+    #[test]
+    fn python_json_spacing() {
+        assert_eq!(
+            python_json(&json!({"host_name": "worker"})),
+            r#"{"host_name": "worker"}"#
+        );
+    }
+
+    #[test]
+    fn refreshed_token_has_execution_scope() {
+        use jsonwebtoken::{DecodingKey, Validation, decode};
+        let refresh = Refresh {
+            secret: "secret".into(),
+            issuer: Some("airflow".into()),
+            audience: "urn:airflow.apache.org:task".into(),
+            ttl_secs: 600,
+        };
+        let token = execution_token("id", &refresh, Utc::now().timestamp()).expect("mint");
+        let mut validation = Validation::new(Algorithm::HS512);
+        validation.set_audience(&["urn:airflow.apache.org:task"]);
+        validation.set_issuer(&["airflow"]);
+        let claims = decode::<Value>(&token, &DecodingKey::from_secret(b"secret"), &validation)
+            .expect("decode")
+            .claims;
+        assert_eq!(claims["scope"], "execution");
+        assert_eq!(claims["sub"], "id");
+    }
+}

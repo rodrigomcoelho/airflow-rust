@@ -1,0 +1,7 @@
+//! Native triggerer: the TriggererJob row, trigger assignment and one Python child per trigger.
+
+#![deny(unsafe_code)]
+
+pub mod port;
+
+pub use port::{Triggerer, TriggererConfig, TriggererError};

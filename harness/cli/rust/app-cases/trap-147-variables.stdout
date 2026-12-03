@@ -1,0 +1,15 @@
+Usage: airflow variables [-h] COMMAND ...
+
+Manage variables
+
+Positional Arguments:
+  COMMAND
+    delete    Delete variable
+    export    Export all variables
+    get       Get variable
+    import    Import variables
+    list      List variables
+    set       Set variable
+
+Options:
+  -h, --help  show this help message and exit

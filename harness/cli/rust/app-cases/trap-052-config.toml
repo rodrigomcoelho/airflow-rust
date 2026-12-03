@@ -1,0 +1,4 @@
+bin.name = "run-original-cli"
+args = ["config", "get-value", "👍🏽 thumbs", "dags_folder"]
+status.code = 0
+fs.sandbox = true

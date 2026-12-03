@@ -1,0 +1,310 @@
+//! `POST /execution/dag-runs/{dag_id}/{run_id}` — `TriggerDagRunOperator`'s call.
+//!
+//! Sources: `execution_api/routes/dag_runs.py:85-175` (validations, error shapes, 204),
+//! `api/common/trigger_dag.py:90-143` (`run_type=operator_triggered`, `triggered_by=OPERATOR`,
+//! interval from `run_after`, no pinned dag version) and `models/dagrun.py:519-532` (run id rules).
+
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{PgPool, Row};
+
+use crate::port::ExecutionError;
+
+/// `TriggerDAGRunPayload` (`datamodels/dagrun.py`), `extra="forbid"`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TriggerPayload {
+    pub logical_date: Option<DateTime<Utc>>,
+    pub run_after: Option<DateTime<Utc>>,
+    pub conf: Option<Value>,
+    /// Accepted for parity; the reference route does not read it.
+    #[serde(default)]
+    pub reset_dag_run: Option<bool>,
+    pub partition_key: Option<String>,
+    pub note: Option<String>,
+}
+
+fn not_found(dag_id: &str) -> ExecutionError {
+    ExecutionError::NotFound(json!({
+        "reason": "not_found",
+        "message": format!("Dag with dag_id: '{dag_id}' not found"),
+    }))
+}
+
+fn rejected(reason: &str, message: String) -> ExecutionError {
+    ExecutionError::Refused(json!({ "reason": reason, "message": message }))
+}
+
+/// `DagRun.validate_run_id` for a non-manual run: no `..`, and either the timestamp form or
+/// `[scheduler] allowed_run_id_pattern` (`models/dagrun.py:519-532`).
+fn validate_run_id(run_id: &str) -> Result<(), String> {
+    if run_id.contains("..") {
+        return Err(format!(
+            "The run_id '{run_id}' must not contain '..' to prevent path traversal"
+        ));
+    }
+    let allowed = "^[A-Za-z0-9_.~:+-]+$";
+    let timestamp_form = run_id.split_once("__").is_some_and(|(prefix, suffix)| {
+        matches!(prefix, "manual" | "scheduled" | "asset_triggered")
+            && suffix.len() == 25
+            && suffix.ends_with("+00:00")
+            && suffix.as_bytes().get(10) == Some(&b'T')
+    });
+    if timestamp_form
+        || run_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.~:+-".contains(c))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "The run_id provided '{run_id}' does not match regex pattern '{allowed}' or '^(?:manual|scheduled|asset_triggered)__(?:\\d{{4}}-\\d{{2}}-\\d{{2}}T\\d{{2}}:\\d{{2}}:\\d{{2}}\\+00:00)$'"
+    ))
+}
+
+/// `triggering_user_name` of the run that owns the calling task instance
+/// (`routes/dag_runs.py:130-131`).
+async fn triggering_user(
+    pool: &PgPool,
+    parent_ti_id: Option<&str>,
+) -> Result<Option<String>, ExecutionError> {
+    let Some(parent) = parent_ti_id else {
+        return Ok(None);
+    };
+    let Ok(parent) = uuid::Uuid::parse_str(parent) else {
+        return Ok(None);
+    };
+    let name: Option<Option<String>> = sqlx::query_scalar(
+        r#"
+        select dr.triggering_user_name
+          from task_instance ti
+          join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+         where ti.id = $1
+        "#,
+    )
+    .bind(parent)
+    .fetch_optional(pool)
+    .await?;
+    Ok(name.flatten())
+}
+
+/// Create the operator-triggered run and its task instances. The caller answers 204.
+pub async fn trigger(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+    payload: &TriggerPayload,
+    parent_ti_id: Option<&str>,
+) -> Result<(), ExecutionError> {
+    let dag = sqlx::query(
+        r#"
+        select is_stale, has_import_errors, allowed_run_types, bundle_version
+          from dag
+         where dag_id = $1 and not is_stale
+         limit 1
+        "#,
+    )
+    .bind(dag_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| not_found(dag_id))?;
+
+    if dag
+        .try_get::<Option<bool>, _>("has_import_errors")?
+        .unwrap_or(false)
+    {
+        return Err(rejected(
+            "import_errors",
+            format!("Dag with dag_id '{dag_id}' has import errors and cannot be triggered"),
+        ));
+    }
+    let allowed: Option<Value> = dag.try_get("allowed_run_types")?;
+    if let Some(Value::Array(types)) = allowed
+        && !types
+            .iter()
+            .any(|value| value.as_str() == Some("operator_triggered"))
+    {
+        return Err(rejected(
+            "denied_run_type",
+            format!("Dag with dag_id '{dag_id}' does not allow operator-triggered runs"),
+        ));
+    }
+
+    let latest = sqlx::query(
+        r#"
+        select v.id::text as id, s.data->'dag' as dag
+          from dag_version v
+          left join serialized_dag s on s.dag_version_id = v.id
+         where v.dag_id = $1
+         order by v.version_number desc
+         limit 1
+        "#,
+    )
+    .bind(dag_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| {
+        ExecutionError::NotFound(json!({
+            "reason": "not_found",
+            "message": format!("The Dag with ID: `{dag_id}` was not found"),
+        }))
+    })?;
+    let version_id: String = latest.get("id");
+    let serialized: Value = latest.try_get("dag").unwrap_or(Value::Null);
+
+    validate_run_id(run_id).map_err(|message| rejected("value_error", message))?;
+
+    if let Some(partition_key) = &payload.partition_key {
+        let partitioned = serialized
+            .get("timetable_partitioned")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !partitioned {
+            return Err(rejected(
+                "not_partitioned",
+                format!(
+                    "Dag '{dag_id}' is not a partitioned Dag and does not accept a partition_key."
+                ),
+            ));
+        }
+        if partition_key.trim().is_empty() {
+            return Err(rejected(
+                "invalid_partition_key",
+                "partition_key must not be empty or whitespace-only.".to_string(),
+            ));
+        }
+        if partition_key.chars().count() > 250 {
+            return Err(rejected(
+                "invalid_partition_key",
+                format!(
+                    "partition_key must be at most 250 characters; got {}.",
+                    partition_key.chars().count()
+                ),
+            ));
+        }
+    }
+
+    if let (Some(logical_date), Some(start)) = (
+        payload.logical_date,
+        serialized
+            .get("default_args")
+            .and_then(|args| args.get("start_date"))
+            .and_then(Value::as_str)
+            .and_then(|text| text.parse::<DateTime<Utc>>().ok()),
+    ) && logical_date < start
+    {
+        return Err(rejected(
+            "value_error",
+            format!(
+                "Logical date [{}] should be >= start_date [{}] from Dag's default_args",
+                logical_date.to_rfc3339(),
+                start.to_rfc3339()
+            ),
+        ));
+    }
+
+    let run_after = payload.run_after.unwrap_or_else(Utc::now);
+    let interval = payload.logical_date.map(|_| {
+        airflow_timetable::from_serialized(&serialized["timetable"])
+            .map(|timetable| timetable.infer_manual_data_interval(run_after))
+            .unwrap_or((run_after, run_after))
+    });
+
+    let exists: bool = sqlx::query_scalar(
+        "select exists(select 1 from dag_run where dag_id = $1 and run_id = $2)",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .fetch_one(pool)
+    .await?;
+    if exists {
+        return Err(ExecutionError::Conflict(json!({
+            "reason": "already_exists",
+            "message": format!("A run already exists for Dag '{dag_id}' with run_id '{run_id}'"),
+        })));
+    }
+
+    let triggering_user_name = triggering_user(pool, parent_ti_id).await?;
+    let trace_id = uuid::Uuid::new_v4().simple().to_string();
+    let span_id = &uuid::Uuid::new_v4().simple().to_string()[..16];
+    let carrier = json!({ "traceparent": format!("00-{trace_id}-{span_id}-01") });
+
+    let mut tx = pool.begin().await?;
+    let run_pk: i32 = sqlx::query_scalar(
+        r#"
+        insert into dag_run (
+            dag_id, queued_at, logical_date, state, run_id, run_type, triggered_by,
+            triggering_user_name, conf, data_interval_start, data_interval_end, run_after,
+            created_at, updated_at, clear_number, bundle_version, context_carrier,
+            created_dag_version_id, partition_key, log_template_id
+        ) values (
+            $1, now(), $2, 'queued', $3, 'operator_triggered', 'OPERATOR', $4, $5, $6, $7, $8,
+            now(), now(), 0, $9, $10, $12::uuid, $11, (select coalesce(max(id), 0) from log_template)
+        )
+        returning id
+        "#,
+    )
+    .bind(dag_id)
+    .bind(payload.logical_date)
+    .bind(run_id)
+    .bind(triggering_user_name)
+    .bind(conf_or_empty(payload.conf.clone()))
+    .bind(interval.map(|(start, _)| start))
+    .bind(interval.map(|(_, end)| end))
+    .bind(run_after)
+    .bind(dag.try_get::<Option<String>, _>("bundle_version")?)
+    .bind(json!({ "__var": carrier, "__type": "dict" }))
+    .bind(&payload.partition_key)
+    .bind(&version_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if let Some(note) = payload.note.as_deref() {
+        sqlx::query(
+            "insert into dag_run_note (dag_run_id, content, created_at, updated_at) values ($1, $2, now(), now())",
+        )
+        .bind(run_pk)
+        .bind(note)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    airflow_dags::create_task_instances(
+        &mut tx,
+        dag_id,
+        run_id,
+        &version_id,
+        &serialized,
+        payload.logical_date,
+        &carrier,
+    )
+    .await?;
+    airflow_dags::deadlines::create_for_run(&mut tx, dag_id, run_pk, &version_id)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `_normalize_conf(conf)` leaves a JSON document untouched; a missing conf is `{}` (`DagRun.conf`).
+fn conf_or_empty(conf: Option<Value>) -> Value {
+    conf.unwrap_or_else(|| json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_ids_follow_the_reference_rules() {
+        assert!(validate_run_id("operator__2026-11-19T00:00:00+00:00").is_ok());
+        assert!(validate_run_id("child_run.1").is_ok());
+        assert!(validate_run_id("bad id").is_err());
+        assert!(validate_run_id("a..b").is_err());
+    }
+
+    #[test]
+    fn conf_defaults_to_an_empty_object() {
+        assert_eq!(conf_or_empty(None), json!({}));
+    }
+}

@@ -1,0 +1,1388 @@
+{
+ "api": {
+  "access_control_allow_headers": {
+   "default": "",
+   "type": "string"
+  },
+  "access_control_allow_methods": {
+   "default": "",
+   "type": "string"
+  },
+  "access_control_allow_origin_regex": {
+   "default": "",
+   "type": "string"
+  },
+  "access_control_allow_origins": {
+   "default": "",
+   "type": "string"
+  },
+  "auto_refresh_interval": {
+   "default": "3",
+   "type": "integer"
+  },
+  "base_url": {
+   "default": null,
+   "type": "string"
+  },
+  "client_ssl_cert": {
+   "default": null,
+   "type": "string"
+  },
+  "client_ssl_key": {
+   "default": null,
+   "type": "string"
+  },
+  "client_use_public_certs": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "dag_cache_size": {
+   "default": "64",
+   "type": "integer"
+  },
+  "dag_cache_ttl": {
+   "default": "3600",
+   "type": "integer"
+  },
+  "default_wrap": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "enable_swagger_ui": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "expose_config": {
+   "default": "False",
+   "type": "string"
+  },
+  "expose_stacktrace": {
+   "default": "False",
+   "type": "string"
+  },
+  "fallback_page_limit": {
+   "default": "50",
+   "type": "integer"
+  },
+  "grid_view_sorting_order": {
+   "default": "topological",
+   "type": "string"
+  },
+  "hide_paused_dags_by_default": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "host": {
+   "default": "0.0.0.0",
+   "type": "string"
+  },
+  "instance_name": {
+   "default": null,
+   "type": "string"
+  },
+  "log_config": {
+   "default": null,
+   "type": "string"
+  },
+  "log_fetch_timeout_sec": {
+   "default": "5",
+   "type": "string"
+  },
+  "log_stream_buffer_size": {
+   "default": "500",
+   "type": "integer"
+  },
+  "maximum_page_limit": {
+   "default": "100",
+   "type": "integer"
+  },
+  "port": {
+   "default": "8080",
+   "type": "string"
+  },
+  "regexp_query_timeout": {
+   "default": "0",
+   "type": "float"
+  },
+  "require_confirmation_dag_change": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "secret_key": {
+   "default": "{SECRET_KEY}",
+   "type": "string"
+  },
+  "server_type": {
+   "default": "uvicorn",
+   "type": "string"
+  },
+  "ssl_ca_file": {
+   "default": null,
+   "type": "string"
+  },
+  "ssl_cert": {
+   "default": "",
+   "type": "string"
+  },
+  "ssl_cert_reqs": {
+   "default": "none",
+   "type": "string"
+  },
+  "ssl_ciphers": {
+   "default": "",
+   "type": "string"
+  },
+  "ssl_key": {
+   "default": "",
+   "type": "string"
+  },
+  "theme": {
+   "default": null,
+   "type": "string"
+  },
+  "worker_refresh_batch_size": {
+   "default": "1",
+   "type": "integer"
+  },
+  "worker_refresh_interval": {
+   "default": "0",
+   "type": "integer"
+  },
+  "worker_timeout": {
+   "default": "120",
+   "type": "integer"
+  },
+  "workers": {
+   "default": "1",
+   "type": "integer"
+  }
+ },
+ "api_auth": {
+  "jwt_algorithm": {
+   "default": null,
+   "type": "string"
+  },
+  "jwt_audience": {
+   "default": null,
+   "type": "string"
+  },
+  "jwt_cli_expiration_time": {
+   "default": "3600",
+   "type": "integer"
+  },
+  "jwt_expiration_time": {
+   "default": "86400",
+   "type": "integer"
+  },
+  "jwt_issuer": {
+   "default": null,
+   "type": "string"
+  },
+  "jwt_kid": {
+   "default": null,
+   "type": "string"
+  },
+  "jwt_leeway": {
+   "default": "10",
+   "type": "integer"
+  },
+  "jwt_private_key_path": {
+   "default": null,
+   "type": "string"
+  },
+  "jwt_secret": {
+   "default": "{JWT_SECRET_KEY}",
+   "type": "string"
+  },
+  "trusted_jwks_url": {
+   "default": null,
+   "type": "string"
+  }
+ },
+ "callbacks": {
+  "callback_execution_timeout": {
+   "default": "0",
+   "type": "integer"
+  }
+ },
+ "connection_test": {
+  "max_concurrency": {
+   "default": "4",
+   "type": "integer"
+  },
+  "reaper_interval": {
+   "default": "30.0",
+   "type": "float"
+  },
+  "timeout": {
+   "default": "60",
+   "type": "integer"
+  }
+ },
+ "core": {
+  "allow_double_dot_in_ids": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "allowed_deserialization_classes": {
+   "default": "airflow.*",
+   "type": "string"
+  },
+  "allowed_deserialization_classes_regexp": {
+   "default": "",
+   "type": "string"
+  },
+  "asset_manager_class": {
+   "default": null,
+   "type": "string"
+  },
+  "asset_manager_kwargs": {
+   "default": null,
+   "type": "string"
+  },
+  "auth_manager": {
+   "default": "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager",
+   "type": "string"
+  },
+  "compress_serialized_dags": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "daemon_umask": {
+   "default": "0o077",
+   "type": "string"
+  },
+  "dag_discovery_safe_mode": {
+   "default": "True",
+   "type": "string"
+  },
+  "dag_ignore_file_syntax": {
+   "default": "glob",
+   "type": "string"
+  },
+  "dag_run_conf_overrides_params": {
+   "default": "True",
+   "type": "string"
+  },
+  "dagbag_import_error_traceback_depth": {
+   "default": "2",
+   "type": "integer"
+  },
+  "dagbag_import_error_tracebacks": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "dagbag_import_timeout": {
+   "default": "30.0",
+   "type": "float"
+  },
+  "dags_are_paused_at_creation": {
+   "default": "True",
+   "type": "string"
+  },
+  "dags_folder": {
+   "default": "{AIRFLOW_HOME}/dags",
+   "type": "string"
+  },
+  "default_impersonation": {
+   "default": "",
+   "type": "string"
+  },
+  "default_pool_task_slot_count": {
+   "default": "128",
+   "type": "integer"
+  },
+  "default_task_execution_timeout": {
+   "default": "",
+   "type": "integer"
+  },
+  "default_task_retries": {
+   "default": "0",
+   "type": "integer"
+  },
+  "default_task_retry_delay": {
+   "default": "300",
+   "type": "integer"
+  },
+  "default_task_weight_rule": {
+   "default": "downstream",
+   "type": "string"
+  },
+  "default_timezone": {
+   "default": "utc",
+   "type": "string"
+  },
+  "execute_tasks_new_python_interpreter": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "execution_api_server_url": {
+   "default": null,
+   "type": "string"
+  },
+  "executor": {
+   "default": "LocalExecutor",
+   "type": "string"
+  },
+  "fernet_key": {
+   "default": "{FERNET_KEY}",
+   "type": "string"
+  },
+  "hide_sensitive_var_conn_fields": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "hostname_callable": {
+   "default": "airflow.utils.net.getfqdn",
+   "type": "string"
+  },
+  "killed_task_cleanup_time": {
+   "default": "60",
+   "type": "integer"
+  },
+  "lazy_discover_providers": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "lazy_load_plugins": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "load_examples": {
+   "default": "True",
+   "type": "string"
+  },
+  "max_active_runs_per_dag": {
+   "default": "16",
+   "type": "integer"
+  },
+  "max_active_tasks_per_dag": {
+   "default": "16",
+   "type": "integer"
+  },
+  "max_consecutive_failed_dag_runs_per_dag": {
+   "default": "0",
+   "type": "integer"
+  },
+  "max_map_length": {
+   "default": "1024",
+   "type": "integer"
+  },
+  "max_task_retry_delay": {
+   "default": "86400",
+   "type": "integer"
+  },
+  "max_templated_field_length": {
+   "default": "4096",
+   "type": "integer"
+  },
+  "might_contain_dag_callable": {
+   "default": "airflow.utils.file.might_contain_dag_via_default_heuristic",
+   "type": "string"
+  },
+  "min_serialized_dag_update_interval": {
+   "default": "30",
+   "type": "integer"
+  },
+  "mp_forkserver_preload": {
+   "default": null,
+   "type": "string"
+  },
+  "mp_start_method": {
+   "default": null,
+   "type": "string"
+  },
+  "multi_team": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "num_dag_runs_to_retain_rendered_fields": {
+   "default": "30",
+   "type": "integer"
+  },
+  "parallelism": {
+   "default": "32",
+   "type": "integer"
+  },
+  "plugins_folder": {
+   "default": "{AIRFLOW_HOME}/plugins",
+   "type": "string"
+  },
+  "rerun_with_latest_version": {
+   "default": null,
+   "type": "boolean"
+  },
+  "security": {
+   "default": "",
+   "type": "string"
+  },
+  "sensitive_var_conn_names": {
+   "default": "",
+   "type": "string"
+  },
+  "simple_auth_manager_all_admins": {
+   "default": "False",
+   "type": "string"
+  },
+  "simple_auth_manager_passwords_file": {
+   "default": null,
+   "type": "string"
+  },
+  "simple_auth_manager_users": {
+   "default": "admin:admin",
+   "type": "string"
+  },
+  "task_success_overtime": {
+   "default": "20",
+   "type": "integer"
+  },
+  "team_name_cache_ttl": {
+   "default": "30",
+   "type": "integer"
+  },
+  "test_connection": {
+   "default": "Disabled",
+   "type": "string"
+  },
+  "unit_test_mode": {
+   "default": "False",
+   "type": "string"
+  },
+  "xcom_backend": {
+   "default": "airflow.sdk.execution_time.xcom.BaseXCom",
+   "type": "string"
+  }
+ },
+ "dag_processor": {
+  "bundle_refresh_check_interval": {
+   "default": "5",
+   "type": "integer"
+  },
+  "dag_bundle_config_list": {
+   "default": "[\n      {{\n        \"name\": \"dags-folder\",\n        \"classpath\": \"airflow.dag_processing.bundles.local.LocalDagBundle\",\n        \"kwargs\": {{}}\n      }}\n    ]\n",
+   "type": "string"
+  },
+  "dag_bundle_storage_path": {
+   "default": null,
+   "type": "string"
+  },
+  "dag_file_processor_timeout": {
+   "default": "50",
+   "type": "integer"
+  },
+  "dag_importer_configs": {
+   "default": null,
+   "type": "string"
+  },
+  "dag_version_inflation_check_level": {
+   "default": "warning",
+   "type": "string"
+  },
+  "disable_bundle_versioning": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "file_parsing_sort_mode": {
+   "default": "modified_time",
+   "type": "string"
+  },
+  "health_check_threshold": {
+   "default": "30",
+   "type": "integer"
+  },
+  "max_callbacks_per_loop": {
+   "default": "20",
+   "type": "integer"
+  },
+  "min_file_process_interval": {
+   "default": "30",
+   "type": "integer"
+  },
+  "parsing_pre_import_modules": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "parsing_processes": {
+   "default": "2",
+   "type": "integer"
+  },
+  "print_stats_interval": {
+   "default": "30",
+   "type": "integer"
+  },
+  "refresh_interval": {
+   "default": "300",
+   "type": "integer"
+  },
+  "stale_bundle_cleanup_age_threshold": {
+   "default": "21600",
+   "type": "integer"
+  },
+  "stale_bundle_cleanup_interval": {
+   "default": "1800",
+   "type": "integer"
+  },
+  "stale_bundle_cleanup_min_versions": {
+   "default": "10",
+   "type": "integer"
+  },
+  "stale_dag_threshold": {
+   "default": "50",
+   "type": "integer"
+  }
+ },
+ "database": {
+  "alembic_ini_file_path": {
+   "default": "alembic.ini",
+   "type": "string"
+  },
+  "check_migrations": {
+   "default": "True",
+   "type": "string"
+  },
+  "external_db_managers": {
+   "default": null,
+   "type": "string"
+  },
+  "max_db_retries": {
+   "default": "3",
+   "type": "integer"
+  },
+  "migration_batch_size": {
+   "default": "10000",
+   "type": "integer"
+  },
+  "sql_alchemy_conn": {
+   "default": "sqlite:///{AIRFLOW_HOME}/airflow.db",
+   "type": "string"
+  },
+  "sql_alchemy_conn_async": {
+   "default": null,
+   "type": "string"
+  },
+  "sql_alchemy_connect_args": {
+   "default": null,
+   "type": "string"
+  },
+  "sql_alchemy_connect_args_async": {
+   "default": null,
+   "type": "string"
+  },
+  "sql_alchemy_engine_args": {
+   "default": null,
+   "type": "string"
+  },
+  "sql_alchemy_max_overflow": {
+   "default": "10",
+   "type": "integer"
+  },
+  "sql_alchemy_pool_enabled": {
+   "default": "True",
+   "type": "string"
+  },
+  "sql_alchemy_pool_pre_ping": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "sql_alchemy_pool_recycle": {
+   "default": "1800",
+   "type": "integer"
+  },
+  "sql_alchemy_pool_size": {
+   "default": "5",
+   "type": "integer"
+  },
+  "sql_alchemy_schema": {
+   "default": "",
+   "type": "string"
+  },
+  "sql_alchemy_session_maker": {
+   "default": null,
+   "type": "string"
+  },
+  "sql_engine_collation_for_ids": {
+   "default": null,
+   "type": "string"
+  },
+  "sql_engine_encoding": {
+   "default": "utf-8",
+   "type": "string"
+  }
+ },
+ "email": {
+  "default_email_on_failure": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "default_email_on_retry": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "email_backend": {
+   "default": "airflow.utils.email.send_email_smtp",
+   "type": "string"
+  },
+  "email_conn_id": {
+   "default": "smtp_default",
+   "type": "string"
+  },
+  "from_email": {
+   "default": null,
+   "type": "string"
+  },
+  "html_content_template": {
+   "default": null,
+   "type": "string"
+  },
+  "ssl_context": {
+   "default": "default",
+   "type": "string"
+  },
+  "subject_template": {
+   "default": null,
+   "type": "string"
+  }
+ },
+ "execution_api": {
+  "jwt_audience": {
+   "default": "urn:airflow.apache.org:task",
+   "type": "string"
+  },
+  "jwt_expiration_time": {
+   "default": "600",
+   "type": "integer"
+  },
+  "otel_trace_propagation": {
+   "default": "only-authenticated",
+   "type": "string"
+  }
+ },
+ "kerberos": {
+  "ccache": {
+   "default": "/tmp/airflow_krb5_ccache",
+   "type": "string"
+  },
+  "forwardable": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "include_ip": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "include_renewal_lifetime": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "keytab": {
+   "default": "airflow.keytab",
+   "type": "string"
+  },
+  "kinit_path": {
+   "default": "kinit",
+   "type": "string"
+  },
+  "principal": {
+   "default": "airflow",
+   "type": "string"
+  },
+  "reinit_frequency": {
+   "default": "3600",
+   "type": "string"
+  }
+ },
+ "lineage": {
+  "max_assets_per_collector": {
+   "default": "100",
+   "type": "integer"
+  },
+  "max_extras_per_collector": {
+   "default": "200",
+   "type": "integer"
+  }
+ },
+ "logging": {
+  "base_log_folder": {
+   "default": "{AIRFLOW_HOME}/logs",
+   "type": "string"
+  },
+  "callsite_parameters": {
+   "default": "filename,lineno",
+   "type": "string"
+  },
+  "celery_logging_level": {
+   "default": "",
+   "type": "string"
+  },
+  "celery_stdout_stderr_separation": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "color_log_error_keywords": {
+   "default": "error,exception",
+   "type": "string"
+  },
+  "color_log_warning_keywords": {
+   "default": "warn",
+   "type": "string"
+  },
+  "colored_console_log": {
+   "default": "True",
+   "type": "string"
+  },
+  "dag_processor_child_process_log_directory": {
+   "default": "{AIRFLOW_HOME}/logs/dag_processor",
+   "type": "string"
+  },
+  "dag_processor_log_format": {
+   "default": "[%%(asctime)s] [SOURCE:DAG_PROCESSOR] {{%%(filename)s:%%(lineno)d}} %%(levelname)s - %%(message)s",
+   "type": "string"
+  },
+  "dag_processor_log_target": {
+   "default": "file",
+   "type": "string"
+  },
+  "delete_local_logs": {
+   "default": "False",
+   "type": "string"
+  },
+  "encrypt_s3_logs": {
+   "default": "False",
+   "type": "string"
+  },
+  "extra_logger_names": {
+   "default": "",
+   "type": "string"
+  },
+  "fab_logging_level": {
+   "default": "WARNING",
+   "type": "string"
+  },
+  "file_task_handler_new_file_permissions": {
+   "default": "0o664",
+   "type": "string"
+  },
+  "file_task_handler_new_folder_permissions": {
+   "default": "0o775",
+   "type": "string"
+  },
+  "google_key_path": {
+   "default": "",
+   "type": "string"
+  },
+  "interleave_timestamp_parser": {
+   "default": null,
+   "type": "string"
+  },
+  "json_logs": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "log_filename_template": {
+   "default": "dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/{%% if ti.map_index >= 0 %%}map_index={{ ti.map_index }}/{%% endif %%}attempt={{ try_number|default(ti.try_number) }}.log",
+   "type": "string"
+  },
+  "log_format": {
+   "default": "",
+   "type": "string"
+  },
+  "log_formatter_class": {
+   "default": "airflow.utils.log.timezone_aware.TimezoneAware",
+   "type": "string"
+  },
+  "log_timestamp_format": {
+   "default": "iso",
+   "type": "string"
+  },
+  "logging_config_class": {
+   "default": "",
+   "type": "string"
+  },
+  "logging_level": {
+   "default": "INFO",
+   "type": "string"
+  },
+  "min_length_masked_secret": {
+   "default": "5",
+   "type": "integer"
+  },
+  "namespace_levels": {
+   "default": null,
+   "type": "string"
+  },
+  "remote_base_log_folder": {
+   "default": "",
+   "type": "string"
+  },
+  "remote_log_conn_id": {
+   "default": "",
+   "type": "string"
+  },
+  "remote_logging": {
+   "default": "False",
+   "type": "string"
+  },
+  "remote_task_handler_kwargs": {
+   "default": "",
+   "type": "string"
+  },
+  "secret_mask_adapter": {
+   "default": "",
+   "type": "string"
+  },
+  "simple_log_format": {
+   "default": "%%(asctime)s %%(levelname)s - %%(message)s",
+   "type": "string"
+  },
+  "task_log_prefix_template": {
+   "default": "",
+   "type": "string"
+  },
+  "task_log_reader": {
+   "default": "task",
+   "type": "string"
+  },
+  "task_logs_to_stdout": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "trigger_log_server_port": {
+   "default": "8794",
+   "type": "string"
+  },
+  "uvicorn_logging_level": {
+   "default": "INFO",
+   "type": "string"
+  },
+  "worker_log_server_port": {
+   "default": "8793",
+   "type": "string"
+  }
+ },
+ "metrics": {
+  "dag_tags_in_metrics": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "legacy_names_on": {
+   "default": "True",
+   "type": "string"
+  },
+  "metrics_allow_list": {
+   "default": "",
+   "type": "string"
+  },
+  "metrics_block_list": {
+   "default": "",
+   "type": "string"
+  },
+  "otel_debugging_on": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "otel_host": {
+   "default": "localhost",
+   "type": "string"
+  },
+  "otel_interval_milliseconds": {
+   "default": "60000",
+   "type": "integer"
+  },
+  "otel_on": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "otel_port": {
+   "default": "8889",
+   "type": "integer"
+  },
+  "otel_prefix": {
+   "default": "airflow",
+   "type": "string"
+  },
+  "otel_service": {
+   "default": "Airflow",
+   "type": "string"
+  },
+  "otel_ssl_active": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "stat_name_handler": {
+   "default": "",
+   "type": "string"
+  },
+  "statsd_custom_client_path": {
+   "default": null,
+   "type": "string"
+  },
+  "statsd_datadog_enabled": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "statsd_datadog_metrics_tags": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "statsd_datadog_tags": {
+   "default": "",
+   "type": "string"
+  },
+  "statsd_disabled_tags": {
+   "default": "job_id,run_id",
+   "type": "string"
+  },
+  "statsd_host": {
+   "default": "localhost",
+   "type": "string"
+  },
+  "statsd_influxdb_enabled": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "statsd_ipv6": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "statsd_on": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "statsd_port": {
+   "default": "8125",
+   "type": "integer"
+  },
+  "statsd_prefix": {
+   "default": "airflow",
+   "type": "string"
+  },
+  "statsd_socket_path": {
+   "default": null,
+   "type": "string"
+  }
+ },
+ "operators": {
+  "default_cpus": {
+   "default": "1",
+   "type": "string"
+  },
+  "default_deferrable": {
+   "default": "false",
+   "type": "boolean"
+  },
+  "default_disk": {
+   "default": "512",
+   "type": "string"
+  },
+  "default_gpus": {
+   "default": "0",
+   "type": "string"
+  },
+  "default_owner": {
+   "default": "airflow",
+   "type": "string"
+  },
+  "default_queue": {
+   "default": "default",
+   "type": "string"
+  },
+  "default_ram": {
+   "default": "512",
+   "type": "string"
+  }
+ },
+ "profiling": {
+  "memray_detailed_tracing": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "memray_trace_components": {
+   "default": null,
+   "type": "string"
+  }
+ },
+ "scheduler": {
+  "allowed_run_id_pattern": {
+   "default": "^[A-Za-z0-9_.~:+-]+$",
+   "type": "string"
+  },
+  "batch_asset_events": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "catchup_by_default": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "create_cron_data_intervals": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "create_delta_data_intervals": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "dag_cache_size": {
+   "default": "512",
+   "type": "integer"
+  },
+  "dag_cache_ttl": {
+   "default": "0",
+   "type": "integer"
+  },
+  "dagrun_metrics_interval": {
+   "default": "30.0",
+   "type": "float"
+  },
+  "dagrun_metrics_per_dag_id": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "enable_health_check": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "enable_tracemalloc": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "ignore_first_depends_on_past_by_default": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "job_heartbeat_sec": {
+   "default": "5",
+   "type": "float"
+  },
+  "max_dagruns_per_loop_to_schedule": {
+   "default": "20",
+   "type": "integer"
+  },
+  "max_dagruns_to_create_per_loop": {
+   "default": "10",
+   "type": "integer"
+  },
+  "max_tis_per_query": {
+   "default": "16",
+   "type": "integer"
+  },
+  "num_runs": {
+   "default": "-1",
+   "type": "integer"
+  },
+  "only_idle": {
+   "default": "false",
+   "type": "boolean"
+  },
+  "orphaned_tasks_check_interval": {
+   "default": "300.0",
+   "type": "float"
+  },
+  "parsing_cleanup_interval": {
+   "default": "60",
+   "type": "integer"
+  },
+  "partition_mapper_max_downstream_keys": {
+   "default": "1000",
+   "type": "integer"
+  },
+  "pool_metrics_interval": {
+   "default": "5.0",
+   "type": "float"
+  },
+  "scheduler_health_check_server_host": {
+   "default": "0.0.0.0",
+   "type": "string"
+  },
+  "scheduler_health_check_server_port": {
+   "default": "8974",
+   "type": "integer"
+  },
+  "scheduler_health_check_threshold": {
+   "default": "30",
+   "type": "integer"
+  },
+  "scheduler_heartbeat_sec": {
+   "default": "5",
+   "type": "integer"
+  },
+  "scheduler_idle_sleep_time": {
+   "default": "1",
+   "type": "float"
+  },
+  "task_instance_heartbeat_sec": {
+   "default": "0",
+   "type": "integer"
+  },
+  "task_instance_heartbeat_timeout": {
+   "default": "300",
+   "type": "integer"
+  },
+  "task_instance_heartbeat_timeout_detection_interval": {
+   "default": "10.0",
+   "type": "float"
+  },
+  "task_queued_timeout": {
+   "default": "600.0",
+   "type": "float"
+  },
+  "task_queued_timeout_check_interval": {
+   "default": "120.0",
+   "type": "float"
+  },
+  "ti_metrics_interval": {
+   "default": "30.0",
+   "type": "float"
+  },
+  "trigger_timeout_check_interval": {
+   "default": "15",
+   "type": "float"
+  },
+  "use_job_schedule": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "use_row_level_locking": {
+   "default": "True",
+   "type": "boolean"
+  }
+ },
+ "sdk": {
+  "coordinators": {
+   "default": null,
+   "type": "string"
+  },
+  "dag_bundle_to_coordinator": {
+   "default": null,
+   "type": "string"
+  },
+  "queue_to_coordinator": {
+   "default": null,
+   "type": "string"
+  }
+ },
+ "secrets": {
+  "backend": {
+   "default": "",
+   "type": "string"
+  },
+  "backend_kwargs": {
+   "default": "",
+   "type": "string"
+  },
+  "cache_ttl_seconds": {
+   "default": "900",
+   "type": "integer"
+  },
+  "use_cache": {
+   "default": "False",
+   "type": "boolean"
+  }
+ },
+ "sensors": {
+  "default_timeout": {
+   "default": "604800",
+   "type": "float"
+  }
+ },
+ "sentry": {
+  "before_send": {
+   "default": null,
+   "type": "string"
+  },
+  "sentry_dsn": {
+   "default": "",
+   "type": "string"
+  },
+  "sentry_on": {
+   "default": "false",
+   "type": "boolean"
+  }
+ },
+ "smtp": {
+  "smtp_host": {
+   "default": "localhost",
+   "type": "string"
+  },
+  "smtp_mail_from": {
+   "default": "airflow@example.com",
+   "type": "string"
+  },
+  "smtp_port": {
+   "default": "25",
+   "type": "integer"
+  },
+  "smtp_retry_limit": {
+   "default": "5",
+   "type": "integer"
+  },
+  "smtp_ssl": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "smtp_starttls": {
+   "default": "True",
+   "type": "boolean"
+  },
+  "smtp_timeout": {
+   "default": "30",
+   "type": "integer"
+  }
+ },
+ "state_store": {
+  "backend": {
+   "default": "airflow.state.metastore.MetastoreBackend",
+   "type": "string"
+  },
+  "clear_on_success": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "default_retention_days": {
+   "default": "30",
+   "type": "integer"
+  },
+  "max_value_storage_bytes": {
+   "default": "65535",
+   "type": "integer"
+  },
+  "state_cleanup_batch_size": {
+   "default": "0",
+   "type": "integer"
+  }
+ },
+ "traces": {
+  "otel_debug_traces_on": {
+   "default": "False",
+   "type": "string"
+  },
+  "otel_debugging_on": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "otel_host": {
+   "default": "localhost",
+   "type": "string"
+  },
+  "otel_on": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "otel_port": {
+   "default": "8889",
+   "type": "integer"
+  },
+  "otel_service": {
+   "default": "Airflow",
+   "type": "string"
+  },
+  "otel_ssl_active": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "task_runner_flush_timeout_milliseconds": {
+   "default": "30000",
+   "type": "integer"
+  }
+ },
+ "triggerer": {
+  "blocked_main_thread_warning_threshold": {
+   "default": "0.2",
+   "type": "float"
+  },
+  "capacity": {
+   "default": "1000",
+   "type": "integer"
+  },
+  "job_heartbeat_sec": {
+   "default": "5",
+   "type": "float"
+  },
+  "max_trigger_to_select_per_loop": {
+   "default": "50",
+   "type": "integer"
+  },
+  "on_kill_timeout": {
+   "default": "30",
+   "type": "integer"
+  },
+  "queues_enabled": {
+   "default": "False",
+   "type": "boolean"
+  },
+  "runner_health_check_threshold": {
+   "default": "30",
+   "type": "float"
+  },
+  "shared_stream_ack_timeout": {
+   "default": "300.0",
+   "type": "float"
+  },
+  "shared_stream_cohort_grace_period": {
+   "default": "0.0",
+   "type": "float"
+  },
+  "shared_stream_subscriber_queue_size": {
+   "default": "1024",
+   "type": "integer"
+  },
+  "triggerer_health_check_threshold": {
+   "default": "30",
+   "type": "float"
+  },
+  "unreferenced_triggers_cleanup_batch_size": {
+   "default": "500",
+   "type": "integer"
+  }
+ },
+ "workers": {
+  "execution_api_retries": {
+   "default": "5",
+   "type": "integer"
+  },
+  "execution_api_retry_wait_max": {
+   "default": "90.0",
+   "type": "float"
+  },
+  "execution_api_retry_wait_min": {
+   "default": "1.0",
+   "type": "float"
+  },
+  "execution_api_timeout": {
+   "default": "5.0",
+   "type": "float"
+  },
+  "max_failed_heartbeats": {
+   "default": "30",
+   "type": "integer"
+  },
+  "min_heartbeat_interval": {
+   "default": "5",
+   "type": "integer"
+  },
+  "missing_dag_retries": {
+   "default": "3",
+   "type": "integer"
+  },
+  "missing_dag_retry_delay": {
+   "default": "60",
+   "type": "integer"
+  },
+  "secrets_backend": {
+   "default": "",
+   "type": "string"
+  },
+  "secrets_backend_kwargs": {
+   "default": "",
+   "type": "string"
+  },
+  "socket_cleanup_timeout": {
+   "default": "60.0",
+   "type": "float"
+  },
+  "state_store_backend": {
+   "default": "",
+   "type": "string"
+  }
+ }
+}

@@ -1,0 +1,1 @@
+{"detail":[{"type":"enum","loc":["body","scheduling_state"],"msg":"Input should be 'active', 'draining' or 'paused'","input":"nope","ctx":{"expected":"'active', 'draining' or 'paused'"}}]}

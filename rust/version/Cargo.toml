@@ -1,0 +1,14 @@
+[package]
+name = "airflow-version"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Port of airflow's version surface: `airflow version` and GET /api/v2/version"
+
+[lib]
+name = "airflow_version"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

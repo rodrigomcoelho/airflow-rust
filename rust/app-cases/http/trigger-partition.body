@@ -1,0 +1,1 @@
+{"detail":"Dag 'canary' is not a partitioned Dag and does not accept a partition_key."}

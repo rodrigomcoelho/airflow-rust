@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# The packaged Rust stack: build the image, bring `compose.rust.yaml` up, check every healthcheck
+# and run the canary end to end (scheduler + worker + triggerer + Execution API + dag-processor).
+#
+# It uses host port 8080, so it stops the reference stack first and restarts it on exit.
+set -euo pipefail
+exec < /dev/null
+cd "$(dirname "$0")/../.."
+
+ORIGINAL="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+RUST="docker compose -p airflow-rust -f compose.rust.yaml"
+BASE="http://localhost:8080"
+TOKEN="$(cat rust/.dev-token)"
+
+cleanup() {
+  $RUST down --remove-orphans >/dev/null 2>&1 || true
+  $ORIGINAL up -d >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+$RUST build
+$ORIGINAL stop >/dev/null
+# Fresh metadata database: the init path is part of what this smoke proves.
+$RUST down -v >/dev/null 2>&1 || true
+$RUST up -d
+
+for _ in $(seq 1 180); do
+  healthy=$($RUST ps --format '{{.Service}} {{.Health}}' | grep -c ' healthy' || true)
+  [ "$healthy" = "7" ] && break
+  sleep 5
+done
+$RUST ps --format '{{.Service}} {{.State}} {{.Health}}'
+
+health() {
+  curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$BASE$1"
+}
+echo "version=$(health /api/v2/version) health=$(health /api/v2/monitor/health)"
+
+for _ in $(seq 1 120); do
+  [ "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    "$BASE/api/v2/dags/canary")" = "200" ] && break
+  sleep 5
+done
+
+$RUST exec -T postgres psql -U airflow -d airflow -X -A -t \
+  -c "select count(*) from dag where dag_id = 'canary'" < /dev/null
+
+curl -sS -o /dev/null -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"is_paused":false}' "$BASE/api/v2/dags/canary"
+curl -sS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"dag_run_id":"stack_smoke","logical_date":"2026-11-22T00:00:00Z"}' \
+  "$BASE/api/v2/dags/canary/dagRuns"
+
+for _ in $(seq 1 90); do
+  state=$($RUST exec -T postgres psql -U airflow -d airflow -X -A -t \
+    -c "select state from dag_run where dag_id = 'canary' and run_id = 'stack_smoke'" < /dev/null)
+  if [ "$state" = "success" ] || [ "$state" = "failed" ]; then break; fi
+  sleep 5
+done
+echo "run=$state"
+$RUST exec -T postgres psql -U airflow -d airflow -X -A -t \
+  -c "select task_id || '|' || state || '|' || try_number from task_instance
+       where dag_id = 'canary' and run_id = 'stack_smoke' order by task_id" < /dev/null
+[ "$state" = "success" ]

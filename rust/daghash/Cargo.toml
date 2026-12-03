@@ -1,0 +1,15 @@
+[package]
+name = "airflow-daghash"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The serialized DAG hash the dag-processor stores and compares"
+
+[lib]
+name = "airflow_daghash"
+path = "src/lib.rs"
+
+[dependencies]
+# `preserve_order`: the canonical form is built by inserting keys in sorted order.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+md-5 = "0.10"

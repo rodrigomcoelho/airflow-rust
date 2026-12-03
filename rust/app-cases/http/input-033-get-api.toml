@@ -1,0 +1,9 @@
+[request]
+method = "GET"
+path = "/api/v2/dags?limit=1"
+
+[response]
+status = 401
+
+[response.headers]
+content-type = "application/json"

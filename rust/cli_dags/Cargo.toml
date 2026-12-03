@@ -1,0 +1,16 @@
+[package]
+name = "airflow-cli-dags"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "`airflow dags list` stdout: the DAG table as rich's SimpleTable renders it"
+
+[lib]
+name = "airflow_cli_dags"
+path = "src/lib.rs"
+
+[dependencies]
+airflow-db = { path = "../db" }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
