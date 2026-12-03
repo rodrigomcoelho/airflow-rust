@@ -1,9 +1,9 @@
 # The Rust stack: the same services, ports, env, volumes and equivalent healthchecks as
-# `docker-compose.yaml` (ADR-001). Every long-running service is a Rust binary; the Python
+# `compose.reference.yaml` (ADR-001). Every long-running service is a Rust binary; the Python
 # environment of the 3.4.0 image stays for the DAG parser, the worker bridge, the triggerer child
 # and the Celery healthcheck.
 #
-#   docker compose -p airflow-rust -f compose.rust.yaml up -d
+#   docker compose -p airflow-rust -f docker-compose.yaml up -d
 #
 # Local build from a checkout: add `-f compose.build.yaml` and `--build`.
 #

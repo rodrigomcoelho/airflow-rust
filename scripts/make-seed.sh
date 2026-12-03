@@ -20,7 +20,7 @@ args=()
 IFS=, read -ra tables <<< "$VOLATILE"
 for t in "${tables[@]}"; do args+=("--exclude-table-data=public.$t"); done
 
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 mkdir -p crates/airflow-db
 $COMPOSE exec -T postgres pg_dump -U airflow -d airflow --no-owner --no-privileges "${args[@]}" > crates/airflow-db/seed.sql
 

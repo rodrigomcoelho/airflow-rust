@@ -25,7 +25,7 @@ def main() -> None:
     listing = subprocess.run(
         [
             "docker", "compose", "-p", "airflow-original",
-            "-f", "docker-compose.yaml", "-f", "compose.harness.yaml",
+            "-f", "compose.reference.yaml", "-f", "compose.harness.yaml",
             "exec", "-T", "airflow-apiserver", "airflow", "config", "list",
         ],
         cwd=ROOT,

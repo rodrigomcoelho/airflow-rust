@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 90
     env:
       AIRFLOW_IMAGE_NAME: rust-airflow:quickstart
-      QUICKSTART_COMPOSE_URL: https://raw.githubusercontent.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}/${{ github.event.pull_request.head.sha || github.sha }}/compose.rust.yaml
+      QUICKSTART_COMPOSE_URL: https://raw.githubusercontent.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}/${{ github.event.pull_request.head.sha || github.sha }}/docker-compose.yaml
     steps:
       - uses: actions/checkout@v4
 

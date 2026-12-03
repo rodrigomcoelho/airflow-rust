@@ -9,7 +9,7 @@ BASE="${1:-http://localhost:8080}"
 NATIVE="${2:-http://localhost:18093}"
 REST="${3:-$(cat .dev-token)}"
 SECRET="${AIRFLOW__API_AUTH__JWT_SECRET:-rust-airflow-dev-jwt-secret-1f4b8c2e}"
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 
 psql_q() {
   $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1"

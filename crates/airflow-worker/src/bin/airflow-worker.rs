@@ -18,7 +18,7 @@ const BRIDGE_PREFIX: [&str; 14] = [
     "-p",
     "airflow-original",
     "-f",
-    "docker-compose.yaml",
+    "compose.reference.yaml",
     "run",
     "--rm",
     "-T",
@@ -29,7 +29,7 @@ const BRIDGE_PREFIX: [&str; 14] = [
     "LOGNAME=default",
 ];
 
-/// `celery inspect ping` — the compose healthcheck (`docker-compose.yaml:174`) — is a pidbox
+/// `celery inspect ping` — the compose healthcheck (`compose.reference.yaml:174`) — is a pidbox
 /// broadcast on the kombu fanout topic; the reply goes to `<oid>.reply.celery.pidbox`.
 /// Only `ping` is answered: `revoke`/`shutdown`/`active_queues` are not (W4 partial).
 fn spawn_pidbox(url: &str, node: String) {

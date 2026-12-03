@@ -5,7 +5,7 @@ set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
 
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 NODE="celery@rust-probe"
 
 $COMPOSE up -d airflow-worker >/dev/null 2>&1

@@ -10,13 +10,15 @@ Referência congelada: `reference/airflow` @ `619a787ac81e8b7c8a9102fc78e3f0b006
 ## ADR-001: Compose próprio para o stack Rust
 
 Status: accepted (2026-11-19)
-Context: `docker-compose.yaml` da raiz é o stack de referência (CeleryExecutor, postgres:16,
+Context: `compose.reference.yaml` da raiz é o stack de referência (CeleryExecutor, postgres:16,
 redis:7.2-bookworm, 7 serviços, 8080/5555, healthchecks em `/api/v2/monitor/health`,
 `airflow jobs check --job-type …`, `celery … inspect ping`). Ele também é a fixture que o harness
 sobe (`docker compose -p airflow-original`).
-Decision: manter o `docker-compose.yaml` intocado como referência e criar `compose.rust.yaml` com os
-mesmos serviços, portas, env, volumes e healthchecks *equivalentes* (o ping do worker vira o
-healthcheck equivalente do worker Rust).
+Decision: manter o `compose.reference.yaml` intocado como referência e publicar o
+`docker-compose.yaml` com os mesmos serviços, portas, env, volumes e healthchecks *equivalentes*
+(o ping do worker vira o healthcheck equivalente do worker Rust). O refactor de compose renomeou o
+antigo `docker-compose.yaml` para `compose.reference.yaml` e o antigo `compose.rust.yaml` para
+`docker-compose.yaml`.
 Consequences: os dois stacks rodam lado a lado; o original é fallback até o lift; qualquer diferença
 de healthcheck é decisão registrada, não acidente.
 
@@ -334,10 +336,10 @@ uma função. Se o gate ganhar suporte a unit de processo, este ADR é substitu�
 
 Status: accepted (2026-11-19)
 Context: o stack de referência não publica portas de `postgres` nem `redis` no host (só `expose`),
-e o front door roda na máquina, fora da rede do compose. Editar `docker-compose.yaml` violaria
+e o front door roda na máquina, fora da rede do compose. Editar `compose.reference.yaml` violaria
 ADR-001.
 Decision: `compose.harness.yaml` sobrepõe apenas `postgres: 15432->5432` e `redis: 16379->6379`,
-usado por `scripts/*.sh` (`-f docker-compose.yaml -f compose.harness.yaml`). O DSN default do
+usado por `scripts/*.sh` (`-f compose.reference.yaml -f compose.harness.yaml`). O DSN default do
 `crates/airflow-db` aponta para `localhost:15432`; `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN` continua vencendo,
 com o sufixo `+psycopg` removido.
 Consequences: o processo Rust fala com o mesmo banco que os daemons, sem tocar no compose de
@@ -1517,7 +1519,7 @@ nativo.
 ## ADR-087: Imagem e compose do stack Rust
 
 Status: accepted (2026-11-23)
-Context: o ADR-001 exige `compose.rust.yaml` com os mesmos serviços, portas, env, volumes e
+Context: o ADR-001 exige `docker-compose.yaml` com os mesmos serviços, portas, env, volumes e
 healthchecks equivalentes; o ADR-019 mantém CPython no dag-processor/worker/triggerer para parse e
 execução. O dev é macOS arm64 e a imagem precisa ser Linux. Os binários são `run-original-stack`,
 `airflow`, `airflow-scheduler`, `airflow-worker`, `airflow-triggerer` e `airflow-dagproc`.
@@ -1526,7 +1528,7 @@ Decision: `Dockerfile` multi-stage. `rust:1.99-bookworm` compila os cinco crates
 Python/Airflow/providers) com os binários em `/usr/local/bin`, o CLI Rust em
 `/home/airflow/.local/bin/airflow` (sombreia o console script; healthchecks usam o Rust), o child do
 dag-processor em `/opt/airflow/scripts/dagproc_child.py` e `/opt/airflow/ui-dist` apontando para o
-dist do pacote. `compose.rust.yaml` espelha o original; o init roda o `db migrate` Rust, depois o
+dist do pacote. `docker-compose.yaml` espelha o original; o init roda o `db migrate` Rust, depois o
 `python3.13 -m airflow db migrate` (o FAB semeia roles/permissões/pool — o dump Rust é só schema) e
 o `python3.13 -m airflow users create` (`users create` ainda é fallback da CLI original). O front
 door inicia o api-server Python **no próprio container** como fallback dos 0,5% não nativos via
@@ -1553,10 +1555,10 @@ Decision: `crates/airflow-db/assets/fab_seed.sql` (extraído do `crates/airflow-
 `ab_user`/`ab_user_role`, que o init cria) entra na mesma transação do schema e do stamp. Os blocos
 são `COPY … FROM stdin` (protocolo de cliente, não SQL), então `seed_fab` os envia por
 `copy_in_raw` e move as sequências com `setval`; o dump termina com `search_path` vazio, então o
-`set local search_path = public` precede o seed/stamp. O init do `compose.rust.yaml` volta a ser só
+`set local search_path = public` precede o seed/stamp. O init do `docker-compose.yaml` volta a ser só
 Rust: `airflow db migrate` + `airflow users create`.
 Consequences: um banco criado pelo `db migrate` Rust já tem as 5 roles, as 959 permissões e o
-`default_pool`; o `users create` nativo encontra o `Admin`; o `compose.rust.yaml` não chama mais o
+`default_pool`; o `users create` nativo encontra o `Admin`; o `docker-compose.yaml` não chama mais o
 migrate Python. Prova: o migrate num banco scratch (5 roles, 1 pool, head `b4f1a7d2c903`, 959
 permission views) e o smoke do stack empacotado num volume novo (canário `success`). A paridade de
 schema não muda (o seed é dado). Abertos: `users create` com role inválida ainda cai no CLI
@@ -1803,7 +1805,7 @@ Decision: `scripts/metadata_child.py` reproduz as rotas (`routes/public/plugins.
 por plugin e o `_provider_mapper`; o app valida `limit`/`offset`, exige o view `Plugins`/`Providers`
 do FAB e relaya o corpo. O child roda **no ambiente do api-server**: no harness o
 `run-rust-server.sh` injeta o script via `docker compose exec` no container original; na imagem o
-`compose.rust.yaml` usa `python3.13 /opt/airflow/scripts/metadata_child.py`. Com `core.multi_team`
+`docker-compose.yaml` usa `python3.13 /opt/airflow/scripts/metadata_child.py`. Com `core.multi_team`
 a rota vai ao proxy (o filtro por time não está no child).
 Consequences: `harness/api/plugins.sh` compara as listas completas, a paginação, o `Viewer` 403 e
 os 422 de query; idêntico. A suíte vai a 71 passos. O replay HTTP fechou **387/387 com fallback

@@ -6,7 +6,7 @@ exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 cli() {
   if [ "$MODE" = "--rust" ]; then

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 DATA='{"__var": {"path": "scripts.executor_callback_probe.notify", "executor": null, "dag_id": "deadlines_probe", "kwargs": {"__var": {"context": {"__var": {"dag_run": {"__var": {"dag_run_id": "probe"}, "__type": "dict"}, "deadline": {"__var": {"id": "d"}, "__type": "dict"}}, "__type": "dict"}}, "__type": "dict"}, "kwargs_encoding": "serde", "prefix": "deadline_alerts"}, "__type": "dict"}'
 pkill -f "airflow-scheduler" 2>/dev/null || true

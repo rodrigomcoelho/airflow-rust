@@ -48,4 +48,4 @@ crates depende das respostas (ADR-015 é `proposed`).
 |---|---|
 | `ui-assets` | como os assets são servidos (`/ui`, fallback SPA), headers, cache; o que a UI chama |
 | `example-dags-corpus` | quais dos 121 DAGs de exemplo são parseáveis sem providers fora do conjunto (import_errors esperados) |
-| `compose-parity` | diferenças aceitáveis de healthcheck entre `docker-compose.yaml` e `compose.rust.yaml` |
+| `compose-parity` | diferenças aceitáveis de healthcheck entre `compose.reference.yaml` e `docker-compose.yaml` |

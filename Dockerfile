@@ -2,7 +2,7 @@
 # worker bridge, the triggerer child and the Celery healthcheck; every long-running service is a
 # Rust binary.
 #
-# ADR-001: `compose.rust.yaml` mirrors the reference services, ports, env, volumes and equivalent
+# ADR-001: `docker-compose.yaml` mirrors the reference services, ports, env, volumes and equivalent
 # healthchecks.
 
 # syntax=docker/dockerfile:1

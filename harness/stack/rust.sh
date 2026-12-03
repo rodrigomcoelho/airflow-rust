@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The packaged Rust stack: build the image, bring `compose.rust.yaml` up, check every healthcheck
+# The packaged Rust stack: build the image, bring `docker-compose.yaml` up, check every healthcheck
 # and run the canary end to end (scheduler + worker + triggerer + Execution API + dag-processor).
 #
 # It uses host port 8080, so it stops the reference stack first and restarts it on exit.
@@ -7,8 +7,8 @@ set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
 
-ORIGINAL="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
-RUST="docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml"
+ORIGINAL="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
+RUST="docker compose -p airflow-rust -f docker-compose.yaml -f compose.build.yaml"
 BASE="http://localhost:8080"
 TOKEN="$(cat .dev-token)"
 

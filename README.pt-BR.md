@@ -51,7 +51,7 @@ código-fonte).
 ### Baixar o arquivo do compose
 
 ```bash
-curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/main/compose.rust.yaml'
+curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/main/docker-compose.yaml'
 ```
 
 O arquivo é salvo como `docker-compose.yaml` para os comandos `docker compose` abaixo o
@@ -160,12 +160,12 @@ cp .env.example .env
 # Preencha FERNET_KEY e AIRFLOW__API_AUTH__JWT_SECRET com os comandos openssl do início rápido.
 # No Linux, ajuste AIRFLOW_UID para `id -u`; no macOS, 50000 funciona.
 
-docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml up -d --build
-docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml ps
+docker compose -p airflow-rust -f docker-compose.yaml -f compose.build.yaml up -d --build
+docker compose -p airflow-rust -f docker-compose.yaml -f compose.build.yaml ps
 ```
 
 O `compose.build.yaml` adiciona o contexto do Dockerfile e marca a imagem como `rust-airflow:local`.
-O stack publicado precisa só do `compose.rust.yaml`.
+O stack publicado precisa só do `docker-compose.yaml`.
 
 ## Adicionar seus DAGs
 
@@ -227,18 +227,9 @@ Estado e decisões: [`docs/MAP.md`](docs/MAP.md) e [`docs/DECISIONS.md`](docs/DE
 ## Arquivos do compose
 
 Cinco arquivos: o stack de referência, o stack com a imagem publicada, um overlay de build local e
-dois overlays de harness. O `compose.rust.yaml` é o que você roda.
+dois overlays de harness. O `docker-compose.yaml` é o que você roda.
 
 ### `docker-compose.yaml`
-
-O compose quickstart do Apache Airflow 3.4.0, sem modificações. É o stack de referência com o qual
-o port é comparado e roda como projeto `airflow-original`:
-
-```bash
-docker compose -p airflow-original -f docker-compose.yaml up -d
-```
-
-### `compose.rust.yaml`
 
 O stack Rust, com a imagem `ghcr.io/rodrigomcoelho/airflow-rust:latest` por padrão. Os mesmos
 serviços, portas, volumes e ambiente Airflow do stack de referência, com healthchecks equivalentes;
@@ -246,7 +237,16 @@ todo serviço de longa duração é um binário Rust e o Python fica no parsing 
 tasks e na criação única do `airflow.cfg`. É o stack que você roda:
 
 ```bash
-docker compose -p airflow-rust -f compose.rust.yaml up -d
+docker compose -p airflow-rust -f docker-compose.yaml up -d
+```
+
+### `compose.reference.yaml`
+
+O compose quickstart do Apache Airflow 3.4.0, sem modificações. É o stack de referência com o qual
+o port é comparado e roda como projeto `airflow-original`:
+
+```bash
+docker compose -p airflow-original -f compose.reference.yaml up -d
 ```
 
 ### `compose.build.yaml`
@@ -255,7 +255,7 @@ O overlay de build local. Ele adiciona o contexto do Dockerfile aos serviços e 
 `rust-airflow:local`; use a partir de um checkout:
 
 ```bash
-docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml up -d --build
+docker compose -p airflow-rust -f docker-compose.yaml -f compose.build.yaml up -d --build
 ```
 
 ### `compose.harness.yaml`
@@ -266,7 +266,7 @@ que os binários Rust no host alcancem os dois; o bind em loopback mantém as cr
 desenvolvimento fora da LAN:
 
 ```bash
-docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml up -d
+docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml up -d
 ```
 
 ### `compose.execution.yaml`
@@ -275,7 +275,7 @@ Overlay do stack de referência que aponta o worker Celery Python para a Executi
 Rust no host (`host.docker.internal:18093`). O `harness/execution/run.sh` usa esse arquivo:
 
 ```bash
-docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml \
+docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml \
   -f compose.execution.yaml up -d airflow-worker
 ```
 

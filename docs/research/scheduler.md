@@ -72,7 +72,7 @@ O worker grava o estado via `/execution/`; em retry, a **API** arquiva a tentati
 | U7 | pools/queues/concorrência/lock | 2 schedulers concorrentes, pools pequenos |
 | U8 | retries/recuperação | injeção de falha (worker/scheduler mortos) |
 | U9 | higiene (paused/draining/timeouts/GC) | um caso por tarefa |
-| U10 | empacotamento (`compose.rust.yaml`, `airflow scheduler`, `/health`) | compose + healthcheck |
+| U10 | empacotamento (`docker-compose.yaml`, `airflow scheduler`, `/health`) | compose + healthcheck |
 
 ## Prova
 

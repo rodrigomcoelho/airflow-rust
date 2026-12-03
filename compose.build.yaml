@@ -1,9 +1,9 @@
-# Local build overlay for `compose.rust.yaml`. Use it from a repository checkout to build the
+# Local build overlay for `docker-compose.yaml`. Use it from a repository checkout to build the
 # image instead of pulling the published one:
 #
-#   docker compose -p airflow-rust -f compose.rust.yaml -f compose.build.yaml up -d --build
+#   docker compose -p airflow-rust -f docker-compose.yaml -f compose.build.yaml up -d --build
 #
-# The published stack (`compose.rust.yaml` alone) pulls the image and needs no build context.
+# The published stack (`docker-compose.yaml` alone) pulls the image and needs no build context.
 x-rust-build:
   &rust-build
   build:

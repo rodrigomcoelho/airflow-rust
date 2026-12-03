@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 
 BASE="${1:-http://localhost:8080}"
 TOKEN="${2:-$(cat .dev-token)}"
-COMPOSE="docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 
 sh scripts/db-reset.sh >/dev/null
 $COMPOSE stop airflow-worker >/dev/null

@@ -5,7 +5,7 @@ goldens do `harness/`. Não copie conteúdo de `DECISIONS.md` para cá.
 
 ## Objetivo
 
-Substituto em Rust do stack do Apache Airflow 3.4.0 definido por `docker-compose.yaml`:
+Substituto em Rust do stack do Apache Airflow 3.4.0 definido por `compose.reference.yaml`:
 api-server (API v2 + UI), scheduler, dag-processor, worker Celery, triggerer, init; PostgreSQL 16
 com o schema 3.4.0; Redis 7.2 como broker; CLI `airflow` com os comandos do compose; contrato
 `airflow.sdk` para autores de DAG e `/execution/` entre worker e api-server.
@@ -37,7 +37,7 @@ embutido no dag-processor e no worker. O port nunca troca o formato de autoria.
 | 7 | execução: worker + fila + Execution API + XCom + logs de task + triggerer | canário ponta a ponta | **runtime todo nativo** (`harness/canary/all-native.sh`: scheduler + worker + Execution API + triggerer Rust batem o golden; ADR-063) |
 | 7b | executor nativo: publica `execute_workload` no Redis (kombu/Celery) e lê `celery_taskmeta` | frame do Redis + worker real consome | **done** |
 | 8 | UI assets e logs via API | casos HTTP | **done** (UI 3.4.0 servida pelo api-server Rust) |
-| 8b | stack empacotado: imagem + `compose.rust.yaml` | `harness/stack/rust.sh` | **done** (7 healthchecks + canário success; init 100% Rust) |
+| 8b | stack empacotado: imagem + `docker-compose.yaml` | `harness/stack/rust.sh` | **done** (7 healthchecks + canário success; init 100% Rust) |
 | 9 | lift | fallback 0 | **done** (HTTP 387/387, fallback 0; `/plugins` e `/providers` nativos) |
 
 Prioridade dentro da fase 3: `dags` concentra **68 das 134 operações** de `/api/v2` e é a família que

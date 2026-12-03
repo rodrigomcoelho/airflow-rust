@@ -6,7 +6,7 @@ below was observed with `psql`/`pg_dump` against that stack; commands are quoted
 
 Path convention: `models/…`, `utils/…`, `jobs/…`, `cli/…`, `api_fastapi/…`, `migrations/…`, `settings.py`
 are under `airflow-core/src/airflow/`; `providers/…`, `scripts/…`, `.github/…` are from the reference
-root; `docker-compose.yaml` is from this repo's root (the stack definition, not upstream).
+root; `compose.reference.yaml` is from this repo's root (the stack definition, not upstream).
 
 Measured totals on the live DB (single query over `pg_tables` / `pg_indexes` / `pg_constraint` /
 `information_schema.columns`): 75 tables, 540 columns, 193 index objects (75 back primary keys, 35
@@ -178,7 +178,7 @@ Reproduced on scratch databases only (`create database research_migrate`, never 
 
 | database | created by | tables |
 |---|---|---|
-| `airflow` (live) | init container: `_AIRFLOW_DB_MIGRATE=true` → `airflow db migrate` (`docker-compose.yaml:295`, `scripts/docker/entrypoint_prod.sh:299-301`) | **75** |
+| `airflow` (live) | init container: `_AIRFLOW_DB_MIGRATE=true` → `airflow db migrate` (`compose.reference.yaml:295`, `scripts/docker/entrypoint_prod.sh:299-301`) | **75** |
 | `research_migrate` | `airflow db migrate` on empty DB | **73** |
 | `research_migrate2` | `airflow db migrate --use-migration-files` on empty DB | **73** |
 | `research_migrate3` | same as 2 (for the 152-upgrade log) | **73** |
@@ -197,7 +197,7 @@ tables (`celery/backends/database/models.py:30,93`, celery 5.6.3), created lazil
 `ResultModelBase.metadata.create_all(engine)` the first time a process opens a result-backend
 session (`celery/backends/database/session.py:82`). The compose enables it for every container —
 `AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql+psycopg://airflow:airflow@postgres/airflow`
-(`docker-compose.yaml:61`) — and the worker runs `celery worker` (`:171`). Airflow's own code also
+(`compose.reference.yaml:61`) — and the worker runs `celery worker` (`:171`). Airflow's own code also
 opens the backend (`providers/celery/.../celery_executor_utils.py:536`), so **any** process that
 syncs the celery backend (worker, and the scheduler's CeleryExecutor) can create them; it is not
 exclusively the worker. Both were empty (0 rows) on the live stack, which is consistent with
@@ -305,7 +305,7 @@ ordering.
   XCom propagation is polling/HTTP (Execution API), not DB notifications — do not add triggers.
 - **The DB is the healthcheck source of truth**: container healthchecks are
   `airflow jobs check --job-type SchedulerJob|DagProcessorJob|TriggererJob --hostname $HOSTNAME`
-  (`docker-compose.yaml:143,158,196`) and `curl /api/v2/monitor/health` for the api-server (`:128`).
+  (`compose.reference.yaml:143,158,196`) and `curl /api/v2/monitor/health` for the api-server (`:128`).
   `jobs check` prints `Found one alive job.` and exits 0, or `No alive jobs found.` and exits 1
   (observed; `cli/commands/jobs_command.py:56-66`); liveness is `state == RUNNING` plus
   `latest_heartbeat` within `health_check_threshold` (`jobs/job.py:174-186`, `:70-81`).

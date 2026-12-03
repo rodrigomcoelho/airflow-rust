@@ -3,7 +3,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../../.."
-run() { docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml exec -T postgres psql -U airflow -d airflow -X -q -v ON_ERROR_STOP=1 -c "$1"; } < /dev/null
+run() { docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml exec -T postgres psql -U airflow -d airflow -X -q -v ON_ERROR_STOP=1 -c "$1"; } < /dev/null
 q() { run "COPY ($1) TO STDOUT WITH (FORMAT csv, HEADER true)"; }
 
 q "select run_id, run_type, state from dag_run where dag_id = 'canary' order by run_id"

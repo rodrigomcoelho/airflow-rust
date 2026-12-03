@@ -7,7 +7,7 @@
 # The README shows the same commands.
 set -euo pipefail
 
-COMPOSE_URL="${QUICKSTART_COMPOSE_URL:-https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/main/compose.rust.yaml}"
+COMPOSE_URL="${QUICKSTART_COMPOSE_URL:-https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/main/docker-compose.yaml}"
 CANARY_URL="${QUICKSTART_CANARY_URL:-${COMPOSE_URL%/*}/dags/canary.py}"
 WORKDIR="${QUICKSTART_DIR:-$(mktemp -d)}"
 mkdir -p "$WORKDIR"

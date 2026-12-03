@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p crates/airflow-db/assets
-docker compose -p airflow-original -f docker-compose.yaml -f compose.harness.yaml exec -T postgres \
+docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml exec -T postgres \
   pg_dump -U airflow -d airflow --schema-only --no-owner --no-privileges \
   | awk '!/^\\restrict/ && !/^\\unrestrict/' > crates/airflow-db/assets/schema.sql
 cat > crates/airflow-db/assets/stamp.sql <<'SQL'

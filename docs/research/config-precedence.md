@@ -2,11 +2,11 @@
 
 Reference: `reference/airflow` @ `619a787ac81e8b7c8a9102fc78e3f0b00625d04e` (3.4.0). Live stack: `docker compose -p airflow-original`
 (image `apache/airflow:3.4.0`, Python 3.13.18). "Observed" blocks are real `docker compose ... exec -T airflow-apiserver ...`
-output, no TTY, no color. Paths are relative to `reference/airflow` unless prefixed `repo:` (`docker-compose.yaml`, `.env`).
+output, no TTY, no color. Paths are relative to `reference/airflow` unless prefixed `repo:` (`compose.reference.yaml`, `.env`).
 
 ## 0. Why `airflow-init` works
 
-`repo:docker-compose.yaml:260` mkdirs `/opt/airflow/{logs,dags,plugins,config}`, then `:271` runs `/entrypoint airflow config list >/dev/null`.
+`repo:compose.reference.yaml:260` mkdirs `/opt/airflow/{logs,dags,plugins,config}`, then `:271` runs `/entrypoint airflow config list >/dev/null`.
 `main` imports `airflow.configuration` first (`airflow-core/src/airflow/__main__.py:36`, so `conf` is built+validated), then for every
 subcommand except `lazy_loaded`/`version` calls `write_default_airflow_configuration_if_needed()` (`.../__main__.py:54-60`). That creates
 `AIRFLOW_CONFIG` with descriptions + defaults when absent (`airflow-core/src/airflow/configuration.py:600-649`), mode `0600`
@@ -226,7 +226,7 @@ errors (enum, missing cfg dir) exit 1 with a traceback.
 
 ## 4. Keys the compose exercises
 
-Compose env `repo:docker-compose.yaml:58-73,78`, values from `repo:.env:2-4`; effective values observed with `get-value` /
+Compose env `repo:compose.reference.yaml:58-73,78`, values from `repo:.env:2-4`; effective values observed with `get-value` /
 `config list --show-values`:
 
 | key | effective | origin | read when |
@@ -293,7 +293,7 @@ the plain env var is absent; the same `_CMD` on non-sensitive `dags_folder` is i
 
 `repo:config/airflow.cfg` is a **defaults** file (`only_defaults=True`, `configuration.py:640-648`), not a snapshot:
 `executor = LocalExecutor` (line 51), `sql_alchemy_conn = sqlite:////opt/airflow/airflow.db` (550), `load_examples = True` (180). Live
-values come from `repo:docker-compose.yaml:58-73`. It is never rewritten once it exists (`configuration.py:608` guards on `exists()`),
+values come from `repo:compose.reference.yaml:58-73`. It is never rewritten once it exists (`configuration.py:608` guards on `exists()`),
 except by the explicit `airflow config update --fix` command.
 
 ```
