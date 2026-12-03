@@ -89,13 +89,53 @@ fn html_escape(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// Only a path on this host may be a redirect target; the UI always sends `/ui...`. Control
-/// characters are rejected because URL parsers strip them before deciding `//host` is authority.
-fn safe_next(next: &str) -> bool {
-    next.starts_with('/')
-        && !next.starts_with("//")
-        && !next.contains('\\')
-        && !next.chars().any(char::is_control)
+/// The host (with port) the request was addressed to. The `Host` header is what the browser used
+/// and what `request.base_url` reflects in the reference; `[api] base_url` covers a proxy that
+/// rewrites it.
+fn request_host(req: &Request) -> Option<String> {
+    req.headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let url = reqwest::Url::parse(&airflow_config::get("api", "base_url")?).ok()?;
+            let host = url.host_str()?;
+            Some(match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            })
+        })
+}
+
+/// `is_safe_url`: a relative path, or an `http`/`https` URL whose host:port is this request's.
+/// Control characters and backslashes are rejected because URL parsers strip or translate them
+/// before deciding `//host` is an authority.
+fn safe_next(next: &str, host: Option<&str>) -> bool {
+    if next.chars().any(char::is_control) || next.contains('\\') {
+        return false;
+    }
+    if next.starts_with('/') {
+        return !next.starts_with("//");
+    }
+    let Some(host) = host else {
+        return false;
+    };
+    let Ok(target) = reqwest::Url::parse(next) else {
+        return false;
+    };
+    if !matches!(target.scheme(), "http" | "https")
+        || !target.username().is_empty()
+        || target.password().is_some()
+    {
+        return false;
+    }
+    let Ok(base) = reqwest::Url::parse(&format!("http://{host}/")) else {
+        return false;
+    };
+    target.host_str() == base.host_str()
+        && target.port_or_known_default() == base.port_or_known_default()
 }
 
 fn secure_cookie(req: &Request) -> bool {
@@ -124,8 +164,9 @@ fn encode_query(value: &str) -> String {
 /// `GET /api/v2/auth/login` (`routes/public/auth.py:41-62`): 307 to the FAB login page.
 pub async fn handle_api_login(req: Request) -> Response {
     let next = query_value(req.uri().query().unwrap_or_default(), "next");
+    let host = request_host(&req);
     match next {
-        Some(next) if !safe_next(&next) => json(
+        Some(next) if !safe_next(&next, host.as_deref()) => json(
             StatusCode::BAD_REQUEST,
             detail("Invalid or unsafe next URL"),
         ),
@@ -176,6 +217,7 @@ pub async fn handle_login_submit(req: Request) -> Response {
     // FAB's form posts to the URL that carries `?next=`; ours carries it as a hidden field.
     let query_next = query_value(req.uri().query().unwrap_or_default(), "next");
     let secure = secure_cookie(&req);
+    let host = request_host(&req);
     let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
         Ok(body) => body,
         Err(_) => return render_login(StatusCode::BAD_REQUEST, None, Some("Invalid request body")),
@@ -194,7 +236,7 @@ pub async fn handle_login_submit(req: Request) -> Response {
         }
     }
     let next = next.or(query_next).unwrap_or_else(|| "/".to_string());
-    if !safe_next(&next) {
+    if !safe_next(&next, host.as_deref()) {
         return json(
             StatusCode::BAD_REQUEST,
             detail("Invalid or unsafe next URL"),
@@ -379,12 +421,16 @@ mod tests {
 
     #[test]
     fn next_must_be_a_same_host_path() {
-        assert!(safe_next("/ui/dags?x=1"));
-        assert!(!safe_next("//evil.example/"));
-        assert!(!safe_next("/\\evil.example/"));
-        assert!(!safe_next("/\t/evil.example/"));
-        assert!(!safe_next("https://evil.example/"));
-        assert!(!safe_next("/ui/\r\nX-Injected: 1"));
+        assert!(safe_next("/ui/dags?x=1", None));
+        assert!(safe_next("http://localhost:8080/", Some("localhost:8080")));
+        assert!(safe_next("https://localhost:8080/ui", Some("localhost:8080")));
+        assert!(!safe_next("http://localhost:8081/", Some("localhost:8080")));
+        assert!(!safe_next("http://evil.example/", Some("localhost:8080")));
+        assert!(!safe_next("javascript:alert(1)", Some("localhost:8080")));
+        assert!(!safe_next("//evil.example/", Some("localhost:8080")));
+        assert!(!safe_next("/\\evil.example/", None));
+        assert!(!safe_next("/\t/evil.example/", None));
+        assert!(!safe_next("/ui/\r\nX-Injected: 1", None));
     }
 
     #[test]
