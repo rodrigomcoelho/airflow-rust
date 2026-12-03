@@ -37,6 +37,7 @@ cat > .env <<EOF
 AIRFLOW_UID=$AIRFLOW_UID
 FERNET_KEY=$(openssl rand -base64 32 | tr '+/' '-_')
 AIRFLOW__API_AUTH__JWT_SECRET=$(openssl rand -hex 32)
+AIRFLOW__CORE__LOAD_EXAMPLES=false
 _AIRFLOW_WWW_USER_USERNAME=airflow
 _AIRFLOW_WWW_USER_PASSWORD=airflow
 EOF

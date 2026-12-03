@@ -66,6 +66,7 @@ cat > .env <<EOF
 AIRFLOW_UID=$(id -u)
 FERNET_KEY=$(openssl rand -base64 32 | tr '+/' '-_')
 AIRFLOW__API_AUTH__JWT_SECRET=$(openssl rand -hex 32)
+AIRFLOW__CORE__LOAD_EXAMPLES=false
 _AIRFLOW_WWW_USER_USERNAME=airflow
 _AIRFLOW_WWW_USER_PASSWORD=airflow
 EOF
@@ -75,8 +76,9 @@ curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airfl
 
 O `AIRFLOW_UID` é o dono dos diretórios montados; no macOS use `50000` se aparecerem avisos de
 permissão. O `FERNET_KEY` cifra variables e connections em repouso, e o
-`AIRFLOW__API_AUTH__JWT_SECRET` assina os tokens da API. O último `curl` coloca o DAG de exemplo
-usado abaixo em `dags/`.
+`AIRFLOW__API_AUTH__JWT_SECRET` assina os tokens da API. O `AIRFLOW__CORE__LOAD_EXAMPLES=false`
+limita o primeiro parse às DAGs de `dags/` (o padrão do stack é `true`). O último `curl` coloca o
+DAG de exemplo usado abaixo em `dags/`.
 
 O arquivo do compose usa a imagem `latest` publicada por padrão. Para fixar a versão, adicione
 `AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:3.4.0` ao `.env`.
