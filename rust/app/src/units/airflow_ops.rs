@@ -66,7 +66,7 @@ fn lifecycle_error(err: airflow_ops::LifecycleError) -> Response {
         ),
         airflow_ops::LifecycleError::Internal(message) => json(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!(r#"{{"detail":"{message}"}}"#),
+            crate::error::body(&message),
         ),
     }
 }
@@ -87,7 +87,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if req.method() != Method::GET && req.method() != Method::PUT {
         return not_allowed();
     }
-    if let Some(response) = crate::auth::require(&req) {
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
     if let Some(response) = crate::auth::authorize(
@@ -122,7 +122,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             ),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -150,7 +150,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         };
@@ -162,7 +162,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Err(err) => {
                     return json(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        format!(r#"{{"detail":"{err}"}}"#),
+                        crate::error::body(&err),
                     );
                 }
             };
@@ -225,7 +225,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         };
@@ -275,7 +275,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         Ok(body) => json(StatusCode::OK, body),
         Err(err) => json(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!(r#"{{"detail":"{err}"}}"#),
+            crate::error::body(&err),
         ),
     }
 }
@@ -314,7 +314,7 @@ async fn backfill(
         Err(err) => {
             return json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             );
         }
     };
@@ -329,7 +329,7 @@ async fn backfill(
         Err(err) => {
             return json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             );
         }
     };
@@ -368,7 +368,7 @@ async fn backfill(
             Ok(None) => backfill_not_found(),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -390,7 +390,7 @@ async fn backfill(
         Ok(None) => backfill_not_found(),
         Err(err) => json(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!(r#"{{"detail":"{err}"}}"#),
+            crate::error::body(&err),
         ),
     }
 }

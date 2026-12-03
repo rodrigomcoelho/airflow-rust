@@ -50,7 +50,7 @@ fn not_found_pool(name: &str) -> String {
 fn server_error(err: String) -> Response {
     json(
         StatusCode::INTERNAL_SERVER_ERROR,
-        format!(r#"{{"detail":"{err}"}}"#),
+        crate::error::body(&err),
     )
 }
 
@@ -58,7 +58,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if req.method() != Method::GET {
         return not_allowed();
     }
-    if let Some(response) = crate::auth::require(&req) {
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
     if let Some(response) = crate::auth::authorize(
@@ -132,7 +132,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         Ok(body) => json(StatusCode::OK, body),
         Err(err) => json(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!(r#"{{"detail":"{err}"}}"#),
+            crate::error::body(&err),
         ),
     }
 }
@@ -145,7 +145,7 @@ pub async fn handle_write(
     params: HashMap<String, String>,
     req: Request,
 ) -> Result<Response, Box<Request>> {
-    if let Some(response) = crate::auth::require(&req) {
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return Ok(response);
     }
     if let Some(response) = crate::auth::authorize(

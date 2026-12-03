@@ -23,11 +23,16 @@ pub struct Query {
 }
 
 /// `RegexpParam.__init__` (`common/parameters/search.py:304-314`): regex filters are disabled until
-/// `[api] regexp_query_timeout` is positive.
-fn regexp_enabled() -> bool {
+/// `[api] regexp_query_timeout` is positive, and that same value bounds the statement.
+fn regexp_timeout_millis() -> Option<i64> {
     airflow_config::get("api", "regexp_query_timeout")
         .and_then(|value| value.trim().parse::<f64>().ok())
-        .is_some_and(|seconds| seconds > 0.0)
+        .filter(|seconds| *seconds > 0.0)
+        .map(|seconds| (seconds * 1000.0).max(1.0) as i64)
+}
+
+fn regexp_enabled() -> bool {
+    regexp_timeout_millis().is_some()
 }
 
 impl Default for Query {
@@ -132,7 +137,25 @@ async fn run(
             Bind::Json(value) => statement.bind(value),
         };
     }
-    let rows = statement.fetch_all(pool).await?;
+    // `apply_regex_query_timeout` (`common/parameters/search.py:304-314`): the regex engine runs in
+    // the database, so the pattern's runtime must be bounded or it is a ReDoS.
+    let timeout = query
+        .partition_key_regexp
+        .as_ref()
+        .and_then(|_| regexp_timeout_millis());
+    let rows = match timeout {
+        Some(millis) => {
+            let mut tx = pool.begin().await?;
+            sqlx::query("select set_config('statement_timeout', $1, true)")
+                .bind(format!("{millis}ms"))
+                .execute(&mut *tx)
+                .await?;
+            let rows = statement.fetch_all(&mut *tx).await?;
+            tx.commit().await?;
+            rows
+        }
+        None => statement.fetch_all(pool).await?,
+    };
     let mut events = Vec::with_capacity(rows.len());
     for row in &rows {
         let id: i32 = row.try_get("id")?;

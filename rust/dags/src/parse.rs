@@ -15,7 +15,8 @@ pub struct Payload {
 
 /// `URLSafeSerializer(secret).loads`; a bad signature is the route's 404 "File not found".
 pub fn decode(secret: &str, token: &str) -> Option<Payload> {
-    let (bundle_name, relative_fileloc) = crate::dag_list::file_token_loads(secret, token)?;
+    let secret = crate::dag_list::configured_secret(Some(secret))?;
+    let (bundle_name, relative_fileloc) = crate::dag_list::file_token_loads(&secret, token)?;
     Some(Payload {
         bundle_name,
         relative_fileloc,
@@ -85,5 +86,13 @@ mod tests {
             relative_fileloc: "canary.py".to_string(),
         };
         assert_eq!(request_id(&payload), "0b358c6bbce3bd841b5726d796d5a492");
+    }
+
+    #[test]
+    fn an_unconfigured_secret_never_verifies_a_file_token() {
+        let token = crate::dag_list::file_token("real-secret", "dags-folder", "canary.py");
+        assert!(decode("real-secret", &token).is_some());
+        assert!(decode("", &token).is_none());
+        assert!(decode("{SECRET_KEY}", &token).is_none());
     }
 }

@@ -426,14 +426,9 @@ pub async fn task_instances(
     let order = if params.order.is_empty() {
         "order by ti.id".to_string()
     } else {
-        let clauses: Vec<String> = params
-            .order
-            .iter()
-            .map(|(name, descending)| {
-                format!("ti.{name} {}", if *descending { "desc" } else { "asc" })
-            })
-            .collect();
-        format!("order by {}", clauses.join(", "))
+        // The reference's `SortParam(to_replace=...)` also maps the run columns and the public map
+        // index for this route; `ti.{name}` would name columns that do not exist.
+        format!("order by {}", mapped_order_clause(params))
     };
 
     let sql = format!(
@@ -567,6 +562,22 @@ mod tests {
         assert!(clause.starts_with(crate::hitl::PUBLIC_MAP_INDEX));
         assert!(clause.contains("desc"));
         assert!(clause.ends_with("ti.id desc"));
+    }
+
+    #[test]
+    fn explicit_order_uses_the_run_columns_not_task_instance_ones() {
+        let params = parse_ti_params("order_by=logical_date&order_by=-map_index").expect("allowed");
+        let clause = mapped_order_clause(&params);
+        assert!(
+            clause.starts_with("dr.logical_date asc, (case when"),
+            "{clause}"
+        );
+        assert!(!clause.contains("ti.logical_date"), "{clause}");
+        assert!(
+            clause.contains("then ti.region_index else -1 end) desc"),
+            "{clause}"
+        );
+        assert!(clause.ends_with("ti.id asc"), "{clause}");
     }
 
     #[test]

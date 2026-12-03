@@ -119,6 +119,19 @@ pub fn get(section: &str, key: &str) -> Option<String> {
     }
 }
 
+/// A configured secret, or `None` when the option is missing, empty or still the value the config
+/// template leaves in place. Upstream expands those placeholders to a generated or empty value;
+/// returning the literal would make the secret a public constant.
+pub fn secret(section: &str, key: &str) -> Option<String> {
+    get(section, key)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty() && !is_placeholder(value))
+}
+
+fn is_placeholder(value: &str) -> bool {
+    matches!(value, "{JWT_SECRET_KEY}" | "{SECRET_KEY}" | "{FERNET_KEY}")
+}
+
 /// Line structlog writes when an option is missing; it goes to stdout, not stderr, and the
 /// command still exits 0 (`airflow config get-value core does_not_exist`).
 pub fn missing_line(section: &str, key: &str) -> String {
@@ -172,5 +185,14 @@ mod tests {
     #[test]
     fn unknown_option_is_none() {
         assert_eq!(get("core", "does_not_exist"), None);
+    }
+
+    #[test]
+    fn template_placeholders_are_not_secrets() {
+        for value in ["{JWT_SECRET_KEY}", "{SECRET_KEY}", "{FERNET_KEY}"] {
+            assert!(is_placeholder(value));
+        }
+        assert!(!is_placeholder("hunter2"));
+        assert!(!is_placeholder(""));
     }
 }

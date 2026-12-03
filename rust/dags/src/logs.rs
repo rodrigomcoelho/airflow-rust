@@ -130,7 +130,14 @@ fn render(
     format!("dag_id={dag_id}/run_id={run_id}/task_id={task_id}/{map_index}attempt={try_number}.log")
 }
 
+/// `_read_from_local` (`file_task_handler.py:852-889`): a rotated log is read only when its
+/// resolved path stays inside the base log folder, so a symlink planted in the folder cannot make
+/// the API disclose a file elsewhere on the host.
 fn matching_files(path: &Path) -> Vec<PathBuf> {
+    matching_files_in(Path::new(&logs_folder()), path)
+}
+
+fn matching_files_in(base: &Path, path: &Path) -> Vec<PathBuf> {
     let (Some(parent), Some(name)) = (
         path.parent(),
         path.file_name().and_then(|name| name.to_str()),
@@ -138,6 +145,9 @@ fn matching_files(path: &Path) -> Vec<PathBuf> {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let Ok(base) = std::fs::canonicalize(base) else {
         return Vec::new();
     };
     let mut files: Vec<PathBuf> = entries
@@ -149,6 +159,8 @@ fn matching_files(path: &Path) -> Vec<PathBuf> {
                 .and_then(|file| file.to_str())
                 .is_some_and(|file| file.starts_with(name))
         })
+        .filter_map(|candidate| std::fs::canonicalize(candidate).ok())
+        .filter(|resolved| resolved.starts_with(&base))
         .collect();
     files.sort();
     files
@@ -665,5 +677,27 @@ mod tests {
         assert_eq!(wants_ndjson(Some("*/*")), Some(false));
         assert_eq!(wants_ndjson(Some("application/x-ndjson")), Some(true));
         assert_eq!(wants_ndjson(Some("text/html")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_out_of_the_log_folder_is_not_a_match() {
+        let root = std::env::temp_dir().join(format!("airflow-logs-{}", Uuid::new_v4()));
+        let base = root.join("logs");
+        let outside = root.join("outside");
+        let dir = base.join("run");
+        std::fs::create_dir_all(&dir).expect("base dir");
+        std::fs::create_dir_all(&outside).expect("outside dir");
+        std::fs::write(outside.join("attempt=1.log"), "secret\n").expect("secret file");
+        std::fs::write(dir.join("attempt=2.log"), "ok\n").expect("log file");
+        std::os::unix::fs::symlink(outside.join("attempt=1.log"), dir.join("attempt=1.log"))
+            .expect("outside symlink");
+        std::os::unix::fs::symlink(dir.join("attempt=2.log"), dir.join("attempt=3.log"))
+            .expect("inside symlink");
+
+        assert!(matching_files_in(&base, &dir.join("attempt=1.log")).is_empty());
+        assert_eq!(matching_files_in(&base, &dir.join("attempt=2.log")).len(), 1);
+        assert_eq!(matching_files_in(&base, &dir.join("attempt=3.log")).len(), 1);
+        std::fs::remove_dir_all(&root).ok();
     }
 }

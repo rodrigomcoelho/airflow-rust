@@ -52,7 +52,7 @@ pub async fn handle_login(req: Request) -> Response {
             }
         }
         Ok(None) => json(StatusCode::UNAUTHORIZED, detail("Invalid credentials")),
-        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, detail(&err)),
+        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
     }
 }
 
@@ -89,12 +89,24 @@ fn html_escape(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// Only a path on this host may be a redirect target; the UI always sends `/ui...`.
+/// Only a path on this host may be a redirect target; the UI always sends `/ui...`. Control
+/// characters are rejected because URL parsers strip them before deciding `//host` is authority.
 fn safe_next(next: &str) -> bool {
     next.starts_with('/')
         && !next.starts_with("//")
-        && !next.starts_with("/\\")
-        && !next.contains(['\r', '\n'])
+        && !next.contains('\\')
+        && !next.chars().any(char::is_control)
+}
+
+fn secure_cookie(req: &Request) -> bool {
+    let forwarded = req
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("https"));
+    forwarded
+        || airflow_config::get("api", "base_url")
+            .is_some_and(|value| value.trim_start().starts_with("https://"))
 }
 
 fn query_value(query: &str, name: &str) -> Option<String> {
@@ -163,6 +175,7 @@ fn render_login(status: StatusCode, next: Option<&str>, error: Option<&str>) -> 
 pub async fn handle_login_submit(req: Request) -> Response {
     // FAB's form posts to the URL that carries `?next=`; ours carries it as a hidden field.
     let query_next = query_value(req.uri().query().unwrap_or_default(), "next");
+    let secure = secure_cookie(&req);
     let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
         Ok(body) => body,
         Err(_) => return render_login(StatusCode::BAD_REQUEST, None, Some("Invalid request body")),
@@ -209,7 +222,10 @@ pub async fn handle_login_submit(req: Request) -> Response {
                     (header::LOCATION, next),
                     (
                         header::SET_COOKIE,
-                        format!("_token={token}; Path=/; HttpOnly; SameSite=lax"),
+                        format!(
+                            "_token={token}; Path=/; HttpOnly; SameSite=lax{}",
+                            if secure { "; Secure" } else { "" }
+                        ),
                     ),
                 ],
             )
@@ -225,7 +241,14 @@ pub async fn handle_login_submit(req: Request) -> Response {
             Some(&next),
             Some("Invalid credentials"),
         ),
-        Err(err) => render_login(StatusCode::INTERNAL_SERVER_ERROR, Some(&next), Some(&err)),
+        Err(err) => {
+            eprintln!("airflow: login failed: {err}");
+            render_login(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some(&next),
+                Some("Internal Server Error"),
+            )
+        }
     }
 }
 
@@ -237,9 +260,10 @@ fn clear_token_cookie() -> (header::HeaderName, String) {
     )
 }
 
-/// `GET /api/v2/auth/logout` (`routes/public/auth.py:68-...`): clear the token and let the FAB
-/// logout view finish the redirect.
-pub async fn handle_api_logout() -> Response {
+/// `GET /api/v2/auth/logout` (`routes/public/auth.py:68-...`): revoke the presented credentials,
+/// clear the token and let the FAB logout view finish the redirect.
+pub async fn handle_api_logout(req: Request) -> Response {
+    crate::auth::revoke_tokens(crate::auth::tokens(&req)).await;
     (
         StatusCode::TEMPORARY_REDIRECT,
         [
@@ -251,7 +275,8 @@ pub async fn handle_api_logout() -> Response {
 }
 
 /// `GET /auth/logout`: the last leg of the reference's logout redirect chain.
-pub async fn handle_fab_logout() -> Response {
+pub async fn handle_fab_logout(req: Request) -> Response {
+    crate::auth::revoke_tokens(crate::auth::tokens(&req)).await;
     (
         StatusCode::TEMPORARY_REDIRECT,
         [
@@ -264,7 +289,7 @@ pub async fn handle_fab_logout() -> Response {
 
 /// `GET /ui/auth/me` (`routes/ui/auth.py:56-72`): the authenticated user's identity.
 pub async fn handle_me(req: Request) -> Response {
-    let Some(claims) = crate::auth::claims(&req) else {
+    let Some(claims) = crate::auth::claims(crate::auth::token(&req)).await else {
         return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
     };
     let Some(sub) = claims.sub else {
@@ -280,18 +305,23 @@ pub async fn handle_me(req: Request) -> Response {
             ),
         ),
         Ok(None) => json(StatusCode::UNAUTHORIZED, detail("Unauthorized")),
-        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, detail(&err)),
+        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
     }
 }
 
 /// `POST /ui/auth/token` (`routes/ui/auth.py:75-101`): mint an API/CLI token for the caller.
 pub async fn handle_ui_token(req: Request) -> Response {
-    let Some(claims) = crate::auth::claims(&req) else {
+    let Some(claims) = crate::auth::claims(crate::auth::token(&req)).await else {
         return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
     };
     let Some(sub) = claims.sub else {
         return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
     };
+    match airflow_fab::username(&sub).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return json(StatusCode::UNAUTHORIZED, detail("Unauthorized")),
+        Err(err) => return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+    }
     let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
         Ok(body) => body,
         Err(_) => return json(StatusCode::UNPROCESSABLE_ENTITY, detail("invalid body")),
@@ -335,6 +365,36 @@ pub async fn handle_ui_token(req: Request) -> Response {
                 serde_json::to_string(&token).unwrap_or_default()
             ),
         ),
-        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, detail(&err.message())),
+        Err(err) => json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::error::body(&err.message()),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+
+    #[test]
+    fn next_must_be_a_same_host_path() {
+        assert!(safe_next("/ui/dags?x=1"));
+        assert!(!safe_next("//evil.example/"));
+        assert!(!safe_next("/\\evil.example/"));
+        assert!(!safe_next("/\t/evil.example/"));
+        assert!(!safe_next("https://evil.example/"));
+        assert!(!safe_next("/ui/\r\nX-Injected: 1"));
+    }
+
+    #[test]
+    fn secure_cookie_follows_the_forwarded_scheme() {
+        let https = Request::builder()
+            .header("x-forwarded-proto", "https")
+            .body(Body::empty())
+            .expect("request");
+        assert!(secure_cookie(&https));
+        let http = Request::builder().body(Body::empty()).expect("request");
+        assert!(!secure_cookie(&http));
     }
 }

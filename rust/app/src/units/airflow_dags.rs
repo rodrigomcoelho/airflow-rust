@@ -33,12 +33,15 @@ fn query_int(query: &str, name: &str) -> Result<Option<i32>, ()> {
 /// validates it twice and repeats the error.
 fn query_int_error_twice(query: &str, name: &str) -> Response {
     let raw = query_param(query, name).unwrap_or_default();
-    let error = format!(
-        r#"{{"type":"int_parsing","loc":["query","{name}"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"{raw}"}}"#
-    );
+    let error = serde_json::json!({
+        "type": "int_parsing",
+        "loc": ["query", name],
+        "msg": "Input should be a valid integer, unable to parse string as an integer",
+        "input": raw,
+    });
     json(
         StatusCode::UNPROCESSABLE_ENTITY,
-        format!(r#"{{"detail":[{error},{error}]}}"#),
+        serde_json::json!({ "detail": [error.clone(), error] }).to_string(),
     )
 }
 
@@ -47,9 +50,15 @@ fn query_int_error(query: &str, name: &str) -> Response {
     let raw = query_param(query, name).unwrap_or_default();
     json(
         StatusCode::UNPROCESSABLE_ENTITY,
-        format!(
-            r#"{{"detail":[{{"type":"int_parsing","loc":["query","{name}"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"{raw}"}}]}}"#
-        ),
+        serde_json::json!({
+            "detail": [{
+                "type": "int_parsing",
+                "loc": ["query", name],
+                "msg": "Input should be a valid integer, unable to parse string as an integer",
+                "input": raw,
+            }]
+        })
+        .to_string(),
     )
 }
 
@@ -263,7 +272,19 @@ fn not_allowed() -> Response {
 /// PATCH/POST bodies are small JSON documents; the API's largest bodies are Dag run confs.
 const BODY_LIMIT: usize = 1 << 20;
 
+/// `batch_is_authorized_dag` (`base_auth_manager.py:530-538`): every Dag in the file must pass, so
+/// edit on one of several Dags defined in a file cannot reparse the others.
+fn all_dags_editable(dag_ids: &[String], allowed: impl Fn(&str) -> bool) -> bool {
+    dag_ids.iter().all(|dag_id| allowed(dag_id))
+}
+
 fn api_error(err: airflow_dags::ApiError) -> Response {
+    if let airflow_dags::ApiError::Internal(message) = &err {
+        return json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::error::body(message),
+        );
+    }
     json(
         StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         err.body(),
@@ -282,7 +303,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         return not_allowed();
     }
 
-    if let Some(response) = crate::auth::require(&req) {
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
     if let Some(response) = crate::auth::authorize(
@@ -328,7 +349,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Ok(collection) => json(StatusCode::OK, collection.to_json()),
                 Err(err) => json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 ),
             },
             Err(err) => json(
@@ -361,7 +382,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             ),
             Err(airflow_dags::DeleteRunError::Database(err)) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -429,7 +450,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(collection) => json(StatusCode::OK, collection.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -451,9 +472,15 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let Ok(task_try_number) = raw_try.parse::<i32>() else {
             return json(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                format!(
-                    r#"{{"detail":[{{"type":"int_parsing","loc":["path","task_try_number"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"{raw_try}"}}]}}"#
-                ),
+                serde_json::json!({
+                    "detail": [{
+                        "type": "int_parsing",
+                        "loc": ["path", "task_try_number"],
+                        "msg": "Input should be a valid integer, unable to parse string as an integer",
+                        "input": raw_try,
+                    }]
+                })
+                .to_string(),
             );
         };
         let query = req.uri().query().unwrap_or_default();
@@ -479,7 +506,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             ),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -780,6 +807,36 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             user.as_deref(),
         )
         .await;
+        // `dag_run.py:834-843`: draining edits the Dag, so it needs the Dag edit permission on top
+        // of the run-create one.
+        if airflow_dags::dags_write::requests_drain(&body) {
+            let Some(user_id) = user.as_deref() else {
+                return json(
+                    StatusCode::FORBIDDEN,
+                    r#"{"detail":"Forbidden"}"#.to_string(),
+                );
+            };
+            let permissions = match airflow_fab::authorize::Permissions::load(user_id).await {
+                Ok(permissions) => permissions,
+                Err(err) => {
+                    return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                }
+            };
+            if !airflow_fab::authorize::authorize_dag(
+                &permissions,
+                "PUT",
+                Some(dag_id),
+                airflow_fab::authorize::Entity::None,
+            ) {
+                return json(
+                    StatusCode::FORBIDDEN,
+                    serde_json::json!({
+                        "detail": format!("Draining requires permission to edit Dag: {dag_id}")
+                    })
+                    .to_string(),
+                );
+            }
+        }
         return match airflow_dags::create_dag_run(
             dag_id,
             &body,
@@ -799,7 +856,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(tags) => json(StatusCode::OK, tags.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -809,7 +866,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(bundles) => json(StatusCode::OK, bundles.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -843,7 +900,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Err(err) => {
                     return json(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        format!(r#"{{"detail":"{err}"}}"#),
+                        crate::error::body(&err),
                     );
                 }
             },
@@ -861,7 +918,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             ),
             Err(airflow_dags::DiffError::Internal(detail)) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                serde_json::json!({"detail": detail}).to_string(),
+                crate::error::body(&detail),
             ),
             Err(airflow_dags::DiffError::Unsupported) => json(
                 StatusCode::NOT_IMPLEMENTED,
@@ -881,9 +938,15 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let Ok(version_number) = raw.parse::<i32>() else {
             return json(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                format!(
-                    r#"{{"detail":[{{"type":"int_parsing","loc":["path","version_number"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"{raw}"}}]}}"#
-                ),
+                serde_json::json!({
+                    "detail": [{
+                        "type": "int_parsing",
+                        "loc": ["path", "version_number"],
+                        "msg": "Input should be a valid integer, unable to parse string as an integer",
+                        "input": raw,
+                    }]
+                })
+                .to_string(),
             );
         };
         return match airflow_dags::dag_versions::dag_version(dag_id, version_number).await {
@@ -896,7 +959,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             ),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -942,9 +1005,15 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Err(_) => {
                     return json(
                         StatusCode::UNPROCESSABLE_ENTITY,
-                        format!(
-                            r#"{{"detail":[{{"type":"int_parsing","loc":["query","map_index"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"{raw}"}}]}}"#
-                        ),
+                        serde_json::json!({
+                            "detail": [{
+                                "type": "int_parsing",
+                                "loc": ["query", "map_index"],
+                                "msg": "Input should be a valid integer, unable to parse string as an integer",
+                                "input": raw,
+                            }]
+                        })
+                        .to_string(),
                     );
                 }
             },
@@ -963,7 +1032,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             ),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -979,11 +1048,12 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(Some(task)) => json(StatusCode::OK, task.to_string()),
             Ok(None) => json(
                 StatusCode::NOT_FOUND,
-                format!(r#"{{"detail":"Task with task_id: `{task_id}` not found"}}"#),
+                serde_json::json!({ "detail": format!("Task with task_id: `{task_id}` not found") })
+                    .to_string(),
             ),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -999,7 +1069,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(tasks) => json(StatusCode::OK, tasks.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1016,11 +1086,14 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(Some(body)) => json(StatusCode::OK, body),
             Ok(None) => json(
                 StatusCode::NOT_FOUND,
-                format!(r#"{{"detail":"Unable to obtain dag with id {dag_id} from session"}}"#),
+                serde_json::json!({
+                    "detail": format!("Unable to obtain dag with id {dag_id} from session")
+                })
+                .to_string(),
             ),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1030,7 +1103,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(stats) => json(StatusCode::OK, stats.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1077,10 +1150,17 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 answer.body,
             )
                 .into_response(),
-            Err((status, body)) => json(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                body,
-            ),
+            Err((status, body)) => {
+                let status =
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                // The reader's 500s can carry a database error; keep it in the log.
+                let body = if status == StatusCode::INTERNAL_SERVER_ERROR {
+                    crate::error::body(&body)
+                } else {
+                    body
+                };
+                json(status, body)
+            }
         };
     }
 
@@ -1092,10 +1172,16 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         return match airflow_dags::logs::external(raw_try) {
-            Err((status, body)) => json(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
-                body,
-            ),
+            Err((status, body)) => {
+                let status =
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+                let body = if status == StatusCode::INTERNAL_SERVER_ERROR {
+                    crate::error::body(&body)
+                } else {
+                    body
+                };
+                json(status, body)
+            }
             Ok(()) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 r#"{"detail":"unexpected external log state"}"#.to_string(),
@@ -1166,7 +1252,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         };
@@ -1302,7 +1388,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         };
@@ -1359,7 +1445,13 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 r#"{"error":"API route not found"}"#.to_string(),
             );
         };
-        let secret = airflow_config::get("api", "secret_key").unwrap_or_default();
+        let Some(secret) = airflow_config::secret("api", "secret_key") else {
+            // `get_mandatory_value`: an unset or placeholder key never signs/verifies a file token.
+            return json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body("[api] secret_key is not configured"),
+            );
+        };
         let Some(payload) = airflow_dags::parse::decode(&secret, token) else {
             return json(
                 StatusCode::NOT_FOUND,
@@ -1378,7 +1470,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         };
@@ -1393,7 +1485,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         };
@@ -1416,11 +1508,11 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Err(err) => {
                     return json(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        format!(r#"{{"detail":"{err}"}}"#),
+                        crate::error::body(&err),
                     );
                 }
             }
-        } else if !dag_ids.iter().any(|dag_id| {
+        } else if !all_dags_editable(&dag_ids, |dag_id| {
             airflow_fab::authorize::authorize_dag(
                 &permissions,
                 "PUT",
@@ -1451,7 +1543,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(()) => json(StatusCode::CREATED, "null".to_string()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1509,7 +1601,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             ),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1540,7 +1632,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Err(err) => {
                     return json(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        format!(r#"{{"detail":"{err}"}}"#),
+                        crate::error::body(&err),
                     );
                 }
             };
@@ -1564,7 +1656,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Err(err) => {
                     return json(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        format!(r#"{{"detail":"{err}"}}"#),
+                        crate::error::body(&err),
                     );
                 }
             }
@@ -1573,7 +1665,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Ok(()) => StatusCode::NO_CONTENT.into_response(),
                 Err(err) => json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 ),
             };
         }
@@ -1586,7 +1678,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         };
@@ -1594,7 +1686,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(entries) => json(StatusCode::OK, entries.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1621,7 +1713,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         };
@@ -1634,7 +1726,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 ),
                 Err(err) => json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 ),
             };
         }
@@ -1650,7 +1742,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Err(err) => {
                     return json(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        format!(r#"{{"detail":"{err}"}}"#),
+                        crate::error::body(&err),
                     );
                 }
             }
@@ -1658,7 +1750,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Ok(()) => StatusCode::NO_CONTENT.into_response(),
                 Err(err) => json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 ),
             };
         }
@@ -1682,7 +1774,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         }
@@ -1702,7 +1794,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Ok(false) => json(StatusCode::NOT_FOUND, missing_dag_run(dag_id, run_id)),
                 Err(err) => json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 ),
             };
         }
@@ -1723,7 +1815,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             }
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1754,7 +1846,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             }
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1791,7 +1883,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             }
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1815,7 +1907,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(details) => json(StatusCode::OK, details.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1849,7 +1941,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         }
@@ -1857,7 +1949,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(instances) => json(StatusCode::OK, instances.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1885,11 +1977,12 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(Some(detail)) => json(StatusCode::OK, detail.to_json()),
             Ok(None) => json(
                 StatusCode::NOT_FOUND,
-                format!(r#"{{"detail":"XCom entry with key: `{key}` not found"}}"#),
+                serde_json::json!({ "detail": format!("XCom entry with key: `{key}` not found") })
+                    .to_string(),
             ),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1917,7 +2010,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(entries) => json(StatusCode::OK, entries.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1941,7 +2034,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(runs) => json(StatusCode::OK, runs.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -1979,7 +2072,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             ),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -2003,7 +2096,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(versions) => json(StatusCode::OK, versions.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -2013,11 +2106,12 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(Some(dag)) => json(StatusCode::OK, dag.to_json()),
             Ok(None) => json(
                 StatusCode::NOT_FOUND,
-                format!(r#"{{"detail":"The Dag with ID: `{dag_id}` was not found"}}"#),
+                serde_json::json!({ "detail": format!("The Dag with ID: `{dag_id}` was not found") })
+                    .to_string(),
             ),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -2035,7 +2129,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         Ok(dags) => json(StatusCode::OK, dags.to_json()),
         Err(err) => json(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!(r#"{{"detail":"{err}"}}"#),
+            crate::error::body(&err),
         ),
     }
 }
@@ -2120,7 +2214,7 @@ async fn dag_run_wait_response(
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         }
@@ -2139,7 +2233,7 @@ async fn dag_run_wait_response(
         Err(err) => {
             return json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             );
         }
     }
@@ -2186,5 +2280,18 @@ impl futures_core::Stream for WaitStream {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
         self.get_mut().0.poll_recv(cx).map(|line| line.map(Ok))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reparse_requires_every_dag_in_the_file() {
+        let dags = vec!["a".to_string(), "b".to_string()];
+        assert!(!all_dags_editable(&dags, |dag_id| dag_id == "a"));
+        assert!(all_dags_editable(&dags, |_| true));
+        assert!(all_dags_editable(&[], |_| false));
     }
 }

@@ -35,14 +35,14 @@ pub fn verify_password(stored: &str, password: &str) -> bool {
                 .next()
                 .and_then(|value| value.parse::<u32>().ok())
                 .unwrap_or(1);
-            // `Params::new` takes log2(n) and rejects a non-power-of-two n.
-            let Ok(log_n) = u8::try_from(n.ilog2()) else {
+            // `Params::new` takes log2(n) and rejects a non-power-of-two n; `n = 0` has no log.
+            let Some(log_n) = n.checked_ilog2() else {
                 return false;
             };
             if n != 1u32 << log_n {
                 return false;
             }
-            let Ok(params) = Params::new(log_n, r, p, 64) else {
+            let Ok(params) = Params::new(log_n as u8, r, p, 64) else {
                 return false;
             };
             let mut output = [0u8; 64];
@@ -124,12 +124,9 @@ pub fn verify_csrf(token: &str, now: i64) -> bool {
 
 /// `[api] secret_key` is the API server's CSRF/session secret (`config.yml:1735-1740`).
 fn csrf_secret() -> Option<String> {
-    airflow_config::get("api", "secret_key")
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            airflow_config::get("webserver", "secret_key").filter(|value| !value.is_empty())
-        })
-        .or_else(|| airflow_config::get("api_auth", "jwt_secret").filter(|value| !value.is_empty()))
+    airflow_config::secret("api", "secret_key")
+        .or_else(|| airflow_config::secret("webserver", "secret_key"))
+        .or_else(|| airflow_config::secret("api_auth", "jwt_secret"))
 }
 
 /// `auth_user_db`: username (case-insensitive) first, then exact email; only an active user with a
@@ -334,5 +331,7 @@ mod tests {
         assert!(!verify_password("scrypt$nope", "airflow"));
         assert!(!verify_password("plaintext$salt$hash", "airflow"));
         assert!(!verify_password("scrypt:32768:8:1$salt$zz", "airflow"));
+        // A stored hash with n = 0 must not panic on ilog2.
+        assert!(!verify_password("scrypt:0:8:1$salt$00", "airflow"));
     }
 }

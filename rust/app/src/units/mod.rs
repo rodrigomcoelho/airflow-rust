@@ -334,6 +334,13 @@ async fn route_4(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    // One source file can define Dags the caller cannot read; the reference redacts it unless the
+    // file's Dag set is a subset of the caller's readable Dags (`dag_sources.py:96-107`), and only
+    // the original can compute that set here.
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     airflow_dags::handle(
         "GET /api/v2/dagSources/{dag_id}",
         path_params("/api/v2/dagSources/{dag_id}", req.uri().path()),
@@ -378,10 +385,33 @@ async fn route_7(State(original): State<Original>, req: Request) -> Response {
     .await
 }
 
+/// Proxies the request when the caller lacks the global `DAGs` read: the reference's `readable_*`
+/// filters (and its per-file Dag checks) only exist there, so a native answer would disclose rows
+/// the caller may not see. A global reader gets the native answer unchanged.
+async fn require_all_dags(original: Original, req: Request) -> Result<Request, Response> {
+    require_unfiltered(original, req, None).await
+}
+
+/// `require_all_dags` plus the `All ...` view a family needs for rows that belong to no Dag.
+async fn require_unfiltered(
+    original: Original,
+    req: Request,
+    extra: Option<&str>,
+) -> Result<Request, Response> {
+    if crate::auth::reads_everything(crate::auth::user_id(&req), extra).await {
+        return Ok(req);
+    }
+    Err(original::proxy(State(original), req).await)
+}
+
 async fn route_8(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     airflow_dags::handle("GET /api/v2/dagStats", HashMap::new(), req).await
 }
 
@@ -552,6 +582,10 @@ async fn route_21(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     airflow_dags::handle("GET /api/v2/dags", HashMap::new(), req).await
 }
 
@@ -595,6 +629,10 @@ async fn route_25(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     airflow_dags::handle("GET /api/v2/dagTags", HashMap::new(), req).await
 }
 
@@ -602,6 +640,10 @@ async fn route_26(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    let req = match require_unfiltered(original.clone(), req, Some("All Import Errors")).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     airflow_dags::handle("GET /api/v2/dagBundles", HashMap::new(), req).await
 }
 
@@ -630,6 +672,10 @@ async fn route_30(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
+    let req = match require_unfiltered(original.clone(), req, Some("All Import Errors")).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     airflow_ops::handle("GET /api/v2/importErrors", HashMap::new(), req).await
 }
 
@@ -637,6 +683,10 @@ async fn route_31(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
+    let req = match require_unfiltered(original.clone(), req, Some("All Audit Logs")).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     airflow_ops::handle("GET /api/v2/eventLogs", HashMap::new(), req).await
 }
 
@@ -651,6 +701,10 @@ async fn route_33(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_ASSETS") {
         return original::proxy(State(original), req).await;
     }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     airflow_assets::handle("GET /api/v2/assets", HashMap::new(), req).await
 }
 
@@ -701,6 +755,10 @@ async fn route_38(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     airflow_ops::handle("GET /api/v2/backfills", HashMap::new(), req).await
 }
 
@@ -851,7 +909,7 @@ async fn route_53(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_FAB") {
         return original::proxy(State(original), req).await;
     }
-    airflow_fab::handle_api_logout().await
+    airflow_fab::handle_api_logout(req).await
 }
 
 async fn route_54(State(original): State<Original>, req: Request) -> Response {
@@ -872,7 +930,7 @@ async fn route_56(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_FAB") {
         return original::proxy(State(original), req).await;
     }
-    airflow_fab::handle_fab_logout().await
+    airflow_fab::handle_fab_logout(req).await
 }
 
 async fn route_57(State(original): State<Original>, req: Request) -> Response {
@@ -916,6 +974,10 @@ async fn route_62(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    let req = match require_all_dags(original.clone(), req).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     airflow_dags::handle("GET /api/v2/dagWarnings", HashMap::new(), req).await
 }
 
@@ -985,15 +1047,28 @@ async fn route_67(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails",
+        req.uri().path(),
+    );
+    // `dag_id=~` asks for every Dag's HITL rows; the reference narrows them with the caller's
+    // readable Dag ids (`ReadableTIFilterDep`, `hitl.py:400-470`), so a non-global reader proxies.
+    if hitl_wildcard_needs_proxy(params.get("dag_id").map(String::as_str))
+        && !crate::auth::reads_all_dags(crate::auth::user_id(&req)).await
+    {
+        return original::proxy(State(original), req).await;
+    }
     airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails",
-        path_params(
-            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails",
-            req.uri().path(),
-        ),
+        params,
         req,
     )
     .await
+}
+
+/// The wildcard HITL list is the one route whose path filter the port cannot apply natively.
+fn hitl_wildcard_needs_proxy(dag_id: Option<&str>) -> bool {
+    dag_id == Some("~")
 }
 
 async fn route_68(State(original): State<Original>, req: Request) -> Response {
@@ -1423,6 +1498,10 @@ async fn route_91(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
+    let req = match require_unfiltered(original.clone(), req, Some("All Audit Logs")).await {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     airflow_ops::handle(
         "GET /api/v2/eventLogs/{event_log_id}",
         path_params("/api/v2/eventLogs/{event_log_id}", req.uri().path()),
@@ -1661,7 +1740,7 @@ async fn route_102(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
-    if let Some(response) = crate::auth::require(&req) {
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
     let user_id = crate::auth::user_id(&req);
@@ -1707,7 +1786,7 @@ async fn route_103(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
-    if let Some(response) = crate::auth::require(&req) {
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
     let user_id = crate::auth::user_id(&req);
@@ -1747,7 +1826,7 @@ async fn authorize_backfill_body(dag_id: &str, user_id: Option<&str>) -> Option<
         Err(err) => {
             return Some(json_response(
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                serde_json::json!({"detail": err}).to_string(),
+                crate::error::body(&err),
             ));
         }
     };
@@ -1833,7 +1912,7 @@ async fn metadata_route(
     {
         return original::proxy(State(original), req).await;
     }
-    if let Some(response) = crate::auth::require(&req) {
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
     let query = req.uri().query().unwrap_or_default().to_string();
@@ -1854,7 +1933,7 @@ async fn metadata_route(
         Ok(body) => json_response(axum::http::StatusCode::OK, body),
         Err(err) => json_response(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            serde_json::json!({"detail": err}).to_string(),
+            crate::error::body(&err),
         ),
     }
 }
@@ -1910,4 +1989,16 @@ async fn route_110(State(original): State<Original>, req: Request) -> Response {
         req,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_hitl_wildcard_needs_the_readable_dag_filter() {
+        assert!(hitl_wildcard_needs_proxy(Some("~")));
+        assert!(!hitl_wildcard_needs_proxy(Some("canary")));
+        assert!(!hitl_wildcard_needs_proxy(None));
+    }
 }

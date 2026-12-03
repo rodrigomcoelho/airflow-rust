@@ -35,7 +35,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             .into_response();
     }
 
-    if let Some(response) = crate::auth::require(&req) {
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
     if let Some(response) = crate::auth::authorize(

@@ -14,7 +14,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,6 +26,7 @@ pub struct Config {
     pub child: Vec<String>,
     pub workdir: String,
     pub child_work: String,
+    pub child_timeout: f64,
     pub min_file_process_interval: f64,
     pub refresh_interval: f64,
     pub min_serialized_update_interval: Option<f64>,
@@ -57,6 +57,7 @@ impl Config {
             child,
             workdir,
             child_work,
+            child_timeout: number("dag_processor", "dag_file_processor_timeout", 50.0),
             min_file_process_interval: number("dag_processor", "min_file_process_interval", 30.0),
             refresh_interval: number("dag_processor", "refresh_interval", 5.0),
             min_serialized_update_interval: Some(number(
@@ -77,6 +78,54 @@ fn number(section: &str, key: &str, default: f64) -> f64 {
     airflow_config::get(section, key)
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or(default)
+}
+
+/// Make `path` a directory this process owns and only it can write. The work directory lives
+/// under a shared temp root by default (`/tmp/airflow-dagproc`), so a directory (or symlink)
+/// planted by another local user must be refused: the manifests and result files read back from it
+/// are trusted child output (temp-file race).
+fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let created = match std::fs::create_dir(path) {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(err) => return Err(err),
+    };
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_dir() {
+        return Err(std::io::Error::other(format!(
+            "{} is not a directory",
+            path.display()
+        )));
+    }
+    // Ownership proof without libc: a file created here belongs to this process.
+    let probe = path.join(".airflow-dagproc-owner");
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let owner = std::fs::symlink_metadata(&probe)?.uid();
+            let _ = std::fs::remove_file(&probe);
+            if owner != metadata.uid() {
+                return Err(std::io::Error::other(format!(
+                    "{} belongs to another user",
+                    path.display()
+                )));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err),
+    }
+    if created || metadata.mode() & 0o022 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -242,7 +291,7 @@ impl DagProcessor {
     /// One pass: bundles, discovery, due files, parse, persistence, next slots, staleness.
     pub async fn run_once(&mut self) -> Result<usize, Error> {
         self.heartbeat().await?;
-        std::fs::create_dir_all(&self.config.workdir)
+        ensure_private_dir(Path::new(&self.config.workdir))
             .map_err(|err| Error::Child(format!("{}: {err}", self.config.workdir)))?;
 
         let specs = self.bundles().await?;
@@ -554,8 +603,15 @@ impl DagProcessor {
         let manifest_path = Path::new(&self.config.workdir).join(format!("{name}-manifest.json"));
         let out_dir = Path::new(&self.config.workdir).join(name);
         let _ = std::fs::remove_dir_all(&out_dir);
-        std::fs::create_dir_all(&out_dir)
+        ensure_private_dir(&out_dir)
             .map_err(|err| Error::Child(format!("{}: {err}", out_dir.display())))?;
+        if std::fs::symlink_metadata(&manifest_path).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            return Err(Error::Child(format!(
+                "{} is a symlink",
+                manifest_path.display()
+            )));
+        }
         std::fs::write(
             &manifest_path,
             serde_json::to_vec(manifest).map_err(|err| Error::Json(err.to_string()))?,
@@ -572,6 +628,7 @@ impl DagProcessor {
         let mut files: Vec<PathBuf> = std::fs::read_dir(&out_dir)
             .map_err(|err| Error::Child(format!("{}: {err}", out_dir.display())))?
             .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|file_type| file_type.is_file()))
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
             .collect();
@@ -591,29 +648,7 @@ impl DagProcessor {
     }
 
     async fn child(&self, args: &[&str]) -> Result<Vec<u8>, Error> {
-        let (program, rest) = self
-            .config
-            .child
-            .split_first()
-            .ok_or_else(|| Error::Child("empty RUST_DAGPROC_CHILD".into()))?;
-        let output = Command::new(program)
-            .args(rest)
-            .args(args)
-            .output()
-            .map_err(|err| Error::Child(format!("{program}: {err}")))?;
-        if !output.status.success() {
-            return Err(Error::Child(format!(
-                "{args:?} exited {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-                    .lines()
-                    .rev()
-                    .take(3)
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            )));
-        }
-        Ok(output.stdout)
+        run_child(&self.config, args).await
     }
 
     /// `max_runs_reached`: the harness runs a finite number of loops.
@@ -639,4 +674,118 @@ pub async fn run(max_runs: Option<u32>) -> Result<(), Error> {
     config.max_runs = max_runs;
     let mut processor = DagProcessor::start(config).await?;
     processor.run(max_runs).await
+}
+
+/// Run one batch child call and kill it at `[dag_processor] dag_file_processor_timeout`, like the
+/// reference's file-processor timeout: a DAG file that hangs in import must not stop the loop.
+async fn run_child(config: &Config, args: &[&str]) -> Result<Vec<u8>, Error> {
+    let (program, rest) = config
+        .child
+        .split_first()
+        .ok_or_else(|| Error::Child("empty RUST_DAGPROC_CHILD".into()))?;
+    let child = tokio::process::Command::new(program)
+        .args(rest)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| Error::Child(format!("{program}: {err}")))?;
+    let timeout = std::time::Duration::from_secs_f64(config.child_timeout.max(1.0));
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| {
+            Error::Child(format!(
+                "{args:?} killed after {:.0}s",
+                config.child_timeout
+            ))
+        })?
+        .map_err(|err| Error::Child(format!("{program}: {err}")))?;
+    if !output.status.success() {
+        return Err(Error::Child(format!(
+            "{args:?} exited {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        )));
+    }
+    Ok(output.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "airflow-dagproc-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("scratch root");
+        root
+    }
+
+    fn config(child: Vec<String>, child_timeout: f64) -> Config {
+        Config {
+            child,
+            workdir: String::new(),
+            child_work: String::new(),
+            child_timeout,
+            min_file_process_interval: 0.0,
+            refresh_interval: 0.0,
+            min_serialized_update_interval: None,
+            max_callbacks_per_loop: 20,
+            dags_are_paused_at_creation: true,
+            max_runs: None,
+        }
+    }
+
+    /// `/tmp/airflow-dagproc` is shared: a planted symlink or a world-writable directory would let
+    /// another local user swap the manifests and result files the manager trusts.
+    #[test]
+    fn the_work_directory_is_private_and_never_a_symlink() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = scratch("workdir");
+        let work = root.join("work");
+        ensure_private_dir(&work).expect("a fresh directory is accepted");
+        assert_eq!(
+            std::fs::metadata(&work).expect("metadata").permissions().mode() & 0o777,
+            0o700
+        );
+
+        let open = root.join("open");
+        std::fs::create_dir_all(&open).expect("dir");
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).expect("mode");
+        ensure_private_dir(&open).expect("a writable directory is tightened");
+        assert_eq!(
+            std::fs::metadata(&open).expect("metadata").permissions().mode() & 0o777,
+            0o700
+        );
+
+        let link = root.join("link");
+        symlink(&work, &link).expect("symlink");
+        assert!(ensure_private_dir(&link).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A DAG that hangs in import must be killed at the reference's file-processor timeout, not
+    /// block every later bundle pass.
+    #[tokio::test]
+    async fn a_hung_child_is_killed_at_the_timeout() {
+        let config = config(vec!["sh".to_string(), "-c".to_string()], 0.2);
+        let started = std::time::Instant::now();
+        let result = run_child(&config, &["sleep 30"]).await;
+        assert!(
+            matches!(&result, Err(Error::Child(message)) if message.contains("killed after")),
+            "{result:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
 }

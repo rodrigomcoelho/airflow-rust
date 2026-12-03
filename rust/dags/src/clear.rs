@@ -48,7 +48,7 @@ const FIELDS: [&str; 20] = [
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum TaskMarker {
     Plain(String),
-    Mapped(String, i32),
+    Mapped(String, i64),
 }
 
 struct ClearBody {
@@ -143,7 +143,7 @@ fn parse_task_ids(body: &Map<String, Value>, errors: &mut Vec<Value>) -> Option<
             Value::Array(pair) => match (pair.first(), pair.get(1)) {
                 (Some(Value::String(task_id)), Some(Value::Number(index))) => index
                     .as_i64()
-                    .map(|index| TaskMarker::Mapped(task_id.clone(), index as i32)),
+                    .map(|index| TaskMarker::Mapped(task_id.clone(), index)),
                 _ => None,
             },
             _ => None,
@@ -396,7 +396,7 @@ async fn candidates(
             })
             .collect()
     });
-    let mapped_pairs: Vec<(String, i32)> = markers
+    let mapped_pairs: Vec<(String, i64)> = markers
         .map(|markers| {
             markers
                 .iter()
@@ -420,8 +420,10 @@ async fn candidates(
           and (
               ($5::text[] is null and $8::text[] is null)
               or ($5::text[] is not null and ti.task_id = any($5))
-              or ($8::text[] is not null and (ti.task_id, ti.region_index) in (
-                  select * from unnest($8::text[], $9::int[])
+              or ($8::text[] is not null and exists (
+                  select 1 from unnest($8::text[], $9::bigint[]) as marker(task_id, map_index)
+                  where marker.task_id = ti.task_id
+                    and marker.map_index::int4 = ti.region_index
               ))
           )
           and ($6::boolean is not true or ti.state in ('failed', 'upstream_failed'))
@@ -1571,6 +1573,16 @@ mod tests {
         let markers = body.task_ids.expect("some");
         assert_eq!(markers[0], TaskMarker::Plain("a".to_string()));
         assert_eq!(markers[1], TaskMarker::Mapped("b".to_string(), 2));
+    }
+
+    #[test]
+    fn a_map_index_beyond_i32_is_not_wrapped() {
+        let body = parse_clear(br#"{"task_ids": [["b", 4294967296]]}"#).expect("valid");
+        let markers = body.task_ids.expect("some");
+        assert_eq!(
+            markers[0],
+            TaskMarker::Mapped("b".to_string(), 4_294_967_296)
+        );
     }
 }
 

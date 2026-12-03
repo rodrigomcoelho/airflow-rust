@@ -38,7 +38,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if req.method() != Method::GET && !is_state_store {
         return not_allowed();
     }
-    if let Some(response) = crate::auth::require(&req) {
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
     if let Some(response) = crate::auth::authorize(
@@ -77,7 +77,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         };
@@ -92,7 +92,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         };
@@ -104,7 +104,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             ),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -126,7 +126,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => {
                 return json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 );
             }
         };
@@ -134,7 +134,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(events) => json(StatusCode::OK, events.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -150,7 +150,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(body) => json(StatusCode::OK, body),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -166,7 +166,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(body) => json(StatusCode::OK, body),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -190,7 +190,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(body) => json(StatusCode::OK, body),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -214,7 +214,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(None) => json(StatusCode::NOT_FOUND, airflow_assets::asset_not_found(id)),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -228,9 +228,15 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     let Ok(id) = raw.parse::<i32>() else {
         return json(
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!(
-                r#"{{"detail":[{{"type":"int_parsing","loc":["path","asset_alias_id"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"{raw}"}}]}}"#
-            ),
+            serde_json::json!({
+                "detail": [{
+                    "type": "int_parsing",
+                    "loc": ["path", "asset_alias_id"],
+                    "msg": "Input should be a valid integer, unable to parse string as an integer",
+                    "input": raw,
+                }]
+            })
+            .to_string(),
         );
     };
     match airflow_assets::alias_by_id(id).await {
@@ -244,7 +250,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         ),
         Err(err) => json(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!(r#"{{"detail":"{err}"}}"#),
+            crate::error::body(&err),
         ),
     }
 }
@@ -252,9 +258,15 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
 fn int_error(field: &str, raw: &str) -> Response {
     json(
         StatusCode::UNPROCESSABLE_ENTITY,
-        format!(
-            r#"{{"detail":[{{"type":"int_parsing","loc":["path","{field}"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"{raw}"}}]}}"#
-        ),
+        serde_json::json!({
+            "detail": [{
+                "type": "int_parsing",
+                "loc": ["path", field],
+                "msg": "Input should be a valid integer, unable to parse string as an integer",
+                "input": raw,
+            }]
+        })
+        .to_string(),
     )
 }
 
@@ -297,7 +309,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
         Err(err) => {
             return json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             );
         }
     };
@@ -312,7 +324,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
         Err(err) => {
             return json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             );
         }
     }
@@ -324,7 +336,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
                 Ok(()) => StatusCode::NO_CONTENT.into_response(),
                 Err(err) => json(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(r#"{{"detail":"{err}"}}"#),
+                    crate::error::body(&err),
                 ),
             };
         }
@@ -336,7 +348,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
             Ok(entries) => json(StatusCode::OK, entries.to_json()),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     };
@@ -345,7 +357,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -367,7 +379,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(err) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"detail":"{err}"}}"#),
+                crate::error::body(&err),
             ),
         };
     }
@@ -379,7 +391,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
         ),
         Err(err) => json(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!(r#"{{"detail":"{err}"}}"#),
+            crate::error::body(&err),
         ),
     }
 }

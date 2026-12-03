@@ -154,10 +154,22 @@ struct Claims<'a> {
     iat: i64,
 }
 
+/// Template placeholders of `config_templates/config.yml`: the reference mints a generated key
+/// when it creates `airflow.cfg` (`write_default_airflow_configuration_if_needed`). A value still
+/// holding one is unset.
+const PLACEHOLDERS: [&str; 2] = ["{JWT_SECRET_KEY}", "{SECRET_KEY}"];
+
+/// The configured secret, or `None` for empty and placeholder values. Signing with a placeholder
+/// would mint tokens every deployment shares, so it must be treated as missing.
+fn configured_secret(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty() && !PLACEHOLDERS.contains(&value.as_str()))
+}
+
 /// Mints an HS512 workload token with the configured secret, issuer and execution audience.
 pub fn token(ti: &TiRef, ttl_secs: i64) -> Result<String, TokenError> {
-    let secret = airflow_config::get("api_auth", "jwt_secret")
-        .filter(|value| !value.is_empty())
+    let secret = configured_secret(airflow_config::get("api_auth", "jwt_secret"))
         .ok_or(TokenError::MissingSecret)?;
     let audience = airflow_config::get("execution_api", "jwt_audience")
         .and_then(|value| value.split(',').next().map(str::trim).map(str::to_string))
@@ -443,6 +455,20 @@ mod tests {
         assert_eq!(
             keys,
             ["sub", "scope", "jti", "iss", "aud", "nbf", "exp", "iat"]
+        );
+    }
+
+    /// The config template's placeholders are not secrets: signing with them would publish a
+    /// token every deployment can forge (`{JWT_SECRET_KEY}` is the shipped default).
+    #[test]
+    fn a_placeholder_jwt_secret_is_missing() {
+        for placeholder in ["{JWT_SECRET_KEY}", "{SECRET_KEY}", " ", ""] {
+            assert_eq!(configured_secret(Some(placeholder.to_string())), None);
+        }
+        assert_eq!(configured_secret(None), None);
+        assert_eq!(
+            configured_secret(Some(" airflow-real-secret ".to_string())),
+            Some("airflow-real-secret".to_string())
         );
     }
 

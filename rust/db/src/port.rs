@@ -32,16 +32,55 @@ fn stamp() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
 }
 
-/// Password masked, as `airflow db migrate` prints it.
+/// Password masked, as `airflow db migrate` prints it. SQLAlchemy also accepts `?password=`, so
+/// that spelling is masked too.
 pub fn mask_dsn(dsn: &str) -> String {
     let Some((scheme, rest)) = dsn.split_once("://") else {
         return dsn.to_string();
     };
-    let Some((credentials, host)) = rest.split_once('@') else {
-        return dsn.to_string();
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    let authority = match authority.rsplit_once('@') {
+        Some((credentials, host)) => {
+            let user = credentials.split(':').next().unwrap_or(credentials);
+            format!("{user}:***@{host}")
+        }
+        None => authority.to_string(),
     };
-    let user = credentials.split(':').next().unwrap_or(credentials);
-    format!("{scheme}://{user}:***@{host}")
+    format!("{scheme}://{authority}{}", mask_query_secrets(tail))
+}
+
+fn mask_query_secrets(tail: &str) -> String {
+    let Some((path, query)) = tail.split_once('?') else {
+        return tail.to_string();
+    };
+    let (query, fragment) = match query.split_once('#') {
+        Some((query, fragment)) => (query, Some(fragment)),
+        None => (query, None),
+    };
+    let masked: Vec<String> = query
+        .split('&')
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let sensitive = {
+                let name = name.to_ascii_lowercase();
+                ["password", "passwd", "pwd", "secret", "token", "credential"]
+                    .iter()
+                    .any(|field| name.contains(field))
+            };
+            match (sensitive, value.is_empty()) {
+                (false, _) => pair.to_string(),
+                (true, true) => name.to_string(),
+                (true, false) => format!("{name}=***"),
+            }
+        })
+        .collect();
+    let mut out = format!("{path}?{}", masked.join("&"));
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
 }
 
 /// The log lines `airflow db migrate` writes before doing the work. The reference run also
@@ -255,6 +294,42 @@ pub async fn pool() -> Option<&'static PgPool> {
     POOL.get_or_try_init(|| async { PgPool::connect(&database_url()).await })
         .await
         .ok()
+}
+
+/// Whether a token's `jti` was revoked by a logout (`RevokedToken.is_revoked`).
+pub async fn revoked(jti: &str) -> Result<bool, String> {
+    let pool = pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query_scalar("select exists(select 1 from revoked_token where jti = $1)")
+        .bind(jti)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+/// Records a logout (`RevokedToken.revoke`); an `exp` outside chrono's range is left unreachable,
+/// which is equivalent: such a token cannot be minted through the normal path.
+pub async fn revoke(jti: &str, exp: i64) -> Result<(), String> {
+    let Some(exp) = DateTime::from_timestamp(exp, 0) else {
+        return Ok(());
+    };
+    let pool = pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query("delete from revoked_token where exp < now()")
+        .execute(pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    sqlx::query(
+        "insert into revoked_token (jti, exp) values ($1, $2) on conflict (jti) do nothing",
+    )
+    .bind(jti)
+    .bind(exp)
+    .execute(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 impl HealthResponse {
@@ -528,6 +603,22 @@ pub async fn health(pool: Option<&PgPool>) -> HealthResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dsn_masks_the_password_and_query_secrets() {
+        assert_eq!(
+            mask_dsn("postgresql+psycopg://airflow:airflow@postgres/airflow"),
+            "postgresql+psycopg://airflow:***@postgres/airflow"
+        );
+        assert_eq!(
+            mask_dsn("postgres://host/db?password=hunter2&user=airflow"),
+            "postgres://host/db?password=***&user=airflow"
+        );
+        assert_eq!(
+            mask_dsn("postgres://user@host/db?sslkey=/run/key"),
+            "postgres://user:***@host/db?sslkey=/run/key"
+        );
+    }
 
     #[test]
     fn dsn_drops_the_sqlalchemy_driver() {
