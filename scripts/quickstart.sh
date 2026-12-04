@@ -2,7 +2,7 @@
 # The quick start from README.md, end to end. CI runs it in a fresh temp directory with the image
 # built in the same run:
 #
-#   QUICKSTART_DIR=/tmp/quickstart AIRFLOW_IMAGE_NAME=rust-airflow:quickstart bash scripts/quickstart.sh
+#   env QUICKSTART_DIR=/tmp/quickstart AIRFLOW_IMAGE_NAME=rust-airflow:quickstart bash scripts/quickstart.sh
 #
 # The README shows the same commands.
 set -euo pipefail

@@ -8,6 +8,7 @@ __pycache__/
 config/airflow.cfg
 dags/*.pyc
 .dev-token
+.auth-header
 crates/airflow-db/seed.sql
 **/app-cases/replay-report.md
 
