@@ -84,6 +84,7 @@ services:
 
   airflow-apiserver:
     <<: *airflow
+    entrypoint: []
     command: ["/usr/local/bin/run-original-stack"]
     environment:
       <<: *airflow-env
@@ -107,6 +108,7 @@ services:
   airflow-apiserver-rust:
     <<: *airflow
     profiles: ["rust"]
+    entrypoint: []
     command: ["/usr/local/bin/run-original-stack"]
     environment:
       <<: *airflow-env
