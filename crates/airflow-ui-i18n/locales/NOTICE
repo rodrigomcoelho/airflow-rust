@@ -1,0 +1,13 @@
+The JSON files in this directory are copied byte-for-byte from the Apache
+Airflow 3.4.0 user interface translation bundles:
+
+  apache/airflow@3.4.0:airflow-core/src/airflow/ui/public/i18n/locales
+
+Apache Airflow is licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
+Copyright The Apache Software Foundation.
+
+These files are not modified. Do not reformat, sort, or re-save them; the
+resolver in this crate depends on the upstream key layout (flat keys such as
+"limitedList.allItems", plural suffixes, and `$t()` references).

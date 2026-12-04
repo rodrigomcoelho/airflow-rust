@@ -44,3 +44,10 @@ escrever código.
 | Log de task | arquivos por `dag_id/task_id/run/try` lidos pela API | `TaskLogStore` |
 | Heartbeat | sinal de vida gravado em `job.latest_heartbeat` | `heartbeat` |
 | `airflow-init` | serviço one-shot: migra, cria admin, chama `config list` | (passos da CLI) |
+| Front door dispatcher | camada do api-server que decide por request entre Dioxus, React (fallback) e as rotas axum nativas, antes do SSR e respeitando os prefixos reservados (`/api`, `/auth`, `/execution`, `/pluginsv2`, `/static`, `/ui`) | `ui_dispatcher` |
+| BFF | endpoints `/ui/*` que a UI React consome e que devolvem linhas enriquecidas (latest runs, contadores, props de plugin) que `/api/v2` não tem | `airflow-api-core` |
+| React island | runtime React 19 + Chakra 3 carregado sob demanda para `react_apps` inline e actions React de plugin; o único JS permanente da UI Rust | `airflow-ui-plugins` |
+| Route family | shell mais todas as tabs navegáveis de uma entidade (Dag, Run, Task Instance, Task, Asset); é a unidade de migração e de gate | família de rotas (RT-xx) |
+| Fallback rate | fração de requests de UI entregues ao React por rota não portada ou por capability não suportada (grants por DAG, `base_url` não-root, multi-team) | `fallback_rate` |
+| Fixture mode | modo do api-server que serve um dataset fixo e determinístico (relógio e locale congelados) para o gate Playwright e o diff visual | `--ui-fixtures` |
+| Capability fallback | decisão do dispatcher de servir o React quando a configuração ou a permissão do usuário ainda não é suportada nativamente | `ui_dispatcher` |
