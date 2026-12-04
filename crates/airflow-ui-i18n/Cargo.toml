@@ -1,0 +1,22 @@
+[package]
+name = "airflow-ui-i18n"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Airflow 3.4.0 UI translations with an i18next-compatible resolver (ICU4X plurals and numbers)"
+
+[lib]
+name = "airflow_ui_i18n"
+path = "src/lib.rs"
+
+[dependencies]
+icu_decimal = { version = "=2.4.0", features = ["compiled_data"] }
+icu_locale = "=2.4.0"
+icu_plurals = { version = "=2.4.0", features = ["compiled_data"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+serde = { workspace = true }

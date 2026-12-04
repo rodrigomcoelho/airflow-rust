@@ -1,0 +1,114 @@
+//! Embedded Apache Airflow 3.4.0 translation bundles.
+//!
+//! Files come from `apache/airflow@3.4.0:airflow-core/src/airflow/ui/public/i18n/locales`
+//! and are embedded unchanged; `locales/NOTICE` records the attribution.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use serde_json::Value;
+
+include!(concat!(env!("OUT_DIR"), "/locales.rs"));
+
+static EMBEDDED: OnceLock<Bundles> = OnceLock::new();
+
+/// All locale bundles, parsed once per process (or once per WASM instance).
+pub(crate) struct Bundles {
+    // i18next loads one resource bundle per (language, namespace) pair.
+    resources: HashMap<&'static str, HashMap<&'static str, Value>>,
+}
+
+impl Bundles {
+    /// Returns the embedded Airflow bundles.
+    pub(crate) fn embedded() -> &'static Self {
+        EMBEDDED.get_or_init(|| Self::parse(RAW_BUNDLES))
+    }
+
+    fn parse(raw: &[(&'static str, &'static str, &'static str)]) -> Self {
+        let mut resources: HashMap<&'static str, HashMap<&'static str, Value>> = HashMap::new();
+
+        for (language, namespace, json) in raw {
+            let bundle = serde_json::from_str(json).unwrap_or_else(|error| {
+                panic!("invalid embedded translation {language}/{namespace}.json: {error}")
+            });
+            resources
+                .entry(language)
+                .or_default()
+                .insert(namespace, bundle);
+        }
+
+        Self { resources }
+    }
+
+    pub(crate) fn get(&self, language: &str, namespace: &str) -> Option<&Value> {
+        self.resources.get(language)?.get(namespace)
+    }
+
+    /// Resolves a translation key exactly like i18next's `deepFind`: a literal flat key
+    /// wins over dotted traversal, so upstream keys such as `limitedList.allItems`
+    /// resolve even though the same bundle also contains a `limitedList` string.
+    pub(crate) fn lookup<'a>(
+        &'a self,
+        language: &str,
+        namespace: &str,
+        key: &str,
+    ) -> Option<&'a str> {
+        let bundle = self.get(language, namespace)?;
+        let found = bundle
+            .get(key)
+            .or_else(|| key.split('.').try_fold(bundle, |node, part| node.get(part)))?;
+        found.as_str()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_bundles(raw: &[(&'static str, &'static str, &'static str)]) -> Bundles {
+    Bundles::parse(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embeds_every_upstream_locale_and_namespace() {
+        assert_eq!(RAW_BUNDLES.len(), 210);
+    }
+
+    #[test]
+    fn every_bundle_parses_as_an_object() {
+        let bundles = Bundles::embedded();
+
+        for (language, namespace, _) in RAW_BUNDLES {
+            let bundle = bundles
+                .get(language, namespace)
+                .unwrap_or_else(|| panic!("missing {language}/{namespace}"));
+            assert!(
+                bundle.is_object(),
+                "{language}/{namespace} is not a JSON object"
+            );
+        }
+    }
+
+    #[test]
+    fn prefers_literal_flat_keys_over_dotted_traversal() {
+        let bundles = Bundles::embedded();
+
+        assert_eq!(
+            bundles.lookup("en", "components", "limitedList.allItems"),
+            Some("All {{count, number}} items:")
+        );
+        assert_eq!(
+            bundles.lookup("en", "components", "limitedList.limitedList"),
+            None
+        );
+    }
+
+    #[test]
+    fn rejects_null_values_like_i18next() {
+        let bundles = test_bundles(&[("en", "test", r#"{"nil": null, "empty": ""}"#)]);
+
+        assert_eq!(bundles.lookup("en", "test", "nil"), None);
+        assert_eq!(bundles.lookup("en", "test", "empty"), Some(""));
+    }
+}
