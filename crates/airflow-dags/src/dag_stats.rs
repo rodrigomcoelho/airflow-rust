@@ -2,10 +2,13 @@
 //!
 //! Source: `core_api/routes/public/dag_stats.py:60-95` and the `DagStats*` datamodels. The
 //! response lists one entry per Dag that has Dag runs, each with one counter per `DagRunState` in
-//! the enum's order (`queued`, `running`, `success`, `failed`), zero when absent.
+//! the enum's order (`queued`, `running`, `success`, `failed`), zero when absent. `dag_ids` is the
+//! route's only filter; any other query key defers to the reference api-server.
 
 use serde::Serialize;
 use sqlx::{PgPool, Row};
+
+use crate::dag_list::{ListError, percent_decode};
 
 /// `DagRunState` order in `utils/state.py`; the API emits every state, including zeros.
 const STATES: [&str; 4] = ["queued", "running", "success", "failed"];
@@ -35,17 +38,37 @@ impl DagStatsCollection {
     }
 }
 
-pub async fn stats(pool: &PgPool) -> Result<DagStatsCollection, sqlx::Error> {
+/// The `dag_ids` filter (`routes/public/dag_stats.py:62-69`): repeated values are the `IN` list.
+/// `dagStats` has no pagination or ordering parameters, so any other key defers to the reference.
+pub fn parse_stats_params(query: &str) -> Result<Option<Vec<String>>, ListError> {
+    let mut ids = Vec::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = percent_decode(raw_key);
+        if key != "dag_ids" {
+            return Err(ListError::Unsupported(key));
+        }
+        ids.push(percent_decode(raw_value));
+    }
+    Ok((!ids.is_empty()).then_some(ids))
+}
+
+pub async fn stats(
+    pool: &PgPool,
+    dag_ids: Option<&[String]>,
+) -> Result<DagStatsCollection, sqlx::Error> {
     let rows = sqlx::query(
         r#"
         select dr.dag_id, dr.state, coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
                count(*) as count
         from dag_run dr
         join dag d on d.dag_id = dr.dag_id
+        where ($1::text[] is null or dr.dag_id = any($1))
         group by dr.dag_id, dr.state, d.dag_id, d.dag_display_name
         order by dr.dag_id
         "#,
     )
+    .bind(dag_ids)
     .fetch_all(pool)
     .await?;
 
@@ -87,11 +110,11 @@ pub async fn stats(pool: &PgPool) -> Result<DagStatsCollection, sqlx::Error> {
     })
 }
 
-pub async fn dag_stats() -> Result<DagStatsCollection, String> {
+pub async fn dag_stats(dag_ids: Option<&[String]>) -> Result<DagStatsCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    stats(pool).await.map_err(|err| err.to_string())
+    stats(pool, dag_ids).await.map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
@@ -106,6 +129,19 @@ mod tests {
         }
         .to_json();
         assert_eq!(body, r#"{"dags":[],"total_entries":0}"#);
+    }
+
+    #[test]
+    fn dag_ids_are_the_only_native_parameter() {
+        assert_eq!(parse_stats_params("").expect("default"), None);
+        assert_eq!(
+            parse_stats_params("dag_ids=echo_diario&dag_ids=canary").expect("repeated"),
+            Some(vec!["echo_diario".to_string(), "canary".to_string()])
+        );
+        assert_eq!(
+            parse_stats_params("limit=1").expect_err("unsupported"),
+            ListError::Unsupported("limit".to_string())
+        );
     }
 
     #[test]

@@ -37,14 +37,16 @@ pub use clear::{
 };
 pub use dag_details::{dag_details, details};
 pub use dag_favorite::{FavoriteError, set_favorite};
-pub use dag_list::{DagCollection, ListError, ListParams, get_dag, list, list_dags, parse_params};
+pub use dag_list::{
+    DagCollection, ListError, ListParams, get_dag, list, list_dags, needs_reference, parse_params,
+};
 pub use dag_run_patch::patch_dag_run;
 pub use dag_runs::{
-    DagRunCollection, DeleteRunError, WaitLine, dag_run, dag_runs, delete_run, parse_run_params,
-    wait_line,
+    DagRunCollection, DagRunListParams, DeleteRunError, WaitLine, dag_run, dag_runs, delete_run,
+    parse_run_params, wait_line,
 };
 pub use dag_sources::{Accept, dag_source, negotiate};
-pub use dag_stats::{DagStatsCollection, dag_stats};
+pub use dag_stats::{DagStatsCollection, dag_stats, parse_stats_params};
 pub use extra_links::{
     extra_links, native as extra_links_native, parse_query as parse_extra_links_query,
 };
@@ -60,8 +62,8 @@ pub use port::{DagBundle, bundle_collection, bundles, dag_tags, tags};
 pub use task_instance_history::{task_instance_tries, task_instance_try};
 pub use task_instance_patch::{patch_task_group, patch_task_instance};
 pub use task_instances::{
-    TaskInstanceCollection, mapped_task_instances, parse_ti_params, task_instances,
-    task_instances_for,
+    TaskInstanceCollection, TaskInstanceListParams, mapped_task_instances, parse_ti_list_params,
+    parse_ti_params, task_instances, task_instances_for,
 };
 pub use tasks::{TaskCollection, dag_task, dag_tasks};
 pub use xcoms::{XcomCollection, XcomDetail, parse_xcom_params, xcom_detail, xcom_entries};

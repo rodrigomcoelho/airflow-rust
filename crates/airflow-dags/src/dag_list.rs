@@ -13,6 +13,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
 use sha1::{Digest, Sha1};
+use sqlx::postgres::Postgres;
 use sqlx::{PgPool, Row};
 
 const DAG_SELECT: &str = r#"
@@ -114,11 +115,16 @@ pub enum ListError {
     Disallowed(String),
     /// 422 in the pydantic shape.
     Invalid {
-        field: &'static str,
+        field: String,
         input: String,
         message: String,
         kind: &'static str,
     },
+    /// 422 with a route's own `detail` string, as the enum transforms answer it.
+    Message(String),
+    /// A query key this native route does not apply: the request must go to the reference
+    /// api-server instead of being answered with the filter dropped.
+    Unsupported(String),
 }
 
 impl ListError {
@@ -147,13 +153,20 @@ impl ListError {
                 }
                 serde_json::json!({ "detail": [error] }).to_string()
             }
+            ListError::Message(message) => {
+                serde_json::json!({ "detail": message }).to_string()
+            }
+            ListError::Unsupported(key) => serde_json::json!({
+                "detail": format!("the native list does not apply the query parameter '{key}'"),
+            })
+            .to_string(),
         }
     }
 
     pub fn status(&self) -> u16 {
         match self {
-            ListError::Disallowed(_) => 400,
-            ListError::Invalid { .. } => 422,
+            ListError::Disallowed(_) | ListError::Unsupported(_) => 400,
+            ListError::Invalid { .. } | ListError::Message(_) => 422,
         }
     }
 }
@@ -163,6 +176,9 @@ pub struct ListParams {
     pub limit: i64,
     pub offset: i64,
     pub order: Vec<(String, bool)>,
+    /// The route's own filter values as sent, one entry per occurrence; `parse_params_with` only
+    /// accepts the keys the route names, so nothing here is dropped by the SQL builder.
+    pub filters: Vec<(String, String)>,
 }
 
 impl Default for ListParams {
@@ -171,18 +187,28 @@ impl Default for ListParams {
             limit: 50,
             offset: 0,
             order: Vec::new(),
+            filters: Vec::new(),
         }
     }
 }
 
-/// Query parsing that matches FastAPI: unknown parameters are ignored, `limit` is clamped to 100,
-/// negatives are 422, and `order_by` accepts repeated values with a `-` for descending.
+/// Query parsing that matches FastAPI: `limit` is clamped to 100, negatives are 422, and
+/// `order_by` accepts repeated values with a `-` for descending.
 pub fn parse_params(query: &str) -> Result<ListParams, ListError> {
-    parse_params_allowing(query, &ORDER_FIELDS)
+    parse_params_with(query, &ORDER_FIELDS, &[])
 }
 
-/// Same parsing with a route's own ordering allow-list.
+/// Same parsing with a route's own ordering and filter allow-lists. A key outside both lists is
+/// not dropped: it is `Unsupported`, and the front door answers with the reference api-server.
 pub fn parse_params_allowing(query: &str, order_fields: &[&str]) -> Result<ListParams, ListError> {
+    parse_params_with(query, order_fields, &[])
+}
+
+pub fn parse_params_with(
+    query: &str,
+    order_fields: &[&str],
+    filter_keys: &[&str],
+) -> Result<ListParams, ListError> {
     let mut params = ListParams::default();
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -209,10 +235,138 @@ pub fn parse_params_allowing(query: &str, order_fields: &[&str]) -> Result<ListP
                     params.order.push((name.to_string(), descending));
                 }
             }
-            _ => {}
+            key if filter_keys.contains(&key) => {
+                params.filters.push((key.to_string(), value));
+            }
+            key => return Err(ListError::Unsupported(key.to_string())),
         }
     }
     Ok(params)
+}
+
+/// The query keys each native list answer actually applies. A request naming anything else is not
+/// answered natively: it goes back to the reference api-server, so no filter is silently dropped.
+pub fn needs_reference(route: &str, query: &str) -> bool {
+    let keys: &[&str] = match route {
+        "GET /api/v2/dags" => &["limit", "offset", "order_by"],
+        "GET /api/v2/dagStats" => &["dag_ids"],
+        "GET /api/v2/dagWarnings" => &["limit", "offset", "order_by", "dag_id", "warning_type"],
+        "GET /api/v2/dags/{dag_id}/dagRuns" => crate::dag_runs::APPLIED_KEYS,
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances" => {
+            crate::task_instances::APPLIED_KEYS
+        }
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped" => {
+            &["limit", "offset", "order_by"]
+        }
+        "GET /api/v2/dags/{dag_id}/dagVersions" => &["limit", "offset", "order_by"],
+        // The XCom list applies no `order_by` at all, so any ordering defers too.
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries" => {
+            &["limit", "offset"]
+        }
+        _ => return false,
+    };
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .any(|pair| {
+            let key = percent_decode(pair.split_once('=').map_or(pair, |(key, _)| key));
+            !keys.contains(&key.as_str())
+        })
+}
+
+/// One SQL fragment with `?` placeholders and the values to bind, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Clause {
+    pub sql: String,
+    pub binds: Vec<Bind>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Bind {
+    Text(String),
+    Texts(Vec<String>),
+    Int(i32),
+    Ints(Vec<i32>),
+    Timestamp(DateTime<Utc>),
+    Float(f64),
+}
+
+pub(crate) fn clause(sql: impl Into<String>, binds: Vec<Bind>) -> Clause {
+    Clause {
+        sql: sql.into(),
+        binds,
+    }
+}
+
+/// Joins clauses with `and`, numbering each `?` from the running bind position.
+pub(crate) fn render(filters: Vec<Clause>) -> (String, Vec<Bind>) {
+    let mut sql = String::from(" where true");
+    let mut binds = Vec::new();
+    for clause in filters {
+        sql.push_str(" and (");
+        let mut piece = clause.sql;
+        for bind in clause.binds {
+            piece = piece.replacen('?', &format!("${}", binds.len() + 1), 1);
+            binds.push(bind);
+        }
+        sql.push_str(&piece);
+        sql.push(')');
+    }
+    (sql, binds)
+}
+
+pub(crate) fn bound<'q>(
+    mut query: sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments>,
+    bind: Bind,
+) -> sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments> {
+    match bind {
+        Bind::Text(value) => {
+            query = query.bind(value);
+        }
+        Bind::Texts(values) => {
+            query = query.bind(values);
+        }
+        Bind::Int(value) => {
+            query = query.bind(value);
+        }
+        Bind::Ints(values) => {
+            query = query.bind(values);
+        }
+        Bind::Timestamp(value) => {
+            query = query.bind(value);
+        }
+        Bind::Float(value) => {
+            query = query.bind(value);
+        }
+    }
+    query
+}
+
+pub(crate) fn bind_all<'q>(
+    mut query: sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments>,
+    binds: &[Bind],
+) -> sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments> {
+    for bind in binds {
+        query = bound(query, bind.clone());
+    }
+    query
+}
+
+pub(crate) fn bind_all_scalar<'q>(
+    mut query: sqlx::query::QueryScalar<'q, Postgres, i64, sqlx::postgres::PgArguments>,
+    binds: &[Bind],
+) -> sqlx::query::QueryScalar<'q, Postgres, i64, sqlx::postgres::PgArguments> {
+    for bind in binds {
+        query = match bind.clone() {
+            Bind::Text(value) => query.bind(value),
+            Bind::Texts(values) => query.bind(values),
+            Bind::Int(value) => query.bind(value),
+            Bind::Ints(values) => query.bind(values),
+            Bind::Timestamp(value) => query.bind(value),
+            Bind::Float(value) => query.bind(value),
+        };
+    }
+    query
 }
 
 /// Python integers have no width: `limit=18446744073709551616` is parsed and clamped to 100, while
@@ -220,7 +374,7 @@ pub fn parse_params_allowing(query: &str, order_fields: &[&str]) -> Result<ListP
 fn parse_non_negative(field: &'static str, value: &str) -> Result<i128, ListError> {
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     let negative = || ListError::Invalid {
-        field,
+        field: field.to_string(),
         input: value.to_string(),
         message: "Input should be greater than or equal to 0".into(),
         kind: "greater_than_equal",
@@ -235,7 +389,7 @@ fn parse_non_negative(field: &'static str, value: &str) -> Result<i128, ListErro
     }
 
     Err(ListError::Invalid {
-        field,
+        field: field.to_string(),
         input: value.to_string(),
         message: "Input should be a valid integer, unable to parse string as an integer".into(),
         kind: "int_parsing",
@@ -697,9 +851,42 @@ mod tests {
     }
 
     #[test]
-    fn unknown_parameters_are_ignored() {
-        let params = parse_params("dag_id=example_bash_operator&limit=1").expect("ok");
-        assert_eq!(params.limit, 1);
+    fn unknown_parameters_are_unsupported_not_ignored() {
+        let err = parse_params("dag_id=example_bash_operator&limit=1").expect_err("unsupported");
+        assert_eq!(err, ListError::Unsupported("dag_id".to_string()));
+        assert_eq!(err.status(), 400);
+    }
+
+    #[test]
+    fn the_guard_defers_only_list_routes_with_unapplied_keys() {
+        assert!(!needs_reference(
+            "GET /api/v2/dags",
+            "limit=1&order_by=dag_id"
+        ));
+        assert!(needs_reference("GET /api/v2/dags", "tags=canary"));
+        assert!(needs_reference("GET /api/v2/dagStats", "limit=1"));
+        assert!(!needs_reference(
+            "GET /api/v2/dagStats",
+            "dag_ids=a&dag_ids=b"
+        ));
+        assert!(!needs_reference(
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+            "state=failed"
+        ));
+        assert!(needs_reference(
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+            "task_display_name_pattern=x"
+        ));
+        assert!(!needs_reference(
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+            "state=failed&state=upstream_failed&limit=1"
+        ));
+        assert!(needs_reference(
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
+            "order_by=key"
+        ));
+        // A non-list route keeps its existing behaviour.
+        assert!(!needs_reference("GET /api/v2/dags/{dag_id}", "anything=1"));
     }
 
     #[test]

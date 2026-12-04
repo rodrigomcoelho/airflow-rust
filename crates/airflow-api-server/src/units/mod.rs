@@ -27,6 +27,21 @@ fn sent_to_original(unit: &str) -> bool {
     std::env::var(format!("RUST_ORIGINAL_UNIT_{unit}")).is_ok_and(|v| v == "original")
 }
 
+/// A native `airflow-dags` list defers to the reference when the request carries a query key the
+/// native answer does not apply, so a filter is never silently dropped (`?state=failed` must not
+/// return successful rows just because the native list only reads limit/offset).
+async fn dags_or_proxy(
+    original: Original,
+    route: &str,
+    params: HashMap<String, String>,
+    req: Request,
+) -> Response {
+    if ::airflow_dags::needs_reference(route, req.uri().query().unwrap_or_default()) {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(route, params, req).await
+}
+
 /// The parameters of `route` (`/users/{id}`, `/files/{*rest}`) in `path`, percent-decoded; one
 /// whose escapes are not UTF-8 stays as sent.
 fn path_params(route: &str, path: &str) -> HashMap<String, String> {
@@ -410,7 +425,7 @@ async fn route_8(State(original): State<Original>, req: Request) -> Response {
         Ok(req) => req,
         Err(response) => return response,
     };
-    airflow_dags::handle("GET /api/v2/dagStats", HashMap::new(), req).await
+    dags_or_proxy(original, "GET /api/v2/dagStats", HashMap::new(), req).await
 }
 
 async fn route_9(State(original): State<Original>, req: Request) -> Response {
@@ -428,7 +443,8 @@ async fn route_9(State(original): State<Original>, req: Request) -> Response {
     {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
+    dags_or_proxy(
+        original,
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
         params,
         req,
@@ -501,7 +517,8 @@ async fn route_14(State(original): State<Original>, req: Request) -> Response {
     {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
+    dags_or_proxy(
+        original,
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
         params,
         req,
@@ -519,7 +536,7 @@ async fn route_15(State(original): State<Original>, req: Request) -> Response {
     {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagRuns", params, req).await
+    dags_or_proxy(original, "GET /api/v2/dags/{dag_id}/dagRuns", params, req).await
 }
 
 async fn route_16(State(original): State<Original>, req: Request) -> Response {
@@ -574,7 +591,7 @@ async fn route_19(State(original): State<Original>, req: Request) -> Response {
     {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagVersions", params, req).await
+    dags_or_proxy(original, "GET /api/v2/dags/{dag_id}/dagVersions", params, req).await
 }
 
 async fn route_20(State(original): State<Original>, req: Request) -> Response {
@@ -600,7 +617,7 @@ async fn route_21(State(original): State<Original>, req: Request) -> Response {
         Ok(req) => req,
         Err(response) => return response,
     };
-    airflow_dags::handle("GET /api/v2/dags", HashMap::new(), req).await
+    dags_or_proxy(original, "GET /api/v2/dags", HashMap::new(), req).await
 }
 
 async fn route_22(State(original): State<Original>, req: Request) -> Response {
@@ -972,7 +989,7 @@ async fn route_62(State(original): State<Original>, req: Request) -> Response {
         Ok(req) => req,
         Err(response) => return response,
     };
-    airflow_dags::handle("GET /api/v2/dagWarnings", HashMap::new(), req).await
+    dags_or_proxy(original, "GET /api/v2/dagWarnings", HashMap::new(), req).await
 }
 
 async fn route_63(State(original): State<Original>, req: Request) -> Response {
@@ -1398,18 +1415,8 @@ async fn route_87(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    let query = req.uri().query().unwrap_or_default();
-    let supported = query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .all(|pair| {
-            let key = pair.split_once('=').map_or(pair, |(key, _)| key);
-            matches!(key, "limit" | "offset" | "order_by")
-        });
-    if !supported {
-        return original::proxy(State(original), req).await;
-    }
-    airflow_dags::handle(
+    dags_or_proxy(
+        original,
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped",
         path_params(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped",

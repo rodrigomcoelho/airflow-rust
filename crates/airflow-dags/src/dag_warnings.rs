@@ -2,8 +2,8 @@
 //!
 //! Source: `core_api/routes/public/dag_warning.py:46-90` (filters `dag_id`/`warning_type`,
 //! pagination and the order allow-list) and `core_api/datamodels/dag_warning.py:28-44` (field
-//! order and `dag_display_name` from the joined Dag). A repeated filter key is not ported: the
-//! first value wins, like the other list units.
+//! order and `dag_display_name` from the joined Dag). A repeated filter key keeps the last value,
+//! as FastAPI's scalar query parameters do.
 
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -101,15 +101,15 @@ pub fn parse_warning_params(query: &str) -> Result<WarningParams, WarningError> 
         .filter(|pair| !pair.is_empty())
         .filter(|pair| {
             let key = pair.split_once('=').map_or(*pair, |(key, _)| key);
-            !matches!(key, "dag_id" | "warning_type")
+            !matches!(percent_decode(key).as_str(), "dag_id" | "warning_type")
         })
         .collect::<Vec<_>>()
         .join("&");
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        match key {
-            "dag_id" if dag_id.is_none() => dag_id = Some(percent_decode(value)),
-            "warning_type" if warning_type.is_none() => warning_type = Some(percent_decode(value)),
+        match percent_decode(key).as_str() {
+            "dag_id" => dag_id = Some(percent_decode(value)),
+            "warning_type" => warning_type = Some(percent_decode(value)),
             _ => {}
         }
     }
@@ -213,6 +213,15 @@ mod tests {
         assert_eq!(err.status(), 422);
         assert!(err.body().contains("Input should be 'asset conflict'"));
         assert!(parse_warning_params("warning_type=runtime varying value").is_ok());
+    }
+
+    #[test]
+    fn a_repeated_scalar_filter_keeps_the_last_value() {
+        let params =
+            parse_warning_params("dag_id=first&dag_id=second&warning_type=non-existent pool")
+                .expect("valid");
+        assert_eq!(params.dag_id.as_deref(), Some("second"));
+        assert_eq!(params.warning_type.as_deref(), Some("non-existent pool"));
     }
 
     #[test]

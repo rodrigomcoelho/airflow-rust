@@ -16,10 +16,13 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Row};
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::dag_list::{isoformat_z, percent_decode};
+use crate::dag_list::{
+    Bind, Clause, bind_all, bind_all_scalar, clause as new_clause, isoformat_z, percent_decode,
+    render,
+};
 use crate::task_instance_history::TaskInstanceHistory;
 use crate::task_instances::TaskInstance;
 
@@ -42,7 +45,7 @@ const ORDER_FIELDS: [&str; 13] = [
     "task_instance_state",
 ];
 
-const STATE_VALUES: [&str; 13] = [
+pub(crate) const STATE_VALUES: [&str; 13] = [
     "removed",
     "scheduled",
     "queued",
@@ -190,20 +193,6 @@ impl ParamError {
     }
 }
 
-#[derive(Debug, Clone)]
-enum Bind {
-    Text(String),
-    Texts(Vec<String>),
-    Int(i32),
-    Timestamp(DateTime<Utc>),
-}
-
-#[derive(Debug)]
-struct Clause {
-    sql: String,
-    binds: Vec<Bind>,
-}
-
 #[derive(Debug)]
 pub struct ListParams {
     pub limit: i64,
@@ -224,10 +213,7 @@ impl Default for ListParams {
 }
 
 fn push(filters: &mut Vec<Clause>, sql: impl Into<String>, binds: Vec<Bind>) {
-    filters.push(Clause {
-        sql: sql.into(),
-        binds,
-    });
+    filters.push(new_clause(sql, binds));
 }
 
 /// Python's `str.isalnum()` on one char (letters and digits, no underscore).
@@ -707,44 +693,6 @@ fn where_clause(dag_id: &str, run_id: &str, params: &ListParams) -> (String, Vec
     render(filters)
 }
 
-fn render(filters: Vec<Clause>) -> (String, Vec<Bind>) {
-    let mut sql = String::from(" where true");
-    let mut binds = Vec::new();
-    for clause in filters {
-        sql.push_str(" and (");
-        let mut piece = clause.sql;
-        for bind in clause.binds {
-            let position = binds.len() + 1;
-            piece = piece.replacen('?', &format!("${position}"), 1);
-            binds.push(bind);
-        }
-        sql.push_str(&piece);
-        sql.push(')');
-    }
-    (sql, binds)
-}
-
-fn bound<'q>(
-    mut query: sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments>,
-    bind: Bind,
-) -> sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments> {
-    match bind {
-        Bind::Text(value) => {
-            query = query.bind(value);
-        }
-        Bind::Texts(values) => {
-            query = query.bind(values);
-        }
-        Bind::Int(value) => {
-            query = query.bind(value);
-        }
-        Bind::Timestamp(value) => {
-            query = query.bind(value);
-        }
-    }
-    query
-}
-
 async fn hitl_row(
     pool: &PgPool,
     ti_id: &str,
@@ -942,22 +890,16 @@ pub async fn details(
 ) -> Result<Collection<TaskInstance>, sqlx::Error> {
     let (where_sql, binds) = where_clause(dag_id, run_id, params);
     let count_sql = format!("select count(*){FROM}{where_sql}");
-    let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
-    for bind in binds.clone() {
-        count = bound_scalar(count, bind);
-    }
-    let total_entries = count.fetch_one(pool).await?;
+    let count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
+    let total_entries = bind_all_scalar(count, &binds).fetch_one(pool).await?;
 
     let order = order_clause(params);
     let page_sql = format!(
         "select h.ti_id::text as ti_id{FROM}{where_sql} order by {order} limit {} offset {}",
         params.limit, params.offset
     );
-    let mut page = sqlx::query(sqlx::AssertSqlSafe(page_sql));
-    for bind in binds {
-        page = bound(page, bind);
-    }
-    let rows = page.fetch_all(pool).await?;
+    let page = sqlx::query(sqlx::AssertSqlSafe(page_sql));
+    let rows = bind_all(page, &binds).fetch_all(pool).await?;
     let mut hitl_details = Vec::with_capacity(rows.len());
     for row in &rows {
         let ti_id: String = row.try_get("ti_id")?;
@@ -969,27 +911,6 @@ pub async fn details(
         hitl_details,
         total_entries,
     })
-}
-
-fn bound_scalar<'q>(
-    mut query: sqlx::query::QueryScalar<'q, Postgres, i64, sqlx::postgres::PgArguments>,
-    bind: Bind,
-) -> sqlx::query::QueryScalar<'q, Postgres, i64, sqlx::postgres::PgArguments> {
-    match bind {
-        Bind::Text(value) => {
-            query = query.bind(value);
-        }
-        Bind::Texts(values) => {
-            query = query.bind(values);
-        }
-        Bind::Int(value) => {
-            query = query.bind(value);
-        }
-        Bind::Timestamp(value) => {
-            query = query.bind(value);
-        }
-    }
-    query
 }
 
 pub async fn hitl_details(
