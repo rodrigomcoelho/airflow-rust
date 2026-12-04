@@ -239,6 +239,6 @@ tree, quickstart, signature and digest checks.
 actionlint
 cargo build --workspace --locked
 cargo test --workspace --locked
-release-please release-pr --dry-run --token="$(gh auth token)" \
+gh auth token | xargs -I{} release-please release-pr --dry-run --token={} \
   --repo-url=rodrigomcoelho/airflow-rust --target-branch=main
 ```

@@ -66,22 +66,22 @@ encontrarem sem `-f`.
 ```bash
 mkdir -p ./dags ./logs ./plugins ./config
 
-cat > .env <<EOF
-AIRFLOW_UID=$(id -u)
-FERNET_KEY=$(openssl rand -base64 32 | tr '+/' '-_')
-AIRFLOW__API_AUTH__JWT_SECRET=$(openssl rand -hex 32)
-AIRFLOW__CORE__LOAD_EXAMPLES=false
-_AIRFLOW_WWW_USER_USERNAME=airflow
-_AIRFLOW_WWW_USER_PASSWORD=airflow
-EOF
+id -u | sed 's/^/AIRFLOW_UID=/' > .env
+openssl rand -base64 32 | tr '+/' '-_' | sed 's/^/FERNET_KEY=/' >> .env
+openssl rand -hex 32 | sed 's/^/AIRFLOW__API_AUTH__JWT_SECRET=/' >> .env
+printf '%s\n' AIRFLOW__CORE__LOAD_EXAMPLES=false _AIRFLOW_WWW_USER_USERNAME=airflow _AIRFLOW_WWW_USER_PASSWORD=airflow >> .env
+```
 
+Esses comandos funcionam sem alteração em bash, zsh e fish. Baixe o DAG de exemplo:
+
+```bash
 curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.1.0/dags/canary.py' # x-release-please-version
 ```
 
 O `AIRFLOW_UID` é o dono dos diretórios montados; no macOS use `50000` se aparecerem avisos de
 permissão. O `FERNET_KEY` cifra variables e connections em repouso, e o
 `AIRFLOW__API_AUTH__JWT_SECRET` assina os tokens da API. O `AIRFLOW__CORE__LOAD_EXAMPLES=false`
-limita o primeiro parse às DAGs de `dags/` (o padrão do stack é `true`). O último `curl` coloca o
+limita o primeiro parse às DAGs de `dags/` (o padrão do stack é `true`). O `curl` acima coloca o
 DAG de exemplo usado abaixo em `dags/`.
 
 O arquivo do compose vem da última release marcada e usa a imagem dessa release por padrão. Para
@@ -112,29 +112,49 @@ docker compose ps   # espere até os sete serviços ficarem healthy
 ```bash
 curl -s http://localhost:8080/api/v2/monitor/health
 
-TOKEN=$(curl -s -X POST http://localhost:8080/auth/token \
+curl -s -X POST http://localhost:8080/auth/token \
   -H 'Content-Type: application/json' \
   -d '{"username":"airflow","password":"airflow"}' \
-  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' \
+  | xargs -I{} curl -s -H 'Authorization: Bearer {}' http://localhost:8080/api/v2/dags
 
-curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v2/dags
-curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v2/version
+curl -s -X POST http://localhost:8080/auth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"airflow","password":"airflow"}' \
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' \
+  | xargs -I{} curl -s -H 'Authorization: Bearer {}' http://localhost:8080/api/v2/version
 ```
+
+Cada comando pega o próprio token, então roda sem alteração em bash, zsh e fish.
 
 ### Rodar o DAG de exemplo
 
 O canário é somente manual e nasce pausado. Despause e crie uma run:
 
 ```bash
-curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"is_paused":false}' http://localhost:8080/api/v2/dags/canary
+curl -s -X POST http://localhost:8080/auth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"airflow","password":"airflow"}' \
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' \
+  | xargs -I{} curl -s -X PATCH -H 'Authorization: Bearer {}' \
+      -H 'Content-Type: application/json' -d '{"is_paused":false}' \
+      http://localhost:8080/api/v2/dags/canary
 
-curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"dag_run_id":"quickstart","logical_date":"2026-11-26T00:00:00Z"}' \
-  http://localhost:8080/api/v2/dags/canary/dagRuns
+curl -s -X POST http://localhost:8080/auth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"airflow","password":"airflow"}' \
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' \
+  | xargs -I{} curl -s -X POST -H 'Authorization: Bearer {}' \
+      -H 'Content-Type: application/json' \
+      -d '{"dag_run_id":"quickstart","logical_date":"2026-11-26T00:00:00Z"}' \
+      http://localhost:8080/api/v2/dags/canary/dagRuns
 
-curl -s -H "Authorization: Bearer $TOKEN" \
-  http://localhost:8080/api/v2/dags/canary/dagRuns/quickstart
+curl -s -X POST http://localhost:8080/auth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"airflow","password":"airflow"}' \
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' \
+  | xargs -I{} curl -s -H 'Authorization: Bearer {}' \
+      http://localhost:8080/api/v2/dags/canary/dagRuns/quickstart
 ```
 
 Repita o último comando (ou acompanhe Graph/Grid na UI) até o `state` ser `success`. A task de

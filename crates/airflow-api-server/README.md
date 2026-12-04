@@ -4,5 +4,5 @@
 `airflow` da imagem. Instalação e uso: [`../../README.md`](../../README.md). Estado e decisões:
 [`../../docs/MAP.md`](../../docs/MAP.md) e [`../../docs/DECISIONS.md`](../../docs/DECISIONS.md).
 
-    cargo run                                           # sobe em PORT (default 8080)
-    RUST_ORIGINAL_UNIT_AIRFLOW_DAGS=original cargo run  # devolve a família "dags" ao original
+    cargo run # sobe em PORT (default 8080)
+    env RUST_ORIGINAL_UNIT_AIRFLOW_DAGS=original cargo run # devolve a família "dags" ao original
