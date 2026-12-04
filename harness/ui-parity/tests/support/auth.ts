@@ -19,13 +19,15 @@ export async function loginState(browser: Browser, baseURL: string): Promise<Sto
     await page.goto("/", { waitUntil: "domcontentloaded", timeout: 60_000 });
 
     // Unauthenticated `/` redirects to FAB's login page, but the redirect may not have completed
-    // when `domcontentloaded` fires. Wait for either the login box or the React shell.
-    await Promise.race([
-      page.locator("#loginbox").waitFor({ state: "visible", timeout: 30_000 }).catch(() => undefined),
-      page.locator("main").first().waitFor({ state: "visible", timeout: 30_000 }).catch(() => undefined),
-    ]);
+    // when `domcontentloaded` fires. Wait for the login box; a target with auth disabled simply
+    // times out here and proceeds to the token check.
+    const needsLogin = await page
+      .locator("#loginbox")
+      .waitFor({ state: "visible", timeout: 30_000 })
+      .then(() => true)
+      .catch(() => false);
 
-    if (await page.locator("#loginbox").isVisible().catch(() => false)) {
+    if (needsLogin) {
       await page.fill('form[name="login"] input[name="username"]', CREDENTIALS.username);
       await page.fill('form[name="login"] input[name="password"]', CREDENTIALS.password);
       await page.click('form[name="login"] input[type="submit"]');
