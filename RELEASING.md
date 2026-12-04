@@ -63,9 +63,9 @@ moves the stable tags.
 
 Every push to `main` and every pull request builds the image for both architectures and runs
 `quickstart.yml` against the commit under test, with the image built in the run and the browser
-smoke. Neither workflow publishes anything: no `:main`, no `:sha-<short>`, no version or RC tag.
-Only the reusable `workflow_call` path used by the release candidate publishes, and only with the
-RC tag it is given. To run unreleased code, build from a checkout with `compose.build.yaml`.
+smoke. Neither workflow publishes anything: no branch, commit, version or RC tags. Only the release
+candidate (through the reusable `workflow_call` path) and the final promotion publish image tags.
+To run unreleased code, build from a checkout with `compose.build.yaml`.
 
 ## 2. The release PR
 
