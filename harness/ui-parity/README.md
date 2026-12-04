@@ -1,0 +1,152 @@
+# UI parity harness
+
+Per-route acceptance gate for the Dioxus rewrite (ADR decision 16). It loads one deterministic
+fixture dataset into the metadata database, renders the reference React UI and the Rust UI against
+it, and compares text, states, computed styles and pixels on the same machine and browser.
+
+The ownership manifest (`routes.json`) is empty while the Rust UI has no owned route. In that state
+the parity test reports `0 routes` and the always-on job is the **React baseline capture**, which
+runs on both CI architectures and proves login, fixtures, theme, RTL and screenshots work.
+
+## Run
+
+```sh
+cd harness/ui-parity
+npm ci
+npx playwright install --with-deps chromium
+
+bash ../../harness/ui-parity/run.sh            # React baseline on both themes/locales
+bash ../../harness/ui-parity/run.sh parity     # React vs Rust for every route in routes.json
+bash ../../harness/ui-parity/run.sh --keep     # keep the stack for inspection
+```
+
+`run.sh` starts a fixture-only stack with Docker (`compose.yaml`): postgres, redis and the api-server
+that serves the reference React UI. It generates fixture-only Fernet/JWT keys under `.state/`
+(gitignored), runs `airflow db migrate`, creates the `airflow/airflow` admin, loads the fixtures and
+waits for `/api/v2/monitor/health`. Url overrides: `UI_PARITY_REACT_URL` (default
+`http://localhost:8080`) and `UI_PARITY_RUST_URL` (default `http://localhost:8081`).
+
+`parity` also starts the second api-server with `AIRFLOW__RUST_UI__MODE=rust` (profile `rust`). The
+runner refuses to compare unless the Rust page identifies itself (see contracts below). Nothing is
+gated on a comparison until at least one route is listed.
+
+`node --test` covers the pure comparison code:
+
+```sh
+npm run test:unit
+npm run typecheck
+```
+
+## Fixtures
+
+`scripts/seed.sh` is idempotent and owns everything the pages read. `fixtures/seed.sql` inserts the
+entities, DAG rows, runs and task instances; the `serialized_dag` rows are produced at load time by
+the image's own `dagproc_child.py` from `fixtures/dags/*.py`, so the fixture cannot drift from the
+3.4.0 serializer.
+
+| Fixture | Contents |
+|---|---|
+| `ui_parity_healthy` | 5 tasks, one successful run with queued → running → success timestamps |
+| `ui_parity_failed` | failed run after retries, one `upstream_failed` task and a `cleanup` task |
+| `ui_parity_states` | paused DAG, running run with one task instance in every display state (`success`, `failed`, `upstream_failed`, `running`, `queued`, `scheduled`, `skipped`, `up_for_retry`, `deferred`, `awaiting_input`) plus a task group; a second run in `queued` |
+| Lists | pools (`default_pool`, `ui_parity_pool`), variables, HTTP/Postgres connections, two active assets with events and producer references |
+| Detail data | XComs, a HITL detail, task and run notes, one log file per representative task, audit log events |
+
+Every timestamp is relative to **2026-01-15T12:00:00Z**, declared in `routes.json` as `now`. The
+browser gets `page.clock.setFixedTime(now)` and the `UTC` timezone, so relative times and durations
+render identically on every run. No scheduler, worker, triggerer or dag-processor runs: nothing
+moves between the two captures.
+
+Rerun the seed alone with `bash harness/ui-parity/scripts/seed.sh` while the stack is up (restart
+the api-server afterwards to drop its serialized-DAG cache).
+
+## Route manifest
+
+`routes.json` lists only routes whose Rust implementation is owned. The unit id is the MAP unit
+(`RT-26`), so the adapted upstream specs can decide whether their route exists.
+
+```json
+{
+  "version": 1,
+  "now": "2026-01-15T12:00:00.000Z",
+  "routes": [
+    {
+      "id": "RT-26",
+      "path": "/pools",
+      "ready": "main",
+      "themes": ["light", "dark"],
+      "locales": ["en-US", "ar"],
+      "mask": []
+    }
+  ]
+}
+```
+
+Defaults: both themes, `en-US` and `ar` (Arabic exercises RTL), `maxDiffPixelRatio: 0.001` (0.1%),
+no masks, viewport screenshot. `ready` is the CSS selector that proves the fixture rendered.
+`mask` hides unstable regions (charts, canvases) in both screenshots with the same color.
+
+For each route and variant the runner captures React, then Rust, and requires:
+
+- no uncaught page errors and no HTTP 4xx/5xx on either side;
+- the same final path + query and `document.title`;
+- equal body text after whitespace/Unicode normalization (`skipText` opts out);
+- equal computed styles and geometry for every `data-testid` group and for `header`, `nav`, `main`,
+  `h1`, `h2`, `table`, `thead`, `thead th`, `tbody tr`, `[data-testid="state-badge"]` (0.5 px
+  tolerance on box metrics);
+- `pixelmatch`, Chromium only, `threshold: 0.1`, `includeAA: false`, ≤0.1% differing pixels.
+
+Artifacts land in `artifacts/{react,rust,diffs}/` with the same stem per route/theme/locale
+(`RT-26-light-ar.png`). Metrics are compared against the **React capture from the same run**, so no
+arch-specific golden PNGs are committed; the CI job uploads the artifacts for review.
+
+## Adapted upstream tests
+
+`tests/upstream/` adapts the read-only cases of these 3.4.0 specs (Apache header retained, source
+noted in the file) and runs each assertion against both deployments:
+
+| Upstream spec | Unit | Run when |
+|---|---|---|
+| `dags-list.spec.ts` | `RT-02` | route owned |
+| `pools.spec.ts` | `RT-26` | route owned |
+| `connections.spec.ts` | `RT-24` | route owned |
+| `variables.spec.ts` | `RT-25` | route owned |
+| `home-dashboard.spec.ts` | `RT-01` | route owned |
+
+They skip while the unit is unowned, so an empty manifest is green. Mutation-driven cases (trigger,
+create/edit/delete, HITL submission) stay upstream until the Rust forms exist.
+
+## Contracts with the fullstack unit (not implemented here)
+
+These are the minimal stand-ins this PR defines; the spine unit implements them:
+
+1. **Rust marker.** The Rust UI must emit `<meta name="airflow-ui" content="rust">` or
+   `<html data-airflow-ui="rust">`. Without it the runner fails with "only React is being served";
+   this prevents a false green when `AIRFLOW__RUST_UI__MODE=rust` is ignored.
+2. **Fixed SSR clock.** Browser-side relative times are frozen by Playwright. SSR needs
+   `AIRFLOW__RUST_UI__FIXED_NOW=2026-01-15T12:00:00Z` (or equivalent) so server-rendered relative
+   times and durations match; the harness can set the variable when the flag exists.
+3. **Route manifest.** `routes.json` is the harness view of the spine's ownership table. The spine
+   may point the harness at its JSON mirror with `UI_PARITY_ROUTES` (the harness does not parse
+   TOML) or keep the same entries in this file.
+
+The `--ui-fixtures` api-server mode from the decision is not used yet: the seed writes the same
+metadata rows the real stack stores, which works for both the React BFF and the future Rust server
+functions. Switching to a fixture server later does not change the tests.
+
+## Determinism
+
+Chromium only, viewport 1440×900, DPR 1, UTC, `en-US`/`ar`, animations and transitions off, caret
+hidden, fonts awaited, network idle, pointer parked, active element blurred, fixed clock. Charts and
+other canvases must be masked per route until they are pixel-comparable.
+
+## CI
+
+`.github/workflows/ui-parity.yml`:
+
+- **react-baseline** runs on `ubuntu-latest` and `ubuntu-24.04-arm` with the published multi-arch
+  image, executes `run.sh react`, and uploads the React artifacts. This is the always-on proof that
+  baseline capture works on both architectures.
+- **parity** runs on `ubuntu-latest`; with an empty manifest it runs the manifest unit test
+  (0 routes) and passes. When a route is added it builds the image from the PR, runs `run.sh parity`
+  and uploads React, Rust and diff artifacts.

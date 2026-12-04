@@ -1,0 +1,34 @@
+[
+  {
+    "id": "smoke-dags",
+    "path": "/dags",
+    "ready": "[data-testid=\"dag-card\"], table",
+    "expectText": ["UI parity healthy"],
+    "themes": ["light", "dark"],
+    "locales": ["en-US", "ar"]
+  },
+  {
+    "id": "smoke-pools",
+    "path": "/pools",
+    "ready": "[data-testid=\"card-list\"], table",
+    "expectText": ["default_pool", "ui_parity_pool"],
+    "themes": ["light"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "smoke-connections",
+    "path": "/connections",
+    "ready": "table",
+    "expectText": ["ui_parity_http"],
+    "themes": ["light"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "smoke-variables",
+    "path": "/variables",
+    "ready": "table",
+    "expectText": ["ui_parity_greeting"],
+    "themes": ["light"],
+    "locales": ["en-US"]
+  }
+]

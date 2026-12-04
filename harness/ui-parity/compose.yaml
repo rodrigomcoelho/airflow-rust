@@ -1,0 +1,139 @@
+# The UI parity stack: postgres + redis + the api-server that serves the reference React UI,
+# with a second api-server that serves the Rust UI once `AIRFLOW__RUST_UI__MODE=rust` is wired.
+#
+#   bash harness/ui-parity/run.sh            # local; generates fixture-only secrets
+#
+# The image is the published multi-arch Rust image (or `UI_PARITY_IMAGE`). No scheduler, worker,
+# triggerer or dag-processor runs: the fixture seed owns every row, so two page loads see the same
+# data. `scripts/seed.sh` parses `fixtures/dags/*.py` with the image's own dag-processor child and
+# inserts the resulting `serialized_dag` rows.
+
+x-depends-on: &depends-on
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+
+x-airflow: &airflow
+  image: ${UI_PARITY_IMAGE:-ghcr.io/rodrigomcoelho/airflow-rust:0.1.1}
+  user: "50000:0"
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@postgres/airflow
+    AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql+psycopg://airflow:airflow@postgres/airflow
+    AIRFLOW__CELERY__BROKER_URL: redis://:@redis:6379/0
+    AIRFLOW__CORE__FERNET_KEY: ${UI_PARITY_FERNET_KEY:?run harness/ui-parity/run.sh}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${UI_PARITY_JWT_SECRET:?run harness/ui-parity/run.sh}
+    AIRFLOW__API_AUTH__JWT_ISSUER: airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
+    AIRFLOW_CONFIG: /opt/airflow/config/airflow.cfg
+    PYTHONDONTWRITEBYTECODE: "1"
+    RUST_UI_DIST: /opt/airflow/ui-dist
+    RUST_ORIGINAL_COMMAND: python3.13 -m airflow api-server --port {port}
+    RUST_LOG_DISPLAY_FOLDER: /opt/airflow/logs
+    RUST_API_CHILD: python3.13 /opt/airflow/scripts/extra_links_child.py
+    RUST_API_METADATA_CHILD: python3.13 /opt/airflow/scripts/metadata_child.py
+  volumes:
+    - ui-parity-config:/opt/airflow/config
+    - ./fixtures/dags:/opt/airflow/dags:ro
+    - ./fixtures/logs:/opt/airflow/logs:ro
+  depends_on: *depends-on
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - ui-parity-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: "no"
+
+  redis:
+    image: redis:7.2-bookworm
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: "no"
+
+  airflow-init:
+    <<: *airflow
+    user: "0:0"
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        python3.13 -m airflow config list >/dev/null
+        airflow db migrate
+        airflow users create --username airflow --firstname Airflow --lastname Admin \
+          --email admin@example.com --role Admin --password airflow || true
+        chown -R 50000:0 /opt/airflow/config
+    restart: "no"
+
+  airflow-apiserver:
+    <<: *airflow
+    command: ["/usr/local/bin/run-original-stack"]
+    environment:
+      <<: *airflow-env
+      AIRFLOW__RUST_UI__MODE: react
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    depends_on:
+      <<: *depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # The second half of the mixed deployment. `run.sh parity` enables this profile only when the
+  # manifest has routes; the runner also refuses to compare unless the page identifies as Rust.
+  airflow-apiserver-rust:
+    <<: *airflow
+    profiles: ["rust"]
+    command: ["/usr/local/bin/run-original-stack"]
+    environment:
+      <<: *airflow-env
+      AIRFLOW__RUST_UI__MODE: rust
+    ports:
+      - "8081:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8081/api/v2/monitor/health"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    depends_on:
+      <<: *depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # One-shot helper that runs the image's own dag-processor child; `seed.sh` uses it to turn the
+  # fixture DAG files into the exact `serialized_dag` payloads the 3.4.0 stack stores.
+  ui-parity-tools:
+    <<: *airflow
+    profiles: ["tools"]
+    entrypoint: ["python"]
+    command: ["--version"]
+    restart: "no"
+
+volumes:
+  ui-parity-config:
+  ui-parity-postgres:
