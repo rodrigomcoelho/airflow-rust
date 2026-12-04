@@ -14,13 +14,20 @@
 //!   reference produces for a completed, non-deferred task.
 //! - The single route's "Task instance is mapped, add the map_index value to the URL" needs the
 //!   serialized Dag; here a row is selected by `region_index` alone.
+//!
+//! The list applies the UI's hot-path filters (`state`, `task_id`, `map_index`, the
+//! `run_after`/`logical_date`/`start_date`/`end_date`/`duration` ranges and `pool`/`queue`/
+//! `executor`); any other query key makes the front door answer with the reference api-server.
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
 use crate::api_error::ApiError;
-use crate::dag_list::{ListError, ListParams, parse_params_allowing};
+use crate::dag_list::{
+    Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, clause, parse_datetime,
+    parse_params_with, render,
+};
 use crate::dag_versions::DagVersion;
 
 const ORDER_FIELDS: [&str; 13] = [
@@ -38,6 +45,47 @@ const ORDER_FIELDS: [&str; 13] = [
     "rendered_map_index",
     "operator",
 ];
+
+/// The query keys the native task-instance list applies; anything else defers to the reference.
+/// The filter set is `get_task_instances`'s, restricted to the ones the UI sends on hot paths
+/// (`routes/public/task_instances.py:555-680`).
+pub(crate) const APPLIED_KEYS: &[&str] = &[
+    "limit",
+    "offset",
+    "order_by",
+    "state",
+    "task_id",
+    "map_index",
+    "run_after_gte",
+    "run_after_gt",
+    "run_after_lte",
+    "run_after_lt",
+    "logical_date_gte",
+    "logical_date_gt",
+    "logical_date_lte",
+    "logical_date_lt",
+    "start_date_gte",
+    "start_date_gt",
+    "start_date_lte",
+    "start_date_lt",
+    "end_date_gte",
+    "end_date_gt",
+    "end_date_lte",
+    "end_date_lt",
+    "duration_gte",
+    "duration_gt",
+    "duration_lte",
+    "duration_lt",
+    "pool",
+    "queue",
+    "executor",
+];
+
+#[derive(Debug)]
+pub struct TaskInstanceListParams {
+    pub list: ListParams,
+    clauses: Vec<Clause>,
+}
 
 #[derive(Debug, Serialize)]
 pub struct TaskInstance {
@@ -108,7 +156,180 @@ impl TaskInstanceCollection {
 }
 
 pub fn parse_ti_params(query: &str) -> Result<ListParams, ListError> {
-    parse_params_allowing(query, &ORDER_FIELDS)
+    parse_params_with(query, &ORDER_FIELDS, &[])
+}
+
+/// The task-instance list's filters, converted and validated as the route's FastAPI dependencies
+/// do (`routes/public/task_instances.py:555-680`, `common/parameters/{filter,range,task_instance}.py`).
+pub fn parse_ti_list_params(query: &str) -> Result<TaskInstanceListParams, ListError> {
+    let list = parse_params_with(query, &ORDER_FIELDS, APPLIED_KEYS)?;
+    let clauses = filter_clauses(&list.filters)?;
+    Ok(TaskInstanceListParams { list, clauses })
+}
+
+fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError> {
+    let last = |name: &str| {
+        filters
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let mut clauses = Vec::new();
+
+    let states: Vec<&str> = filters
+        .iter()
+        .filter(|(key, _)| key == "state")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    if !states.is_empty() {
+        let mut null = false;
+        let mut values = Vec::new();
+        for state in states {
+            match state {
+                "none" | "no_status" => null = true,
+                state if crate::hitl::STATE_VALUES.contains(&state) => {
+                    values.push(state.to_string())
+                }
+                _ => {
+                    return Err(ListError::Message(format!(
+                        "Invalid value for state. Valid values are {}",
+                        crate::hitl::STATE_VALUES.join(", ")
+                    )));
+                }
+            }
+        }
+        let sql = match (null, values.is_empty()) {
+            (true, true) => "ti.state is null".to_string(),
+            (true, false) => "(ti.state is null or ti.state = any(?))".to_string(),
+            (false, _) => "ti.state = any(?)".to_string(),
+        };
+        let binds = if values.is_empty() {
+            Vec::new()
+        } else {
+            vec![Bind::Texts(values)]
+        };
+        clauses.push(clause(sql, binds));
+    }
+
+    // `FilterParam(TI.task_id, str)` is one value: FastAPI keeps the last occurrence, and an
+    // empty value is skipped by `FilterParam.to_orm`.
+    if let Some(task_id) = last("task_id").filter(|value| !value.is_empty()) {
+        clauses.push(clause(
+            "ti.task_id = ?",
+            vec![Bind::Text(task_id.to_string())],
+        ));
+    }
+
+    let mut map_indexes = Vec::new();
+    for (_, value) in filters.iter().filter(|(key, _)| key == "map_index") {
+        let index = value.parse::<i32>().map_err(|_| ListError::Invalid {
+            field: "map_index".to_string(),
+            input: value.clone(),
+            message: "Input should be a valid integer, unable to parse string as an integer"
+                .to_string(),
+            kind: "int_parsing",
+        })?;
+        map_indexes.push(index);
+    }
+    if !map_indexes.is_empty() {
+        clauses.push(clause(
+            format!("{} = any(?)", crate::hitl::PUBLIC_MAP_INDEX),
+            vec![Bind::Ints(map_indexes)],
+        ));
+    }
+
+    // `datetime_range_filter_factory` + `NullableDatetimeRangeFilter`; task-instance dates come
+    // from the run for `run_after`/`logical_date` and from the instance for the rest.
+    for (name, column, nullable, end_date_null) in [
+        ("run_after", "dr.run_after", false, false),
+        ("logical_date", "dr.logical_date", false, false),
+        ("start_date", "ti.start_date", true, true),
+        ("end_date", "ti.end_date", true, false),
+    ] {
+        for (suffix, comparison) in [("gte", ">="), ("gt", ">"), ("lte", "<="), ("lt", "<")] {
+            let key = format!("{name}_{suffix}");
+            let Some(raw) = last(&key) else { continue };
+            let Some(value) = parse_datetime(raw) else {
+                return Err(datetime_error(key, raw));
+            };
+            let open_run = if end_date_null {
+                " and ti.end_date is null"
+            } else {
+                ""
+            };
+            let sql = match (nullable, suffix) {
+                (false, _) => format!("{column} {comparison} ?"),
+                (true, "gte" | "gt") => {
+                    format!("({column} {comparison} ? or ({column} is null{open_run}))")
+                }
+                (true, _) => format!(
+                    "({column} {comparison} ? or ({column} is null and now() {comparison} ?))"
+                ),
+            };
+            let mut binds = vec![Bind::Timestamp(value)];
+            if nullable && matches!(suffix, "lte" | "lt") {
+                binds.push(Bind::Timestamp(value));
+            }
+            clauses.push(clause(sql, binds));
+        }
+    }
+
+    // `RangeFilter` only applies a bound when it is truthy; Python's `0.0` is falsy, so a
+    // `duration_*` bound of zero is dropped exactly like the reference.
+    for (suffix, comparison) in [("gte", ">="), ("gt", ">"), ("lte", "<="), ("lt", "<")] {
+        let key = format!("duration_{suffix}");
+        let Some(raw) = last(&key) else { continue };
+        let value = raw.parse::<f64>().map_err(|_| ListError::Invalid {
+            field: key.clone(),
+            input: raw.to_string(),
+            message: "Input should be a valid number, unable to parse string as a number"
+                .to_string(),
+            kind: "float_parsing",
+        })?;
+        if value == 0.0 {
+            continue;
+        }
+        clauses.push(clause(
+            format!("ti.duration {comparison} ?"),
+            vec![Bind::Float(value)],
+        ));
+    }
+
+    // `QueryTI{Pool,Queue,Executor}Filter`: repeated values are `ANY_EQUAL`.
+    for (key, column) in [
+        ("pool", "ti.pool"),
+        ("queue", "ti.queue"),
+        ("executor", "ti.executor"),
+    ] {
+        let values: Vec<String> = filters
+            .iter()
+            .filter(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+            .collect();
+        if !values.is_empty() {
+            clauses.push(clause(
+                format!("{column} = any(?)"),
+                vec![Bind::Texts(values)],
+            ));
+        }
+    }
+
+    Ok(clauses)
+}
+
+fn datetime_error(field: String, value: &str) -> ListError {
+    let too_short = value.len() < 10;
+    ListError::Invalid {
+        field,
+        input: value.to_string(),
+        message: if too_short {
+            "Input should be a valid datetime or date, input is too short".to_string()
+        } else {
+            "Input should be a valid datetime or date, invalid character in year".to_string()
+        },
+        kind: "datetime_from_date_parsing",
+    }
 }
 
 fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
@@ -415,64 +636,58 @@ pub async fn by_ids(pool: &PgPool, ids: &[String]) -> Result<TaskInstanceCollect
     })
 }
 
-/// `~` is the match-all alias: omit that scope from the query. `task_id` is the one extra filter
-/// the UI sends on the task view.
-fn task_instance_scope<'a>(
-    dag_id: &'a str,
-    run_id: &'a str,
-    task_id: Option<&'a str>,
-) -> (Vec<String>, Vec<&'a str>) {
-    let mut clauses = vec!["ti.working_set".to_string()];
-    let mut binds = Vec::new();
+/// `~` is the match-all alias: omit that scope from the query. The task-instance list's own
+/// filters are appended by `task_instances`.
+fn task_instance_scope(dag_id: &str, run_id: &str) -> Vec<Clause> {
+    let mut clauses = vec![clause("ti.working_set", Vec::new())];
     for (column, value) in [
         ("ti.dag_id", (dag_id != "~").then_some(dag_id)),
         ("ti.run_id", (run_id != "~").then_some(run_id)),
-        ("ti.task_id", task_id),
     ] {
         if let Some(value) = value {
-            binds.push(value);
-            clauses.push(format!("{column} = ${}", binds.len()));
+            clauses.push(clause(
+                format!("{column} = ?"),
+                vec![Bind::Text(value.to_string())],
+            ));
         }
     }
-    (clauses, binds)
+    clauses
 }
 
 pub async fn task_instances(
     pool: &PgPool,
     dag_id: &str,
     run_id: &str,
-    task_id: Option<&str>,
-    params: &ListParams,
+    params: &TaskInstanceListParams,
 ) -> Result<TaskInstanceCollection, sqlx::Error> {
-    let (clauses, binds) = task_instance_scope(dag_id, run_id, task_id);
-    let where_clause = clauses.join(" and ");
-    let count_sql = format!("select count(*) from task_instance ti where {where_clause}");
-    let mut count = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql));
-    for value in &binds {
-        count = count.bind(*value);
-    }
-    let total_entries: i64 = count.fetch_one(pool).await?;
+    let mut clauses = task_instance_scope(dag_id, run_id);
+    clauses.extend(params.clauses.clone());
+    let (where_clause, binds) = render(clauses);
+    let count_sql = format!(
+        "select count(*) from task_instance ti \
+         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id{where_clause}"
+    );
+    let total_entries: i64 =
+        bind_all_scalar(sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql)), &binds)
+            .fetch_one(pool)
+            .await?;
 
-    let order = if params.order.is_empty() {
+    let order = if params.list.order.is_empty() {
         "order by ti.id".to_string()
     } else {
         // The reference's `SortParam(to_replace=...)` also maps the run columns and the public map
         // index for this route; `ti.{name}` would name columns that do not exist.
-        format!("order by {}", mapped_order_clause(params))
+        format!("order by {}", mapped_order_clause(&params.list))
     };
 
     let sql = format!(
-        "{TI_FROM} where {where_clause} {order} limit ${} offset ${}",
+        "{TI_FROM} {where_clause} {order} limit ${} offset ${}",
         binds.len() + 1,
         binds.len() + 2
     );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-    for value in &binds {
-        query = query.bind(*value);
-    }
-    let rows = query
-        .bind(params.limit)
-        .bind(params.offset)
+    let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
+        .bind(params.list.limit)
+        .bind(params.list.offset)
         .fetch_all(pool)
         .await?;
 
@@ -545,13 +760,12 @@ pub async fn task_instance(
 pub async fn task_instances_for(
     dag_id: &str,
     run_id: &str,
-    task_id: Option<&str>,
-    params: &ListParams,
+    params: &TaskInstanceListParams,
 ) -> Result<TaskInstanceCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    task_instances(pool, dag_id, run_id, task_id, params)
+    task_instances(pool, dag_id, run_id, params)
         .await
         .map_err(|err| err.to_string())
 }
@@ -576,15 +790,128 @@ mod tests {
 
     #[test]
     fn wildcard_scope_drops_the_dag_and_run_filters() {
-        let (clauses, binds) = task_instance_scope("~", "~", None);
-        assert_eq!(clauses, vec!["ti.working_set"]);
-        assert!(binds.is_empty());
+        let clauses = task_instance_scope("~", "~");
+        assert_eq!(clauses, vec![clause("ti.working_set", Vec::new())]);
 
-        let (clauses, binds) = task_instance_scope("canary", "~", Some("consume"));
-        assert!(clauses.iter().any(|clause| clause == "ti.dag_id = $1"));
-        assert!(!clauses.iter().any(|clause| clause.starts_with("ti.run_id")));
-        assert!(clauses.iter().any(|clause| clause == "ti.task_id = $2"));
-        assert_eq!(binds, vec!["canary", "consume"]);
+        let clauses = task_instance_scope("canary", "~");
+        assert!(clauses.iter().any(|clause| clause.sql == "ti.dag_id = ?"));
+        assert!(
+            !clauses
+                .iter()
+                .any(|clause| clause.sql.starts_with("ti.run_id"))
+        );
+        assert_eq!(clauses[1].binds, vec![Bind::Text("canary".into())]);
+    }
+
+    #[test]
+    fn repeated_states_are_any_equal_and_none_is_the_null_column() {
+        let params = parse_ti_list_params("state=failed&state=upstream_failed").expect("valid");
+        assert_eq!(
+            params.clauses[0].binds,
+            vec![Bind::Texts(vec!["failed".into(), "upstream_failed".into()])]
+        );
+
+        let params = parse_ti_list_params("state=none&state=no_status").expect("valid");
+        assert_eq!(params.clauses[0].sql, "ti.state is null");
+        assert!(params.clauses[0].binds.is_empty());
+    }
+
+    #[test]
+    fn an_invalid_state_is_the_route_422_message() {
+        let err = parse_ti_list_params("state=bogus").expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        assert!(err.body().contains(
+            "Invalid value for state. Valid values are removed, scheduled, queued, running, success, restarting, failed, up_for_retry, up_for_reschedule, upstream_failed, skipped, deferred, awaiting_input"
+        ));
+    }
+
+    #[test]
+    fn the_task_filter_set_covers_the_issue_table() {
+        let params = parse_ti_list_params(
+            "task_id=does_not_exist&pool=does_not_exist&queue=default&executor=LocalExecutor\
+             &duration_gte=100&map_index=-1&run_after_gte=2026-11-27T00:00:00Z\
+             &logical_date_lte=2026-12-01&start_date_gt=2026-11-01T00:00:00Z\
+             &end_date_lt=2026-12-31T00:00:00Z",
+        )
+        .expect("valid");
+        let sql: Vec<&str> = params
+            .clauses
+            .iter()
+            .map(|clause| clause.sql.as_str())
+            .collect();
+        assert!(sql.contains(&"ti.task_id = ?"));
+        assert!(sql.contains(&"ti.pool = any(?)"));
+        assert!(sql.contains(&"ti.queue = any(?)"));
+        assert!(sql.contains(&"ti.executor = any(?)"));
+        assert!(sql.contains(&"ti.duration >= ?"));
+        assert!(sql.contains(&format!("{} = any(?)", crate::hitl::PUBLIC_MAP_INDEX).as_str()));
+        assert!(sql.contains(&"dr.run_after >= ?"));
+        assert!(sql.contains(&"dr.logical_date <= ?"));
+        assert!(
+            sql.contains(&"(ti.start_date > ? or (ti.start_date is null and ti.end_date is null))")
+        );
+        assert!(sql.contains(&"(ti.end_date < ? or (ti.end_date is null and now() < ?))"));
+    }
+
+    #[test]
+    fn a_zero_duration_bound_is_dropped_like_python_truthiness() {
+        let params = parse_ti_list_params("duration_gte=0&duration_gt=0.5").expect("valid");
+        assert_eq!(params.clauses.len(), 1);
+        assert_eq!(params.clauses[0].sql, "ti.duration > ?");
+        assert_eq!(params.clauses[0].binds, vec![Bind::Float(0.5)]);
+
+        let params = parse_ti_list_params("duration_lte=0").expect("valid");
+        assert!(params.clauses.is_empty());
+    }
+
+    #[test]
+    fn an_empty_task_id_is_skipped_and_map_index_must_parse() {
+        let params = parse_ti_list_params("task_id=&map_index=2&map_index=-1").expect("valid");
+        assert!(
+            !params
+                .clauses
+                .iter()
+                .any(|clause| clause.sql == "ti.task_id = ?")
+        );
+        assert_eq!(params.clauses[0].binds, vec![Bind::Ints(vec![2, -1])]);
+
+        let err = parse_ti_list_params("map_index=x").expect_err("invalid");
+        assert_eq!(err.status(), 422);
+    }
+
+    #[test]
+    fn rendered_filters_number_the_binds_after_the_scope() {
+        let params = parse_ti_list_params(
+            "state=upstream_failed&map_index=-1&duration_gte=100&pool=default_pool",
+        )
+        .expect("valid");
+        let mut clauses = task_instance_scope("canary", "~");
+        clauses.extend(params.clauses);
+        let (sql, binds) = render(clauses);
+        assert!(sql.contains("ti.dag_id = $1"), "{sql}");
+        assert!(sql.contains("ti.state = any($2)"), "{sql}");
+        assert!(
+            sql.contains(&format!("{} = any($3)", crate::hitl::PUBLIC_MAP_INDEX)),
+            "{sql}"
+        );
+        assert!(sql.contains("ti.duration >= $4"), "{sql}");
+        assert!(sql.contains("ti.pool = any($5)"), "{sql}");
+        assert_eq!(binds.len(), 5);
+    }
+
+    #[test]
+    fn filters_the_native_list_does_not_apply_are_unsupported() {
+        for key in [
+            "task_display_name_pattern",
+            "task_group_id",
+            "try_number",
+            "operator",
+            "version_number",
+            "rendered_map_index_pattern",
+        ] {
+            let err = parse_ti_list_params(&format!("{key}=x")).expect_err("unsupported");
+            assert_eq!(err, ListError::Unsupported(key.to_string()));
+        }
     }
 
     #[test]

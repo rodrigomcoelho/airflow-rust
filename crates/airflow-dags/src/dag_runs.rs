@@ -4,12 +4,19 @@
 //! `core_api/routes/public/dag_run.py:540-565` (ordering allow-list, default `id`),
 //! `models/dagrun.py:550-565` (`dag_versions`: distinct versions of the run's task instances,
 //! sorted by id) and `models/dagrun.py:581-601` (`duration` = epoch difference).
+//!
+//! The list applies `state`, `run_type`, the `run_after`/`logical_date`/`start_date`/`end_date`
+//! ranges and pagination; any other query key makes the front door answer with the reference
+//! api-server.
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
-use crate::dag_list::{ListError, ListParams, parse_params_allowing};
+use crate::dag_list::{
+    Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, clause, parse_datetime,
+    parse_params_with, render,
+};
 use crate::dag_versions::DagVersion;
 
 const ORDER_FIELDS: [&str; 13] = [
@@ -26,6 +33,43 @@ const ORDER_FIELDS: [&str; 13] = [
     "updated_at",
     "conf",
     "duration",
+];
+
+/// `QueryDagRunStateFilter` accepts the enum and `none` (`parameters/dag_run.py:100-120`).
+const STATES: [&str; 4] = ["queued", "running", "success", "failed"];
+/// `DagRunType` (`utils/types.py:25-33`); the wire value is what the filter compares.
+const RUN_TYPES: [&str; 6] = [
+    "backfill",
+    "scheduled",
+    "manual",
+    "operator_triggered",
+    "asset_triggered",
+    "asset_materialization",
+];
+
+/// The query keys the native list applies; anything else makes the front door use the reference.
+pub(crate) const APPLIED_KEYS: &[&str] = &[
+    "limit",
+    "offset",
+    "order_by",
+    "state",
+    "run_type",
+    "run_after_gte",
+    "run_after_gt",
+    "run_after_lte",
+    "run_after_lt",
+    "logical_date_gte",
+    "logical_date_gt",
+    "logical_date_lte",
+    "logical_date_lt",
+    "start_date_gte",
+    "start_date_gt",
+    "start_date_lte",
+    "start_date_lt",
+    "end_date_gte",
+    "end_date_gt",
+    "end_date_lte",
+    "end_date_lt",
 ];
 
 #[derive(Debug, Serialize)]
@@ -76,8 +120,147 @@ impl DagRun {
     }
 }
 
-pub fn parse_run_params(query: &str) -> Result<ListParams, ListError> {
-    parse_params_allowing(query, &ORDER_FIELDS)
+#[derive(Debug)]
+pub struct DagRunListParams {
+    pub list: ListParams,
+    clauses: Vec<Clause>,
+}
+
+pub fn parse_run_params(query: &str) -> Result<DagRunListParams, ListError> {
+    let list = parse_params_with(query, &ORDER_FIELDS, APPLIED_KEYS)?;
+    let clauses = filter_clauses(&list.filters)?;
+    Ok(DagRunListParams { list, clauses })
+}
+
+/// The filter values, converted and validated exactly as the route's FastAPI dependencies do.
+fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError> {
+    let last = |name: &str| {
+        filters
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let mut clauses = Vec::new();
+
+    let states: Vec<&str> = filters
+        .iter()
+        .filter(|(key, _)| key == "state")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    if !states.is_empty() {
+        let mut null = false;
+        let mut values = Vec::new();
+        for state in states {
+            match state {
+                "none" => null = true,
+                state if STATES.contains(&state) => values.push(state.to_string()),
+                _ => {
+                    return Err(ListError::Message(format!(
+                        "Invalid value for state. Valid values are {}",
+                        STATES.join(", ")
+                    )));
+                }
+            }
+        }
+        let sql = match (null, values.is_empty()) {
+            (true, true) => "dr.state is null".to_string(),
+            (true, false) => "(dr.state is null or dr.state = any(?))".to_string(),
+            (false, _) => "dr.state = any(?)".to_string(),
+        };
+        let binds = if values.is_empty() {
+            Vec::new()
+        } else {
+            vec![Bind::Texts(values)]
+        };
+        clauses.push(clause(sql, binds));
+    }
+
+    let types: Vec<&str> = filters
+        .iter()
+        .filter(|(key, _)| key == "run_type")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    if !types.is_empty() {
+        let mut null = false;
+        let mut values = Vec::new();
+        for run_type in types {
+            match run_type {
+                "none" => null = true,
+                run_type if RUN_TYPES.contains(&run_type) => values.push(run_type.to_string()),
+                _ => {
+                    return Err(ListError::Message(format!(
+                        "Invalid value for run type. Valid values are {}",
+                        RUN_TYPES.join(", ")
+                    )));
+                }
+            }
+        }
+        let sql = match (null, values.is_empty()) {
+            (true, true) => "dr.run_type is null".to_string(),
+            (true, false) => "(dr.run_type is null or dr.run_type = any(?))".to_string(),
+            (false, _) => "dr.run_type = any(?)".to_string(),
+        };
+        let binds = if values.is_empty() {
+            Vec::new()
+        } else {
+            vec![Bind::Texts(values)]
+        };
+        clauses.push(clause(sql, binds));
+    }
+
+    // `datetime_range_filter_factory` + `NullableDatetimeRangeFilter`
+    // (`parameters/range.py:75-96,140-200`); `start_date` also admits a null row whose run is
+    // still open (`dr.end_date is null`).
+    for (name, column, nullable, end_date_null) in [
+        ("run_after", "dr.run_after", false, false),
+        ("logical_date", "dr.logical_date", false, false),
+        ("start_date", "dr.start_date", true, true),
+        ("end_date", "dr.end_date", true, false),
+    ] {
+        for (suffix, comparison) in [("gte", ">="), ("gt", ">"), ("lte", "<="), ("lt", "<")] {
+            let key = format!("{name}_{suffix}");
+            let Some(raw) = last(&key) else { continue };
+            let Some(value) = parse_datetime(raw) else {
+                return Err(datetime_error(key, raw));
+            };
+            let open_run = if end_date_null {
+                " and dr.end_date is null"
+            } else {
+                ""
+            };
+            let sql = match (nullable, suffix) {
+                (false, _) => format!("{column} {comparison} ?"),
+                (true, "gte" | "gt") => {
+                    format!("({column} {comparison} ? or ({column} is null{open_run}))")
+                }
+                (true, _) => format!(
+                    "({column} {comparison} ? or ({column} is null and now() {comparison} ?))"
+                ),
+            };
+            let mut binds = vec![Bind::Timestamp(value)];
+            if nullable && matches!(suffix, "lte" | "lt") {
+                binds.push(Bind::Timestamp(value));
+            }
+            clauses.push(clause(sql, binds));
+        }
+    }
+
+    Ok(clauses)
+}
+
+fn datetime_error(field: String, value: &str) -> ListError {
+    let too_short = value.len() < 10;
+    ListError::Invalid {
+        field,
+        input: value.to_string(),
+        message: if too_short {
+            "Input should be a valid datetime or date, input is too short".to_string()
+        } else {
+            "Input should be a valid datetime or date, invalid character in year".to_string()
+        },
+        kind: "datetime_from_date_parsing",
+    }
 }
 
 /// The `to_replace` entries of the route's `SortParam`: `duration` is the model's expression, not
@@ -199,33 +382,29 @@ fn dag_filter(dag_id: &str) -> Option<&str> {
 pub async fn runs(
     pool: &PgPool,
     dag_id: &str,
-    params: &ListParams,
+    params: &DagRunListParams,
 ) -> Result<DagRunCollection, sqlx::Error> {
     let filter = dag_filter(dag_id);
-    let count_sql = if filter.is_some() {
-        "select count(*) from dag_run where dag_id = $1"
-    } else {
-        "select count(*) from dag_run"
-    };
-    let mut count = sqlx::query_scalar(count_sql);
+    let mut clauses = params.clauses.clone();
     if let Some(dag_id) = filter {
-        count = count.bind(dag_id);
+        clauses.push(clause(
+            "dr.dag_id = ?",
+            vec![Bind::Text(dag_id.to_string())],
+        ));
     }
-    let total_entries: i64 = count.fetch_one(pool).await?;
+    let (where_clause, binds) = render(clauses);
+    let count_sql = format!("select count(*) from dag_run dr{where_clause}");
+    let total_entries: i64 =
+        bind_all_scalar(sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql)), &binds)
+            .fetch_one(pool)
+            .await?;
 
-    let order = if params.order.is_empty() {
+    let order = if params.list.order.is_empty() {
         "order by dr.id".to_string()
     } else {
-        format!("order by {}", order_clause(params))
+        format!("order by {}", order_clause(&params.list))
     };
 
-    let where_clause = if filter.is_some() {
-        "where dr.dag_id = $1"
-    } else {
-        ""
-    };
-    let limit_at = usize::from(filter.is_some()) + 1;
-    let offset_at = limit_at + 1;
     let sql = format!(
         r#"
         select dr.run_id, dr.dag_id, dr.logical_date, dr.queued_at, dr.start_date, dr.end_date,
@@ -239,16 +418,14 @@ pub async fn runs(
         left join dag_run_note n on n.dag_run_id = dr.id
         {where_clause}
         {order}
-        limit ${limit_at} offset ${offset_at}
-        "#
+        limit ${} offset ${}
+        "#,
+        binds.len() + 1,
+        binds.len() + 2
     );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-    if let Some(dag_id) = filter {
-        query = query.bind(dag_id);
-    }
-    let rows = query
-        .bind(params.limit)
-        .bind(params.offset)
+    let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
+        .bind(params.list.limit)
+        .bind(params.list.offset)
         .fetch_all(pool)
         .await?;
 
@@ -296,7 +473,7 @@ pub async fn run(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<Option<Dag
     Ok(Some(dag_run))
 }
 
-pub async fn dag_runs(dag_id: &str, params: &ListParams) -> Result<DagRunCollection, String> {
+pub async fn dag_runs(dag_id: &str, params: &DagRunListParams) -> Result<DagRunCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
@@ -461,11 +638,101 @@ mod tests {
     fn duration_orders_by_the_model_expression() {
         let params = parse_run_params("order_by=duration").expect("allowed");
         assert_eq!(
-            order_clause(&params),
+            order_clause(&params.list),
             "extract(epoch from dr.end_date - dr.start_date) asc"
         );
         let params = parse_run_params("order_by=-dag_run_id").expect("allowed");
-        assert_eq!(order_clause(&params), "dr.run_id desc");
+        assert_eq!(order_clause(&params.list), "dr.run_id desc");
+    }
+
+    #[test]
+    fn repeated_states_are_any_equal() {
+        let params =
+            parse_run_params("state=failed&state=success").expect("the enum values are valid");
+        assert_eq!(params.clauses.len(), 1);
+        assert_eq!(params.clauses[0].sql, "dr.state = any(?)");
+        assert_eq!(
+            params.clauses[0].binds,
+            vec![Bind::Texts(vec!["failed".into(), "success".into()])]
+        );
+    }
+
+    #[test]
+    fn a_none_state_matches_the_null_column() {
+        let params = parse_run_params("state=none").expect("none is valid");
+        assert_eq!(params.clauses[0].sql, "dr.state is null");
+        assert!(params.clauses[0].binds.is_empty());
+
+        let params = parse_run_params("state=failed&state=none").expect("mixed");
+        assert_eq!(
+            params.clauses[0].sql,
+            "(dr.state is null or dr.state = any(?))"
+        );
+        assert_eq!(
+            params.clauses[0].binds,
+            vec![Bind::Texts(vec!["failed".into()])]
+        );
+    }
+
+    #[test]
+    fn an_invalid_state_is_the_route_422_message() {
+        let err = parse_run_params("state=no_status").expect_err("not a DagRunState");
+        assert_eq!(err.status(), 422);
+        assert_eq!(
+            err.body(),
+            r#"{"detail":"Invalid value for state. Valid values are queued, running, success, failed"}"#
+        );
+    }
+
+    #[test]
+    fn run_type_is_a_repeated_enum_filter() {
+        let params = parse_run_params("run_type=manual&run_type=backfill").expect("valid");
+        assert_eq!(params.clauses[0].sql, "dr.run_type = any(?)");
+        assert_eq!(
+            params.clauses[0].binds,
+            vec![Bind::Texts(vec!["manual".into(), "backfill".into()])]
+        );
+        assert_eq!(
+            parse_run_params("run_type=nope")
+                .expect_err("invalid")
+                .status(),
+            422
+        );
+    }
+
+    #[test]
+    fn date_ranges_follow_the_nullable_range_filter() {
+        let params = parse_run_params(
+            "run_after_gte=2026-11-27T00:00:00Z&start_date_lte=2026-12-01&end_date_gt=2026-12-02T00:00:00Z",
+        )
+        .expect("valid");
+        let sql: Vec<&str> = params
+            .clauses
+            .iter()
+            .map(|clause| clause.sql.as_str())
+            .collect();
+        assert_eq!(
+            sql,
+            vec![
+                "dr.run_after >= ?",
+                "(dr.start_date <= ? or (dr.start_date is null and now() <= ?))",
+                "(dr.end_date > ? or (dr.end_date is null))",
+            ]
+        );
+
+        let params = parse_run_params("start_date_gte=2026-12-01T00:00:00Z").expect("valid");
+        assert_eq!(
+            params.clauses[0].sql,
+            "(dr.start_date >= ? or (dr.start_date is null and dr.end_date is null))"
+        );
+    }
+
+    #[test]
+    fn filters_the_native_list_does_not_apply_are_unsupported() {
+        for key in ["duration_gte", "updated_at_gte", "dag_version", "tags"] {
+            let err = parse_run_params(&format!("{key}=1")).expect_err("unsupported");
+            assert_eq!(err, ListError::Unsupported(key.to_string()));
+        }
     }
 
     #[test]

@@ -79,6 +79,11 @@ xcom_ab() {
     sh harness/api/xcom.sh --rust > /tmp/suite-xcom-rust.txt &&
     diff -q /tmp/suite-xcom-original.txt /tmp/suite-xcom-rust.txt
 }
+list_filters_ab() {
+  sh harness/api/list-filters.sh original > /tmp/suite-list-filters-original.txt &&
+    sh harness/api/list-filters.sh --rust > /tmp/suite-list-filters-rust.txt &&
+    diff -q /tmp/suite-list-filters-original.txt /tmp/suite-list-filters-rust.txt
+}
 run_delete_ab() {
   sh harness/api/run-delete.sh original > /tmp/suite-run-delete-original.txt &&
     sh harness/api/run-delete.sh --rust > /tmp/suite-run-delete-rust.txt &&
@@ -338,6 +343,7 @@ step "api/backfills-create" backfills_create_ab
 step "api/plugins" plugins_ab
 step "api/deadlines" deadlines_ab
 step "api/xcom" xcom_ab
+step "api/list-filters" list_filters_ab
 step "api/run-delete" run_delete_ab
 step "api/permissions" permissions_ab
 step "api/warnings" warnings_ab
