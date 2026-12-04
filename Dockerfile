@@ -36,7 +36,8 @@ COPY scripts/ /build/scripts/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/build/target,sharing=locked \
     --mount=type=cache,target=/root/.dx,sharing=locked \
-    sh -c './scripts/build-rust-ui.sh && cp -R "$CARGO_TARGET_DIR/dx/airflow-ui/release/web/public" /opt/airflow-ui'
+    ./scripts/build-rust-ui.sh && \
+    cp -R "$CARGO_TARGET_DIR/dx/airflow-ui/release/web/public" /opt/airflow-ui
 
 FROM rust:1.99-bookworm AS build
 WORKDIR /build
