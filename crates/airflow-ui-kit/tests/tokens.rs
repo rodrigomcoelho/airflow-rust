@@ -33,6 +33,14 @@ fn var(map: &BTreeMap<String, String>, name: &str) -> String {
 }
 
 #[test]
+fn base_surface_sets_the_dark_color_scheme() {
+    assert!(TOKENS_CSS.contains("color: var(--chakra-colors-fg);"));
+    assert!(TOKENS_CSS.contains("background: var(--chakra-colors-bg);"));
+    assert!(TOKENS_CSS.contains("color-scheme: light;"));
+    assert!(TOKENS_CSS.contains(".dark {\n  color-scheme: dark;\n}"));
+}
+
+#[test]
 fn sheet_has_every_base_and_semantic_variable() {
     let base = block(":where(html, .chakra-theme) {");
     let light = block(":root,\n  .light {");

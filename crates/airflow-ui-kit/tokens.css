@@ -1203,3 +1203,24 @@
     --chakra-shadows-inset: inset 0 0 0 1px color-mix(in srgb, var(--chakra-colors-gray-300) 5%, transparent);
   }
 }
+
+/*
+ * Base surface. Chakra's reset sets these from the same variables; the shell
+ * still owns the rest of the reset (margins, list styles, form resets). The
+ * `color-scheme` switch is what makes native controls and scrollbars follow
+ * the dark theme before hydration.
+ */
+html {
+  color: var(--chakra-colors-fg);
+  background: var(--chakra-colors-bg);
+  font-family: var(--chakra-fonts-body);
+  line-height: 1.5;
+  color-scheme: light;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+.dark {
+  color-scheme: dark;
+}

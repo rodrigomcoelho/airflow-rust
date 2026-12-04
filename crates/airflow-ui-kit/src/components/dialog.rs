@@ -76,7 +76,12 @@ pub fn Dialog(
                 class: format!("airflow-dialog airflow-dialog--{client_size}"),
                 attributes: attributes,
                 if title.is_some() || !hide_close {
-                    div { class: "airflow-dialog-header",
+                    div {
+                        class: if hide_close {
+                            "airflow-dialog-header airflow-dialog-header--no-close"
+                        } else {
+                            "airflow-dialog-header"
+                        },
                         if let Some(title) = &title {
                             DialogTitle { class: "airflow-dialog-title", "{title}" }
                         }
@@ -134,7 +139,12 @@ pub fn DialogPreview(
                 aria_modal: "true",
                 ..attributes,
                 if title.is_some() || !hide_close {
-                    div { class: "airflow-dialog-header",
+                    div {
+                        class: if hide_close {
+                            "airflow-dialog-header airflow-dialog-header--no-close"
+                        } else {
+                            "airflow-dialog-header"
+                        },
                         if let Some(title) = &title {
                             h2 { class: "airflow-dialog-title", "{title}" }
                         }

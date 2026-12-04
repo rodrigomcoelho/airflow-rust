@@ -383,14 +383,14 @@
   border: 0;
   border-radius: var(--chakra-radii-l2);
   background: transparent;
-  color: var(--chakra-colors-fg-muted);
+  color: var(--chakra-colors-brand-fg);
   cursor: pointer;
   transition: background-color 200ms ease, color 200ms ease;
 }
 
 .airflow-actionbar-close:hover {
-  background: var(--chakra-colors-brand-emphasized);
-  color: var(--chakra-colors-fg);
+  background: var(--chakra-colors-brand-subtle);
+  color: var(--chakra-colors-brand-fg);
 }
 
 /* Toaster — Chakra 3.37 `toast` recipe and bottom-end placement. */
@@ -521,10 +521,25 @@
   line-height: 1rem;
 }
 
+.airflow-tooltip::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background: var(--chakra-colors-bg-inverted);
+  transform: rotate(45deg);
+}
+
 .airflow-tooltip[data-side="top"] {
   bottom: calc(100% + var(--chakra-spacing-2));
   left: 50%;
   transform: translateX(-50%);
+}
+
+.airflow-tooltip[data-side="top"]::after {
+  bottom: -4px;
+  left: 50%;
+  margin-inline-start: -4px;
 }
 
 .airflow-tooltip[data-side="bottom"] {
@@ -533,16 +548,34 @@
   transform: translateX(-50%);
 }
 
+.airflow-tooltip[data-side="bottom"]::after {
+  top: -4px;
+  left: 50%;
+  margin-inline-start: -4px;
+}
+
 .airflow-tooltip[data-side="left"] {
   right: calc(100% + var(--chakra-spacing-2));
   top: 50%;
   transform: translateY(-50%);
 }
 
+.airflow-tooltip[data-side="left"]::after {
+  right: -4px;
+  top: 50%;
+  margin-block-start: -4px;
+}
+
 .airflow-tooltip[data-side="right"] {
   left: calc(100% + var(--chakra-spacing-2));
   top: 50%;
   transform: translateY(-50%);
+}
+
+.airflow-tooltip[data-side="right"]::after {
+  left: -4px;
+  top: 50%;
+  margin-block-start: -4px;
 }
 
 /* Dialog — Airflow's `theme.ts` dialog overrides and measured `Modal` chrome. */
@@ -587,6 +620,18 @@
   font-size: var(--chakra-font-sizes-sm);
   line-height: 1.25rem;
   outline: 0;
+  animation: airflow-dialog-in var(--chakra-durations-moderate) ease;
+}
+
+@keyframes airflow-dialog-in {
+  from {
+    opacity: 0;
+    scale: 0.95;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
 }
 
 .airflow-dialog--sm {
@@ -606,11 +651,15 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--chakra-spacing-2);
-  padding-inline: var(--chakra-spacing-4);
+  padding-inline: var(--chakra-spacing-4) var(--chakra-spacing-3);
   padding-block: var(--chakra-spacing-3);
   border-start-start-radius: inherit;
   border-start-end-radius: inherit;
   background: var(--chakra-colors-brand-muted);
+}
+
+.airflow-dialog-header--no-close {
+  padding-inline: var(--chakra-spacing-4);
 }
 
 .airflow-dialog-title {
