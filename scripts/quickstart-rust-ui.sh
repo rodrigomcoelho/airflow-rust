@@ -71,7 +71,7 @@ index=$(docker compose exec -T airflow-apiserver cat /opt/airflow/ui-rust/index.
   || fail "the image has no /opt/airflow/ui-rust/index.html"
 printf '%s' "$index" | grep -q '/static/rust-ui/' \
   || fail "the Dioxus index does not point at /static/rust-ui/"
-asset=$(printf '%s' "$index" | grep -oE '/static/rust-ui/[^"[:space:]]+\.js' | head -1)
+asset=$(printf '%s' "$index" | grep -oE '/static/rust-ui/[^"[:space:]]+\.js' | head -1 || true)
 [ -n "$asset" ] || fail "the Dioxus index has no JS asset"
 status=$(curl -s -o /dev/null -w '%{http_code}' "$BASE$asset")
 [ "$status" = "200" ] || fail "GET $asset returned $status"
