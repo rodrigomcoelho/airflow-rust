@@ -900,6 +900,47 @@ mod tests {
     }
 
     #[test]
+    fn every_declared_filter_key_produces_a_clause() {
+        let samples = [
+            ("state", "failed"),
+            ("task_id", "bash"),
+            ("map_index", "0"),
+            ("run_after_gte", "2026-12-01T00:00:00Z"),
+            ("run_after_gt", "2026-12-01T00:00:00Z"),
+            ("run_after_lte", "2026-12-01T00:00:00Z"),
+            ("run_after_lt", "2026-12-01T00:00:00Z"),
+            ("logical_date_gte", "2026-12-01T00:00:00Z"),
+            ("logical_date_gt", "2026-12-01T00:00:00Z"),
+            ("logical_date_lte", "2026-12-01T00:00:00Z"),
+            ("logical_date_lt", "2026-12-01T00:00:00Z"),
+            ("start_date_gte", "2026-12-01T00:00:00Z"),
+            ("start_date_gt", "2026-12-01T00:00:00Z"),
+            ("start_date_lte", "2026-12-01T00:00:00Z"),
+            ("start_date_lt", "2026-12-01T00:00:00Z"),
+            ("end_date_gte", "2026-12-01T00:00:00Z"),
+            ("end_date_gt", "2026-12-01T00:00:00Z"),
+            ("end_date_lte", "2026-12-01T00:00:00Z"),
+            ("end_date_lt", "2026-12-01T00:00:00Z"),
+            ("duration_gte", "1"),
+            ("duration_gt", "1"),
+            ("duration_lte", "1"),
+            ("duration_lt", "1"),
+            ("pool", "default_pool"),
+            ("queue", "default"),
+            ("executor", "LocalExecutor"),
+        ];
+        assert_eq!(samples.len(), APPLIED_KEYS.len() - 3);
+        for (key, value) in samples {
+            let params = parse_ti_list_params(&format!("{key}={value}")).expect("valid");
+            assert_eq!(
+                params.clauses.len(),
+                1,
+                "{key} was declared but not applied"
+            );
+        }
+    }
+
+    #[test]
     fn filters_the_native_list_does_not_apply_are_unsupported() {
         for key in [
             "task_display_name_pattern",
