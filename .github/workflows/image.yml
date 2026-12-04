@@ -1,4 +1,4 @@
-name: Build and publish the image
+name: Build the image
 
 on:
   push:
@@ -50,8 +50,6 @@ jobs:
       - name: Resolve
         id: meta
         env:
-          EVENT: ${{ github.event_name }}
-          REF: ${{ github.ref }}
           INPUT_TAGS: ${{ inputs.tags }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
@@ -63,6 +61,8 @@ jobs:
 
           # A reusable workflow sees the caller's github.event_name, so the
           # presence of the required tags input is what marks a called build.
+          # Without it (push, pull_request, workflow_dispatch) the image is
+          # only built: no tag is produced and nothing is pushed.
           if [ -n "$INPUT_TAGS" ]; then
             [ -n "$INPUT_VERSION" ] || { echo "::error::a called build needs a version"; exit 1; }
             tags="$INPUT_TAGS"
@@ -70,31 +70,10 @@ jobs:
             version="$INPUT_VERSION"
             ref_name=$(printf '%s\n' "$INPUT_TAGS" | head -1)
           else
-            case "$EVENT" in
-              pull_request)
-                tags=""
-                push=false
-                version="${project_version}-dev.${short}"
-                ref_name="pr-${short}"
-                ;;
-              push)
-                if [ "$REF" = "refs/heads/main" ]; then
-                  tags=$'main\nsha-'"$short"
-                  ref_name="main"
-                else
-                  tags="sha-${short}"
-                  ref_name="sha-${short}"
-                fi
-                push=true
-                version="${project_version}-dev.${short}"
-                ;;
-              *)
-                tags="sha-${short}"
-                push=true
-                version="${project_version}-dev.${short}"
-                ref_name="sha-${short}"
-                ;;
-            esac
+            tags=""
+            push=false
+            version="${project_version}-dev.${short}"
+            ref_name="build-${short}"
           fi
 
           {
@@ -110,6 +89,8 @@ jobs:
   build:
     name: Build linux/${{ matrix.arch }}
     needs: meta
+    # Only the called (release candidate) path pushes; job permissions cannot
+    # be conditional, so this shared job keeps packages: write.
     permissions:
       contents: read
       packages: write
@@ -145,7 +126,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push by digest
+      - name: Build the image
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

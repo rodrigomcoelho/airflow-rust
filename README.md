@@ -9,7 +9,7 @@ api-server (API v2, UI and `/execution/`), CLI, PostgreSQL schema, authenticatio
 dag-processor, worker and triggerer. Every long-running service is a Rust binary. **DAGs and tasks
 stay in Python**: DAG parsing and task execution run on the CPython of the 3.4.0 image, which
 remains part of the stack. Releases use the project's own SemVer (see
-[Versions and releases](#versions-and-releases)); images are published at
+[Versions and releases](#versions-and-releases)); release images are published at
 `ghcr.io/rodrigomcoelho/airflow-rust` for linux/amd64 and linux/arm64.
 
 ## Status
@@ -47,8 +47,9 @@ same sequence is in [`scripts/quickstart.sh`](scripts/quickstart.sh), which CI r
 - `curl` and `openssl`.
 - No Python, git clone or local build is needed for this path.
 
-The image is published for linux/amd64 and linux/arm64 (Apple Silicon runs it natively). Build from
-source only if you want a modified image (see [Build from source](#build-from-source)).
+Release images are published for linux/amd64 and linux/arm64 (Apple Silicon runs them natively).
+Build from source only if you want a modified image or unreleased code (see
+[Build from source](#build-from-source)).
 
 ### Fetch the compose file
 
@@ -163,7 +164,7 @@ Apache Airflow version is compatibility metadata, not the project version: `airf
 | --- | --- | --- |
 | `0.1.x` | `3.4.0` | supported |
 
-Images are published for linux/amd64 and linux/arm64 under
+Release images are published for linux/amd64 and linux/arm64 under
 `ghcr.io/rodrigomcoelho/airflow-rust`:
 
 | Tag | Meaning |
@@ -173,8 +174,10 @@ Images are published for linux/amd64 and linux/arm64 under
 | `X.Y` | newest patch of a minor line |
 | `X` | newest release of a major line, from `1.0.0` on |
 | `X.Y.Z-rc.N` | release candidate for testing; never `latest` |
-| `main` | development build of the main branch |
-| `sha-<short>` | development build of one commit |
+
+Only release candidates and releases publish images. Every push to `main` and every pull request
+builds and smoke-tests both architectures, but publishes nothing. To run unreleased code, build from
+a checkout with `compose.build.yaml` (see [Build from source](#build-from-source)).
 
 Release candidates are announced as GitHub pre-releases with a compose file pinned to the RC image
 and `SHA256SUMS`. Test one in a directory with the `.env` from the quick start:

@@ -9,7 +9,7 @@ api-server (API v2, UI e `/execution/`), CLI, schema do PostgreSQL, autenticaç�
 dag-processor, worker e triggerer. Todo serviço de longa duração é um binário Rust. **DAGs e tasks
 continuam em Python**: o parsing das DAGs e a execução das tasks rodam no CPython da imagem 3.4.0,
 que continua fazendo parte do stack. As releases usam o SemVer do projeto (veja
-[Versões e releases](#versões-e-releases)); as imagens são publicadas em
+[Versões e releases](#versões-e-releases)); as imagens de release são publicadas em
 `ghcr.io/rodrigomcoelho/airflow-rust` para linux/amd64 e linux/arm64.
 
 ## Status
@@ -48,9 +48,9 @@ a ponta.
 - `curl` e `openssl`.
 - Nenhum Python, git clone ou build local é necessário neste caminho.
 
-A imagem é publicada para linux/amd64 e linux/arm64 (Apple Silicon a executa nativamente). Compile a
-partir do código-fonte só se quiser uma imagem modificada (veja a seção Compilar a partir do
-código-fonte).
+As imagens de release são publicadas para linux/amd64 e linux/arm64 (Apple Silicon as executa
+nativamente). Compile a partir do código-fonte só se quiser uma imagem modificada ou código não
+lançado (veja a seção Compilar a partir do código-fonte).
 
 ### Baixar o arquivo do compose
 
@@ -163,7 +163,7 @@ e `GET /api/v2/version` continuam reportando `3.4.0` por paridade, e o mesmo val
 | --- | --- | --- |
 | `0.1.x` | `3.4.0` | suportado |
 
-As imagens são publicadas para linux/amd64 e linux/arm64 em
+As imagens de release são publicadas para linux/amd64 e linux/arm64 em
 `ghcr.io/rodrigomcoelho/airflow-rust`:
 
 | Tag | Significado |
@@ -173,8 +173,11 @@ As imagens são publicadas para linux/amd64 e linux/arm64 em
 | `X.Y` | patch mais novo de uma linha minor |
 | `X` | release mais nova de uma linha major, a partir de `1.0.0` |
 | `X.Y.Z-rc.N` | release candidate para teste; nunca vira `latest` |
-| `main` | build de desenvolvimento da branch main |
-| `sha-<short>` | build de desenvolvimento de um commit |
+
+Só release candidates e releases publicam imagens. Todo push para `main` e todo pull request compila
+e testa as duas arquiteturas, mas não publica nada. Para rodar código não lançado, compile a partir
+de um checkout com `compose.build.yaml` (veja
+[Compilar a partir do código-fonte](#compilar-a-partir-do-código-fonte)).
 
 Release candidates são anunciadas como pré-releases do GitHub com um compose fixado na imagem da RC
 e `SHA256SUMS`. Teste uma em um diretório com o `.env` do início rápido:
