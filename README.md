@@ -115,46 +115,29 @@ curl -s http://localhost:8080/api/v2/monitor/health
 curl -s -X POST http://localhost:8080/auth/token \
   -H 'Content-Type: application/json' \
   -d '{"username":"airflow","password":"airflow"}' \
-  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' \
-  | xargs -I{} curl -s -H 'Authorization: Bearer {}' http://localhost:8080/api/v2/dags
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/Authorization: Bearer \1/p' > .auth-header
 
-curl -s -X POST http://localhost:8080/auth/token \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"airflow","password":"airflow"}' \
-  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' \
-  | xargs -I{} curl -s -H 'Authorization: Bearer {}' http://localhost:8080/api/v2/version
+curl -s -H @.auth-header http://localhost:8080/api/v2/dags
+curl -s -H @.auth-header http://localhost:8080/api/v2/version
 ```
 
-Each command fetches its own token, so it runs unchanged in bash, zsh and fish.
+`.auth-header` holds the bearer token and works unchanged in bash, zsh and fish. The token expires;
+rerun the login command to refresh it.
 
 ### Run the example DAG
 
 The canary is manual-only and starts paused. Unpause it and create a run:
 
 ```bash
-curl -s -X POST http://localhost:8080/auth/token \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"airflow","password":"airflow"}' \
-  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' \
-  | xargs -I{} curl -s -X PATCH -H 'Authorization: Bearer {}' \
-      -H 'Content-Type: application/json' -d '{"is_paused":false}' \
-      http://localhost:8080/api/v2/dags/canary
+curl -s -X PATCH -H @.auth-header -H 'Content-Type: application/json' \
+  -d '{"is_paused":false}' http://localhost:8080/api/v2/dags/canary
 
-curl -s -X POST http://localhost:8080/auth/token \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"airflow","password":"airflow"}' \
-  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' \
-  | xargs -I{} curl -s -X POST -H 'Authorization: Bearer {}' \
-      -H 'Content-Type: application/json' \
-      -d '{"dag_run_id":"quickstart","logical_date":"2026-11-26T00:00:00Z"}' \
-      http://localhost:8080/api/v2/dags/canary/dagRuns
+curl -s -X POST -H @.auth-header -H 'Content-Type: application/json' \
+  -d '{"dag_run_id":"quickstart","logical_date":"2026-11-26T00:00:00Z"}' \
+  http://localhost:8080/api/v2/dags/canary/dagRuns
 
-curl -s -X POST http://localhost:8080/auth/token \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"airflow","password":"airflow"}' \
-  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' \
-  | xargs -I{} curl -s -H 'Authorization: Bearer {}' \
-      http://localhost:8080/api/v2/dags/canary/dagRuns/quickstart
+curl -s -H @.auth-header \
+  http://localhost:8080/api/v2/dags/canary/dagRuns/quickstart
 ```
 
 Repeat the last command (or watch Graph/Grid in the UI) until `state` is `success`. The retry task
@@ -165,10 +148,11 @@ Task logs are in `logs/`. The script waits with a timeout.
 
 ```bash
 docker compose down -v
+rm -f .auth-header
 ```
 
-This removes the containers and the Postgres volume. Remove the directory as well to start from
-scratch.
+This removes the containers, the Postgres volume and the `.auth-header` token file. Remove the
+directory as well to start from scratch.
 
 The commands above are the same sequence as [`scripts/quickstart.sh`](scripts/quickstart.sh);
 `.github/workflows/quickstart.yml` runs that script in a fresh directory on every change.
