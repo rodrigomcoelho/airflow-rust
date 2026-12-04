@@ -1,0 +1,4 @@
+//! Response DTOs shared by the Dioxus client and the server-side BFF.
+
+pub mod admin;
+pub mod dags;
