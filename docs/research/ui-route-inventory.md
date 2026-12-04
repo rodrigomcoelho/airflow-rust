@@ -357,7 +357,7 @@ All endpoint paths and service methods are taken from the generated client [`ope
 Notes:
 - `RT-23` uses the asset split-panel layout, not `DetailsLayout`; it still needs the graph widget.
 - `RT-16` and `RT-30` are the same component; build once, register both routes.
-- `RT-27` is four small pages; one agent can do all four.
+- `RT-27` is four small pages; one PR can do all four.
 - `RT-33` is not a page of its own: each section's router registers `plugin/:page/*` and delegates to the shared host. One shared host implementation, one-line per section.
 
 ---
@@ -449,8 +449,8 @@ FND-13 logs, FND-14 code, FND-15 charts, FND-16 markdown, FND-17 forms, FND-18 p
 | 0D | FND-20 | Integration after shell/data; one owner. |
 | A | RT-01 Dashboard | Independent page module. |
 | B | RT-02 Dags list | Independent page module; biggest Wave 1 page. |
-| C | RT-03 + RT-04 (one agent) | Both are global list tables; shared patterns but separate dirs. |
-| D | RT-05 + RT-06 + RT-07 + RT-11 | Same Dag module; one agent avoids route-enum/header conflicts. |
+| C | RT-03 + RT-04 (one PR) | Both are global list tables; shared patterns but separate dirs. |
+| D | RT-05 + RT-06 + RT-07 + RT-11 | Same Dag module; one PR avoids route-enum/header conflicts. |
 | E | RT-08 Calendar | Self-contained XL widget + page. |
 | F | RT-09 Backfills | Self-contained table/dialog. |
 | G | RT-10 Code + Versions | Shares code/diff widget. |
@@ -515,7 +515,7 @@ crates/
 ```
 
 Why this shape:
-- `routes.rs` is the only file that must list every route. **Freeze it at kickoff** from §3, with every variant and component name. Lanes then add/modify only their module directory. This is the cheapest way to get parallel agents without route-enum merge conflicts.
+- `routes.rs` is the only file that must list every route. **Freeze it at kickoff** from §3, with every variant and component name. Lanes then add/modify only their module directory. This is the cheapest way to get parallel lanes without route-enum merge conflicts.
 - `airflow-ui-api`, `airflow-ui-kit`, `airflow-ui-widgets`, `airflow-ui-i18n`, `airflow-ui-plugins` are separate crates with single owners. A lane that needs a new shared widget files a small change against the owner; it does not edit the crate.
 - Keep the app crate single until compile time hurts. Then split by URL subtree with `#[child]` routers (see 8.2). Do not start with 20 crates; cross-crate typed `Link` to the root `Route` breaks, and you end up passing string URLs anyway.
 - **Route ownership is a first-class file.** Add `route_ownership.rs` (or a generated `route-ownership.toml`) listing every URL prefix owned by Dioxus. The axum integration checks `/ui/*` API patterns first, then the ownership table, then falls back to the React `index.html`. A family is marked owned only when all its navigable tabs are ported (or when the team accepts a full page reload for an unported tab). This is the only deterministic way to run two SPAs under one `/ui`.
@@ -637,7 +637,7 @@ These are the places where a “straight port” will silently diverge from 3.4.
 
 **Freeze the contract, then build in two waves.**
 
-1. **Freeze FND-19 and `routes.rs` first.** Write down the 129 query keys, 22 localStorage keys, `"~"` sentinel, alias routes, and the full route enum before any lane starts. This is the only way independent agents can work without merge conflicts on the routing layer.
+1. **Freeze FND-19 and `routes.rs` first.** Write down the 129 query keys, 22 localStorage keys, `"~"` sentinel, alias routes, and the full route enum before any lane starts. This is the only way independent lanes can work without merge conflicts on the routing layer.
 2. **Wave 1 is list/admin only.** Ship Dashboard, Dags list, Dag Runs, Task Instances, Assets list, Connections, Variables, Pools, read-only admin, Bundles, Deadlines/Events, XComs, Required Actions, Settings/Security. These pages exercise DataTable, FilterBar, forms, and the query layer, and they do not need Grid/Graph. They also deliver immediate user value and validate the Dioxus fullstack mount.
 3. **Do not start detail routes until FND-09/10/11 are green.** The detail shell + Grid/Graph/Gantt is the real gate. Treat it as its own program with a dedicated owner; it is not a side quest inside the Dag page. If schedule pressure forces an early Dag page, ship a read-only subset behind a feature flag and say so, rather than a half-working shell.
 4. **Use a single app crate with a frozen route enum and module-per-unit.** Add the `api`, `kit`, `widgets`, `i18n`, and `plugins` crates. Only split into section crates with `#[child]` after a dynamic-param smoke test.
