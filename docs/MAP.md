@@ -1,6 +1,6 @@
 # MAP — plano e estado do port
 
-Atualizado: 2026-11-26. Este arquivo é o plano e o estado do port; a prova medida é o replay e os
+Atualizado: 2026-12-04. Este arquivo é o plano e o estado do port; a prova medida é o replay e os
 goldens do `harness/`. Não copie conteúdo de `DECISIONS.md` para cá.
 
 ## Objetivo
@@ -17,7 +17,7 @@ do PostgreSQL equivalente. Sem tolerância numérica. `app lift` só com fallbac
 ## ADRs
 
 Índice em [`DECISIONS.md`](DECISIONS.md). `accepted` (2026-11-19): ADR-001…009, ADR-016, ADR-019.
-`proposed`: ADR-010…015, ADR-017, ADR-018, ADR-033.
+`accepted` (2026-12-04): ADR-107…123 (UI Dioxus). `proposed`: ADR-010…015, ADR-017, ADR-018, ADR-033.
 
 **Restrição imutável (ADR-019)**: DAGs e tasks do usuário continuam em Python, rodando em CPython
 embutido no dag-processor e no worker. O port nunca troca o formato de autoria.
@@ -87,6 +87,141 @@ Unidades candidatas (nomes definitivos na revisão de design):
 - `dag-parse` (serialized_dag), `scheduler-loop`, `celery-broker`, `execution-api`, `triggerer`
 - `cron-timetable`, `retry-policy`, `pool-queue`
 
+## UI Dioxus
+
+Status 2026-12-04: plano aceito (ADR-107…123), nenhuma unit iniciada; todas as units abaixo estão
+`open`. A prova da seção é o gate de ADR-122: suíte Playwright adaptada do upstream verde sobre o
+deployment misto, ≤0,1% de diferença de pixels e estilos computados, por rota, com fixture fixa.
+
+**Objetivo**: substituir a UI React do Airflow 3.4.0 por uma UI Dioxus fullstack (SSR + hydration +
+server functions) com paridade funcional e visual "muito, muito próxima", nas mesmas URLs da raiz
+do deployment, mantendo compatibilidade de plugins. Migração família de rotas por família, com
+fallback de página inteira para o React nas rotas e tabs ainda não portadas. Rust puro fora da ilha
+React de plugins. Pesquisa: [`docs/research/ui-route-inventory.md`](research/ui-route-inventory.md),
+[`ui-dioxus-fullstack.md`](research/ui-dioxus-fullstack.md),
+[`ui-heavy-widgets.md`](research/ui-heavy-widgets.md),
+[`ui-visual-parity.md`](research/ui-visual-parity.md),
+[`ui-plugins-and-ui-switch.md`](research/ui-plugins-and-ui-switch.md),
+[`ui-token-tables.md`](research/ui-token-tables.md).
+
+**ADRs da UI**: índice em [`DECISIONS.md`](DECISIONS.md) — ADR-107 (paridade), ADR-108 (Dioxus
+fullstack 0.7.x), ADR-109 (família de rotas + fallback), ADR-110 (ilha React de plugins), ADR-111
+(Rust puro e widgets), ADR-112 (i18n), ADR-113 (pin 3.4.0), ADR-114 (paralelismo e PRs), ADR-115
+(`[rust_ui] mode`), ADR-116 (URLs, assets e server functions), ADR-117 (fallback de capability),
+ADR-118 (BFF em `airflow-api-core`), ADR-119 (SSR, cookies e refresh JWT), ADR-120 (cores e tema),
+ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Pools e ondas).
+
+### Unidades de fundação
+
+| id | rotas/escopo | depends_on | size | estado |
+|---|---|---|---|---|
+| FND-01 `api` | cliente tipado + modelos gerados do OpenAPI 3.4.0, query keys, erros, cookie/token | — | XL | open |
+| FND-02 `theme` | tokens Chakra → CSS vars (oklch, 16 estados, dark/light, RTL, tipografia, spacing, radii) | — | XL | open |
+| FND-03 `i18n` | 21 locales × 10 namespaces, plurais, `$t`, RTL, detecção | — | L | open |
+| FND-04 `data` | cache de query, polling, invalidação, bootstrap SSR, 401/403 | FND-01 | L | open |
+| FND-05 `shell` | BaseLayout, Nav, DagsLayout, Error; idioma/timezone/token/logout; slot base de plugin | FND-02, FND-03, FND-04, FND-18 | L | open |
+| FND-06 `table` | DataTable: tabela/cards, paginação, multi-sort, colunas por `modelName`, seleção, expandir | FND-02, FND-08 | L | open |
+| FND-07 `filters` | FilterBar/SearchBar/advanced search, presets, padrões texto/prefixo, sync de URL | FND-02, FND-04, FND-08 | XL | open |
+| FND-08 `cells` | StateBadge/StateIcon, Time, DurationCell, ActionBar, Toaster, ErrorAlert, modal de confirmação | FND-02 | M | open |
+| FND-09 `detail-shell` | DetailsLayout, tabs, breadcrumbs, switchers, grid/gantt/graph, pause/trigger, contexto de plugin | FND-04, FND-05, FND-06, FND-08, FND-10, FND-11, FND-12 | XL | open |
+| FND-10 `grid` | grade run × task: virtualização, grupos, NDJSON `ti_summaries`, ceiling de paginação | FND-04, FND-08, FND-19 | XL | open |
+| FND-11 `graph` | layout ELK no servidor, SVG pan/zoom/minimap, edges, grupos, filtros, dark | FND-04, FND-08 | XL | open |
+| FND-12 `gantt` | timeline SVG/CSS, tries, eixo, scroll compartilhado com o Grid | FND-04, FND-08 | M | open |
+| FND-13 `logs` | viewer virtualizado, ANSI, log estruturado, filtros, busca, copiar/download, link externo | FND-02, FND-04, FND-08 | XL | open |
+| FND-14 `code` | viewer read-only + diff, syntax highlight, line numbers, wrap | FND-02 | M | open |
+| FND-15 `charts` | barras SVG: duração, tasks lentas, métricas históricas, uso de pool | FND-02 | M | open |
+| FND-16 `markdown` | GFM, code fences, KaTeX, Mermaid (`merman`), docs de Dag/task | FND-02 | M | open |
+| FND-17 `forms` | campos padrão/dinâmicos, validação, dirty, modal, `hook_meta` de connection | FND-02, FND-08 | L | open |
+| FND-18 `plugin-host` | ilha React/Chakra/Emotion, iframe, actions, `applies_to`, tabs de plugin | FND-02, FND-04 | L | open |
+| FND-19 `url-contract` | 129 query keys, repetidas, 22 localStorage, aliases/redirects, sentinela `"~"` | — | M | open |
+| FND-20 `fullstack` | dispatcher, SSR/hydration, manifesto de ownership, fallback React, assets, auth/cookies, streaming | FND-01, FND-05, FND-18 | L | open |
+
+### Unidades de rota
+
+| id | rotas (página) | depends_on | size | estado |
+|---|---|---|---|---|
+| RT-01 | `/`, `/home` (Dashboard) | FND-05, FND-08, FND-15, FND-18 | XL | open |
+| RT-02 | `/dags` (DagsList) | FND-05, FND-06, FND-07, FND-08, FND-18 | XL | open |
+| RT-03 | `/dag_runs` (DagRuns global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | open |
+| RT-04 | `/task_instances` (TaskInstances global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | open |
+| RT-05 | `/dags/:dagId` (shell/header) | FND-09, FND-08, FND-18 | M | open |
+| RT-06 | `/dags/:dagId` (Overview) | RT-05, FND-10, FND-15 | L | open |
+| RT-07 | `/dags/:dagId/tasks` | RT-05, FND-06, FND-07 | M | open |
+| RT-08 | `/dags/:dagId/calendar` | RT-05 | XL | open |
+| RT-09 | `/dags/:dagId/backfills`, `.../backfills/:backfillId` | RT-05, FND-06, FND-07 | M | open |
+| RT-10 | `/dags/:dagId/code`, `/dags/:dagId/versions` | RT-05, FND-14 | L | open |
+| RT-11 | `/dags/:dagId/details` | RT-05, FND-08 | S | open |
+| RT-12 | `/dags/:dagId/runs/:runId` + `details`, `asset_events`, `callbacks` | FND-09, FND-06, FND-08 | L | open |
+| RT-13 | `/dags/:dagId/runs/:runId/tasks/:taskId` (shell/header) | FND-09, FND-08, FND-18 | M | open |
+| RT-14 | `.../tasks/:taskId/logs` | RT-13, FND-13 | XL | open |
+| RT-15 | `.../tasks/:taskId/details` | RT-13, FND-08 | M | open |
+| RT-16 | `.../tasks/:taskId/xcom` | RT-13, FND-06, FND-07, FND-17 | L | open |
+| RT-17 | `.../tasks/:taskId/task-state-store` | RT-13, FND-06, FND-17 | M | open |
+| RT-18 | `.../rendered_templates`, `.../asset_events`, `.../required_actions` | RT-13, FND-16, FND-17 | M | open |
+| RT-19 | `/dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex` + `details` | FND-09, FND-06, FND-10 | M | open |
+| RT-20 | `/dags/:dagId/runs/:runId/tasks/group/:groupId` + `iterations` | FND-09, FND-06, FND-10 | M | open |
+| RT-21 | `/dags/:dagId/tasks/:taskId`, `/dags/:dagId/tasks/group/:groupId` | FND-09, FND-06, FND-08, FND-16 | M | open |
+| RT-22 | `/assets` (AssetsList) | FND-05, FND-06, FND-07, FND-08 | M | open |
+| RT-23 | `/assets/:assetId`, `/assets/:assetId/asset-state-store` | FND-02, FND-04, FND-06, FND-07, FND-11, FND-17 | XL | open |
+| RT-24 | `/connections` | FND-05, FND-06, FND-07, FND-17 | L | open |
+| RT-25 | `/variables` | FND-05, FND-06, FND-07, FND-17 | L | open |
+| RT-26 | `/pools` | FND-05, FND-06, FND-07, FND-17 | M | open |
+| RT-27 | `/configs`, `/plugins`, `/providers`, `/jobs` | FND-05, FND-06, FND-07 | M | open |
+| RT-28 | `/dag_bundles`, `/dag_bundles/:bundleName` | FND-05, FND-06, FND-08 | M | open |
+| RT-29 | `/deadlines`, `/events` | FND-05, FND-06, FND-07, FND-08 | M | open |
+| RT-30 | `/xcoms` (XCom global) | RT-16 | L | open |
+| RT-31 | `/required_actions` (HITL) | FND-05, FND-06, FND-07, FND-17 | M | open |
+| RT-32 | `/settings`, `/security/:page/*` | FND-02, FND-05 | M | open |
+| RT-33 | `/plugin/:page/*` em todas as shells | FND-18 | L | open |
+| RT-34 | `*` (Error) | FND-05 | S | open |
+
+### Ondas e lanes
+
+- **Primeira página**: RT-26 (Pools) ponta a ponta — SSR, hydration, auth, CSRF, build, Docker e
+  Playwright, sem BFF `/ui/*` nem Grid (ADR-123).
+- **Wave 0** (fundação, nesta ordem de lanes): 0A FND-01/02/03/19 em paralelo; 0B FND-04/06/07/08/17;
+  0B2 FND-05/18; 0C1 FND-10/11/12/13/14/15/16; 0C2 FND-09; 0D FND-20.
+- **Wave 1** (sem detail shell), em paralelo com a Wave 0C de Grid/Graph: RT-02, RT-03 + RT-04 (um
+  único PR), RT-22, RT-24, RT-25, RT-26, RT-27, RT-28, RT-29, RT-30, RT-31, RT-32, RT-34; RT-01
+  quando charts e slot de plugin estiverem verdes.
+- **Wave 2** (famílias de detalhe, depois de FND-09/10/11/12 verdes): RT-05 + RT-06 + RT-07 + RT-11,
+  RT-08, RT-09, RT-10, RT-12, RT-13 + RT-15, RT-14, RT-16 + RT-17 + RT-18, RT-19 + RT-20 +
+  RT-21, RT-23, RT-33.
+- **Regra de conflito**: lane não edita arquivo compartilhado, `routes.rs`, `Cargo.toml`, JSON de
+  locale, código gerado da API nem CSS global. Precisa de primitive nova? PR pequeno no dono do kit.
+  Cada lane usa `CARGO_TARGET_DIR=target/<lane>` (ou `sccache`) para não brigar pelo lock.
+- **Merge**: um PR por pacote de rota, com os testes de paridade do pacote, squash-merge quando
+  verde (ADR-114). O `MAP.md` é o estado: a unit muda para `done` só com a prova do gate.
+
+### Perguntas abertas (UI)
+
+1. **Alias `/ui`**: o harness compara os bytes de `/ui`; em modo `rust`, `/ui` vira redirect para
+   `/` (com mudança de harness) ou continua servindo o shell React? (pesquisa
+   `ui-plugins-and-ui-switch.md` §4.5).
+2. **Query repetida**: como modelar `tags`, `teams`, `owners` e `advanced_search` no route enum do
+   Dioxus (campo `RawQuery(String)`?) sem perder o contrato das 129 chaves — protótipo antes da
+   Wave 1 (`ui-route-inventory.md` trap 4).
+3. **Fixture de plugin**: o plugin de teste que exercita todos os tipos de extensão precisa ser
+   escrito e versionado; o HITL Review entra como primeiro caso de paridade (ADR-110).
+4. **Mermaid**: `merman` entrega o mesmo tipo de diagrama, não o mesmo desenho; falta definir o
+   gate visual e o que fazer com diagramas não suportados (ADR-111).
+5. **Graph**: falta fixar a fonte usada na medição de texto do ELK, o limite e a invalidação do
+   cache de layout por versão da DAG, e o texto de atribuição EPL-2.0 no `NOTICE` quando
+   `elk-layout` entrar.
+6. **Licenças**: tokens/tema, 22 JSON de tradução e sprite de ícones vêm de código Apache-2.0 do
+   upstream; só `elk-layout` foi decidido para o `NOTICE` — falta a política de atribuição dos
+   demais (a pesquisa de route inventory chama isso de trap 25).
+7. **Grid NDJSON**: manter `/ui/grid/ti_summaries` como rota axum crua em vez de server function
+   para preservar o streaming; falta definir como ela convive com `/ui/api/` (ADR-116).
+8. **Fixture mode**: falta o dataset fixo, o congelamento de relógio/locale no CI e o dono da
+   baseline Playwright (ADR-122).
+9. **Capability fallback**: detectar grants por DAG a cada request tem custo; falta medir e decidir
+   cache por sessão e o conjunto exato de casos de `[api] base_url` (path × host) (ADR-117).
+10. **Browser floor e fontes**: overlays usam `position-anchor` (Baseline 2026); decidir fallback e
+    se a UI empacota Inter para layout determinístico (`ui-visual-parity.md` §8).
+11. **Dioxus 0.8**: falta o gatilho de migração e o pin de `dioxus-primitives` (hoje um commit da
+    branch `v0.7`) (ADR-108, ADR-121).
+
 ## Perguntas abertas
 
 1. Duas tabelas que aparecem no stack (75) e não após `db migrate` isolado (73) — research `postgres-schema`.
@@ -104,4 +239,4 @@ latência scheduling e latência de fila, original × Rust, mesmo host e mesmo D
 
 KubernetesExecutor, HA, multi-tenant/teams, providers além de core/fab/celery/postgres, perfis
 `flower` e `airflow-cli`, DAG bundles git/remotos, assets/backfill/HITL/deadlines, coordinators
-nativos (ADR-005), UI nova.
+nativos (ADR-005). A UI nova deixou de ser fora de escopo: é o plano da seção **UI Dioxus**.

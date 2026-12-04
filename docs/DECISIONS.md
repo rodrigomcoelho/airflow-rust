@@ -1917,3 +1917,271 @@ Consequences: o HTML de `/auth/login/` é o do reference (o quickstart procura `
 POST termina em 302 e o browser faz GET de `next` (200, SPA), e `harness/api/session.sh` continua
 comparando redirects, CSRF, cookie, `/ui/auth/me`, menus e tokens. Ficam abertos: templates de
 erro/logout do FAB que o fallback já cobre e a sessão Flask fora do cookie `_token`.
+
+## ADR-107: Paridade funcional com a UI React do Airflow 3.4.0
+
+Status: accepted (2026-12-04)
+Context: a UI React do 3.4.0 é a referência de comportamento: 67 entradas de rota, 26 rotas raiz,
+7 famílias de entidade, 8 shells aninhados, 129 chaves de query, 22 chaves globais de localStorage
+e ~79,7k LOC TS/TSX fora de teste (`docs/research/ui-route-inventory.md`). O pedido dos
+mantenedores é paridade funcional com essa UI e um visual "muito, muito próximo", não uma
+releitura de UX.
+Decision: a UI Dioxus reproduz a UI React do 3.4.0: mesmas telas, ações, dados, estados, textos e
+atalhos de teclado. A aparência segue os tokens e as recipes do Chakra 3.37.0 do 3.4.0 (ADR-120,
+ADR-121) e é medida pelo gate de ADR-122.
+Consequences: qualquer divergência de comportamento ou de aparência é bug, não melhoria;
+melhorias de UX ficam fora até existir decisão própria; o custo é medido contra a suíte original,
+não contra uma noção de "bom o suficiente".
+
+## ADR-108: UI em Dioxus fullstack 0.7.x
+
+Status: accepted (2026-12-04)
+Context: Dioxus 0.7.10 é a última estável (2026-07-30) e 0.8.0-alpha.4 é pré-release; o CLI
+`dx` 0.7.11 é patch só do CLI. O modelo fullstack gera dois builds do mesmo pacote (WASM no cliente,
+servidor nativo), com SSR, hydration e server functions; `serve_dioxus_application` monta um
+`axum::Router`, e o `render_handler` é público. A pesquisa registra armadilhas de 0.7.10: panic de
+server function quando há `base_path` (issue #5032), base path fixo em compile-time no release,
+`public/` ausente derruba o processo e `use_resource` em SSR causa mismatch de hydration
+(`docs/research/ui-dioxus-fullstack.md`).
+Decision: a UI nova é um app Dioxus fullstack (SSR + hydration + server functions) na linha 0.7.x
+estável, com as libs em `=0.7.10` e o CLI em `=0.7.11`. O código Dioxus fica isolado em
+`crates/airflow-ui` para conter a migração futura. Não se usa `base_path` do Dioxus; o app é
+montado na raiz (ADR-116).
+Consequences: sem 0.8 até existir estável; SSR e client compartilham os mesmos crates de
+formatação; `public/` e `DIOXUS_PUBLIC_PATH` falham no startup, não em request; o upgrade de
+Dioxus é um PR isolado no crate da UI.
+
+## ADR-109: Migração por família de rotas, com fallback de página inteira
+
+Status: accepted (2026-12-04)
+Context: a UI tem 26 rotas raiz e 7 famílias de entidade; o `DetailsLayout` é shell comum de Dag,
+Run, Task Instance, mapped, group e Task e sempre monta Grid/Graph/Gantt, então ~10 units de detalhe
+dependem dele. Um shell Dioxus não hospeda uma tab React no mesmo painel: se `/dags/:dagId` está
+portado mas `/dags/:dagId/calendar` não, o único fallback limpo é uma carga de página inteira na
+rota React, que traz o próprio shell (`docs/research/ui-route-inventory.md`, traps 2, 6 e 7). Duas
+SPAs nas mesmas URLs ficam "grudadas" no documento: navegação interna continua na UI atual até um
+full load.
+Decision: migrar família de rotas por família de rotas; uma unit de rota é o shell + todas as tabs
+navegáveis da família. Rota ou tab ainda não portada cai no React com full page load. Um manifesto
+de ownership decide "Dioxus ou React" por prefixo de URL, e o enum `Route` do Dioxus é a lista de
+rotas portadas. Nenhuma rota catch-all do Dioxus.
+Consequences: não existe shell meio portado; a família só entra no manifesto quando todas as tabs
+navegáveis estão portadas ou o fallback de página inteira é aceito; a taxa de fallback (ADR-117)
+conta cada full load; links entre UIs usam `<a href>`, não `Link` do Dioxus; a ordem das ondas está
+no `MAP.md`.
+
+## ADR-110: Compatibilidade de plugins com uma ilha React permanente
+
+Status: accepted (2026-12-04)
+Context: `react_apps` são bundles que esperam `globalThis.React`, `ReactDOM`, `ReactJSXRuntime`,
+`ReactRouterDOM`, `ChakraUI` e `EmotionReact` publicados pelo host e renderizam componentes React
+com props do host; os destinos são `base`, `dashboard`, `dag_overview`, `task_overview`, `nav`,
+`dag`, `dag_run`, `task`, `task_instance` e `asset`. `ui_actions` também executa React, e
+`external_views` são iframes. Páginas de plugin inteiras e apps FastAPI de plugin podem ficar no
+fallback React sem código novo; slots inline e actions React não
+(`docs/research/ui-plugins-and-ui-switch.md`, `docs/research/ui-route-inventory.md` trap 11).
+Decision: páginas de plugin inteiras continuam no React pelo fallback; `react_apps` inline e
+actions de plugin React rodam numa ilha React 19 + Chakra 3 carregada sob demanda — o único JS
+permanente da UI Rust. A ilha nunca renderiza no SSR e recebe o contexto como props serializadas.
+A suíte de paridade de plugins é o HITL Review mais um plugin de teste do próprio repositório que
+exercita todos os tipos de extensão.
+Consequences: o JS permanente fica restrito a `airflow-ui-plugins` e só carrega quando há plugin;
+o resto da UI continua sem JS de framework; o plugin de teste passa a ser fixture versionada; CSP
+e origem das actions seguem as regras do host.
+
+## ADR-111: Rust puro; interop JS só temporário; widgets pesados em Rust
+
+Status: accepted (2026-12-04)
+Context: a UI React carrega Monaco (101,7 MB descompactado), Mermaid (5,5 MB), elkjs (1,6 MB),
+React Flow, Chart.js, KaTeX, parser SQL em WASM e `html-to-image`; o Graph é o único port grande,
+os quatro gráficos são barras simples, o Code é somente leitura + diff e JSON é texto validado. O
+`elk-layout` 0.12.4 é um port Rust compatível com o JSON do elkjs 0.12.1, sob EPL-2.0; `merman`
+renderiza Mermaid para SVG; `syntect` + `similar` cobrem o viewer read-only
+(`docs/research/ui-heavy-widgets.md`).
+Decision: Rust puro sempre; interop JS apenas temporário se o caminho Rust ficar grande demais, e
+removido logo depois. Concretamente: graph com `elk-layout` (EPL-2.0, a adicionar ao `NOTICE`),
+layout calculado no servidor e cacheado por versão da DAG; code viewer Rust somente leitura (line
+numbers, wrap, copiar, busca do browser; sem folding); edição de JSON em `textarea` + validação;
+Mermaid via `merman` (mesmo tipo de diagrama, não pixel-idêntico); export do graph em SVG em vez de
+PNG (sem `html-to-image`). Zero JS fora da ilha de plugin do ADR-110.
+Consequences: o `NOTICE` precisa ser atualizado quando `elk-layout` entrar — ainda não entrou, então
+o arquivo não muda agora; layout no servidor custa CPU e exige cache por versão da DAG; o viewer de
+código perde folding e o find widget do Monaco; Mermaid tem gate visual por tipo de diagrama; o
+download de PNG deixa de existir (SVG no lugar), uma diferença deliberada do upstream.
+
+## ADR-112: i18n com os 21 locales do upstream, resolver i18next e ICU4X
+
+Status: accepted (2026-12-04)
+Context: a UI tem 21 locales × 10 namespaces (210 arquivos JSON, ~1,7 MB) com categorias de plural
+`_zero/_one/_two/_few/_many/_other`, referências `$t(namespace:key)`, `{{count, number}}`, RTL e
+namespaces `dag`/`tasks` carregados sob demanda. Converter para Fluent/ICU mudaria as strings; o
+runtime precisa aceitar os arquivos como estão (`docs/research/ui-dioxus-fullstack.md` §7,
+`docs/research/ui-heavy-widgets.md` §5.7).
+Decision: ler os arquivos i18next JSON do upstream com um resolvedor pequeno compatível com
+i18next (chaves aninhadas, `$t`, sufixos de plural, interpolação) e usar ICU4X para plural e
+formatação de número. Os 21 locales são suportados.
+Consequences: os JSON do upstream entram sem conversão e a atribuição Apache-2.0 acompanha; o
+resolvedor tem teste contra os arquivos reais; o locale do SSR vem de cookie + `Accept-Language`
+(ADR-119); RTL entra junto com o CSS lógico.
+
+## ADR-113: Comportamento congelado no 3.4.0, upgrade vira checklist
+
+Status: accepted (2026-12-04)
+Context: o comportamento alvo é o do Airflow 3.4.0 (commit
+`619a787ac81e8b7c8a9102fc78e3f0b00625d04e`), e o upstream continua mudando a UI. Sem uma regra, a
+UI Rust persegue três versões ao mesmo tempo e o gate visual perde a baseline.
+Decision: o comportamento é pinado no 3.4.0. Cada upgrade do Airflow transforma o diff da UI do
+upstream (rotas, strings, tokens, chamadas de API, testes) num checklist de atualização da UI Rust,
+executado como um pacote de PR próprio.
+Consequences: o upgrade é um diff revisável, não uma reinterpretação; a baseline visual acompanha
+a versão pinada; nenhuma mudança de comportamento do upstream entra por acidente.
+
+## ADR-114: Sem checkpoints por fase; paralelismo máximo; um PR por pacote de rota
+
+Status: accepted (2026-12-04)
+Context: o inventário fecha 20 units de fundação e 34 de rota, com lanes que só se sustentam se
+`routes.rs`, o manifesto de ownership, os arquivos compartilhados e o CSS global ficarem
+congelados no início. As units de rota têm dependências declaradas no `MAP.md`.
+Decision: não há checkpoints de aprovação por fase. O trabalho roda com até 6 frentes paralelas,
+um PR por pacote de rota com os testes de paridade do pacote, squash-merge quando verde.
+Consequences: o contrato (rotas, URL, tokens, API) é congelado antes das lanes; PR de rota que
+precisa de primitive nova abre PR pequeno no dono do kit em vez de forkar; verde é o critério de
+merge, sem gate humano por fase; o `MAP.md` é o estado.
+
+## ADR-115: Escolha da UI no setup por `[rust_ui] mode`
+
+Status: accepted (2026-12-04)
+Context: as duas UIs precisam conviver na mesma imagem durante a migração, e o deploy escolhe no
+setup. A seção precisa ser inerte para o Python do upstream, que tolera seções e chaves
+desconhecidas via `conf.get` (`docs/research/ui-plugins-and-ui-switch.md` §4).
+Decision: a escolha é em runtime, pela env `AIRFLOW__RUST_UI__MODE=react|rust` (seção `[rust_ui]`),
+com as duas UIs na mesma imagem. O default é `react` até a UI Rust cobrir todas as rotas; depois
+vira `rust`.
+Consequences: não há build-time choice nem imagem separada; `react` fica como escape hatch mesmo
+depois do flip; a config não colide com o inventário do upstream.
+
+## ADR-116: Mesmas URLs na raiz, assets em `/static/rust-ui/`, server functions em `/ui/api/`
+
+Status: accepted (2026-12-04)
+Context: a UI React do 3.4.0 roteia na raiz do deployment, derivada do `<base href>`; `/ui` é a
+entrada do shell e o namespace do BFF, não o basename do router. Um app Dioxus com
+`base_path = "ui"` serviria `/ui/dags/...`, sem paridade. O Dioxus 0.7.10 tem panic de server
+function com `base_path` e base path fixo em compile-time no release. `/assets` já é a página de
+Assets do Airflow e `/static` é dos assets do upstream; `/ui/api` não colide com rota nenhuma do
+upstream
+(`docs/research/ui-dioxus-fullstack.md` §0, traps T1/T4/T5;
+`docs/research/ui-plugins-and-ui-switch.md` §4.5).
+Decision: a UI Rust fica na raiz do deployment com as mesmas URLs da UI React; preserva as 129
+chaves de query e as 22 chaves de localStorage. Os assets do Dioxus ficam em `/static/rust-ui/`
+(não em `/assets`, que é a página de Assets) e as server functions em `/ui/api/`. O app não usa
+`base_path`; o front door despacha para o Dioxus ou para o React.
+Consequences: deep links e bookmarks continuam válidos; deploy com `[api] base_url` não-root cai no
+React (ADR-117); o modelo de query precisa aceitar chave repetida (`tags`, `teams`, `owners`,
+`advanced_search`); o harness que compara os bytes de `/ui` continua válido até uma decisão sobre
+redirect.
+
+## ADR-117: Fallback de capacidade para o React
+
+Status: accepted (2026-12-04)
+Context: a filtragem por grants por DAG (`require_all_dags`) é parte dos dados e não existe nos
+services nativos; `[api] base_url` com path quebra o base path compile-time do Dioxus 0.7; e o
+`core.multi_team` ainda não é nativo. Até esses recursos existirem na UI Rust, servir essas
+configurações nela vazaria DAGs ou quebraria links
+(`docs/research/ui-dioxus-fullstack.md` traps T6/T19,
+`docs/research/ui-plugins-and-ui-switch.md` §4.5).
+Decision: o dispatcher cai no React para: usuários com grants por DAG, `[api] base_url` não-root e
+`core.multi_team`, até cada um ser suportado nativamente. O fallback é por capability, não por
+rota.
+Consequences: o dispatcher avalia a capability por request (ou cacheia por sessão); esses casos
+entram na taxa de fallback; cada suporte nativo remove uma linha do fallback e ganha teste próprio.
+
+## ADR-118: Cada PR de página porta os endpoints `/ui/*` que usa para `airflow-api-core`
+
+Status: accepted (2026-12-04)
+Context: a UI React não é só cliente de `/api/v2`: existem 34 padrões `/ui/*` no proxy do
+api-server, 32 deles endpoints de dados ainda servidos pelo Python. `/ui/dags` devolve linhas
+enriquecidas com latest runs e contadores que `/api/v2/dags` não tem; trocar um pelo outro recria
+o N+1 que o endpoint evita. Server function que chama o fallback Python não é Rust puro
+(`docs/research/ui-route-inventory.md` §1.7, traps 20/21;
+`docs/research/ui-dioxus-fullstack.md` §3).
+Decision: cada PR de página também porta para o crate compartilhado `airflow-api-core` os endpoints
+`/ui/*` que a página usa. Server functions nunca chamam o fallback Python.
+Consequences: a página só entra verde com o BFF nativo e teste de contrato do endpoint; o
+`airflow-api-core` é a camada de aplicação compartilhada, com dono único; o fallback Python fica
+restrito a rotas ainda não portadas.
+
+## ADR-119: SSR do shell e da primeira página; cookies; middleware de refresh JWT
+
+Status: accepted (2026-12-04)
+Context: o SSR do Dioxus cria um `VirtualDom` por request, com pool inicial de 4 renderers, e não
+enxerga localStorage; locale, timezone, tema e landing page vivem lá, então o HTML do servidor
+divergiria do cliente e quebraria a hydration. Grid, graph e logs são pesados e não ganham nada no
+HTML inicial. O refresh de JWT é middleware Python
+(`docs/research/ui-dioxus-fullstack.md` §1.4, traps T12/T13/T14/T25;
+`docs/research/ui-visual-parity.md` §4.8).
+Decision: SSR do shell e da primeira página das listas; grid, graph e logs carregam depois da
+hydration. Idioma, timezone e tema são espelhados em cookies (as mesmas chaves de localStorage são
+mantidas). O middleware de refresh de JWT é portado para o Rust.
+Consequences: sem flash de locale/timezone/tema e sem mismatch de hydration nesses valores; as
+superfícies pesadas ficam client-only; a sessão da UI Rust tem a mesma janela de refresh da React;
+cookies novos entram no contrato de auth e no harness.
+
+## ADR-120: Cores de estado iguais ao upstream; `theme.tokens`/`theme.globalCss` confiáveis
+
+Status: accepted (2026-12-04)
+Context: o tema do 3.4.0 define 16 tokens semânticos de estado (mais `brand`, `danger`, `info`,
+`warning`, `error`) em oklch; os badges `solid` 600 sobre branco falham WCAG AA, uma questão
+conhecida do upstream. O deploy pode passar um `Theme` com `tokens` e `globalCss` pelo config
+(`docs/research/ui-visual-parity.md` §1, §2.3, §5.7 e §8).
+Decision: copiar as cores de estado do upstream exatamente, inclusive onde falham WCAG AA (a
+questão é do upstream). Honrar `theme.tokens` e `theme.globalCss` como input confiável de admin.
+Consequences: o gate visual compara contra as cores originais; corrigir contraste é decisão
+separada que muda a baseline; `globalCss` é executado como o admin escreveu, sem sanitização — o
+limite de confiança é o admin do deployment.
+
+## ADR-121: CSS puro com variáveis dos tokens; `dioxus-primitives`; `chrono`; build pinado
+
+Status: accepted (2026-12-04)
+Context: o tema Chakra 3.37.0 + `theme.ts` do 3.4.0 emite 557 variáveis base e 303 semânticas por
+modo; as recipes não são os defaults do Chakra (Button/IconButton `sm` 36 px, Table `sm`, Dialog
+`xl`). `dioxus-primitives` cobre comportamento acessível (dialog, menu, popover, tooltip, select,
+checkbox, switch, tabs, toast, calendar) sem estilo. O `dx` baixa wasm-bindgen/wasm-opt em build
+time, o que não é hermético. O workspace já tem `chrono`/`chrono-tz`
+(`docs/research/ui-visual-parity.md` §1.1, §3.5, §4.2-4.4; `docs/research/ui-heavy-widgets.md` §5.4,
+trap T11 de `ui-dioxus-fullstack.md`).
+Decision: CSS puro com variáveis geradas a partir dos tokens do Chakra (sem Tailwind, sem Node no
+build do app); `dioxus-primitives` para foco/teclado/ARIA; `chrono` para datas; `dx`,
+wasm-bindgen e wasm-opt pinados, com build reproduzível.
+Consequences: `tokens.css` é gerado uma vez e versionado (o gerador não entra no build); as recipes
+são CSS, não um motor de props do Chakra; ícones viram sprite SVG versionado, não crate genérico;
+o Docker fixa as versões das ferramentas e não baixa nada em tempo de build.
+
+## ADR-122: Gate de aceitação por rota com fixture mode e diff visual
+
+Status: accepted (2026-12-04)
+Context: tempo relativo, duração, ordenação, auto-refresh e dados de gráfico se movem, então uma
+screenshot contra um Airflow vivo não é comparável. O upstream tem 26 specs Playwright e 185
+`data-testid`; a pesquisa recomenda fixture API, relógio congelado, ≤0,1% de pixels e diff de
+estilo computado (`docs/research/ui-visual-parity.md` §5;
+`docs/research/ui-dioxus-fullstack.md` §6; `docs/research/ui-route-inventory.md` trap 23).
+Decision: cada rota tem gate de aceitação sobre dados fixos servidos pelo modo `--ui-fixtures` do
+api-server: a suíte Playwright adaptada do upstream verde no deployment misto, ≤0,1% de diferença de
+pixels e checagem de estilos computados.
+Consequences: o `--ui-fixtures` é um modo suportado do api-server e uma fixture versionada; as duas
+UIs são fotografadas contra o mesmo dataset e o mesmo relógio; acima do limite exige revisão
+manual registrada no PR; a suíte original é o contrato de test IDs.
+
+## ADR-123: Primeira página Pools; ondas de migração
+
+Status: accepted (2026-12-04)
+Context: Pools usa endpoints `/api/v2` já nativos, é uma página pequena (626 LOC) e exercita SSR,
+hydration, auth, CSRF, build, Docker e Playwright sem depender do BFF `/ui/*` nem do Grid. O
+`DetailsLayout` é o gate de ~10 units de detalhe
+(`docs/research/ui-route-inventory.md` §5.2, §7.3, §12;
+`docs/research/ui-dioxus-fullstack.md` §9.6).
+Decision: a primeira página ponta a ponta é Pools. Depois, a Wave 1 (listas e admin) roda em
+paralelo com o shell de detalhe + Grid + Graph; a Wave 2 (famílias de detalhe) vem depois. As
+ondas e lanes estão no `MAP.md`.
+Consequences: Pools fecha o caminho de ponta a ponta antes do volume; a Wave 1 entrega uso diário
+sem tocar no Grid; a Wave 2 só começa com FND-09/10/11 verdes; a ordem é estado do `MAP.md`, não
+checkpoint.
