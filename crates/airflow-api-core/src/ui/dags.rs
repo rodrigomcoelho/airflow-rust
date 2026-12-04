@@ -1123,9 +1123,7 @@ pub async fn timetable_types(
         where_sql.push_str(&format!(" and ({piece})"));
     }
 
-    let count_sql = format!(
-        "select count(distinct dag.timetable_type) from dag {where_sql}"
-    );
+    let count_sql = format!("select count(distinct dag.timetable_type) from dag {where_sql}");
     let total_entries: i64 =
         bind_all_scalar(sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql)), &binds)
             .fetch_one(pool)
@@ -1146,11 +1144,7 @@ pub async fn timetable_types(
             Bind::Bool(value) => statement.bind(value),
         };
     }
-    let rows: Vec<String> = statement
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
+    let rows: Vec<String> = statement.bind(limit).bind(offset).fetch_all(pool).await?;
 
     Ok(DagTimetableTypeCollection {
         total_entries,
