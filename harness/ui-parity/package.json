@@ -1,0 +1,21 @@
+{
+  "name": "airflow-ui-parity",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Airflow 3.4.0 React vs Rust UI parity harness (fixtures + Playwright)",
+  "scripts": {
+    "test": "playwright test",
+    "test:unit": "node --experimental-strip-types --test tests/unit/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "capture:react": "playwright test tests/react-baseline.spec.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "24.10.1",
+    "@types/pngjs": "6.0.5",
+    "pixelmatch": "7.1.0",
+    "pngjs": "7.0.0",
+    "typescript": "5.9.3"
+  }
+}
