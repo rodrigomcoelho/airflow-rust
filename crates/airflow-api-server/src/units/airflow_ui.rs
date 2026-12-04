@@ -281,7 +281,9 @@ async fn render(router: &axum::Router, req: Request) -> Response {
 /// - a non-root `[api] base_url` needs a runtime base path Dioxus 0.7 does not have;
 /// - `core.multi_team` changes visibility in ways the native pages do not implement yet;
 /// - a user without the global `DAGs` read has per-Dag grants, and native lists would leak or
-///   omit rows until the filtering is ported.
+///   omit rows until the filtering is ported. This check is applied to every owned page while the
+///   manifest is empty; the unit that owns a non-DAG page can narrow it to the DAG-scoped
+///   families if that page's native authorization is already exact.
 fn environment_supported(base_path: &str, multi_team: bool) -> bool {
     base_path == "/" && !multi_team
 }
