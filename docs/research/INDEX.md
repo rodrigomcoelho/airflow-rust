@@ -10,6 +10,19 @@ ou URL. Nada de memória do Airflow 2.x. Um tópico só bloqueia as units que de
 Nada foi pesquisado ainda: o research começa depois da revisão de design, porque a escolha de
 crates depende das respostas (ADR-015 é `proposed`).
 
+## UI Dioxus — entregue 2026-12-04 (inglês)
+
+Plano em `MAP.md` seção **UI Dioxus** e ADR-107…123.
+
+| arquivo | pergunta |
+|---|---|
+| `ui-dioxus-fullstack.md` | como montar Dioxus 0.7 fullstack no front door axum, SSR/hydration, server functions, i18n e auth |
+| `ui-heavy-widgets.md` | opções Rust puro para graph, charts, Monaco, Markdown/Mermaid, logs, datas e as libs pequenas |
+| `ui-plugins-and-ui-switch.md` | contrato dos plugins React/FAB e o switch `[rust_ui] mode = react\|rust` |
+| `ui-route-inventory.md` | as 67 entradas de rota, 129 query keys, 22 localStorage keys, as 20 units de fundação e 34 de rota |
+| `ui-visual-parity.md` | tema Chakra 3.37.0, recipes, primitives, acessibilidade e o método de regressão visual |
+| `ui-token-tables.md` | os valores dos tokens (cores, spacing, radii, tipografia, breakpoints) |
+
 ## P0 — bloqueiam a fase 3/4 (leitura e escrita)
 
 | slug | pergunta | fonte primária a ler |
