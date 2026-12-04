@@ -25,6 +25,27 @@
  * (padding-inline, inset-inline) keep the sheet RTL-ready.
  */
 
+/* Chakra's reset is global; these roots keep their measured boxes even when a
+ * consumer only loads this sheet. */
+.airflow-button,
+.airflow-badge,
+.airflow-alert,
+.airflow-actionbar-content,
+.airflow-actionbar-selection,
+.airflow-actionbar-close,
+.airflow-toast,
+.airflow-toast-close,
+.airflow-tooltip,
+.airflow-dialog,
+.airflow-dialog-overlay,
+.airflow-dialog-header,
+.airflow-dialog-body,
+.airflow-dialog-footer,
+.airflow-dialog-close,
+.airflow-truncated-text {
+  box-sizing: border-box;
+}
+
 .airflow-icon {
   display: inline-block;
   flex-shrink: 0;
@@ -120,12 +141,54 @@
   gap: var(--chakra-spacing-3);
 }
 
-.airflow-button .airflow-icon {
+.airflow-button /* Chakra's reset is global; these roots keep their measured boxes even when a
+ * consumer only loads this sheet. */
+.airflow-button,
+.airflow-badge,
+.airflow-alert,
+.airflow-actionbar-content,
+.airflow-actionbar-selection,
+.airflow-actionbar-close,
+.airflow-toast,
+.airflow-toast-close,
+.airflow-tooltip,
+.airflow-dialog,
+.airflow-dialog-overlay,
+.airflow-dialog-header,
+.airflow-dialog-body,
+.airflow-dialog-footer,
+.airflow-dialog-close,
+.airflow-truncated-text {
+  box-sizing: border-box;
+}
+
+.airflow-icon {
   width: var(--chakra-sizes-4);
   height: var(--chakra-sizes-4);
 }
 
-.airflow-button--lg .airflow-icon {
+.airflow-button--lg /* Chakra's reset is global; these roots keep their measured boxes even when a
+ * consumer only loads this sheet. */
+.airflow-button,
+.airflow-badge,
+.airflow-alert,
+.airflow-actionbar-content,
+.airflow-actionbar-selection,
+.airflow-actionbar-close,
+.airflow-toast,
+.airflow-toast-close,
+.airflow-tooltip,
+.airflow-dialog,
+.airflow-dialog-overlay,
+.airflow-dialog-header,
+.airflow-dialog-body,
+.airflow-dialog-footer,
+.airflow-dialog-close,
+.airflow-truncated-text {
+  box-sizing: border-box;
+}
+
+.airflow-icon {
   width: var(--chakra-sizes-5);
   height: var(--chakra-sizes-5);
 }
@@ -690,7 +753,28 @@
   color: var(--chakra-colors-fg);
 }
 
-.airflow-dialog-close .airflow-icon {
+.airflow-dialog-close /* Chakra's reset is global; these roots keep their measured boxes even when a
+ * consumer only loads this sheet. */
+.airflow-button,
+.airflow-badge,
+.airflow-alert,
+.airflow-actionbar-content,
+.airflow-actionbar-selection,
+.airflow-actionbar-close,
+.airflow-toast,
+.airflow-toast-close,
+.airflow-tooltip,
+.airflow-dialog,
+.airflow-dialog-overlay,
+.airflow-dialog-header,
+.airflow-dialog-body,
+.airflow-dialog-footer,
+.airflow-dialog-close,
+.airflow-truncated-text {
+  box-sizing: border-box;
+}
+
+.airflow-icon {
   width: var(--chakra-sizes-4);
   height: var(--chakra-sizes-4);
 }

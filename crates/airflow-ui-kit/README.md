@@ -32,10 +32,10 @@ rsx! {
 }
 ```
 
-The shell owns the Chakra global reset. Include at least
-`*, *::before, *::after { box-sizing: border-box; }` and `body { margin: 0; }`,
-set `color-scheme` from the theme class, and render `<html class="dark">` before
-first paint so overlays inherit the dark tokens.
+The token sheet sets the base `html` surface and `color-scheme`, and each
+component root sets `box-sizing: border-box`. The shell still owns the rest of
+the Chakra reset (`body { margin: 0; }`, list/form resets) and must render
+`<html class="dark">` before first paint so overlays inherit the dark tokens.
 
 `ThemeOverrides::tokens_css` and `global_css` are the hooks for the trusted
 `theme.tokens` / `theme.globalCss` values of `GET /ui/config`. Serialize the
