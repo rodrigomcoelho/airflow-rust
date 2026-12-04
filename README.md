@@ -8,8 +8,9 @@ The repository implements the stack defined by the Apache Airflow 3.4.0 quicksta
 api-server (API v2, UI and `/execution/`), CLI, PostgreSQL schema, authentication, scheduler,
 dag-processor, worker and triggerer. Every long-running service is a Rust binary. **DAGs and tasks
 stay in Python**: DAG parsing and task execution run on the CPython of the 3.4.0 image, which
-remains part of the stack. The image is published at `ghcr.io/rodrigomcoelho/airflow-rust` (`latest`
-and `3.4.0`, linux/amd64 and linux/arm64).
+remains part of the stack. Releases use the project's own SemVer (see
+[Versions and releases](#versions-and-releases)); images are published at
+`ghcr.io/rodrigomcoelho/airflow-rust` for linux/amd64 and linux/arm64.
 
 ## Status
 
@@ -52,7 +53,7 @@ source only if you want a modified image (see [Build from source](#build-from-so
 ### Fetch the compose file
 
 ```bash
-curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/main/docker-compose.yaml'
+curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.1.0/docker-compose.yaml' # x-release-please-version
 ```
 
 The file is saved as `docker-compose.yaml` so the `docker compose` commands below find it without
@@ -72,7 +73,7 @@ _AIRFLOW_WWW_USER_USERNAME=airflow
 _AIRFLOW_WWW_USER_PASSWORD=airflow
 EOF
 
-curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/main/dags/canary.py'
+curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.1.0/dags/canary.py' # x-release-please-version
 ```
 
 `AIRFLOW_UID` owns the bind-mounted directories; on macOS set it to `50000` if you see file
@@ -81,8 +82,9 @@ ownership warnings. `FERNET_KEY` encrypts variables and connections at rest, and
 first parse to the DAGs in `dags/` (the stack default is `true`). The last `curl` puts the example
 DAG used below in `dags/`.
 
-The compose file defaults to the published `latest` image. To pin the version, add
-`AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:3.4.0` to `.env`.
+The compose file comes from the latest tagged release and defaults to that release's image. To run
+another release, add `AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:X.Y.Z` to `.env`; the
+[Versions and releases](#versions-and-releases) section lists the tags.
 
 ### Initialize the database
 
@@ -149,6 +151,54 @@ scratch.
 
 The commands above are the same sequence as [`scripts/quickstart.sh`](scripts/quickstart.sh);
 `.github/workflows/quickstart.yml` runs that script in a fresh directory on every change.
+
+## Versions and releases
+
+rust-airflow uses its own [Semantic Versioning](https://semver.org/), starting at `0.1.0`. The
+Apache Airflow version is compatibility metadata, not the project version: `airflow version` and
+`GET /api/v2/version` keep reporting `3.4.0` for parity, and the same value is in the
+`io.github.rodrigomcoelho.airflow-rust.airflow-version` image label.
+
+| rust-airflow | Apache Airflow | Status |
+| --- | --- | --- |
+| `0.1.x` | `3.4.0` | supported |
+
+Images are published for linux/amd64 and linux/arm64 under
+`ghcr.io/rodrigomcoelho/airflow-rust`:
+
+| Tag | Meaning |
+| --- | --- |
+| `latest` | newest stable release; moves only on a stable release |
+| `X.Y.Z` | exact stable release, pinned |
+| `X.Y` | newest patch of a minor line |
+| `X` | newest release of a major line, from `1.0.0` on |
+| `X.Y.Z-rc.N` | release candidate for testing; never `latest` |
+| `main` | development build of the main branch |
+| `sha-<short>` | development build of one commit |
+
+Release candidates are announced as GitHub pre-releases with a compose file pinned to the RC image
+and `SHA256SUMS`. Test one in a directory with the `.env` from the quick start:
+
+```bash
+curl -Lfo docker-compose.yaml \
+  https://github.com/rodrigomcoelho/airflow-rust/releases/download/v0.1.0-rc.1/docker-compose.yaml
+docker compose up airflow-init
+docker compose up -d
+```
+
+To reuse an existing compose file, set
+`AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:0.1.0-rc.1` instead.
+
+Every RC image is signed with cosign keyless (GitHub OIDC) and carries SBOM and provenance
+attestations from the native build. Verify the signature before running a release:
+
+```bash
+cosign verify ghcr.io/rodrigomcoelho/airflow-rust:0.1.0 \
+  --certificate-identity https://github.com/rodrigomcoelho/airflow-rust/.github/workflows/release-candidate.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The process, the promotion check and the maintainer steps are in [`RELEASING.md`](RELEASING.md).
 
 ## Build from source
 
@@ -235,7 +285,7 @@ overlays. `docker-compose.yaml` is the one users run.
 
 ### `docker-compose.yaml`
 
-The Rust stack, pulled from `ghcr.io/rodrigomcoelho/airflow-rust:latest` by default. Same services,
+The Rust stack, with the image tag pinned to the release that ships the file. Same services,
 ports, volumes and Airflow environment as the reference, with equivalent healthchecks; every
 long-running service is a Rust binary and Python stays for DAG parsing, task execution and the
 one-time `airflow.cfg` seed. This is the stack users run:

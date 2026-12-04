@@ -1,0 +1,41 @@
+{
+  "bootstrap-sha": "fd3e09e883c0bd66e0dc7463e0f6f1872c90a815",
+  "include-component-in-tag": false,
+  "pull-request-title-pattern": "chore: release ${version}",
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "package-name": "rust-airflow",
+      "initial-version": "0.1.0",
+      "bump-minor-pre-major": true,
+      "changelog-path": "CHANGELOG.md",
+      "changelog-sections": [
+        { "type": "feat", "section": "Features" },
+        { "type": "fix", "section": "Bug Fixes" },
+        { "type": "perf", "section": "Performance Improvements" },
+        { "type": "refactor", "section": "Refactors" },
+        { "type": "docs", "section": "Documentation" },
+        { "type": "ci", "section": "CI/CD" },
+        { "type": "chore", "section": "Dependencies" },
+        { "type": "test", "section": "Tests", "hidden": true },
+        { "type": "style", "section": "Styles", "hidden": true },
+        { "type": "build", "section": "Build System", "hidden": true }
+      ],
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "Cargo.toml",
+          "jsonpath": "$.workspace.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value.indexOf('airflow-') === 0)].version"
+        },
+        { "type": "generic", "path": "README.md" },
+        { "type": "generic", "path": "README.pt-BR.md" },
+        { "type": "generic", "path": "docker-compose.yaml" }
+      ]
+    }
+  }
+}

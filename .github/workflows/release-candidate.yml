@@ -1,0 +1,256 @@
+name: Release candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      rc:
+        description: RC number (leave empty to use the next free one)
+        required: false
+        type: number
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-flow
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve the release PR and the RC number
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.rc.outputs.version }}
+      rc: ${{ steps.rc.outputs.rc }}
+      tag: ${{ steps.rc.outputs.tag }}
+      sha: ${{ steps.rc.outputs.sha }}
+      pr: ${{ steps.rc.outputs.pr }}
+    steps:
+      - name: Find the open release PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
+            --label 'autorelease: pending' --limit 10 \
+            --json number,headRefOid,baseRefName)
+          count=$(jq length <<< "$prs")
+          if [ "$count" -ne 1 ]; then
+            echo "::error::expected exactly one open release PR (label autorelease: pending), found $count; wait for release-please to open it"
+            exit 1
+          fi
+          if [ "$(jq -r '.[0].baseRefName' <<< "$prs")" != "main" ]; then
+            echo "::error::the release PR does not target main"
+            exit 1
+          fi
+          echo "number=$(jq -r '.[0].number' <<< "$prs")" >> "$GITHUB_OUTPUT"
+          echo "sha=$(jq -r '.[0].headRefOid' <<< "$prs")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.pr.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Resolve the version and the next RC
+        id: rc
+        env:
+          INPUT_RC: ${{ inputs.rc }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::cannot read a stable version from Cargo.toml (got '$version')"
+            exit 1
+          fi
+          if [ "$(tr -d '[:space:]' < version.txt)" != "$version" ]; then
+            echo "::error::version.txt and Cargo.toml disagree; the release PR is inconsistent"
+            exit 1
+          fi
+
+          git fetch --tags --force origin
+          if [ -n "${INPUT_RC:-}" ]; then
+            n="$INPUT_RC"
+          else
+            last=$(git tag --list "v${version}-rc.*" | sed 's/.*-rc\.//' | sort -n | tail -1)
+            n=$(( ${last:-0} + 1 ))
+          fi
+          tag="v${version}-rc.${n}"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::$tag already exists; leave the RC number empty or choose another one"
+            exit 1
+          fi
+
+          {
+            echo "version=$version"
+            echo "rc=$n"
+            echo "tag=$tag"
+            echo "sha=$(git rev-parse HEAD)"
+            echo "pr=$PR_NUMBER"
+          } >> "$GITHUB_OUTPUT"
+
+  image:
+    name: Build the RC image
+    needs: prepare
+    uses: ./.github/workflows/image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+      tags: ${{ needs.prepare.outputs.version }}-rc.${{ needs.prepare.outputs.rc }}
+      version: ${{ needs.prepare.outputs.version }}
+
+  sign:
+    name: Sign the RC manifest
+    needs: [prepare, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sign and verify the manifest
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+          IMAGE: ghcr.io/rodrigomcoelho/airflow-rust
+        run: |
+          set -euo pipefail
+          [ -n "$DIGEST" ] || { echo "::error::the image build did not publish a digest"; exit 1; }
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release-candidate.yml@${GITHUB_REF}"
+          cosign sign --yes "$IMAGE@$DIGEST"
+          cosign verify "$IMAGE@$DIGEST" \
+            --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+  quickstart:
+    name: Test the RC image
+    needs: [prepare, image]
+    uses: ./.github/workflows/quickstart.yml
+    permissions:
+      contents: read
+    with:
+      image: ghcr.io/rodrigomcoelho/airflow-rust:${{ needs.prepare.outputs.version }}-rc.${{ needs.prepare.outputs.rc }}
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  release:
+    name: Publish the RC pre-release
+    needs: [prepare, image, sign, quickstart]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Build the release assets
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RC: ${{ needs.prepare.outputs.rc }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sed -E "s#(ghcr\.io/rodrigomcoelho/airflow-rust):[0-9A-Za-z._-]+#\1:${VERSION}-rc.${RC}#" \
+            docker-compose.yaml > out/docker-compose.yaml
+          grep -q "airflow-rust:${VERSION}-rc.${RC}" out/docker-compose.yaml
+          (cd out && sha256sum docker-compose.yaml > SHA256SUMS)
+
+          awk -v version="$VERSION" '
+            index($0, "## ") == 1 {
+              if (found) exit
+              if (index($0, "## " version " ") == 1 || index($0, "## [" version "]") == 1) {
+                found=1
+                next
+              }
+            }
+            found { print }
+          ' CHANGELOG.md > out/changelog.md
+          [ -s out/changelog.md ] || { echo "::error::CHANGELOG.md has no section for $VERSION"; exit 1; }
+
+          cat > out/notes-head.md <<'EOF'
+          Release candidate `__GIT_TAG__` of rust-airflow `__VERSION__`.
+
+          Apache Airflow compatibility: `3.4.0`.
+          Quick start and browser smoke: passed on linux/amd64 and linux/arm64.
+
+          EOF
+          cat > out/notes-tail.md <<'EOF'
+
+          Test the candidate:
+
+          ```bash
+          docker pull ghcr.io/rodrigomcoelho/airflow-rust:__IMAGE_TAG__
+          ```
+
+          Verify the signature (cosign keyless, GitHub OIDC):
+
+          ```bash
+          cosign verify ghcr.io/rodrigomcoelho/airflow-rust:__IMAGE_TAG__ \
+            --certificate-identity https://github.com/rodrigomcoelho/airflow-rust/.github/workflows/release-candidate.yml@refs/heads/main \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          ```
+
+          <!-- rust-airflow:quickstart-passed version=__IMAGE_TAG__ -->
+          EOF
+          image_tag="${VERSION}-rc.${RC}"
+          sed -i "s/__GIT_TAG__/${TAG}/g; s/__IMAGE_TAG__/${image_tag}/g; s/__VERSION__/${VERSION}/g" \
+            out/notes-head.md out/notes-tail.md
+          cat out/notes-head.md out/changelog.md out/notes-tail.md > out/release-notes.md
+
+      - name: Create the tag and the pre-release
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RC: ${{ needs.prepare.outputs.rc }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')
+            if [ "$existing" != "$SHA" ]; then
+              echo "::error::$TAG points to $existing, expected $SHA"
+              exit 1
+            fi
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/docker-compose.yaml out/SHA256SUMS --clobber
+            gh release edit "$TAG" --notes-file out/release-notes.md --prerelease
+          else
+            gh release create "$TAG" out/docker-compose.yaml out/SHA256SUMS \
+              --verify-tag --prerelease --title "rust-airflow $TAG" \
+              --notes-file out/release-notes.md
+          fi
+
+          {
+            echo "### Release candidate $TAG"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Version | \`$VERSION\` |"
+            echo "| Image tag | \`${VERSION}-rc.${RC}\` |"
+            echo "| Digest | \`${{ needs.image.outputs.digest }}\` |"
+            echo "| Release PR | #${{ needs.prepare.outputs.pr }} |"
+            echo "| Apache Airflow | \`3.4.0\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

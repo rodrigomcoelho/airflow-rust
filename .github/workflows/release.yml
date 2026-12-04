@@ -1,0 +1,179 @@
+name: Promote the release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Stable release tag to promote (vX.Y.Z)
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable release tag to promote (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-flow
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote ${{ inputs.tag }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      IMAGE: ghcr.io/rodrigomcoelho/airflow-rust
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Check the RC tree and the RC quickstart run
+        id: check
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$TAG is not a stable vX.Y.Z tag"
+            exit 1
+          fi
+          version="${TAG#v}"
+
+          git fetch --tags --force origin
+          git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null || {
+            echo "::error::tag $TAG does not exist"
+            exit 1
+          }
+          release_tree=$(git rev-parse "$TAG^{tree}")
+
+          rc_tag=$(git tag --list "v${version}-rc.*" | sort -V | tail -1)
+          if [ -z "$rc_tag" ]; then
+            echo "::error::$TAG has no release candidate; cut one with the Release candidate workflow first"
+            exit 1
+          fi
+          rc_tree=$(git rev-parse "$rc_tag^{tree}")
+          if [ "$release_tree" != "$rc_tree" ]; then
+            echo "::error::tree mismatch between $TAG and $rc_tag: main moved or the release PR changed after the RC"
+            echo "release tree:   $release_tree"
+            echo "candidate tree: $rc_tree"
+            echo "Cut a new release candidate from the current release PR and let its quickstart pass before merging."
+            exit 1
+          fi
+
+          gh release view "$rc_tag" --json isPrerelease,body > /tmp/rc.json
+          if [ "$(jq -r '.isPrerelease' /tmp/rc.json)" != "true" ]; then
+            echo "::error::$rc_tag is not a pre-release"
+            exit 1
+          fi
+          if ! grep -Fq "rust-airflow:quickstart-passed version=${version}-rc." < <(jq -r '.body' /tmp/rc.json); then
+            echo "::error::$rc_tag has no record of a passing quickstart run"
+            exit 1
+          fi
+
+          digest=$(docker buildx imagetools inspect "$IMAGE:${rc_tag#v}" --format '{{json .Manifest}}' | jq -r '.digest')
+          [ -n "$digest" ] && [ "$digest" != "null" ] || {
+            echo "::error::cannot resolve the manifest for $rc_tag"
+            exit 1
+          }
+          {
+            echo "version=$version"
+            echo "rc_tag=$rc_tag"
+            echo "digest=$digest"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Require a valid signature
+        env:
+          DIGEST: ${{ steps.check.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign verify "$IMAGE@$DIGEST" \
+            --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release-candidate.yml@refs/heads/main$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+      - name: Promote the manifest
+        env:
+          DIGEST: ${{ steps.check.outputs.digest }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          major="${VERSION%%.*}"
+          minor="${VERSION#*.}"
+          minor="${minor%%.*}"
+
+          latest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          tags=(-t "$IMAGE:$VERSION" -t "$IMAGE:$major.$minor")
+          if [ "$major" -ge 1 ] && [ "$TAG" = "$latest" ]; then
+            tags+=(-t "$IMAGE:$major")
+          fi
+          if [ "$TAG" = "$latest" ]; then
+            tags+=(-t "$IMAGE:latest")
+          fi
+
+          # A single manifest-list source is copied byte for byte, so every new
+          # tag keeps DIGEST and with it the cosign signature and the
+          # SBOM/provenance attestations. The loop below proves the digest.
+          docker buildx imagetools create "${tags[@]}" "$IMAGE@$DIGEST"
+
+          promoted=("$VERSION" "$major.$minor")
+          [ "$major" -ge 1 ] && [ "$TAG" = "$latest" ] && promoted+=("$major")
+          [ "$TAG" = "$latest" ] && promoted+=("latest")
+          for tag in "${promoted[@]}"; do
+            got=$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{json .Manifest}}' | jq -r '.digest')
+            if [ "$got" != "$DIGEST" ]; then
+              echo "::error::$tag resolves to $got, expected $DIGEST"
+              exit 1
+            fi
+          done
+
+      - name: Publish the release assets
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          git show "$TAG:docker-compose.yaml" \
+            | sed -E "s#(ghcr\.io/rodrigomcoelho/airflow-rust):[0-9A-Za-z._-]+#\1:${VERSION}#" \
+            > out/docker-compose.yaml
+          grep -q "airflow-rust:${VERSION}" out/docker-compose.yaml
+          (cd out && sha256sum docker-compose.yaml > SHA256SUMS)
+          gh release upload "$TAG" out/docker-compose.yaml out/SHA256SUMS --clobber
+
+          body=$(gh release view "$TAG" --json body --jq .body)
+          if ! grep -Fq 'Apache Airflow compatibility: 3.4.0' <<< "$body"; then
+            {
+              printf '%s\n\n' "$body"
+              printf 'Apache Airflow compatibility: 3.4.0.\n\n'
+              printf 'Container image: ghcr.io/rodrigomcoelho/airflow-rust:%s.\n' "$VERSION"
+            } > out/body.md
+            gh release edit "$TAG" --notes-file out/body.md
+          fi
+
+          {
+            echo "### Promoted $TAG"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Version | \`$VERSION\` |"
+            echo "| RC source | \`${{ steps.check.outputs.rc_tag }}\` |"
+            echo "| Digest | \`${{ steps.check.outputs.digest }}\` |"
+            echo "| Apache Airflow | \`3.4.0\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

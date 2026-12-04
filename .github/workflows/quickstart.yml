@@ -5,9 +5,25 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      image:
+        description: Published image to test; empty builds the image from source
+        type: string
+        required: false
+        default: ""
+      ref:
+        description: Commit whose docker-compose.yaml is tested
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
+
+concurrency:
+  group: quickstart-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   quickstart:
@@ -24,11 +40,29 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    env:
-      AIRFLOW_IMAGE_NAME: rust-airflow:quickstart
-      QUICKSTART_COMPOSE_URL: https://raw.githubusercontent.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}/${{ github.event.pull_request.head.sha || github.sha }}/docker-compose.yaml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Resolve the compose URL
+        id: compose
+        env:
+          IMAGE: ${{ inputs.image }}
+          INPUT_REF: ${{ inputs.ref }}
+          PR_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "$IMAGE" ]; then
+            repo="$GITHUB_REPOSITORY"
+            ref="$INPUT_REF"
+          else
+            repo="${PR_REPO:-$GITHUB_REPOSITORY}"
+            ref="${PR_SHA:-$GITHUB_SHA}"
+          fi
+          [ -n "$ref" ] || { echo "::error::no commit to test"; exit 1; }
+          echo "url=https://raw.githubusercontent.com/$repo/$ref/docker-compose.yaml" >> "$GITHUB_OUTPUT"
 
       - name: Free disk space
         run: |
@@ -48,7 +82,14 @@ jobs:
           npm install --prefix "$PLAYWRIGHT_DIR" --no-audit --no-fund playwright@1.65.2
           "$PLAYWRIGHT_DIR/node_modules/.bin/playwright" install --with-deps chromium
 
+      - name: Pull the published image
+        if: inputs.image != ''
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: docker pull "$IMAGE"
+
       - name: Build the image
+        if: inputs.image == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -61,10 +102,23 @@ jobs:
 
       - name: Run the tutorial
         env:
+          AIRFLOW_IMAGE_NAME: ${{ inputs.image || 'rust-airflow:quickstart' }}
+          QUICKSTART_COMPOSE_URL: ${{ steps.compose.outputs.url }}
           QUICKSTART_DIR: ${{ runner.temp }}/quickstart
           QUICKSTART_UI_SMOKE: "1"
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/ui-smoke/node_modules/playwright
         run: bash scripts/quickstart.sh
+
+      - name: Verify the main tag
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          for _ in $(seq 1 80); do
+            if docker pull "ghcr.io/rodrigomcoelho/airflow-rust:main"; then
+              break
+            fi
+            sleep 15
+          done
+          docker image inspect "ghcr.io/rodrigomcoelho/airflow-rust:main" >/dev/null
 
       - name: Verify the pushed commit tag
         if: github.event_name == 'push'
@@ -77,19 +131,6 @@ jobs:
             sleep 15
           done
           docker image inspect "ghcr.io/rodrigomcoelho/airflow-rust:$tag" >/dev/null
-
-      - name: Verify the release tags
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        run: |
-          for tag in latest 3.4.0; do
-            for _ in $(seq 1 20); do
-              if docker pull "ghcr.io/rodrigomcoelho/airflow-rust:$tag"; then
-                break
-              fi
-              sleep 15
-            done
-            docker image inspect "ghcr.io/rodrigomcoelho/airflow-rust:$tag" >/dev/null
-          done
 
       - name: Dump compose logs
         if: failure()
