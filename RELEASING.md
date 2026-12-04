@@ -25,7 +25,7 @@ compatibility metadata.
 ```
 push to main
   │
-  ├─ image.yml ──────────────► :main and :sha-<short> (dev builds; never latest or X.Y.Z)
+  ├─ image.yml ──────────────► build only, amd64 + arm64 (nothing published)
   ├─ quickstart.yml ─────────► compose from the commit under test, image built in the run
   └─ release-please.yml ─────► opens or updates the release PR "chore: release X.Y.Z"
                                    │
@@ -59,11 +59,13 @@ push to main
 An RC is a vote, not a release: it is a pre-release, its image tag is never `latest`, and it never
 moves the stable tags.
 
-## 1. Development builds (every push to main)
+## 1. Validation on main and pull requests
 
-`image.yml` publishes only `:main` and `:sha-<short>`. It never publishes `latest`, a version tag or
-an RC tag from main. `quickstart.yml` still fetches the compose from the commit under test and builds
-the image in the run, so CI never depends on a published release existing.
+Every push to `main` and every pull request builds the image for both architectures and runs
+`quickstart.yml` against the commit under test, with the image built in the run and the browser
+smoke. Neither workflow publishes anything: no `:main`, no `:sha-<short>`, no version or RC tag.
+Only the reusable `workflow_call` path used by the release candidate publishes, and only with the
+RC tag it is given. To run unreleased code, build from a checkout with `compose.build.yaml`.
 
 ## 2. The release PR
 
@@ -180,8 +182,8 @@ released tree.
 4. Verify the release assets, the tags `0.1.0`, `0.1`, `latest`, the signature on
    `ghcr.io/rodrigomcoelho/airflow-rust:0.1.0`, and the OCI label
    `io.github.rodrigomcoelho.airflow-rust.airflow-version=3.4.0`.
-5. From then on, `main` keeps producing `:main` and `:sha-*`; the next release PR starts from
-   `0.1.0`.
+5. From then on, `main` is validated on every push but publishes nothing; the next release PR
+   starts from `0.1.0`.
 
 ### Promoting a release by hand
 
