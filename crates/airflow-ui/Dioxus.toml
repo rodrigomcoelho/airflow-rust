@@ -1,0 +1,5 @@
+[application]
+name = "airflow-ui"
+
+[web.app]
+title = "Airflow"

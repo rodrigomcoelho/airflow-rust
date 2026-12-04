@@ -36,4 +36,6 @@ airflow-config = { workspace = true }
 airflow-dags = { workspace = true }
 airflow-scheduler = { workspace = true }
 airflow-triggerer = { workspace = true }
+airflow-ui = { workspace = true, features = ["server"] }
 airflow-assets = { workspace = true }
+tower = { workspace = true }

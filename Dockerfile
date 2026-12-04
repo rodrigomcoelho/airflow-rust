@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # The Rust stack on top of the 3.4.0 image: the Python environment stays for the DAG parser, the
 # worker bridge, the triggerer child and the Celery healthcheck; every long-running service is a
 # Rust binary.
@@ -5,7 +6,38 @@
 # ADR-001: `docker-compose.yaml` mirrors the reference services, ports, env, volumes and equivalent
 # healthchecks.
 
-# syntax=docker/dockerfile:1
+# The Dioxus client is architecture-independent: build it once on the build platform and copy the
+# same public directory into both arch images. `DX_VERSION` pins the CLI, `Cargo.lock` pins
+# wasm-bindgen (0.2.130) and `dx` downloads the matching wasm-bindgen CLI plus binaryen 127.
+# Trixie is required by the dx release binary (GLIBC 2.39); the wasm output does not depend on it.
+FROM --platform=$BUILDPLATFORM rust:1.99-trixie AS ui
+WORKDIR /build
+ENV CARGO_TARGET_DIR=/build/target
+ENV DX_HOME=/root/.dx
+ARG DX_VERSION=0.7.11
+RUN set -eux; \
+    rustup target add wasm32-unknown-unknown; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+      x86_64) target=x86_64-unknown-linux-gnu ;; \
+      aarch64) target=aarch64-unknown-linux-gnu ;; \
+      *) echo "unsupported build architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    base="https://github.com/DioxusLabs/dioxus/releases/download/v${DX_VERSION}/dx-${target}"; \
+    curl -fsSL "$base.tar.gz" -o /tmp/dx.tar.gz; \
+    curl -fsSL "$base.sha256" -o /tmp/dx.sha256; \
+    expected="$(grep '\.tar\.gz$' /tmp/dx.sha256 | awk '{print $1}')"; \
+    echo "$expected  /tmp/dx.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/dx.tar.gz -C /usr/local/bin dx; \
+    dx --version
+COPY Cargo.toml Cargo.lock /build/
+COPY crates/ /build/crates/
+COPY scripts/ /build/scripts/
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/build/target,sharing=locked \
+    --mount=type=cache,target=/root/.dx,sharing=locked \
+    sh -c './scripts/build-rust-ui.sh && cp -R "$CARGO_TARGET_DIR/dx/airflow-ui/release/web/public" /opt/airflow-ui'
+
 FROM rust:1.99-bookworm AS build
 WORKDIR /build
 COPY Cargo.toml Cargo.lock /build/
@@ -27,6 +59,10 @@ COPY --from=build /build/target/release/airflow-dagproc /usr/local/bin/airflow-d
 # The healthchecks and the init service use the Rust CLI; `/home/airflow/.local/bin` comes first in
 # the image's PATH, so the binary shadows the Python console script.
 COPY --from=build /build/target/release/airflow /home/airflow/.local/bin/airflow
+# Both UIs ship in the image: the React dist from the Airflow package and the Dioxus client under
+# `/static/rust-ui/`. `RUST_UI_DIST`/`DIOXUS_PUBLIC_PATH` tell the front door where they are.
+COPY --from=ui /opt/airflow-ui /opt/airflow/ui-rust
+ENV DIOXUS_PUBLIC_PATH=/opt/airflow/ui-rust
 COPY scripts/dagproc_child.py /opt/airflow/scripts/dagproc_child.py
 COPY scripts/extra_links_child.py /opt/airflow/scripts/extra_links_child.py
 COPY scripts/metadata_child.py /opt/airflow/scripts/metadata_child.py

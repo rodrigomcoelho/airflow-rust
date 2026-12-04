@@ -1,0 +1,182 @@
+//! Placeholder pages for the frozen route table.
+//!
+//! One component per path-parameter shape: the router macro passes every dynamic segment to the
+//! page, and the placeholder reads the matched variant from the router context to show its title.
+//! A ported page replaces the wrapper for its variants; the route table never changes.
+use dioxus::prelude::*;
+
+use crate::Route;
+
+#[component]
+fn Placeholder() -> Element {
+    let route = use_route::<Route>();
+    rsx! {
+        main {
+            h1 { "{route.title()}" }
+            p { "The Dioxus UI is migrating this Airflow page route by route." }
+            p { "This is the placeholder for {route}." }
+        }
+    }
+}
+
+// The router macro requires each page component to accept exactly the dynamic parameters of its
+// route. These wrappers exist only for that: the placeholder reads the matched variant from the
+// router context, so one wrapper can serve every route with the same parameter shape.
+
+#[component]
+pub(crate) fn PageNoParams() -> Element {
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageAsset(asset_id: String) -> Element {
+    let _ = asset_id;
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageAssetPlugin(asset_id: String, page: String, rest: Vec<String>) -> Element {
+    let _ = (asset_id, page, rest);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageBundle(bundle_name: String) -> Element {
+    let _ = bundle_name;
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PagePlugin(page: String, rest: Vec<String>) -> Element {
+    let _ = (page, rest);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageDag(dag_id: String) -> Element {
+    let _ = dag_id;
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageDagBackfill(dag_id: String, backfill_id: String) -> Element {
+    let _ = (dag_id, backfill_id);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageDagPlugin(dag_id: String, page: String, rest: Vec<String>) -> Element {
+    let _ = (dag_id, page, rest);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageRun(dag_id: String, run_id: String) -> Element {
+    let _ = (dag_id, run_id);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageRunPlugin(
+    dag_id: String,
+    run_id: String,
+    page: String,
+    rest: Vec<String>,
+) -> Element {
+    let _ = (dag_id, run_id, page, rest);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageTaskInstance(dag_id: String, run_id: String, task_id: String) -> Element {
+    let _ = (dag_id, run_id, task_id);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageTaskInstancePlugin(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    page: String,
+    rest: Vec<String>,
+) -> Element {
+    let _ = (dag_id, run_id, task_id, page, rest);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageMapped(dag_id: String, run_id: String, task_id: String) -> Element {
+    let _ = (dag_id, run_id, task_id);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageMappedTaskInstance(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    map_index: i32,
+) -> Element {
+    let _ = (dag_id, run_id, task_id, map_index);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageMappedTaskInstancePlugin(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    map_index: i32,
+    page: String,
+    rest: Vec<String>,
+) -> Element {
+    let _ = (dag_id, run_id, task_id, map_index, page, rest);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageGroupTaskInstance(dag_id: String, run_id: String, group_id: String) -> Element {
+    let _ = (dag_id, run_id, group_id);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageTaskGroup(dag_id: String, group_id: String) -> Element {
+    let _ = (dag_id, group_id);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageTaskGroupPlugin(
+    dag_id: String,
+    group_id: String,
+    page: String,
+    rest: Vec<String>,
+) -> Element {
+    let _ = (dag_id, group_id, page, rest);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageTask(dag_id: String, task_id: String) -> Element {
+    let _ = (dag_id, task_id);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageTaskPlugin(
+    dag_id: String,
+    task_id: String,
+    page: String,
+    rest: Vec<String>,
+) -> Element {
+    let _ = (dag_id, task_id, page, rest);
+    rsx! { Placeholder {} }
+}
+
+#[component]
+pub(crate) fn PageCatchAll(segments: Vec<String>) -> Element {
+    let _ = segments;
+    rsx! { Placeholder {} }
+}
