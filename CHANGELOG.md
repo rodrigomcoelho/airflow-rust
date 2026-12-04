@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.1](https://github.com/rodrigomcoelho/airflow-rust/compare/v0.1.0...v0.1.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **api-server:** apply list query filters instead of ignoring them ([#16](https://github.com/rodrigomcoelho/airflow-rust/issues/16)) ([b1be123](https://github.com/rodrigomcoelho/airflow-rust/commit/b1be12307a987047b72f9df5d0cf755564861eb0))
+
+
+### Documentation
+
+* make the quick start work in bash, zsh and fish ([#13](https://github.com/rodrigomcoelho/airflow-rust/issues/13)) ([d869477](https://github.com/rodrigomcoelho/airflow-rust/commit/d86947735d86ea4dce69d83454af2a46ca9226bb))
+
 ## 0.1.0 (2026-12-04)
 
 

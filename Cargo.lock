@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-api-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-assets",
  "airflow-auth",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-assets"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-config",
  "airflow-daghash",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-auth"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-config",
  "jsonwebtoken",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-bundle"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-cli-dags"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-db",
  "serde",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "serde_json",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-conn"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-config",
  "airflow-db",
@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-daghash"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "md-5",
  "serde_json",
@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-dagproc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-bundle",
  "airflow-config",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-dagrow"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "serde",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-dags"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-config",
  "airflow-daghash",
@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-db"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "serde",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-execution"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-auth",
  "airflow-config",
@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-executor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-config",
  "airflow-db",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-fab"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-config",
  "airflow-db",
@@ -228,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-fernet"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-ops"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-config",
  "airflow-dags",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-readiness"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "serde",
@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-scheduler"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-config",
  "airflow-dags",
@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-serialized"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-daghash",
  "chrono",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-timetable"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-triggerer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-config",
  "airflow-db",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-version"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "airflow-worker"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airflow-executor",
  "base64 0.23.1",

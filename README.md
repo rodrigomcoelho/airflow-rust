@@ -54,7 +54,7 @@ Build from source only if you want a modified image or unreleased code (see
 ### Fetch the compose file
 
 ```bash
-curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.1.0/docker-compose.yaml' # x-release-please-version
+curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.1.1/docker-compose.yaml' # x-release-please-version
 ```
 
 The file is saved as `docker-compose.yaml` so the `docker compose` commands below find it without
@@ -74,7 +74,7 @@ printf '%s\n' AIRFLOW__CORE__LOAD_EXAMPLES=false _AIRFLOW_WWW_USER_USERNAME=airf
 These commands work unchanged in bash, zsh and fish. Fetch the example DAG:
 
 ```bash
-curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.1.0/dags/canary.py' # x-release-please-version
+curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.1.1/dags/canary.py' # x-release-please-version
 ```
 
 `AIRFLOW_UID` owns the bind-mounted directories; on macOS set it to `50000` if you see file
