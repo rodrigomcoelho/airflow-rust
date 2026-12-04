@@ -14,9 +14,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "airflow-api-core"
+version = "0.1.1"
+dependencies = [
+ "airflow-config",
+ "airflow-conn",
+ "airflow-dags",
+ "airflow-db",
+ "airflow-ui-api",
+ "chrono",
+ "serde",
+ "serde_json",
+ "sqlx",
+]
+
+[[package]]
 name = "airflow-api-server"
 version = "0.1.1"
 dependencies = [
+ "airflow-api-core",
  "airflow-assets",
  "airflow-auth",
  "airflow-cli-dags",
@@ -317,6 +333,15 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+]
+
+[[package]]
+name = "airflow-ui-api"
+version = "0.1.1"
+dependencies = [
+ "form_urlencoded",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

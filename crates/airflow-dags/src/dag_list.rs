@@ -16,7 +16,8 @@ use sha1::{Digest, Sha1};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, Row};
 
-const DAG_SELECT: &str = r#"
+/// The Dag row projection shared by the public list and the `/ui/dags` BFF.
+pub const DAG_SELECT: &str = r#"
         select dag_id, coalesce(dag_display_name, dag_id) as dag_display_name, is_paused, is_draining, is_stale, last_parsed_time,
                last_parse_duration, last_expired, bundle_name, bundle_version, relative_fileloc,
                fileloc, description, timetable_summary, timetable_description,
@@ -43,7 +44,7 @@ pub(crate) fn configured_secret(value: Option<&str>) -> Option<String> {
 }
 
 /// The `[api] secret_key`; an unconfigured value is the route's own error, never an empty key.
-fn signing_secret() -> Result<String, sqlx::Error> {
+pub fn signing_secret() -> Result<String, sqlx::Error> {
     configured_secret(airflow_config::get("api", "secret_key").as_deref()).ok_or_else(|| {
         sqlx::Error::Protocol("the [api] secret_key is not configured".to_string())
     })
@@ -671,7 +672,7 @@ async fn tags_for(
     Ok(tags)
 }
 
-fn build_dag(
+pub fn build_dag(
     row: &sqlx::postgres::PgRow,
     tags: Vec<DagTag>,
     secret: &str,
