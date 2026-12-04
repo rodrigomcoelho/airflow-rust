@@ -2042,9 +2042,8 @@ Status: accepted (2026-12-04)
 Context: o inventário fecha 20 units de fundação e 34 de rota, com lanes que só se sustentam se
 `routes.rs`, o manifesto de ownership, os arquivos compartilhados e o CSS global ficarem
 congelados no início. As units de rota têm dependências declaradas no `MAP.md`.
-Decision: não há checkpoints de aprovação por fase. O trabalho roda com paralelismo máximo em
-OpenCode 2 workers (até 6 ao mesmo tempo), um PR por pacote de rota com os testes de paridade do
-pacote, squash-merge quando verde.
+Decision: não há checkpoints de aprovação por fase. O trabalho roda com até 6 frentes paralelas,
+um PR por pacote de rota com os testes de paridade do pacote, squash-merge quando verde.
 Consequences: o contrato (rotas, URL, tokens, API) é congelado antes das lanes; PR de rota que
 precisa de primitive nova abre PR pequeno no dono do kit em vez de forkar; verde é o critério de
 merge, sem gate humano por fase; o `MAP.md` é o estado.

@@ -182,7 +182,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 - **Wave 0** (fundação, nesta ordem de lanes): 0A FND-01/02/03/19 em paralelo; 0B FND-04/06/07/08/17;
   0B2 FND-05/18; 0C1 FND-10/11/12/13/14/15/16; 0C2 FND-09; 0D FND-20.
 - **Wave 1** (sem detail shell), em paralelo com a Wave 0C de Grid/Graph: RT-02, RT-03 + RT-04 (um
-  agente), RT-22, RT-24, RT-25, RT-26, RT-27, RT-28, RT-29, RT-30, RT-31, RT-32, RT-34; RT-01
+  único PR), RT-22, RT-24, RT-25, RT-26, RT-27, RT-28, RT-29, RT-30, RT-31, RT-32, RT-34; RT-01
   quando charts e slot de plugin estiverem verdes.
 - **Wave 2** (famílias de detalhe, depois de FND-09/10/11/12 verdes): RT-05 + RT-06 + RT-07 + RT-11,
   RT-08, RT-09, RT-10, RT-12, RT-13 + RT-15, RT-14, RT-16 + RT-17 + RT-18, RT-19 + RT-20 +
