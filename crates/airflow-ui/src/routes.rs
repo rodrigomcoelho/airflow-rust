@@ -402,6 +402,25 @@ mod tests {
     }
 
     #[test]
+    fn plugin_splats_may_be_empty() {
+        // React Router's `path: "plugin/:page/*"` matches with an empty splat.
+        for path in [
+            "/plugin/foo",
+            "/security/roles",
+            "/assets/a/plugin/foo",
+            "/dags/d/plugin/foo",
+            "/dags/d/runs/r/plugin/foo",
+            "/dags/d/runs/r/tasks/t/plugin/foo",
+            "/dags/d/runs/r/tasks/t/mapped/0/plugin/foo",
+            "/dags/d/tasks/group/g/plugin/foo",
+            "/dags/d/tasks/t/plugin/foo",
+        ] {
+            let route = Route::from_str(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+            assert_eq!(route.to_string(), path, "round trip of {path}");
+        }
+    }
+
+    #[test]
     fn unknown_paths_fall_into_the_error_page() {
         assert_eq!(
             Route::from_str("/no/such/page").expect("catch-all"),
