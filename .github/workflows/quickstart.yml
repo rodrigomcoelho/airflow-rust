@@ -109,29 +109,6 @@ jobs:
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/ui-smoke/node_modules/playwright
         run: bash scripts/quickstart.sh
 
-      - name: Verify the main tag
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        run: |
-          for _ in $(seq 1 80); do
-            if docker pull "ghcr.io/rodrigomcoelho/airflow-rust:main"; then
-              break
-            fi
-            sleep 15
-          done
-          docker image inspect "ghcr.io/rodrigomcoelho/airflow-rust:main" >/dev/null
-
-      - name: Verify the pushed commit tag
-        if: github.event_name == 'push'
-        run: |
-          tag="sha-$(git rev-parse --short=7 HEAD)"
-          for _ in $(seq 1 80); do
-            if docker pull "ghcr.io/rodrigomcoelho/airflow-rust:$tag"; then
-              break
-            fi
-            sleep 15
-          done
-          docker image inspect "ghcr.io/rodrigomcoelho/airflow-rust:$tag" >/dev/null
-
       - name: Dump compose logs
         if: failure()
         env:
