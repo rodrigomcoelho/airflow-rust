@@ -2142,7 +2142,8 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         }
     };
 
-    match airflow_dags::list_dags(&params).await {
+    // Shared with the Dioxus server functions instead of calling the crate directly.
+    match airflow_api_core::dags::list(&params).await {
         Ok(dags) => json(StatusCode::OK, dags.to_json()),
         Err(err) => json(
             StatusCode::INTERNAL_SERVER_ERROR,

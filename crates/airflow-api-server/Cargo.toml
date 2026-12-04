@@ -34,6 +34,7 @@ airflow-conn = { workspace = true }
 airflow-ops = { workspace = true }
 airflow-config = { workspace = true }
 airflow-dags = { workspace = true }
+airflow-api-core = { path = "../airflow-api-core" }
 airflow-scheduler = { workspace = true }
 airflow-triggerer = { workspace = true }
 airflow-ui = { workspace = true, features = ["server"] }

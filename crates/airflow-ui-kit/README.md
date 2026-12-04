@@ -1,0 +1,75 @@
+# airflow-ui-kit
+
+Airflow 3.4.0 theme tokens and the FND-08 cell primitives for the Dioxus UI.
+Plain Rust + plain CSS, no Node or Tailwind.
+
+## What is here
+
+- `tokens.css` — the complete Chakra UI 3.37 token sheet with Airflow 3.4.0's
+  palettes and semantic tokens: 557 base variables plus 303 semantic variables
+  per light/dark mode, including every task/run state, spacing, radii, font
+  sizes, shadows, breakpoints, z-index and durations. Generated from
+  `airflow-core/src/airflow/ui/src/theme.ts`; `tests/tokens.rs` pins the values
+  transcribed in `docs/research/ui-token-tables.md`.
+- `assets/ui-kit.css` — plain-CSS recipes (Button, Badge, StateBadge, Alert,
+  ActionBar, Toast, Tooltip, Dialog) matching Chakra's emitted recipes and
+  Airflow's `theme.ts` overrides.
+- Dioxus components: `StateBadge`/`StateIcon`, `Time`, `DurationCell`,
+  `RunTypeIcon`, `TruncatedText`, `ActionBar`, `Toaster`, `ErrorAlert`,
+  `ConfirmationModal`, plus `Button`, `Badge`, `Tooltip`, `Dialog`.
+  Dialog/tooltip behavior comes from `dioxus-primitives`; everything visual is
+  ours.
+- `examples/gallery.rs` — static SSR gallery (light, dark, RTL) used by the
+  visual-parity suite.
+
+## Usage
+
+```rust
+use airflow_ui_kit::{Stylesheet, ThemeOverrides};
+
+rsx! {
+    Stylesheet { overrides: ThemeOverrides::default() }
+}
+```
+
+The token sheet sets the base `html` surface and `color-scheme`, and each
+component root sets `box-sizing: border-box`. The shell still owns the rest of
+the Chakra reset (`body { margin: 0; }`, list/form resets) and must render
+`<html class="dark">` before first paint so overlays inherit the dark tokens.
+
+`ThemeOverrides::tokens_css` and `global_css` are the hooks for the trusted
+`theme.tokens` / `theme.globalCss` values of `GET /ui/config`. Serialize the
+deployment's `brand`/`gray`/`black`/`white` palettes as `--chakra-colors-*`
+declarations in `tokens_css`; the semantic tokens reference those variables and
+follow automatically. `global_css` is appended last, exactly where upstream
+emits it.
+
+## Gallery
+
+```sh
+CARGO_TARGET_DIR=target/ui-kit cargo run -p airflow-ui-kit --example gallery
+# writes target/ui-kit/gallery.html; pass another path as the first argument
+```
+
+## Behavior notes and stubs
+
+- `Time` takes the selected IANA timezone as a prop until FND-05's timezone
+  context exists. Invalid zones fall back to UTC.
+- Duration words are English-only narrow forms. The band policy is a faithful
+  port of `datetimeUtils.ts`; route the unit words through `airflow-ui-i18n`
+  when it exposes Intl unit formatting.
+- `Toaster` is presentational. The queue, auto-dismiss and pause-on-idle
+  behavior belong to the shell (FND-05); no timers run in this crate.
+- `ErrorAlert` takes a local `ApiError` stand-in so the cell does not depend on
+  the UI API crate. Convert the generated API error into it at the call site.
+- `dioxus-primitives` mounts dialog content in an effect, so SSR renders no
+  dialog. `DialogPreview` mirrors the same classes for static screenshot
+  fixtures; use `Dialog`/`ConfirmationModal` in the app.
+- `ConfirmationModal` labels default to English; pass localized labels from the
+  call site.
+
+## Licensing
+
+The token values, recipe measurements and component behavior are derived from
+Apache Airflow 3.4.0 (Apache-2.0) and Chakra UI 3.37 (MIT). Icon path data is
+from react-icons 5.7.0; see `NOTICE` for the per-set licenses.

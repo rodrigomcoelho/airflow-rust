@@ -1,0 +1,17 @@
+airflow-ui-kit
+==============
+
+The inline SVG paths in `src/icons_gen.rs` are extracted unchanged from
+react-icons 5.7.0 (https://github.com/react-icons/react-icons), which bundles
+the following icon sets:
+
+- Feather, https://feathericons.com — MIT
+- Lucide, https://lucide.dev — ISC
+- Phosphor, https://phosphoricons.com — MIT
+- Heroicons, https://heroicons.com — MIT
+- Material Design Icons, https://materialdesignicons.com — Apache-2.0
+- Remix Icon, https://remixicon.com — Apache-2.0
+
+The token values and component recipes are derived from Apache Airflow 3.4.0
+(https://airflow.apache.org, Apache-2.0) and Chakra UI 3.37
+(https://chakra-ui.com, MIT).

@@ -118,12 +118,13 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
     }
 
+    // The application layer both REST and the Dioxus server functions call (decision 12).
     let body = if route.ends_with("pools") {
-        airflow_conn::pools().await.map(|pools| pools.to_json())
+        airflow_api_core::admin::pools().await.map(|pools| pools.to_json())
     } else if route.ends_with("variables") {
-        airflow_conn::variables().await.map(|vars| vars.to_json())
+        airflow_api_core::admin::variables().await.map(|vars| vars.to_json())
     } else {
-        airflow_conn::connections()
+        airflow_api_core::admin::connections()
             .await
             .map(|conns| conns.to_json())
     };
