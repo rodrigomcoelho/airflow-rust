@@ -1,0 +1,681 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+/*
+ * Plain-CSS Chakra 3.37 recipes for the foundation cells.
+ *
+ * Values are the Airflow 3.4.0 overrides plus Chakra's emitted recipe output;
+ * each block cites the upstream file or measured recipe. Logical properties
+ * (padding-inline, inset-inline) keep the sheet RTL-ready.
+ */
+
+.airflow-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.airflow-spinner {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 9999px;
+  animation: airflow-spin var(--chakra-durations-slowest) linear infinite;
+}
+
+@keyframes airflow-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Button — Chakra 3.37 `button` recipe with Airflow's brand/sm defaults. */
+.airflow-button {
+  display: inline-flex;
+  appearance: none;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  position: relative;
+  border-radius: var(--chakra-radii-l2);
+  white-space: nowrap;
+  vertical-align: middle;
+  border: 1px solid transparent;
+  cursor: button;
+  flex-shrink: 0;
+  outline: 0;
+  line-height: 1.2;
+  isolation: isolate;
+  font-family: inherit;
+  font-weight: var(--chakra-font-weights-medium);
+  transition-property: background-color, border-color, color, fill, stroke, opacity, box-shadow,
+    transform, translate, scale, rotate, filter, backdrop-filter;
+  transition-duration: var(--chakra-durations-moderate);
+  transition-timing-function: ease;
+}
+
+.airflow-button:focus-visible {
+  outline: 2px solid var(--cp-focus-ring, var(--chakra-colors-brand-focus-ring));
+  outline-offset: 2px;
+}
+
+.airflow-button:disabled,
+.airflow-button[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.airflow-button--xs {
+  height: var(--chakra-sizes-8);
+  min-width: var(--chakra-sizes-8);
+  padding-inline: var(--chakra-spacing-2\.5);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1rem;
+  gap: var(--chakra-spacing-1);
+}
+
+.airflow-button--sm {
+  height: var(--chakra-sizes-9);
+  min-width: var(--chakra-sizes-9);
+  padding-inline: var(--chakra-spacing-3\.5);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-button--md {
+  height: var(--chakra-sizes-10);
+  min-width: var(--chakra-sizes-10);
+  padding-inline: var(--chakra-spacing-4);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-button--lg {
+  height: var(--chakra-sizes-11);
+  min-width: var(--chakra-sizes-11);
+  padding-inline: var(--chakra-spacing-5);
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 1.5rem;
+  gap: var(--chakra-spacing-3);
+}
+
+.airflow-button .airflow-icon {
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+}
+
+.airflow-button--lg .airflow-icon {
+  width: var(--chakra-sizes-5);
+  height: var(--chakra-sizes-5);
+}
+
+.airflow-button--solid {
+  background: var(--cp-solid);
+  color: var(--cp-contrast);
+}
+
+.airflow-button--solid:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cp-solid) 90%, transparent);
+}
+
+.airflow-button--subtle {
+  background: var(--cp-subtle);
+  color: var(--cp-fg);
+}
+
+.airflow-button--subtle:hover:not(:disabled) {
+  background: var(--cp-muted);
+}
+
+.airflow-button--surface {
+  background: var(--cp-subtle);
+  color: var(--cp-fg);
+  box-shadow: inset 0 0 0 1px var(--cp-muted);
+}
+
+.airflow-button--surface:hover:not(:disabled) {
+  background: var(--cp-muted);
+}
+
+.airflow-button--outline {
+  border-color: var(--cp-border, var(--cp-muted));
+  color: var(--cp-fg);
+}
+
+.airflow-button--outline:hover:not(:disabled) {
+  background: var(--cp-subtle);
+}
+
+.airflow-button--ghost {
+  background: transparent;
+  color: var(--cp-fg);
+}
+
+.airflow-button--ghost:hover:not(:disabled) {
+  background: var(--cp-subtle);
+}
+
+.airflow-button--plain {
+  background: transparent;
+  color: var(--cp-fg);
+}
+
+/* Badge — Chakra 3.37 `badge` recipe (defaults: subtle/sm). */
+.airflow-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--chakra-radii-l2);
+  gap: var(--chakra-spacing-1);
+  font-weight: var(--chakra-font-weights-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.airflow-badge--xs {
+  font-size: 0.625rem;
+  line-height: 0.75rem;
+  padding-inline: var(--chakra-spacing-1);
+  min-height: var(--chakra-sizes-4);
+}
+
+.airflow-badge--sm {
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1rem;
+  padding-inline: var(--chakra-spacing-1\.5);
+  min-height: var(--chakra-sizes-5);
+}
+
+.airflow-badge--md {
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  padding-inline: var(--chakra-spacing-2);
+  min-height: var(--chakra-sizes-6);
+}
+
+.airflow-badge--lg {
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  padding-inline: var(--chakra-spacing-2\.5);
+  min-height: var(--chakra-sizes-7);
+}
+
+.airflow-badge--solid {
+  background: var(--cp-solid);
+  color: var(--cp-contrast);
+}
+
+.airflow-badge--subtle {
+  background: var(--cp-subtle);
+  color: var(--cp-fg);
+}
+
+.airflow-badge--outline {
+  color: var(--cp-fg);
+  box-shadow: inset 0 0 0 1px var(--cp-border, var(--cp-muted));
+}
+
+.airflow-badge--surface {
+  background: var(--cp-subtle);
+  color: var(--cp-fg);
+  box-shadow: inset 0 0 0 1px var(--cp-muted);
+}
+
+.airflow-badge--plain {
+  color: var(--cp-fg);
+}
+
+/*
+ * StateBadge — `StateBadge.tsx`: full radius, solid variant, font-size 14 px
+ * while the line height stays 16 px, padding-block 4 px, padding-inline 4/8 px.
+ */
+.airflow-state-badge {
+  border-radius: var(--chakra-radii-full);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1rem;
+  padding-block: var(--chakra-spacing-1);
+  padding-inline: var(--chakra-spacing-2);
+}
+
+.airflow-state-badge--icon-only {
+  padding-inline: var(--chakra-spacing-1);
+}
+
+/* Upstream leaves the text color unset when `state` is `null`, so the
+ * no-status badge inherits `fg` instead of using the palette contrast. */
+.airflow-state-badge--uncolored {
+  color: inherit;
+}
+
+.airflow-state-badge--xs {
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.airflow-state-badge--md {
+  font-size: var(--chakra-font-sizes-md);
+}
+
+.airflow-state-badge--lg {
+  font-size: var(--chakra-font-sizes-lg);
+}
+
+/* TruncatedText — `TruncatedText.tsx` two-line clamp. */
+.airflow-truncated-text {
+  display: -webkit-box;
+  min-width: 200px;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  word-break: break-word;
+  margin: 0;
+}
+
+/* ErrorAlert — Chakra 3.37 `alert` recipe, status=error, subtle, size=md. */
+.airflow-alert {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-l3);
+  padding: var(--chakra-spacing-4);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+}
+
+.airflow-alert--error {
+  background: var(--chakra-colors-red-subtle);
+  color: var(--chakra-colors-red-fg);
+}
+
+.airflow-alert-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1em;
+  height: 1em;
+  font-size: var(--chakra-font-sizes-xl);
+}
+
+.airflow-alert-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+  margin-block-start: calc(-1 * var(--chakra-spacing-1));
+}
+
+.airflow-alert-detail {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* ActionBar — Chakra 3.37 `action-bar` recipe, placement=bottom. */
+.airflow-actionbar {
+  position: fixed;
+  inset-inline: 0;
+  bottom: calc(env(safe-area-inset-bottom) + var(--chakra-spacing-4));
+  z-index: var(--chakra-z-index-dropdown);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.airflow-actionbar-content {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-l3);
+  background: var(--chakra-colors-bg-panel);
+  box-shadow: var(--chakra-shadows-md);
+  padding-block: var(--chakra-spacing-2\.5);
+  padding-inline: var(--chakra-spacing-3);
+  pointer-events: auto;
+}
+
+.airflow-actionbar-selection {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--chakra-spacing-2);
+  padding-inline: var(--chakra-spacing-4);
+  padding-block: var(--chakra-spacing-1);
+  border: 1px dashed var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+}
+
+.airflow-actionbar-separator {
+  width: 1px;
+  height: var(--chakra-sizes-5);
+  background: var(--chakra-colors-border);
+}
+
+.airflow-actionbar-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+  padding: 0;
+  border: 0;
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+
+.airflow-actionbar-close:hover {
+  background: var(--chakra-colors-brand-emphasized);
+  color: var(--chakra-colors-fg);
+}
+
+/* Toaster — Chakra 3.37 `toast` recipe and bottom-end placement. */
+.airflow-toaster {
+  position: fixed;
+  inset-block-end: var(--chakra-spacing-4);
+  inset-inline-end: var(--chakra-spacing-4);
+  z-index: var(--chakra-z-index-toast);
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+  width: var(--chakra-sizes-sm);
+  max-width: calc(100vw - 2 * var(--chakra-spacing-4));
+  pointer-events: none;
+}
+
+.airflow-toast {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  width: 100%;
+  gap: var(--chakra-spacing-3);
+  padding-block: var(--chakra-spacing-4);
+  padding-inline-start: var(--chakra-spacing-4);
+  padding-inline-end: var(--chakra-spacing-6);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-panel);
+  color: var(--chakra-colors-fg);
+  box-shadow: var(--chakra-shadows-xl);
+  pointer-events: auto;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+
+.airflow-toast[data-type="warning"] {
+  background: var(--chakra-colors-orange-solid);
+  color: var(--chakra-colors-orange-contrast);
+}
+
+.airflow-toast[data-type="success"] {
+  background: var(--chakra-colors-green-solid);
+  color: var(--chakra-colors-green-contrast);
+}
+
+.airflow-toast[data-type="error"] {
+  background: var(--chakra-colors-red-solid);
+  color: var(--chakra-colors-red-contrast);
+}
+
+.airflow-toast-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--chakra-sizes-5);
+  height: var(--chakra-sizes-5);
+}
+
+.airflow-toast-indicator .airflow-spinner {
+  color: var(--chakra-colors-brand-solid);
+}
+
+.airflow-toast-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1);
+  max-width: 100%;
+}
+
+.airflow-toast-title {
+  font-weight: var(--chakra-font-weights-medium);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  margin-inline-end: var(--chakra-spacing-2);
+}
+
+.airflow-toast-description {
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  opacity: 0.8;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.airflow-toast-close {
+  position: absolute;
+  top: var(--chakra-spacing-1);
+  inset-inline-end: var(--chakra-spacing-1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--chakra-spacing-1);
+  border: 0;
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: color-mix(in srgb, currentColor 60%, transparent);
+  cursor: pointer;
+  transition: background-color 200ms ease;
+}
+
+.airflow-toast-close:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+/* Tooltip — Chakra 3.37 `tooltip` recipe (dioxus-primitives behavior). */
+.airflow-tooltip-root {
+  position: relative;
+  display: inline-flex;
+}
+
+.airflow-tooltip-trigger {
+  display: inline-flex;
+}
+
+.airflow-tooltip {
+  position: absolute;
+  z-index: var(--chakra-z-index-tooltip);
+  width: max-content;
+  max-width: var(--chakra-sizes-xs);
+  padding-inline: var(--chakra-spacing-2\.5);
+  padding-block: var(--chakra-spacing-1);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-inverted);
+  color: var(--chakra-colors-fg-inverted);
+  box-shadow: var(--chakra-shadows-md);
+  font-weight: var(--chakra-font-weights-medium);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1rem;
+}
+
+.airflow-tooltip[data-side="top"] {
+  bottom: calc(100% + var(--chakra-spacing-2));
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.airflow-tooltip[data-side="bottom"] {
+  top: calc(100% + var(--chakra-spacing-2));
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.airflow-tooltip[data-side="left"] {
+  right: calc(100% + var(--chakra-spacing-2));
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.airflow-tooltip[data-side="right"] {
+  left: calc(100% + var(--chakra-spacing-2));
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+/* Dialog — Airflow's `theme.ts` dialog overrides and measured `Modal` chrome. */
+.airflow-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--chakra-z-index-popover);
+  display: block;
+  overflow: auto;
+  padding-inline: var(--chakra-spacing-4);
+}
+
+.airflow-dialog-overlay::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background: var(--chakra-colors-black-alpha-500);
+  animation: airflow-fade-in var(--chakra-durations-slow) ease;
+}
+
+@keyframes airflow-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.airflow-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: var(--chakra-sizes-4xl);
+  margin-block: var(--chakra-spacing-16);
+  margin-inline: auto;
+  border-radius: var(--chakra-radii-l3);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  box-shadow: var(--chakra-shadows-lg);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  outline: 0;
+}
+
+.airflow-dialog--sm {
+  max-width: var(--chakra-sizes-sm);
+}
+
+.airflow-dialog--md {
+  max-width: var(--chakra-sizes-md);
+}
+
+.airflow-dialog--lg {
+  max-width: var(--chakra-sizes-lg);
+}
+
+.airflow-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  padding-inline: var(--chakra-spacing-4);
+  padding-block: var(--chakra-spacing-3);
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+  background: var(--chakra-colors-brand-muted);
+}
+
+.airflow-dialog-title {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-lg);
+  line-height: 1.75rem;
+  font-weight: var(--chakra-font-weights-semibold);
+}
+
+.airflow-dialog-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+  padding: 0;
+  border: 0;
+  border-radius: var(--chakra-radii-md);
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+
+.airflow-dialog-close:hover {
+  background: var(--chakra-colors-brand-emphasized);
+  color: var(--chakra-colors-fg);
+}
+
+.airflow-dialog-close .airflow-icon {
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+}
+
+.airflow-dialog-body {
+  flex: 1;
+  padding: var(--chakra-spacing-4);
+}
+
+.airflow-dialog-footer {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--chakra-spacing-2);
+  padding-inline: var(--chakra-spacing-4);
+  padding-block: var(--chakra-spacing-3);
+  border-top: 1px solid var(--chakra-colors-border);
+}
+
+/* RunTypeIcon — React sets display:inline; vertical-align:bottom. */
+.airflow-run-type-icon {
+  display: inline-flex;
+  align-items: flex-end;
+  vertical-align: bottom;
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
