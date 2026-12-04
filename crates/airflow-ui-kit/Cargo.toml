@@ -1,0 +1,22 @@
+[package]
+name = "airflow-ui-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Airflow 3.4.0 theme tokens, cells and Chakra-style primitives for the Dioxus UI"
+
+[lib]
+name = "airflow_ui_kit"
+path = "src/lib.rs"
+
+[dependencies]
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+dioxus = { version = "=0.7.10", default-features = false, features = ["document", "hooks", "html", "macro", "signals"] }
+dioxus-primitives = { git = "https://github.com/DioxusLabs/components", rev = "8db95e8d6e024f3181547100ba74724db0793780", default-features = false }
+
+[dev-dependencies]
+dioxus-ssr = "=0.7.10"
