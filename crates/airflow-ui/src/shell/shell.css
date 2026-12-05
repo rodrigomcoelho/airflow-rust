@@ -428,11 +428,6 @@ select {
   gap: var(--chakra-spacing-2);
 }
 
-.airflow-field-label {
-  font-size: var(--chakra-font-sizes-sm);
-  font-weight: var(--chakra-font-weights-medium);
-}
-
 .airflow-select,
 .airflow-input {
   width: 100%;

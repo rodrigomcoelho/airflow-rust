@@ -124,8 +124,7 @@ pub fn LanguageSelector() -> Element {
 
     rsx! {
         div { class: "airflow-modal-stack",
-            label { class: "airflow-field",
-                span { class: "airflow-field-label", "{label}" }
+            div { class: "airflow-field",
                 select {
                     class: "airflow-select",
                     "aria-label": label,
@@ -232,8 +231,7 @@ pub fn TimezoneSelector() -> Element {
 
     rsx! {
         div { class: "airflow-modal-stack",
-            label { class: "airflow-field",
-                span { class: "airflow-field-label", "{placeholder}" }
+            div { class: "airflow-field",
                 select {
                     class: "airflow-select",
                     "aria-label": placeholder,
