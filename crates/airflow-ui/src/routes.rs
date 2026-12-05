@@ -25,6 +25,9 @@ use crate::pages::*;
 #[derive(Routable, Clone, Debug, PartialEq)]
 #[rustfmt::skip]
 pub enum Route {
+    // The shell wraps every route, including the catch-all error surface, like `BaseLayout` in
+    // router.tsx:310-327. It renders `Outlet` in `main-content`; it adds no URL.
+    #[layout(crate::shell::BaseLayout)]
     // BaseLayout: router.tsx:104-311.
     #[route("/", PageNoParams)]
     Landing {},

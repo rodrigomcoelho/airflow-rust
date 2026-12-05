@@ -8,13 +8,21 @@
 //! cargo run -p airflow-ui-kit --example gallery
 //! ```
 
+use airflow_ui_api::{QueryKey, QueryParams};
+use airflow_ui_kit::forms::{
+    ConnectionField, ConnectionStandardFields, ConnectionStandardValues, FieldInput, FlexibleForm,
+    FormModalPreview, FormState, ParamSpec, StandardFieldChange, StandardFieldSpec,
+};
 use airflow_ui_kit::{
     ActionBar, ActionBarCloseTrigger, ActionBarSelectionTrigger, ActionBarSeparator, ApiError,
-    Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, DagRunState, DialogPreview,
-    DialogSize, DurationCell, ErrorAlert, Palette, RunType, RunTypeIcon, StateBadge, TaskState,
-    Time, Toast, ToastKind, Toaster, TooltipSide, TruncatedText, stylesheet,
+    Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, DagRunState, DateRangeValue,
+    DialogPreview, DialogSize, DurationCell, ErrorAlert, FilterBar, FilterConfig, FilterOption,
+    FilterValue, FilterValues, Palette, PresetFilter, PresetFiltersMenu, RunStateLookback,
+    RunStateValue, RunType, RunTypeIcon, SearchBar, StateBadge, TaskState, Time, Toast, ToastKind,
+    Toaster, TooltipSide, TruncatedText, stylesheet,
 };
 use dioxus::prelude::*;
+use serde_json::json;
 use std::fmt::Write as _;
 
 fn main() {
@@ -225,6 +233,33 @@ fn Gallery() -> Element {
                 "The interactive ConfirmationModal mounts through dioxus-primitives after hydration; "
                 "the preview above shares its classes, so screenshot parity covers the recipe."
             }
+
+            h3 { "Filters — every kind" }
+            FiltersGallery {}
+            p { class: "gallery-note",
+                "Each pill is the collapsed state. Clicking (after hydration) opens its editor: "
+                "text/number inputs, native select, checkbox multiselect with any/all toggle, "
+                "the date-range calendar, and the Run state state+lookback pair."
+            }
+
+            h3 { "Search and preset filters" }
+            div { class: "gallery-row",
+                SearchBar {
+                    default_value: "canary".to_string(),
+                    placeholder: "Search Dags".to_string(),
+                    hotkey: Some("⌘+K".to_string()),
+                    advanced_search: Some(true),
+                }
+                SearchBar { placeholder: "Search Dags".to_string() }
+                PresetFiltersMenu {
+                    presets: vec![
+                        PresetFilter::new("Failed runs", "dag_run_state=failed"),
+                        PresetFilter::new("Team A", "tags=team-a&tags_match_mode=all"),
+                    ],
+                    default_preset: Some("Failed runs".to_string()),
+                    current: QueryParams::parse("dag_id=canary"),
+                }
+            }
         }
 
         section { class: "airflow-gallery-panel dark", id: "dark",
@@ -282,6 +317,41 @@ fn Gallery() -> Element {
             }
         }
 
+        section { class: "airflow-gallery-panel light", id: "forms",
+            h2 { "Flexible forms" }
+            p { class: "gallery-note",
+                "Schema-driven fields, validation messages and section grouping. The JSON editors are "
+                "textareas by ADR-111; the modal is the static DialogPreview surface."
+            }
+            FormsGallery {}
+
+            h3 { "Connection standard fields (hook_meta overrides)" }
+            ConnectionStandardFields {
+                fields: sample_standard_fields(),
+                values: ConnectionStandardValues {
+                    description: "Warehouse loader".to_string(),
+                    host: "db.internal".to_string(),
+                    login: "airflow".to_string(),
+                    port: "5432".to_string(),
+                    ..Default::default()
+                },
+                labels: Default::default(),
+                on_change: move |_change: StandardFieldChange| {},
+            }
+
+            h3 { "Form modal (static preview)" }
+            div { class: "gallery-dialog-frame",
+                FormModalPreview {
+                    open: true,
+                    title: "Edit connection".to_string(),
+                    dirty: true,
+                    children: rsx! {
+                        p { "The save button is enabled only while the form is dirty and valid." }
+                    },
+                }
+            }
+        }
+
         section { class: "airflow-gallery-panel light", id: "overlays",
             h2 { "Selection and notifications" }
             h3 { "Action bar" }
@@ -311,6 +381,210 @@ fn Gallery() -> Element {
 
         footer { class: "gallery-footer",
             "Token source: Airflow 3.4.0 theme.ts + Chakra UI 3.37. Icon source: react-icons 5.7.0."
+        }
+    }
+}
+
+fn sample_param(schema: serde_json::Value, value: serde_json::Value) -> ParamSpec {
+    ParamSpec {
+        description: None,
+        schema: serde_json::from_value(schema).expect("the sample schema is valid"),
+        value,
+    }
+}
+
+fn sample_fields() -> Vec<(String, ParamSpec)> {
+    vec![
+        (
+            "dag_id".to_string(),
+            sample_param(
+                json!({"type": "string", "title": "DAG id"}),
+                serde_json::Value::Null,
+            ),
+        ),
+        (
+            "api_key".to_string(),
+            sample_param(
+                json!({"type": "string", "format": "password", "title": "API key"}),
+                json!("s3cret"),
+            ),
+        ),
+        (
+            "retries".to_string(),
+            sample_param(
+                json!({"type": "integer", "minimum": 0, "title": "Retries"}),
+                json!(3),
+            ),
+        ),
+        (
+            "catchup".to_string(),
+            sample_param(json!({"type": "boolean", "title": "Catch up"}), json!(true)),
+        ),
+        (
+            "priority".to_string(),
+            sample_param(
+                json!({"type": ["string", "null"], "enum": ["high", "normal", "low"],
+                    "values_display": {"high": "High", "normal": "Normal", "low": "Low"},
+                    "title": "Priority"}),
+                json!("normal"),
+            ),
+        ),
+        (
+            "tags".to_string(),
+            sample_param(
+                json!({"type": "array", "examples": ["daily", "etl", "critical"], "title": "Tags"}),
+                json!(["daily"]),
+            ),
+        ),
+        (
+            "window_start".to_string(),
+            sample_param(
+                json!({"type": "string", "format": "date-time", "title": "Window start"}),
+                json!("2026-12-05T10:30"),
+            ),
+        ),
+        (
+            "timeout".to_string(),
+            sample_param(
+                json!({"type": "string", "format": "duration", "title": "Timeout"}),
+                json!("PT1H"),
+            ),
+        ),
+        (
+            "conf".to_string(),
+            sample_param(
+                json!({"type": "object", "title": "Conf"}),
+                json!({"retries": 3}),
+            ),
+        ),
+        (
+            "paths".to_string(),
+            sample_param(
+                json!({"type": "array", "items": {"type": "string"}, "title": "Paths",
+                    "section": "Advanced"}),
+                json!(["/data/a", "/data/b"]),
+            ),
+        ),
+    ]
+}
+
+fn sample_standard_fields() -> Vec<StandardFieldSpec> {
+    [
+        (ConnectionField::Description, "Description"),
+        (ConnectionField::Host, "Host"),
+        (ConnectionField::Login, "Login"),
+        (ConnectionField::Password, "Password"),
+        (ConnectionField::Port, "Port"),
+    ]
+    .into_iter()
+    .map(|(field, title)| StandardFieldSpec {
+        field,
+        hidden: false,
+        title: title.to_string(),
+        placeholder: None,
+    })
+    .collect()
+}
+
+#[component]
+fn FormsGallery() -> Element {
+    let mut form = use_signal(|| FormState::new(sample_fields()));
+    let fields = form.read().fields().to_vec();
+    let dirty = form.read().is_dirty();
+    let valid = form.read().is_valid();
+    rsx! {
+        div { class: "gallery-forms",
+            FlexibleForm {
+                fields,
+                sub_header: Some("Values are submitted only after client-side validation passes.".to_string()),
+                on_input: move |(name, input): (String, FieldInput)| form.write().apply(&name, input),
+            }
+            p { class: "gallery-note",
+                "dirty = {dirty}; valid = {valid}. Edit a field to watch validation and dirty state change."
+            }
+        }
+    }
+}
+
+#[component]
+fn FiltersGallery() -> Element {
+    let configs = vec![
+        FilterConfig::text(QueryKey::DagId, "Dag ID"),
+        FilterConfig::select(
+            QueryKey::Favorite,
+            "Favorite",
+            vec![
+                FilterOption::new("Favorite", "true"),
+                FilterOption::new("Unfavorite", "false"),
+            ],
+        ),
+        FilterConfig::multi_select(
+            QueryKey::Owners,
+            "Owners",
+            vec![FilterOption::new("alice", "alice")],
+        ),
+        FilterConfig::tags(QueryKey::Tags, "Tags"),
+        FilterConfig::number(QueryKey::TryNumber, "Try Number").with_min(1.0),
+        FilterConfig::boolean(QueryKey::NeedsReview, "Needs Review"),
+        FilterConfig::date(QueryKey::RunAfterGte, "Run After"),
+        FilterConfig::date_range(
+            QueryKey::LogicalDateRange,
+            "Logical Date",
+            QueryKey::LogicalDateGte,
+            QueryKey::LogicalDateLte,
+        ),
+        FilterConfig::run_state(
+            QueryKey::RunState,
+            "Run State",
+            vec![
+                FilterOption::new("Failed", "failed"),
+                FilterOption::new("Success", "success"),
+            ],
+        ),
+        FilterConfig::advanced_text(QueryKey::RunIdPattern, "Run ID"),
+    ];
+    let initial = FilterValues::from_entries([
+        (QueryKey::DagId, FilterValue::text("canary")),
+        (QueryKey::Favorite, FilterValue::text("true")),
+        (QueryKey::Owners, FilterValue::list(["alice"])),
+        (QueryKey::Tags, FilterValue::list(["team-a", "team-b"])),
+        (QueryKey::TryNumber, FilterValue::number(3.0)),
+        (QueryKey::NeedsReview, FilterValue::Boolean(true)),
+        (
+            QueryKey::RunAfterGte,
+            FilterValue::text("2026-12-01T09:30:00.000Z"),
+        ),
+        (
+            QueryKey::LogicalDateRange,
+            FilterValue::DateRange(DateRangeValue::new(
+                Some("2026-12-01T00:00:00.000Z".into()),
+                Some("2026-12-02T00:00:00.000Z".into()),
+            )),
+        ),
+        (
+            QueryKey::RunState,
+            RunStateValue::new("failed", RunStateLookback::Latest).into(),
+        ),
+        (QueryKey::RunIdPattern, FilterValue::text("manual_")),
+    ]);
+
+    rsx! {
+        div { class: "gallery-filter-frame",
+            FilterBar {
+                configs,
+                initial_values: initial,
+                timezone: "UTC".to_string(),
+                advanced_search: vec![(QueryKey::RunIdPattern, true)],
+            }
+        }
+        p { class: "gallery-note", "Empty bar: the Add Filter menu and Reset are mutually exclusive." }
+        div { class: "gallery-filter-frame",
+            FilterBar {
+                configs: vec![
+                    FilterConfig::text(QueryKey::DagId, "Dag ID"),
+                    FilterConfig::boolean(QueryKey::NeedsReview, "Needs Review"),
+                ],
+            }
         }
     }
 }
@@ -372,6 +646,11 @@ body {
   line-height: 20px;
   font-weight: 600;
   color: var(--chakra-colors-fg-muted);
+}
+
+.gallery-filter-frame {
+  max-width: 1200px;
+  padding: 4px 0;
 }
 
 .gallery-row {

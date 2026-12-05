@@ -16,6 +16,10 @@ name = "airflow-ui"
 path = "src/main.rs"
 
 [dependencies]
+airflow-ui-i18n = { path = "../airflow-ui-i18n" }
+airflow-ui-kit = { path = "../airflow-ui-kit" }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
 dioxus = { workspace = true }
 form_urlencoded = { workspace = true }
 serde = { workspace = true }
@@ -30,10 +34,12 @@ airflow-fab = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# The client-only timers and redirect plumbing. Both are already in Cargo.lock through
-# dioxus-web; listing them directly keeps the server build free of browser crates.
+# Client-only timers and redirect plumbing (data layer), plus sync access to `document.cookie` and
+# `navigator.language` before the first render so hydration starts from the same locale/timezone
+# cookies the server read (ADR-119).
 gloo-timers = { version = "0.3", features = ["futures"] }
-web-sys = { version = "0.3", features = ["Document", "Location", "Window"] }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Document", "HtmlDocument", "Location", "MediaQueryList", "Navigator", "Window"] }
 
 [features]
 # dx builds the client with `web` and the server with `server`; neither is on by default so a
@@ -53,4 +59,5 @@ server = [
 
 [dev-dependencies]
 jsonwebtoken = { workspace = true }
+dioxus-ssr = "=0.7.10"
 tokio = { workspace = true, features = ["macros", "rt"] }

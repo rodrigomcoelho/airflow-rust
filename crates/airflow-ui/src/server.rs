@@ -215,10 +215,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_without_a_token_sets_no_cookie() {
+        // The shell may set its own preference cookies (ADR-119); only the token cookie matters here.
+        let token_cookies = |response: &axum::response::Response| {
+            set_cookies(response)
+                .into_iter()
+                .filter(|cookie| cookie.starts_with("_token="))
+                .collect::<Vec<_>>()
+        };
         let response = response_with_cookie("/home", None).await;
-        assert!(set_cookies(&response).is_empty());
+        assert!(token_cookies(&response).is_empty());
         let response = response_with_cookie("/home", Some("other=1")).await;
-        assert!(set_cookies(&response).is_empty());
+        assert!(token_cookies(&response).is_empty());
     }
 
     #[component]
@@ -331,5 +338,64 @@ mod tests {
         // Server functions answer with a small JSON envelope in 0.7.
         let body = String::from_utf8_lossy(&bytes);
         assert!(body.contains("ok"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn ssr_localizes_the_nav_and_mirrors_an_inferred_language() {
+        let response = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/home")
+                    .header(header::ACCEPT_LANGUAGE, "de-DE,de;q=0.9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("render");
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookies: Vec<String> = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .map(str::to_string)
+            .collect();
+        assert!(
+            cookies
+                .iter()
+                .any(|cookie| cookie.contains("airflow_ui_locale=de") && cookie.contains("Path=/")),
+            "{cookies:?}"
+        );
+
+        let body = axum::body::to_bytes(response.into_body(), 2 << 20)
+            .await
+            .expect("body");
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("Verwaltung"), "German nav: {body}");
+    }
+
+    #[tokio::test]
+    async fn ssr_prefers_the_locale_cookie_over_accept_language() {
+        let response = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/home")
+                    .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+                    .header(header::COOKIE, "airflow_ui_locale=de")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("render");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers().get(header::SET_COOKIE).is_none(),
+            "an explicit cookie must not be rewritten"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 2 << 20)
+            .await
+            .expect("body");
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("Verwaltung"), "cookie locale wins: {body}");
     }
 }

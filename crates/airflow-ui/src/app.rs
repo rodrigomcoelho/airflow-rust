@@ -1,4 +1,4 @@
-//! The fullstack app root: a router over the frozen route table.
+//! The fullstack app root: shell providers and the query cache over the frozen route table.
 //!
 //! The query cache is provided at the root so every page shares it. On the server the root
 //! component renders once per request, which makes the cache per request and keeps one user's
@@ -8,12 +8,18 @@ use dioxus::prelude::*;
 
 use crate::data::QueryClient;
 use crate::routes::Route;
+use crate::shell;
 
-/// The Dioxus root. The shell and page modules land here as their units are ported; until then
-/// every route renders the placeholder from `routes`.
+/// The Dioxus root.
+///
+/// The shell providers and the query cache are installed once, above the router, so every page and
+/// the router layout read the same locale, timezone, color mode, shell data and cache. The shell
+/// bootstrap comes from the request cookies on the server and from `document.cookie` in the
+/// browser, so both sides render the same tree before hydration (ADR-119).
 #[component]
 pub fn App() -> Element {
     use_context_provider(QueryClient::new);
+    let _ = shell::provide_shell(shell::bootstrap());
     rsx! {
         Router::<Route> {}
     }
