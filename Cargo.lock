@@ -384,6 +384,8 @@ dependencies = [
  "dioxus",
  "dioxus-primitives",
  "dioxus-ssr",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

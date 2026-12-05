@@ -10,6 +10,9 @@
 //! - [`components`] holds the cells: state badges/icons, time, duration, run
 //!   type, truncated text, action bar, toaster, error alert, confirmation
 //!   modal, and the Button/Badge/Tooltip/Dialog basics.
+//! - [`forms`] holds the AIP-68 flexible form: schema fields, JSON validation,
+//!   sections, dirty tracking, the modal shell, and connection `hook_meta`
+//!   formatting.
 //!
 //! The app shell owns the Chakra global reset (at least
 //! `box-sizing: border-box`), the theme class on `<html>` before first paint,
@@ -18,6 +21,7 @@
 
 pub mod components;
 pub mod datetime;
+pub mod forms;
 pub mod state;
 pub mod theme;
 

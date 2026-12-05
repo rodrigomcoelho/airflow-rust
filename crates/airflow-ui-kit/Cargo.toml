@@ -17,6 +17,8 @@ chrono = { workspace = true }
 chrono-tz = { workspace = true }
 dioxus = { version = "=0.7.10", default-features = false, features = ["document", "hooks", "html", "macro", "signals"] }
 dioxus-primitives = { git = "https://github.com/DioxusLabs/components", rev = "8db95e8d6e024f3181547100ba74724db0793780", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
 
 [dev-dependencies]
 dioxus-ssr = "=0.7.10"
