@@ -817,10 +817,10 @@
  * Flexible forms (FND-17)
  *
  * Chakra 3.37 form recipes with Airflow's 3.4.0 overrides:
- * - Input/Textarea `sm`: 32 px control, 10 px inline padding, 14 px text,
+ * - Input/Textarea `sm`: 36 px control, 10 px inline padding, 14 px text,
  *   `radii.l2`, 1 px border, brand focus ring and border-error invalid state.
- * - Field horizontal orientation: 30% label / 70% control, 16 px gap.
- * - Switch `sm`: 36 × 20 px track, 16 px thumb (system-components Switch).
+ * - Field horizontal orientation: 30% label / 70% control, 6 px gap.
+ * - Switch default `md`: 40 × 20 px track, 16 px thumb.
  *
  * Sources: Chakra `field`, `input`, `textarea`, `select`, `switch` recipes;
  * `FlexibleForm/FieldRow.tsx`; `ConnectionStandardFields.tsx`.
@@ -836,8 +836,9 @@
 
 .airflow-field {
   display: flex;
-  align-items: flex-start;
-  gap: var(--chakra-spacing-4);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-1\.5);
   width: 100%;
   color: var(--chakra-colors-fg);
   font-family: inherit;
@@ -890,14 +891,14 @@
 
 .airflow-input,
 .airflow-select {
-  height: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-9);
   padding-inline: var(--chakra-spacing-2\.5);
 }
 
 .airflow-textarea {
   min-height: var(--chakra-sizes-20);
   padding-inline: var(--chakra-spacing-2\.5);
-  padding-block: var(--chakra-spacing-1\.5);
+  padding-block: var(--chakra-spacing-2);
   resize: vertical;
 }
 
@@ -946,7 +947,6 @@
 .airflow-select:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-  background: var(--chakra-colors-bg-muted);
 }
 
 .airflow-select {
@@ -1015,7 +1015,7 @@
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  width: 36px;
+  width: 40px;
   height: 20px;
   padding: 2px;
   border: 0;
@@ -1059,8 +1059,11 @@
 }
 
 .airflow-field-error {
+  display: inline-flex;
+  align-items: center;
   color: var(--chakra-colors-fg-error);
   font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
   line-height: 1.5;
 }
 
