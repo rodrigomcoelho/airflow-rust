@@ -360,6 +360,7 @@ dependencies = [
  "dioxus",
  "form_urlencoded",
  "gloo-timers",
+ "jsonwebtoken",
  "serde",
  "serde_json",
  "tokio",

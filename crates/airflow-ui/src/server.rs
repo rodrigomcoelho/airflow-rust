@@ -79,8 +79,12 @@ pub async fn health() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Once;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
+    use serde::Serialize;
     use tower::ServiceExt;
 
     async fn get(path: &str) -> (StatusCode, String, String) {
@@ -215,6 +219,78 @@ mod tests {
         assert!(set_cookies(&response).is_empty());
         let response = response_with_cookie("/home", Some("other=1")).await;
         assert!(set_cookies(&response).is_empty());
+    }
+
+    #[component]
+    fn PrincipalProbe() -> Element {
+        let found = dioxus::fullstack::FullstackContext::current()
+            .and_then(|context| context.extension::<crate::data::auth::CurrentUser>())
+            .is_some();
+        rsx! {
+            div { "principal={found}" }
+        }
+    }
+
+    /// A valid `_token` without a `jti`, so the middleware does not need the database.
+    fn valid_token() -> String {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| unsafe {
+            std::env::set_var("AIRFLOW__API_AUTH__JWT_SECRET", "ui-data-test-secret");
+            std::env::set_var("AIRFLOW__API_AUTH__JWT_AUDIENCE", "apache-airflow");
+            std::env::remove_var("AIRFLOW__API_AUTH__JWT_ISSUER");
+        });
+        #[derive(Serialize)]
+        struct Claims {
+            sub: String,
+            exp: i64,
+            iat: i64,
+            nbf: i64,
+            aud: String,
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs() as i64;
+        let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS512);
+        let claims = Claims {
+            sub: "1".into(),
+            exp: now + 600,
+            iat: now,
+            nbf: now,
+            aud: "apache-airflow".into(),
+        };
+        jsonwebtoken::encode(
+            &header,
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(b"ui-data-test-secret").expect("key"),
+        )
+        .expect("token")
+    }
+
+    #[tokio::test]
+    async fn a_valid_token_puts_the_principal_in_the_render_context() {
+        let token = valid_token();
+        let response = axum::Router::new()
+            .serve_api_application(ServeConfig::new(), PrincipalProbe)
+            .layer(axum::middleware::from_fn(
+                crate::data::middleware::refresh_jwt,
+            ))
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(header::COOKIE, format!("_token={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("render");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(set_cookies(&response).is_empty());
+        let bytes = axum::body::to_bytes(response.into_body(), 2 << 20)
+            .await
+            .expect("body");
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains("principal=true"), "{body}");
     }
 
     #[tokio::test]

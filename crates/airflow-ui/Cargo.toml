@@ -52,4 +52,5 @@ server = [
 ]
 
 [dev-dependencies]
+jsonwebtoken = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }

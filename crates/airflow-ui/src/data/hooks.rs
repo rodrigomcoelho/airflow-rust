@@ -80,6 +80,10 @@ pub fn use_query_client() -> QueryClient {
 
 /// Fetches `key` and returns its state. The first fetch is awaited by SSR; the client reuses the
 /// hydrated value and runs later keys itself.
+///
+/// The fetcher runs inside the resource's reactive scope, so it must capture plain values: read
+/// page signals before building the closure and put them in `key`. A signal read inside the
+/// fetcher would resubscribe the bootstrap slot to a key that is no longer mounted.
 pub fn use_query<T, F, Fut>(
     key: QueryKey,
     fetcher: F,
