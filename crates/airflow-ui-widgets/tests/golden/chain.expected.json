@@ -1,0 +1,146 @@
+{
+  "width": 1404,
+  "height": 104,
+  "nodes": [
+    {
+      "id": "a",
+      "x": 12,
+      "y": 12,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "b",
+      "x": 468,
+      "y": 12,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "c",
+      "x": 704,
+      "y": 12,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "d",
+      "x": 940,
+      "y": 12,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "e",
+      "x": 1176,
+      "y": 12,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    }
+  ],
+  "edges": [
+    {
+      "id": "a-b",
+      "source": "a",
+      "target": "b",
+      "sections": [
+        [
+          {
+            "x": 228,
+            "y": 52
+          },
+          {
+            "x": 238,
+            "y": 52
+          },
+          {
+            "x": 238,
+            "y": 38
+          },
+          {
+            "x": 458,
+            "y": 38
+          },
+          {
+            "x": 458,
+            "y": 52
+          },
+          {
+            "x": 468,
+            "y": 52
+          }
+        ]
+      ],
+      "labels": [
+        {
+          "x": 248,
+          "y": 49
+        }
+      ]
+    },
+    {
+      "id": "b-c",
+      "source": "b",
+      "target": "c",
+      "sections": [
+        [
+          {
+            "x": 684,
+            "y": 52
+          },
+          {
+            "x": 704,
+            "y": 52
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "c-d",
+      "source": "c",
+      "target": "d",
+      "sections": [
+        [
+          {
+            "x": 920,
+            "y": 52
+          },
+          {
+            "x": 940,
+            "y": 52
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "d-e",
+      "source": "d",
+      "target": "e",
+      "sections": [
+        [
+          {
+            "x": 1156,
+            "y": 52
+          },
+          {
+            "x": 1176,
+            "y": 52
+          }
+        ]
+      ],
+      "labels": []
+    }
+  ]
+}

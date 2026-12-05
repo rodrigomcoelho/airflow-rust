@@ -1,0 +1,9 @@
+{
+  "name": "airflow-ui-widgets-golden",
+  "private": true,
+  "type": "module",
+  "description": "Generates ELK golden layouts with elkjs 0.12.1; not part of the Cargo build",
+  "dependencies": {
+    "elkjs": "0.12.1"
+  }
+}

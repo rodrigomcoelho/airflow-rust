@@ -1,0 +1,232 @@
+{
+  "width": 802,
+  "height": 252,
+  "nodes": [
+    {
+      "id": "asset-alias:raw",
+      "x": 12,
+      "y": 36,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "asset:s3://bucket/raw",
+      "x": 12,
+      "y": 136,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "dag:daily",
+      "x": 544,
+      "y": 86,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "end",
+      "x": 780,
+      "y": 121,
+      "width": 10,
+      "height": 10,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "gate",
+      "x": 248,
+      "y": 111,
+      "width": 30,
+      "height": 30,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "sensor",
+      "x": 298,
+      "y": 112,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "trigger",
+      "x": 298,
+      "y": 12,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    }
+  ],
+  "edges": [
+    {
+      "id": "asset-alias:raw-gate",
+      "source": "asset-alias:raw",
+      "target": "gate",
+      "sections": [
+        [
+          {
+            "x": 228,
+            "y": 76
+          },
+          {
+            "x": 238,
+            "y": 76
+          },
+          {
+            "x": 238,
+            "y": 121
+          },
+          {
+            "x": 248,
+            "y": 121
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "asset:s3://bucket/raw-gate",
+      "source": "asset:s3://bucket/raw",
+      "target": "gate",
+      "sections": [
+        [
+          {
+            "x": 228,
+            "y": 176
+          },
+          {
+            "x": 238,
+            "y": 176
+          },
+          {
+            "x": 238,
+            "y": 131
+          },
+          {
+            "x": 248,
+            "y": 131
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "dag:daily-end",
+      "source": "dag:daily",
+      "target": "end",
+      "sections": [
+        [
+          {
+            "x": 760,
+            "y": 126
+          },
+          {
+            "x": 780,
+            "y": 126
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "gate-dag:daily",
+      "source": "gate",
+      "target": "dag:daily",
+      "sections": [
+        [
+          {
+            "x": 278,
+            "y": 126
+          },
+          {
+            "x": 288,
+            "y": 126
+          },
+          {
+            "x": 288,
+            "y": 212
+          },
+          {
+            "x": 534,
+            "y": 212
+          },
+          {
+            "x": 534,
+            "y": 146
+          },
+          {
+            "x": 544,
+            "y": 146
+          }
+        ]
+      ],
+      "labels": [
+        {
+          "x": 306,
+          "y": 223
+        }
+      ]
+    },
+    {
+      "id": "sensor-dag:daily",
+      "source": "sensor",
+      "target": "dag:daily",
+      "sections": [
+        [
+          {
+            "x": 514,
+            "y": 152
+          },
+          {
+            "x": 524,
+            "y": 152
+          },
+          {
+            "x": 524,
+            "y": 126
+          },
+          {
+            "x": 544,
+            "y": 126
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "trigger-dag:daily",
+      "source": "trigger",
+      "target": "dag:daily",
+      "sections": [
+        [
+          {
+            "x": 514,
+            "y": 52
+          },
+          {
+            "x": 524,
+            "y": 52
+          },
+          {
+            "x": 524,
+            "y": 106
+          },
+          {
+            "x": 544,
+            "y": 106
+          }
+        ]
+      ],
+      "labels": []
+    }
+  ]
+}
