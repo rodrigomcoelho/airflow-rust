@@ -11,8 +11,17 @@
 //! [`LOGS_CSS`] once, like `GRAPH_CSS`.
 
 pub mod ansi;
+pub mod model;
 
 pub use ansi::{AnsiColor, AnsiSpan, AnsiStyle, ansi_to_text, parse_ansi};
+pub use model::{
+    ErrorDetail, ErrorFrame, HighlightColor, HighlightSegment, LOG_LEVELS, LogDisplayOptions,
+    LogDownloadIdentity, LogFilters, LogGroup, LogGroupKind, LogLevel, LogParseOptions, LogPayload,
+    LogRecord, LogsLabels, ParsedLogEntry, ParsedLogs, StructuredLog, VisibleLogItem, VisibleLogs,
+    download_lines, download_text, extract_task_identity, group_header_marker, groups_to_expand,
+    highlight_color, is_pending_state, is_pending_try, parse_content, parse_logs, search_matches,
+    should_poll, split_by_search_query, visible_fields, visible_logs,
+};
 
 /// Log stylesheet; the shell includes it once (it only defines static classes).
 pub const LOGS_CSS: &str = "";
