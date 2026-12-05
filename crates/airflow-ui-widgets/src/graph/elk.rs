@@ -1010,6 +1010,41 @@ mod tests {
     }
 
     #[test]
+    fn layout_metadata_survives_elk() {
+        let mut task = node("a");
+        task.operator = Some("bash".to_string());
+        task.team = Some("platform".to_string());
+        task.ui_color = Some("purple.600".to_string());
+        task.ui_fgcolor = Some("#ffffff".to_string());
+        task.is_loop = Some(true);
+        task.loop_max_iterations = Some(12);
+        task.is_mapped = Some(true);
+        let group = GraphNode::group("group", "group", vec![node("child")]);
+        let structure = GraphStructure {
+            nodes: vec![task, group],
+            edges: Vec::new(),
+        };
+
+        let layout = compute_layout(&structure, &LayoutOptions::default()).unwrap();
+        let task = layout.node("a").unwrap();
+        assert_eq!(task.node_type, NodeType::Task);
+        assert_eq!(task.operator.as_deref(), Some("bash"));
+        assert_eq!(task.team.as_deref(), Some("platform"));
+        assert_eq!(task.ui_color.as_deref(), Some("purple.600"));
+        assert_eq!(task.ui_fgcolor.as_deref(), Some("#ffffff"));
+        assert!(task.is_loop);
+        assert!(task.is_mapped);
+        assert_eq!(task.loop_max_iterations, Some(12));
+        assert_eq!(task.label, "a");
+
+        let group = layout.node("group").unwrap();
+        assert!(group.is_group);
+        assert!(!group.is_open);
+        assert_eq!(group.child_count, 1);
+        assert_eq!(group.label, "group");
+    }
+
+    #[test]
     fn flattened_edges_are_deduplicated() {
         let mut graph = ElkGraph {
             id: "root".to_string(),
