@@ -28,8 +28,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ui-parity-${{ github.ref }}
-  cancel-in-progress: false
+  group: ui-parity-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   react-baseline:

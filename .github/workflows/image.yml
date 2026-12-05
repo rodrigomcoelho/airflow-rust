@@ -28,9 +28,11 @@ on:
 permissions:
   contents: read
 
+# A reusable call inherits the caller's event, ref and workflow name, so the
+# release candidate and promotion keep their own slot and are never cancelled.
 concurrency:
-  group: image-${{ github.ref }}
-  cancel-in-progress: false
+  group: image-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   meta:
