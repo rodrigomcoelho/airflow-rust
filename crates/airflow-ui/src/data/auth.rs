@@ -1,0 +1,231 @@
+//! The request principal and the permission check shared by every server function.
+//!
+//! Sources:
+//! - `airflow-api-server/src/auth.rs` (REST token extraction and `authorize`): the server
+//!   functions must enforce the same FAB `(action, resource)` permission as the REST route.
+//! - `airflow-core/src/airflow/api_fastapi/core_api/security.py` and the FAB auth manager
+//!   (`providers/fab/.../fab_auth_manager.py:456-514,786-805`), through
+//!   `crates/airflow-fab/src/authorize.rs`.
+//! - `docs/research/ui-dioxus-fullstack.md` §2.4: cookie forwarding and the CSRF rule for
+//!   mutating server functions.
+//!
+//! The token is not re-sent anywhere: server functions call `airflow-api-core` in-process, so
+//! "forwarding the cookie" means resolving the same principal from the incoming request and
+//! authorizing with it. The middleware side (`refresh_jwt`) puts that principal in the request
+//! extensions; this module falls back to verifying the headers when a probe calls a function
+//! without the middleware.
+
+use dioxus::fullstack::FullstackContext;
+use dioxus::prelude::ServerFnError;
+use dioxus::server::axum::http::{HeaderMap, header};
+
+use airflow_auth::Claims;
+
+/// The authenticated user resolved by [`crate::data::middleware::refresh_jwt`].
+#[derive(Clone, Debug)]
+pub struct CurrentUser(pub Claims);
+
+/// A `FastAPI`-shaped error carried by a Dioxus server function.
+pub fn server_error(code: u16, message: impl Into<String>) -> ServerFnError {
+    ServerFnError::ServerError {
+        message: message.into(),
+        code,
+        details: None,
+    }
+}
+
+fn unauthenticated() -> ServerFnError {
+    server_error(401, "Not authenticated")
+}
+
+/// `auth.rs::token`: `Authorization: Bearer` first, then the `_token` cookie.
+pub fn token_from_headers(headers: &HeaderMap) -> Option<String> {
+    if let Some(token) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+    {
+        return Some(token.to_string());
+    }
+    cookie_token(headers)
+}
+
+/// The `_token` cookie alone, as the refresh middleware reads it (`refresh_token.py:70-75`).
+pub fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())?
+        .split(';')
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .find_map(|(name, value)| (name == "_token").then(|| value.to_string()))
+}
+
+fn request_headers() -> Result<HeaderMap, ServerFnError> {
+    let Some(context) = FullstackContext::current() else {
+        return Err(unauthenticated());
+    };
+    Ok(context.parts_mut().headers.clone())
+}
+
+async fn verify_token(token: String) -> Result<Claims, ServerFnError> {
+    let claims = airflow_auth::verify(&token).map_err(|_| unauthenticated())?;
+    if let Some(jti) = claims.jti.as_deref() {
+        // Fail closed on a lookup failure, like the REST front door (`auth.rs:68-73`).
+        if airflow_db::revoked(jti).await.unwrap_or(true) {
+            return Err(unauthenticated());
+        }
+    }
+    Ok(claims)
+}
+
+/// The verified, non-revoked claims of the request. The middleware extension wins; without it
+/// (a direct test or a mount that skipped the layer) the same verification runs here.
+pub async fn claims() -> Result<Claims, ServerFnError> {
+    let Some(context) = FullstackContext::current() else {
+        return Err(unauthenticated());
+    };
+    if let Some(user) = context.extension::<CurrentUser>() {
+        return Ok(user.0);
+    }
+    let headers = context.parts_mut().headers.clone();
+    let token = token_from_headers(&headers).ok_or_else(unauthenticated)?;
+    verify_token(token).await
+}
+
+/// `requires_authenticated()`: a valid principal is enough (`routes/ui/config.py:44-49`).
+pub async fn authenticated() -> Result<Claims, ServerFnError> {
+    claims().await
+}
+
+/// `requires_access_*`: authenticate, load the FAB permission set and require
+/// `(action, resource)`.
+pub async fn require(action: &str, resource: &str) -> Result<Claims, ServerFnError> {
+    let claims = claims().await?;
+    let user_id = claims.sub.clone().ok_or_else(unauthenticated)?;
+    let permissions = airflow_fab::authorize::Permissions::load(&user_id)
+        .await
+        .map_err(|_| server_error(500, "Internal Server Error"))?;
+    if !permissions.has(action, resource) {
+        return Err(server_error(403, "Forbidden"));
+    }
+    Ok(claims)
+}
+
+/// Rejects a mutating request that a browser marks as cross-origin.
+///
+/// SameSite=Lax already keeps the cookie off cross-site POSTs; this is the explicit check from
+/// `docs/research/ui-dioxus-fullstack.md` §2.4 so a future cookie-policy change cannot silently
+/// turn the mutations into CSRF targets. A request with neither `Sec-Fetch-Site` nor `Origin` is
+/// a non-browser client (Bearer token or CLI) and is allowed.
+pub fn require_same_origin() -> Result<(), ServerFnError> {
+    let headers = request_headers()?;
+    if same_origin(&headers) {
+        Ok(())
+    } else {
+        Err(server_error(403, "Forbidden"))
+    }
+}
+
+/// The pure part of [`require_same_origin`], unit tested without a request.
+pub fn same_origin(headers: &HeaderMap) -> bool {
+    if let Some(site) = headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+    {
+        return matches!(site, "same-origin" | "none");
+    }
+    let Some(origin) = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return true;
+    };
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    origin_authority(origin).is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+}
+
+fn origin_authority(origin: &str) -> Option<&str> {
+    if origin == "null" {
+        return None;
+    }
+    let (_, rest) = origin.split_once("://")?;
+    Some(rest.split('/').next().unwrap_or(rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dioxus::server::axum::http::Request;
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut builder = Request::builder();
+        for (name, value) in pairs {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(()).unwrap().into_parts().0.headers
+    }
+
+    #[test]
+    fn bearer_wins_over_the_cookie() {
+        let headers = headers(&[
+            ("authorization", "Bearer abc"),
+            ("cookie", "a=1; _token=xyz; b=2"),
+        ]);
+        assert_eq!(token_from_headers(&headers).as_deref(), Some("abc"));
+        assert_eq!(cookie_token(&headers).as_deref(), Some("xyz"));
+    }
+
+    #[test]
+    fn the_cookie_is_used_when_there_is_no_bearer() {
+        let headers = headers(&[("cookie", "_token=xyz")]);
+        assert_eq!(token_from_headers(&headers).as_deref(), Some("xyz"));
+    }
+
+    #[test]
+    fn missing_credentials_are_none() {
+        assert_eq!(token_from_headers(&headers(&[])), None);
+        assert_eq!(cookie_token(&headers(&[("cookie", "a=1")])), None);
+    }
+
+    #[test]
+    fn sec_fetch_site_is_authoritative_when_present() {
+        assert!(same_origin(&headers(&[("sec-fetch-site", "same-origin")])));
+        assert!(same_origin(&headers(&[("sec-fetch-site", "none")])));
+        assert!(!same_origin(&headers(&[("sec-fetch-site", "cross-site")])));
+        assert!(!same_origin(&headers(&[("sec-fetch-site", "same-site")])));
+    }
+
+    #[test]
+    fn origin_must_match_the_host() {
+        assert!(same_origin(&headers(&[
+            ("origin", "https://airflow.example.com"),
+            ("host", "airflow.example.com"),
+        ])));
+        assert!(same_origin(&headers(&[
+            ("origin", "http://localhost:8080"),
+            ("host", "localhost:8080"),
+        ])));
+        assert!(!same_origin(&headers(&[
+            ("origin", "https://evil.example.com"),
+            ("host", "airflow.example.com"),
+        ])));
+        assert!(!same_origin(&headers(&[
+            ("origin", "null"),
+            ("host", "airflow.example.com"),
+        ])));
+        assert!(!same_origin(&headers(&[(
+            "origin",
+            "https://airflow.example.com"
+        )])));
+    }
+
+    #[test]
+    fn non_browser_requests_without_fetch_metadata_are_allowed() {
+        assert!(same_origin(&headers(&[])));
+    }
+}

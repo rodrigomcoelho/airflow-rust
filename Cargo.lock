@@ -350,9 +350,21 @@ dependencies = [
 name = "airflow-ui"
 version = "0.1.1"
 dependencies = [
+ "airflow-api-core",
+ "airflow-auth",
+ "airflow-config",
+ "airflow-conn",
+ "airflow-db",
+ "airflow-fab",
+ "airflow-ui-api",
  "dioxus",
+ "form_urlencoded",
+ "gloo-timers",
+ "serde",
+ "serde_json",
  "tokio",
  "tower",
+ "web-sys",
 ]
 
 [[package]]

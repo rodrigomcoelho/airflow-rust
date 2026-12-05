@@ -17,14 +17,39 @@ path = "src/main.rs"
 
 [dependencies]
 dioxus = { workspace = true }
+form_urlencoded = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+airflow-ui-api = { path = "../airflow-ui-api" }
+airflow-api-core = { path = "../airflow-api-core", optional = true }
+airflow-auth = { workspace = true, optional = true }
+airflow-config = { workspace = true, optional = true }
+airflow-conn = { workspace = true, optional = true }
+airflow-db = { workspace = true, optional = true }
+airflow-fab = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The client-only timers and redirect plumbing. Both are already in Cargo.lock through
+# dioxus-web; listing them directly keeps the server build free of browser crates.
+gloo-timers = { version = "0.3", features = ["futures"] }
+web-sys = { version = "0.3", features = ["Document", "Location", "Window"] }
 
 [features]
 # dx builds the client with `web` and the server with `server`; neither is on by default so a
 # plain `cargo build` does not force a renderer into another crate's build.
 default = []
 web = ["dioxus/web"]
-server = ["dioxus/server", "dep:tower"]
+server = [
+    "dioxus/server",
+    "dep:tower",
+    "dep:airflow-api-core",
+    "dep:airflow-auth",
+    "dep:airflow-config",
+    "dep:airflow-conn",
+    "dep:airflow-db",
+    "dep:airflow-fab",
+]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

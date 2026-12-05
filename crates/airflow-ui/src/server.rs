@@ -13,8 +13,15 @@ use crate::App;
 
 /// The Dioxus router: server functions and the SSR/hydration render handler, with no static
 /// assets. The front door serves [`assets_dir`] itself under `/static/rust-ui/`.
+///
+/// The JWT refresh middleware is applied to the whole inner router, so the SSR render and the
+/// server functions see the same verified principal and an expired cookie is cleared on either.
 pub fn router() -> axum::Router {
-    axum::Router::new().serve_api_application(ServeConfig::new(), App)
+    axum::Router::new()
+        .serve_api_application(ServeConfig::new(), App)
+        .layer(axum::middleware::from_fn(
+            crate::data::middleware::refresh_jwt,
+        ))
 }
 
 /// The directory `dx build` wrote: `DIOXUS_PUBLIC_PATH` in the image, otherwise the
@@ -32,19 +39,38 @@ pub fn assets_dir() -> Option<PathBuf> {
 /// forwarding every `/ui/api/*` request: the SSR fallback would otherwise answer an unknown
 /// server-function path with the app shell and a 200.
 ///
-/// The comparison is exact because every function in this foundation has a literal path. A later
-/// server function with a path parameter must extend this match (or be registered under a
-/// dedicated prefix) so the dispatcher can still tell it from an unknown path.
+/// The path is the registered Axum pattern: a literal, a `{param}` segment, or a `{*rest}`
+/// catch-all. `ServerFunction::path()` returns the pattern, so a request with a path parameter
+/// must be matched segment-wise instead of by string equality.
 pub fn is_server_fn(method: &axum::http::Method, path: &str) -> bool {
     dioxus::server::ServerFunction::collect()
         .iter()
-        .any(|function| function.method() == *method && function.path() == path)
+        .any(|function| function.method() == *method && path_matches(function.path(), path))
+}
+
+fn path_matches(pattern: &str, path: &str) -> bool {
+    let mut pattern = pattern.split('/');
+    let mut path = path.split('/');
+    loop {
+        match (pattern.next(), path.next()) {
+            (None, None) => return true,
+            (Some(segment), Some(rest)) if segment.starts_with("{*") => {
+                // Axum catch-alls require at least one segment; the remainder is consumed.
+                return !rest.is_empty();
+            }
+            (Some(segment), Some(rest)) if segment.starts_with('{') && segment.ends_with('}') => {
+                if rest.is_empty() {
+                    return false;
+                }
+            }
+            (Some(segment), Some(rest)) if segment == rest => {}
+            _ => return false,
+        }
+    }
 }
 
 /// The server-function namespace smoke endpoint. It proves the `/ui/api/` mount without data.
-///
-/// Mutating server functions must add the same-origin check from the research note (section
-/// 2.4) when they land; today every function is a read.
+/// It is on the refresh middleware's skip list, like `/api/v2/version`.
 #[get("/ui/api/health")]
 pub async fn health() -> Result<String> {
     Ok("ok".to_string())
@@ -111,6 +137,104 @@ mod tests {
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/health"));
         assert!(!is_server_fn(&axum::http::Method::GET, "/ui/api/nope"));
         assert!(!is_server_fn(&axum::http::Method::POST, "/ui/api/health"));
+    }
+
+    #[tokio::test]
+    async fn every_method_of_a_shared_endpoint_is_registered() {
+        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/pools"));
+        assert!(is_server_fn(&axum::http::Method::POST, "/ui/api/pools"));
+        assert!(is_server_fn(&axum::http::Method::DELETE, "/ui/api/pools"));
+        assert!(is_server_fn(
+            &axum::http::Method::DELETE,
+            "/ui/api/variables"
+        ));
+        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/config"));
+        // A method a path does not register stays unmatched.
+        assert!(!is_server_fn(&axum::http::Method::PUT, "/ui/api/pools"));
+        assert!(!is_server_fn(
+            &axum::http::Method::GET,
+            "/ui/api/pools/default_pool"
+        ));
+    }
+
+    #[test]
+    fn the_path_matcher_understands_parameters_and_catch_alls() {
+        assert!(path_matches("/ui/api/pools", "/ui/api/pools"));
+        assert!(path_matches(
+            "/ui/api/pools/{pool_name}",
+            "/ui/api/pools/default_pool"
+        ));
+        assert!(path_matches(
+            "/ui/api/variables/{*variable_key}",
+            "/ui/api/variables/team/key"
+        ));
+        assert!(!path_matches("/ui/api/pools/{pool_name}", "/ui/api/pools"));
+        assert!(!path_matches(
+            "/ui/api/pools/{pool_name}",
+            "/ui/api/pools/a/b"
+        ));
+    }
+
+    async fn response_with_cookie(path: &str, cookie: Option<&str>) -> axum::response::Response {
+        let mut request = Request::builder().uri(path);
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        router()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .expect("render")
+    }
+
+    fn set_cookies(response: &axum::response::Response) -> Vec<String> {
+        response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_invalid_token_cookie_is_cleared_on_a_page() {
+        let response = response_with_cookie("/home", Some("_token=not.a.jwt")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookies = set_cookies(&response);
+        assert!(
+            cookies
+                .iter()
+                .any(|cookie| cookie.starts_with("_token=") && cookie.contains("Max-Age=0")),
+            "expected a clearing cookie, got {cookies:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_token_sets_no_cookie() {
+        let response = response_with_cookie("/home", None).await;
+        assert!(set_cookies(&response).is_empty());
+        let response = response_with_cookie("/home", Some("other=1")).await;
+        assert!(set_cookies(&response).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unauthenticated_server_function_answers_401_and_clears_the_cookie() {
+        let response = response_with_cookie("/ui/api/pools", Some("_token=not.a.jwt")).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let cookies = set_cookies(&response);
+        assert!(
+            cookies
+                .iter()
+                .any(|cookie| cookie.starts_with("_token=") && cookie.contains("Max-Age=0")),
+            "expected a clearing cookie, got {cookies:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_refresh_middleware_skips_health() {
+        let response = response_with_cookie("/ui/api/health", Some("_token=not.a.jwt")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(set_cookies(&response).is_empty());
     }
 
     #[tokio::test]
