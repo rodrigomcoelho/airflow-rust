@@ -76,6 +76,7 @@ pub fn GraphView(props: GraphViewProps) -> Element {
     let layout = props.layout.clone();
     let mut viewport = use_signal(|| Viewport::fit(&layout, 0.1));
     let mut size = use_signal(|| None::<(f64, f64)>);
+    let mut origin = use_signal(|| (0.0, 0.0));
     let mut drag = use_signal(|| None::<(f64, f64)>);
 
     let selected = props.selected_node_id.clone();
@@ -100,6 +101,15 @@ pub fn GraphView(props: GraphViewProps) -> Element {
                 height: "100%",
                 view_box: "{view_box}",
                 preserve_aspect_ratio: "xMidYMid meet",
+                onmounted: move |event: Event<MountedData>| {
+                    let data = event.data.clone();
+                    spawn(async move {
+                        if let Ok(rect) = data.get_client_rect().await {
+                            size.set(Some((rect.width(), rect.height())));
+                            origin.set((rect.min_x(), rect.min_y()));
+                        }
+                    });
+                },
                 onresize: move |event: Event<ResizeData>| {
                     if let Ok(border) = event.data().get_border_box_size() {
                         size.set(Some((border.width, border.height)));
@@ -114,14 +124,12 @@ pub fn GraphView(props: GraphViewProps) -> Element {
                             return;
                         }
                         let factor = if delta < 0.0 { 1.1 } else { 1.0 / 1.1 };
-                        let point = event.data().element_coordinates();
+                        let point = event.data().client_coordinates();
+                        let (origin_x, origin_y) = *origin.read();
+                        let measured = *size.read();
+                        let anchor = measured.map(|_| (point.x - origin_x, point.y - origin_y));
                         let current = *viewport.read();
-                        viewport.set(current.zoom(
-                            &layout,
-                            factor,
-                            Some((point.x, point.y)),
-                            *size.read(),
-                        ));
+                        viewport.set(current.zoom(&layout, factor, anchor, measured));
                     }
                 },
                 onpointerdown: move |event: Event<PointerData>| {
@@ -379,10 +387,10 @@ fn GraphNodeView(props: GraphNodeViewProps) -> Element {
             "data-node-id": "{node.id}",
             transform: "translate({node.x},{node.y})",
             onclick: on_click,
-            {body}
             if let Some(tooltip) = tooltip {
                 title { "{tooltip}" }
             }
+            {body}
         }
     }
 }
