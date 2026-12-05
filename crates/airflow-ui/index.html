@@ -15,6 +15,10 @@
           var root = document.documentElement;
           var stored = null;
           try { stored = localStorage.getItem("theme"); } catch (error) {}
+          if (stored === null) {
+            var themeCookie = document.cookie.match(/(?:^|;\s*)airflow_ui_theme=([^;]+)/);
+            if (themeCookie) { stored = decodeURIComponent(themeCookie[1]); }
+          }
           var dark =
             stored === "dark" ||
             ((stored === null || stored === "system") &&
