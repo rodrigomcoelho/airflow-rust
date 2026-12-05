@@ -12,6 +12,9 @@ pub const TOKENS_CSS: &str = include_str!("../tokens.css");
 /// Plain-CSS recipes for the components in this crate.
 pub const COMPONENTS_CSS: &str = include_str!("../assets/ui-kit.css");
 
+/// Plain-CSS recipes for the FND-07 filter and search components.
+pub const FILTERS_CSS: &str = crate::filters::FILTERS_CSS;
+
 /// Deployment theme overrides, mirroring the trusted `theme.tokens` and
 /// `theme.globalCss` values returned by `GET /ui/config`.
 ///
@@ -51,6 +54,8 @@ pub fn stylesheet(overrides: &ThemeOverrides) -> String {
     css.push_str(&overrides.tokens_css);
     css.push('\n');
     css.push_str(COMPONENTS_CSS);
+    css.push('\n');
+    css.push_str(FILTERS_CSS);
     css.push('\n');
     css.push_str(&overrides.global_css);
     css

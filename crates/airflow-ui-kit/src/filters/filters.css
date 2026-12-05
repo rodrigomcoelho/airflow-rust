@@ -1,0 +1,784 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+/*
+ * Plain-CSS Chakra 3.37 recipes for FND-07 filters.
+ *
+ * Sizes come from the upstream FilterBar/FilterPill/PresetFiltersMenu
+ * components (36 px pills, full radius, 0.5 px borders, 460/620 px
+ * multiselect editors, 320 px popovers). Colors are the semantic tokens.
+ */
+
+.airflow-filter-bar,
+.airflow-filter-bar *,
+.airflow-search-bar,
+.airflow-search-bar *,
+.airflow-filter-preset,
+.airflow-filter-preset *,
+.airflow-filter-calendar,
+.airflow-filter-calendar * {
+  box-sizing: border-box;
+}
+
+.airflow-filter-bar {
+  display: inline-flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-2) var(--chakra-spacing-1);
+  min-width: 0;
+  width: 100%;
+  align-items: center;
+  font-family: inherit;
+}
+
+/* Add Filter — Chakra Button variant="outline", borderRadius="full". */
+.airflow-filter-add {
+  position: relative;
+}
+
+.airflow-filter-add > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  height: var(--chakra-sizes-9);
+  padding-inline: var(--chakra-spacing-3\.5);
+  border: 1px solid var(--chakra-colors-gray-muted);
+  border-radius: 9999px;
+  background: var(--chakra-colors-gray-muted);
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  list-style: none;
+  line-height: 1.25rem;
+  user-select: none;
+}
+
+.airflow-filter-add > summary::-webkit-details-marker {
+  display: none;
+}
+
+.airflow-filter-add > summary:hover {
+  background: color-mix(in srgb, var(--chakra-colors-gray-muted) 80%, var(--chakra-colors-gray-300));
+}
+
+.airflow-filter-add > summary:focus-visible {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 2px;
+}
+
+.airflow-filter-menu {
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(100% + var(--chakra-spacing-1));
+  z-index: 1500;
+  min-width: 12rem;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.airflow-filter-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  width: 100%;
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  border: 0;
+  border-radius: var(--chakra-radii-l1);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+  text-align: start;
+}
+
+.airflow-filter-menu-item:hover,
+.airflow-filter-menu-item:focus-visible {
+  background: var(--chakra-colors-bg-muted);
+  outline: none;
+}
+
+/* FilterPill — 36 px, full radius, brand tint when it carries a value. */
+.airflow-filter-pill {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  height: var(--chakra-sizes-9);
+  padding-inline-end: var(--chakra-spacing-1);
+  border-radius: 9999px;
+  background: var(--chakra-colors-gray-muted);
+  color: var(--chakra-colors-gray-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  max-width: 100%;
+}
+
+.airflow-filter-pill--active {
+  background: var(--chakra-colors-brand-emphasized);
+  color: var(--chakra-colors-brand-fg);
+}
+
+.airflow-filter-pill:hover {
+  background: color-mix(
+    in srgb,
+    var(--chakra-colors-gray-muted) 70%,
+    var(--chakra-colors-gray-300)
+  );
+}
+
+.airflow-filter-pill--active:hover {
+  background: color-mix(
+    in srgb,
+    var(--chakra-colors-brand-emphasized) 85%,
+    var(--chakra-colors-brand-400)
+  );
+}
+
+.airflow-filter-pill-body {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  padding-inline-start: var(--chakra-spacing-3);
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.airflow-filter-pill-body:focus-visible {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: -2px;
+}
+
+.airflow-filter-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-wrap: nowrap;
+}
+
+.airflow-filter-pill-text strong {
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.airflow-filter-pill-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-6);
+  height: var(--chakra-sizes-6);
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.airflow-filter-pill-remove:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.airflow-filter-pill-remove:focus-visible {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 1px;
+}
+
+/* Reset — Button variant="outline", bg="bg", full radius. */
+.airflow-filter-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  height: var(--chakra-sizes-9);
+  padding-inline: var(--chakra-spacing-3\.5);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: 9999px;
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.airflow-filter-reset:hover {
+  background: var(--chakra-colors-bg-muted);
+}
+
+/* Editor chrome: bg, 0.5 px border, full radius, muted label segment. */
+.airflow-filter-editor {
+  display: flex;
+  align-items: center;
+  height: var(--chakra-sizes-9);
+  overflow: hidden;
+  border: 0.5px solid var(--chakra-colors-border);
+  border-radius: 9999px;
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.airflow-filter-editor:focus-within {
+  outline: 1px solid var(--chakra-colors-brand-solid);
+  outline-offset: -1px;
+}
+
+.airflow-filter-editor-label {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding-inline: var(--chakra-spacing-4);
+  background: var(--chakra-colors-gray-muted);
+  border-start-start-radius: 9999px;
+  border-end-start-radius: 9999px;
+  font-weight: var(--chakra-font-weights-medium);
+  white-space: nowrap;
+}
+
+.airflow-filter-editor input,
+.airflow-filter-editor select {
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+
+.airflow-filter-editor input {
+  flex: 1;
+  padding-inline: var(--chakra-spacing-3);
+}
+
+.airflow-filter-editor select {
+  flex: 1;
+  padding-inline: var(--chakra-spacing-3);
+  cursor: pointer;
+}
+
+.airflow-filter-editor--text {
+  width: 220px;
+}
+
+.airflow-filter-editor--number {
+  width: 180px;
+}
+
+.airflow-filter-editor--select {
+  width: 330px;
+}
+
+.airflow-filter-editor--multiselect {
+  width: 460px;
+  max-width: 100%;
+}
+
+.airflow-filter-editor--multiselect-match {
+  width: 620px;
+  max-width: 100%;
+}
+
+.airflow-filter-editor--run-state {
+  width: 480px;
+  max-width: 100%;
+}
+
+.airflow-filter-editor--date {
+  width: 200px;
+}
+
+.airflow-filter-editor--daterange {
+  width: 320px;
+}
+
+.airflow-filter-editor-advanced {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  padding-inline: var(--chakra-spacing-3);
+  border: 0;
+  background: var(--chakra-colors-gray-muted);
+  color: var(--chakra-colors-gray-fg);
+  cursor: pointer;
+  border-start-end-radius: 9999px;
+  border-end-end-radius: 9999px;
+}
+
+.airflow-filter-editor-advanced[aria-pressed="true"] {
+  background: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-brand-contrast);
+}
+
+/* Multiselect editor: chips plus a checkbox list. */
+.airflow-filter-multiselect {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1);
+  width: 100%;
+  padding: var(--chakra-spacing-2);
+}
+
+.airflow-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-1);
+}
+
+.airflow-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  padding: var(--chakra-spacing-0\.5) var(--chakra-spacing-2);
+  border-radius: 9999px;
+  background: var(--chakra-colors-brand-subtle);
+  color: var(--chakra-colors-brand-fg);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.airflow-filter-chip button {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.airflow-filter-options {
+  max-height: 14rem;
+  overflow-y: auto;
+  border-top: 1px solid var(--chakra-colors-border-muted);
+  padding-block: var(--chakra-spacing-1);
+}
+
+.airflow-filter-option {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-1) var(--chakra-spacing-2);
+  border-radius: var(--chakra-radii-l1);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.airflow-filter-option:hover {
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-filter-option input {
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+  accent-color: var(--chakra-colors-brand-solid);
+}
+
+.airflow-filter-no-options {
+  padding: var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.airflow-filter-match-mode {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  align-self: stretch;
+  padding-inline: var(--chakra-spacing-3);
+  background: var(--chakra-colors-gray-muted);
+  border-start-end-radius: 9999px;
+  border-end-end-radius: 9999px;
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.airflow-filter-match-mode span {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.airflow-filter-match-mode span[data-active="true"] {
+  color: var(--chakra-colors-fg-info);
+}
+
+/* Date range popover and calendar. */
+.airflow-filter-popover {
+  position: absolute;
+  top: calc(100% + var(--chakra-spacing-1));
+  inset-inline-start: 0;
+  z-index: 1500;
+  width: 320px;
+  padding: var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.airflow-filter-popover-anchor {
+  position: relative;
+}
+
+.airflow-filter-timezone {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.airflow-filter-date-fields {
+  display: flex;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-filter-date-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.airflow-filter-date-field label {
+  display: block;
+  margin-block-end: var(--chakra-spacing-0\.5);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.airflow-filter-date-field input {
+  width: 100%;
+  height: var(--chakra-sizes-8);
+  padding-inline: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l1);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.airflow-filter-date-field input[aria-invalid="true"] {
+  border-color: var(--chakra-colors-danger-solid);
+}
+
+.airflow-filter-error {
+  margin-block-start: var(--chakra-spacing-0\.5);
+  color: var(--chakra-colors-danger-fg);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.airflow-filter-calendar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+  width: 100%;
+  margin-block-start: var(--chakra-spacing-2);
+}
+
+.airflow-filter-calendar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.airflow-filter-calendar-header strong {
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.airflow-filter-calendar-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-7);
+  height: var(--chakra-sizes-7);
+  border: 0;
+  border-radius: var(--chakra-radii-l1);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.airflow-filter-calendar-nav:hover {
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-filter-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: var(--chakra-spacing-1);
+}
+
+.airflow-filter-calendar-weekday {
+  padding-block: var(--chakra-spacing-0\.5);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-2xs);
+  font-weight: var(--chakra-font-weights-medium);
+  text-align: center;
+}
+
+.airflow-filter-calendar-day {
+  position: relative;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--chakra-radii-l1);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-normal);
+}
+
+.airflow-filter-calendar-day[data-outside="true"] {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.airflow-filter-calendar-day[data-start="true"] {
+  background: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-brand-contrast);
+}
+
+.airflow-filter-calendar-day[data-end="true"] {
+  background: var(--chakra-colors-brand-muted);
+  color: var(--chakra-colors-brand-contrast);
+}
+
+.airflow-filter-calendar-day[data-in-range="true"] {
+  background: var(--chakra-colors-brand-subtle);
+}
+
+.airflow-filter-calendar-day[data-today="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  inset-inline-start: 50%;
+  width: 3px;
+  height: 3px;
+  transform: translateX(-50%);
+  border-radius: 9999px;
+  background: var(--chakra-colors-red-solid);
+}
+
+/* SearchBar — Chakra InputGroup sm, brand focus, 300 px max on desktop. */
+.airflow-search-bar {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 300px;
+  height: var(--chakra-sizes-8);
+  padding-inline: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+}
+
+.airflow-search-bar:focus-within {
+  border-color: var(--chakra-colors-brand-focus-ring);
+  box-shadow: 0 0 0 1px var(--chakra-colors-brand-focus-ring);
+}
+
+.airflow-search-bar input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+  outline: none;
+}
+
+.airflow-search-bar-leading {
+  display: inline-flex;
+  color: var(--chakra-colors-fg-subtle);
+  margin-inline-end: var(--chakra-spacing-1);
+}
+
+.airflow-search-bar-trailing {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.airflow-search-clear,
+.airflow-search-advanced {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-6);
+  height: var(--chakra-sizes-6);
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+.airflow-search-clear:hover,
+.airflow-search-advanced:hover {
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-search-advanced[aria-pressed="true"] {
+  background: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-brand-contrast);
+}
+
+/* Preset filters menu. */
+.airflow-filter-preset {
+  position: relative;
+}
+
+.airflow-filter-preset > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  height: var(--chakra-sizes-9);
+  padding-inline: var(--chakra-spacing-3\.5);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: 9999px;
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  list-style: none;
+}
+
+.airflow-filter-preset > summary::-webkit-details-marker {
+  display: none;
+}
+
+.airflow-filter-preset-menu {
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(100% + var(--chakra-spacing-1));
+  z-index: 1500;
+  width: 20rem;
+  padding: var(--chakra-spacing-4);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.airflow-filter-preset-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  margin-block-end: var(--chakra-spacing-2);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.airflow-filter-preset-form {
+  display: flex;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-filter-preset-form input {
+  flex: 1;
+  min-width: 0;
+  height: var(--chakra-sizes-8);
+  padding-inline: var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l1);
+  background: var(--chakra-colors-bg);
+  color: inherit;
+  font: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.airflow-filter-preset-save {
+  height: var(--chakra-sizes-8);
+  padding-inline: var(--chakra-spacing-3);
+  border: 0;
+  border-radius: var(--chakra-radii-l1);
+  background: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-brand-contrast);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.airflow-filter-preset-save:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.airflow-filter-preset-hint {
+  margin-block: var(--chakra-spacing-1);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.airflow-filter-preset-row {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.airflow-filter-preset-apply {
+  flex: 1;
+  min-width: 0;
+  height: var(--chakra-sizes-8);
+  padding-inline: var(--chakra-spacing-2);
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--chakra-radii-l1);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.airflow-filter-preset-apply:hover {
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-filter-preset-row button[data-icon-button] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+  border: 0;
+  border-radius: var(--chakra-radii-l1);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.airflow-filter-preset-row button[data-icon-button]:hover {
+  background: var(--chakra-colors-bg-muted);
+}
