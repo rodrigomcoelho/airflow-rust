@@ -132,4 +132,63 @@ mod tests {
         let body = String::from_utf8_lossy(&bytes);
         assert!(body.contains("ok"), "{body}");
     }
+
+    #[tokio::test]
+    async fn ssr_localizes_the_nav_and_mirrors_an_inferred_language() {
+        let response = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/home")
+                    .header(header::ACCEPT_LANGUAGE, "de-DE,de;q=0.9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("render");
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookies: Vec<String> = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .map(str::to_string)
+            .collect();
+        assert!(
+            cookies
+                .iter()
+                .any(|cookie| cookie.contains("airflow_ui_locale=de") && cookie.contains("Path=/")),
+            "{cookies:?}"
+        );
+
+        let body = axum::body::to_bytes(response.into_body(), 2 << 20)
+            .await
+            .expect("body");
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("Verwaltung"), "German nav: {body}");
+    }
+
+    #[tokio::test]
+    async fn ssr_prefers_the_locale_cookie_over_accept_language() {
+        let response = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/home")
+                    .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+                    .header(header::COOKIE, "airflow_ui_locale=de")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("render");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers().get(header::SET_COOKIE).is_none(),
+            "an explicit cookie must not be rewritten"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 2 << 20)
+            .await
+            .expect("body");
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("Verwaltung"), "cookie locale wins: {body}");
+    }
 }

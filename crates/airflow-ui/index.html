@@ -1,11 +1,41 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" style="height: 100%">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Marker the parity harness reads to prove the Rust UI is served (ADR-122). -->
+    <meta name="airflow-ui" content="rust" />
     <title>{app_title}</title>
+    <script>
+      // Applies the persisted theme and locale before the first paint. The React UI has no SSR,
+      // so it can read localStorage later; this script and `shell::preferences` are the parity
+      // pair for ADR-119. Keep the RTL set (`ar`, `he`) in sync with `airflow_ui_i18n::direction`.
+      (function () {
+        try {
+          var root = document.documentElement;
+          var stored = null;
+          try { stored = localStorage.getItem("theme"); } catch (error) {}
+          var dark =
+            stored === "dark" ||
+            ((stored === null || stored === "system") &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          root.classList.add(dark ? "dark" : "light");
+          root.style.colorScheme = dark ? "dark" : "light";
+
+          var language = null;
+          var match = document.cookie.match(/(?:^|;\s*)airflow_ui_locale=([^;]+)/);
+          if (match) { language = decodeURIComponent(match[1]); }
+          if (!language) { try { language = localStorage.getItem("i18nextLng"); } catch (error) {} }
+          if (language) {
+            root.setAttribute("lang", language);
+            var base = language.split("-")[0];
+            root.setAttribute("dir", base === "ar" || base === "he" ? "rtl" : "ltr");
+          }
+        } catch (error) {}
+      })();
+    </script>
   </head>
-  <body>
-    <div id="main"></div>
+  <body style="height: 100%">
+    <div id="main" style="height: 100%"></div>
   </body>
 </html>

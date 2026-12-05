@@ -1,0 +1,521 @@
+/*
+ * Shell recipes: the Chakra reset pieces, the fixed sidebar, the Dags sub-nav and the nav modals.
+ * Every value is a 3.4.0 token variable; upstream sources are named next to each block.
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#main {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-family: var(--chakra-fonts-body);
+  line-height: 1.5;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+.airflow-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* BaseLayout: `Box display=flex flexDirection=column h=100vh` (BaseLayout.tsx:101-113). */
+.airflow-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 0;
+}
+
+/* Nav: fixed 64 px sidebar, logical inline edge so RTL mirrors automatically (Nav.tsx:150-162). */
+.airflow-nav {
+  position: fixed;
+  inset-block: 0;
+  inset-inline-start: 0;
+  z-index: var(--chakra-z-index-docked);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  width: var(--chakra-sizes-16);
+  padding-block: var(--chakra-spacing-1);
+  background: var(--chakra-colors-brand-muted);
+}
+
+.airflow-nav-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  width: 100%;
+}
+
+.airflow-nav-group--bottom {
+  padding-block-end: var(--chakra-spacing-1);
+}
+
+.airflow-nav-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-14);
+  height: var(--chakra-sizes-14);
+  border-radius: var(--chakra-radii-md);
+}
+
+.airflow-nav-logo .airflow-icon {
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+}
+
+.airflow-nav-logo-image {
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+  object-fit: contain;
+}
+
+/* NavButton: `boxSize=14`, column, 2xs label, active brand.solid (NavButton.tsx:54-81). */
+.airflow-nav-button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  width: var(--chakra-sizes-14);
+  height: var(--chakra-sizes-14);
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--chakra-radii-md);
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.2;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.airflow-nav-button .airflow-icon {
+  width: var(--chakra-sizes-5);
+  height: var(--chakra-sizes-5);
+}
+
+.airflow-nav-button:hover:not(.airflow-nav-button--active):not([aria-disabled="true"]):not(:disabled) {
+  background: var(--chakra-colors-brand-emphasized);
+  color: var(--chakra-colors-fg);
+}
+
+.airflow-nav-button--active,
+.airflow-nav-button[aria-current="page"] {
+  background: var(--chakra-colors-brand-solid);
+  color: white;
+}
+
+.airflow-nav-button:disabled,
+.airflow-nav-button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.airflow-nav-button:focus-visible {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 2px;
+}
+
+.airflow-nav-button-label {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.airflow-nav-trademark {
+  padding-block-end: var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1;
+  text-align: center;
+}
+
+/* Menus: Chakra `menu` recipe; placement right with an 8 px gutter (Menu positioning). */
+.airflow-nav-menu {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.airflow-nav-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--chakra-z-index-dropdown);
+}
+
+.airflow-nav-menu-content {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(100% + var(--chakra-spacing-2));
+  z-index: calc(var(--chakra-z-index-dropdown) + 1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-0\.5);
+  min-width: var(--chakra-sizes-48);
+  max-height: calc(100vh - var(--chakra-spacing-4));
+  overflow-y: auto;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border-subtle);
+  border-radius: var(--chakra-radii-lg);
+  background: var(--chakra-colors-bg-panel);
+  color: var(--chakra-colors-fg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+/* The bottom group opens upward so the user menu never runs off the viewport. */
+.airflow-nav-group--bottom .airflow-nav-menu-content {
+  inset-block-start: auto;
+  inset-block-end: 0;
+}
+
+.airflow-nav-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  width: 100%;
+  padding-block: var(--chakra-spacing-1\.5);
+  padding-inline: var(--chakra-spacing-2\.5);
+  border: 0;
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.airflow-nav-menu-item:hover,
+.airflow-nav-menu-item:focus-visible {
+  background: var(--chakra-colors-bg-subtle);
+  outline: 0;
+}
+
+.airflow-nav-menu-item-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  color: var(--chakra-colors-fg-muted);
+}
+
+.airflow-nav-menu-item-icon .airflow-icon {
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+}
+
+.airflow-nav-menu-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.airflow-nav-menu-item--radio[aria-checked="true"] {
+  font-weight: var(--chakra-font-weights-semibold);
+}
+
+.airflow-nav-menu-separator {
+  height: 1px;
+  margin-block: var(--chakra-spacing-1);
+  background: var(--chakra-colors-border-subtle);
+}
+
+.airflow-nav-menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-0\.5);
+}
+
+.airflow-nav-menu-group-label {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  padding-block: var(--chakra-spacing-1);
+  padding-inline: var(--chakra-spacing-2\.5);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.airflow-nav-menu-group-chevron {
+  margin-inline-start: auto;
+  color: var(--chakra-colors-fg-muted);
+}
+
+.airflow-nav-plugin-icon {
+  width: var(--chakra-sizes-5);
+  height: var(--chakra-sizes-5);
+  object-fit: contain;
+}
+
+/* BaseLayout main box: `ml=16`, p=3, pb=0, overflowY=auto (BaseLayout.tsx:104-113). */
+.airflow-main-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  margin-inline-start: var(--chakra-sizes-16);
+  padding: var(--chakra-spacing-3);
+  padding-block-end: 0;
+  overflow-y: auto;
+}
+
+/* User menu summary (`UserSettingsButton.tsx:104-141`). */
+.airflow-user-summary {
+  padding: var(--chakra-spacing-3);
+}
+
+.airflow-user-muted {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.airflow-user-name {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-semibold);
+}
+
+.airflow-user-teams-title {
+  margin-block-start: var(--chakra-spacing-2);
+}
+
+.airflow-user-teams {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.airflow-user-team--more {
+  color: var(--chakra-colors-fg-muted);
+  text-decoration: underline dotted;
+}
+
+.airflow-teams-tooltip {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+/* DagsLayout: NavTabs.tsx:76-93. */
+.airflow-nav-tabs {
+  display: flex;
+  align-items: center;
+  margin-block-end: var(--chakra-spacing-2);
+  border-block-end: 2px solid var(--chakra-colors-border-emphasized);
+}
+
+.airflow-nav-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding-inline: var(--chakra-spacing-4);
+  margin-block-end: -2px;
+  border-block-end: 2px solid transparent;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  transition: all 0.2s ease;
+}
+
+.airflow-nav-tab:hover {
+  color: var(--chakra-colors-brand-solid);
+}
+
+.airflow-nav-tab--active {
+  border-block-end-color: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-fg);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+/* Error page: `pt=36`, maxW=lg, centered (Error.tsx:44-92). */
+.airflow-error-page {
+  display: flex;
+  justify-content: center;
+  padding-block-start: var(--chakra-spacing-36);
+  padding-inline: var(--chakra-spacing-4);
+}
+
+.airflow-error-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--chakra-spacing-8);
+  max-width: var(--chakra-sizes-lg);
+  text-align: center;
+}
+
+.airflow-error-card > .airflow-icon {
+  width: 50px;
+  height: 50px;
+}
+
+.airflow-error-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-error-title {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-4xl);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.airflow-error-message {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-lg);
+}
+
+.airflow-error-actions {
+  display: flex;
+  gap: var(--chakra-spacing-4);
+}
+
+/* Modal bodies: the field/select and preview box shared by language and timezone. */
+.airflow-modal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-6);
+}
+
+.airflow-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-field-label {
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.airflow-select,
+.airflow-input {
+  width: 100%;
+  min-height: var(--chakra-sizes-10);
+  padding-block: var(--chakra-spacing-2);
+  padding-inline: var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-panel);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.airflow-select:focus-visible,
+.airflow-input:focus-visible {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 1px;
+}
+
+.airflow-modal-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-6);
+  border-radius: var(--chakra-radii-md);
+  box-shadow: var(--chakra-shadows-sm);
+}
+
+.airflow-modal-summary-title {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-lg);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.airflow-modal-clock {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-2xl);
+}
+
+/* Token modal: TokenGenerationModal.tsx:78-129. */
+.airflow-token-types {
+  display: flex;
+  gap: var(--chakra-spacing-3);
+}
+
+.airflow-token-generate .airflow-button {
+  width: 100%;
+}
+
+.airflow-token-result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-token-result-title {
+  margin: 0;
+  font-weight: var(--chakra-font-weights-semibold);
+}
+
+.airflow-token-input-row {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-token-warning {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  margin-block-start: var(--chakra-spacing-1);
+  color: var(--chakra-colors-orange-500);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.airflow-token-expiry {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.airflow-form-error {
+  margin: 0;
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}

@@ -16,8 +16,20 @@ name = "airflow-ui"
 path = "src/main.rs"
 
 [dependencies]
+airflow-ui-i18n = { path = "../airflow-ui-i18n" }
+airflow-ui-kit = { path = "../airflow-ui-kit" }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
 dioxus = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 tower = { workspace = true, optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Sync access to `document.cookie` and `navigator.language` before the first render, so the
+# hydrated tree starts from the same locale/timezone cookies the server read (ADR-119).
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Document", "HtmlDocument", "Navigator", "Window"] }
 
 [features]
 # dx builds the client with `web` and the server with `server`; neither is on by default so a
@@ -27,4 +39,5 @@ web = ["dioxus/web"]
 server = ["dioxus/server", "dep:tower"]
 
 [dev-dependencies]
+dioxus-ssr = "=0.7.10"
 tokio = { workspace = true, features = ["macros", "rt"] }
