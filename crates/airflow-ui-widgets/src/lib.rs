@@ -33,5 +33,12 @@
 //! [`graph::export_svg`] (ADR-111 keeps SVG instead of the upstream PNG).
 //! Server functions should use [`graph::layout_cached`], keyed by structure,
 //! open groups, direction and DAG version.
+//!
+//! `logs` is FND-13: the task-instance log viewer: ANSI parsing, structured
+//! JSON logs, `::group::` folding, level/source filters, search, wrap, and the
+//! header/content widgets. It ports
+//! `airflow-core/src/airflow/ui/src/pages/TaskInstance/Logs` from Apache
+//! Airflow 3.4.0.
 
 pub mod graph;
+pub mod logs;
