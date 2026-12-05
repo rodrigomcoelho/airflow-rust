@@ -18,6 +18,7 @@
 
 pub mod components;
 pub mod datetime;
+pub mod filters;
 pub mod state;
 pub mod theme;
 
@@ -34,5 +35,10 @@ pub use datetime::{
     DEFAULT_DATETIME_FORMAT, DEFAULT_DATETIME_FORMAT_WITH_TZ, format_datetime, parse_datetime,
     render_duration, render_exact_duration,
 };
+pub use filters::{
+    AdvancedSearchToggle, DateRangeValue, FilterBar, FilterBarLabels, FilterConfig, FilterEntry,
+    FilterIcon, FilterOption, FilterPill, FilterType, FilterValue, FilterValues, MatchMode,
+    PresetFilter, PresetFiltersMenu, PresetLabels, RunStateLookback, RunStateValue, SearchBar,
+};
 pub use state::{DagRunState, Palette, RunType, TaskState};
-pub use theme::{COMPONENTS_CSS, Stylesheet, TOKENS_CSS, ThemeOverrides, stylesheet};
+pub use theme::{COMPONENTS_CSS, FILTERS_CSS, Stylesheet, TOKENS_CSS, ThemeOverrides, stylesheet};
