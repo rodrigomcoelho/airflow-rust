@@ -379,11 +379,15 @@ dependencies = [
 name = "airflow-ui-kit"
 version = "0.1.1"
 dependencies = [
+ "airflow-ui-api",
  "chrono",
  "chrono-tz",
  "dioxus",
  "dioxus-primitives",
  "dioxus-ssr",
+ "serde",
+ "serde_json",
+ "web-sys",
 ]
 
 [[package]]

@@ -551,6 +551,284 @@ pub(crate) fn riarrowgobackfill(size: Option<u32>) -> Element {
     }
 }
 
+// DataTable icons: TanStack sort arrows (`react-icons/ti`), the columns menu
+// (`react-icons/lu`), the display toggle (`react-icons/fi`), pagination
+// (`react-icons/hi2`) and the row expander (`react-icons/fi`).
+
+pub(crate) fn ti_arrow_sorted_down(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            path {
+                d: "M5.8 9.7l6.2 6.3 6.2-6.3c.2-.2.3-.5.3-.7s-.1-.5-.3-.7c-.2-.2-.4-.3-.7-.3h-11c-.3 0-.5.1-.7.3-.2.2-.3.4-.3.7s.1.5.3.7z",
+            }
+        }
+    }
+}
+
+pub(crate) fn ti_arrow_sorted_up(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            path {
+                d: "M18.2 13.3l-6.2-6.3-6.2 6.3c-.2.2-.3.5-.3.7s.1.5.3.7c.2.2.4.3.7.3h11c.3 0 .5-.1.7-.3.2-.2.3-.5.3-.7s-.1-.5-.3-.7z",
+            }
+        }
+    }
+}
+
+pub(crate) fn ti_arrow_unsorted(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            path {
+                d: "M18.2 9.3l-6.2-6.3-6.2 6.3c-.2.2-.3.4-.3.7s.1.5.3.7c.2.2.4.3.7.3h11c.3 0 .5-.1.7-.3.2-.2.3-.5.3-.7s-.1-.5-.3-.7zM5.8 14.7l6.2 6.3 6.2-6.3c.2-.2.3-.5.3-.7s-.1-.5-.3-.7c-.2-.2-.4-.3-.7-.3h-11c-.3 0-.5.1-.7.3-.2.2-.3.5-.3.7s.1.5.3.7z",
+            }
+        }
+    }
+}
+
+pub(crate) fn lu_columns3(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            rect {
+                width: "18",
+                height: "18",
+                x: "3",
+                y: "3",
+                rx: "2",
+            }
+            path {
+                d: "M9 3v18",
+            }
+            path {
+                d: "M15 3v18",
+            }
+        }
+    }
+}
+
+pub(crate) fn fi_grid(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            rect {
+                x: "3",
+                y: "3",
+                width: "7",
+                height: "7",
+            }
+            rect {
+                x: "14",
+                y: "3",
+                width: "7",
+                height: "7",
+            }
+            rect {
+                x: "14",
+                y: "14",
+                width: "7",
+                height: "7",
+            }
+            rect {
+                x: "3",
+                y: "14",
+                width: "7",
+                height: "7",
+            }
+        }
+    }
+}
+
+pub(crate) fn fi_align_justify(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            line {
+                x1: "21",
+                y1: "10",
+                x2: "3",
+                y2: "10",
+            }
+            line {
+                x1: "21",
+                y1: "6",
+                x2: "3",
+                y2: "6",
+            }
+            line {
+                x1: "21",
+                y1: "14",
+                x2: "3",
+                y2: "14",
+            }
+            line {
+                x1: "21",
+                y1: "18",
+                x2: "3",
+                y2: "18",
+            }
+        }
+    }
+}
+
+pub(crate) fn fi_chevron_right(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            polyline {
+                points: "9 18 15 12 9 6",
+            }
+        }
+    }
+}
+
+pub(crate) fn fi_chevron_down(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            polyline {
+                points: "6 9 12 15 18 9",
+            }
+        }
+    }
+}
+
+pub(crate) fn hi_chevron_left(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            path {
+                fill_rule: "evenodd",
+                d: "M7.72 12.53a.75.75 0 0 1 0-1.06l7.5-7.5a.75.75 0 1 1 1.06 1.06L9.31 12l6.97 6.97a.75.75 0 1 1-1.06 1.06l-7.5-7.5Z",
+                clip_rule: "evenodd",
+            }
+        }
+    }
+}
+
+pub(crate) fn hi_chevron_right(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            path {
+                fill_rule: "evenodd",
+                d: "M16.28 11.47a.75.75 0 0 1 0 1.06l-7.5 7.5a.75.75 0 0 1-1.06-1.06L14.69 12 7.72 5.03a.75.75 0 0 1 1.06-1.06l7.5 7.5Z",
+                clip_rule: "evenodd",
+            }
+        }
+    }
+}
+
+pub(crate) fn hi_mini_ellipsis_horizontal(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 20 20",
+            fill: "currentColor",
+            path {
+                d: "M3 10a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0ZM8.5 10a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0ZM15.5 8.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z",
+            }
+        }
+    }
+}
+
 // Chakra UI's own icons (`@chakra-ui/react` 3.37 `components/icons.js`),
 // used by the Alert, Toast and CloseButton recipes.
 

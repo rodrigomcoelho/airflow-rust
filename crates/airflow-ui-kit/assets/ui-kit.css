@@ -803,6 +803,387 @@
   line-height: 1;
 }
 
+/* DataTable — Chakra 3.37 table/pagination/menu recipes plus the DataTable
+ * header slots. Source: DataTable/*, theme.ts table `size: "sm"` override. */
+
+.airflow-data-table,
+.airflow-data-table *,
+.airflow-data-table *::before,
+.airflow-data-table *::after {
+  box-sizing: border-box;
+}
+
+.airflow-data-table {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  width: 100%;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+}
+
+.airflow-data-table-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  margin-block-end: var(--chakra-spacing-2);
+  min-height: var(--chakra-sizes-10);
+}
+
+.airflow-data-table-header-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-2);
+  min-width: 0;
+  width: 100%;
+}
+
+.airflow-data-table-heading-row {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-data-table-heading {
+  margin: 0;
+  padding-block: var(--chakra-spacing-1);
+  font-family: var(--chakra-fonts-heading);
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.5rem;
+}
+
+.airflow-data-table-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-2);
+  min-width: 0;
+  width: 100%;
+}
+
+.airflow-data-table-header-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-data-table-primary-actions,
+.airflow-data-table-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-data-table-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.airflow-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: lining-nums tabular-nums;
+  text-align: start;
+  vertical-align: top;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+}
+
+.airflow-table-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--chakra-colors-bg);
+}
+
+.airflow-table th {
+  padding-block: var(--chakra-spacing-1);
+  padding-inline: var(--chakra-spacing-2);
+  border-bottom: 1px solid var(--chakra-colors-border-muted);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-weight: var(--chakra-font-weights-medium);
+  text-align: start;
+  white-space: nowrap;
+}
+
+.airflow-table td {
+  padding: var(--chakra-spacing-2);
+  border-bottom: 1px solid var(--chakra-colors-border-muted);
+  text-align: start;
+}
+
+.airflow-table--line tbody tr {
+  background: var(--chakra-colors-bg);
+}
+
+.airflow-table--striped tbody tr:nth-of-type(odd) td {
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-table-sort {
+  gap: var(--chakra-spacing-1);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.airflow-table-sort:hover,
+.airflow-table-sort:focus-visible,
+.airflow-table-sort--sorted {
+  color: var(--chakra-colors-brand-500);
+}
+
+.airflow-table-sort-icon {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+}
+
+.airflow-table-sort-index {
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1rem;
+}
+
+.airflow-table-select,
+.airflow-table-expand {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.airflow-table-empty {
+  padding-block: var(--chakra-spacing-4);
+}
+
+.airflow-table-sub-row td {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+.airflow-card-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-card {
+  min-width: 0;
+}
+
+.airflow-card-no-rows {
+  padding-block-start: var(--chakra-spacing-1);
+  padding-inline-start: var(--chakra-spacing-4);
+}
+
+.airflow-skeleton {
+  display: inline-block;
+  height: 16px;
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-emphasized);
+  vertical-align: middle;
+  animation: airflow-skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+.airflow-skeleton--card {
+  display: block;
+  height: 80px;
+  width: 100%;
+}
+
+@keyframes airflow-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+/* Checkbox — Chakra 3.37 checkmark recipe (`sm`, solid, brand palette). */
+.airflow-checkbox {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  vertical-align: top;
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  user-select: none;
+}
+
+.airflow-checkbox-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.airflow-checkbox-control {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-radius: var(--chakra-radii-l1);
+  background: transparent;
+  color: var(--chakra-colors-brand-contrast);
+}
+
+.airflow-checkbox-control .airflow-icon {
+  opacity: 0;
+}
+
+.airflow-checkbox-input:checked + .airflow-checkbox-control {
+  border-color: var(--chakra-colors-brand-solid);
+  background: var(--chakra-colors-brand-solid);
+}
+
+.airflow-checkbox-input:checked + .airflow-checkbox-control .airflow-icon {
+  opacity: 1;
+}
+
+.airflow-checkbox-input:focus-visible + .airflow-checkbox-control {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 2px;
+}
+
+.airflow-checkbox-input:disabled + .airflow-checkbox-control {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.airflow-checkbox--disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.airflow-checkbox--xs {
+  gap: var(--chakra-spacing-1\.5);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1rem;
+}
+
+.airflow-checkbox--xs .airflow-checkbox-control {
+  width: var(--chakra-sizes-3);
+  height: var(--chakra-sizes-3);
+}
+
+.airflow-checkbox-label {
+  min-width: 0;
+}
+
+/* Columns menu — Chakra menu recipe; native <details> keeps it hydration-free. */
+.airflow-menu-root {
+  position: relative;
+  display: inline-flex;
+}
+
+.airflow-menu-root > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.airflow-menu-root > summary::-webkit-details-marker {
+  display: none;
+}
+
+.airflow-menu-root[open] > summary {
+  background: var(--chakra-colors-brand-subtle);
+}
+
+.airflow-menu-content {
+  position: absolute;
+  inset-block-start: calc(100% + var(--chakra-spacing-1));
+  inset-inline-end: 0;
+  z-index: var(--chakra-z-index-popover);
+  min-width: 10rem;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-panel);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.airflow-menu-item {
+  display: flex;
+  width: 100%;
+  padding: var(--chakra-spacing-2);
+  border-radius: var(--chakra-radii-l1);
+}
+
+.airflow-menu-item:hover {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+/* Pagination — Airflow's outline/ghost/plain variant map, size sm. */
+.airflow-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  margin-block: var(--chakra-spacing-2);
+}
+
+.airflow-pagination-item[aria-current="page"] {
+  color: var(--chakra-colors-brand-fg);
+}
+
+.airflow-pagination-ellipsis {
+  cursor: default;
+  pointer-events: none;
+}
+
+.airflow-icon-button {
+  padding-inline: 0;
+  padding-block: 0;
+}
+
+.airflow-button-group {
+  display: inline-flex;
+  align-items: center;
+}
+
+.airflow-button-group > .airflow-button:not(:first-child) {
+  margin-inline-start: -1px;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+.airflow-button-group > .airflow-button:not(:last-child) {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.airflow-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

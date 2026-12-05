@@ -19,6 +19,7 @@
 pub mod components;
 pub mod datetime;
 pub mod state;
+pub mod table;
 pub mod theme;
 
 /// Generated inline SVG bodies.
@@ -35,4 +36,12 @@ pub use datetime::{
     render_duration, render_exact_duration,
 };
 pub use state::{DagRunState, Palette, RunType, TaskState};
+pub use table::{
+    DataTable, DataTableColumn, DataTableRow, PageItem, TableDisplay, TableLabels, TableUrlState,
+    all_rows_selected, column_visibility_key, format_number, has_cursor_pagination,
+    has_offset_pagination, is_capped, is_column_visible, load_column_visibility,
+    load_table_sorting, merge_column_visibility, next_sorting, page_items, select_all_rows,
+    selection_keys, sort_desc, sort_index, store_column_visibility, store_table_sorting,
+    toggle_selected, total_pages,
+};
 pub use theme::{COMPONENTS_CSS, Stylesheet, TOKENS_CSS, ThemeOverrides, stylesheet};

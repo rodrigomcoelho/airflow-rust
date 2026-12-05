@@ -360,6 +360,14 @@ pub fn all_groups_key(dag_id: &str) -> String {
     format!("{dag_id}/all-groups")
 }
 
+/// `dataTable:<modelName>:columnVisibility` (`DataTable.tsx:208-211`).
+///
+/// Tables sharing a `modelName` share hidden columns; changing the model name
+/// resets the stored state for existing users.
+pub fn column_visibility_key(model_name: &str) -> String {
+    format!("dataTable:{model_name}:columnVisibility")
+}
+
 /// `<page>-table-sort` after replacing `/` with `-` and dropping the leading slash
 /// (`localStorage.ts:56`).
 pub fn table_sort_key(page_name: &str) -> String {
@@ -531,6 +539,10 @@ mod tests {
         assert_eq!(direction_key("canary"), "direction-canary");
         assert_eq!(open_groups_key("canary"), "canary/open-groups");
         assert_eq!(all_groups_key("canary"), "canary/all-groups");
+        assert_eq!(
+            column_visibility_key("common:dagRun"),
+            "dataTable:common:dagRun:columnVisibility"
+        );
         assert_eq!(table_sort_key("/dags"), "dags-table-sort");
         assert_eq!(table_sort_key("/dags/canary"), "dags-canary-table-sort");
         assert_eq!(preset_filters_key("/pools"), "pools-preset-filters");

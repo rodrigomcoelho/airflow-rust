@@ -1,7 +1,8 @@
 # airflow-ui-kit
 
-Airflow 3.4.0 theme tokens and the FND-08 cell primitives for the Dioxus UI.
-Plain Rust + plain CSS, no Node or Tailwind.
+Airflow 3.4.0 theme tokens and the FND-02/FND-06/FND-08 foundation primitives
+for the Dioxus UI: cells and the DataTable. Plain Rust + plain CSS, no Node or
+Tailwind.
 
 ## What is here
 
@@ -12,13 +13,21 @@ Plain Rust + plain CSS, no Node or Tailwind.
   `airflow-core/src/airflow/ui/src/theme.ts`; `tests/tokens.rs` pins the values
   transcribed in `docs/research/ui-token-tables.md`.
 - `assets/ui-kit.css` — plain-CSS recipes (Button, Badge, StateBadge, Alert,
-  ActionBar, Toast, Tooltip, Dialog) matching Chakra's emitted recipes and
-  Airflow's `theme.ts` overrides.
+  ActionBar, Toast, Tooltip, Dialog, Table, Checkbox, Menu, Pagination,
+  Skeleton) matching Chakra's emitted recipes and Airflow's `theme.ts`
+  overrides.
 - Dioxus components: `StateBadge`/`StateIcon`, `Time`, `DurationCell`,
   `RunTypeIcon`, `TruncatedText`, `ActionBar`, `Toaster`, `ErrorAlert`,
   `ConfirmationModal`, plus `Button`, `Badge`, `Tooltip`, `Dialog`.
   Dialog/tooltip behavior comes from `dioxus-primitives`; everything visual is
   ours.
+- `DataTable` (FND-06): table/card lists with controlled offset or cursor
+  pagination, TanStack-compatible multi-sort, visibility persisted per
+  `modelName`, row selection, expandable rows, skeletons, empty/error states and
+  the header slots pages compose (`filterActions`, `presentationActions`,
+  `primaryActions`). `TableUrlState` reads/writes the `offset`/`limit`/`cursor`/
+  `sort` query parameters and mirrors sorting into the pathname-scoped
+  localStorage key.
 - `examples/gallery.rs` — static SSR gallery (light, dark, RTL) used by the
   visual-parity suite.
 
@@ -67,6 +76,15 @@ CARGO_TARGET_DIR=target/ui-kit cargo run -p airflow-ui-kit --example gallery
   fixtures; use `Dialog`/`ConfirmationModal` in the app.
 - `ConfirmationModal` labels default to English; pass localized labels from the
   call site.
+- `DataTable` labels and the singular/plural model names default to English;
+  pages pass `TableLabels` and `model_name_for_count` from `airflow-ui-i18n`
+  when the context exists. `format_number` groups with the `en` separator.
+- `DataTable` selection is controlled (`selected_rows` +
+  `on_selection_change`); the expanded set is internal and keyed by stable row
+  ids so refetches keep rows open. Columns-menu tooltips use the native `title`
+  attribute, and the menu is a native `<details>` (it closes on a second click
+  instead of outside-click). The app shell can replace both with the
+  `dioxus-primitives` menu/tooltip once a portal host is wired.
 
 ## Licensing
 
