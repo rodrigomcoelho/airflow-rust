@@ -1,11 +1,11 @@
 //! Server-side ELK layout, ported from the 3.4.0 React graph.
 //!
-//! [`generate_elk_graph`] is a line-by-line port of
-//! `airflow-core/src/airflow/ui/src/components/Graph/elkGraphUtils.ts` (graph
-//! building, group edge rewriting and the node-size budget), and [`flatten_graph`]
-//! ports `reactflowUtils.ts` (`flattenGraph`). [`compute_layout`] runs the same
-//! ELK options through `elk-layout` 0.12.4, the pure-Rust port of ELK 0.12.2 that
-//! `elkjs` 0.12.1 wraps.
+//! [`compute_layout`] is the entry point; the graph builder is a line-by-line
+//! port of `airflow-core/src/airflow/ui/src/components/Graph/elkGraphUtils.ts`
+//! (graph building, group edge rewriting and the node-size budget), and
+//! `flatten_graph` ports `reactflowUtils.ts` (`flattenGraph`). [`compute_layout`]
+//! runs the same ELK options through `elk-layout` 0.12.4, the pure-Rust port of
+//! ELK 0.12.2 that `elkjs` 0.12.1 wraps.
 //!
 //! Text measurement is the one deliberate difference: the browser measures
 //! `bold 18px <system-ui>` on a canvas with a 200 px floor, and the upstream
