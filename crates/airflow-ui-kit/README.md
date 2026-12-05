@@ -1,8 +1,8 @@
 # airflow-ui-kit
 
-Airflow 3.4.0 theme tokens and the FND-02/FND-06/FND-07/FND-08 foundation
-primitives for the Dioxus UI: cells, the DataTable and the filter bar. Plain
-Rust + plain CSS, no Node or Tailwind.
+Airflow 3.4.0 theme tokens and the FND-02/FND-06/FND-07/FND-08/FND-17
+foundation primitives for the Dioxus UI: cells, the DataTable, the filter bar
+and the flexible form. Plain Rust + plain CSS, no Node or Tailwind.
 
 ## What is here
 
@@ -32,8 +32,12 @@ Rust + plain CSS, no Node or Tailwind.
   `primaryActions`). `TableUrlState` reads/writes the `offset`/`limit`/`cursor`/
   `sort` query parameters and mirrors sorting into the pathname-scoped
   localStorage key.
-- `examples/gallery.rs` — static SSR gallery (light, dark, RTL) used by the
-  visual-parity suite.
+- `forms` (FND-17) — the AIP-68 flexible form: `ParamSpec`/`ParamsSpec`,
+  `FormState` (values, validation messages, sections, dirty tracking),
+  `FormField` for every schema field, `FlexibleForm`, `FormModal`, and the
+  connection `hook_meta` types plus `ConnectionStandardFields`.
+- `examples/gallery.rs` — static SSR gallery (light, dark, RTL, filters, table,
+  forms) used by the visual-parity suite.
 
 ## Usage
 
@@ -89,6 +93,16 @@ CARGO_TARGET_DIR=target/ui-kit cargo run -p airflow-ui-kit --example gallery
   attribute, and the menu is a native `<details>` (it closes on a second click
   instead of outside-click). The app shell can replace both with the
   `dioxus-primitives` menu/tooltip once a portal host is wired.
+- `FormLabels` carries the eight `components.flexibleForm.*` messages; defaults
+  are the upstream English strings. Route them through `airflow-ui-i18n` for the
+  other 20 locales.
+- `FormField` uses native `<select>`/`<select multiple>` instead of
+  `chakra-react-select`; the rest of the field recipes match Chakra. Upgrade to
+  an accessible combobox when the kit owns one.
+- `description_md` is rendered as plain text until FND-16 (markdown) lands.
+- `FormModal` uses the interactive `Dialog` (SSR renders nothing before
+  hydration, like the other dialogs); `FormModalPreview` is the static gallery
+  surface.
 - Filters take their labels from `FilterConfig`/`FilterBarLabels`; defaults are
   the upstream English strings, so FND-03 can pass translated values without a
   kit change.

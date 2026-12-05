@@ -1193,3 +1193,314 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------------------------------------------------------------------------
+ * Flexible forms (FND-17)
+ *
+ * Chakra 3.37 form recipes with Airflow's 3.4.0 overrides:
+ * - Input/Textarea `sm`: 36 px control, 10 px inline padding, 14 px text,
+ *   `radii.l2`, 1 px border, brand focus ring and border-error invalid state.
+ * - Field horizontal orientation: 30% label / 70% control, 6 px gap.
+ * - Switch default `md`: 40 × 20 px track, 16 px thumb.
+ *
+ * Sources: Chakra `field`, `input`, `textarea`, `select`, `switch` recipes;
+ * `FlexibleForm/FieldRow.tsx`; `ConnectionStandardFields.tsx`.
+ * ------------------------------------------------------------------------- */
+
+.airflow-field,
+.airflow-field *,
+.airflow-form-section,
+.airflow-form-stack,
+.airflow-input-group {
+  box-sizing: border-box;
+}
+
+.airflow-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-1\.5);
+  width: 100%;
+  color: var(--chakra-colors-fg);
+  font-family: inherit;
+}
+
+.airflow-field-label-wrap {
+  flex-basis: 30%;
+  min-width: 0;
+}
+
+.airflow-field-label {
+  display: block;
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.4;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.airflow-field-required {
+  color: var(--chakra-colors-fg-error);
+  margin-inline-start: 2px;
+}
+
+.airflow-field-control {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1\.5);
+  flex-basis: 70%;
+  min-width: 0;
+}
+
+.airflow-input,
+.airflow-textarea,
+.airflow-select {
+  width: 100%;
+  min-width: 0;
+  appearance: none;
+  outline: 0;
+  font-family: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  color: var(--chakra-colors-fg);
+  background: transparent;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  transition-property: border-color, box-shadow;
+  transition-duration: var(--chakra-durations-moderate);
+}
+
+.airflow-input,
+.airflow-select {
+  height: var(--chakra-sizes-9);
+  padding-inline: var(--chakra-spacing-2\.5);
+}
+
+.airflow-textarea {
+  min-height: var(--chakra-sizes-20);
+  padding-inline: var(--chakra-spacing-2\.5);
+  padding-block: var(--chakra-spacing-2);
+  resize: vertical;
+}
+
+.airflow-json-editor {
+  min-height: 200px;
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.4;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.airflow-input::placeholder,
+.airflow-textarea::placeholder {
+  color: var(--chakra-colors-fg-subtle);
+}
+
+.airflow-input:hover,
+.airflow-textarea:hover,
+.airflow-select:hover {
+  border-color: var(--chakra-colors-border-emphasized);
+}
+
+.airflow-input:focus,
+.airflow-textarea:focus,
+.airflow-select:focus {
+  border-color: var(--chakra-colors-brand-focus-ring);
+  box-shadow: 0 0 0 1px var(--chakra-colors-brand-focus-ring);
+}
+
+.airflow-input[aria-invalid="true"],
+.airflow-textarea[aria-invalid="true"],
+.airflow-select[aria-invalid="true"] {
+  border-color: var(--chakra-colors-border-error);
+}
+
+.airflow-input[aria-invalid="true"]:focus,
+.airflow-textarea[aria-invalid="true"]:focus,
+.airflow-select[aria-invalid="true"]:focus {
+  border-color: var(--chakra-colors-border-error);
+  box-shadow: 0 0 0 1px var(--chakra-colors-border-error);
+}
+
+.airflow-input:disabled,
+.airflow-textarea:disabled,
+.airflow-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.airflow-select {
+  padding-inline-end: var(--chakra-spacing-8);
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23718096' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right var(--chakra-spacing-2\.5) center;
+}
+
+.dark .airflow-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a0aec0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+}
+
+.airflow-select--multi {
+  height: auto;
+  min-height: var(--chakra-sizes-8);
+  padding: var(--chakra-spacing-1);
+  background-image: none;
+  cursor: default;
+}
+
+.airflow-select--multi option {
+  padding-inline: var(--chakra-spacing-1);
+  padding-block: 2px;
+}
+
+.airflow-input-group {
+  position: relative;
+  display: flex;
+  width: 100%;
+}
+
+.airflow-input--with-end {
+  padding-inline-end: var(--chakra-spacing-10);
+}
+
+.airflow-input-toggle {
+  position: absolute;
+  inset-inline-end: var(--chakra-spacing-1);
+  top: 50%;
+  translate: 0 -50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-6);
+  height: var(--chakra-sizes-6);
+  padding: 0;
+  border: 0;
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+.airflow-input-toggle:hover:not(:disabled) {
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-input-toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.airflow-switch {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 20px;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-gray-muted);
+  cursor: pointer;
+  transition: background-color var(--chakra-durations-moderate) ease;
+  justify-content: flex-start;
+}
+
+.airflow-switch[data-state="checked"] {
+  background: var(--chakra-colors-brand-solid);
+  justify-content: flex-end;
+}
+
+.airflow-switch:focus-visible {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 2px;
+}
+
+.airflow-switch:disabled,
+.airflow-switch[data-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.airflow-switch-thumb {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-white);
+  box-shadow: var(--chakra-shadows-xs);
+  transition: translate var(--chakra-durations-moderate) ease;
+}
+
+.airflow-field-helper {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1.5;
+}
+
+.airflow-field-error {
+  display: inline-flex;
+  align-items: center;
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.5;
+}
+
+.airflow-form-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-form-section-title {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  margin: 0;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-lg);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.4;
+}
+
+.airflow-form-section-title--error {
+  color: var(--chakra-colors-fg-error);
+}
+
+.airflow-form-section-error-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--chakra-colors-fg-error);
+}
+
+.airflow-form-subheader,
+.airflow-form-description {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1.5;
+}
+
+.airflow-form-stack {
+  display: flex;
+  flex-direction: column;
+}
+
+.airflow-form-stack .airflow-field + .airflow-field {
+  margin-block-start: var(--chakra-spacing-4);
+  padding-block-start: var(--chakra-spacing-4);
+  border-block-start: 1px solid var(--chakra-colors-border-muted);
+}
+
+.airflow-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

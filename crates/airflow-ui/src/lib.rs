@@ -10,6 +10,7 @@ pub mod app;
 pub mod pages;
 pub mod route_ownership;
 pub mod routes;
+pub mod shell;
 
 pub use app::App;
 pub use routes::Route;

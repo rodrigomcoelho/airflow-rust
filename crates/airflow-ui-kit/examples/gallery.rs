@@ -9,6 +9,10 @@
 //! ```
 
 use airflow_ui_api::{QueryKey, QueryParams, Sort, TableState};
+use airflow_ui_kit::forms::{
+    ConnectionField, ConnectionStandardFields, ConnectionStandardValues, FieldInput, FlexibleForm,
+    FormModalPreview, FormState, ParamSpec, StandardFieldChange, StandardFieldSpec,
+};
 use airflow_ui_kit::{
     ActionBar, ActionBarCloseTrigger, ActionBarSelectionTrigger, ActionBarSeparator, ApiError,
     Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, DagRunState, DataTable,
@@ -19,6 +23,7 @@ use airflow_ui_kit::{
     TruncatedText, stylesheet,
 };
 use dioxus::prelude::*;
+use serde_json::json;
 use std::fmt::Write as _;
 
 fn main() {
@@ -503,6 +508,41 @@ fn Gallery() -> Element {
             }
         }
 
+        section { class: "airflow-gallery-panel light", id: "forms",
+            h2 { "Flexible forms" }
+            p { class: "gallery-note",
+                "Schema-driven fields, validation messages and section grouping. The JSON editors are "
+                "textareas by ADR-111; the modal is the static DialogPreview surface."
+            }
+            FormsGallery {}
+
+            h3 { "Connection standard fields (hook_meta overrides)" }
+            ConnectionStandardFields {
+                fields: sample_standard_fields(),
+                values: ConnectionStandardValues {
+                    description: "Warehouse loader".to_string(),
+                    host: "db.internal".to_string(),
+                    login: "airflow".to_string(),
+                    port: "5432".to_string(),
+                    ..Default::default()
+                },
+                labels: Default::default(),
+                on_change: move |_change: StandardFieldChange| {},
+            }
+
+            h3 { "Form modal (static preview)" }
+            div { class: "gallery-dialog-frame",
+                FormModalPreview {
+                    open: true,
+                    title: "Edit connection".to_string(),
+                    dirty: true,
+                    children: rsx! {
+                        p { "The save button is enabled only while the form is dirty and valid." }
+                    },
+                }
+            }
+        }
+
         section { class: "airflow-gallery-panel light", id: "overlays",
             h2 { "Selection and notifications" }
             h3 { "Action bar" }
@@ -532,6 +572,127 @@ fn Gallery() -> Element {
 
         footer { class: "gallery-footer",
             "Token source: Airflow 3.4.0 theme.ts + Chakra UI 3.37. Icon source: react-icons 5.7.0."
+        }
+    }
+}
+
+fn sample_param(schema: serde_json::Value, value: serde_json::Value) -> ParamSpec {
+    ParamSpec {
+        description: None,
+        schema: serde_json::from_value(schema).expect("the sample schema is valid"),
+        value,
+    }
+}
+
+fn sample_fields() -> Vec<(String, ParamSpec)> {
+    vec![
+        (
+            "dag_id".to_string(),
+            sample_param(
+                json!({"type": "string", "title": "DAG id"}),
+                serde_json::Value::Null,
+            ),
+        ),
+        (
+            "api_key".to_string(),
+            sample_param(
+                json!({"type": "string", "format": "password", "title": "API key"}),
+                json!("s3cret"),
+            ),
+        ),
+        (
+            "retries".to_string(),
+            sample_param(
+                json!({"type": "integer", "minimum": 0, "title": "Retries"}),
+                json!(3),
+            ),
+        ),
+        (
+            "catchup".to_string(),
+            sample_param(json!({"type": "boolean", "title": "Catch up"}), json!(true)),
+        ),
+        (
+            "priority".to_string(),
+            sample_param(
+                json!({"type": ["string", "null"], "enum": ["high", "normal", "low"],
+                    "values_display": {"high": "High", "normal": "Normal", "low": "Low"},
+                    "title": "Priority"}),
+                json!("normal"),
+            ),
+        ),
+        (
+            "tags".to_string(),
+            sample_param(
+                json!({"type": "array", "examples": ["daily", "etl", "critical"], "title": "Tags"}),
+                json!(["daily"]),
+            ),
+        ),
+        (
+            "window_start".to_string(),
+            sample_param(
+                json!({"type": "string", "format": "date-time", "title": "Window start"}),
+                json!("2026-12-05T10:30"),
+            ),
+        ),
+        (
+            "timeout".to_string(),
+            sample_param(
+                json!({"type": "string", "format": "duration", "title": "Timeout"}),
+                json!("PT1H"),
+            ),
+        ),
+        (
+            "conf".to_string(),
+            sample_param(
+                json!({"type": "object", "title": "Conf"}),
+                json!({"retries": 3}),
+            ),
+        ),
+        (
+            "paths".to_string(),
+            sample_param(
+                json!({"type": "array", "items": {"type": "string"}, "title": "Paths",
+                    "section": "Advanced"}),
+                json!(["/data/a", "/data/b"]),
+            ),
+        ),
+    ]
+}
+
+fn sample_standard_fields() -> Vec<StandardFieldSpec> {
+    [
+        (ConnectionField::Description, "Description"),
+        (ConnectionField::Host, "Host"),
+        (ConnectionField::Login, "Login"),
+        (ConnectionField::Password, "Password"),
+        (ConnectionField::Port, "Port"),
+    ]
+    .into_iter()
+    .map(|(field, title)| StandardFieldSpec {
+        field,
+        hidden: false,
+        title: title.to_string(),
+        placeholder: None,
+    })
+    .collect()
+}
+
+#[component]
+fn FormsGallery() -> Element {
+    let mut form = use_signal(|| FormState::new(sample_fields()));
+    let fields = form.read().fields().to_vec();
+    let dirty = form.read().is_dirty();
+    let valid = form.read().is_valid();
+    rsx! {
+        div { class: "gallery-forms",
+            FlexibleForm {
+                fields,
+                sub_header: Some("Values are submitted only after client-side validation passes.".to_string()),
+                on_input: move |(name, input): (String, FieldInput)| form.write().apply(&name, input),
+            }
+            p { class: "gallery-note",
+                "dirty = {dirty}; valid = {valid}. Edit a field to watch validation and dirty state change."
+            }
         }
     }
 }

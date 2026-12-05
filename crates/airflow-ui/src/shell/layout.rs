@@ -1,0 +1,157 @@
+//! `BaseLayout`, the Dags sub-nav and the base plugin slot.
+//!
+//! Ports `layouts/BaseLayout.tsx`, `layouts/DagsLayout.tsx` and `layouts/Details/NavTabs.tsx`.
+//! `BaseLayout` is the router layout in `routes.rs`: it renders the fixed nav, the scrollable
+//! `main-content` box and the current page through `Outlet`.
+//!
+//! `DagsLayout` is the sub-nav of the global Dag Runs and Task Instances pages
+//! (`/dag_runs`, `/task_instances`). Those pages wrap their content in it when they are ported;
+//! it is not a router layout of its own because the frozen route table keeps both URLs flat.
+
+use dioxus::prelude::*;
+
+use airflow_ui_kit::Stylesheet;
+
+use crate::Route;
+use crate::shell::context::use_shell;
+use crate::shell::nav::Nav;
+use crate::shell::preferences::apply_document_attributes;
+
+/// The Chakra reset pieces and the shell recipes.
+const SHELL_CSS: &str = include_str!("shell.css");
+
+/// The router layout: global styles, the sidebar and the page outlet.
+#[component]
+pub fn BaseLayout() -> Element {
+    let shell = use_shell();
+    let route = use_route::<Route>();
+    let current_path = route.to_string();
+
+    // `<html lang dir>` lives outside the VDOM (ADR-119). The inline script in `index.html`
+    // applies it before the first paint; this effect keeps it in sync after a language/theme
+    // change and after hydration.
+    use_effect(move || {
+        let direction = shell.direction();
+        apply_document_attributes(&shell.language(), direction.as_str(), shell.color_mode());
+    });
+
+    // React users have the same keys in localStorage but no cookies yet. Migrating after
+    // hydration keeps the first client render identical to SSR.
+    #[cfg(target_arch = "wasm32")]
+    use_effect(move || {
+        spawn(async move {
+            if let Some(snapshot) = crate::shell::preferences::browser_snapshot().await {
+                shell.migrate_legacy_storage(&snapshot);
+            }
+        });
+    });
+
+    // `prefers-color-scheme` changes resolve `system` without a reload.
+    #[cfg(target_arch = "wasm32")]
+    use_future(move || async move {
+        let mut listener = crate::shell::preferences::watch_system_color_mode();
+        while let Ok(dark) = listener.recv::<bool>().await {
+            shell.set_system_is_dark(dark);
+        }
+    });
+
+    rsx! {
+        Stylesheet {}
+        style { dangerous_inner_html: SHELL_CSS }
+        div { class: "airflow-shell",
+            Nav { current_path }
+            div {
+                class: "airflow-main-content",
+                "data-testid": "main-content",
+                BasePluginSlot {}
+                Outlet::<Route> {}
+            }
+        }
+    }
+}
+
+/// The three tabs of `DagsLayout.tsx:21-25`.
+///
+/// Exact matching copies the `NavLink end` behavior: `/dags/<id>` does not keep the Dags tab
+/// highlighted in this sub-nav.
+#[component]
+pub fn DagsNav(current_path: String) -> Element {
+    let shell = use_shell();
+    let tabs = [
+        ("/dags", "nav.dags"),
+        ("/dag_runs", "dagRun_other"),
+        ("/task_instances", "taskInstance_other"),
+    ];
+    rsx! {
+        div { class: "airflow-nav-tabs",
+            for (href, key) in tabs {
+                a {
+                    href,
+                    class: if same_path(href, &current_path) {
+                        "airflow-nav-tab airflow-nav-tab--active"
+                    } else {
+                        "airflow-nav-tab"
+                    },
+                    "aria-current": if same_path(href, &current_path) { "page" },
+                    title: shell.t("common", key),
+                    {shell.t("common", key)}
+                }
+            }
+        }
+    }
+}
+
+/// The Dags sub-nav plus the page. Pages call this inside their route component.
+#[component]
+pub fn DagsLayout(children: Element) -> Element {
+    let route = use_route::<Route>();
+    rsx! {
+        DagsLayoutView { current_path: route.to_string(), {children} }
+    }
+}
+
+/// The presentational `DagsLayout`; tests and embedded shells pass the path explicitly.
+#[component]
+pub fn DagsLayoutView(current_path: String, children: Element) -> Element {
+    rsx! {
+        div {
+            DagsNav { current_path }
+            {children}
+        }
+    }
+}
+
+/// The `base` destination of `react_apps` renders above every page (`BaseLayout.tsx:46-55`).
+///
+/// TODO(FND-18): mount the React island for each base plugin. It is deliberately empty until the
+/// plugin host exists; the slot stays in the tree so pages and tests have the insertion point.
+#[component]
+pub fn BasePluginSlot() -> Element {
+    rsx! {}
+}
+
+fn same_path(target: &str, path: &str) -> bool {
+    let normalize = |value: &str| {
+        value
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(value)
+            .trim_end_matches('/')
+            .to_string()
+    };
+    normalize(target) == normalize(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dags_tabs_match_exactly() {
+        assert!(same_path("/dags", "/dags"));
+        assert!(same_path("/dags", "/dags/"));
+        assert!(same_path("/dag_runs", "/dag_runs?page=2"));
+        assert!(!same_path("/dags", "/dags/canary"));
+        assert!(!same_path("/dag_runs", "/dags"));
+    }
+}

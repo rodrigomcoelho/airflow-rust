@@ -891,3 +891,88 @@ pub(crate) fn chakra_close(size: Option<u32>) -> Element {
         }
     }
 }
+
+pub(crate) fn fi_eye(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" }
+            circle { cx: "12", cy: "12", r: "3" }
+        }
+    }
+}
+
+pub(crate) fn fi_eye_off(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path {
+                d: "M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24",
+            }
+            line { x1: "1", y1: "1", x2: "23", y2: "23" }
+        }
+    }
+}
+
+pub(crate) fn md_error(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            path { fill: "none", d: "M0 0h24v24H0z" }
+            path {
+                d: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2m1 15h-2v-2h2zm0-4h-2V7h2z",
+            }
+        }
+    }
+}
+
+pub(crate) fn fi_save(size: Option<u32>) -> Element {
+    let size = size.map_or_else(|| "1em".to_string(), |px| format!("{px}px"));
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: size.clone(),
+            height: size,
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" }
+            polyline { points: "17 21 17 13 7 13 7 21" }
+            polyline { points: "7 3 7 8 15 8" }
+        }
+    }
+}
