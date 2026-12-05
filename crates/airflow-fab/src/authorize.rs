@@ -104,9 +104,9 @@ impl Permissions {
     }
 
     fn has_read_on_any_dag(&self) -> bool {
-        self.allowed.iter().any(|(action, resource)| {
-            action == "can_read" && resource.starts_with("DAG:")
-        })
+        self.allowed
+            .iter()
+            .any(|(action, resource)| action == "can_read" && resource.starts_with("DAG:"))
     }
 }
 
@@ -119,7 +119,10 @@ pub fn authorize_dag(
 ) -> bool {
     let act = action(method);
     if entity != Entity::None {
-        let entity_ok = entity.resources().iter().all(|resource| permissions.has(act, resource));
+        let entity_ok = entity
+            .resources()
+            .iter()
+            .all(|resource| permissions.has(act, resource));
         if entity == Entity::Run
             && let Some(dag_id) = dag_id
         {
@@ -171,9 +174,18 @@ mod tests {
 
     #[test]
     fn viewer_reads_a_dag_but_cannot_edit_it() {
-        let viewer = perms(&[("can_read", "DAGs"), ("can_read", "DAG Runs"), ("can_read", "Task Instances")]);
+        let viewer = perms(&[
+            ("can_read", "DAGs"),
+            ("can_read", "DAG Runs"),
+            ("can_read", "Task Instances"),
+        ]);
         assert!(authorize_dag(&viewer, "GET", Some("canary"), Entity::None));
-        assert!(!authorize_dag(&viewer, "PATCH", Some("canary"), Entity::None));
+        assert!(!authorize_dag(
+            &viewer,
+            "PATCH",
+            Some("canary"),
+            Entity::None
+        ));
         assert!(authorize_dag(&viewer, "GET", Some("canary"), Entity::Run));
         assert!(!authorize_dag(&viewer, "POST", Some("canary"), Entity::Run));
     }
@@ -183,15 +195,33 @@ mod tests {
         let limited = perms(&[("can_read", "DAG:canary"), ("can_read", "DAGs")]);
         assert!(authorize_dag(&limited, "GET", Some("other"), Entity::None));
         let only_canary = perms(&[("can_read", "DAG:canary")]);
-        assert!(authorize_dag(&only_canary, "GET", Some("canary"), Entity::None));
-        assert!(!authorize_dag(&only_canary, "GET", Some("other"), Entity::None));
-        assert!(authorize_dag(&only_canary, "GET", None, Entity::None), "any DAG read lists DAGs");
+        assert!(authorize_dag(
+            &only_canary,
+            "GET",
+            Some("canary"),
+            Entity::None
+        ));
+        assert!(!authorize_dag(
+            &only_canary,
+            "GET",
+            Some("other"),
+            Entity::None
+        ));
+        assert!(
+            authorize_dag(&only_canary, "GET", None, Entity::None),
+            "any DAG read lists DAGs"
+        );
     }
 
     #[test]
     fn xcom_and_warning_need_their_entity() {
         let reader = perms(&[("can_read", "DAGs"), ("can_read", "XComs")]);
         assert!(authorize_dag(&reader, "GET", Some("canary"), Entity::Xcom));
-        assert!(!authorize_dag(&reader, "GET", Some("canary"), Entity::Warning));
+        assert!(!authorize_dag(
+            &reader,
+            "GET",
+            Some("canary"),
+            Entity::Warning
+        ));
     }
 }

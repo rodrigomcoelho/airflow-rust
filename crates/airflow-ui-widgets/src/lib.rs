@@ -35,3 +35,4 @@
 //! open groups, direction and DAG version.
 
 pub mod graph;
+pub mod grid;

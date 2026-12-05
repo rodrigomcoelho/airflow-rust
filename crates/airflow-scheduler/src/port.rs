@@ -29,10 +29,7 @@ fn ti_json(row: &sqlx::postgres::PgRow) -> Value {
     let (region_id, region_index) = if region_id == sentinel {
         (None, None)
     } else {
-        (
-            Some(region_id),
-            row.get::<Option<i32>, _>("region_index"),
-        )
+        (Some(region_id), row.get::<Option<i32>, _>("region_index"))
     };
     json!({
         "id": row.get::<String, _>("id"),
@@ -1134,7 +1131,10 @@ impl Scheduler {
         .await?;
         let mut active: HashMap<(String, Option<i32>), i64> = HashMap::new();
         for row in &running {
-            active.insert((row.get("dag_id"), row.get("backfill_id")), row.get("running"));
+            active.insert(
+                (row.get("dag_id"), row.get("backfill_id")),
+                row.get("running"),
+            );
         }
         let candidates = sqlx::query(
             r#"
@@ -1275,19 +1275,18 @@ impl Scheduler {
         run_id: &str,
         failed: bool,
     ) -> Result<usize, SchedulerError> {
-        let dag: Option<DagCallbackRow> =
-            sqlx::query_as(
-                r#"
+        let dag: Option<DagCallbackRow> = sqlx::query_as(
+            r#"
                 select d.relative_fileloc, d.bundle_name,
                        (s.data->'dag'->>'has_on_success_callback')::boolean,
                        (s.data->'dag'->>'has_on_failure_callback')::boolean
                   from dag d join serialized_dag s on s.dag_id = d.dag_id
                  where d.dag_id = $1
                 "#,
-            )
-            .bind(dag_id)
-            .fetch_optional(self.pool)
-            .await?;
+        )
+        .bind(dag_id)
+        .fetch_optional(self.pool)
+        .await?;
         let Some((filepath, bundle_name, has_success, has_failure)) = dag else {
             return Ok(0);
         };

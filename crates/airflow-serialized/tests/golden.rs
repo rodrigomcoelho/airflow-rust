@@ -33,17 +33,20 @@ async fn versions_all_documents() {
         .await
         .expect("truncate");
 
-    let serialized: Vec<Value> =
-        serde_json::from_str(include_str!("../../airflow-dagrow/tests/fixtures/serialized.json"))
-            .expect("serialized fixture");
-    let dag_rows: Vec<Value> =
-        serde_json::from_str(include_str!("../../airflow-dagrow/tests/fixtures/dag-rows.json"))
-            .expect("dag rows");
+    let serialized: Vec<Value> = serde_json::from_str(include_str!(
+        "../../airflow-dagrow/tests/fixtures/serialized.json"
+    ))
+    .expect("serialized fixture");
+    let dag_rows: Vec<Value> = serde_json::from_str(include_str!(
+        "../../airflow-dagrow/tests/fixtures/dag-rows.json"
+    ))
+    .expect("dag rows");
     let versions: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/dag-versions.json")).expect("versions fixture");
-    let hashes: Vec<Value> =
-        serde_json::from_str(include_str!("../../airflow-daghash/tests/fixtures/dag-hashes.json"))
-            .expect("hashes fixture");
+    let hashes: Vec<Value> = serde_json::from_str(include_str!(
+        "../../airflow-daghash/tests/fixtures/dag-hashes.json"
+    ))
+    .expect("hashes fixture");
 
     let dag_row = |dag_id: &str| {
         dag_rows
