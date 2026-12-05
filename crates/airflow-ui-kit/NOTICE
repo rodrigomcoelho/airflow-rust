@@ -11,7 +11,7 @@ the following icon sets:
 - Heroicons, https://heroicons.com — MIT
 - Material Design Icons, https://materialdesignicons.com — Apache-2.0
 - Remix Icon, https://remixicon.com — Apache-2.0
-- Typicons, https://www.s-ings.com/typicons/ — CC BY-SA 4.0
+- Typicons by Stephen Hutchings, https://www.s-ings.com/typicons/ — CC BY-SA 4.0
 
 The token values and component recipes are derived from Apache Airflow 3.4.0
 (https://airflow.apache.org, Apache-2.0) and Chakra UI 3.37
