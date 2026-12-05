@@ -304,6 +304,12 @@ fn Logo(
     }
 }
 
+/// Lets a menu item close the [`NavMenu`] that contains it (for actions that open a dialog).
+#[derive(Clone, Copy)]
+struct MenuController {
+    open: Signal<bool>,
+}
+
 /// A hover/click menu in the sidebar. The trigger is a `NavButton`-styled `<button>`; the content
 /// is rendered next to it and dismissed by Escape, the backdrop, or navigation.
 #[component]
@@ -315,6 +321,7 @@ pub fn NavMenu(
     children: Element,
 ) -> Element {
     let mut open = use_signal(|| false);
+    use_context_provider(|| MenuController { open });
     let mut attrs = Vec::new();
     if let Some(test_id) = test_id {
         attrs.push(Attribute::new("data-testid", test_id, None, false));
@@ -568,6 +575,15 @@ fn UserMenuPanel(
     let appearance = shell.t("common", "appearance.appearance");
     let generate_token = shell.t("common", "generateToken");
     let logout_label = shell.t("common", "logout");
+    let menu = try_consume_context::<MenuController>();
+    let close_menu = move || {
+        if let Some(mut menu) = menu {
+            menu.open.set(false);
+        }
+    };
+    let close_language = close_menu;
+    let close_token = close_menu;
+    let close_logout = close_menu;
 
     rsx! {
         if let Some(user) = data.current_user.clone() {
@@ -605,7 +621,10 @@ fn UserMenuPanel(
             r#type: "button",
             class: "airflow-nav-menu-item",
             role: "menuitem",
-            onclick: move |_| on_language.call(()),
+            onclick: move |_| {
+                close_language();
+                on_language.call(());
+            },
             span { class: "airflow-nav-menu-item-icon", {fi_globe(16)} }
             span { class: "airflow-nav-menu-item-label", "{select_language}" }
         }
@@ -629,7 +648,10 @@ fn UserMenuPanel(
             r#type: "button",
             class: "airflow-nav-menu-item",
             role: "menuitem",
-            onclick: move |_| on_token.call(()),
+            onclick: move |_| {
+                close_token();
+                on_token.call(());
+            },
             span { class: "airflow-nav-menu-item-icon", {fi_key(16)} }
             span { class: "airflow-nav-menu-item-label", "{generate_token}" }
         }
@@ -641,7 +663,10 @@ fn UserMenuPanel(
             r#type: "button",
             class: "airflow-nav-menu-item",
             role: "menuitem",
-            onclick: move |_| on_logout.call(()),
+            onclick: move |_| {
+                close_logout();
+                on_logout.call(());
+            },
             span {
                 class: "airflow-nav-menu-item-icon",
                 style: if language_rtl { "transform: rotate(180deg)" } else { "" },
