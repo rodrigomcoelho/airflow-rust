@@ -1,8 +1,8 @@
 # airflow-ui-kit
 
-Airflow 3.4.0 theme tokens and the FND-02/FND-06/FND-08 foundation primitives
-for the Dioxus UI: cells and the DataTable. Plain Rust + plain CSS, no Node or
-Tailwind.
+Airflow 3.4.0 theme tokens and the FND-02/FND-06/FND-07/FND-08 foundation
+primitives for the Dioxus UI: cells, the DataTable and the filter bar. Plain
+Rust + plain CSS, no Node or Tailwind.
 
 ## What is here
 
@@ -16,6 +16,10 @@ Tailwind.
   ActionBar, Toast, Tooltip, Dialog, Table, Checkbox, Menu, Pagination,
   Skeleton) matching Chakra's emitted recipes and Airflow's `theme.ts`
   overrides.
+- `src/filters/` — the FND-07 FilterBar, SearchBar, advanced-search toggle,
+  preset filters menu, all pill editors (text, select, multiselect, tags,
+  number, boolean, date, date range, Run state) and the pure URL/localStorage
+  helpers. `filters/filters.css` is appended to the component sheet.
 - Dioxus components: `StateBadge`/`StateIcon`, `Time`, `DurationCell`,
   `RunTypeIcon`, `TruncatedText`, `ActionBar`, `Toaster`, `ErrorAlert`,
   `ConfirmationModal`, plus `Button`, `Badge`, `Tooltip`, `Dialog`.
@@ -85,6 +89,17 @@ CARGO_TARGET_DIR=target/ui-kit cargo run -p airflow-ui-kit --example gallery
   attribute, and the menu is a native `<details>` (it closes on a second click
   instead of outside-click). The app shell can replace both with the
   `dioxus-primitives` menu/tooltip once a portal host is wired.
+- Filters take their labels from `FilterConfig`/`FilterBarLabels`; defaults are
+  the upstream English strings, so FND-03 can pass translated values without a
+  kit change.
+- `FilterBar` reports every keystroke; the 100 ms upstream debounce belongs to
+  the page. The tags editor renders the options the page supplies (FND-04 owns
+  the paginated tag query).
+- `advanced_search` entries (`key`/`-key`) and
+  `advanced_search_argument` implement the match-anywhere `*_pattern` versus
+  index-friendly `*_prefix_pattern` choice. Presets are nested in the bar
+  through the `preset_filters` element slot; `presets.rs` owns their
+  localStorage JSON and default-on-landing rule.
 
 ## Licensing
 
