@@ -5,9 +5,9 @@
 pub mod port;
 
 pub use port::{
-    ConnectionCollection, ConnectionResponse, PoolCollection, PoolResponse, VariableCollection,
-    VariableResponse, connection, connection_exists, connections, delete_connection_row,
-    delete_pool, delete_variable_row, insert_connection, insert_pool, insert_variable, update_connection,
-    update_pool,
-    pool, pool_exists, pools, update_variable, variable, variable_exists, variable_keys, variables,
+    ConnectionCollection, ConnectionResponse, PoolCollection, PoolListError, PoolListParams,
+    PoolResponse, VariableCollection, VariableResponse, connection, connection_exists, connections,
+    delete_connection_row, delete_pool, delete_variable_row, insert_connection, insert_pool,
+    insert_variable, pool, pool_exists, pools, pools_page, update_connection, update_pool,
+    update_variable, variable, variable_exists, variable_keys, variables,
 };

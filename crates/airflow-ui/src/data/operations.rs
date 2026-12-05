@@ -15,10 +15,13 @@ pub fn config_key() -> QueryKey {
     QueryKey::new(CONFIG)
 }
 
-/// `usePoolServiceGetPoolsKey` with no filters; pages add their table parameters once the native
-/// BFF applies them (RT-26).
-pub fn pool_list_key() -> QueryKey {
-    QueryKey::new(POOL_LIST)
+/// `usePoolServiceGetPoolsKey`: the operation plus the canonical query the page sends.
+pub fn pool_list_key(params: &airflow_ui_api::QueryParams) -> QueryKey {
+    QueryKey::new(POOL_LIST).params(
+        params
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string())),
+    )
 }
 
 /// `useVariableServiceGetVariablesKey` with no filters; pages add their table parameters once the

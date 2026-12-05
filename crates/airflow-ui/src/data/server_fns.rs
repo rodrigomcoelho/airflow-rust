@@ -66,16 +66,64 @@ pub async fn config() -> Result<UiConfig, ServerFnError> {
     Ok(UiConfig::from_config())
 }
 
-/// `GET /ui/pools` equivalent: the `/api/v2/pools` rows the reference page renders.
+/// `GET /api/v2/pools` equivalent: the rows the reference page renders.
 ///
-/// The shared application layer currently answers the reference's first page
-/// (`[api] fallback_page_limit`); `limit`/`offset`/`order_by`/name filters land with RT-26, when
-/// the page unit ports the parameterised service. The key builder already accepts them.
-#[get("/ui/api/pools")]
-pub async fn pools() -> Result<PoolCollection, ServerFnError> {
+/// `query` is the same query string the REST route accepts (`limit`, `offset`, repeated
+/// `order_by`, `pool_name_pattern`/`pool_name_prefix_pattern`), so the page and a bookmark
+/// resolve through one parser and one SQL path.
+#[get("/ui/api/pools?query")]
+pub async fn pools(query: Option<String>) -> Result<PoolCollection, ServerFnError> {
     auth::require("can_read", "Pools").await?;
-    let pools = airflow_api_core::admin::pools().await.map_err(api_error)?;
+    let params = airflow_conn::PoolListParams::parse(query.as_deref().unwrap_or_default())
+        .map_err(pool_list_error)?;
+    let pools = airflow_api_core::admin::pools_page(&params)
+        .await
+        .map_err(api_error)?;
     ui(pools)
+}
+
+/// `PATCH /api/v2/pools/{pool_name}` (`routes/public/pools.py:140-171`).
+///
+/// The reference sends `update_mask`; this route always writes the three editable fields, which is
+/// what the form submits. `default_pool` keeps its description, like the upstream form's disabled
+/// textarea (`PoolForm.tsx:150`).
+#[patch("/ui/api/pools?pool_name")]
+pub async fn update_pool(pool_name: String, body: PoolBody) -> Result<PoolResponse, ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_edit", "Pools").await?;
+    reject_team(&body.team_name)?;
+    if body.name != pool_name {
+        return Err(server_error(
+            400,
+            "The pool name in the request body does not match the URL parameter",
+        ));
+    }
+    let description = if pool_name == "default_pool" {
+        None
+    } else {
+        Some(body.description.as_deref())
+    };
+    let pool = airflow_conn::update_pool(
+        &pool_name,
+        Some(body.slots),
+        description,
+        Some(body.include_deferred),
+    )
+    .await
+    .map_err(internal_error)?;
+    ui(pool)
+}
+
+#[cfg(feature = "server")]
+fn pool_list_error(error: airflow_conn::PoolListError) -> ServerFnError {
+    let message = match &error {
+        airflow_conn::PoolListError::Disallowed(name) => format!(
+            "Ordering with '{name}' is disallowed or the attribute does not exist on the model"
+        ),
+        airflow_conn::PoolListError::Invalid { message, .. } => message.clone(),
+        airflow_conn::PoolListError::BadRequest(message) => message.clone(),
+    };
+    server_error(error.status(), message)
 }
 
 /// `GET /api/v2/variables` equivalent, with the same first-page limitation as [`pools`] until
@@ -347,7 +395,7 @@ mod tests {
             .into_parts()
             .0;
         let error = FullstackContext::new(parts)
-            .scope(unauthorized(pools()))
+            .scope(unauthorized(pools(None)))
             .await;
         match error {
             ServerFnError::ServerError { code, message, .. } => {
@@ -386,6 +434,50 @@ mod tests {
         match error {
             ServerFnError::ServerError { code, .. } => assert_eq!(code, 401),
             other => panic!("expected a 401, got {other:?}"),
+        }
+    }
+
+    fn cross_site_request(method: &str) -> dioxus::fullstack::http::request::Parts {
+        Request::builder()
+            .method(method)
+            .uri("/ui/api/pools")
+            .header("sec-fetch-site", "cross-site")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0
+    }
+
+    fn body(name: &str) -> PoolBody {
+        PoolBody {
+            name: name.to_string(),
+            slots: 1,
+            description: None,
+            include_deferred: false,
+            team_name: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn cross_site_writes_are_rejected_before_auth() {
+        let parts = cross_site_request("POST");
+        let error = FullstackContext::new(parts)
+            .scope(create_pool(body("p")))
+            .await
+            .expect_err("cross-site create");
+        match error {
+            ServerFnError::ServerError { code, .. } => assert_eq!(code, 403),
+            other => panic!("expected a 403, got {other:?}"),
+        }
+
+        let parts = cross_site_request("PATCH");
+        let error = FullstackContext::new(parts)
+            .scope(update_pool("p".to_string(), body("p")))
+            .await
+            .expect_err("cross-site update");
+        match error {
+            ServerFnError::ServerError { code, .. } => assert_eq!(code, 403),
+            other => panic!("expected a 403, got {other:?}"),
         }
     }
 
