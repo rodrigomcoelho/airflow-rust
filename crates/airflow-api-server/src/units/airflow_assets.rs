@@ -75,10 +75,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let permissions = match permissions {
             Ok(permissions) => permissions,
             Err(err) => {
-                return json(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    crate::error::body(&err),
-                );
+                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
             }
         };
         if !permissions.has("can_read", "Assets") {
@@ -90,10 +87,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let pool = match airflow_assets::state_store::db().await {
             Ok(pool) => pool,
             Err(err) => {
-                return json(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    crate::error::body(&err),
-                );
+                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
             }
         };
         return match airflow_assets::upstream_events::upstream_events(pool, dag_id, run_id).await {
@@ -102,10 +96,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 StatusCode::NOT_FOUND,
                 airflow_assets::upstream_events::missing_run(dag_id, run_id),
             ),
-            Err(err) => json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body(&err),
-            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
     }
 
@@ -124,18 +115,12 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let pool = match airflow_assets::state_store::db().await {
             Ok(pool) => pool,
             Err(err) => {
-                return json(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    crate::error::body(&err),
-                );
+                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
             }
         };
         return match airflow_assets::upstream_events::asset_events(pool, &params).await {
             Ok(events) => json(StatusCode::OK, events.to_json()),
-            Err(err) => json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body(&err),
-            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
     }
 
@@ -148,10 +133,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         return match body {
             Ok(body) => json(StatusCode::OK, body),
-            Err(err) => json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body(&err),
-            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
     }
 
@@ -164,10 +146,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         return match body {
             Ok(body) => json(StatusCode::OK, body),
-            Err(err) => json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body(&err),
-            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
     }
 
@@ -188,10 +167,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         return match queued_events(id, before).await {
             Ok(body) => json(StatusCode::OK, body),
-            Err(err) => json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body(&err),
-            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
     }
 
@@ -212,10 +188,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 serde_json::to_string(&asset).unwrap_or_default(),
             ),
             Ok(None) => json(StatusCode::NOT_FOUND, airflow_assets::asset_not_found(id)),
-            Err(err) => json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body(&err),
-            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
     }
 
@@ -248,10 +221,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             StatusCode::NOT_FOUND,
             format!(r#"{{"detail":"The Asset Alias with ID: `{id}` was not found"}}"#),
         ),
-        Err(err) => json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::body(&err),
-        ),
+        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
     }
 }
 
@@ -307,10 +277,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
     let pool = match airflow_assets::state_store::db().await {
         Ok(pool) => pool,
         Err(err) => {
-            return json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body(&err),
-            );
+            return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
         }
     };
     match airflow_assets::state_store::asset_exists(pool, asset_id).await {
@@ -322,10 +289,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
             );
         }
         Err(err) => {
-            return json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body(&err),
-            );
+            return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
         }
     }
     let query = req.uri().query().unwrap_or_default().to_string();
@@ -334,10 +298,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
         if req.method() == Method::DELETE {
             return match airflow_assets::state_store::clear(pool, asset_id).await {
                 Ok(()) => StatusCode::NO_CONTENT.into_response(),
-                Err(err) => json(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    crate::error::body(&err),
-                ),
+                Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
             };
         }
         let (limit, offset) = match airflow_assets::state_store::page(&query) {
@@ -346,19 +307,13 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
         };
         return match airflow_assets::state_store::list(pool, asset_id, limit, offset).await {
             Ok(entries) => json(StatusCode::OK, entries.to_json()),
-            Err(err) => json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body(&err),
-            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
     };
     if req.method() == Method::DELETE {
         return match airflow_assets::state_store::delete_key(pool, asset_id, &key).await {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
-            Err(err) => json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body(&err),
-            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
     }
     if req.method() == Method::PUT {
@@ -377,10 +332,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
         };
         return match airflow_assets::state_store::put(pool, asset_id, &key, &value).await {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
-            Err(err) => json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                crate::error::body(&err),
-            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
     }
     match airflow_assets::state_store::get(pool, asset_id, &key).await {
@@ -389,10 +341,7 @@ async fn state_store(_route: &str, params: HashMap<String, String>, req: Request
             StatusCode::NOT_FOUND,
             airflow_assets::state_store::missing_key(&key),
         ),
-        Err(err) => json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::body(&err),
-        ),
+        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
     }
 }
 
