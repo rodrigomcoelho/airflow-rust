@@ -396,6 +396,7 @@ dependencies = [
  "dioxus-ssr",
  "serde",
  "serde_json",
+ "web-sys",
 ]
 
 [[package]]

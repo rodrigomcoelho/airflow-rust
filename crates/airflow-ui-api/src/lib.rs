@@ -25,5 +25,6 @@ pub use aliases::{REDIRECTS, RedirectRule, redirect_for};
 pub use query::{QueryKey, QueryParams, Sort, TableDefaults, TableState};
 pub use sentinel::{ALL, NO_MAP_INDEX, or_all};
 pub use storage::{
-    LocalStorage, MemoryStorage, StorageKey, UserSettings, task_instance_default_path,
+    LocalStorage, MemoryStorage, StorageKey, UserSettings, column_visibility_key,
+    task_instance_default_path,
 };

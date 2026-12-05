@@ -8,18 +8,19 @@
 //! cargo run -p airflow-ui-kit --example gallery
 //! ```
 
-use airflow_ui_api::{QueryKey, QueryParams};
+use airflow_ui_api::{QueryKey, QueryParams, Sort, TableState};
 use airflow_ui_kit::forms::{
     ConnectionField, ConnectionStandardFields, ConnectionStandardValues, FieldInput, FlexibleForm,
     FormModalPreview, FormState, ParamSpec, StandardFieldChange, StandardFieldSpec,
 };
 use airflow_ui_kit::{
     ActionBar, ActionBarCloseTrigger, ActionBarSelectionTrigger, ActionBarSeparator, ApiError,
-    Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, DagRunState, DateRangeValue,
-    DialogPreview, DialogSize, DurationCell, ErrorAlert, FilterBar, FilterConfig, FilterOption,
-    FilterValue, FilterValues, Palette, PresetFilter, PresetFiltersMenu, RunStateLookback,
-    RunStateValue, RunType, RunTypeIcon, SearchBar, StateBadge, TaskState, Time, Toast, ToastKind,
-    Toaster, TooltipSide, TruncatedText, stylesheet,
+    Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, DagRunState, DataTable,
+    DataTableColumn, DataTableRow, DateRangeValue, DialogPreview, DialogSize, DurationCell,
+    ErrorAlert, FilterBar, FilterConfig, FilterOption, FilterValue, FilterValues, Palette,
+    PresetFilter, PresetFiltersMenu, RunStateLookback, RunStateValue, RunType, RunTypeIcon,
+    SearchBar, StateBadge, TableDisplay, TaskState, Time, Toast, ToastKind, Toaster, TooltipSide,
+    TruncatedText, stylesheet,
 };
 use dioxus::prelude::*;
 use serde_json::json;
@@ -139,6 +140,151 @@ fn Gallery() -> Element {
                 Button { size: ButtonSize::Md, "Medium" }
                 Button { size: ButtonSize::Lg, "Large" }
                 Button { disabled: true, "Disabled" }
+            }
+
+            h3 { "DataTable — table mode" }
+            div { class: "gallery-table-frame",
+                DataTable {
+                    columns: vec![
+                        DataTableColumn::text("dag_id", "DAG"),
+                        DataTableColumn::text("run_id", "Run"),
+                        DataTableColumn::text("state", "State").not_sortable(),
+                        DataTableColumn::text("owner", "Owner"),
+                        DataTableColumn::text("logical_date", "Logical date"),
+                        DataTableColumn::text("duration", "Duration").not_sortable(),
+                    ],
+                    rows: vec![
+                        DataTableRow::new("run-1", vec![
+                            rsx! { "daily_etl" },
+                            rsx! { "manual__2026-12-04T15:01:47Z" },
+                            rsx! { StateBadge { state: TaskState::Success, "Success" } },
+                            rsx! { "alice" },
+                            rsx! { Time { datetime: "2026-12-04T15:01:47Z".to_string() } },
+                            rsx! { DurationCell { duration: 3_725.412 } },
+                        ])
+                        .with_sub_row(rsx! {
+                            div { class: "gallery-sub-row",
+                                span { "attempt 1" }
+                                span { "executor: default" }
+                                span { "queued 2s · running 1h 2m" }
+                            }
+                        }),
+                        DataTableRow::new("run-2", vec![
+                            rsx! { "hourly_assets" },
+                            rsx! { "scheduled__2026-12-05T04:00:00Z" },
+                            rsx! { StateBadge { state: TaskState::Running, "Running" } },
+                            rsx! { "bob" },
+                            rsx! { Time { datetime: "2026-12-05T04:00:00Z".to_string() } },
+                            rsx! { DurationCell { duration: 412.0 } },
+                        ]),
+                        DataTableRow::new("run-3", vec![
+                            rsx! { "weekly_report" },
+                            rsx! { "backfill__2026-12-03T08:00:00Z" },
+                            rsx! { StateBadge { state: TaskState::Failed, "Failed" } },
+                            rsx! { "carol" },
+                            rsx! { Time { datetime: "2026-12-03T08:00:00Z".to_string() } },
+                            rsx! { DurationCell { duration: 92.004 } },
+                        ]),
+                    ],
+                    model_name: "Dag run".to_string(),
+                    model_name_for_count: Some(Callback::new(|count| {
+                        if count == 1 { "Dag run".to_string() } else { "Dag runs".to_string() }
+                    })),
+                    model_name_no_count: Some("Dag runs".to_string()),
+                    total: Some(25),
+                    state: Some(TableState {
+                        page_index: 0,
+                        page_size: 10,
+                        cursor: None,
+                        sorting: vec![
+                            Sort { id: "dag_id".to_string(), desc: true },
+                            Sort { id: "owner".to_string(), desc: false },
+                        ],
+                    }),
+                    selectable: true,
+                    selected_rows: vec!["run-1".to_string()],
+                    expandable: true,
+                    initially_expanded: vec!["run-1".to_string()],
+                    enable_multi_sort: true,
+                    heading_extra: rsx! { Badge { variant: BadgeVariant::Solid, "4 running" } },
+                    filter_actions: rsx! {
+                        Button { variant: ButtonVariant::Outline, size: ButtonSize::Xs, "Filter runs" }
+                    },
+                    presentation_actions: rsx! {
+                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, "Alerts" }
+                    },
+                    primary_actions: rsx! {
+                        Button { size: ButtonSize::Sm, "Trigger run" }
+                    },
+                    show_display_toggle: true,
+                    on_display_toggle_change: move |_| {},
+                }
+            }
+
+            h3 { "DataTable — card mode" }
+            div { class: "gallery-table-frame",
+                DataTable {
+                    columns: vec![DataTableColumn::text("name", "Name")],
+                    rows: vec![
+                        DataTableRow::new("pool-1", vec![rsx! { "default" }]).with_card(rsx! {
+                            div { class: "gallery-pool-card",
+                                strong { "default" }
+                                span { "4 / 16 slots used" }
+                                div { class: "gallery-pool-bar",
+                                    div { class: "gallery-pool-bar-fill", style: "width:25%" }
+                                }
+                            }
+                        }),
+                        DataTableRow::new("pool-2", vec![rsx! { "etl_heavy" }]).with_card(rsx! {
+                            div { class: "gallery-pool-card",
+                                strong { "etl_heavy" }
+                                span { "11 / 12 slots used" }
+                                div { class: "gallery-pool-bar",
+                                    div { class: "gallery-pool-bar-fill gallery-pool-bar-fill--warning", style: "width:92%" }
+                                }
+                            }
+                        }),
+                        DataTableRow::new("pool-3", vec![rsx! { "maintenance" }]).with_card(rsx! {
+                            div { class: "gallery-pool-card",
+                                strong { "maintenance" }
+                                span { "0 / 1 slots used" }
+                                div { class: "gallery-pool-bar",
+                                    div { class: "gallery-pool-bar-fill", style: "width:0%" }
+                                }
+                            }
+                        }),
+                    ],
+                    model_name: "Pool".to_string(),
+                    model_name_for_count: Some(Callback::new(|count| {
+                        if count == 1 { "Pool".to_string() } else { "Pools".to_string() }
+                    })),
+                    model_name_no_count: Some("Pools".to_string()),
+                    total: Some(3),
+                    display_mode: TableDisplay::Card,
+                    show_display_toggle: true,
+                    on_display_toggle_change: move |_| {},
+                }
+            }
+
+            h3 { "DataTable — loading" }
+            div { class: "gallery-table-frame",
+                DataTable {
+                    columns: vec![
+                        DataTableColumn::text("task_id", "Task"),
+                        DataTableColumn::text("state", "State"),
+                        DataTableColumn::text("try_number", "Try").skeleton_width(40),
+                        DataTableColumn::text("duration", "Duration"),
+                    ],
+                    rows: vec![],
+                    model_name: "Task instance".to_string(),
+                    model_name_for_count: Some(Callback::new(|count| {
+                        if count == 1 { "Task instance".to_string() } else { "Task instances".to_string() }
+                    })),
+                    model_name_no_count: Some("Task instances".to_string()),
+                    total: Some(1_234),
+                    is_loading: true,
+                    skeleton_count: 4,
+                }
             }
 
             h3 { "Time and durations" }
@@ -281,6 +427,32 @@ fn Gallery() -> Element {
                 DurationCell { duration: 3_725.412 }
                 span { class: "gallery-run-type", RunTypeIcon { run_type: RunType::Scheduled, size: 16 } "Scheduled" }
             }
+            h3 { "DataTable" }
+            DataTable {
+                columns: vec![
+                    DataTableColumn::text("dag_id", "DAG"),
+                    DataTableColumn::text("owner", "Owner"),
+                    DataTableColumn::text("state", "State").not_sortable(),
+                ],
+                rows: vec![
+                    DataTableRow::new("dark-1", vec![
+                        rsx! { "daily_etl" },
+                        rsx! { "alice" },
+                        rsx! { StateBadge { state: TaskState::Success, "Success" } },
+                    ]),
+                    DataTableRow::new("dark-2", vec![
+                        rsx! { "hourly_assets" },
+                        rsx! { "bob" },
+                        rsx! { StateBadge { state: TaskState::Queued, "Queued" } },
+                    ]),
+                ],
+                model_name: "Dag".to_string(),
+                model_name_for_count: Some(Callback::new(|count| {
+                    if count == 1 { "Dag".to_string() } else { "Dags".to_string() }
+                })),
+                model_name_no_count: Some("Dags".to_string()),
+                total: Some(2),
+            }
             ErrorAlert {
                 error: ApiError {
                     status: 500,
@@ -313,6 +485,25 @@ fn Gallery() -> Element {
                         Button { "إجراء" }
                         ActionBarCloseTrigger {}
                     }
+                }
+                DataTable {
+                    columns: vec![
+                        DataTableColumn::text("dag_id", "DAG"),
+                        DataTableColumn::text("state", "الحالة").not_sortable(),
+                    ],
+                    rows: vec![
+                        DataTableRow::new("rtl-1", vec![
+                            rsx! { "daily_etl" },
+                            rsx! { StateBadge { state: TaskState::Success, "Success" } },
+                        ]),
+                        DataTableRow::new("rtl-2", vec![
+                            rsx! { "hourly_assets" },
+                            rsx! { StateBadge { state: TaskState::Queued, "Queued" } },
+                        ]),
+                    ],
+                    model_name: "Dag".to_string(),
+                    model_name_no_count: Some("Dags".to_string()),
+                    total: Some(2),
                 }
             }
         }
@@ -702,6 +893,52 @@ body {
   border-collapse: collapse;
   font-size: 14px;
   line-height: 20px;
+}
+
+.gallery-table-frame {
+  border: 1px dashed var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  padding: 12px;
+  min-height: 220px;
+}
+
+.gallery-sub-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  color: var(--chakra-colors-fg-muted);
+  font-size: 13px;
+}
+
+.gallery-pool-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg);
+}
+
+.gallery-pool-card span {
+  color: var(--chakra-colors-fg-muted);
+  font-size: 13px;
+}
+
+.gallery-pool-bar {
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-bg-emphasized);
+}
+
+.gallery-pool-bar-fill {
+  height: 100%;
+  background: var(--chakra-colors-brand-solid);
+}
+
+.gallery-pool-bar-fill--warning {
+  background: var(--chakra-colors-warning-solid);
 }
 
 .gallery-table th,
