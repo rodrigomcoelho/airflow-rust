@@ -1,0 +1,73 @@
+{
+  "options": {
+    "direction": "RIGHT",
+    "open_group_ids": []
+  },
+  "structure": {
+    "nodes": [
+      {
+        "id": "asset:s3://bucket/raw",
+        "label": "s3://bucket/raw",
+        "type": "asset"
+      },
+      {
+        "id": "asset-alias:raw",
+        "label": "raw",
+        "type": "asset-alias"
+      },
+      {
+        "id": "gate",
+        "label": "gate",
+        "type": "asset-condition",
+        "asset_condition_type": "and-gate"
+      },
+      {
+        "id": "dag:daily",
+        "label": "daily",
+        "type": "dag"
+      },
+      {
+        "id": "sensor",
+        "label": "sensor",
+        "type": "sensor"
+      },
+      {
+        "id": "trigger",
+        "label": "trigger",
+        "type": "trigger"
+      },
+      {
+        "id": "end",
+        "label": "end",
+        "type": "join"
+      }
+    ],
+    "edges": [
+      {
+        "source_id": "asset:s3://bucket/raw",
+        "target_id": "gate"
+      },
+      {
+        "source_id": "asset-alias:raw",
+        "target_id": "gate"
+      },
+      {
+        "source_id": "gate",
+        "target_id": "dag:daily",
+        "label": "schedules"
+      },
+      {
+        "source_id": "sensor",
+        "target_id": "dag:daily"
+      },
+      {
+        "source_id": "trigger",
+        "target_id": "dag:daily"
+      },
+      {
+        "source_id": "dag:daily",
+        "target_id": "end"
+      }
+    ]
+  }
+}

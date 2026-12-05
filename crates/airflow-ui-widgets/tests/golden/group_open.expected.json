@@ -1,0 +1,150 @@
+{
+  "width": 1224,
+  "height": 199,
+  "nodes": [
+    {
+      "id": "a1",
+      "x": 268,
+      "y": 92,
+      "width": 216,
+      "height": 80,
+      "depth": 1,
+      "parent_node": "group_a"
+    },
+    {
+      "id": "a2",
+      "x": 504,
+      "y": 92,
+      "width": 216,
+      "height": 80,
+      "depth": 1,
+      "parent_node": "group_a"
+    },
+    {
+      "id": "a3",
+      "x": 740,
+      "y": 92,
+      "width": 216,
+      "height": 80,
+      "depth": 1,
+      "parent_node": "group_a"
+    },
+    {
+      "id": "end",
+      "x": 996,
+      "y": 59.5,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "group_a",
+      "x": 253,
+      "y": 12,
+      "width": 718,
+      "height": 175,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "start",
+      "x": 12,
+      "y": 59.5,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    }
+  ],
+  "edges": [
+    {
+      "id": "a1-a2",
+      "source": "a1",
+      "target": "a2",
+      "sections": [
+        [
+          {
+            "x": 484,
+            "y": 132
+          },
+          {
+            "x": 504,
+            "y": 132
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "a2-a3",
+      "source": "a2",
+      "target": "a3",
+      "sections": [
+        [
+          {
+            "x": 720,
+            "y": 132
+          },
+          {
+            "x": 740,
+            "y": 132
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "a3-end",
+      "source": "a3",
+      "target": "end",
+      "sections": [
+        [
+          {
+            "x": 956,
+            "y": 132
+          },
+          {
+            "x": 986,
+            "y": 132
+          },
+          {
+            "x": 986,
+            "y": 99.5
+          },
+          {
+            "x": 996,
+            "y": 99.5
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "start-a1",
+      "source": "start",
+      "target": "a1",
+      "sections": [
+        [
+          {
+            "x": 228,
+            "y": 99.5
+          },
+          {
+            "x": 238,
+            "y": 99.5
+          },
+          {
+            "x": 238,
+            "y": 132
+          },
+          {
+            "x": 268,
+            "y": 132
+          }
+        ]
+      ],
+      "labels": []
+    }
+  ]
+}

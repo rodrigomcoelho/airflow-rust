@@ -1,0 +1,298 @@
+{
+  "width": 1470,
+  "height": 299,
+  "nodes": [
+    {
+      "id": "a1",
+      "x": 268,
+      "y": 105.33333333333333,
+      "width": 216,
+      "height": 80,
+      "depth": 1,
+      "parent_node": "group_a"
+    },
+    {
+      "id": "a2",
+      "x": 740,
+      "y": 192,
+      "width": 216,
+      "height": 80,
+      "depth": 1,
+      "parent_node": "group_a"
+    },
+    {
+      "id": "a3",
+      "x": 740,
+      "y": 92,
+      "width": 216,
+      "height": 80,
+      "depth": 1,
+      "parent_node": "group_a"
+    },
+    {
+      "id": "branch",
+      "x": 504,
+      "y": 105.33333333333333,
+      "width": 216,
+      "height": 80,
+      "depth": 1,
+      "parent_node": "group_a"
+    },
+    {
+      "id": "final_task",
+      "x": 1242,
+      "y": 109.5,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "group_a",
+      "x": 253,
+      "y": 12,
+      "width": 954,
+      "height": 275,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "group_done",
+      "x": 976,
+      "y": 165.33333333333331,
+      "width": 216,
+      "height": 80,
+      "depth": 1,
+      "parent_node": "group_a"
+    },
+    {
+      "id": "start",
+      "x": 12,
+      "y": 109.5,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    }
+  ],
+  "edges": [
+    {
+      "id": "a1-branch",
+      "source": "a1",
+      "target": "branch",
+      "sections": [
+        [
+          {
+            "x": 484,
+            "y": 145.33333333333331
+          },
+          {
+            "x": 504,
+            "y": 145.33333333333331
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "a2-final_task",
+      "source": "a2",
+      "target": "final_task",
+      "sections": [
+        [
+          {
+            "x": 956,
+            "y": 245.33333333333334
+          },
+          {
+            "x": 966,
+            "y": 245.33333333333334
+          },
+          {
+            "x": 966,
+            "y": 255.33333333333331
+          },
+          {
+            "x": 1232,
+            "y": 255.33333333333331
+          },
+          {
+            "x": 1232,
+            "y": 169.5
+          },
+          {
+            "x": 1242,
+            "y": 169.5
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "a2-group_done",
+      "source": "a2",
+      "target": "group_done",
+      "sections": [
+        [
+          {
+            "x": 956,
+            "y": 218.66666666666669
+          },
+          {
+            "x": 976,
+            "y": 218.66666666666666
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "a3-final_task",
+      "source": "a3",
+      "target": "final_task",
+      "sections": [
+        [
+          {
+            "x": 956,
+            "y": 118.66666666666667
+          },
+          {
+            "x": 1222,
+            "y": 118.66666666666667
+          },
+          {
+            "x": 1222,
+            "y": 129.5
+          },
+          {
+            "x": 1242,
+            "y": 129.5
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "a3-group_done",
+      "source": "a3",
+      "target": "group_done",
+      "sections": [
+        [
+          {
+            "x": 956,
+            "y": 145.33333333333334
+          },
+          {
+            "x": 966,
+            "y": 145.33333333333334
+          },
+          {
+            "x": 966,
+            "y": 192
+          },
+          {
+            "x": 976,
+            "y": 192
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "branch-a2",
+      "source": "branch",
+      "target": "a2",
+      "sections": [
+        [
+          {
+            "x": 720,
+            "y": 158.66666666666666
+          },
+          {
+            "x": 730,
+            "y": 158.66666666666666
+          },
+          {
+            "x": 730,
+            "y": 232
+          },
+          {
+            "x": 740,
+            "y": 232
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "branch-a3",
+      "source": "branch",
+      "target": "a3",
+      "sections": [
+        [
+          {
+            "x": 720,
+            "y": 132
+          },
+          {
+            "x": 740,
+            "y": 132
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "group_done-final_task",
+      "source": "group_done",
+      "target": "final_task",
+      "sections": [
+        [
+          {
+            "x": 1192,
+            "y": 205.33333333333331
+          },
+          {
+            "x": 1222,
+            "y": 205.33333333333331
+          },
+          {
+            "x": 1222,
+            "y": 149.5
+          },
+          {
+            "x": 1242,
+            "y": 149.5
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "start-a1",
+      "source": "start",
+      "target": "a1",
+      "sections": [
+        [
+          {
+            "x": 228,
+            "y": 149.5
+          },
+          {
+            "x": 238,
+            "y": 149.5
+          },
+          {
+            "x": 238,
+            "y": 145.33333333333331
+          },
+          {
+            "x": 268,
+            "y": 145.33333333333331
+          }
+        ]
+      ],
+      "labels": []
+    }
+  ]
+}

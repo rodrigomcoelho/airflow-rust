@@ -1,0 +1,70 @@
+{
+  "options": {
+    "direction": "RIGHT",
+    "open_group_ids": []
+  },
+  "structure": {
+    "nodes": [
+      {
+        "id": "start",
+        "label": "start",
+        "type": "task"
+      },
+      {
+        "id": "branch_a",
+        "label": "branch_a",
+        "type": "task"
+      },
+      {
+        "id": "branch_b",
+        "label": "branch_b",
+        "type": "task"
+      },
+      {
+        "id": "branch_c",
+        "label": "branch_c",
+        "type": "task"
+      },
+      {
+        "id": "join",
+        "label": "join",
+        "type": "join"
+      },
+      {
+        "id": "end",
+        "label": "end",
+        "type": "task"
+      }
+    ],
+    "edges": [
+      {
+        "source_id": "start",
+        "target_id": "branch_a"
+      },
+      {
+        "source_id": "start",
+        "target_id": "branch_b"
+      },
+      {
+        "source_id": "start",
+        "target_id": "branch_c"
+      },
+      {
+        "source_id": "branch_a",
+        "target_id": "join"
+      },
+      {
+        "source_id": "branch_b",
+        "target_id": "join"
+      },
+      {
+        "source_id": "branch_c",
+        "target_id": "join"
+      },
+      {
+        "source_id": "join",
+        "target_id": "end"
+      }
+    ]
+  }
+}

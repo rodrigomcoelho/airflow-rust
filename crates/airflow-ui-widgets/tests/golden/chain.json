@@ -1,0 +1,54 @@
+{
+  "options": {
+    "direction": "RIGHT",
+    "open_group_ids": []
+  },
+  "structure": {
+    "nodes": [
+      {
+        "id": "a",
+        "label": "a",
+        "type": "task"
+      },
+      {
+        "id": "b",
+        "label": "b",
+        "type": "task"
+      },
+      {
+        "id": "c",
+        "label": "c",
+        "type": "task"
+      },
+      {
+        "id": "d",
+        "label": "d",
+        "type": "task"
+      },
+      {
+        "id": "e",
+        "label": "e",
+        "type": "task"
+      }
+    ],
+    "edges": [
+      {
+        "source_id": "a",
+        "target_id": "b",
+        "label": "load"
+      },
+      {
+        "source_id": "b",
+        "target_id": "c"
+      },
+      {
+        "source_id": "c",
+        "target_id": "d"
+      },
+      {
+        "source_id": "d",
+        "target_id": "e"
+      }
+    ]
+  }
+}

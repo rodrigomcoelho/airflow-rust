@@ -1,0 +1,220 @@
+{
+  "width": 742,
+  "height": 304,
+  "nodes": [
+    {
+      "id": "branch_a",
+      "x": 248,
+      "y": 212,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "branch_b",
+      "x": 248,
+      "y": 112,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "branch_c",
+      "x": 248,
+      "y": 12,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "end",
+      "x": 514,
+      "y": 112,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "join",
+      "x": 484,
+      "y": 147,
+      "width": 10,
+      "height": 10,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "start",
+      "x": 12,
+      "y": 112,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    }
+  ],
+  "edges": [
+    {
+      "id": "branch_a-join",
+      "source": "branch_a",
+      "target": "join",
+      "sections": [
+        [
+          {
+            "x": 464,
+            "y": 252
+          },
+          {
+            "x": 474,
+            "y": 252
+          },
+          {
+            "x": 474,
+            "y": 154.5
+          },
+          {
+            "x": 484,
+            "y": 154.5
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "branch_b-join",
+      "source": "branch_b",
+      "target": "join",
+      "sections": [
+        [
+          {
+            "x": 464,
+            "y": 152
+          },
+          {
+            "x": 484,
+            "y": 152
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "branch_c-join",
+      "source": "branch_c",
+      "target": "join",
+      "sections": [
+        [
+          {
+            "x": 464,
+            "y": 52
+          },
+          {
+            "x": 474,
+            "y": 52
+          },
+          {
+            "x": 474,
+            "y": 149.5
+          },
+          {
+            "x": 484,
+            "y": 149.5
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "join-end",
+      "source": "join",
+      "target": "end",
+      "sections": [
+        [
+          {
+            "x": 494,
+            "y": 152
+          },
+          {
+            "x": 514,
+            "y": 152
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "start-branch_a",
+      "source": "start",
+      "target": "branch_a",
+      "sections": [
+        [
+          {
+            "x": 228,
+            "y": 172
+          },
+          {
+            "x": 238,
+            "y": 172
+          },
+          {
+            "x": 238,
+            "y": 252
+          },
+          {
+            "x": 248,
+            "y": 252
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "start-branch_b",
+      "source": "start",
+      "target": "branch_b",
+      "sections": [
+        [
+          {
+            "x": 228,
+            "y": 152
+          },
+          {
+            "x": 248,
+            "y": 152
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "start-branch_c",
+      "source": "start",
+      "target": "branch_c",
+      "sections": [
+        [
+          {
+            "x": 228,
+            "y": 132
+          },
+          {
+            "x": 238,
+            "y": 132
+          },
+          {
+            "x": 238,
+            "y": 52
+          },
+          {
+            "x": 248,
+            "y": 52
+          }
+        ]
+      ],
+      "labels": []
+    }
+  ]
+}

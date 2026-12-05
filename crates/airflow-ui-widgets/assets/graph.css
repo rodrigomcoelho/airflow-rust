@@ -1,0 +1,93 @@
+.airflow-graph {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.airflow-graph__svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--chakra-colors-brand-50);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.airflow-graph__svg:active {
+  cursor: grabbing;
+}
+
+.airflow-graph__node {
+  cursor: pointer;
+}
+
+.airflow-graph__node:hover .airflow-graph__card {
+  stroke-width: 3;
+}
+
+.airflow-graph__edge-label {
+  paint-order: stroke;
+  stroke: var(--chakra-colors-bg);
+  stroke-width: 3px;
+}
+
+.airflow-graph__group-toggle {
+  cursor: pointer;
+}
+
+.airflow-graph__group-toggle:hover text {
+  fill: var(--chakra-colors-blue-500);
+}
+
+.airflow-graph__controls {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: 6px;
+  background: var(--chakra-colors-bg);
+  overflow: hidden;
+}
+
+.airflow-graph__control {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-bottom: 1px solid var(--chakra-colors-border);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.airflow-graph__control:last-child {
+  border-bottom: 0;
+}
+
+.airflow-graph__control:hover {
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-graph__minimap {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: 4px;
+  background: var(--chakra-colors-bg);
+  cursor: pointer;
+}
+
+.dark .airflow-graph__svg {
+  background: var(--chakra-colors-brand-950);
+}
+
+.dark .airflow-graph__svg pattern circle {
+  fill: var(--chakra-colors-gray-200);
+}

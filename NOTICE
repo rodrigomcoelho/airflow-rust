@@ -6,3 +6,12 @@ Copyright The Apache Software Foundation.
 
 This product includes software developed at
 The Apache Software Foundation (https://www.apache.org/).
+
+elk-layout (https://crates.io/crates/elk-layout)
+Copyright the elk-rs contributors.
+This product includes software developed as part of the Eclipse Layout Kernel
+(ELK, https://eclipse.dev/elk/), Copyright Eclipse Foundation, Inc.
+elk-layout is licensed under the Eclipse Public License 2.0 (EPL-2.0) or
+GPL-3.0-or-later; the EPL-2.0 license text is available at
+https://www.eclipse.org/legal/epl-2.0/ and the corresponding source at
+https://github.com/openedges/elk-rs.

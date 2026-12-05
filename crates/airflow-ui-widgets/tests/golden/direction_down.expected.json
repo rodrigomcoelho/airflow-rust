@@ -1,0 +1,71 @@
+{
+  "width": 240,
+  "height": 314,
+  "nodes": [
+    {
+      "id": "a",
+      "x": 12,
+      "y": 12,
+      "width": 216,
+      "height": 90,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "b",
+      "x": 12,
+      "y": 122,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    },
+    {
+      "id": "c",
+      "x": 12,
+      "y": 222,
+      "width": 216,
+      "height": 80,
+      "depth": 0,
+      "parent_node": null
+    }
+  ],
+  "edges": [
+    {
+      "id": "a-b",
+      "source": "a",
+      "target": "b",
+      "sections": [
+        [
+          {
+            "x": 120,
+            "y": 102
+          },
+          {
+            "x": 120,
+            "y": 122
+          }
+        ]
+      ],
+      "labels": []
+    },
+    {
+      "id": "b-c",
+      "source": "b",
+      "target": "c",
+      "sections": [
+        [
+          {
+            "x": 120,
+            "y": 202
+          },
+          {
+            "x": 120,
+            "y": 222
+          }
+        ]
+      ],
+      "labels": []
+    }
+  ]
+}

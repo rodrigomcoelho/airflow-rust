@@ -1,0 +1,27 @@
+[package]
+name = "airflow-ui-widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Airflow 3.4.0 UI widgets: server-side ELK graph layout and SVG rendering"
+
+[lib]
+name = "airflow_ui_widgets"
+path = "src/lib.rs"
+
+[dependencies]
+airflow-ui-kit = { path = "../airflow-ui-kit" }
+dioxus = { version = "=0.7.10", default-features = false, features = [
+    "document",
+    "hooks",
+    "html",
+    "macro",
+    "signals",
+] }
+dioxus-ssr = "=0.7.10"
+elk-layout = "=0.12.4"
+serde = { workspace = true }
+serde_json = { workspace = true }

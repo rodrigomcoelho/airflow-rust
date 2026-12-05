@@ -1,0 +1,38 @@
+{
+  "options": {
+    "direction": "DOWN",
+    "open_group_ids": []
+  },
+  "structure": {
+    "nodes": [
+      {
+        "id": "a",
+        "label": "a",
+        "type": "task",
+        "is_mapped": true
+      },
+      {
+        "id": "b",
+        "label": "b",
+        "type": "task"
+      },
+      {
+        "id": "c",
+        "label": "c",
+        "type": "task",
+        "setup_teardown_type": "setup"
+      }
+    ],
+    "edges": [
+      {
+        "source_id": "a",
+        "target_id": "b",
+        "is_setup_teardown": true
+      },
+      {
+        "source_id": "b",
+        "target_id": "c"
+      }
+    ]
+  }
+}
