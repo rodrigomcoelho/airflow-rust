@@ -192,7 +192,7 @@ pub fn provide_shell_with(bootstrap: Bootstrap, loaded: ShellData) -> ShellConte
     let locale = use_signal(|| Locale::new(&bootstrap.language));
     let timezone = use_signal(|| bootstrap.timezone.clone());
     let theme = use_signal(|| bootstrap.theme);
-    let system_is_dark = use_signal(|| false);
+    let system_is_dark = use_signal(crate::shell::preferences::initial_system_dark);
     let data = use_signal(|| loaded);
     use_context_provider(|| ShellContext {
         locale,

@@ -307,6 +307,26 @@ pub fn bootstrap() -> Bootstrap {
     Bootstrap::default()
 }
 
+/// The OS color-scheme preference, read synchronously on wasm so the first render resolves
+/// `system` without a flash.
+pub fn initial_system_dark() -> bool {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        web_sys::window()
+            .and_then(|window| {
+                window
+                    .match_media("(prefers-color-scheme: dark)")
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|query| query.matches())
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    {
+        false
+    }
+}
+
 /// Writes a preference to both stores, exactly like the React UI plus the ADR cookie mirror.
 pub fn persist(name: &str, value: &str, storage_key: &str, storage_value: &str) {
     #[cfg(target_arch = "wasm32")]

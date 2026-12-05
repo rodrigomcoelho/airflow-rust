@@ -29,7 +29,7 @@ tower = { workspace = true, optional = true }
 # Sync access to `document.cookie` and `navigator.language` before the first render, so the
 # hydrated tree starts from the same locale/timezone cookies the server read (ADR-119).
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Document", "HtmlDocument", "Navigator", "Window"] }
+web-sys = { version = "0.3", features = ["Document", "HtmlDocument", "MediaQueryList", "Navigator", "Window"] }
 
 [features]
 # dx builds the client with `web` and the server with `server`; neither is on by default so a
