@@ -18,9 +18,9 @@ use crate::data::server_fns;
 #[component]
 pub fn PoolsVariablesExample() -> Element {
     let pools = use_query(
-        pool_list_key(),
+        pool_list_key(&airflow_ui_api::QueryParams::new()),
         || async {
-            server_fns::pools()
+            server_fns::pools(None)
                 .await
                 .map_err(QueryError::from_server_fn)
         },

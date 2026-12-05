@@ -1,0 +1,215 @@
+/*
+ * Pools page recipes. Values come from the 3.4.0 Chakra props in
+ * `pages/Pools/PoolBarCard.tsx`, `components/PoolBar.tsx`, `pages/Pools/PoolForm.tsx`
+ * and the DataTable card list; tokens are the kit's `--chakra-*` variables.
+ */
+
+.pools-card {
+  margin-block-end: var(--chakra-spacing-2);
+  overflow: hidden;
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-radius: 8px;
+}
+
+.pools-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--chakra-spacing-4);
+  background: var(--chakra-colors-bg-muted);
+}
+
+.pools-card-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-2);
+  min-width: 0;
+}
+
+.pools-card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  width: 100%;
+}
+
+.pools-card-title {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--chakra-font-sizes-lg);
+  font-weight: var(--chakra-font-weights-bold);
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.pools-deferred-icon {
+  display: inline-flex;
+  margin-inline-start: var(--chakra-spacing-1\.5);
+  vertical-align: middle;
+}
+
+.pools-card-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0;
+}
+
+.pools-card-description {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.5;
+}
+
+.pools-card-bar {
+  margin: var(--chakra-spacing-4);
+}
+
+.pools-bar {
+  display: flex;
+  width: 100%;
+  height: 20px;
+  overflow: hidden;
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-muted);
+}
+
+.pools-bar-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--chakra-spacing-1);
+  min-width: 0;
+  height: 100%;
+  padding-inline: var(--chakra-spacing-1);
+  overflow: hidden;
+  color: white;
+  text-decoration: none;
+}
+
+.pools-bar-slot--running {
+  background: var(--chakra-colors-running-solid);
+  color: var(--chakra-colors-running-contrast);
+}
+
+.pools-bar-slot--queued {
+  background: var(--chakra-colors-queued-solid);
+  color: var(--chakra-colors-queued-contrast);
+}
+
+.pools-bar-slot--deferred {
+  background: var(--chakra-colors-deferred-solid);
+  color: var(--chakra-colors-deferred-contrast);
+}
+
+.pools-bar-slot--open {
+  background: var(--chakra-colors-success-solid);
+  color: var(--chakra-colors-success-contrast);
+}
+
+.pools-bar-slot-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.pools-bar-slot-value {
+  overflow: hidden;
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-bold);
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pools-bar-info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-4);
+  margin-block-start: var(--chakra-spacing-1);
+}
+
+.pools-bar-info-item {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.5;
+}
+
+/* Chakra `Select.Root borderWidth={0} width={130}`: a borderless md trigger. */
+.pools-sort {
+  width: 130px;
+  height: var(--chakra-sizes-10);
+  padding-inline: var(--chakra-spacing-2\.5) var(--chakra-spacing-8);
+  border: 0;
+  border-radius: var(--chakra-radii-l2);
+  outline: 0;
+  background-color: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23718096' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right var(--chakra-spacing-2\.5) center;
+  color: var(--chakra-colors-fg);
+  font-family: inherit;
+  font-size: var(--chakra-font-sizes-md);
+  appearance: none;
+  cursor: pointer;
+}
+
+.dark .pools-sort {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a0aec0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+}
+
+.pools-sort:focus-visible {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Vertical Field.Root used by PoolForm (the kit's horizontal field is for FlexibleForm). */
+.pools-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.pools-field--spaced {
+  margin-block-start: var(--chakra-spacing-4);
+}
+
+.pools-field-label {
+  display: block;
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.4;
+}
+
+.pools-form-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-block-start: var(--chakra-spacing-8);
+}
+
+.pools-form-footer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  width: 100%;
+}
+
+.pools-form-spacer {
+  flex: 1;
+}
+
+.pools-delete-warning {
+  margin-block: var(--chakra-spacing-4) 0;
+  color: var(--chakra-colors-fg-error);
+  font-weight: var(--chakra-font-weights-bold);
+}

@@ -13,6 +13,13 @@ pub async fn pools() -> Result<PoolCollection, ApiError> {
     airflow_conn::pools().await.map_err(ApiError::Internal)
 }
 
+/// `GET /api/v2/pools` with the page's filters, ordering and pagination.
+pub async fn pools_page(params: &airflow_conn::PoolListParams) -> Result<PoolCollection, ApiError> {
+    airflow_conn::pools_page(params)
+        .await
+        .map_err(ApiError::Internal)
+}
+
 pub async fn variables() -> Result<VariableCollection, ApiError> {
     airflow_conn::variables().await.map_err(ApiError::Internal)
 }
