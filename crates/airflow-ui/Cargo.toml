@@ -1,0 +1,30 @@
+[package]
+name = "airflow-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The Dioxus UI: frozen 3.4.0 routes and the fullstack app skeleton"
+
+[lib]
+name = "airflow_ui"
+
+[[bin]]
+name = "airflow-ui"
+path = "src/main.rs"
+
+[dependencies]
+dioxus = { workspace = true }
+tower = { workspace = true, optional = true }
+
+[features]
+# dx builds the client with `web` and the server with `server`; neither is on by default so a
+# plain `cargo build` does not force a renderer into another crate's build.
+default = []
+web = ["dioxus/web"]
+server = ["dioxus/server", "dep:tower"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

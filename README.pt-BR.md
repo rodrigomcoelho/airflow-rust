@@ -104,6 +104,22 @@ docker compose up -d
 docker compose ps   # espere até os sete serviços ficarem healthy
 ```
 
+### UI Rust (experimental)
+
+A imagem entrega duas UIs. O padrão continua sendo a UI React. Para experimentar a UI Dioxus,
+adicione esta linha ao `.env` e recrie o api-server:
+
+```bash
+printf '%s\n' AIRFLOW__RUST_UI__MODE=rust >> .env
+docker compose up -d --force-recreate airflow-apiserver
+```
+
+A opção equivalente no `airflow.cfg` é `[rust_ui] mode = rust`; os valores válidos são `react` (o
+padrão) e `rust`, e um valor desconhecido volta para `react`. Só as páginas já migradas para a UI
+Dioxus são servidas por ela; todas as outras mantêm a SPA React na mesma URL, então o fallback fica
+completo. Nenhuma página foi migrada ainda, então o modo `rust` serve apenas para exercitar a
+integração. Remova a linha (ou use `react`) e recrie o serviço para voltar ao padrão.
+
 ### Acessar a UI e a API
 
 - **UI:** <http://localhost:8080> — entre com `airflow`/`airflow` (ou as credenciais do `.env`).

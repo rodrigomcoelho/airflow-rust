@@ -153,6 +153,22 @@ if [ "${QUICKSTART_UI_SMOKE:-0}" = "1" ]; then
   node "$SCRIPT_DIR/ui-smoke.mjs" "http://localhost:8080" || fail "headless browser check failed"
 fi
 
-# 11. Clean up.
+# 11. Rust UI mode: the Dioxus namespaces answer and every page still falls back to React.
+if [ "${QUICKSTART_RUST_UI_SMOKE:-1}" = "1" ]; then
+  printf '%s\n' AIRFLOW__RUST_UI__MODE=rust >> .env
+  docker compose up -d --force-recreate airflow-apiserver
+  healthy=0
+  for _ in $(seq 1 60); do
+    healthy=$(docker compose ps --format '{{.Service}} {{.Health}}' \
+      | grep -c '^airflow-apiserver healthy' || true)
+    healthy="${healthy:-0}"
+    [ "$healthy" -eq 1 ] && break
+    sleep 2
+  done
+  [ "$healthy" -eq 1 ] || fail "airflow-apiserver did not become healthy in rust mode"
+  bash "$SCRIPT_DIR/quickstart-rust-ui.sh" "http://localhost:8080"
+fi
+
+# 12. Clean up.
 docker compose down -v
 echo "quick start passed in $WORKDIR"

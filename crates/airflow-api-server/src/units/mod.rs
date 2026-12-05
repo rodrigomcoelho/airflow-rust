@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{any, get, patch, post, put};
 
 use crate::original::{self, Original};
 
@@ -21,6 +21,12 @@ mod airflow_ops;
 mod airflow_ui;
 mod airflow_version;
 pub mod permissions;
+
+/// Build the Dioxus router at startup when `[rust_ui] mode = rust`, so a missing or malformed
+/// `DIOXUS_PUBLIC_PATH` fails before the listener opens instead of on the first page request.
+pub fn init_ui() {
+    airflow_ui::init();
+}
 
 /// `RUST_ORIGINAL_UNIT_<NAME>=original` sends that unit back to the original.
 fn sent_to_original(unit: &str) -> bool {
@@ -84,7 +90,9 @@ pub fn router() -> Router<Original> {
     Router::new()
         .route("/ui", get(route_59).fallback(original::proxy))
         .route("/ui/{*path}", get(route_60).fallback(original::proxy))
+        .route("/ui/api/{*path}", any(route_111))
         .route("/static/{*path}", get(route_61).fallback(original::proxy))
+        .route("/static/rust-ui/{*path}", get(route_112).fallback(original::proxy))
         .route("/auth/token", post(route_51).fallback(original::proxy))
         .route("/ui/auth/me", get(route_57).fallback(original::proxy))
         .route("/ui/auth/token", post(route_58).fallback(original::proxy))
@@ -304,7 +312,7 @@ pub fn router() -> Router<Original> {
             get(route_42).patch(route_44).delete(route_45).fallback(original::proxy),
         )
         .route("/api/v2/version", get(route_0).fallback(original::proxy))
-        .fallback(original::proxy)
+        .fallback(route_113)
 }
 
 async fn route_0(State(original): State<Original>, req: Request) -> Response {
@@ -979,6 +987,23 @@ async fn route_61(State(original): State<Original>, req: Request) -> Response {
         .remove("path")
         .unwrap_or_default();
     airflow_ui::static_or_proxy(original, path, req).await
+}
+
+async fn route_111(State(original): State<Original>, req: Request) -> Response {
+    airflow_ui::ui_api_or_react(original, req).await
+}
+
+async fn route_112(State(original): State<Original>, req: Request) -> Response {
+    let path = path_params("/static/rust-ui/{*path}", req.uri().path())
+        .remove("path")
+        .unwrap_or_default();
+    airflow_ui::dioxus_asset_or_react(original, path, req).await
+}
+
+/// The global fallback: the Dioxus UI only for an owned page prefix, the original for
+/// everything else. UI page URLs reach this handler because they are not `/api/v2` routes.
+async fn route_113(State(original): State<Original>, req: Request) -> Response {
+    airflow_ui::page_or_proxy(original, req).await
 }
 
 async fn route_62(State(original): State<Original>, req: Request) -> Response {
@@ -2001,5 +2026,22 @@ mod tests {
         assert!(hitl_wildcard_needs_proxy(Some("~")));
         assert!(!hitl_wildcard_needs_proxy(Some("canary")));
         assert!(!hitl_wildcard_needs_proxy(None));
+    }
+
+    #[test]
+    fn the_front_door_router_builds() {
+        // Catches a conflicting route (the two `/static` catch-alls) or a bad wildcard before
+        // the binary starts.
+        let _ = router();
+    }
+
+    #[test]
+    fn the_ui_crate_registers_its_server_functions() {
+        // `/ui/api/*` is only dispatched when the function is registered; inventory must reach
+        // the api-server binary through the dependency.
+        assert!(::airflow_ui::server::is_server_fn(
+            &axum::http::Method::GET,
+            "/ui/api/health"
+        ));
     }
 }

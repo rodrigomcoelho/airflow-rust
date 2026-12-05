@@ -19,6 +19,7 @@ chrono = "0.4"
 chrono-tz = "0.10"
 cipher = { version = "0.5", features = ["alloc"] }
 croner = "5"
+dioxus = { version = "=0.7.10", features = ["fullstack", "router"] }
 form_urlencoded = "1"
 futures-core = "0.3"
 getrandom = "0.4"
@@ -36,6 +37,7 @@ sha1 = "0.11"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false }
 tokio = "1"
+tower = { version = "0.5", features = ["util"] }
 uuid = "1"
 
 # Workspace crates.
@@ -58,4 +60,5 @@ airflow-scheduler = { path = "crates/airflow-scheduler" }
 airflow-serialized = { path = "crates/airflow-serialized" }
 airflow-timetable = { path = "crates/airflow-timetable" }
 airflow-triggerer = { path = "crates/airflow-triggerer" }
+airflow-ui = { path = "crates/airflow-ui" }
 airflow-version = { path = "crates/airflow-version" }

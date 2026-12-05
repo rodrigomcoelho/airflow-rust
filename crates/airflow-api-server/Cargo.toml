@@ -37,4 +37,6 @@ airflow-dags = { workspace = true }
 airflow-api-core = { path = "../airflow-api-core" }
 airflow-scheduler = { workspace = true }
 airflow-triggerer = { workspace = true }
+airflow-ui = { workspace = true, features = ["server"] }
 airflow-assets = { workspace = true }
+tower = { workspace = true }

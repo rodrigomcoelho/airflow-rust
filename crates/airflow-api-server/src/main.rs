@@ -13,6 +13,7 @@ use original::shutdown_signal;
 #[tokio::main]
 async fn main() {
     original::report_fallbacks();
+    units::init_ui();
     let original = original::Original::start().await;
     let app = units::router().with_state(original.clone());
     let port = std::env::var("PORT")

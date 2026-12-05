@@ -38,6 +38,12 @@ x-rust-common:
     # are still not native (plugins/providers).
     RUST_ORIGINAL_COMMAND: python3.13 -m airflow api-server --port {port}
     RUST_UI_DIST: /opt/airflow/ui-dist
+    # The Dioxus client built by the Dockerfile (`/static/rust-ui/`). Harmless while the React UI
+    # is selected; only read when `[rust_ui] mode = rust`.
+    DIOXUS_PUBLIC_PATH: /opt/airflow/ui-rust
+    # Experimental: `rust` serves the ported pages from the Dioxus UI and keeps the React SPA for
+    # every other page. `react` (the default) is unchanged.
+    # AIRFLOW__RUST_UI__MODE: rust
     RUST_LOG_DISPLAY_FOLDER: /opt/airflow/logs
     RUST_SCHEDULER_REDIS_URL: redis://redis:6379/0
     RUST_WORKER_REDIS_URL: redis://redis:6379/0

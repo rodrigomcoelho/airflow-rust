@@ -4,12 +4,21 @@
 //! the `webapp` catch-all that returns `index.html` for every `/ui` path). The dist comes from the
 //! reference image (`airflow/ui/dist`, 24 MB); `RUST_UI_DIST` points at it and without it the
 //! route keeps proxying to the original.
+//!
+//! With `[rust_ui] mode = rust` (`AIRFLOW__RUST_UI__MODE`) the front door additionally serves the
+//! Dioxus UI: owned page prefixes go to the Dioxus router in-process, server functions live under
+//! `/ui/api/`, and the built client lives under `/static/rust-ui/`. Every other page keeps the
+//! React SPA exactly as in `react` mode; see `docs/research/ui-dioxus-fullstack.md` section 2.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use axum::http::{StatusCode, header};
+use axum::extract::Request;
+use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use tower::ServiceExt;
 
+use crate::auth;
 use crate::original::Original;
 
 /// `RUST_UI_DIST` when it exists; `None` keeps the original as the answer.
@@ -114,11 +123,11 @@ fn base_path() -> String {
         .unwrap_or_else(|| "/".to_string())
 }
 
-pub async fn static_file(dist: &str, raw: &str) -> Response {
+pub async fn static_file(dist: &Path, raw: &str) -> Response {
     let Some(relative) = safe_path(raw) else {
         return not_found();
     };
-    let path = Path::new(dist).join(relative);
+    let path = dist.join(relative);
     match tokio::fs::read(&path).await {
         Ok(bytes) => (
             StatusCode::OK,
@@ -207,9 +216,136 @@ pub async fn static_or_proxy(
         return crate::original::proxy(axum::extract::State(original), req).await;
     }
     match dist() {
-        Some(dist) => static_file(&dist, &path).await,
+        Some(dist) => static_file(Path::new(&dist), &path).await,
         None => crate::original::proxy(axum::extract::State(original), req).await,
     }
+}
+
+/// Which UI the front door serves for a page URL: the original React SPA or the Dioxus app.
+///
+/// `[rust_ui] mode` comes from `airflow.cfg`, overridable with `AIRFLOW__RUST_UI__MODE`; an
+/// unknown value is treated as `react` so a typo never changes what users see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    React,
+    Rust,
+}
+
+impl Mode {
+    pub fn from_config(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case("rust") => Self::Rust,
+            _ => Self::React,
+        }
+    }
+
+    pub fn is_rust(self) -> bool {
+        self == Self::Rust
+    }
+}
+
+pub fn mode() -> Mode {
+    Mode::from_config(airflow_config::get("rust_ui", "mode").as_deref())
+}
+
+/// One Dioxus router for the process. Built only in `rust` mode so `react` mode keeps its
+/// startup and memory exactly as before.
+fn dioxus_router() -> Option<&'static axum::Router> {
+    static ROUTER: OnceLock<Option<axum::Router>> = OnceLock::new();
+    ROUTER
+        .get_or_init(|| mode().is_rust().then(::airflow_ui::server::router))
+        .as_ref()
+}
+
+/// Build the Dioxus router at startup to surface a broken `DIOXUS_PUBLIC_PATH` immediately.
+pub fn init() {
+    if mode().is_rust() && ::airflow_ui::server::assets_dir().is_none() {
+        eprintln!(
+            "airflow: [rust_ui] mode = rust but DIOXUS_PUBLIC_PATH does not contain the dx build; \
+             pages will render without hydration"
+        );
+    }
+    let _ = dioxus_router();
+}
+
+async fn render(router: &axum::Router, req: Request) -> Response {
+    router.clone().oneshot(req).await.unwrap_or_else(|error| {
+        eprintln!("airflow: the Dioxus UI failed to render: {error}");
+        (StatusCode::INTERNAL_SERVER_ERROR, "Dioxus UI render failed").into_response()
+    })
+}
+
+/// The capability gate from `docs/research/ui-dioxus-fullstack.md` sections 3.5 and 4.4: a
+/// deployment the Dioxus UI cannot represent correctly stays on React.
+///
+/// - a non-root `[api] base_url` needs a runtime base path Dioxus 0.7 does not have;
+/// - `core.multi_team` changes visibility in ways the native pages do not implement yet;
+/// - a user without the global `DAGs` read has per-Dag grants, and native lists would leak or
+///   omit rows until the filtering is ported. This check is applied to every owned page while the
+///   manifest is empty; the unit that owns a non-DAG page can narrow it to the DAG-scoped
+///   families if that page's native authorization is already exact.
+fn environment_supported(base_path: &str, multi_team: bool) -> bool {
+    base_path == "/" && !multi_team
+}
+
+fn multi_team() -> bool {
+    airflow_config::get("core", "multi_team")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true") || value.trim() == "1")
+}
+
+async fn capabilities_allow(user: Option<String>) -> bool {
+    environment_supported(&base_path(), multi_team()) && auth::reads_all_dags(user).await
+}
+
+/// The root fallback: an owned page prefix is rendered by Dioxus when the deployment and the
+/// caller are supported; every other path keeps the original answer (the React SPA or a
+/// backend proxy).
+pub async fn page_or_proxy(original: Original, req: Request) -> Response {
+    if mode().is_rust()
+        && req.method() == Method::GET
+        && ::airflow_ui::route_ownership::owned(req.uri().path())
+    {
+        let user = auth::user_id(&req);
+        if capabilities_allow(user).await
+            && let Some(router) = dioxus_router()
+        {
+            return render(router, req).await;
+        }
+    }
+    crate::original::proxy(axum::extract::State(original), req).await
+}
+
+/// `/ui/api/*`: Dioxus server functions. In `react` mode no such namespace exists upstream, so a
+/// GET keeps today's answer (the SPA shell) and the other methods keep proxying.
+pub async fn ui_api_or_react(original: Original, req: Request) -> Response {
+    if mode().is_rust() {
+        if let Some(router) = dioxus_router()
+            && ::airflow_ui::server::is_server_fn(req.method(), req.uri().path())
+        {
+            return render(router, req).await;
+        }
+        return not_found();
+    }
+    if matches!(*req.method(), Method::GET | Method::HEAD) {
+        ui_or_proxy(original, req).await
+    } else {
+        crate::original::proxy(axum::extract::State(original), req).await
+    }
+}
+
+/// `/static/rust-ui/*`: the `dx build` output (`DIOXUS_PUBLIC_PATH`). The raw index is not
+/// served: only the SSR handler may answer with it, because it injects the hydration payload.
+pub async fn dioxus_asset_or_react(original: Original, path: String, req: Request) -> Response {
+    if mode().is_rust() {
+        let Some(dir) = ::airflow_ui::server::assets_dir() else {
+            return not_found();
+        };
+        if path == "index.html" {
+            return not_found();
+        }
+        return static_file(&dir, &path).await;
+    }
+    static_or_proxy(original, format!("rust-ui/{path}"), req).await
 }
 
 #[cfg(test)]
@@ -259,5 +395,61 @@ mod tests {
         assert!(safe_path("a//b").is_none());
         assert!(safe_path("a\\b").is_none());
         assert!(safe_path("a/./b").is_none());
+    }
+
+    #[test]
+    fn mode_defaults_to_react_and_only_rust_opts_in() {
+        assert_eq!(Mode::from_config(None), Mode::React);
+        assert_eq!(Mode::from_config(Some("")), Mode::React);
+        assert_eq!(Mode::from_config(Some("react")), Mode::React);
+        assert_eq!(Mode::from_config(Some("Rust")), Mode::Rust);
+        assert_eq!(Mode::from_config(Some(" rust ")), Mode::Rust);
+        // A typo must not switch users to a partially ported UI.
+        assert_eq!(Mode::from_config(Some("rus")), Mode::React);
+    }
+
+    #[test]
+    fn unsupported_deployments_stay_on_react() {
+        assert!(environment_supported("/", false));
+        assert!(!environment_supported("/airflow", false));
+        assert!(!environment_supported("/", true));
+        assert!(!environment_supported("/airflow", true));
+    }
+
+    #[tokio::test]
+    async fn the_new_namespaces_win_over_the_ui_and_static_catch_alls() {
+        use axum::body::Body;
+        use axum::routing::{any, get};
+
+        let app = axum::Router::new()
+            .route("/ui/{*path}", get(|| async { "react-ui" }))
+            // `any` must not be followed by `MethodRouter::fallback`: that replaces the
+            // all-methods handler, which silently sends every server function to the proxy.
+            .route("/ui/api/{*path}", any(|| async { "dioxus-api" }))
+            .route("/static/{*path}", get(|| async { "react-static" }))
+            .route("/static/rust-ui/{*path}", get(|| async { "dioxus-static" }));
+        for (method, uri, expected) in [
+            ("GET", "/ui/config", "react-ui"),
+            ("GET", "/ui/api/health", "dioxus-api"),
+            ("POST", "/ui/api/health", "dioxus-api"),
+            ("GET", "/static/assets/app.js", "react-static"),
+            ("GET", "/static/rust-ui/assets/app.js", "dioxus-static"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("route");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 10)
+                .await
+                .expect("body");
+            assert_eq!(bytes, expected, "{method} {uri}");
+        }
     }
 }
