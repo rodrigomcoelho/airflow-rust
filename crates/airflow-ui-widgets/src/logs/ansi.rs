@@ -467,3 +467,133 @@ mod tests {
         assert_eq!(spans[0].style.fg, Some(AnsiColor::Standard(2)));
     }
 }
+
+/// One piece of a linkified line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UrlSegment {
+    /// The text.
+    pub text: String,
+    /// Whether this piece is an `http(s)://` URL.
+    pub url: bool,
+}
+
+/// Splits a line around `http(s)://` URLs, roughly matching `urlRegex` in
+/// `constants/urlRegex.ts`. Plain text is returned as one segment.
+pub fn split_urls(text: &str) -> Vec<UrlSegment> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut segments = Vec::new();
+    let mut plain = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let rest: String = chars[index..].iter().take(8).collect();
+        let scheme_len = if rest.starts_with("https://") {
+            8
+        } else if rest.starts_with("http://") {
+            7
+        } else {
+            0
+        };
+        if scheme_len == 0 {
+            plain.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        let mut end = index + scheme_len;
+        while end < chars.len() && is_url_char(chars[end]) {
+            end += 1;
+        }
+        while end > index + scheme_len && is_trailing_punctuation(chars[end - 1]) {
+            end -= 1;
+        }
+        if !plain.is_empty() {
+            segments.push(UrlSegment {
+                text: std::mem::take(&mut plain),
+                url: false,
+            });
+        }
+        segments.push(UrlSegment {
+            text: chars[index..end].iter().collect(),
+            url: true,
+        });
+        index = end;
+    }
+    if !plain.is_empty() {
+        segments.push(UrlSegment {
+            text: plain,
+            url: false,
+        });
+    }
+    if segments.is_empty() {
+        segments.push(UrlSegment {
+            text: text.to_string(),
+            url: false,
+        });
+    }
+    segments
+}
+
+fn is_url_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(ch)
+}
+
+fn is_trailing_punctuation(ch: char) -> bool {
+    ".,;:!?)]}'\"".contains(ch)
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+
+    #[test]
+    fn splits_http_and_https_urls() {
+        assert_eq!(
+            split_urls("see https://airflow.apache.org/docs#x and http://a.b/c"),
+            vec![
+                UrlSegment {
+                    text: "see ".into(),
+                    url: false
+                },
+                UrlSegment {
+                    text: "https://airflow.apache.org/docs#x".into(),
+                    url: true
+                },
+                UrlSegment {
+                    text: " and ".into(),
+                    url: false
+                },
+                UrlSegment {
+                    text: "http://a.b/c".into(),
+                    url: true
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn trims_trailing_punctuation_and_leaves_plain_text_alone() {
+        assert_eq!(
+            split_urls("open (https://example.com/x)."),
+            vec![
+                UrlSegment {
+                    text: "open (".into(),
+                    url: false
+                },
+                UrlSegment {
+                    text: "https://example.com/x".into(),
+                    url: true
+                },
+                UrlSegment {
+                    text: ").".into(),
+                    url: false
+                },
+            ]
+        );
+        assert_eq!(
+            split_urls("no links here"),
+            vec![UrlSegment {
+                text: "no links here".into(),
+                url: false
+            }]
+        );
+    }
+}

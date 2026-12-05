@@ -42,6 +42,9 @@ pub enum LogLevel {
 }
 
 impl LogLevel {
+    /// Every level in filter order.
+    pub const ALL: [Self; 5] = LOG_LEVELS;
+
     /// Parses the API string (`logLevelOptions` values).
     pub fn from_api(value: &str) -> Option<Self> {
         LOG_LEVELS.into_iter().find(|level| level.as_str() == value)
@@ -413,6 +416,10 @@ pub struct LogsLabels {
     pub task_identity: String,
     /// `Unable to show logs. There was an error parsing logs.`
     pub parse_warning: String,
+    /// `common:scroll.tooltip` for the top button.
+    pub scroll_top: String,
+    /// `common:scroll.tooltip` for the bottom button.
+    pub scroll_bottom: String,
 }
 
 impl Default for LogsLabels {
@@ -451,6 +458,8 @@ impl Default for LogsLabels {
             location: "line {{line}} in {{name}}".into(),
             task_identity: "Task Identity".into(),
             parse_warning: "Unable to show logs. There was an error parsing logs.".into(),
+            scroll_top: "Scroll to top".into(),
+            scroll_bottom: "Scroll to bottom".into(),
         }
     }
 }
@@ -702,7 +711,11 @@ fn structured_text(
         out.push_str(&level.to_uppercase());
         out.push_str(" - ");
     }
-    out.push_str(&line.event);
+    if text_mode {
+        out.push_str(&line.event);
+    } else {
+        out.push_str(&ansi_to_text(&line.event));
+    }
     for (key, value) in visible_fields_with(line, display.show_source, text_mode) {
         out.push(' ');
         out.push_str(&key);

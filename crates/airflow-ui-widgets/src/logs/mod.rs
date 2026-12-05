@@ -11,9 +11,11 @@
 //! [`LOGS_CSS`] once, like `GRAPH_CSS`.
 
 pub mod ansi;
+mod icons;
 pub mod model;
+pub mod view;
 
-pub use ansi::{AnsiColor, AnsiSpan, AnsiStyle, ansi_to_text, parse_ansi};
+pub use ansi::{AnsiColor, AnsiSpan, AnsiStyle, UrlSegment, ansi_to_text, parse_ansi, split_urls};
 pub use model::{
     ErrorDetail, ErrorFrame, HighlightColor, HighlightSegment, LOG_LEVELS, LogDisplayOptions,
     LogDownloadIdentity, LogFilters, LogGroup, LogGroupKind, LogLevel, LogParseOptions, LogPayload,
@@ -22,6 +24,10 @@ pub use model::{
     highlight_color, is_pending_state, is_pending_try, parse_content, parse_logs, search_matches,
     should_poll, split_by_search_query, visible_fields, visible_logs,
 };
+pub use view::{
+    ExternalLog, LogSearchState, LogTry, LogsView, LogsViewProps, TaskLogContent, TaskLogHeader,
+    use_incomplete_log_poll,
+};
 
 /// Log stylesheet; the shell includes it once (it only defines static classes).
-pub const LOGS_CSS: &str = "";
+pub const LOGS_CSS: &str = include_str!("../../assets/logs.css");
