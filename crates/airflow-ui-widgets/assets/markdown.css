@@ -1,0 +1,257 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+/* Markdown blocks, mirroring ReactMarkdown.tsx component overrides. */
+
+.airflow-markdown {
+  align-self: stretch;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: break-word;
+  width: 100%;
+  word-break: break-word;
+}
+
+.airflow-markdown__heading {
+  margin-block: var(--chakra-spacing-3);
+  font-weight: 600;
+}
+
+h1.airflow-markdown__heading {
+  font-size: 1.5em;
+}
+
+h2.airflow-markdown__heading {
+  font-size: 1.25em;
+}
+
+h3.airflow-markdown__heading {
+  font-size: 1.125em;
+}
+
+h4.airflow-markdown__heading {
+  font-size: 1em;
+}
+
+h5.airflow-markdown__heading {
+  font-size: 0.875em;
+}
+
+h6.airflow-markdown__heading {
+  font-size: 0.75em;
+}
+
+.airflow-markdown__paragraph {
+  margin: 0;
+}
+
+.airflow-markdown__quote {
+  margin-block: var(--chakra-spacing-3);
+  padding-inline-start: var(--chakra-spacing-2);
+  border-inline-start: solid 2px var(--chakra-colors-border-emphasized);
+  font-style: italic;
+}
+
+.airflow-markdown__list {
+  margin-block: 0 var(--chakra-spacing-3);
+  padding-inline-start: var(--chakra-spacing-4);
+}
+
+.airflow-markdown__list:is(ul) {
+  list-style: disc;
+}
+
+.airflow-markdown__list:is(ol) {
+  list-style: decimal;
+}
+
+.airflow-markdown__task {
+  list-style: none;
+}
+
+.airflow-markdown__checkbox {
+  margin-inline-end: var(--chakra-spacing-2);
+  accent-color: var(--chakra-colors-brand-solid);
+}
+
+.airflow-markdown__rule {
+  margin-block: var(--chakra-spacing-3);
+  border: 0;
+  border-top: 1px solid var(--chakra-colors-border-subtle);
+}
+
+.airflow-markdown__link {
+  color: var(--chakra-colors-fg-info);
+  font-weight: 700;
+}
+
+.airflow-markdown__image {
+  max-width: 300px;
+  margin-block: var(--chakra-spacing-3);
+}
+
+.airflow-markdown__inline-code,
+.airflow-markdown__block-label,
+.airflow-markdown__block {
+  font-family: var(--chakra-fonts-mono);
+}
+
+.airflow-markdown__inline-code {
+  padding-inline: 0.25em;
+  border-radius: var(--chakra-radii-sm);
+  background: var(--chakra-colors-bg-muted);
+  font-size: 0.875em;
+}
+
+.airflow-markdown__table-wrap {
+  max-width: 100%;
+  margin-block-end: var(--chakra-spacing-3);
+  overflow-x: auto;
+}
+
+.airflow-markdown__table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.airflow-markdown__table th,
+.airflow-markdown__table td {
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  text-align: start;
+}
+
+.airflow-markdown__table th {
+  background: var(--chakra-colors-bg-subtle);
+  font-weight: 600;
+}
+
+/* Code, math and mermaid frames: the MarkdownBlockFrame in ReactMarkdownBlocks.tsx. */
+.airflow-markdown__block {
+  max-width: 100%;
+  min-width: 0;
+  margin-block: var(--chakra-spacing-3);
+  width: 100%;
+}
+
+.airflow-markdown__block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  min-height: 32px;
+  padding-block: 2px;
+  padding-inline: var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-start-start-radius: var(--chakra-radii-md);
+  border-start-end-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-markdown__block-label {
+  overflow: hidden;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: var(--chakra-line-heights-short);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.airflow-markdown__copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+.airflow-markdown__copy:hover {
+  background: var(--chakra-colors-bg-emphasized);
+  color: var(--chakra-colors-fg);
+}
+
+.airflow-markdown__copy:focus-visible {
+  outline: 2px solid var(--chakra-colors-border-info);
+  outline-offset: 1px;
+}
+
+.airflow-markdown__copy-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.airflow-markdown__block-body {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-block-start-width: 0;
+  border-end-start-radius: var(--chakra-radii-md);
+  border-end-end-radius: var(--chakra-radii-md);
+}
+
+.airflow-markdown__block-body > .airflow-code {
+  border: 0;
+  border-radius: 0;
+}
+
+.airflow-markdown__block-body .airflow-code__pre {
+  padding-block: var(--chakra-spacing-2);
+}
+
+.airflow-markdown__math {
+  max-width: 100%;
+  min-width: 0;
+  padding: var(--chakra-spacing-3);
+  overflow-x: auto;
+}
+
+.airflow-markdown__math .katex-display {
+  margin-block: var(--chakra-spacing-3);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.airflow-markdown__math .katex-display > .katex {
+  width: max-content;
+  margin-inline: auto;
+}
+
+.airflow-markdown__mermaid {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 8rem;
+  padding: var(--chakra-spacing-3);
+  overflow: hidden;
+  width: 100%;
+}
+
+.airflow-markdown__mermaid svg {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}
