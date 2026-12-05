@@ -21,23 +21,43 @@ airflow-ui-kit = { path = "../airflow-ui-kit" }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
 dioxus = { workspace = true }
+form_urlencoded = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+airflow-ui-api = { path = "../airflow-ui-api" }
+airflow-api-core = { path = "../airflow-api-core", optional = true }
+airflow-auth = { workspace = true, optional = true }
+airflow-config = { workspace = true, optional = true }
+airflow-conn = { workspace = true, optional = true }
+airflow-db = { workspace = true, optional = true }
+airflow-fab = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# Sync access to `document.cookie` and `navigator.language` before the first render, so the
-# hydrated tree starts from the same locale/timezone cookies the server read (ADR-119).
+# Client-only timers and redirect plumbing (data layer), plus sync access to `document.cookie` and
+# `navigator.language` before the first render so hydration starts from the same locale/timezone
+# cookies the server read (ADR-119).
+gloo-timers = { version = "0.3", features = ["futures"] }
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Document", "HtmlDocument", "MediaQueryList", "Navigator", "Window"] }
+web-sys = { version = "0.3", features = ["Document", "HtmlDocument", "Location", "MediaQueryList", "Navigator", "Window"] }
 
 [features]
 # dx builds the client with `web` and the server with `server`; neither is on by default so a
 # plain `cargo build` does not force a renderer into another crate's build.
 default = []
 web = ["dioxus/web"]
-server = ["dioxus/server", "dep:tower"]
+server = [
+    "dioxus/server",
+    "dep:tower",
+    "dep:airflow-api-core",
+    "dep:airflow-auth",
+    "dep:airflow-config",
+    "dep:airflow-conn",
+    "dep:airflow-db",
+    "dep:airflow-fab",
+]
 
 [dev-dependencies]
+jsonwebtoken = { workspace = true }
 dioxus-ssr = "=0.7.10"
 tokio = { workspace = true, features = ["macros", "rt"] }

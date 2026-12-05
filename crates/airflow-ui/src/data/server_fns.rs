@@ -1,0 +1,399 @@
+//! `/ui/api/*` server functions for the data layer, calling `airflow-api-core` in-process.
+//!
+//! ADR-118: server functions never call the Python fallback. The reads go through the shared
+//! application layer (`airflow_api_core::admin`, which owns the same SQL as `/api/v2`), and the
+//! mutations use the domain layer until the page unit moves their orchestration into
+//! `airflow-api-core` (TODO RT-25/RT-26).
+//!
+//! Auth: every function resolves the caller from the request cookie/Bearer and enforces the same
+//! FAB permission as the REST route: `Pools` for the pool family, `Variables` for the variable
+//! family, and authentication only for `config` (`routes/ui/config.py:44-49`). Mutations also run
+//! the same-origin check from `docs/research/ui-dioxus-fullstack.md` §2.4.
+//!
+//! Success responses are always HTTP 200 with the JSON entity; a non-2xx is carried by
+//! `ServerFnError.code`, which the Dioxus client decodes into `QueryError`. That is a server
+//! function contract, not the REST contract: the REST routes keep their exact 201/204 statuses.
+//!
+//! The body DTOs mirror the reference's strict pydantic models
+//! (`core_api/datamodels/{pools,variables}.py`): unknown fields are rejected, pool names and
+//! variable keys are non-blank, `team_name` is rejected while `core.multi_team` has no native
+//! implementation (ADR-117 routes those deployments to React).
+
+use dioxus::prelude::*;
+#[cfg(feature = "server")]
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use airflow_ui_api::dto::admin::{
+    PoolCollection, PoolResponse, VariableCollection, VariableResponse,
+};
+
+use crate::data::config::UiConfig;
+
+#[cfg(feature = "server")]
+use crate::data::auth::{self, server_error};
+
+/// `PoolBody` (`core_api/datamodels/pools.py:98-114`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolBody {
+    pub name: String,
+    pub slots: i64,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub include_deferred: bool,
+    #[serde(default)]
+    pub team_name: Option<String>,
+}
+
+/// `VariableBody` (`core_api/datamodels/variables.py:52-81`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariableBody {
+    pub key: String,
+    pub value: serde_json::Value,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub team_name: Option<String>,
+}
+
+/// `GET /ui/config` with the data-layer fields (`routes/ui/config.py:35-75`).
+#[get("/ui/api/config")]
+pub async fn config() -> Result<UiConfig, ServerFnError> {
+    auth::authenticated().await?;
+    Ok(UiConfig::from_config())
+}
+
+/// `GET /ui/pools` equivalent: the `/api/v2/pools` rows the reference page renders.
+///
+/// The shared application layer currently answers the reference's first page
+/// (`[api] fallback_page_limit`); `limit`/`offset`/`order_by`/name filters land with RT-26, when
+/// the page unit ports the parameterised service. The key builder already accepts them.
+#[get("/ui/api/pools")]
+pub async fn pools() -> Result<PoolCollection, ServerFnError> {
+    auth::require("can_read", "Pools").await?;
+    let pools = airflow_api_core::admin::pools().await.map_err(api_error)?;
+    ui(pools)
+}
+
+/// `GET /api/v2/variables` equivalent, with the same first-page limitation as [`pools`] until
+/// RT-25 ports the parameterised service.
+#[get("/ui/api/variables")]
+pub async fn variables() -> Result<VariableCollection, ServerFnError> {
+    auth::require("can_read", "Variables").await?;
+    let variables = airflow_api_core::admin::variables()
+        .await
+        .map_err(api_error)?;
+    ui(variables)
+}
+
+/// `POST /api/v2/pools` (`routes/public/pools.py:173-181`).
+#[post("/ui/api/pools")]
+pub async fn create_pool(body: PoolBody) -> Result<PoolResponse, ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_create", "Pools").await?;
+    reject_team(&body.team_name)?;
+    validate_pool_name(&body.name)?;
+
+    if airflow_conn::pool_exists(&body.name)
+        .await
+        .map_err(internal_error)?
+    {
+        return Err(server_error(
+            409,
+            format!("The Pool with name: `{}` already exists", body.name),
+        ));
+    }
+    let pool = airflow_conn::insert_pool(
+        &body.name,
+        body.slots,
+        body.description.as_deref(),
+        body.include_deferred,
+    )
+    .await
+    .map_err(internal_error)?;
+    ui(pool)
+}
+
+/// `DELETE /api/v2/pools/{pool_name}` (`routes/public/pools.py:53-81`).
+///
+/// The name travels as a query parameter because the Dioxus server-function macro has no
+/// `{param:path}` pattern; the REST route keeps its path contract.
+#[delete("/ui/api/pools?pool_name")]
+pub async fn delete_pool(pool_name: String) -> Result<(), ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_delete", "Pools").await?;
+    if pool_name == "default_pool" {
+        return Err(server_error(400, "Default Pool can't be deleted"));
+    }
+    match airflow_conn::delete_pool(&pool_name)
+        .await
+        .map_err(internal_error)?
+    {
+        true => Ok(()),
+        false => Err(server_error(
+            404,
+            format!("The Pool with name: `{pool_name}` was not found"),
+        )),
+    }
+}
+
+/// `POST /api/v2/variables` (`routes/public/variables.py:171-189`).
+#[post("/ui/api/variables")]
+pub async fn create_variable(body: VariableBody) -> Result<VariableResponse, ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_create", "Variables").await?;
+    reject_team(&body.team_name)?;
+    validate_variable_key(&body.key)?;
+
+    if airflow_conn::variable_exists(&body.key)
+        .await
+        .map_err(internal_error)?
+    {
+        return Err(server_error(
+            409,
+            format!("The Variable with key: `{}` already exists", body.key),
+        ));
+    }
+    let value = serialize_variable_value(&body.value);
+    let variable = airflow_conn::insert_variable(&body.key, &value, body.description.as_deref())
+        .await
+        .map_err(internal_error)?;
+    ui(variable)
+}
+
+/// `DELETE /api/v2/variables/{variable_key}` (`routes/public/variables.py:48-78`).
+///
+/// The key travels as a query parameter so keys with slashes survive, like the REST `:path`
+/// converter.
+#[delete("/ui/api/variables?variable_key")]
+pub async fn delete_variable(variable_key: String) -> Result<(), ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_delete", "Variables").await?;
+    match airflow_conn::delete_variable_row(&variable_key)
+        .await
+        .map_err(internal_error)?
+    {
+        true => Ok(()),
+        false => Err(server_error(
+            404,
+            format!("The Variable with key: `{variable_key}` was not found"),
+        )),
+    }
+}
+
+/// The domain `PoolResponse` and the UI DTO are byte-identical (proved by
+/// `airflow-api-core`'s round-trip test). Going through `serde_json` keeps one serializer instead
+/// of a field-by-field copy; the server function's declared type must be the UI DTO because the
+/// wasm client decodes it (`docs/research/ui-dioxus-fullstack.md` §3.4).
+#[cfg(feature = "server")]
+fn ui<T, U>(value: U) -> Result<T, ServerFnError>
+where
+    T: DeserializeOwned,
+    U: Serialize,
+{
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(|_| server_error(500, "Internal Server Error"))
+}
+
+#[cfg(feature = "server")]
+fn api_error(error: airflow_api_core::ApiError) -> ServerFnError {
+    use airflow_api_core::ApiError;
+    let status = error.status();
+    let message = match &error {
+        ApiError::Internal(_) => "Internal Server Error".to_string(),
+        ApiError::BadRequest(message) | ApiError::Unsupported(message) => message.clone(),
+        ApiError::Invalid { .. } => error.to_string(),
+    };
+    server_error(status, message)
+}
+
+#[cfg(feature = "server")]
+fn internal_error(error: String) -> ServerFnError {
+    // The reference masks internal errors; the SQL text must not reach the browser.
+    let _ = error;
+    server_error(500, "Internal Server Error")
+}
+
+/// `VariableBody.value` is `JsonValue`; variables are stored as strings, so a non-string value is
+/// JSON-encoded with `indent=2`, like `Variable.set(serialize_json=True)`
+/// (`core_api/datamodels/variables.py:64-80`).
+#[cfg(feature = "server")]
+fn serialize_variable_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(value) => value.clone(),
+        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+    }
+}
+
+#[cfg(feature = "server")]
+fn reject_team(team_name: &Option<String>) -> Result<(), ServerFnError> {
+    if team_name.is_some() {
+        return Err(server_error(
+            400,
+            "team_name is not supported by the Rust UI; multi-team deployments use the React UI",
+        ));
+    }
+    Ok(())
+}
+
+/// `StringConstraints(pattern=r"\S", max_length=256)` (`core_api/datamodels/pools.py:103`).
+#[cfg(feature = "server")]
+fn validate_pool_name(name: &str) -> Result<(), ServerFnError> {
+    if !name.chars().any(|character| !character.is_whitespace()) {
+        return Err(server_error(400, "The pool name must not be blank"));
+    }
+    if name.chars().count() > 256 {
+        return Err(server_error(
+            400,
+            "The pool name must be at most 256 characters",
+        ));
+    }
+    Ok(())
+}
+
+/// `StringConstraints(pattern=r"\S", max_length=ID_LEN)` with `ID_LEN = 250`
+/// (`core_api/datamodels/variables.py:55-57`, `models/base.py:66`). Slashes are allowed by the
+/// path converter and are not rejected here.
+#[cfg(feature = "server")]
+fn validate_variable_key(key: &str) -> Result<(), ServerFnError> {
+    if !key.chars().any(|character| !character.is_whitespace()) {
+        return Err(server_error(400, "The variable key must not be blank"));
+    }
+    if key.chars().count() > 250 {
+        return Err(server_error(
+            400,
+            "The variable key must be at most 250 characters",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use airflow_ui_api::dto::admin::PoolResponse as UiPoolResponse;
+    use dioxus::fullstack::FullstackContext;
+    use dioxus::server::axum::http::Request;
+
+    #[test]
+    fn the_ui_conversion_keeps_the_domain_bytes() {
+        let domain = airflow_conn::PoolResponse {
+            name: "default_pool".into(),
+            slots: 128,
+            description: None,
+            include_deferred: false,
+            occupied_slots: 1,
+            running_slots: 1,
+            queued_slots: 0,
+            scheduled_slots: 0,
+            open_slots: 127,
+            deferred_slots: 0,
+            team_name: None,
+        };
+        let convert: UiPoolResponse =
+            ui(domain).expect("domain and UI DTOs are structurally equal");
+        assert_eq!(convert.name, "default_pool");
+        assert_eq!(convert.open_slots, 127);
+    }
+
+    #[test]
+    fn non_string_variable_values_are_json_encoded_like_python() {
+        let object = serde_json::json!({"a": 1});
+        assert_eq!(serialize_variable_value(&object), "{\n  \"a\": 1\n}");
+        assert_eq!(
+            serialize_variable_value(&serde_json::json!("plain")),
+            "plain"
+        );
+        assert_eq!(
+            serialize_variable_value(&serde_json::json!([1, 2])),
+            "[\n  1,\n  2\n]"
+        );
+    }
+
+    #[test]
+    fn blank_names_and_long_keys_are_rejected() {
+        assert!(validate_pool_name("  ").is_err());
+        assert!(validate_pool_name("default_pool").is_ok());
+        assert!(validate_variable_key(" ").is_err());
+        assert!(validate_variable_key(&"a".repeat(251)).is_err());
+        assert!(validate_variable_key(&"a".repeat(250)).is_ok());
+    }
+
+    #[test]
+    fn team_names_are_rejected_until_multi_team_is_native() {
+        assert!(reject_team(&Some("team".into())).is_err());
+        assert!(reject_team(&None).is_ok());
+    }
+
+    async fn unauthorized(
+        future: impl std::future::Future<Output = Result<impl std::fmt::Debug, ServerFnError>>,
+    ) -> ServerFnError {
+        match future.await {
+            Err(error) => error,
+            Ok(value) => panic!("expected a 401, got {value:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_token_is_rejected_before_any_database_work() {
+        let parts = Request::builder()
+            .uri("/ui/api/pools")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let error = FullstackContext::new(parts)
+            .scope(unauthorized(pools()))
+            .await;
+        match error {
+            ServerFnError::ServerError { code, message, .. } => {
+                assert_eq!(code, 401);
+                assert_eq!(message, "Not authenticated");
+            }
+            other => panic!("expected a 401, got {other:?}"),
+        }
+
+        let parts = Request::builder()
+            .uri("/ui/api/variables")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let error = FullstackContext::new(parts)
+            .scope(unauthorized(variables()))
+            .await;
+        match error {
+            ServerFnError::ServerError { code, .. } => assert_eq!(code, 401),
+            other => panic!("expected a 401, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_config_endpoint_also_requires_authentication() {
+        let parts = Request::builder()
+            .uri("/ui/api/config")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let error = FullstackContext::new(parts)
+            .scope(unauthorized(config()))
+            .await;
+        match error {
+            ServerFnError::ServerError { code, .. } => assert_eq!(code, 401),
+            other => panic!("expected a 401, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn strict_bodies_reject_unknown_fields() {
+        let body = r#"{"name":"p","slots":1,"include_deferred":false,"extra":1}"#;
+        assert!(serde_json::from_str::<PoolBody>(body).is_err());
+        let body = r#"{"key":"k","value":"v"}"#;
+        assert!(serde_json::from_str::<VariableBody>(body).is_ok());
+    }
+}
