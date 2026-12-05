@@ -8,11 +8,14 @@
 //! cargo run -p airflow-ui-kit --example gallery
 //! ```
 
+use airflow_ui_api::{QueryKey, QueryParams};
 use airflow_ui_kit::{
     ActionBar, ActionBarCloseTrigger, ActionBarSelectionTrigger, ActionBarSeparator, ApiError,
-    Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, DagRunState, DialogPreview,
-    DialogSize, DurationCell, ErrorAlert, Palette, RunType, RunTypeIcon, StateBadge, TaskState,
-    Time, Toast, ToastKind, Toaster, TooltipSide, TruncatedText, stylesheet,
+    Badge, BadgeSize, BadgeVariant, Button, ButtonSize, ButtonVariant, DagRunState, DateRangeValue,
+    DialogPreview, DialogSize, DurationCell, ErrorAlert, FilterBar, FilterConfig, FilterOption,
+    FilterValue, FilterValues, Palette, PresetFilter, PresetFiltersMenu, RunStateLookback,
+    RunStateValue, RunType, RunTypeIcon, SearchBar, StateBadge, TaskState, Time, Toast, ToastKind,
+    Toaster, TooltipSide, TruncatedText, stylesheet,
 };
 use dioxus::prelude::*;
 use std::fmt::Write as _;
@@ -225,6 +228,33 @@ fn Gallery() -> Element {
                 "The interactive ConfirmationModal mounts through dioxus-primitives after hydration; "
                 "the preview above shares its classes, so screenshot parity covers the recipe."
             }
+
+            h3 { "Filters — every kind" }
+            FiltersGallery {}
+            p { class: "gallery-note",
+                "Each pill is the collapsed state. Clicking (after hydration) opens its editor: "
+                "text/number inputs, native select, checkbox multiselect with any/all toggle, "
+                "the date-range calendar, and the Run state state+lookback pair."
+            }
+
+            h3 { "Search and preset filters" }
+            div { class: "gallery-row",
+                SearchBar {
+                    default_value: "canary".to_string(),
+                    placeholder: "Search Dags".to_string(),
+                    hotkey: Some("⌘+K".to_string()),
+                    advanced_search: Some(true),
+                }
+                SearchBar { placeholder: "Search Dags".to_string() }
+                PresetFiltersMenu {
+                    presets: vec![
+                        PresetFilter::new("Failed runs", "dag_run_state=failed"),
+                        PresetFilter::new("Team A", "tags=team-a&tags_match_mode=all"),
+                    ],
+                    default_preset: Some("Failed runs".to_string()),
+                    current: QueryParams::parse("dag_id=canary"),
+                }
+            }
         }
 
         section { class: "airflow-gallery-panel dark", id: "dark",
@@ -315,6 +345,89 @@ fn Gallery() -> Element {
     }
 }
 
+#[component]
+fn FiltersGallery() -> Element {
+    let configs = vec![
+        FilterConfig::text(QueryKey::DagId, "Dag ID"),
+        FilterConfig::select(
+            QueryKey::Favorite,
+            "Favorite",
+            vec![
+                FilterOption::new("Favorite", "true"),
+                FilterOption::new("Unfavorite", "false"),
+            ],
+        ),
+        FilterConfig::multi_select(
+            QueryKey::Owners,
+            "Owners",
+            vec![FilterOption::new("alice", "alice")],
+        ),
+        FilterConfig::tags(QueryKey::Tags, "Tags"),
+        FilterConfig::number(QueryKey::TryNumber, "Try Number").with_min(1.0),
+        FilterConfig::boolean(QueryKey::NeedsReview, "Needs Review"),
+        FilterConfig::date(QueryKey::RunAfterGte, "Run After"),
+        FilterConfig::date_range(
+            QueryKey::LogicalDateRange,
+            "Logical Date",
+            QueryKey::LogicalDateGte,
+            QueryKey::LogicalDateLte,
+        ),
+        FilterConfig::run_state(
+            QueryKey::RunState,
+            "Run State",
+            vec![
+                FilterOption::new("Failed", "failed"),
+                FilterOption::new("Success", "success"),
+            ],
+        ),
+        FilterConfig::advanced_text(QueryKey::RunIdPattern, "Run ID"),
+    ];
+    let initial = FilterValues::from_entries([
+        (QueryKey::DagId, FilterValue::text("canary")),
+        (QueryKey::Favorite, FilterValue::text("true")),
+        (QueryKey::Owners, FilterValue::list(["alice"])),
+        (QueryKey::Tags, FilterValue::list(["team-a", "team-b"])),
+        (QueryKey::TryNumber, FilterValue::number(3.0)),
+        (QueryKey::NeedsReview, FilterValue::Boolean(true)),
+        (
+            QueryKey::RunAfterGte,
+            FilterValue::text("2026-12-01T09:30:00.000Z"),
+        ),
+        (
+            QueryKey::LogicalDateRange,
+            FilterValue::DateRange(DateRangeValue::new(
+                Some("2026-12-01T00:00:00.000Z".into()),
+                Some("2026-12-02T00:00:00.000Z".into()),
+            )),
+        ),
+        (
+            QueryKey::RunState,
+            RunStateValue::new("failed", RunStateLookback::Latest).into(),
+        ),
+        (QueryKey::RunIdPattern, FilterValue::text("manual_")),
+    ]);
+
+    rsx! {
+        div { class: "gallery-filter-frame",
+            FilterBar {
+                configs,
+                initial_values: initial,
+                timezone: "UTC".to_string(),
+                advanced_search: vec![(QueryKey::RunIdPattern, true)],
+            }
+        }
+        p { class: "gallery-note", "Empty bar: the Add Filter menu and Reset are mutually exclusive." }
+        div { class: "gallery-filter-frame",
+            FilterBar {
+                configs: vec![
+                    FilterConfig::text(QueryKey::DagId, "Dag ID"),
+                    FilterConfig::boolean(QueryKey::NeedsReview, "Needs Review"),
+                ],
+            }
+        }
+    }
+}
+
 const GALLERY_CSS: &str = r#"
 /* The app shell owns Chakra's global reset; the gallery inlines the subset it needs. */
 *,
@@ -372,6 +485,11 @@ body {
   line-height: 20px;
   font-weight: 600;
   color: var(--chakra-colors-fg-muted);
+}
+
+.gallery-filter-frame {
+  max-width: 1200px;
+  padding: 4px 0;
 }
 
 .gallery-row {
