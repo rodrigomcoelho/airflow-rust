@@ -302,6 +302,7 @@ pub fn DataTable(
         &BTreeMap::new(),
     );
     let mut visibility = use_signal(|| initial_visibility);
+    let mut columns_menu_open = use_signal(|| false);
     let mut expanded = use_signal(|| {
         initially_expanded
             .iter()
@@ -500,7 +501,7 @@ pub fn DataTable(
             let mut cells: Vec<Element> = Vec::new();
             if selectable {
                 cells.push(rsx! {
-                    td { class: "airflow-table-select",
+                    td { class: "airflow-table-select", "data-testid": "table-cell-select",
                         span { class: "airflow-skeleton", "data-testid": "skeleton", style: "height:16px;width:10px" }
                     }
                 });
@@ -538,7 +539,7 @@ pub fn DataTable(
                 let selected_for_row = selected.clone();
                 let aria_label = format!("{} {}", labels.select_row, row.id);
                 cells.push(rsx! {
-                    td { class: "airflow-table-select",
+                    td { class: "airflow-table-select", "data-testid": "table-cell-select",
                         {table_checkbox(
                             selected.contains(&row.id),
                             false,
@@ -723,18 +724,27 @@ pub fn DataTable(
                                 {presentation}
                             }
                             if render_columns_menu {
-                                details { class: "airflow-menu-root",
-                                    summary {
+                                // A controlled popover: the React Menu content is not mounted
+                                // while closed, so hiding it here keeps the DOM and the body
+                                // text identical (and avoids duplicate header labels).
+                                div { class: "airflow-menu-root",
+                                    button {
+                                        r#type: "button",
                                         class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button",
                                         aria_label: labels.filter_columns.clone(),
+                                        aria_haspopup: "true",
+                                        aria_expanded: columns_menu_open(),
                                         title: labels.filter_columns.clone(),
+                                        onclick: move |_| columns_menu_open.toggle(),
                                         {lu_columns3(Some(16))}
                                     }
-                                    div {
-                                        class: "airflow-menu-content",
-                                        role: "group",
-                                        aria_label: labels.filter_columns.clone(),
-                                        {menu_items.into_iter()}
+                                    if columns_menu_open() {
+                                        div {
+                                            class: "airflow-menu-content",
+                                            role: "group",
+                                            aria_label: labels.filter_columns.clone(),
+                                            {menu_items.into_iter()}
+                                        }
                                     }
                                 }
                             }
@@ -1050,3 +1060,31 @@ fn persist_column_visibility(model_name: &str, visibility: &BTreeMap<String, boo
 
 #[cfg(not(target_arch = "wasm32"))]
 fn persist_column_visibility(_model_name: &str, _visibility: &BTreeMap<String, bool>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn ItemProbe() -> Element {
+        column_menu_item(
+            "owner",
+            rsx! { "Owner" },
+            true,
+            false,
+            "Filter table columns owner".to_string(),
+            EventHandler::new(|_| {}),
+        )
+    }
+
+    #[test]
+    fn a_column_menu_item_renders_its_label_and_state() {
+        let html = dioxus_ssr::render_element(rsx! { ItemProbe {} });
+        assert!(html.contains("Owner"), "{html}");
+        assert!(
+            html.contains(r#"aria-label="Filter table columns owner""#),
+            "{html}"
+        );
+        assert!(html.contains("checked"), "{html}");
+    }
+}

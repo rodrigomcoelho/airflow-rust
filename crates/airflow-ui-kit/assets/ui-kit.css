@@ -820,8 +820,6 @@
   min-height: 0;
   width: 100%;
   color: var(--chakra-colors-fg);
-  font-size: var(--chakra-font-sizes-sm);
-  line-height: 1.25rem;
 }
 
 .airflow-data-table-header {
@@ -901,7 +899,6 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--chakra-colors-bg);
 }
 
 .airflow-table th {
@@ -923,6 +920,7 @@
   padding: var(--chakra-spacing-2);
   border-bottom: 1px solid var(--chakra-colors-border);
   text-align: start;
+  align-items: center;
 }
 
 .airflow-table--line tbody tr {
@@ -960,7 +958,6 @@
 
 .airflow-table-select,
 .airflow-table-expand {
-  width: 1%;
   white-space: nowrap;
 }
 
@@ -1098,19 +1095,6 @@
 .airflow-menu-root {
   position: relative;
   display: inline-flex;
-}
-
-.airflow-menu-root > summary {
-  list-style: none;
-  cursor: pointer;
-}
-
-.airflow-menu-root > summary::-webkit-details-marker {
-  display: none;
-}
-
-.airflow-menu-root[open] > summary {
-  background: var(--chakra-colors-brand-subtle);
 }
 
 .airflow-menu-content {
