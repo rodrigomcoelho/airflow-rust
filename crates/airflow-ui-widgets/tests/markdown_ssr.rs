@@ -143,6 +143,19 @@ fn inline_dollars_stay_literal_text() {
 }
 
 #[test]
+fn blockquotes_lists_and_rules_follow_the_upstream_mapping() {
+    let html = render("> quoted\n\n1. one\n2. two\n\n---\n\nline one  \nline two\n");
+
+    assert!(html.contains("<blockquote"));
+    assert!(html.contains("airflow-markdown__quote"));
+    assert!(html.contains("<ol"));
+    assert!(html.contains("airflow-markdown__list"));
+    assert!(html.contains("<hr"));
+    assert!(html.contains("airflow-markdown__rule"));
+    assert!(html.contains("<br"));
+}
+
+#[test]
 fn empty_source_renders_an_empty_container() {
     let html = render("");
     assert!(html.contains("airflow-markdown"));
