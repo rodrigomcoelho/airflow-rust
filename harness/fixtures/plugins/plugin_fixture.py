@@ -63,8 +63,16 @@ def icon() -> FileResponse:
     return FileResponse(ASSETS / "icon.svg", media_type="image/svg+xml")
 
 
-class FixtureFabView:
-    """Stand-in for a Flask AppBuilder view; the legacy FAB app owns the real mount."""
+try:
+    from flask_appbuilder import BaseView
+except ImportError:  # FAB is an optional provider; the UI fixture still loads without it.
+    BaseView = object  # type: ignore[misc,assignment]
+
+
+class FixtureFabView(BaseView):
+    """Legacy FAB view; the FAB provider owns the real mount at /pluginsv2."""
+
+    route_base = "/fixture-fab"
 
 
 class PluginFixture(AirflowPlugin):
