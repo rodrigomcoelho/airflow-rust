@@ -46,3 +46,9 @@ body {
   gap: var(--chakra-spacing-1\.5);
   color: var(--chakra-colors-fg-info);
 }
+
+/* The inner groups sit flush; only the outer nav owns the 4 px block padding
+ * (`Nav.tsx:150-240`, VStack py=1). The shell adds it to the bottom group too. */
+.airflow-nav-group--bottom {
+  padding-block-end: 0;
+}
