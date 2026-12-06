@@ -206,6 +206,11 @@ body {
   margin-block: var(--chakra-spacing-4);
 }
 
+/* `StandardFields`: each `Field.Root` sits 12 px below the previous one. */
+.connections-form-section > .airflow-field + .airflow-field {
+  margin-block-start: var(--chakra-spacing-3);
+}
+
 /* The enclosed accordion's trigger (`Accordion.ItemTrigger`). */
 .connections-json {
   border: 1px solid var(--chakra-colors-border);
