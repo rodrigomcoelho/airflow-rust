@@ -736,7 +736,7 @@ pub fn DataTable(
                                         aria_expanded: columns_menu_open(),
                                         title: labels.filter_columns.clone(),
                                         onclick: move |_| columns_menu_open.toggle(),
-                                        {lu_columns3(Some(16))}
+                                        {lu_columns3(Some(14))}
                                     }
                                     if columns_menu_open() {
                                         div {

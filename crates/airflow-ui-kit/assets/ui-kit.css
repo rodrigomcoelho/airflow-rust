@@ -912,7 +912,7 @@
   white-space: nowrap;
 }
 
-.airflow-table-header-cell--sortable {
+.airflow-table th.airflow-table-header-cell--sortable {
   padding-block: var(--chakra-spacing-1);
 }
 

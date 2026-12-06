@@ -118,6 +118,13 @@ body {
   transform: translateY(-50%);
 }
 
+.connections-page .airflow-search-clear .airflow-icon,
+.connections-page .airflow-search-advanced .airflow-icon {
+  /* IconButton xs: 12 px icon inside the 32 px trigger. */
+  width: 12px;
+  height: 12px;
+}
+
 .connections-page .airflow-search-clear,
 .connections-page .airflow-search-advanced {
   display: flex;
