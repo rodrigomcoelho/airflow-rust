@@ -563,7 +563,7 @@ pub struct ParsedLogEntry {
     pub payload: LogPayload,
     /// Group membership.
     pub group: Option<LogGroup>,
-    /// 1-based line number shown in the gutter; group markers have none.
+    /// Zero-based line number shown in the gutter; group markers have none.
     pub line_number: Option<usize>,
     /// Raw timestamp, used by the `Time` cell and the copy handler.
     pub timestamp: Option<String>,

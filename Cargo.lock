@@ -417,6 +417,7 @@ dependencies = [
  "dioxus",
  "dioxus-ssr",
  "elk-layout",
+ "gloo-timers",
  "serde",
  "serde_json",
 ]
