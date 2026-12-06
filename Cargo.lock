@@ -414,9 +414,11 @@ name = "airflow-ui-widgets"
 version = "0.1.1"
 dependencies = [
  "airflow-ui-kit",
+ "chrono",
  "dioxus",
  "dioxus-ssr",
  "elk-layout",
+ "form_urlencoded",
  "serde",
  "serde_json",
 ]

@@ -12,6 +12,7 @@
 
 use airflow_ui_kit::datetime::{parse_datetime, render_duration};
 use airflow_ui_kit::state::TaskState;
+use chrono::{SecondsFormat, Utc};
 
 /// Grid row height in CSS pixels (`Grid/constants.ts` `ROW_HEIGHT`).
 pub const ROW_HEIGHT_PX: f64 = 20.0;
@@ -270,6 +271,17 @@ fn parse_ms(value: Option<&str>) -> Option<i64> {
         .map(|datetime| datetime.timestamp_millis())
 }
 
+/// Seconds between two API timestamps, for the tooltip's elapsed duration.
+pub fn elapsed_seconds(start: Option<&str>, end: Option<&str>) -> Option<f64> {
+    let milliseconds = parse_ms(end)? - parse_ms(start)?;
+    Some(milliseconds.max(0) as f64 / 1000.0)
+}
+
+fn timestamp_iso(milliseconds: i64) -> Option<String> {
+    chrono::DateTime::<Utc>::from_timestamp_millis(milliseconds)
+        .map(|datetime| datetime.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
 /// Transforms tries and Grid summaries into drawable bars, in row order.
 ///
 /// Port of `transformGanttData`: groups and mapped tasks show one aggregate
@@ -333,11 +345,19 @@ fn transform_try(try_row: &GanttTry, now_ms: i64) -> Vec<GanttDataItem> {
     let start_ms = parse_ms(try_row.start_date.as_deref());
     let scheduled_ms = parse_ms(try_row.scheduled_dttm.as_deref());
     let queued_ms = parse_ms(try_row.queued_dttm.as_deref());
-    let end_ms = match parse_ms(try_row.end_date.as_deref()) {
-        Some(end) => end,
-        None if pending => now_ms,
-        None => start_ms.unwrap_or(now_ms),
+    // A pending try advances with the clock even when it carries an end_date.
+    let end_ms = if pending {
+        now_ms
+    } else {
+        parse_ms(try_row.end_date.as_deref())
+            .or(start_ms)
+            .unwrap_or(now_ms)
     };
+    let end_when = try_row.end_date.clone().or_else(|| {
+        (pending && try_row.start_date.is_some())
+            .then(|| timestamp_iso(now_ms))
+            .flatten()
+    });
 
     let mut items = Vec::new();
     if let Some(scheduled) = scheduled_ms {
@@ -354,14 +374,14 @@ fn transform_try(try_row: &GanttTry, now_ms: i64) -> Vec<GanttDataItem> {
                 "scheduled",
                 scheduled,
                 scheduled_end,
-                now_ms,
+                &end_when,
             ));
         }
     }
     if let Some(queued) = queued_ms {
         let queue_end = start_ms.unwrap_or(if pending { now_ms } else { end_ms });
         if queue_end > queued {
-            items.push(segment(try_row, "queued", queued, queue_end, now_ms));
+            items.push(segment(try_row, "queued", queued, queue_end, &end_when));
         }
     }
     if let Some(start) = start_ms {
@@ -370,7 +390,7 @@ fn transform_try(try_row: &GanttTry, now_ms: i64) -> Vec<GanttDataItem> {
             "execution",
             start,
             start.max(end_ms),
-            now_ms,
+            &end_when,
         ));
     }
 
@@ -382,7 +402,7 @@ fn segment(
     phase: &'static str,
     start: i64,
     end: i64,
-    _now_ms: i64,
+    end_when: &Option<String>,
 ) -> GanttDataItem {
     let state = match phase {
         "scheduled" => Some(TaskState::Scheduled),
@@ -404,7 +424,7 @@ fn segment(
         scheduled_when: try_row.scheduled_dttm.clone(),
         queued_when: try_row.queued_dttm.clone(),
         start_when: try_row.start_date.clone(),
-        end_when: try_row.end_date.clone(),
+        end_when: end_when.clone(),
         x: (start, end),
     }
 }
@@ -586,11 +606,39 @@ pub struct GanttSegmentLink {
     pub params: Vec<(String, String)>,
 }
 
+impl GanttSegmentLink {
+    /// Merges the link into the page's current query string.
+    ///
+    /// Mirrors `getGanttSegmentTo`: execution coordinates come from the bar,
+    /// the loop pass comes from the bar (or is dropped), and unrelated keys
+    /// survive.
+    pub fn href(&self, current_search: &str) -> String {
+        let mut pairs = form_urlencoded::parse(current_search.trim_start_matches('?').as_bytes())
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .filter(|(key, _)| {
+                !GANTT_EXECUTION_PARAM_KEYS.contains(&key.as_str())
+                    && key != "loop_id"
+                    && key != "iteration"
+            })
+            .collect::<Vec<_>>();
+        pairs.extend(self.params.iter().cloned());
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish();
+        if query.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}?{query}", self.path)
+        }
+    }
+}
+
 /// The task instance path a bar addresses (`getGanttSegmentTo` +
 /// `buildTaskInstanceUrl`).
 ///
-/// The caller owns the query string: drop [`GANTT_EXECUTION_PARAM_KEYS`], keep
-/// the loop pass, then append [`GanttSegmentLink::params`].
+/// The caller owns the query string: [`GanttSegmentLink::href`] drops
+/// [`GANTT_EXECUTION_PARAM_KEYS`] and a stale loop pass before appending
+/// [`GanttSegmentLink::params`].
 pub fn gantt_segment_link(
     dag_id: &str,
     run_id: &str,
@@ -769,7 +817,19 @@ mod tests {
         let items = transform_gantt_data(&[try_row], &[node("task_1")], &[], MIN_MS + 300_000);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].end_ms(), MIN_MS + 300_000);
-        assert_eq!(items[0].end_when, None);
+        assert_eq!(
+            items[0].end_when.as_deref(),
+            Some("2024-03-14T10:05:00.000Z")
+        );
+    }
+
+    #[test]
+    fn tooltip_elapsed_seconds_reads_the_whole_try() {
+        assert_eq!(
+            elapsed_seconds(Some("2024-03-14T10:00:00Z"), Some("2024-03-14T10:05:00Z")),
+            Some(300.0)
+        );
+        assert_eq!(elapsed_seconds(Some("2024-03-14T10:00:00Z"), None), None);
     }
 
     #[test]

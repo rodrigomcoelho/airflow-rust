@@ -34,5 +34,6 @@
 //! Server functions should use [`graph::layout_cached`], keyed by structure,
 //! open groups, direction and DAG version.
 
+pub mod charts;
 pub mod gantt;
 pub mod graph;

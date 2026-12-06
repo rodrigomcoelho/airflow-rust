@@ -8,6 +8,9 @@
 //! the contract between the two units.
 
 pub mod types;
+pub mod view;
+
+pub use view::{GANTT_CSS, GanttTimeline, GanttTimelineProps};
 
 pub use types::{
     GANTT_AXIS_HEIGHT_PX, GANTT_EXECUTION_PARAM_KEYS, GANTT_ROW_OFFSET_PX,

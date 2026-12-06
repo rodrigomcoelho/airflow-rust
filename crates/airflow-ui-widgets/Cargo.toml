@@ -21,7 +21,9 @@ dioxus = { version = "=0.7.10", default-features = false, features = [
     "macro",
     "signals",
 ] }
+chrono = { workspace = true }
 dioxus-ssr = "=0.7.10"
 elk-layout = "=0.12.4"
+form_urlencoded = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
