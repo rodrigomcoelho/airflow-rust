@@ -146,6 +146,13 @@ body {
   white-space: nowrap;
 }
 
+/* The selection checkbox passes `borderWidth={1}` to the Chakra root, so the 12 px control sits
+ * inside a 14 px bordered root. */
+.connections-page .airflow-table-select .airflow-checkbox {
+  border: 1px solid var(--chakra-colors-border);
+  vertical-align: middle;
+}
+
 /* `Flex justifyContent="end"` around the four row IconButtons. */
 .connections-actions {
   display: flex;
