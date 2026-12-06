@@ -1,7 +1,10 @@
 //! Glue from the front door to `airflow-config`.
 //!
 //! The reference stack leaves `[api] expose_config` at its default (off), so both config routes
-//! answer 403 with the same detail; that is what the recorded cases contain.
+//! answer 403 with the same detail; that is what the recorded cases contain. When an
+//! administrator turns `expose_config` on, the front door proxies to the original API server:
+//! the response depends on the installed provider packages and on the Python `conf.as_dict`
+//! masking rules, which the `/configs` page (RT-27) must see exactly as the reference emits it.
 
 use std::collections::HashMap;
 
@@ -56,3 +59,4 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     )
         .into_response()
 }
+
