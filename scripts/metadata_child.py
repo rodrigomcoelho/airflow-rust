@@ -1,7 +1,8 @@
-"""Plugins/providers metadata for the native API (ADR-100).
+"""Plugins/providers/config metadata for the native API (ADR-100).
 
-The lists are Python-defined (`plugins_manager`, `ProvidersManager`), so the API asks this child,
-which mirrors `routes/public/{plugins,providers}.py` and prints the response body.
+The lists are Python-defined (`plugins_manager`, `ProvidersManager`, `conf.as_dict`), so the API
+asks this child, which mirrors `routes/public/{plugins,providers,config}.py` and prints the
+response body.
 """
 import json
 import sys
@@ -17,6 +18,43 @@ def main() -> str:
     offset = request.get("offset")
     limit_value = min(limit if limit is not None else fallback, maximum)
     offset_value = offset or 0
+
+    if request["mode"] == "config":
+        from airflow.api_fastapi.core_api.datamodels.config import Config, ConfigOption, ConfigSection
+        from airflow.api_fastapi.core_api.services.public.config import (
+            _check_expose_config,
+            _mask_per_key_sensitive_options,
+        )
+
+        display_sensitive = _check_expose_config()
+        conf_dict = conf.as_dict(display_source=False, display_sensitive=display_sensitive)
+        if not display_sensitive:
+            _mask_per_key_sensitive_options(conf_dict)
+        return Config(
+            sections=[
+                ConfigSection(
+                    name=section,
+                    options=[ConfigOption(key=key, value=value) for key, value in options.items()],
+                )
+                for section, options in conf_dict.items()
+            ]
+        ).model_dump_json()
+
+    if request["mode"] == "plugin_import_errors":
+        from airflow import plugins_manager
+        from airflow.api_fastapi.core_api.datamodels.plugins import (
+            PluginImportErrorCollectionResponse,
+        )
+
+        import_errors = plugins_manager.get_import_errors()
+        return PluginImportErrorCollectionResponse.model_validate(
+            {
+                "import_errors": [
+                    {"source": source, "error": error} for source, error in import_errors.items()
+                ],
+                "total_entries": len(import_errors),
+            }
+        ).model_dump_json()
 
     if request["mode"] == "plugins":
         from airflow import plugins_manager

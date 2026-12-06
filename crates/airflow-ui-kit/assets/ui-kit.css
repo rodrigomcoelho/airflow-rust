@@ -904,8 +904,10 @@
   background: var(--chakra-colors-bg);
 }
 
+/* Chakra Table `size=sm`: px=2 py=2. A sortable header overrides py to 1 in
+ * `TableList.tsx:74` so the plain sort button does not inflate the row. */
 .airflow-table th {
-  padding-block: var(--chakra-spacing-1);
+  padding-block: var(--chakra-spacing-2);
   padding-inline: var(--chakra-spacing-2);
   border-bottom: 1px solid var(--chakra-colors-border-muted);
   background: var(--chakra-colors-bg);
@@ -913,6 +915,10 @@
   font-weight: var(--chakra-font-weights-medium);
   text-align: start;
   white-space: nowrap;
+}
+
+.airflow-table th.airflow-table-header-cell--sortable {
+  padding-block: var(--chakra-spacing-1);
 }
 
 .airflow-table td {

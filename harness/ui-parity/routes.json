@@ -8,6 +8,34 @@
       "ready": "[data-testid=\"card-list\"]",
       "themes": ["light", "dark"],
       "locales": ["en-US"]
+    },
+    {
+      "id": "RT-27-configs",
+      "path": "/configs",
+      "ready": "[data-testid=\"data-table-header\"]",
+      "themes": ["light", "dark"],
+      "locales": ["en-US"]
+    },
+    {
+      "id": "RT-27-plugins",
+      "path": "/plugins",
+      "ready": "[data-testid=\"data-table-header\"]",
+      "themes": ["light", "dark"],
+      "locales": ["en-US"]
+    },
+    {
+      "id": "RT-27-providers",
+      "path": "/providers",
+      "ready": "[data-testid=\"data-table-header\"]",
+      "themes": ["light", "dark"],
+      "locales": ["en-US"]
+    },
+    {
+      "id": "RT-27-jobs",
+      "path": "/jobs",
+      "ready": "[data-testid=\"data-table-header\"]",
+      "themes": ["light", "dark"],
+      "locales": ["en-US"]
     }
   ]
 }
