@@ -9,6 +9,7 @@
 //!
 //! Source: `airflow-core/src/airflow/ui/src/utils/syntaxHighlighter.ts`.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
@@ -30,25 +31,36 @@ const TOKEN: &str = "airflow-code__tok";
 ///
 /// A trailing newline does not add a phantom line, matching the markdown fence
 /// handling in `ReactMarkdown.tsx:166` (`childString.replace(/\n$/u, "")`).
+/// CRLF and lone CR are normalized to LF first, as Monaco's text model does.
 pub fn highlight(source: &str, language: Language) -> Vec<Vec<CodeToken>> {
+    let source = normalize_newlines(source);
     let Some(syntax_name) = language.syntax_name() else {
-        return plain(source);
+        return plain(&source);
     };
     let syntax_set = syntax_set();
     let Some(syntax) = syntax_set.find_syntax_by_name(syntax_name) else {
-        return plain(source);
+        return plain(&source);
     };
 
     let mut state = ParseState::new(syntax);
     let mut stack = ScopeStack::new();
     let mut lines = Vec::new();
-    for line in source_lines(source) {
+    for line in source_lines(&source) {
         match state.parse_line(line, syntax_set) {
             Ok(changes) => lines.push(line_tokens(line, &changes, &mut stack)),
             Err(_) => lines.push(plain_line(line)),
         }
     }
     lines
+}
+
+/// Normalizes CRLF and lone CR to LF without copying an already-LF string.
+pub(super) fn normalize_newlines(source: &str) -> Cow<'_, str> {
+    if source.contains('\r') {
+        Cow::Owned(source.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(source)
+    }
 }
 
 /// Returns the highlighted runs of a single line without line splitting.
@@ -266,6 +278,24 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(joined, source.trim_end_matches('\n'));
+    }
+
+    #[test]
+    fn crlf_and_lone_cr_are_normalized_away() {
+        let crlf = highlight("def f():\r\n    return 1\r\n", Language::Python);
+        assert_eq!(crlf.len(), 2);
+        assert_eq!(texts(&crlf[0]), "def f():");
+        assert_eq!(texts(&crlf[1]), "    return 1");
+        assert!(
+            crlf.iter()
+                .flatten()
+                .all(|token| !token.text.contains('\r'))
+        );
+
+        let cr = highlight("one\rtwo", Language::PlainText);
+        assert_eq!(cr.len(), 2);
+        assert_eq!(texts(&cr[0]), "one");
+        assert_eq!(texts(&cr[1]), "two");
     }
 
     #[test]

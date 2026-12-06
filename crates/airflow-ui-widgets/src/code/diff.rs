@@ -8,7 +8,7 @@
 
 use similar::{DiffOp, TextDiff};
 
-use super::highlight::{CodeToken, highlight_line};
+use super::highlight::{CodeToken, highlight_line, normalize_newlines};
 use super::language::Language;
 
 /// How a row changed.
@@ -46,7 +46,11 @@ pub struct DiffRow {
 
 /// Builds the aligned rows for `old` and `new`.
 pub fn side_by_side(old: &str, new: &str, language: Language) -> Vec<DiffRow> {
-    let diff = TextDiff::from_lines(old, new);
+    // Match Monaco's text model: CRLF and lone CR are LF before diffing, so a
+    // Windows checkout does not mark every line as changed.
+    let old = normalize_newlines(old);
+    let new = normalize_newlines(new);
+    let diff = TextDiff::from_lines(&old, &new);
     let mut rows = Vec::new();
 
     for operation in diff.ops() {
@@ -212,6 +216,13 @@ mod tests {
             .map(|token| token.class)
             .collect();
         assert!(classes.contains(&"airflow-code__tok--number"));
+    }
+
+    #[test]
+    fn crlf_differences_are_not_line_changes() {
+        let rows = side_by_side("a\r\nb\r\n", "a\nb\n", Language::PlainText);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.kind == DiffKind::Equal));
     }
 
     #[test]
