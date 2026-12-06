@@ -92,7 +92,10 @@ fn sensitive(section: &str, key: &str) -> bool {
         (section, key),
         ("workers", _) if key.starts_with("secrets_backend_kwarg__")
     );
-    marked || per_key
+    // Provider descriptions are marked sensitive by this suffix heuristic when the description
+    // does not say so itself (`parser.py:379-380`); over-masking in the native fallback is safer
+    // than leaking a provider option.
+    marked || per_key || key.ends_with("password") || key.ends_with("secret")
 }
 
 /// `config list` sections and option names, parsed once from the checked-in inventory.
@@ -168,6 +171,7 @@ mod tests {
         assert!(sensitive("api_auth", "jwt_secret"));
         assert!(sensitive("secrets", "backend_kwarg__vault__role_id"));
         assert!(sensitive("workers", "secrets_backend_kwarg__x"));
+        assert!(sensitive("smtp", "smtp_password"));
         assert!(!sensitive("core", "dags_folder"));
         assert!(!sensitive("api", "expose_config"));
     }
