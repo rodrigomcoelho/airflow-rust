@@ -201,7 +201,7 @@ pub fn PoolBar(props: PoolBarProps) -> Element {
                             slot.palette().as_str()
                         );
                         let content = rsx! {
-                            span {
+                            div {
                                 class: "airflow-pool-bar__slot",
                                 style: fill,
                                 Tooltip {
@@ -231,7 +231,7 @@ pub fn PoolBar(props: PoolBarProps) -> Element {
                             }
                         } else {
                             rsx! {
-                                span {
+                                div {
                                     class: "airflow-pool-bar__segment",
                                     style: "flex:{flex_value}",
                                     {content}

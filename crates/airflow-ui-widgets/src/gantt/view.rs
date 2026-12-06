@@ -270,7 +270,7 @@ pub fn GanttTimeline(props: GanttTimelineProps) -> Element {
                                                 let title = tooltip_title(&item);
                                                 let click_item = item.clone();
                                                 rsx! {
-                                                    span {
+                                                    div {
                                                         class,
                                                         style,
                                                         title: "{title}",
