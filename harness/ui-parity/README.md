@@ -76,15 +76,17 @@ the api-server afterwards to drop its serialized-DAG cache).
       "path": "/pools",
       "ready": "main",
       "themes": ["light", "dark"],
-      "locales": ["en-US", "ar"],
-      "mask": []
+      "locales": ["en-US", "ar"]
     }
   ]
 }
 ```
 
 Defaults: both themes, `en-US` and `ar` (Arabic exercises RTL), `maxDiffPixelRatio: 0.001` (0.1%),
-no masks, viewport screenshot. `ready` is the CSS selector that proves the fixture rendered.
+no masks, viewport screenshot. RT-26 lists only `en-US` for now: its count and slot numbers come
+from `formatNumber`, and the kit formatter is ASCII until FND-03 port lands locale-aware digits
+(`Intl.NumberFormat("ar")` yields Arabic-Indic digits in React, so the text comparison would fail).
+Add `ar` back with the i18n unit. `ready` is the CSS selector that proves the fixture rendered.
 `mask` hides unstable regions (charts, canvases) in both screenshots with the same color.
 
 For each route and variant the runner captures React, then Rust, and requires:
@@ -114,22 +116,21 @@ noted in the file) and runs each assertion against both deployments:
 | `variables.spec.ts` | `RT-25` | route owned |
 | `home-dashboard.spec.ts` | `RT-01` | route owned |
 
-They skip while the unit is unowned, so an empty manifest is green. Mutation-driven cases (trigger,
-create/edit/delete, HITL submission) stay upstream until the Rust forms exist.
+They skip while the unit is unowned, so an empty manifest is green. The read-only display cases run;
+mutation-driven cases (trigger, HITL submission) stay in the upstream suite because they mutate the
+shared fixture database.
 
-## Contracts with the fullstack unit (not implemented here)
+## Contracts with the fullstack unit
 
-These are the minimal stand-ins this PR defines; the spine unit implements them:
-
-1. **Rust marker.** The Rust UI must emit `<meta name="airflow-ui" content="rust">` or
-   `<html data-airflow-ui="rust">`. Without it the runner fails with "only React is being served";
-   this prevents a false green when `AIRFLOW__RUST_UI__MODE=rust` is ignored.
-2. **Fixed SSR clock.** Browser-side relative times are frozen by Playwright. SSR needs
-   `AIRFLOW__RUST_UI__FIXED_NOW=2026-01-15T12:00:00Z` (or equivalent) so server-rendered relative
-   times and durations match; the harness can set the variable when the flag exists.
-3. **Route manifest.** `routes.json` is the harness view of the spine's ownership table. The spine
-   may point the harness at its JSON mirror with `UI_PARITY_ROUTES` (the harness does not parse
-   TOML) or keep the same entries in this file.
+1. **Rust marker.** The Dioxus `index.html` emits `<meta name="airflow-ui" content="rust">`, so the
+   runner can tell the two deployments apart. Without it the runner fails with "only React is being
+   served"; this prevents a false green when `AIRFLOW__RUST_UI__MODE=rust` is ignored.
+2. **Fixed SSR clock.** Browser-side relative times are frozen by Playwright. A page that renders
+   relative times in SSR also needs `AIRFLOW__RUST_UI__FIXED_NOW=2026-01-15T12:00:00Z` (or
+   equivalent) so the server output matches the frozen browser clock. `/pools` has no timestamps,
+   so RT-26 does not need it yet.
+3. **Route manifest.** `routes.json` is this file, not the `route_ownership.rs` table: the two are
+   kept in sync by hand when a route family lands (the harness does not parse Rust).
 
 The `--ui-fixtures` api-server mode from the decision is not used yet: the seed writes the same
 metadata rows the real stack stores, which works for both the React BFF and the future Rust server

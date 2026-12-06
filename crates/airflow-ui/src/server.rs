@@ -146,6 +146,8 @@ mod tests {
             body.contains(r#"data-testid="data-table-header""#),
             "{body}"
         );
+        assert!(body.contains(r#"class="pools-page""#), "{body}");
+        assert!(body.contains(r#"class="airflow-data-table""#), "{body}");
         assert!(body.contains(r#"data-testid="card-no-rows""#), "{body}");
         assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
         // The page title composes the instance name like `useDocumentTitleProvider`.
@@ -173,6 +175,7 @@ mod tests {
             "/ui/api/variables"
         ));
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/config"));
+        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/shell"));
         // A method a path does not register stays unmatched.
         assert!(is_server_fn(&axum::http::Method::PATCH, "/ui/api/pools"));
         assert!(!is_server_fn(&axum::http::Method::PUT, "/ui/api/pools"));

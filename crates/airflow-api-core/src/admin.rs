@@ -1,11 +1,11 @@
-//! Shared Pools/Variables/Connections reads.
+//! Shared Pools/Variables/Connections reads and pool writes.
 //!
 //! These are the functions the REST front door (`/api/v2/{pools,variables,connections}`) and the
 //! Dioxus server functions call. The SQL and DTOs stay in `airflow-conn`; this module is the one
 //! in-process entry point so both callers cannot drift. The bodies are byte-identical to the REST
 //! responses because they return the same domain types.
 
-use airflow_conn::{ConnectionCollection, PoolCollection, VariableCollection};
+use airflow_conn::{ConnectionCollection, PoolCollection, PoolResponse, VariableCollection};
 
 use crate::error::ApiError;
 
@@ -16,6 +16,37 @@ pub async fn pools() -> Result<PoolCollection, ApiError> {
 /// `GET /api/v2/pools` with the page's filters, ordering and pagination.
 pub async fn pools_page(params: &airflow_conn::PoolListParams) -> Result<PoolCollection, ApiError> {
     airflow_conn::pools_page(params)
+        .await
+        .map_err(ApiError::Internal)
+}
+
+/// `POST /api/v2/pools` (`routes/public/pools.py:173-181`).
+pub async fn create_pool(
+    name: &str,
+    slots: i64,
+    description: Option<&str>,
+    include_deferred: bool,
+) -> Result<PoolResponse, ApiError> {
+    airflow_conn::insert_pool(name, slots, description, include_deferred)
+        .await
+        .map_err(ApiError::Internal)
+}
+
+/// `PATCH /api/v2/pools/{pool_name}` (`routes/public/pools.py:140-171`).
+pub async fn update_pool(
+    name: &str,
+    slots: Option<i64>,
+    description: Option<Option<&str>>,
+    include_deferred: Option<bool>,
+) -> Result<PoolResponse, ApiError> {
+    airflow_conn::update_pool(name, slots, description, include_deferred)
+        .await
+        .map_err(ApiError::Internal)
+}
+
+/// `DELETE /api/v2/pools/{pool_name}`; `false` when the row was absent (`:53-81`).
+pub async fn delete_pool(name: &str) -> Result<bool, ApiError> {
+    airflow_conn::delete_pool(name)
         .await
         .map_err(ApiError::Internal)
 }

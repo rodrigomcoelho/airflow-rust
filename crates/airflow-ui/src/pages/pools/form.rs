@@ -14,7 +14,7 @@ use dioxus::prelude::*;
 use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, use_mutation};
 use crate::data::operations::POOL_LIST;
-use crate::data::server_fns::{self, PoolBody};
+use crate::data::server_fns::{self, PoolBody, PoolUpdate};
 use crate::shell::use_shell;
 
 /// The minimum accepted slots value; `-1` means unlimited (`PoolForm.tsx:50`).
@@ -91,11 +91,10 @@ pub(crate) fn EditPoolDialog(pool: PoolResponse, label: String) -> Element {
         Button {
             size: ButtonSize::Sm,
             variant: ButtonVariant::Ghost,
-            "class": "airflow-icon-button",
             "aria-label": label.clone(),
             title: label.clone(),
             onclick: move |_| open.set(true),
-            {fi_edit(16)}
+            {fi_edit(14)}
         }
         Dialog {
             open: open(),
@@ -173,11 +172,10 @@ pub(crate) fn DeletePoolDialog(pool_name: String, label: String) -> Element {
             size: ButtonSize::Sm,
             variant: ButtonVariant::Ghost,
             palette: Palette::Danger,
-            "class": "airflow-icon-button",
             "aria-label": label.clone(),
             title: label.clone(),
             onclick: move |_| open.set(true),
-            {fi_trash(16)}
+            {fi_trash(14)}
         }
         Dialog {
             open: open(),
@@ -190,7 +188,7 @@ pub(crate) fn DeletePoolDialog(pool_name: String, label: String) -> Element {
                     disabled: is_deleting,
                     "data-testid": "delete-confirm-button",
                     onclick: move |_| delete.mutate().call(()),
-                    {fi_trash(15)}
+                    {fi_trash(14)}
                     "{delete_button}"
                 }
                 Button {
@@ -217,7 +215,7 @@ pub(crate) fn AddPoolButton() -> Element {
     rsx! {
         Button {
             onclick: move |_| open.set(true),
-            {fi_plus(16)}
+            {fi_plus(14)}
             "{label}"
         }
         Dialog {
@@ -257,6 +255,10 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
     let mut slots = use_signal(|| initial_slots.to_string());
     let mut description = use_signal(|| initial_description.clone());
     let mut include_deferred = use_signal(|| initial_include_deferred);
+    // react-hook-form only surfaces `fieldState.error` after the field is touched; the initial
+    // empty name keeps the dialog quiet while leaving Save disabled (`PoolForm.tsx:71-104`).
+    let mut name_touched = use_signal(|| false);
+    let mut slots_touched = use_signal(|| false);
 
     let slot_text = slots();
     let parsed_slots = slot_text.trim().parse::<i64>().ok();
@@ -335,11 +337,18 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
             ..Default::default()
         },
     );
+    let edit_initial_description = initial_description.clone();
     let edit = use_mutation(
         move |body: PoolBody| {
             let edit_name = edit_name.clone();
+            let update = pool_update(
+                initial_slots,
+                &edit_initial_description,
+                initial_include_deferred,
+                body,
+            );
             async move {
-                server_fns::update_pool(edit_name, body)
+                server_fns::update_pool(edit_name, update)
                     .await
                     .map_err(QueryError::from_server_fn)
             }
@@ -382,6 +391,8 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
         slots.set(initial_slots.to_string());
         description.set(initial_description.clone());
         include_deferred.set(initial_include_deferred);
+        name_touched.set(false);
+        slots_touched.set(false);
         add.reset();
         edit.reset();
     };
@@ -407,10 +418,13 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
                 value: name(),
                 disabled: is_edit,
                 required: true,
-                aria_invalid: name_error.is_some(),
-                oninput: move |event| name.set(event.value()),
+                aria_invalid: name_touched() && name_error.is_some(),
+                oninput: move |event| {
+                    name_touched.set(true);
+                    name.set(event.value());
+                },
             }
-            if let Some(error) = name_error.clone() {
+            if let Some(error) = name_error.clone().filter(|_| name_touched()) {
                 div { class: "airflow-field-error", role: "alert", "{error}" }
             }
         }
@@ -424,10 +438,13 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
                 r#type: "number",
                 min: "-1",
                 value: slot_text,
-                aria_invalid: slots_error.is_some(),
-                oninput: move |event| slots.set(event.value()),
+                aria_invalid: slots_touched() && slots_error.is_some(),
+                oninput: move |event| {
+                    slots_touched.set(true);
+                    slots.set(event.value());
+                },
             }
-            if let Some(error) = slots_error.clone() {
+            if let Some(error) = slots_error.clone().filter(|_| slots_touched()) {
                 div { class: "airflow-field-error", role: "alert", "{error}" }
             } else {
                 div { class: "airflow-field-helper",
@@ -442,6 +459,7 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
             textarea {
                 id: "pool-description",
                 class: "airflow-textarea",
+                rows: 2,
                 value: description(),
                 disabled: description_disabled,
                 oninput: move |event| description.set(event.value()),
@@ -484,7 +502,7 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
                 Button {
                     disabled: save_disabled,
                     onclick: save,
-                    {fi_save(15)}
+                    {fi_save(14)}
                     "{save_label}"
                 }
             }
@@ -572,9 +590,61 @@ fn fi_check(size: u32) -> Element {
     )
 }
 
+/// `useEditPool`'s `updateMask`: only the fields whose value differs from the opened pool.
+fn pool_update(
+    initial_slots: i64,
+    initial_description: &str,
+    initial_include_deferred: bool,
+    body: PoolBody,
+) -> PoolUpdate {
+    let description = body.description.unwrap_or_default();
+    let description_changed = description != initial_description;
+    let clear_description = description_changed && description.is_empty();
+    PoolUpdate {
+        name: body.name,
+        slots: (body.slots != initial_slots).then_some(body.slots),
+        description: (description_changed && !description.is_empty()).then_some(description),
+        clear_description,
+        include_deferred: (body.include_deferred != initial_include_deferred)
+            .then_some(body.include_deferred),
+        team_name: body.team_name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn body(slots: i64, description: Option<&str>, include_deferred: bool) -> PoolBody {
+        PoolBody {
+            name: "p".into(),
+            slots,
+            description: description.map(str::to_string),
+            include_deferred,
+            team_name: None,
+        }
+    }
+
+    #[test]
+    fn unchanged_fields_are_left_out_of_the_update_mask() {
+        let update = pool_update(10, "old", false, body(10, Some("old"), false));
+        assert_eq!(update.slots, None);
+        assert_eq!(update.description, None);
+        assert!(!update.clear_description);
+        assert_eq!(update.include_deferred, None);
+    }
+
+    #[test]
+    fn only_the_changed_fields_and_an_explicit_clear_are_sent() {
+        let update = pool_update(10, "old", false, body(25, Some("old"), true));
+        assert_eq!(update.slots, Some(25));
+        assert_eq!(update.description, None);
+        assert_eq!(update.include_deferred, Some(true));
+
+        let cleared = pool_update(10, "old", false, body(10, None, false));
+        assert_eq!(cleared.description, None);
+        assert!(cleared.clear_description);
+    }
 
     #[test]
     fn pool_bodies_drop_an_empty_description_like_use_add_pool() {

@@ -6,10 +6,11 @@
 //! `shared/secrets_masker/src/airflow_shared/secrets_masker/secrets_masker.py`. Citations below use the
 //! short form of those paths.
 //!
-//! Every list route is offset-paginated with no `order_by` in the recorded requests, so the page is
-//! the first `[api] fallback_page_limit` rows of `order by <primary key>` and `total_entries` is the
-//! unclamped count before the page (`parameters/sort.py:64-65,112-117`, `parameters/base.py:47,116-117`,
-//! `common/db/common.py:143`).
+//! The pages are offset-paginated and `total_entries` is the unclamped count before the page
+//! (`parameters/base.py:47,116-117`, `common/db/common.py:143`). `/api/v2/pools` also accepts
+//! repeated `order_by` and the two name patterns, so `PoolListParams` binds the query exactly like
+//! FastAPI (`parameters/sort.py:64-117`); variables and connections still return the first
+//! `[api] fallback_page_limit` rows of `order by <primary key>`.
 
 use serde::Serialize;
 use serde_json::Value;

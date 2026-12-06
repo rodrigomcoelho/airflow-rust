@@ -116,7 +116,8 @@ services:
     ports:
       - "8081:8080"
     healthcheck:
-      test: ["CMD", "curl", "--fail", "http://localhost:8081/api/v2/monitor/health"]
+      # Inside the container the front door listens on 8080; 8081 is only the host mapping.
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
       interval: 5s
       timeout: 10s
       retries: 30

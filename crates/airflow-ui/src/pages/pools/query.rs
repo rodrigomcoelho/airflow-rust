@@ -25,6 +25,9 @@ pub(crate) struct PoolsUrlState {
     pub page_index: usize,
     pub page_size: usize,
     pub sort_desc: bool,
+    /// Whether the A-Z/Z-A select was touched. Upstream starts from the stored (empty) sorting and
+    /// only writes `sort` after `handleSortChange`, so paging an unsorted list must not add one.
+    pub sort_explicit: bool,
     pub search: String,
     pub advanced: bool,
 }
@@ -37,15 +40,13 @@ impl PoolsUrlState {
             PAGE_NAME,
             &airflow_ui_api::MemoryStorage::new(),
         );
-        let sort_desc = table_state
-            .sorting
-            .first()
-            .map(|sort| sort.desc)
-            .unwrap_or(false);
+        let sorts = params.get_all(QueryKey::Sort);
+        let sort_desc = sorts.first().is_some_and(|sort| sort.starts_with('-'));
         Self {
             page_index: table_state.page_index,
             page_size: table_state.page_size,
             sort_desc,
+            sort_explicit: !sorts.is_empty(),
             search: params
                 .get(QueryKey::NamePattern)
                 .unwrap_or_default()
@@ -104,10 +105,14 @@ impl PoolsUrlState {
         let mut table = url.table_state(defaults);
         table.page_index = self.page_index;
         table.page_size = self.page_size;
-        table.sorting = vec![Sort {
-            id: "name".to_string(),
-            desc: self.sort_desc,
-        }];
+        table.sorting = if self.sort_explicit {
+            vec![Sort {
+                id: "name".to_string(),
+                desc: self.sort_desc,
+            }]
+        } else {
+            Vec::new()
+        };
         crate::pages::pools::table_url_state(defaults).write(
             url,
             &table,
@@ -181,6 +186,16 @@ fn raw_query() -> String {
 /// Rewrites the address bar without a navigation, the `setSearchParams(..., { replace: true })`
 /// behavior of `useTableURLState`. Hydration and SSR keep rendering the same tree.
 pub(crate) fn replace_url(params: &QueryParams) {
+    write_history(params, false);
+}
+
+/// Adds a history entry, the default `setSearchParams(...)` used by `handleSearchChange` and the
+/// advanced-search toggle. Paging and sorting replace instead.
+pub(crate) fn push_url(params: &QueryParams) {
+    write_history(params, true);
+}
+
+fn write_history(params: &QueryParams, push: bool) {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
         let query = params.to_query_string();
@@ -192,11 +207,16 @@ pub(crate) fn replace_url(params: &QueryParams) {
         if let Some(window) = web_sys::window()
             && let Ok(history) = window.history()
         {
-            let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&url));
+            let state = &wasm_bindgen::JsValue::NULL;
+            let _ = if push {
+                history.push_state_with_url(state, "", Some(&url))
+            } else {
+                history.replace_state_with_url(state, "", Some(&url))
+            };
         }
     }
     #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-    let _ = params;
+    let _ = (params, push);
 }
 
 #[cfg(test)]
@@ -214,12 +234,14 @@ mod tests {
         assert!(state.sort_desc);
         assert_eq!(state.search, "ui");
         assert!(state.advanced);
+        assert!(state.sort_explicit);
 
         // `limit` without `offset` is ignored, like `searchParamsToState`.
         let state = PoolsUrlState::read(&QueryParams::parse("limit=10"), 50);
         assert_eq!(state.page_index, 0);
         assert_eq!(state.page_size, 50);
         assert!(!state.sort_desc);
+        assert!(!state.sort_explicit);
     }
 
     #[test]
@@ -252,6 +274,7 @@ mod tests {
         state.search = "pool".to_string();
         state.advanced = true;
         state.sort_desc = true;
+        state.sort_explicit = true;
         let url = page_url(&state, 50, &QueryParams::parse("unrelated=1"));
         let pairs: Vec<(String, String)> = url
             .iter()
@@ -269,5 +292,12 @@ mod tests {
         state.advanced = false;
         let url = page_url(&state, 50, &QueryParams::new());
         assert_eq!(url.to_query_string(), "sort=-name");
+
+        // Paging an untouched select keeps the URL free of `sort`, like `stateToSearchParams`
+        // with an empty sorting state.
+        let mut unsorted = PoolsUrlState::read(&QueryParams::new(), 50);
+        unsorted.page_index = 1;
+        let url = page_url(&unsorted, 50, &QueryParams::new());
+        assert_eq!(url.to_query_string(), "offset=1");
     }
 }

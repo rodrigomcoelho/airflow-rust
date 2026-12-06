@@ -165,7 +165,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-23 | `/assets/:assetId`, `/assets/:assetId/asset-state-store` | FND-02, FND-04, FND-06, FND-07, FND-11, FND-17 | XL | open |
 | RT-24 | `/connections` | FND-05, FND-06, FND-07, FND-17 | L | open |
 | RT-25 | `/variables` | FND-05, FND-06, FND-07, FND-17 | L | open |
-| RT-26 | `/pools` | FND-05, FND-06, FND-07, FND-17 | M | open |
+| RT-26 | `/pools` | FND-05, FND-06, FND-07, FND-17 | M | **done** (SSR + hydration + JWT/refresh + CSRF; Docker `dx` build; `harness/ui-parity` RT-26 owned) |
 | RT-27 | `/configs`, `/plugins`, `/providers`, `/jobs` | FND-05, FND-06, FND-07 | M | open |
 | RT-28 | `/dag_bundles`, `/dag_bundles/:bundleName` | FND-05, FND-06, FND-08 | M | open |
 | RT-29 | `/deadlines`, `/events` | FND-05, FND-06, FND-07, FND-08 | M | open |

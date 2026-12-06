@@ -4,6 +4,149 @@
  * and the DataTable card list; tokens are the kit's `--chakra-*` variables.
  */
 
+/*
+ * TODO(FND-05): Chakra's preflight (and therefore the React page) sets
+ * `font-feature-settings: "cv11"` on the root, which changes Inter's `a` glyph. The shell reset
+ * copied the smoothing rules but not this one; scope the stand-in here until the shell owns it.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+/*
+ * TODO(FND-05): the shell reset is missing two Chakra preflight rules the React page has:
+ * the global `border-color: border` / `border-style: solid`, and the nav button's Chakra Button
+ * typography/positioning (the label keeps its own 10/20 style). Fill them here until the shell
+ * owns the complete preflight; the parity gate compares these computed values.
+ */
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
+
+
+/*
+ * TODO(FND-07): the kit SearchBar recipe draws the border on the wrapper and keeps the controls
+ * at 24 px, but `SearchBar.tsx` uses a 36 px `Input` (border, 36 px inline padding) with absolutely
+ * positioned addons and `size="xs"` (32 px) clear/match-anywhere IconButtons. Scope the React
+ * geometry to this page until the filter unit fixes the shared recipe.
+ */
+.pools-page .airflow-data-table {
+  /* Card mode inherits the page text (16/24); only the table recipe is `sm`. */
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 1.5;
+}
+
+.pools-page .airflow-search-bar {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.pools-page .airflow-search-bar:focus-within {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.pools-page .airflow-search-bar input {
+  display: block;
+  position: relative;
+  inset: 0;
+  width: 100%;
+  height: var(--chakra-sizes-9);
+  padding-block: 0;
+  padding-inline: var(--chakra-sizes-9);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: normal;
+  overflow: clip;
+}
+
+.pools-page .airflow-search-bar-leading {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  display: flex;
+  align-items: center;
+  padding-inline: var(--chakra-spacing-3);
+  margin-inline-end: 0;
+  pointer-events: none;
+}
+
+/* `FiSearch` inherits the `sm` 14 px text style of the InputGroup. */
+.pools-page .airflow-search-bar-leading .airflow-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.pools-page .airflow-search-bar-trailing {
+  position: absolute;
+  inset-inline-end: var(--chakra-spacing-1);
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  transform: translateY(-50%);
+}
+
+.pools-page .airflow-search-clear,
+.pools-page .airflow-search-advanced {
+  display: flex;
+  position: relative;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+  gap: var(--chakra-spacing-1);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-brand-fg);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1rem;
+  white-space: nowrap;
+}
+
 .pools-card {
   margin-block-end: var(--chakra-spacing-2);
   overflow: hidden;
@@ -41,6 +184,7 @@
   min-width: 0;
   font-size: var(--chakra-font-sizes-lg);
   font-weight: var(--chakra-font-weights-bold);
+  /* `Text` has no textStyle: the 18 px title inherits html's 1.5 line box (27 px). */
   line-height: 1.5;
   white-space: normal;
   word-break: break-word;
@@ -52,6 +196,17 @@
   vertical-align: middle;
 }
 
+.pools-deferred-icon .airflow-icon {
+  width: 18px;
+  height: 18px;
+}
+
+/* The kit forces every `.airflow-icon` to 16 px; the info row's StateIcon is 12. */
+.pools-bar-info-item .airflow-icon {
+  width: 12px;
+  height: 12px;
+}
+
 .pools-card-actions {
   display: flex;
   flex: 0 0 auto;
@@ -59,11 +214,11 @@
   gap: 0;
 }
 
-.pools-card-description {
-  margin: 0;
-  color: var(--chakra-colors-fg-muted);
-  font-size: var(--chakra-font-sizes-sm);
-  line-height: 1.5;
+/* Chakra `IconButton`: the button recipe's 14 px inline padding is removed (px=0). */
+.pools-card-actions .airflow-button {
+  width: var(--chakra-sizes-9);
+  min-width: var(--chakra-sizes-9);
+  padding-inline: 0;
 }
 
 .pools-card-bar {
@@ -119,10 +274,11 @@
 }
 
 .pools-bar-slot-value {
+  margin: 0;
   overflow: hidden;
   font-size: var(--chakra-font-sizes-xs);
   font-weight: var(--chakra-font-weights-bold);
-  line-height: 1;
+  line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -138,38 +294,96 @@
   display: flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
+}
+
+.pools-bar-info-text {
+  margin: 0;
   color: var(--chakra-colors-fg-muted);
   font-size: var(--chakra-font-sizes-xs);
   font-weight: var(--chakra-font-weights-medium);
   line-height: 1.5;
 }
 
-/* Chakra `Select.Root borderWidth={0} width={130}`: a borderless md trigger. */
-.pools-sort {
+/*
+ * Chakra `Select` with the theme's `sm` default (36 px trigger, 10 px padding, 14/20 text,
+ * outline variant) plus the page's `width={130}`. The arrow is the recipe's 16 px indicator in
+ * `fg.muted` (`select.js` `indicator`).
+ */
+.pools-sort-menu {
+  position: relative;
+}
+
+.pools-sort-trigger {
+  position: relative;
+  display: flex;
+  align-items: center;
   width: 130px;
-  height: var(--chakra-sizes-10);
-  padding-inline: var(--chakra-spacing-2\.5) var(--chakra-spacing-8);
-  border: 0;
+  height: var(--chakra-sizes-9);
+  padding-inline: var(--chakra-spacing-2\.5);
+  border: 1px solid var(--chakra-colors-border);
   border-radius: var(--chakra-radii-l2);
   outline: 0;
   background-color: transparent;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23718096' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right var(--chakra-spacing-2\.5) center;
   color: var(--chakra-colors-fg);
   font-family: inherit;
-  font-size: var(--chakra-font-sizes-md);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: nowrap;
   appearance: none;
   cursor: pointer;
 }
 
-.dark .pools-sort {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a0aec0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+.pools-sort-indicator {
+  position: absolute;
+  inset-inline-end: var(--chakra-spacing-2\.5);
+  top: 50%;
+  display: flex;
+  align-items: center;
+  color: var(--chakra-colors-fg-muted);
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
-.pools-sort:focus-visible {
+.pools-sort-trigger:focus-visible {
   outline: 2px solid var(--chakra-colors-brand-focus-ring);
   outline-offset: 2px;
+}
+
+.pools-sort-popup {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + var(--chakra-spacing-1));
+  z-index: var(--chakra-z-index-popover);
+  display: flex;
+  min-width: 130px;
+  flex-direction: column;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-panel);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.pools-sort-option {
+  padding-block: var(--chakra-spacing-1);
+  padding-inline: var(--chakra-spacing-1\.5);
+  border: 0;
+  border-radius: var(--chakra-radii-l1);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-family: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1.25rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.pools-sort-option:hover,
+.pools-sort-option[aria-selected="true"] {
+  background: var(--chakra-colors-bg-emphasized);
 }
 
 /* Vertical Field.Root used by PoolForm (the kit's horizontal field is for FlexibleForm). */
@@ -188,7 +402,20 @@
   display: block;
   font-size: var(--chakra-font-sizes-md);
   font-weight: var(--chakra-font-weights-medium);
-  line-height: 1.4;
+  /* `fontSize="md"` overrides only the size; Chakra's label keeps its 20 px line box. */
+  line-height: 1.25rem;
+}
+
+/* Chakra `Input size="sm"` / `Textarea size="sm"` as used by `PoolForm.tsx`. */
+.pools-field .airflow-input {
+  height: var(--chakra-sizes-9);
+  min-height: var(--chakra-sizes-9);
+  padding-block: 0;
+  padding-inline: var(--chakra-spacing-2\.5);
+}
+
+.pools-field .airflow-textarea {
+  min-height: 0;
 }
 
 .pools-form-footer {

@@ -92,7 +92,11 @@ pub(crate) fn PoolBarCard(pool: PoolResponse) -> Element {
                             }
                         }
                     }
-                    p { class: "pools-card-description", "{description}" }
+                    // Upstream renders the description as a raw text node (`PoolBarCard.tsx:70-74`,
+                    // `pool.description ?? <Text/>`); keep the inherited body style and size.
+                    if !description.is_empty() {
+                        "{description}"
+                    }
                 }
             }
             div { class: "pools-card-bar",
@@ -105,7 +109,7 @@ pub(crate) fn PoolBarCard(pool: PoolResponse) -> Element {
                                 style: "flex:{slot.flex};",
                                 title: slot.label(&shell),
                                 span { class: "pools-bar-slot-icon", StateIcon { state: slot.state(), size: 16 } }
-                                span { class: "pools-bar-slot-value", "{slot.display()}" }
+                                p { class: "pools-bar-slot-value", "{slot.display()}" }
                             }
                         } else {
                             a {
@@ -115,16 +119,16 @@ pub(crate) fn PoolBarCard(pool: PoolResponse) -> Element {
                                 style: "flex:{slot.flex};",
                                 title: slot.label(&shell),
                                 span { class: "pools-bar-slot-icon", StateIcon { state: slot.state(), size: 16 } }
-                                span { class: "pools-bar-slot-value", "{slot.display()}" }
+                                p { class: "pools-bar-slot-value", "{slot.display()}" }
                             }
                         }
                     }
                 }
                 div { class: "pools-bar-info",
                     for slot in slots.info {
-                        span { class: "pools-bar-info-item", key: "{slot.kind}",
+                        div { class: "pools-bar-info-item", key: "{slot.kind}",
                             StateIcon { state: slot.state(), size: 12 }
-                            span { "{slot.label(&shell)}: {slot.display()}" }
+                            p { class: "pools-bar-info-text", "{slot.label(&shell)}: {slot.display()}" }
                         }
                     }
                 }
@@ -247,6 +251,17 @@ fn task_instances_url(state: &str, pool: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::QueryClient;
+    use crate::shell::context::provide_shell_with;
+    use crate::shell::model::ShellData;
+    use crate::shell::preferences::Bootstrap;
+
+    #[component]
+    fn Fixture(children: Element) -> Element {
+        use_context_provider(QueryClient::new);
+        let _ = provide_shell_with(Bootstrap::default(), ShellData::default());
+        rsx! { {children} }
+    }
 
     fn pool(slots: i64, running: i64, queued: i64, open: i64, deferred: i64) -> PoolResponse {
         PoolResponse {
@@ -324,5 +339,28 @@ mod tests {
             task_instances_url("running", "pool name"),
             "/task_instances?task_state=running&pool_name_pattern=pool+name"
         );
+    }
+
+    #[test]
+    fn ssr_renders_the_title_bar_and_info_row() {
+        let mut fixture = pool(10, 3, 2, 5, 2);
+        fixture.description = Some("d".to_string());
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture { PoolBarCard { pool: fixture } }
+        });
+        assert!(html.contains("p (10 Slots)"), "{html}");
+        assert!(html.contains(">d<"), "{html}");
+        // The open segment is a div; running and queued link to the task-instance filter.
+        assert!(html.contains("pools-bar-slot--open"), "{html}");
+        assert!(
+            html.contains("href=\"/task_instances?task_state=running&#38;pool_name_pattern=p\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("href=\"/task_instances?task_state=queued"),
+            "{html}"
+        );
+        // Deferred is an info row until the pool includes it.
+        assert!(html.contains("Deferred: 2"), "{html}");
     }
 }

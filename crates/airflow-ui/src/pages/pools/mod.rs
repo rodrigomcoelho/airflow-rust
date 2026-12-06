@@ -22,7 +22,7 @@ use dioxus::prelude::*;
 
 pub(crate) use card::PoolBarCard;
 use form::{AddPoolButton, PoolsToasterProvider};
-use query::{PoolsUrlState, current_query, page_url, replace_url};
+use query::{PoolsUrlState, current_query, page_url, push_url, replace_url};
 
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
@@ -66,16 +66,22 @@ pub(crate) fn PoolsPage() -> Element {
                     .map_err(QueryError::from_server_fn)
             }
         },
-        QueryOptions::placeholder(),
+        // The reference page has no `placeholderData`: changing a filter clears the rows and the
+        // DataTable shows its skeletons until the next page arrives.
+        QueryOptions::default(),
     )?;
 
     // Every state change writes the URL first, then re-renders the query key.
-    let apply = use_callback(move |next: PoolsUrlState| {
+    let apply = use_callback(move |(next, push): (PoolsUrlState, bool)| {
         let existing = url.peek().clone();
         let next_url = page_url(&next, fallback_page_size, &existing);
         url.set(next_url.clone());
         state.set(next.clone());
-        replace_url(&next_url);
+        if push {
+            push_url(&next_url);
+        } else {
+            replace_url(&next_url);
+        }
     });
 
     let mut search_generation = use_signal(|| 0u64);
@@ -88,7 +94,7 @@ pub(crate) fn PoolsPage() -> Element {
             let mut next = state();
             next.search.clear();
             next.page_index = 0;
-            apply.call(next);
+            apply.call((next, true));
             return;
         }
         spawn(async move {
@@ -99,24 +105,25 @@ pub(crate) fn PoolsPage() -> Element {
             let mut next = state();
             next.search = value;
             next.page_index = 0;
-            apply.call(next);
+            apply.call((next, true));
         });
     });
     let advanced_search = use_callback(move |enabled: bool| {
         let mut next = state();
         next.advanced = enabled;
-        apply.call(next);
+        apply.call((next, true));
     });
     let sort = use_callback(move |value: String| {
         let mut next = state();
         next.sort_desc = value.starts_with('-');
-        apply.call(next);
+        next.sort_explicit = true;
+        apply.call((next, false));
     });
     let change_page = use_callback(move |table: TableState| {
         let mut next = state();
         next.page_index = table.page_index;
         next.page_size = table.page_size;
-        apply.call(next);
+        apply.call((next, false));
     });
 
     let data = pools_query.data.clone().unwrap_or(PoolCollection {
@@ -139,10 +146,16 @@ pub(crate) fn PoolsPage() -> Element {
 
     let current = state();
     let sort_value = if current.sort_desc { "-name" } else { "name" };
-    let sort_options = [
-        ("name", shell.t("admin", "pools.sort.asc")),
-        ("-name", shell.t("admin", "pools.sort.desc")),
+    let sort_items = vec![
+        ("name".to_string(), shell.t("admin", "pools.sort.asc")),
+        ("-name".to_string(), shell.t("admin", "pools.sort.desc")),
     ];
+    let sort_label = sort_items
+        .iter()
+        .find(|(value, _)| value == sort_value)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_default();
+    let mut sort_menu_open = use_signal(|| false);
     let model = shell.t_args(
         "admin",
         "pools.pool",
@@ -159,14 +172,20 @@ pub(crate) fn PoolsPage() -> Element {
     };
     let no_rows = shell.t("admin", "pools.noPoolsFound");
     let total = data.total_entries.max(0) as usize;
+    // Card mode in `CardList.tsx:39-55` has no skeleton state: no rows renders `card-no-rows`
+    // while loading, and the heading falls back to the plural name until the total arrives.
+    let is_loading = pools_query.is_loading();
     let search_placeholder = shell.t("admin", "pools.searchPlaceholder");
 
     rsx! {
         Title { "{title}" }
         style { dangerous_inner_html: POOLS_CSS }
+        // `display: contents` scopes the page recipes without adding a box between the shell's
+        // main column and the DataTable.
+        div { class: "pools-page", style: "display:contents",
         PoolsToasterProvider {
             if let Some(error) = error {
-                div { class: "pools-error", airflow_ui_kit::ErrorAlert { error } }
+                airflow_ui_kit::ErrorAlert { error }
             }
             DataTable {
                 columns: Vec::new(),
@@ -176,33 +195,61 @@ pub(crate) fn PoolsPage() -> Element {
                 display_mode: TableDisplay::Card,
                 state: current.table_state(),
                 on_state_change: move |table| change_page.call(table),
-                total: Some(total),
-                is_loading: pools_query.is_loading(),
+                total: (!is_loading).then_some(total),
                 no_rows_message: rsx! { "{no_rows}" },
                 labels: TableLabels::default(),
                 filter_actions: rsx! {
                     SearchBar {
                         default_value: current.search.clone(),
                         placeholder: search_placeholder,
-                        hotkey_disabled: true,
+                        // `SearchBar` appends `search.hotkey`; `getMetaKey()` is Ctrl off macOS.
+                        hotkey: Some("Ctrl+K".to_string()),
+                        clear_label: shell.t("dags", "search.clear"),
                         advanced_search: Some(current.advanced),
                         on_change: move |value| search.call(value),
                         on_advanced_search_change: move |enabled| advanced_search.call(enabled),
                     }
                 },
                 presentation_actions: rsx! {
-                    select {
-                        class: "pools-sort",
-                        aria_label: shell.t("admin", "pools.sort.placeholder"),
-                        value: sort_value,
-                        onchange: move |event| sort.call(event.value()),
-                        for (value, label) in sort_options {
-                            option { value, selected: value == sort_value, "{label}" }
+                    // A Chakra `Select` renders only the value in the trigger. A native
+                    // `<select>` would put every option in `innerText` and break the parity text
+                    // comparison, so the closed trigger is a button and the listbox is mounted
+                    // only while open.
+                    div { class: "pools-sort-menu",
+                        button {
+                            r#type: "button",
+                            class: "pools-sort-trigger",
+                            "aria-label": shell.t("admin", "pools.sort.placeholder"),
+                            aria_haspopup: "listbox",
+                            aria_expanded: sort_menu_open(),
+                            onclick: move |_| sort_menu_open.toggle(),
+                            "{sort_label}"
+                            span { class: "pools-sort-indicator", aria_hidden: "true",
+                                {chevron_down(16)}
+                            }
+                        }
+                        if sort_menu_open() {
+                            div { class: "pools-sort-popup", role: "listbox",
+                                for (value, label) in sort_items {
+                                    button {
+                                        r#type: "button",
+                                        role: "option",
+                                        class: "pools-sort-option",
+                                        aria_selected: value.as_str() == sort_value,
+                                        onclick: move |_| {
+                                            sort.call(value.clone());
+                                            sort_menu_open.set(false);
+                                        },
+                                        "{label}"
+                                    }
+                                }
+                            }
                         }
                     }
                 },
                 primary_actions: rsx! { AddPoolButton {} },
             }
+        }
         }
     }
 }
@@ -213,6 +260,26 @@ pub(crate) fn table_url_state(page_size: usize) -> TableUrlState {
         id: "name".to_string(),
         desc: false,
     }])
+}
+
+/// Chakra's `ChevronDownIcon` (`components/icons.js`), the `Select` indicator.
+fn chevron_down(size: u32) -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "m6 9 6 6 6-6" }
+        }
+    }
 }
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
