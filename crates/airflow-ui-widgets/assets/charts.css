@@ -1,0 +1,261 @@
+/*
+ * SVG charts — ports of the Chart.js surfaces.
+ * Chart.js legend/axis typography is 12/16 at `fg.muted`; the annotation line is
+ * grey and dashed, and dark mode comes from the `.dark` token scope.
+ */
+
+.airflow-chart {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.airflow-chart__title {
+  margin: 0;
+  padding-bottom: 8px;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.25rem;
+  text-align: center;
+}
+
+.airflow-chart__svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.airflow-chart__grid-line {
+  stroke: var(--chakra-colors-border);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.airflow-chart__axis-label {
+  fill: var(--chakra-colors-fg-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.airflow-chart__axis-label--muted {
+  opacity: 0.8;
+}
+
+.airflow-chart__axis-title {
+  fill: var(--chakra-colors-fg-muted);
+  font-size: 12px;
+}
+
+.airflow-chart__annotation {
+  stroke: var(--chakra-colors-gray-500);
+  stroke-width: 1;
+  stroke-dasharray: 6 4;
+}
+
+.airflow-loop-history__cap {
+  stroke-dasharray: 4 4;
+}
+
+.airflow-chart__annotation-label {
+  fill: var(--chakra-colors-fg-muted);
+  font-size: 11px;
+}
+
+.airflow-chart__bar,
+.airflow-chart__bar a {
+  cursor: pointer;
+}
+
+.airflow-chart__bar:hover rect {
+  opacity: 0.85;
+}
+
+.airflow-chart__bar-end-label {
+  fill: var(--chakra-colors-fg-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.airflow-chart__empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.airflow-chart__legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  height: 24px;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.airflow-chart__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.airflow-chart__legend-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+/* TrendCountChart: green when quiet, red when the range has events. The
+ * palette tokens differ by mode, matching `useToken("colors", ["green.100"...])`. */
+.airflow-trend-chart {
+  flex-shrink: 0;
+}
+
+.airflow-trend-chart--ok .airflow-trend-chart__area {
+  fill: var(--chakra-colors-green-100);
+}
+
+.airflow-trend-chart--ok .airflow-trend-chart__line {
+  stroke: var(--chakra-colors-green-500);
+}
+
+.airflow-trend-chart--alert .airflow-trend-chart__area {
+  fill: var(--chakra-colors-red-100);
+}
+
+.airflow-trend-chart--alert .airflow-trend-chart__line {
+  stroke: var(--chakra-colors-red-500);
+}
+
+.dark .airflow-trend-chart--ok .airflow-trend-chart__area {
+  fill: var(--chakra-colors-green-800);
+}
+
+.dark .airflow-trend-chart--ok .airflow-trend-chart__line {
+  stroke: var(--chakra-colors-green-400);
+}
+
+.dark .airflow-trend-chart--alert .airflow-trend-chart__area {
+  fill: var(--chakra-colors-red-800);
+}
+
+.dark .airflow-trend-chart--alert .airflow-trend-chart__line {
+  stroke: var(--chakra-colors-red-400);
+}
+
+.airflow-trend-chart__area {
+  stroke: none;
+}
+
+.airflow-trend-chart__line {
+  fill: none;
+  stroke-width: 2;
+}
+
+/* LoopHistoryChart card: Chakra borderWidth 1, radius 4, padding 4, flex
+ * 1 1 400px with a 320px floor and 900px ceiling. */
+.airflow-loop-history {
+  flex: 1 1 400px;
+  min-width: 320px;
+  max-width: 900px;
+  padding: 16px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: 4px;
+}
+
+.airflow-loop-history__title {
+  text-align: start;
+  margin-bottom: 8px;
+}
+
+.airflow-loop-history__stats {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 12px;
+}
+
+.airflow-loop-history__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.airflow-loop-history__stat-label {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.airflow-loop-history__stat-value {
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-semibold);
+}
+
+/* PoolBar: 20px rounded track over a secondary stats row. */
+.airflow-pool-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.airflow-pool-bar__track {
+  display: flex;
+  width: 100%;
+  height: 20px;
+  overflow: hidden;
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-pool-bar__segment {
+  display: flex;
+  min-width: 0;
+  height: 100%;
+  text-decoration: none;
+}
+
+.airflow-pool-bar__slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  padding-inline: 4px;
+  overflow: hidden;
+}
+
+.airflow-pool-bar__slot .airflow-tooltip-root,
+.airflow-pool-bar__slot .airflow-tooltip-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.airflow-pool-bar__count {
+  overflow: hidden;
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-bold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.airflow-pool-bar__info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.airflow-pool-bar__info-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+}

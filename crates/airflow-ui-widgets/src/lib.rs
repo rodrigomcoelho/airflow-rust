@@ -38,6 +38,10 @@
 //! Server functions should use [`graph::layout_cached`], keyed by structure,
 //! open groups, direction and DAG version.
 //!
+//! `gantt` is FND-12: the run timeline from `layouts/Details/Gantt`, with the
+//! row geometry and scroll contract shared with the Grid. `charts` is FND-15:
+//! SVG ports of the four Chart.js surfaces plus the pool usage bar.
+//!
 //! `logs` is FND-13: the task-instance log viewer: ANSI parsing, structured
 //! JSON logs, `::group::` folding, level/source filters, search, wrap, and the
 //! header/content widgets. It ports
@@ -52,7 +56,11 @@
 //! Both export their stylesheet (`code::CODE_CSS`, `markdown::MARKDOWN_CSS`);
 //! the shell includes each once.
 
+mod i18n;
+
+pub mod charts;
 pub mod code;
+pub mod gantt;
 pub mod graph;
 pub mod grid;
 pub mod logs;
