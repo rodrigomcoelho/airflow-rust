@@ -49,6 +49,7 @@ pub mod client;
 pub mod config;
 pub mod error;
 pub mod example;
+pub mod grid;
 pub mod hooks;
 pub mod key;
 pub mod operations;

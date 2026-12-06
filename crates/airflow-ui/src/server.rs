@@ -7,9 +7,21 @@
 use std::path::PathBuf;
 
 use dioxus::prelude::*;
-use dioxus::server::{DioxusRouterExt, ServeConfig, axum};
+use dioxus::server::axum;
+use dioxus::server::axum::body::{Body, Bytes};
+use dioxus::server::axum::extract::{Path, RawQuery};
+use dioxus::server::axum::http::{HeaderMap, StatusCode, header};
+use dioxus::server::axum::response::{IntoResponse, Response};
+use dioxus::server::{DioxusRouterExt, ServeConfig};
 
 use crate::App;
+
+/// The NDJSON route for the grid TI summaries (`routes/ui/grid.py:520-624`).
+///
+/// It stays a raw axum route instead of a server function because the reference UI reads one
+/// JSON object per line and paints columns as they arrive (MAP open question 7). The endpoint
+/// lives under the `/ui/api/` BFF namespace of ADR-116; the React fallback keeps `/ui/grid/...`.
+pub const GRID_TI_SUMMARIES_PATH: &str = "/ui/api/grid/ti_summaries/{dag_id}";
 
 /// The Dioxus router: server functions and the SSR/hydration render handler, with no static
 /// assets. The front door serves [`assets_dir`] itself under `/static/rust-ui/`.
@@ -18,6 +30,10 @@ use crate::App;
 /// server functions see the same verified principal and an expired cookie is cleared on either.
 pub fn router() -> axum::Router {
     axum::Router::new()
+        .route(
+            GRID_TI_SUMMARIES_PATH,
+            axum::routing::get(grid_ti_summaries),
+        )
         .serve_api_application(ServeConfig::new(), App)
         .layer(axum::middleware::from_fn(
             crate::data::middleware::refresh_jwt,
@@ -35,14 +51,18 @@ pub fn assets_dir() -> Option<PathBuf> {
     public.is_dir().then_some(public)
 }
 
-/// Whether `method path` is a registered server function. The dispatcher uses this instead of
-/// forwarding every `/ui/api/*` request: the SSR fallback would otherwise answer an unknown
-/// server-function path with the app shell and a 200.
+/// Whether `method path` is a registered server function or one of the raw UI routes that live
+/// in the same `/ui/api/` namespace. The dispatcher uses this instead of forwarding every
+/// `/ui/api/*` request: the SSR fallback would otherwise answer an unknown server-function path
+/// with the app shell and a 200.
 ///
 /// The path is the registered Axum pattern: a literal, a `{param}` segment, or a `{*rest}`
 /// catch-all. `ServerFunction::path()` returns the pattern, so a request with a path parameter
 /// must be matched segment-wise instead of by string equality.
 pub fn is_server_fn(method: &axum::http::Method, path: &str) -> bool {
+    if method == axum::http::Method::GET && path_matches(GRID_TI_SUMMARIES_PATH, path) {
+        return true;
+    }
     dioxus::server::ServerFunction::collect()
         .iter()
         .any(|function| function.method() == *method && path_matches(function.path(), path))
@@ -66,6 +86,113 @@ fn path_matches(pattern: &str, path: &str) -> bool {
             (Some(segment), Some(rest)) if segment == rest => {}
             _ => return false,
         }
+    }
+}
+
+/// A FastAPI-shaped `{"detail": ...}` error for the raw grid route.
+fn grid_error(status: StatusCode, detail: &str) -> Response {
+    let detail = serde_json::to_string(detail).unwrap_or_else(|_| "\"\"".to_string());
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json")],
+        format!(r#"{{"detail":{detail}}}"#),
+    )
+        .into_response()
+}
+
+/// The permission the reference UI API applies to a Dag read (`is_authorized_dag`): the FAB
+/// `DAGs` read or a `DAG:{dag_id}` grant. The raw route does not go through `FullstackContext`,
+/// so it verifies the same cookie/Bearer token directly.
+async fn authorize_grid_reader(headers: &HeaderMap, dag_id: &str) -> Result<(), Response> {
+    use airflow_fab::authorize::{Entity, Permissions, authorize_dag};
+
+    let unauthorized = || grid_error(StatusCode::UNAUTHORIZED, "Not authenticated");
+    let Some(token) = crate::data::auth::token_from_headers(headers) else {
+        return Err(unauthorized());
+    };
+    let claims = airflow_auth::verify(&token).map_err(|_| unauthorized())?;
+    if let Some(jti) = claims.jti.as_deref()
+        && airflow_db::revoked(jti).await.unwrap_or(true)
+    {
+        return Err(unauthorized());
+    }
+    let user = claims.sub.as_deref().ok_or_else(unauthorized)?;
+    let permissions = Permissions::load(user)
+        .await
+        .map_err(|_| grid_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))?;
+    if !authorize_dag(&permissions, "GET", Some(dag_id), Entity::None) {
+        return Err(grid_error(StatusCode::FORBIDDEN, "Forbidden"));
+    }
+    Ok(())
+}
+
+/// `GET /ui/api/grid/ti_summaries/{dag_id}?run_ids=...`: one `GridTISummaries` JSON object per
+/// run, newline-terminated, in the requested order (`useGridTISummaries.ts:88-118`).
+async fn grid_ti_summaries(
+    headers: HeaderMap,
+    Path(dag_id): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if let Err(response) = authorize_grid_reader(&headers, &dag_id).await {
+        return response;
+    }
+    let run_ids: Vec<String> =
+        form_urlencoded::parse(query.as_deref().unwrap_or_default().as_bytes())
+            .filter(|(key, _)| key.as_ref() == "run_ids")
+            .map(|(_, value)| value.into_owned())
+            .collect();
+    let Some(pool) = airflow_db::pool().await else {
+        return grid_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+    };
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Bytes>(4);
+    tokio::spawn(async move {
+        for run_id in run_ids {
+            match airflow_api_core::ui::grid::grid_ti_summaries_for_run(pool, &dag_id, &run_id)
+                .await
+            {
+                Ok(Some(summary)) => {
+                    if sender
+                        .send(Bytes::from(summary.to_ndjson_line()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(None) => {}
+                // The response is already 200; a failing run ends the stream like the reference
+                // reader's rejected fetch, leaving the columns received so far on screen.
+                Err(_) => break,
+            }
+        }
+    });
+    let mut response = Response::new(Body::from_stream(NdjsonStream(receiver)));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        "application/x-ndjson".parse().expect("static header value"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        "no-store".parse().expect("static header value"),
+    );
+    response.headers_mut().insert(
+        header::VARY,
+        "Accept-Encoding".parse().expect("static header value"),
+    );
+    response
+}
+
+/// The body half of the NDJSON stream; the spawned task writes one line per run.
+struct NdjsonStream(tokio::sync::mpsc::Receiver<Bytes>);
+
+impl futures_core::Stream for NdjsonStream {
+    type Item = Result<Bytes, std::convert::Infallible>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.get_mut().0.poll_recv(cx).map(|line| line.map(Ok))
     }
 }
 
@@ -163,6 +290,24 @@ mod tests {
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/health"));
         assert!(!is_server_fn(&axum::http::Method::GET, "/ui/api/nope"));
         assert!(!is_server_fn(&axum::http::Method::POST, "/ui/api/health"));
+        // The raw NDJSON route shares the namespace but is GET-only.
+        assert!(is_server_fn(
+            &axum::http::Method::GET,
+            "/ui/api/grid/ti_summaries/canary"
+        ));
+        assert!(!is_server_fn(
+            &axum::http::Method::POST,
+            "/ui/api/grid/ti_summaries/canary"
+        ));
+    }
+
+    #[tokio::test]
+    async fn grid_ti_summaries_answers_401_without_a_principal() {
+        let (status, content_type, body) =
+            get("/ui/api/grid/ti_summaries/canary?run_ids=manual__1").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(content_type.starts_with("application/json"));
+        assert!(body.contains("Not authenticated"), "{body}");
     }
 
     #[tokio::test]
