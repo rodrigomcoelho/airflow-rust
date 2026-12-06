@@ -423,7 +423,6 @@ pub fn DataTable(
                 th {
                     class: "airflow-table-header-cell",
                     scope: "col",
-                    "data-testid": format!("table-header-{}", column.id),
                     {header}
                 }
             });
@@ -458,7 +457,6 @@ pub fn DataTable(
             th {
                 class: "airflow-table-header-cell",
                 scope: "col",
-                "data-testid": format!("table-header-{}", column.id),
                 button {
                     r#type: "button",
                     class: format!("airflow-button airflow-button--plain airflow-button--sm airflow-table-sort{sorted_class}"),
