@@ -372,7 +372,11 @@ mod tests {
         });
         assert!(html.contains("ui_parity_greeting"), "{html}");
         assert!(html.contains("Is Encrypted"), "{html}");
-        assert!(html.contains("table-header-key"), "{html}");
+        assert!(html.contains(r#"data-testid="table-cell-key""#), "{html}");
+        assert!(
+            html.contains(r#"data-testid="table-cell-select""#),
+            "{html}"
+        );
         assert!(
             html.contains(r#"data-testid="table-cell-actions""#),
             "{html}"

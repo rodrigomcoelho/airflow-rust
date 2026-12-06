@@ -423,7 +423,6 @@ pub fn DataTable(
                 th {
                     class: "airflow-table-header-cell",
                     scope: "col",
-                    "data-testid": format!("table-header-{}", column.id),
                     {header}
                 }
             });
@@ -458,7 +457,6 @@ pub fn DataTable(
             th {
                 class: "airflow-table-header-cell",
                 scope: "col",
-                "data-testid": format!("table-header-{}", column.id),
                 button {
                     r#type: "button",
                     class: format!("airflow-button airflow-button--plain airflow-button--sm airflow-table-sort{sorted_class}"),
@@ -500,7 +498,7 @@ pub fn DataTable(
             let mut cells: Vec<Element> = Vec::new();
             if selectable {
                 cells.push(rsx! {
-                    td { class: "airflow-table-select",
+                    td { class: "airflow-table-select", "data-testid": "table-cell-select",
                         span { class: "airflow-skeleton", "data-testid": "skeleton", style: "height:16px;width:10px" }
                     }
                 });
@@ -538,7 +536,7 @@ pub fn DataTable(
                 let selected_for_row = selected.clone();
                 let aria_label = format!("{} {}", labels.select_row, row.id);
                 cells.push(rsx! {
-                    td { class: "airflow-table-select",
+                    td { class: "airflow-table-select", "data-testid": "table-cell-select",
                         {table_checkbox(
                             selected.contains(&row.id),
                             false,
