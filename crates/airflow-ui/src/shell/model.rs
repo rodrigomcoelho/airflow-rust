@@ -2,15 +2,17 @@
 //!
 //! Upstream reads `/ui/auth/menus`, `/ui/auth/me`, `/api/v2/version`, `/ui/plugins` and
 //! `/ui/config` through the query cache (`layouts/Nav/Nav.tsx:126-146`,
-//! `layouts/BaseLayout.tsx:36-44`). The data layer (FND-04) will provide a [`ShellData`] from
-//! those endpoints; until then [`ShellData::default`] authorizes every standard menu so the shell
-//! looks like an admin deployment, and the providers can be replaced without touching the markup.
+//! `layouts/BaseLayout.tsx:36-44`). `data::server_fns::shell` provides the nav subset natively
+//! (menus, extra security items, principal, swagger flag); the remaining fields are the
+//! FND-04/FND-05 contract. [`ShellData::default`] authorizes every standard menu so tests and an
+//! unauthenticated render keep the admin shape.
 //!
 //! Every label is translated with `airflow-ui-i18n`; the link tables copy the upstream arrays in
 //! `BrowseButton.tsx:49-87`, `AdminButton.tsx:49-80`, `DocsButton.tsx:34-50`,
 //! `SecurityButton.tsx:38-70` and `PluginMenus.tsx:28-88`.
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
 use airflow_ui_i18n::I18n;
 
@@ -36,14 +38,14 @@ pub const MENU_ITEMS: &[&str] = &[
 ];
 
 /// One entry of `authLinks.extra_menu_items` (`ExtraMenuItem` in `types.gen.ts`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtraMenuItem {
     pub text: String,
     pub href: String,
 }
 
 /// `currentUser` from `GET /ui/auth/me`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CurrentUser {
     pub id: i64,
     pub username: String,
@@ -55,7 +57,7 @@ pub struct CurrentUser {
 ///
 /// `href` is present for external views; internal plugin apps route through `url_route`.
 /// Source: `openapi-gen/requests/types.gen.ts:1622-1633` and `:2076-2087`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NavItem {
     pub name: String,
     pub href: Option<String>,
@@ -89,7 +91,7 @@ impl NavItem {
 }
 
 /// Everything the shell renders before pages load their own queries.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShellData {
     /// `/api/v2/version.version`, shown under Docs (`DocsButton.tsx:66-87`).
     pub version: Option<String>,
@@ -111,7 +113,8 @@ pub struct ShellData {
     /// Plugin-contributed locales listed by `/static/i18n/languages.json`
     /// (`LanguageSelector.tsx:33-46`).
     pub extra_languages: Vec<String>,
-    /// Fixture clock (ADR-122); `None` uses the wall clock.
+    /// Fixture clock (ADR-122); `None` uses the wall clock. Client-side payloads carry no clock.
+    #[serde(skip)]
     pub clock: Option<DateTime<Utc>>,
 }
 

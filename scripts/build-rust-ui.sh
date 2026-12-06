@@ -25,16 +25,24 @@ dx build --release --platform web
 }
 
 # Both quote styles appear across dx versions; rewrite only the root-relative prefix. dx emits
-# `/./assets/...` (empty base path) and older versions `/assets/...`.
-sed -i.bak \
-  -e 's#"/\./#"/static/rust-ui/#g' -e "s#'/\./#'/static/rust-ui/#g" \
-  -e 's#"/assets/#"/static/rust-ui/assets/#g' -e "s#'/assets/#'/static/rust-ui/assets/#g" \
-  "$PUBLIC/index.html"
-rm -f "$PUBLIC/index.html.bak"
+# `/./assets/...` (empty base path) and older versions `/assets/...`. The wasm URL is embedded in
+# the generated JS as well, not only in index.html, so rewrite every JS bundle too.
+rewrite() {
+  sed -i.bak \
+    -e 's#"/\./#"/static/rust-ui/#g' -e "s#'/\./#'/static/rust-ui/#g" \
+    -e 's#"/assets/#"/static/rust-ui/assets/#g' -e "s#'/assets/#'/static/rust-ui/assets/#g" \
+    "$1"
+  rm -f "$1.bak"
+}
 
-if grep -qE '"(/\./|/assets/)' "$PUBLIC/index.html"; then
-  echo "airflow-ui: the index still points at a root asset path:" >&2
-  grep -nE '"(/\./|/assets/)' "$PUBLIC/index.html" >&2
+rewrite "$PUBLIC/index.html"
+find "$PUBLIC" -name '*.js' -type f -print0 | while IFS= read -r -d '' file; do
+  rewrite "$file"
+done
+
+if grep -rIqE "(\"|')/(\./|assets/)" "$PUBLIC"; then
+  echo "airflow-ui: the build still points at a root asset path:" >&2
+  grep -rInE "(\"|')/(\./|assets/)" "$PUBLIC" | head -20 >&2
   exit 1
 fi
 grep -q '/static/rust-ui/' "$PUBLIC/index.html" || {

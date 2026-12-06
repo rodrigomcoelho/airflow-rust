@@ -53,7 +53,13 @@ fi
 bash "$HERE/scripts/stack-up.sh"
 
 if [ "$MODE" = "react" ]; then
-  ui_parity_playwright test tests/react-baseline.spec.ts "${PLAYWRIGHT_ARGS[@]}"
+  if [ "${#PLAYWRIGHT_ARGS[@]}" -eq 0 ]; then
+    ui_parity_playwright test tests/react-baseline.spec.ts
+  else
+    ui_parity_playwright test tests/react-baseline.spec.ts "${PLAYWRIGHT_ARGS[@]}"
+  fi
+elif [ "${#PLAYWRIGHT_ARGS[@]}" -eq 0 ]; then
+  ui_parity_playwright test
 else
   ui_parity_playwright test "${PLAYWRIGHT_ARGS[@]}"
 fi

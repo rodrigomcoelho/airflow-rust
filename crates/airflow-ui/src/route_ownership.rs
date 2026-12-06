@@ -1,15 +1,14 @@
 //! Which URL prefixes the front door sends to the Dioxus router instead of the React SPA.
 //!
-//! The manifest starts empty: no route is owned by the Dioxus UI yet, so `rust` mode is
-//! effectively the React UI plus the Dioxus asset and server-function namespaces. A route
-//! family is added here only when every navigable tab of the family is ported, because a
-//! Dioxus shell cannot host a React tab in the same panel; an unported tab would otherwise
-//! render an empty page instead of falling back.
+//! A route family is added here only when every navigable tab of the family is ported, because a
+//! Dioxus shell cannot host a React tab in the same panel; an unported tab would otherwise render
+//! an empty page instead of falling back. `/pools` is the first owned family (RT-26, ADR-123);
+//! every other URL keeps the React SPA.
 //!
 //! Prefixes are segment-based: `/dags` owns `/dags` and `/dags/<anything>`, never `/dagsx`.
 
-/// URL prefixes owned by the Dioxus UI. Empty by design for the spine foundation.
-pub const OWNED_PREFIXES: &[&str] = &[];
+/// URL prefixes owned by the Dioxus UI.
+pub const OWNED_PREFIXES: &[&str] = &["/pools"];
 
 /// Whether `path` belongs to one of `prefixes`, matching whole path segments only.
 ///
@@ -37,13 +36,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manifest_starts_empty() {
-        // Delete this test the day the first route family is owned; the empty manifest is the
-        // foundation contract, not a permanent one.
-        assert!(OWNED_PREFIXES.is_empty());
+    fn only_pools_is_owned() {
+        assert!(owned("/pools"));
+        assert!(owned("/pools/"));
         assert!(!owned("/"));
         assert!(!owned("/home"));
         assert!(!owned("/dags/canary"));
+        assert!(!owned("/variables"));
+        assert!(!owned("/poolsx"));
     }
 
     #[test]

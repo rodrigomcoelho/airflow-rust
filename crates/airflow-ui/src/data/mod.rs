@@ -22,8 +22,8 @@
 //!
 //! ```text
 //! let pools = use_query(
-//!     pool_list_key(),
-//!     || async { server_fns::pools().await.map_err(QueryError::from) },
+//!     pool_list_key(&QueryParams::new()),
+//!     || async { server_fns::pools(None).await.map_err(QueryError::from) },
 //!     QueryOptions::default(),
 //! )?;
 //!

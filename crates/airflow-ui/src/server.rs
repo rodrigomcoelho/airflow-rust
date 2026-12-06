@@ -137,6 +137,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssr_renders_the_pools_page_with_its_data_shell() {
+        let (status, content_type, body) = get("/pools").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"));
+        assert!(body.contains("Pools"), "{body}");
+        assert!(
+            body.contains(r#"data-testid="data-table-header""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"class="pools-page""#), "{body}");
+        assert!(body.contains(r#"class="airflow-data-table""#), "{body}");
+        assert!(body.contains(r#"data-testid="card-no-rows""#), "{body}");
+        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
+        // The page title composes the instance name like `useDocumentTitleProvider`.
+        assert!(
+            body.contains("<title>Pools - Airflow</title>") || body.contains("Pools - Airflow")
+        );
+        // Without a token both server functions answer 401; the page still renders its shell.
+        assert!(body.contains("401"), "{body}");
+    }
+
+    #[tokio::test]
     async fn unknown_server_functions_are_not_registered() {
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/health"));
         assert!(!is_server_fn(&axum::http::Method::GET, "/ui/api/nope"));
@@ -153,7 +175,9 @@ mod tests {
             "/ui/api/variables"
         ));
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/config"));
+        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/shell"));
         // A method a path does not register stays unmatched.
+        assert!(is_server_fn(&axum::http::Method::PATCH, "/ui/api/pools"));
         assert!(!is_server_fn(&axum::http::Method::PUT, "/ui/api/pools"));
         assert!(!is_server_fn(
             &axum::http::Method::GET,
