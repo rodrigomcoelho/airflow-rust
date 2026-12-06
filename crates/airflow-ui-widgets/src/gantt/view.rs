@@ -499,7 +499,7 @@ fn tooltip_content(
         .map(|end| (format!("{}: ", locale.t("common", "endDate")), end.clone()));
     rsx! {
         div { class: "airflow-gantt__tooltip",
-            div { class: "airflow-gantt__tooltip-title", "{task_id}" }
+            div { "{task_id}" }
             div { "{state}" }
             if let Some(iteration) = iteration {
                 div { "{iteration}" }

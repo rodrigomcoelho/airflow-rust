@@ -190,10 +190,6 @@ button.airflow-gantt__bar-link {
   text-align: start;
 }
 
-.airflow-gantt__tooltip-title {
-  font-weight: var(--chakra-font-weights-bold);
-}
-
 .airflow-gantt__tooltip time {
   font-variant-numeric: tabular-nums;
 }
