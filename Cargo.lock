@@ -427,6 +427,7 @@ dependencies = [
  "dioxus",
  "dioxus-ssr",
  "elk-layout",
+ "gloo-timers",
  "katex-rs",
  "merman",
  "serde",
