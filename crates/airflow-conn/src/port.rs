@@ -301,7 +301,7 @@ pub struct ConnectionListParams {
     /// `limit`; `None` keeps `[api] fallback_page_limit` (clamped by `[api] maximum_page_limit`).
     pub limit: Option<i64>,
     pub offset: i64,
-    /// Repeated `order_by` terms; `-` is descending. Defaults to `connection_id` ascending.
+    /// Repeated `order_by` terms; `-` is descending. Defaults to the primary key (`id`).
     pub order_by: Vec<String>,
     /// `connection_id_pattern`: case-insensitive substring match on the id.
     pub connection_id_pattern: Option<String>,
@@ -1133,10 +1133,9 @@ fn connection_order(params: &ConnectionListParams) -> String {
             )
         })
         .collect();
-    if terms.is_empty() {
-        terms.push("conn_id asc".to_string());
+    if !terms.iter().any(|term| term.starts_with("id ")) {
+        terms.push("id asc".to_string());
     }
-    terms.push("id asc".to_string());
     terms.join(", ")
 }
 
@@ -1679,7 +1678,7 @@ mod tests {
     #[test]
     fn connection_order_maps_the_ui_names_and_appends_the_primary_key() {
         let mut params = ConnectionListParams::default();
-        assert_eq!(connection_order(&params), "conn_id asc, id asc");
+        assert_eq!(connection_order(&params), "id asc");
 
         params.order_by = vec!["-connection_id".to_string(), "port".to_string()];
         assert_eq!(connection_order(&params), "conn_id desc, port asc, id asc");

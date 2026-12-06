@@ -234,7 +234,6 @@ pub(crate) fn ConnectionsPage() -> Element {
     let selected_count = selected_now.len();
     let selected_label = shell.t("admin", "deleteActions.selected");
     let delete_tooltip = shell.t("admin", "deleteActions.tooltip");
-    let close_label = shell.t("common", "modal.cancel");
     let meta_error_title = shell.t("admin", "connections.typeMeta.error");
 
     rsx! {
@@ -291,7 +290,6 @@ pub(crate) fn ConnectionsPage() -> Element {
                         }
                     }
                     ActionBarCloseTrigger {
-                        label: close_label,
                         on_close: move |_| selected.set(Vec::new()),
                     }
                 }
