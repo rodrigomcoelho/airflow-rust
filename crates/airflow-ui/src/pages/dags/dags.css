@@ -572,7 +572,7 @@ body {
   color: var(--chakra-colors-red-fg);
 }
 
-.dags-recent-run {
+.dags-page a.dags-recent-run {
   color: var(--chakra-colors-fg);
 }
 
