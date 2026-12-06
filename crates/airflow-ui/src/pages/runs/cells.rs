@@ -60,9 +60,9 @@ pub(crate) fn run_type_cell(shell: &ShellContext, run_type: &str) -> Element {
     let parsed = airflow_ui_kit::RunType::from_api(run_type);
     let label = shell.t("common", &format!("runTypes.{run_type}"));
     rsx! {
-        span { class: "runs-run-type",
+        div { class: "runs-run-type",
             RunTypeIcon { run_type: parsed }
-            span { "{label}" }
+            p { class: "runs-text", "{label}" }
         }
     }
 }
