@@ -38,6 +38,12 @@
 //! row geometry and scroll contract shared with the Grid. `charts` is FND-15:
 //! SVG ports of the four Chart.js surfaces plus the pool usage bar.
 //!
+//! `logs` is FND-13: the task-instance log viewer: ANSI parsing, structured
+//! JSON logs, `::group::` folding, level/source filters, search, wrap, and the
+//! header/content widgets. It ports
+//! `airflow-core/src/airflow/ui/src/pages/TaskInstance/Logs` from Apache
+//! Airflow 3.4.0.
+//!
 //! `code` is FND-14: [`code::CodeView`] is the read-only Monaco replacement
 //! (syntect highlighting, line numbers, wrap, copy) and [`code::CodeDiffView`]
 //! is the side-by-side DAG version diff. `markdown` is FND-16:
@@ -52,4 +58,5 @@ pub mod charts;
 pub mod code;
 pub mod gantt;
 pub mod graph;
+pub mod logs;
 pub mod markdown;

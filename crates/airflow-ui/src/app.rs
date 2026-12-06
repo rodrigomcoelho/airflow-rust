@@ -7,6 +7,7 @@
 use dioxus::prelude::*;
 
 use crate::data::QueryClient;
+use crate::plugins::{PluginCatalogProvider, PluginHostStyles};
 use crate::routes::Route;
 use crate::shell;
 
@@ -21,6 +22,9 @@ pub fn App() -> Element {
     use_context_provider(QueryClient::new);
     let _ = shell::provide_shell(shell::bootstrap());
     rsx! {
-        Router::<Route> {}
+        PluginCatalogProvider {
+            PluginHostStyles {}
+            Router::<Route> {}
+        }
     }
 }

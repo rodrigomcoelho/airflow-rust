@@ -1,0 +1,136 @@
+{
+  "plugins": [
+    {
+      "name": "plugin_fixture",
+      "team_name": null,
+      "macros": [],
+      "flask_blueprints": [],
+      "fastapi_apps": [
+        {
+          "app": "fastapi.applications.FastAPI",
+          "url_prefix": "/plugin-fixture",
+          "name": "Plugin fixture"
+        }
+      ],
+      "fastapi_root_middlewares": [],
+      "external_views": [
+        {
+          "name": "Fixture Embedded",
+          "href": "/plugin-fixture/embed?dag={DAG_ID}&run={RUN_ID}&task={TASK_ID}",
+          "url_route": "fixture-embedded",
+          "destination": "nav",
+          "category": "fixture",
+          "icon": "/plugin-fixture/icon.svg"
+        },
+        {
+          "name": "Fixture Run Embed",
+          "href": "/plugin-fixture/embed?dag={DAG_ID}&run={RUN_ID}",
+          "url_route": "fixture-run-embed",
+          "destination": "dag_run",
+          "applies_to": {
+            "state": ["failed"]
+          }
+        },
+        {
+          "name": "Fixture External Link",
+          "href": "https://example.com/airflow-plugin",
+          "destination": "nav",
+          "category": "fixture"
+        }
+      ],
+      "react_apps": [
+        {
+          "name": "Fixture Base",
+          "bundle_url": "/plugin-fixture/bundle.js",
+          "destination": "base"
+        },
+        {
+          "name": "Fixture Dashboard",
+          "bundle_url": "/plugin-fixture/bundle.js",
+          "destination": "dashboard"
+        },
+        {
+          "name": "Fixture Dag Overview",
+          "bundle_url": "/plugin-fixture/bundle.js",
+          "destination": "dag_overview",
+          "applies_to": {
+            "dag.tags.name": ["fixture"]
+          }
+        },
+        {
+          "name": "Fixture Task Overview",
+          "bundle_url": "/plugin-fixture/bundle.js",
+          "destination": "task_overview",
+          "applies_to": {
+            "dag.tags.name": ["fixture"]
+          }
+        },
+        {
+          "name": "Fixture React Page",
+          "bundle_url": "/plugin-fixture/bundle.js",
+          "url_route": "fixture-react-page",
+          "destination": "nav",
+          "category": "fixture"
+        },
+        {
+          "name": "Fixture Run Tab",
+          "bundle_url": "/plugin-fixture/bundle.js",
+          "url_route": "fixture-run-tab",
+          "destination": "dag_run"
+        }
+      ],
+      "ui_actions": [
+        {
+          "name": "Fixture Dag Link",
+          "action_type": "link",
+          "destination": "dag",
+          "href": "/dags/{DAG_ID}?fixture=1"
+        },
+        {
+          "name": "Fixture Run Link",
+          "action_type": "link",
+          "destination": "dag_run",
+          "href": "https://example.com/runs/{RUN_ID}",
+          "applies_to": {
+            "state": ["failed"]
+          }
+        },
+        {
+          "name": "Fixture Task Link",
+          "action_type": "link",
+          "destination": "task_instance",
+          "href": "/plugin-fixture/embed?dag={DAG_ID}&run={RUN_ID}&task={TASK_ID}&map={MAP_INDEX}&region={REGION_ID}"
+        },
+        {
+          "name": "HITL Review",
+          "action_type": "react",
+          "destination": "task_instance",
+          "bundle_url": "/plugin-fixture/bundle.js",
+          "applies_to": {
+            "state": ["failed", "up_for_retry"]
+          }
+        }
+      ],
+      "appbuilder_views": [
+        {
+          "name": "Fixture FAB View",
+          "category": "Fixture",
+          "view": "plugin_fixture.FixtureFabView"
+        }
+      ],
+      "appbuilder_menu_items": [
+        {
+          "name": "Fixture FAB Menu",
+          "href": "/plugin-fixture/",
+          "category": "Fixture"
+        }
+      ],
+      "global_operator_extra_links": [],
+      "operator_extra_links": [],
+      "source": "plugins/plugin_fixture.py",
+      "listeners": [],
+      "timetables": []
+    }
+  ],
+  "total_entries": 1
+}
