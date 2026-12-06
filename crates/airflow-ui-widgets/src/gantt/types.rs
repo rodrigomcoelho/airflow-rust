@@ -298,6 +298,13 @@ pub fn transform_gantt_data(
         .iter()
         .map(|summary| (summary.task_id.as_str(), summary))
         .collect::<std::collections::HashMap<_, _>>();
+    let mut tries_by_task = std::collections::HashMap::<&str, Vec<&GanttTry>>::new();
+    for try_row in tries {
+        tries_by_task
+            .entry(try_row.task_id.as_str())
+            .or_default()
+            .push(try_row);
+    }
 
     let mut items = Vec::new();
     for row in rows {
@@ -327,14 +334,11 @@ pub fn transform_gantt_data(
             continue;
         }
 
-        let mut row_tries = tries
-            .iter()
-            .filter(|try_row| try_row.task_id == row.id)
-            .collect::<Vec<_>>();
-        row_tries.sort_by_key(|try_row| try_row.try_number);
-
-        for try_row in row_tries {
-            items.extend(transform_try(try_row, now_ms));
+        if let Some(row_tries) = tries_by_task.get_mut(row.id.as_str()) {
+            row_tries.sort_by_key(|try_row| try_row.try_number);
+            for try_row in row_tries.iter() {
+                items.extend(transform_try(try_row, now_ms));
+            }
         }
     }
     items

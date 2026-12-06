@@ -66,11 +66,13 @@ impl DurationEntry {
         let Some(start) = self.start_date.as_deref().and_then(timestamp_ms) else {
             return 0.0;
         };
-        let end = self
-            .end_date
-            .as_deref()
-            .and_then(timestamp_ms)
-            .unwrap_or(now);
+        let end = match self.end_date.as_deref() {
+            None => now,
+            Some(value) => match timestamp_ms(value) {
+                Some(end) => end,
+                None => return 0.0,
+            },
+        };
         (end - start).max(0) as f64 / 1000.0
     }
 }
@@ -363,6 +365,17 @@ mod tests {
         entry.end_date = None;
         let start_ms = 1_710_410_400_000;
         assert_eq!(entry.run_seconds(start_ms + 90_000), 90.0);
+    }
+
+    #[test]
+    fn an_invalid_end_has_no_run_duration() {
+        let mut entry = entry(
+            "2024-03-14T09:59:00Z",
+            "2024-03-14T10:00:00Z",
+            "2024-03-14T10:05:00Z",
+        );
+        entry.end_date = Some("not-a-date".to_string());
+        assert_eq!(entry.run_seconds(1_710_410_700_000), 0.0);
     }
 
     #[test]
