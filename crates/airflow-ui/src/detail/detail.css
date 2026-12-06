@@ -500,7 +500,8 @@ a.detail-crumb__naming:hover,
 }
 
 .detail-panel__gantt-row { display: flex; align-items: flex-start; gap: 0; max-width: 100%; min-height: 100%; overflow: clip; }
-.detail-gantt-slot { flex: 1; min-width: 240px; }
+.detail-gantt { flex: 1; min-width: 240px; height: 100%; }
+.detail-gantt > .airflow-gantt { height: 100%; }
 
 .detail-popover {
   position: absolute;

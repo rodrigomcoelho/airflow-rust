@@ -8,24 +8,30 @@
 //! on the server), while the graph renders when a structure is passed in. The gallery and the
 //! SSR tests build a static grid instead of going through the network.
 //!
-//! Gantt (FND-12) is not merged yet. Its toggle is present exactly like upstream (run routes only)
-//! and the shared scroll container renders [`GANTT_SLOT`] with a TODO; the grid already takes
-//! `show_gantt` so the split is ready when the timeline lands.
+//! Gantt: the FND-12 timeline is mounted from the Grid structure and the per-task summary span;
+//! the task summary has no per-try timestamps, so scheduled/queued and multiple-try segments are a
+//! documented gap until the `/ui/gantt` endpoint lands.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use airflow_ui_api::QueryKey;
 use airflow_ui_api::dto::grid::{GridNode, GridRun, GridTISummaries};
+use airflow_ui_kit::TaskState;
 use airflow_ui_kit::{
     DateRangeValue, FilterBar, FilterBarLabels, FilterConfig, FilterOption, FilterValue,
     FilterValues,
+};
+use airflow_ui_widgets::gantt::{
+    GANTT_CSS, GanttData, GanttDataItem, GanttGridSummary, GanttScroll, GanttTask, GanttTimeline,
+    GanttTry,
 };
 use airflow_ui_widgets::graph::{
     Direction, GRAPH_CSS, GraphStructure, GraphView, LayoutOptions, compute_layout,
 };
 use airflow_ui_widgets::grid::{
     GRID_CSS, Grid, GridNavigation, GridSelection, VersionIndicatorMode, compute_pagination_state,
+    flatten_nodes,
 };
 use dioxus::prelude::*;
 
@@ -150,7 +156,7 @@ pub fn DetailMainPanel(
     let groups = grid_group_ids(&structure_nodes);
     let mode = navigation_mode(run_id.as_deref(), task_id.as_deref());
     rsx! {
-        style { dangerous_inner_html: "{GRID_CSS}\n{GRAPH_CSS}" }
+        style { dangerous_inner_html: "{GRID_CSS}\n{GRAPH_CSS}\n{GANTT_CSS}" }
         div { class: "detail-panel",
             div {
                 class: "detail-panel__buttons",
@@ -334,20 +340,20 @@ pub fn DetailMainPanel(
                         div { class: "detail-panel__shared-scroll",
                             div { class: "detail-panel__gantt-row",
                                 GridPanel {
-                                    dag_id,
+                                    dag_id: dag_id.clone(),
                                     run_id: run_id.clone(),
-                                    group_id,
-                                    task_id,
+                                    group_id: group_id.clone(),
+                                    task_id: task_id.clone(),
                                     map_index,
                                     limit: effective,
                                     offset,
                                     filters: filters.clone(),
-                                    search_params,
+                                    search_params: search_params.clone(),
                                     version,
-                                    open_group_ids,
-                                    structure: structure_nodes,
+                                    open_group_ids: open_group_ids.clone(),
+                                    structure: structure_nodes.clone(),
                                     navigation_mode: mode,
-                                    language,
+                                    language: language.clone(),
                                     timezone: timezone.clone(),
                                     show_gantt: true,
                                     on_offset_change,
@@ -356,7 +362,19 @@ pub fn DetailMainPanel(
                                     on_select,
                                     on_navigate,
                                 }
-                                div { class: "detail-gantt-slot", "data-testid": "gantt-slot" }
+                                GanttPanel {
+                                    dag_id,
+                                    run_id: run_id.clone().unwrap_or_default(),
+                                    structure: structure_nodes,
+                                    open_group_ids,
+                                    selected_task_id: task_id,
+                                    selected_group_id: group_id,
+                                    timezone,
+                                    language,
+                                    search: search_params,
+                                    no_data: labels.no_graph_data.clone(),
+                                    on_navigate,
+                                }
                             }
                         }
                     },
@@ -976,6 +994,131 @@ fn GridPanel(
                 on_offset_change.call(offset + limit)
             })),
             on_jump_to_latest: Some(on_jump_latest),
+        }
+    }
+}
+
+/// The Gantt timeline (FND-12). The widget is merged; its `/ui/gantt` BFF endpoint is not, so the
+/// rows come from the Grid structure and each task's summary span is one execution bar. Per-try
+/// segments (scheduled/queued/try splits) need that endpoint and stay a documented gap until the
+/// Gantt data unit lands.
+#[component]
+fn GanttPanel(
+    dag_id: String,
+    run_id: String,
+    structure: Vec<GridNode>,
+    #[props(default)] open_group_ids: Vec<String>,
+    #[props(default)] selected_task_id: Option<String>,
+    #[props(default)] selected_group_id: Option<String>,
+    #[props(default = "UTC".to_string())] timezone: String,
+    #[props(default = "en".to_string())] language: String,
+    #[props(default)] search: String,
+    no_data: String,
+    on_navigate: EventHandler<String>,
+) -> Element {
+    let summaries_key = detail::grid_summaries_key(&dag_id, &run_id);
+    let dag_for_summaries = dag_id.clone();
+    let run_for_summaries = run_id.clone();
+    let summaries = use_query(
+        summaries_key,
+        move || {
+            let dag_id = dag_for_summaries.clone();
+            let run_id = run_for_summaries.clone();
+            async move {
+                detail::grid_summaries(dag_id, run_id)
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        QueryOptions {
+            placeholder_data: true,
+            enabled: CLIENT,
+            ..QueryOptions::default()
+        },
+    )?;
+    let flat = flatten_nodes(&structure, &open_group_ids);
+    let rows: Vec<GanttTask> = flat
+        .nodes
+        .iter()
+        .map(|task| GanttTask {
+            id: task.id().to_string(),
+            label: task.label().to_string(),
+            depth: task.depth as u32,
+            is_group: task.is_group,
+            is_mapped: task.is_mapped(),
+        })
+        .collect();
+    let summary = summaries.data.as_ref().and_then(|rows| rows.first());
+    let mut tries = Vec::new();
+    let mut group_summaries = Vec::new();
+    if let Some(summary) = summary {
+        for instance in &summary.task_instances {
+            group_summaries.push(GanttGridSummary {
+                task_id: instance.task_id.clone(),
+                state: instance.state.as_deref().and_then(TaskState::from_api),
+                min_start_date: instance.min_start_date.clone(),
+                max_end_date: instance.max_end_date.clone(),
+            });
+            if let Some(start) = &instance.min_start_date {
+                tries.push(GanttTry {
+                    id: format!("{run_id}:{}", instance.task_id),
+                    task_id: instance.task_id.clone(),
+                    task_display_name: instance.task_display_name.clone(),
+                    try_number: 1,
+                    state: instance.state.as_deref().and_then(TaskState::from_api),
+                    start_date: Some(start.clone()),
+                    end_date: instance.max_end_date.clone(),
+                    ..GanttTry::default()
+                });
+            }
+        }
+    }
+    if rows.is_empty() {
+        return rsx! {
+            div { class: "detail-empty", "data-testid": "gantt-empty", "{no_data}" }
+        };
+    }
+    let data = GanttData::build(
+        &rows,
+        &tries,
+        &group_summaries,
+        None,
+        chrono::Utc::now().timestamp_millis(),
+    );
+    let navigate_dag = dag_id.clone();
+    let navigate_run = run_id.clone();
+    let on_segment = move |item: GanttDataItem| {
+        let target = if item.is_group {
+            format!("/dags/{navigate_dag}/tasks/group/{}", item.task_id)
+        } else {
+            let base = format!(
+                "/dags/{navigate_dag}/runs/{navigate_run}/tasks/{}",
+                item.task_id
+            );
+            if item.is_mapped
+                && let Some(map_index) = item.map_index
+            {
+                format!("{base}/mapped/{map_index}")
+            } else {
+                base
+            }
+        };
+        on_navigate.call(target);
+    };
+    rsx! {
+        div { class: "detail-gantt", "data-testid": "detail-gantt",
+            GanttTimeline {
+                data,
+                timezone,
+                language,
+                scroll: Some(GanttScroll::standalone()),
+                selected_task_id,
+                selected_group_id,
+                dag_id,
+                run_id,
+                search,
+                on_segment_click: Some(EventHandler::new(on_segment)),
+            }
         }
     }
 }

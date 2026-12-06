@@ -15,8 +15,8 @@
 //! widgets. The grid loads after hydration (ADR-119); the shell itself is SSR + hydration.
 //!
 //! Named stand-ins:
-//! - Gantt: FND-12 is not merged; the toggle and the shared scroll container are present, with
-//!   `detail-gantt-slot` marking the insertion point and a TODO on the slot.
+//! - Gantt: the FND-12 widget is mounted; its `/ui/gantt` BFF endpoint is still missing, so bars
+//!   use each task's Grid summary span and per-try split segments wait for that endpoint.
 //! - Graph structure: the native `/ui/structure` endpoint belongs to FND-11; the page may pass a
 //!   `GraphStructure`, otherwise the panel renders its empty state.
 //! - Breadcrumb map-index options: the mapped-instance list endpoint lands with the mapped route
