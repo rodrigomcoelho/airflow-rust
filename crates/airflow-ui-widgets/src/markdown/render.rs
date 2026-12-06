@@ -214,21 +214,22 @@ fn node_text(node: Node) -> String {
 
 /// Allows the same URL schemes as react-markdown's default transform.
 ///
-/// `javascript:`, `vbscript:` and every other scheme outside the allowlist are
-/// dropped; images additionally allow inline `data:image/*` payloads.
+/// A colon only starts a scheme when no path, query or fragment marker comes
+/// first, so `/docs/a:b` and `?next=https://example.com` stay relative.
+/// `javascript:`, `vbscript:` and every other scheme outside the allowlist
+/// are dropped; images additionally allow inline `data:image/*` payloads.
 fn safe_url(url: &str, image: bool) -> Option<String> {
     let url = url.trim();
     if url.is_empty() {
         return None;
     }
-    if url.starts_with("//") || url.starts_with('/') || url.starts_with('#') || url.starts_with('?')
-    {
-        return Some(url.to_string());
-    }
-    let Some((scheme, rest)) = url.split_once(':') else {
+    let Some(colon) = url.find(':') else {
         return Some(url.to_string());
     };
-    let scheme = scheme.to_ascii_lowercase();
+    if url[..colon].contains(['/', '?', '#']) {
+        return Some(url.to_string());
+    }
+    let scheme = url[..colon].to_ascii_lowercase();
     let allowed = matches!(
         scheme.as_str(),
         "http" | "https" | "mailto" | "tel" | "irc" | "ircs" | "xmpp"
@@ -236,7 +237,7 @@ fn safe_url(url: &str, image: bool) -> Option<String> {
     if allowed {
         return Some(url.to_string());
     }
-    if image && scheme == "data" && rest.to_ascii_lowercase().starts_with("image/") {
+    if image && scheme == "data" && url[colon + 1..].to_ascii_lowercase().starts_with("image/") {
         return Some(url.to_string());
     }
     None
@@ -396,6 +397,11 @@ mod tests {
             Some("https://airflow.apache.org/docs")
         );
         assert_eq!(safe_url("#section", false).as_deref(), Some("#section"));
+        assert_eq!(safe_url("/docs/a:b", false).as_deref(), Some("/docs/a:b"));
+        assert_eq!(
+            safe_url("?next=https://airflow.apache.org", false).as_deref(),
+            Some("?next=https://airflow.apache.org")
+        );
         assert_eq!(safe_url("javascript:alert(1)", false), None);
         assert_eq!(safe_url("data:text/html,<script>", false), None);
         assert!(safe_url("data:image/png;base64,AA", true).is_some());
