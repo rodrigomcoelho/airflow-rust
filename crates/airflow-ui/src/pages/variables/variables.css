@@ -125,12 +125,15 @@
   display: inline-flex;
 }
 
-.variables-expand-buttons .airflow-button + .airflow-button {
+.variables-expand-buttons .airflow-button:first-child {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.variables-expand-buttons .airflow-button:last-child {
   margin-inline-start: -1px;
   border-start-start-radius: 0;
   border-end-start-radius: 0;
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
 }
 
 /* Delete dialogs */
