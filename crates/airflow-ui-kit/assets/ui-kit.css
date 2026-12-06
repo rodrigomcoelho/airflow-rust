@@ -905,19 +905,23 @@
 }
 
 .airflow-table th {
-  padding-block: var(--chakra-spacing-1);
+  /* Chakra `table` recipe, size sm: px=2 py=2; the sortable headers override py=1. */
+  padding-block: var(--chakra-spacing-2);
   padding-inline: var(--chakra-spacing-2);
-  border-bottom: 1px solid var(--chakra-colors-border-muted);
-  background: var(--chakra-colors-bg);
+  border-bottom: 1px solid var(--chakra-colors-border);
   color: var(--chakra-colors-fg);
   font-weight: var(--chakra-font-weights-medium);
   text-align: start;
   white-space: nowrap;
 }
 
+.airflow-table-header-cell--sortable {
+  padding-block: var(--chakra-spacing-1);
+}
+
 .airflow-table td {
   padding: var(--chakra-spacing-2);
-  border-bottom: 1px solid var(--chakra-colors-border-muted);
+  border-bottom: 1px solid var(--chakra-colors-border);
   text-align: start;
 }
 

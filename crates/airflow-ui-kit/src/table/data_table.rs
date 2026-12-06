@@ -457,7 +457,7 @@ pub fn DataTable(
         let aria_label = labels.sort.clone();
         header_cells.push(rsx! {
             th {
-                class: "airflow-table-header-cell",
+                class: "airflow-table-header-cell airflow-table-header-cell--sortable",
                 scope: "col",
                 button {
                     r#type: "button",
