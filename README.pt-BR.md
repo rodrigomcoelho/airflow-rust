@@ -55,7 +55,7 @@ lançado (veja a seção Compilar a partir do código-fonte).
 ### Baixar o arquivo do compose
 
 ```bash
-curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.2.0/docker-compose.yaml' # x-release-please-version
+curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.1.1/docker-compose.yaml' # x-release-please-version
 ```
 
 O arquivo é salvo como `docker-compose.yaml` para os comandos `docker compose` abaixo o
@@ -75,7 +75,7 @@ printf '%s\n' AIRFLOW__CORE__LOAD_EXAMPLES=false _AIRFLOW_WWW_USER_USERNAME=airf
 Esses comandos funcionam sem alteração em bash, zsh e fish. Baixe o DAG de exemplo:
 
 ```bash
-curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.2.0/dags/canary.py' # x-release-please-version
+curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.1.1/dags/canary.py' # x-release-please-version
 ```
 
 O `AIRFLOW_UID` é o dono dos diretórios montados; no macOS use `50000` se aparecerem avisos de
