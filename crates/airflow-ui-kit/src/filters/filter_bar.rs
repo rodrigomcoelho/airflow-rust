@@ -224,25 +224,29 @@ pub fn FilterBar(
                         {super::icons::icon(super::types::FilterIcon::Filter, Some(16))}
                         "{labels.add_filter}"
                     }
-                    div { class: "airflow-filter-menu", role: "menu",
-                        for config in available {
-                            {
-                                let config_for_click = config.clone();
-                                let label = config.label.clone();
-                                let key = config.key.as_str().to_string();
-                                let icon = super::icons::icon(config.icon(), Some(16));
-                                rsx! {
-                                    button {
-                                        r#type: "button",
-                                        class: "airflow-filter-menu-item",
-                                        role: "menuitem",
-                                        "data-testid": "add-filter-{key}",
-                                        onclick: move |_| {
-                                            menu_open.set(false);
-                                            add_filter(config_for_click.clone());
-                                        },
-                                        {icon}
-                                        "{label}"
+                    // The reference `Menu.Content` unmounts while closed; keeping the items out
+                    // of the DOM also keeps the parity style snapshot free of hidden controls.
+                    if menu_open() {
+                        div { class: "airflow-filter-menu", role: "menu",
+                            for config in available {
+                                {
+                                    let config_for_click = config.clone();
+                                    let label = config.label.clone();
+                                    let key = config.key.as_str().to_string();
+                                    let icon = super::icons::icon(config.icon(), Some(16));
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            class: "airflow-filter-menu-item",
+                                            role: "menuitem",
+                                            "data-testid": "add-filter-{key}",
+                                            onclick: move |_| {
+                                                menu_open.set(false);
+                                                add_filter(config_for_click.clone());
+                                            },
+                                            {icon}
+                                            "{label}"
+                                        }
                                     }
                                 }
                             }

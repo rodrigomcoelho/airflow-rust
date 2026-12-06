@@ -306,6 +306,7 @@ pub fn DataTable(
         &BTreeMap::new(),
     );
     let mut visibility = use_signal(|| initial_visibility);
+    let mut columns_open = use_signal(|| false);
     let mut expanded = use_signal(|| {
         initially_expanded
             .iter()
@@ -399,7 +400,7 @@ pub fn DataTable(
         let row_ids_for_header = row_ids.clone();
         let checked = all_rows_selected(&selected, &row_ids);
         header_cells.push(rsx! {
-            th { class: "airflow-table-select", scope: "col",
+            th { class: "airflow-table-select", scope: "col", "data-testid": "table-cell-select",
                 {table_checkbox(
                     checked,
                     rows.is_empty(),
@@ -428,7 +429,6 @@ pub fn DataTable(
                 th {
                     class: "airflow-table-header-cell",
                     scope: "col",
-                    "data-testid": format!("table-header-{}", column.id),
                     {header}
                 }
             });
@@ -463,7 +463,6 @@ pub fn DataTable(
             th {
                 class: "airflow-table-header-cell",
                 scope: "col",
-                "data-testid": format!("table-header-{}", column.id),
                 button {
                     r#type: "button",
                     class: format!("airflow-button airflow-button--plain airflow-button--sm airflow-table-sort{sorted_class}"),
@@ -543,7 +542,7 @@ pub fn DataTable(
                 let selected_for_row = selected.clone();
                 let aria_label = format!("{} {}", labels.select_row, row.id);
                 cells.push(rsx! {
-                    td { class: "airflow-table-select",
+                    td { class: "airflow-table-select", "data-testid": "table-cell-select",
                         {table_checkbox(
                             selected.contains(&row.id),
                             false,
@@ -728,18 +727,26 @@ pub fn DataTable(
                                 {presentation}
                             }
                             if render_columns_menu {
-                                details { class: "airflow-menu-root",
+                                details {
+                                    class: "airflow-menu-root",
+                                    open: columns_open(),
                                     summary {
                                         class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button",
                                         aria_label: labels.filter_columns.clone(),
                                         title: labels.filter_columns.clone(),
+                                        onclick: move |event| {
+                                            event.prevent_default();
+                                            columns_open.set(!columns_open());
+                                        },
                                         {lu_columns3(Some(16))}
                                     }
-                                    div {
-                                        class: "airflow-menu-content",
-                                        role: "group",
-                                        aria_label: labels.filter_columns.clone(),
-                                        {menu_items.into_iter()}
+                                    if columns_open() {
+                                        div {
+                                            class: "airflow-menu-content",
+                                            role: "group",
+                                            aria_label: labels.filter_columns.clone(),
+                                            {menu_items.into_iter()}
+                                        }
                                     }
                                 }
                             }

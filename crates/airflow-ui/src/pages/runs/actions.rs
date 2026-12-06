@@ -724,13 +724,14 @@ fn mark_menu_item(
     }
 }
 
-fn mark_menu(label: String, items: Vec<Element>) -> Element {
+fn mark_menu(label: String, test_id: Option<String>, items: Vec<Element>) -> Element {
     let mut open = use_signal(|| false);
     rsx! {
         div { class: "runs-mark-menu",
             button {
                 r#type: "button",
                 class: "airflow-button airflow-button--ghost airflow-button--sm airflow-icon-button runs-row-action",
+                "data-testid": test_id,
                 aria_label: label.clone(),
                 title: label,
                 aria_haspopup: "menu",
@@ -877,6 +878,7 @@ pub(crate) fn MarkDagRunButton(run: DagRunResponse) -> Element {
     rsx! {
         {mark_menu(
             label,
+            Some("mark-run-as-button".to_string()),
             vec![
                 mark_menu_item(&shell, TaskState::Success, None, {
                     let mut state = state;
@@ -1035,7 +1037,7 @@ pub(crate) fn MarkTaskInstanceButton(ti: TaskInstanceResponse) -> Element {
         }));
     }
     rsx! {
-        {mark_menu(label, items)}
+        {mark_menu(label, None, items)}
         {mark_dialog(
             &shell,
             open(),

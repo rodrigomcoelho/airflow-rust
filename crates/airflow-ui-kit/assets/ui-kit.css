@@ -838,6 +838,8 @@
   gap: var(--chakra-spacing-2);
   margin-block-end: var(--chakra-spacing-2);
   min-height: var(--chakra-sizes-10);
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 1.5;
 }
 
 .airflow-data-table-header-main {
@@ -908,14 +910,12 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--chakra-colors-bg);
 }
 
 .airflow-table th {
   padding-block: var(--chakra-spacing-1);
   padding-inline: var(--chakra-spacing-2);
   border-bottom: 1px solid var(--chakra-colors-border-muted);
-  background: var(--chakra-colors-bg);
   color: var(--chakra-colors-fg);
   font-weight: var(--chakra-font-weights-medium);
   text-align: start;
@@ -924,6 +924,7 @@
 
 .airflow-table td {
   padding: var(--chakra-spacing-2);
+  align-items: center;
   border-bottom: 1px solid var(--chakra-colors-border-muted);
   text-align: start;
 }
@@ -1176,12 +1177,12 @@
 }
 
 .airflow-button-group > .airflow-button:not(:first-child) {
-  margin-inline-start: -1px;
   border-start-start-radius: 0;
   border-end-start-radius: 0;
 }
 
 .airflow-button-group > .airflow-button:not(:last-child) {
+  margin-inline-end: -1px;
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }

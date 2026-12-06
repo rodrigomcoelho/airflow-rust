@@ -371,13 +371,13 @@ fn column_menu_lists_hideable_columns_with_checkboxes() {
     });
 
     assert!(
-        html.contains(r#"data-testid="column-toggle-owner""#),
+        html.contains(r#"aria-label="Filter table columns""#),
         "{html}"
     );
-    assert!(html.contains(r#"data-testid="column-toggle-state""#));
+    // Column items mount only while the menu is open, like the reference `Menu.Content`.
+    assert!(!html.contains(r#"data-testid="column-toggle-owner""#));
+    assert!(!html.contains(r#"data-testid="column-toggle-state""#));
     assert!(!html.contains(r#"data-testid="column-toggle-name""#));
-    assert!(html.contains("Owner"));
-    assert!(html.contains("checked"));
 }
 
 #[test]

@@ -163,6 +163,7 @@ fn ExpandCollapseButtons(
                     "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button"
                 },
                 "data-testid": "expand-all-button",
+                style: airflow_ui_kit::Palette::Brand.css_vars(),
                 aria_label: shell.t("common", "expandAllExtra"),
                 title: shell.t("common", "expandAllExtra"),
                 onclick: move |_| on_expand.call(()),
@@ -176,6 +177,7 @@ fn ExpandCollapseButtons(
                     "airflow-button airflow-button--solid airflow-button--sm airflow-icon-button"
                 },
                 "data-testid": "collapse-all-button",
+                style: airflow_ui_kit::Palette::Brand.css_vars(),
                 aria_label: shell.t("common", "collapseAllExtra"),
                 title: shell.t("common", "collapseAllExtra"),
                 onclick: move |_| on_collapse.call(()),
