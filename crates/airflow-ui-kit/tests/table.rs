@@ -356,7 +356,7 @@ fn columns_menu_counts_the_selection_and_expander_columns() {
 }
 
 #[test]
-fn column_menu_lists_hideable_columns_with_checkboxes() {
+fn column_menu_mounts_its_items_only_when_open() {
     let html = render(rsx! {
         DataTable {
             columns: vec![
@@ -371,13 +371,16 @@ fn column_menu_lists_hideable_columns_with_checkboxes() {
     });
 
     assert!(
-        html.contains(r#"data-testid="column-toggle-owner""#),
+        html.contains(r#"aria-label="Filter table columns""#),
         "{html}"
     );
-    assert!(html.contains(r#"data-testid="column-toggle-state""#));
-    assert!(!html.contains(r#"data-testid="column-toggle-name""#));
-    assert!(html.contains("Owner"));
-    assert!(html.contains("checked"));
+    // The reference menu is portalled and unmounted while closed; the style/geometry parity
+    // snapshot must not find its items in the initial DOM.
+    assert!(
+        !html.contains(r#"data-testid="column-toggle-owner""#),
+        "{html}"
+    );
+    assert!(!html.contains(r#"data-testid="column-toggle-state""#));
 }
 
 #[test]

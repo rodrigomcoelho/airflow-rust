@@ -906,7 +906,7 @@
 .airflow-table th {
   padding-block: var(--chakra-spacing-1);
   padding-inline: var(--chakra-spacing-2);
-  border-bottom: 1px solid var(--chakra-colors-border-muted);
+  border-bottom: 1px solid var(--chakra-colors-border);
   color: var(--chakra-colors-fg);
   font-weight: var(--chakra-font-weights-medium);
   text-align: start;
@@ -914,8 +914,9 @@
 }
 
 .airflow-table td {
+  align-items: center;
   padding: var(--chakra-spacing-2);
-  border-bottom: 1px solid var(--chakra-colors-border-muted);
+  border-bottom: 1px solid var(--chakra-colors-border);
   text-align: start;
 }
 
@@ -952,7 +953,6 @@
   line-height: 1rem;
 }
 
-.airflow-table-select,
 .airflow-table-expand {
   width: 1%;
   white-space: nowrap;

@@ -302,6 +302,7 @@ pub fn DataTable(
         &BTreeMap::new(),
     );
     let mut visibility = use_signal(|| initial_visibility);
+    let mut columns_menu_open = use_signal(|| false);
     let mut expanded = use_signal(|| {
         initially_expanded
             .iter()
@@ -721,18 +722,24 @@ pub fn DataTable(
                                 {presentation}
                             }
                             if render_columns_menu {
-                                details { class: "airflow-menu-root",
-                                    summary {
+                                div { class: "airflow-menu-root",
+                                    button {
+                                        r#type: "button",
                                         class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button",
                                         aria_label: labels.filter_columns.clone(),
                                         title: labels.filter_columns.clone(),
+                                        aria_haspopup: "menu",
+                                        aria_expanded: columns_menu_open(),
+                                        onclick: move |_| columns_menu_open.toggle(),
                                         {lu_columns3(Some(14))}
                                     }
-                                    div {
-                                        class: "airflow-menu-content",
-                                        role: "group",
-                                        aria_label: labels.filter_columns.clone(),
-                                        {menu_items.into_iter()}
+                                    if columns_menu_open() {
+                                        div {
+                                            class: "airflow-menu-content",
+                                            role: "group",
+                                            aria_label: labels.filter_columns.clone(),
+                                            {menu_items.into_iter()}
+                                        }
                                     }
                                 }
                             }

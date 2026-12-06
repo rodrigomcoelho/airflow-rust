@@ -274,7 +274,7 @@ fn variable_row(variable: VariableResponse, expanded: bool, has_selection: bool)
             rsx! { VariableKeyCell { variable: variable.clone() } },
             rsx! { VariableTextCell { text: variable.value.clone(), expanded } },
             rsx! { VariableTextCell { text: variable.description.clone(), expanded } },
-            rsx! { EncryptedCell {} },
+            rsx! { EncryptedCell { value: variable.is_encrypted } },
             rsx! {
                 div { class: "variables-actions",
                     EditVariableButton { variable: variable.clone(), disabled: has_selection }

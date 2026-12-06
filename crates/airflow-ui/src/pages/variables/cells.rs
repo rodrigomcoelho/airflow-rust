@@ -68,7 +68,8 @@ pub(crate) fn VariableKeyCell(variable: VariableResponse) -> Element {
             r#type: "button",
             class: "variables-key",
             onclick: move |_| open.set(true),
-            "{text}"
+            // A block `Text` inside the button, like `TrimText`'s `<Box as="button"><Text>`.
+            p { class: "variables-key-text", "{text}" }
         }
         Dialog {
             open: open(),
@@ -108,11 +109,11 @@ pub(crate) fn VariableTextCell(text: Option<String>, expanded: bool) -> Element 
     }
 }
 
-/// `is_encrypted` has no custom cell upstream; TanStack hands React the boolean and React renders
-/// neither `true` nor `false` as text, so the column is intentionally blank.
+/// `is_encrypted` has no custom cell upstream; TanStack's default cell renders the boolean as
+/// text (`false` in the parity fixture).
 #[component]
-pub(crate) fn EncryptedCell() -> Element {
-    rsx! {}
+pub(crate) fn EncryptedCell(value: bool) -> Element {
+    rsx! { "{value}" }
 }
 
 #[cfg(test)]

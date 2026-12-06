@@ -44,6 +44,15 @@ body {
 }
 
 /*
+ * The selection checkboxes pass `borderWidth={1}` to the Chakra checkbox root
+ * (`useRowSelection.tsx:76-108`), which adds a 1 px transparent-to-border ring outside the 12 px
+ * control and sets the select column's min-content width.
+ */
+.variables-page .airflow-checkbox {
+  border-width: 1px;
+}
+
+/*
  * TODO(FND-07): the kit DataTable root always uses the table's `sm` text style; the React page
  * root inherits the 16/24 body text and only the table recipe is `sm`, so the header, filters and
  * action rows measure 16/24 before their own recipes apply.
@@ -208,6 +217,10 @@ body {
   text-decoration: underline;
 }
 
+.variables-key-text {
+  margin: 0;
+}
+
 .variables-cell {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -263,12 +276,12 @@ body {
 }
 
 .variables-expand-buttons .airflow-button:first-child {
+  margin-inline-end: -1px;
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }
 
 .variables-expand-buttons .airflow-button:last-child {
-  margin-inline-start: -1px;
   border-start-start-radius: 0;
   border-end-start-radius: 0;
 }
