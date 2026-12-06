@@ -107,19 +107,21 @@ pub(crate) fn dag_versions_cell(shell: &ShellContext, versions: &[DagVersionResp
     );
     rsx! {
         span { class: "runs-version-list", "data-testid": "limited-items-list",
-            for (index, version) in versions.iter().take(shown).enumerate() {
-                if index > 0 {
+            span { class: "runs-version-inner",
+                for (index, version) in versions.iter().take(shown).enumerate() {
+                    if index > 0 {
+                        span { class: "runs-version-separator", ", " }
+                    }
+                    {dag_version_cell(shell, Some(version))}
+                }
+                if remaining > 0 {
                     span { class: "runs-version-separator", ", " }
                 }
-                {dag_version_cell(shell, Some(version))}
-            }
-            if remaining > 0 {
-                span { class: "runs-version-separator", ", " }
-            }
-            if remaining == 1 {
-                {dag_version_cell(shell, versions.get(MAX_ITEMS))}
-            } else if remaining > 1 {
-                span { class: "runs-version-more", "{remaining_label}" }
+                if remaining == 1 {
+                    {dag_version_cell(shell, versions.get(MAX_ITEMS))}
+                } else if remaining > 1 {
+                    span { class: "runs-version-more", "{remaining_label}" }
+                }
             }
         }
     }

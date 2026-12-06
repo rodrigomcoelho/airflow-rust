@@ -789,22 +789,48 @@ async fn dag_versions_for(
     pool: &PgPool,
     dag_id: &str,
     run_id: &str,
+    bundle_version: Option<&str>,
+    created_version_id: Option<&str>,
 ) -> Result<Vec<DagVersionResponse>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"
-        select distinct v.id::text as id, v.version_number, v.dag_id, v.bundle_name, v.bundle_version,
-               v.created_at, coalesce(d.dag_display_name, d.dag_id) as dag_display_name
-        from task_instance ti
-        join dag_version v on v.id = ti.dag_version_id
-        join dag d on d.dag_id = v.dag_id
-        where ti.dag_id = $1 and ti.run_id = $2
-        order by 1
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .fetch_all(pool)
-    .await?;
+    // `DagRun.dag_versions` keeps the created version fixed when the run came from a versioned
+    // bundle (`bundle_version` is truthy); otherwise the versions come from the run's task
+    // instances.
+    let rows = match bundle_version.filter(|version| !version.is_empty()) {
+        Some(_) => match created_version_id {
+            Some(version_id) => {
+                sqlx::query(
+                    r#"
+                    select v.id::text as id, v.version_number, v.dag_id, v.bundle_name, v.bundle_version,
+                           v.created_at, coalesce(d.dag_display_name, d.dag_id) as dag_display_name
+                    from dag_version v
+                    join dag d on d.dag_id = v.dag_id
+                    where v.id = $1::uuid
+                    "#,
+                )
+                .bind(version_id)
+                .fetch_all(pool)
+                .await?
+            }
+            None => Vec::new(),
+        },
+        None => {
+            sqlx::query(
+                r#"
+                select distinct v.id::text as id, v.version_number, v.dag_id, v.bundle_name, v.bundle_version,
+                       v.created_at, coalesce(d.dag_display_name, d.dag_id) as dag_display_name
+                from task_instance ti
+                join dag_version v on v.id = ti.dag_version_id
+                join dag d on d.dag_id = v.dag_id
+                where ti.dag_id = $1 and ti.run_id = $2
+                order by 1
+                "#,
+            )
+            .bind(dag_id)
+            .bind(run_id)
+            .fetch_all(pool)
+            .await?
+        }
+    };
     let mut versions = Vec::with_capacity(rows.len());
     for row in &rows {
         versions.push(DagVersionResponse {
@@ -850,7 +876,7 @@ pub async fn list_dag_runs(
                dr.data_interval_start, dr.data_interval_end, dr.run_after,
                dr.last_scheduling_decision, dr.run_type, dr.state, dr.triggered_by,
                dr.triggering_user_name, dr.conf, n.content as note, dr.bundle_version,
-               dr.partition_key, dr.partition_date,
+               dr.partition_key, dr.partition_date, dr.created_dag_version_id::text as created_version_id,
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name
         from dag_run dr
         join dag d on d.dag_id = dr.dag_id
@@ -871,7 +897,15 @@ pub async fn list_dag_runs(
     let mut dag_runs = Vec::with_capacity(rows.len());
     for row in &rows {
         let mut run = dag_run_from_row(row)?;
-        run.dag_versions = dag_versions_for(pool, &run.dag_id, &run.dag_run_id).await?;
+        let created_version_id: Option<String> = row.try_get("created_version_id")?;
+        run.dag_versions = dag_versions_for(
+            pool,
+            &run.dag_id,
+            &run.dag_run_id,
+            run.bundle_version.as_deref(),
+            created_version_id.as_deref(),
+        )
+        .await?;
         dag_runs.push(run);
     }
 

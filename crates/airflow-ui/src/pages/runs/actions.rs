@@ -731,6 +731,7 @@ fn mark_menu(label: String, test_id: Option<String>, items: Vec<Element>) -> Ele
             button {
                 r#type: "button",
                 class: "airflow-button airflow-button--ghost airflow-button--sm airflow-icon-button runs-row-action",
+                style: Palette::Brand.css_vars(),
                 "data-testid": test_id,
                 aria_label: label.clone(),
                 title: label,

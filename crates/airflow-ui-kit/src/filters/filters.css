@@ -671,11 +671,12 @@
   padding-inline: var(--chakra-spacing-3\.5);
   border: 1px solid var(--chakra-colors-border);
   border-radius: 9999px;
-  background: var(--chakra-colors-bg);
+  background: transparent;
   color: var(--chakra-colors-gray-fg);
   cursor: pointer;
   font-size: var(--chakra-font-sizes-sm);
   font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
   list-style: none;
   text-align: center;
   white-space: nowrap;

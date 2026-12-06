@@ -400,7 +400,7 @@ pub fn DataTable(
         let row_ids_for_header = row_ids.clone();
         let checked = all_rows_selected(&selected, &row_ids);
         header_cells.push(rsx! {
-            th { class: "airflow-table-select", scope: "col", "data-testid": "table-cell-select",
+            th { class: "airflow-table-select", scope: "col",
                 {table_checkbox(
                     checked,
                     rows.is_empty(),
