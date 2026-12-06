@@ -7,10 +7,11 @@
 //! short form of those paths.
 //!
 //! The pages are offset-paginated and `total_entries` is the unclamped count before the page
-//! (`parameters/base.py:47,116-117`, `common/db/common.py:143`). `/api/v2/pools` also accepts
-//! repeated `order_by` and the two name patterns, so `PoolListParams` binds the query exactly like
-//! FastAPI (`parameters/sort.py:64-117`); variables and connections still return the first
-//! `[api] fallback_page_limit` rows of `order by <primary key>`.
+//! (`parameters/base.py:47,116-117`, `common/db/common.py:143`). `/api/v2/pools` and
+//! `/api/v2/variables` accept repeated `order_by` and two name patterns, so `PoolListParams` and
+//! `VariableListParams` bind the query exactly like FastAPI (`parameters/sort.py:64-117`);
+//! connections still return the first `[api] fallback_page_limit` rows of
+//! `order by <primary key>`.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -295,6 +296,151 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
+/// The `GET /api/v2/variables` list parameters (`routes/public/variables.py:102-139`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VariableListParams {
+    /// `limit`; `None` keeps `[api] fallback_page_limit` (clamped by `[api] maximum_page_limit`).
+    pub limit: Option<i64>,
+    pub offset: i64,
+    /// Repeated `order_by` terms; `-` is descending. Empty keeps the primary key (`id`).
+    pub order_by: Vec<String>,
+    /// `variable_key_pattern`: case-insensitive substring match on the key.
+    pub variable_key_pattern: Option<String>,
+    /// `variable_key_prefix_pattern`: case-insensitive prefix match on the key.
+    pub variable_key_prefix_pattern: Option<String>,
+}
+
+/// Why a variable list query is rejected, shaped like the FastAPI answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VariableListError {
+    /// 400: an unknown attribute in `order_by` (`parameters/sort.py:101-106`).
+    Disallowed(String),
+    /// 422: a single query parameter failed validation.
+    Invalid {
+        field: String,
+        input: String,
+        message: String,
+        kind: &'static str,
+    },
+    /// 400: both key filters at once, or a key this route does not apply.
+    BadRequest(String),
+}
+
+impl VariableListError {
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::BadRequest(_) | Self::Disallowed(_) => 400,
+            Self::Invalid { .. } => 422,
+        }
+    }
+
+    pub fn body(&self) -> String {
+        match self {
+            Self::Disallowed(name) => serde_json::json!({
+                "detail": format!(
+                    "Ordering with '{name}' is disallowed or the attribute does not exist on the model"
+                ),
+            })
+            .to_string(),
+            Self::Invalid {
+                field,
+                input,
+                message,
+                kind,
+            } => {
+                let mut error = serde_json::json!({
+                    "type": kind,
+                    "loc": ["query", field],
+                    "msg": message,
+                    "input": input,
+                });
+                if *kind == "greater_than_equal" {
+                    error["ctx"] = serde_json::json!({ "ge": 0 });
+                }
+                serde_json::json!({ "detail": [error] }).to_string()
+            }
+            Self::BadRequest(message) => serde_json::json!({ "detail": message }).to_string(),
+        }
+    }
+}
+
+/// The attributes the variable list accepts in `order_by` (`variables.py:110`).
+const VARIABLE_ORDER_FIELDS: [&str; 6] = [
+    "key",
+    "id",
+    "_val",
+    "description",
+    "is_encrypted",
+    "team_name",
+];
+
+impl VariableListParams {
+    /// Parses the raw query string the way FastAPI binds it.
+    pub fn parse(query: &str) -> Result<Self, VariableListError> {
+        let mut params = Self::default();
+        for pair in query
+            .trim_start_matches('?')
+            .split('&')
+            .filter(|p| !p.is_empty())
+        {
+            let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = percent_decode(raw_key);
+            let value = percent_decode(raw_value);
+            match key.as_str() {
+                "limit" => {
+                    params.limit = Some(parse_variable_non_negative("limit", &value)?);
+                }
+                "offset" => {
+                    params.offset = parse_variable_non_negative("offset", &value)?;
+                }
+                "order_by" => {
+                    let (name, _) = split_order(&value);
+                    if !VARIABLE_ORDER_FIELDS.contains(&name) {
+                        return Err(VariableListError::Disallowed(name.to_string()));
+                    }
+                    params.order_by.push(value);
+                }
+                "variable_key_pattern" => params.variable_key_pattern = Some(value),
+                "variable_key_prefix_pattern" => params.variable_key_prefix_pattern = Some(value),
+                other => {
+                    return Err(VariableListError::BadRequest(format!(
+                        "the native BFF does not apply the query parameter '{other}'"
+                    )));
+                }
+            }
+        }
+        if params.variable_key_pattern.is_some() && params.variable_key_prefix_pattern.is_some() {
+            return Err(VariableListError::BadRequest(
+                "Cannot specify both variable_key_pattern and variable_key_prefix_pattern"
+                    .to_string(),
+            ));
+        }
+        Ok(params)
+    }
+}
+
+fn parse_variable_non_negative(field: &str, input: &str) -> Result<i64, VariableListError> {
+    match input.parse::<i64>() {
+        Ok(value) if value >= 0 => Ok(value),
+        _ => Err(VariableListError::Invalid {
+            field: field.to_string(),
+            input: input.to_string(),
+            message: "Input should be a valid integer greater than or equal to 0".to_string(),
+            kind: "greater_than_equal",
+        }),
+    }
+}
+
+/// `GET /api/v2/variables` with the page's filter, sort and pagination parameters.
+pub async fn variables_page(params: &VariableListParams) -> Result<VariableCollection, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    variable_collection_page(pool, params)
+        .await
+        .map_err(database_error)
+}
+
 /// `GET /api/v2/pools` with the page's filter, sort and pagination parameters.
 pub async fn pools_page(params: &PoolListParams) -> Result<PoolCollection, String> {
     let pool = airflow_db::pool()
@@ -390,27 +536,42 @@ pub async fn update_variable(
     value: &str,
     description: Option<Option<&str>>,
 ) -> Result<VariableResponse, String> {
+    update_variable_masked(key, Some(value), description)
+        .await?
+        .ok_or_else(|| "the variable disappeared after the update".to_string())
+}
+
+/// `patch_variable` with `update_mask`: `value` `None` keeps the stored (possibly encrypted) value,
+/// `description` `Some(None)` clears the column.
+pub async fn update_variable_masked(
+    key: &str,
+    value: Option<&str>,
+    description: Option<Option<&str>>,
+) -> Result<Option<VariableResponse>, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    let (stored, is_encrypted) = stored_value(value)?;
+    let stored = match value {
+        Some(value) => Some(stored_value(value)?),
+        None => None,
+    };
     sqlx::query(
         "update variable
-            set val = $2, is_encrypted = $3,
-                description = case when $4 then $5 else description end
+            set val = case when $4 then $2 else val end,
+                is_encrypted = case when $4 then $3 else is_encrypted end,
+                description = case when $5 then $6 else description end
           where key = $1",
     )
     .bind(key)
-    .bind(&stored)
-    .bind(is_encrypted)
+    .bind(stored.as_ref().map(|(stored, _)| stored.as_str()))
+    .bind(stored.as_ref().map(|(_, encrypted)| *encrypted))
+    .bind(stored.is_some())
     .bind(description.is_some())
     .bind(description.flatten())
     .execute(pool)
     .await
     .map_err(database_error)?;
-    variable(key)
-        .await?
-        .ok_or_else(|| "the variable disappeared after the update".to_string())
+    variable(key).await
 }
 
 /// `delete_variable` (`routes/public/variables.py:61-78`); `false` means the key was not there.
@@ -905,6 +1066,82 @@ async fn variable_collection(pool: &PgPool) -> Result<VariableCollection, sqlx::
         variables,
         total_entries,
     })
+}
+
+async fn variable_collection_page(
+    pool: &PgPool,
+    params: &VariableListParams,
+) -> Result<VariableCollection, sqlx::Error> {
+    let key_pattern = params.variable_key_pattern.as_deref();
+    let prefix_pattern = params.variable_key_prefix_pattern.as_deref();
+    let total_entries: i64 = sqlx::query_scalar(
+        "select count(*) from variable
+          where ($1::text is null or key ilike '%' || $1 || '%')
+            and ($2::text is null or key ilike $2 || '%')",
+    )
+    .bind(key_pattern)
+    .bind(prefix_pattern)
+    .fetch_one(pool)
+    .await?;
+
+    let order = variable_order(params);
+    let limit = params
+        .limit
+        .unwrap_or_else(page_limit)
+        .clamp(0, maximum_page_limit());
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{VARIABLE_SELECT}
+          where ($1::text is null or key ilike '%' || $1 || '%')
+            and ($2::text is null or key ilike $2 || '%')
+          order by {order} limit $3 offset $4"
+    )))
+    .bind(key_pattern)
+    .bind(prefix_pattern)
+    .bind(limit)
+    .bind(params.offset)
+    .fetch_all(pool)
+    .await?;
+    let mut variables = Vec::with_capacity(rows.len());
+    for row in &rows {
+        variables.push(variable_response(row)?);
+    }
+    Ok(VariableCollection {
+        variables,
+        total_entries,
+    })
+}
+
+/// `SortParam` for the variables list: the requested terms, then the primary key so offset pages
+/// stay stable (`parameters/sort.py:112-119`).
+fn variable_order(params: &VariableListParams) -> String {
+    let column = |name: &str| match name {
+        "key" => "v.key",
+        "_val" => "v.val",
+        "description" => "v.description",
+        "is_encrypted" => "v.is_encrypted",
+        "team_name" => "v.team_name",
+        _ => "v.id",
+    };
+    let mut terms: Vec<String> = params
+        .order_by
+        .iter()
+        .map(|value| {
+            let (name, descending) = split_order(value);
+            format!(
+                "{} {}",
+                column(name),
+                if descending { "desc" } else { "asc" }
+            )
+        })
+        .collect();
+    if !params
+        .order_by
+        .iter()
+        .any(|value| split_order(value).0 == "id")
+    {
+        terms.push("v.id asc".to_string());
+    }
+    terms.join(", ")
 }
 
 const CONNECTION_SELECT: &str = r#"
@@ -1473,5 +1710,54 @@ mod tests {
         };
         assert_eq!(invalid.status(), 422);
         assert!(invalid.body().contains(r#""ctx":{"ge":0}"#));
+    }
+
+    #[test]
+    fn variable_list_query_parses_like_fastapi() {
+        let params = VariableListParams::parse(
+            "limit=30&offset=60&order_by=-_val&variable_key_pattern=ui_parity",
+        )
+        .unwrap();
+        assert_eq!(params.limit, Some(30));
+        assert_eq!(params.offset, 60);
+        assert_eq!(params.order_by, ["-_val"]);
+        assert_eq!(params.variable_key_pattern.as_deref(), Some("ui_parity"));
+        assert!(params.variable_key_prefix_pattern.is_none());
+
+        let prefix = VariableListParams::parse("variable_key_prefix_pattern=ui%5F").unwrap();
+        assert_eq!(prefix.variable_key_prefix_pattern.as_deref(), Some("ui_"));
+        assert!(VariableListParams::parse("").unwrap().order_by.is_empty());
+    }
+
+    #[test]
+    fn variable_list_query_rejects_bad_values() {
+        assert!(matches!(
+            VariableListParams::parse("order_by=val"),
+            Err(VariableListError::Disallowed(name)) if name == "val"
+        ));
+        assert!(matches!(
+            VariableListParams::parse("limit=-1"),
+            Err(VariableListError::Invalid { field, .. }) if field == "limit"
+        ));
+        assert!(matches!(
+            VariableListParams::parse("unknown=1"),
+            Err(VariableListError::BadRequest(_))
+        ));
+        assert!(matches!(
+            VariableListParams::parse(
+                "variable_key_pattern=a&variable_key_prefix_pattern=b"
+            ),
+            Err(VariableListError::BadRequest(message)) if message.contains("Cannot specify both")
+        ));
+    }
+
+    #[test]
+    fn variable_order_maps_the_model_aliases() {
+        assert_eq!(variable_order(&VariableListParams::default()), "v.id asc");
+        let ordered = VariableListParams {
+            order_by: vec!["key".to_string(), "-_val".to_string()],
+            ..VariableListParams::default()
+        };
+        assert_eq!(variable_order(&ordered), "v.key asc, v.val desc, v.id asc");
     }
 }

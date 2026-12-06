@@ -8,6 +8,13 @@
       "ready": "[data-testid=\"card-list\"]",
       "themes": ["light", "dark"],
       "locales": ["en-US"]
+    },
+    {
+      "id": "RT-25",
+      "path": "/variables",
+      "ready": "table",
+      "themes": ["light", "dark"],
+      "locales": ["en-US"]
     }
   ]
 }

@@ -29,7 +29,7 @@ pub fn PoolsVariablesExample() -> Element {
     let variables = use_query(
         variable_list_key(),
         || async {
-            server_fns::variables()
+            server_fns::variables(None)
                 .await
                 .map_err(QueryError::from_server_fn)
         },
