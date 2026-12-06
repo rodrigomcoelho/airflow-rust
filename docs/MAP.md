@@ -126,11 +126,11 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | FND-09 `detail-shell` | DetailsLayout, tabs, breadcrumbs, switchers, grid/gantt/graph, pause/trigger, contexto de plugin | FND-04, FND-05, FND-06, FND-08, FND-10, FND-11, FND-12 | XL | open |
 | FND-10 `grid` | grade run × task: virtualização, grupos, NDJSON `ti_summaries`, ceiling de paginação | FND-04, FND-08, FND-19 | XL | open |
 | FND-11 `graph` | layout ELK no servidor, SVG pan/zoom/minimap, edges, grupos, filtros, dark | FND-04, FND-08 | XL | open |
-| FND-12 `gantt` | timeline SVG/CSS, tries, eixo, scroll compartilhado com o Grid | FND-04, FND-08 | M | done |
+| FND-12 `gantt` | timeline SVG/CSS, tries, eixo, scroll compartilhado com o Grid | FND-04, FND-08 | M | **done** (2026-12-06) |
 | FND-13 `logs` | viewer virtualizado, ANSI, log estruturado, filtros, busca, copiar/download, link externo | FND-02, FND-04, FND-08 | XL | open |
-| FND-14 `code` | viewer read-only + diff, syntax highlight, line numbers, wrap | FND-02 | M | open |
-| FND-15 `charts` | barras SVG: duração, tasks lentas, métricas históricas, uso de pool | FND-02 | M | done |
-| FND-16 `markdown` | GFM, code fences, KaTeX, Mermaid (`merman`), docs de Dag/task | FND-02 | M | open |
+| FND-14 `code` | viewer read-only + diff, syntax highlight, line numbers, wrap | FND-02 | M | **done** (2026-12-05) |
+| FND-15 `charts` | barras SVG: duração, tasks lentas, métricas históricas, uso de pool | FND-02 | M | **done** (2026-12-06) |
+| FND-16 `markdown` | GFM, code fences, KaTeX, Mermaid (`merman`), docs de Dag/task | FND-02 | M | **done** (2026-12-05) |
 | FND-17 `forms` | campos padrão/dinâmicos, validação, dirty, modal, `hook_meta` de connection | FND-02, FND-08 | L | open |
 | FND-18 `plugin-host` | ilha React/Chakra/Emotion, iframe, actions, `applies_to`, tabs de plugin | FND-02, FND-04 | L | open |
 | FND-19 `url-contract` | 129 query keys, repetidas, 22 localStorage, aliases/redirects, sentinela `"~"` | — | M | open |

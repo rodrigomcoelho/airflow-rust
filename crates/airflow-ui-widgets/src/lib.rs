@@ -37,9 +37,19 @@
 //! `gantt` is FND-12: the run timeline from `layouts/Details/Gantt`, with the
 //! row geometry and scroll contract shared with the Grid. `charts` is FND-15:
 //! SVG ports of the four Chart.js surfaces plus the pool usage bar.
+//!
+//! `code` is FND-14: [`code::CodeView`] is the read-only Monaco replacement
+//! (syntect highlighting, line numbers, wrap, copy) and [`code::CodeDiffView`]
+//! is the side-by-side DAG version diff. `markdown` is FND-16:
+//! [`markdown::Markdown`] renders GFM through comrak, code fences through the
+//! same highlighter, and `math`/`mermaid` fences through `katex-rs`/`merman`.
+//! Both export their stylesheet (`code::CODE_CSS`, `markdown::MARKDOWN_CSS`);
+//! the shell includes each once.
 
 mod i18n;
 
 pub mod charts;
+pub mod code;
 pub mod gantt;
 pub mod graph;
+pub mod markdown;

@@ -1,0 +1,276 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+/* Read-only code viewer and diff. Colors are the Prism oneLight/oneDark
+ * palettes registered by syntaxHighlighter.ts, exposed as custom properties so
+ * the same SSR markup follows the page's `.dark` class. */
+
+.airflow-code {
+  --airflow-code-bg: #fafafa;
+  --airflow-code-fg: #383a42;
+  --airflow-code-comment: #a0a1a7;
+  --airflow-code-string: #50a14f;
+  --airflow-code-number: #986801;
+  --airflow-code-keyword: #a626a4;
+  --airflow-code-operator: #0184bc;
+  --airflow-code-function: #4078f2;
+  --airflow-code-class: #c18401;
+  --airflow-code-builtin: #0184bc;
+  --airflow-code-variable: #e45649;
+  --airflow-code-tag: #e45649;
+  --airflow-code-attr: #986801;
+  --airflow-code-invalid: #e45649;
+
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-radius: var(--chakra-radii-md);
+  background: var(--airflow-code-bg);
+  color: var(--airflow-code-fg);
+  font-family: var(--chakra-fonts-mono);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.dark .airflow-code {
+  --airflow-code-bg: #282c34;
+  --airflow-code-fg: #abb2bf;
+  --airflow-code-comment: #5c6370;
+  --airflow-code-string: #98c379;
+  --airflow-code-number: #d19a66;
+  --airflow-code-keyword: #c678dd;
+  --airflow-code-operator: #56b6c2;
+  --airflow-code-function: #61afef;
+  --airflow-code-class: #e5c07b;
+  --airflow-code-builtin: #56b6c2;
+  --airflow-code-variable: #e06c75;
+  --airflow-code-tag: #e06c75;
+  --airflow-code-attr: #d19a66;
+  --airflow-code-invalid: #e06c75;
+}
+
+.airflow-code__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  min-height: 32px;
+  padding-block: 2px;
+  padding-inline: var(--chakra-spacing-3);
+  border-bottom: 1px solid var(--chakra-colors-border-emphasized);
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-code__language {
+  overflow: hidden;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.airflow-code__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.airflow-code__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+.airflow-code__button:hover {
+  background: var(--chakra-colors-bg-emphasized);
+  color: var(--chakra-colors-fg);
+}
+
+.airflow-code__button:focus-visible {
+  outline: 2px solid var(--chakra-colors-border-info);
+  outline-offset: 1px;
+}
+
+.airflow-code__button--active {
+  background: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-brand-contrast);
+}
+
+.airflow-code__button--active:hover {
+  background: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-brand-contrast);
+}
+
+.airflow-code__icon {
+  width: 16px;
+  height: 16px;
+}
+
+.airflow-code__scroll,
+.airflow-code__diff-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.airflow-code__scroll:focus-visible,
+.airflow-code__diff-scroll:focus-visible {
+  outline: 2px solid var(--chakra-colors-border-info);
+  outline-offset: -2px;
+}
+
+.airflow-code__pre {
+  min-width: max-content;
+  margin: 0;
+  padding-block: var(--chakra-spacing-2);
+  font: inherit;
+}
+
+.airflow-code__code {
+  display: block;
+  font: inherit;
+}
+
+.airflow-code__line {
+  display: flex;
+  min-height: 1.5em;
+  padding-inline-end: var(--chakra-spacing-3);
+}
+
+.airflow-code__number {
+  flex: 0 0 auto;
+  min-width: 2.5em;
+  padding-inline-end: 1em;
+  color: var(--chakra-colors-fg-subtle);
+  text-align: end;
+  user-select: none;
+}
+
+.airflow-code__number--empty {
+  color: transparent;
+}
+
+.airflow-code__text {
+  flex: 1 1 auto;
+  white-space: pre;
+}
+
+.airflow-code--wrap .airflow-code__pre,
+.airflow-code--wrap .airflow-code__text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.airflow-code__diff {
+  min-width: max-content;
+}
+
+.airflow-code__diff-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-height: 1.5em;
+}
+
+.airflow-code__diff-cell {
+  display: flex;
+  min-width: 0;
+  padding-inline-end: var(--chakra-spacing-3);
+}
+
+.airflow-code__diff-cell--new {
+  border-left: 1px solid var(--chakra-colors-border-emphasized);
+}
+
+.airflow-code__diff-row--delete .airflow-code__diff-cell--old,
+.airflow-code__diff-row--replace .airflow-code__diff-cell--old {
+  background: var(--chakra-colors-danger-subtle);
+}
+
+.airflow-code__diff-row--insert .airflow-code__diff-cell--new,
+.airflow-code__diff-row--replace .airflow-code__diff-cell--new {
+  background: var(--chakra-colors-success-subtle);
+}
+
+.airflow-code__tok--comment {
+  color: var(--airflow-code-comment);
+  font-style: italic;
+}
+
+.airflow-code__tok--string,
+.airflow-code__tok--escape {
+  color: var(--airflow-code-string);
+}
+
+.airflow-code__tok--number,
+.airflow-code__tok--constant {
+  color: var(--airflow-code-number);
+}
+
+.airflow-code__tok--keyword {
+  color: var(--airflow-code-keyword);
+}
+
+.airflow-code__tok--operator {
+  color: var(--airflow-code-operator);
+}
+
+.airflow-code__tok--function {
+  color: var(--airflow-code-function);
+}
+
+.airflow-code__tok--class {
+  color: var(--airflow-code-class);
+}
+
+.airflow-code__tok--builtin {
+  color: var(--airflow-code-builtin);
+}
+
+.airflow-code__tok--variable {
+  color: var(--airflow-code-variable);
+}
+
+.airflow-code__tok--tag {
+  color: var(--airflow-code-tag);
+}
+
+.airflow-code__tok--attr {
+  color: var(--airflow-code-attr);
+}
+
+.airflow-code__tok--invalid {
+  color: var(--airflow-code-invalid);
+  text-decoration: underline wavy;
+}
+
+.airflow-code__tok--punctuation {
+  color: inherit;
+}
