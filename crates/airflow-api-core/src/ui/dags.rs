@@ -731,7 +731,7 @@ fn single_prefix_clause(column: &str, raw: &str) -> (String, Vec<Bind>) {
         binds.push(Bind::Text(upper));
     }
     sql.push_str(&format!(" and substr({column}, 1, ?) = ?"));
-    binds.push(Bind::Int(lower.chars().count() as i64));
+    binds.push(Bind::Int32(lower.chars().count() as i32));
     binds.push(Bind::Text(lower));
     (sql, binds)
 }
@@ -1142,6 +1142,7 @@ pub async fn timetable_types(
             Bind::Text(value) => statement.bind(value),
             Bind::Texts(values) => statement.bind(values),
             Bind::Int(value) => statement.bind(value),
+            Bind::Int32(value) => statement.bind(value),
             Bind::Bool(value) => statement.bind(value),
         };
     }
@@ -1416,6 +1417,7 @@ enum Bind {
     Text(String),
     Texts(Vec<String>),
     Int(i64),
+    Int32(i32),
     Bool(bool),
 }
 
@@ -1427,6 +1429,7 @@ fn bind_one<'q>(
         Bind::Text(value) => query.bind(value),
         Bind::Texts(values) => query.bind(values),
         Bind::Int(value) => query.bind(value),
+        Bind::Int32(value) => query.bind(value),
         Bind::Bool(value) => query.bind(value),
     }
 }
@@ -1450,6 +1453,7 @@ fn bind_all_scalar<'q>(
             Bind::Text(value) => query.bind(value),
             Bind::Texts(values) => query.bind(values),
             Bind::Int(value) => query.bind(value),
+            Bind::Int32(value) => query.bind(value),
             Bind::Bool(value) => query.bind(value),
         };
     }
@@ -1591,11 +1595,11 @@ mod tests {
                 Bind::Text("%b%".into()),
                 Bind::Text("x".into()),
                 Bind::Text("y".into()),
-                Bind::Int(1),
+                Bind::Int32(1),
                 Bind::Text("x".into()),
                 Bind::Text("y".into()),
                 Bind::Text("z".into()),
-                Bind::Int(1),
+                Bind::Int32(1),
                 Bind::Text("y".into()),
             ]
         );
