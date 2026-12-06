@@ -59,4 +59,23 @@ mod tests {
     fn unsupported_source_returns_an_error_for_the_fallback() {
         assert!(render_mermaid("this is not mermaid", false).is_err());
     }
+
+    #[test]
+    fn output_is_deterministic_for_hydration() {
+        let chart = "flowchart LR\n  A[extract] --> B[load]";
+        assert_eq!(
+            render_mermaid(chart, false).unwrap(),
+            render_mermaid(chart, false).unwrap()
+        );
+    }
+
+    #[test]
+    fn labels_cannot_inject_markup() {
+        let svg = render_mermaid(
+            "flowchart LR\n  A[\"<script>alert(1)</script>\"] --> B",
+            false,
+        )
+        .unwrap();
+        assert!(!svg.contains("<script"));
+    }
 }
