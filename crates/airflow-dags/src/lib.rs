@@ -2,6 +2,7 @@
 
 pub mod api_error;
 pub mod clear;
+pub mod dag_delete;
 pub mod dag_details;
 pub mod dag_favorite;
 pub mod dag_list;
@@ -29,6 +30,7 @@ pub mod tasks;
 pub mod xcoms;
 
 pub use api_error::ApiError;
+pub use dag_delete::{DeleteDagError, delete_dag};
 pub use metadata::{fetch as fetch_metadata, native as metadata_native};
 pub use clear::{
     BulkClear, bulk_clear, bulk_clear_entities, bulk_clear_supported, clear_partitions,

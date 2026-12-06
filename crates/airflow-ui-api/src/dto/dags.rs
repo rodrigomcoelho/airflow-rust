@@ -14,6 +14,8 @@
 //! Field order matters: pydantic serializes inherited fields first and computed fields
 //! (`is_backfillable`, `file_token`, `duration`) last, so the structs below keep that order.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -196,6 +198,21 @@ pub struct DagRunStateCountsCollection {
     pub state_count_limit: i64,
 }
 
+/// `DAGRecentTaskInstanceStateCountsResponse` (`datamodels/ui/dags.py:60-71`): counts cover every
+/// running run of the Dag, or its latest run when none is running. `state_counts` only carries
+/// states present in those runs; task instances without a state are keyed `no_status`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DagRecentTaskStateCounts {
+    pub dag_id: String,
+    pub run_ids: Vec<String>,
+    pub state_counts: BTreeMap<String, i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DagRecentTaskStateCountsCollection {
+    pub dags: Vec<DagRecentTaskStateCounts>,
+}
+
 fn default_scheduling_state() -> String {
     "active".to_string()
 }
@@ -342,6 +359,24 @@ mod tests {
         let body = serde_json::to_string(&ui_dag()).unwrap();
         let parsed: UiDag = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed, ui_dag());
+    }
+
+    #[test]
+    fn recent_task_counts_keep_the_state_map() {
+        let collection = DagRecentTaskStateCountsCollection {
+            dags: vec![DagRecentTaskStateCounts {
+                dag_id: "canary".into(),
+                run_ids: vec!["manual__1".into(), "scheduled__2".into()],
+                state_counts: BTreeMap::from([
+                    ("success".to_string(), 3),
+                    ("no_status".to_string(), 1),
+                ]),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_string(&collection).unwrap(),
+            r#"{"dags":[{"dag_id":"canary","run_ids":["manual__1","scheduled__2"],"state_counts":{"no_status":1,"success":3}}]}"#
+        );
     }
 
     #[test]
