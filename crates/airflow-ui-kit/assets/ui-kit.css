@@ -902,18 +902,14 @@
 }
 
 .airflow-table th {
-  /* Chakra `table` recipe, size sm: px=2 py=2; the sortable headers override py=1. */
-  padding-block: var(--chakra-spacing-2);
+  /* `TableList.tsx` passes paddingBlock=1 on every header, so the size-sm py=2 is overridden. */
+  padding-block: var(--chakra-spacing-1);
   padding-inline: var(--chakra-spacing-2);
   border-bottom: 1px solid var(--chakra-colors-border);
   color: var(--chakra-colors-fg);
   font-weight: var(--chakra-font-weights-medium);
   text-align: start;
   white-space: nowrap;
-}
-
-.airflow-table th.airflow-table-header-cell--sortable {
-  padding-block: var(--chakra-spacing-1);
 }
 
 .airflow-table td {
@@ -954,11 +950,6 @@
 .airflow-table-sort-index {
   font-size: var(--chakra-font-sizes-xs);
   line-height: 1rem;
-}
-
-.airflow-table-select,
-.airflow-table-expand {
-  white-space: nowrap;
 }
 
 .airflow-table-empty {

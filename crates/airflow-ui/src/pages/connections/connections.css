@@ -159,6 +159,20 @@ body {
   padding-inline: 0;
 }
 
+/* The kit's global `.airflow-icon` rule is 16 px; React renders these 1em icons at 14 (row
+ * actions and primary action) or 12 (table sort indicators). */
+.connections-page .connections-actions .airflow-icon,
+.connections-page .airflow-data-table-primary-actions .airflow-icon,
+.connections-page .airflow-menu-root > button .airflow-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.connections-page .airflow-table-sort-icon .airflow-icon {
+  width: 12px;
+  height: 12px;
+}
+
 .connections-test-icon--ok {
   color: green;
 }
