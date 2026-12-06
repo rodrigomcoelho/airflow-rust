@@ -1,0 +1,264 @@
+/*
+ * RT-03/RT-04 page recipes. Values come from the 3.4.0 Chakra props on the Dag Runs and Task
+ * Instances pages and their action dialogs; tokens are the kit's `--chakra-*` variables.
+ * Scoped under `.runs-page`, which uses `display: contents` so the shell's layout is untouched.
+ */
+
+.runs-page .runs-strong-link {
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.runs-page .runs-run-type {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.runs-page .runs-version-list {
+  display: inline;
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.runs-page .runs-version-separator {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.runs-page .runs-dag-version {
+  cursor: default;
+}
+
+.runs-page .runs-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.runs-page .runs-row-action {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.runs-page .runs-json-preview {
+  display: flex;
+  align-items: center;
+  max-width: 380px;
+}
+
+.runs-page .runs-json-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-xs);
+  white-space: nowrap;
+}
+
+.runs-page .runs-json-label {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.runs-page .runs-json-value {
+  overflow: hidden;
+  color: var(--chakra-colors-fg);
+  font-family: var(--chakra-fonts-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runs-page .runs-json-value--muted {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.runs-page .runs-json-more {
+  flex-shrink: 0;
+  height: 20px;
+  padding-inline: var(--chakra-spacing-1-5);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.runs-page .runs-json-editor {
+  max-width: 700px;
+  max-height: 300px;
+  min-height: 40px;
+  overflow: auto;
+  font-family: var(--chakra-fonts-mono);
+  font-size: 13px;
+  line-height: 19px;
+  white-space: pre-wrap;
+}
+
+.runs-page .runs-mark-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.runs-page .runs-mark-popup {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + var(--chakra-spacing-1));
+  right: 0;
+  min-width: 220px;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-panel);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.runs-page .runs-mark-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-1-5) var(--chakra-spacing-2);
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+
+.runs-page .runs-mark-item:hover {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+.runs-page .runs-mark-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  margin-inline: var(--chakra-spacing-1);
+}
+
+.runs-page .runs-mark-count {
+  padding-inline: var(--chakra-spacing-1-5);
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-gray-subtle);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.runs-page .runs-dialog-footer {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.runs-page .runs-note-length {
+  margin-inline-end: auto;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.runs-page .runs-note-length--error {
+  color: var(--chakra-colors-fg-error);
+}
+
+.runs-page .runs-note-input {
+  width: 100%;
+  min-height: 180px;
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-family: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+  resize: vertical;
+}
+
+.runs-page .runs-delete-warning {
+  margin-block-start: var(--chakra-spacing-4);
+  color: var(--chakra-colors-fg-error);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.runs-page .runs-action-errors {
+  margin-block-start: var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.runs-page .runs-segments {
+  display: flex;
+  justify-content: center;
+  margin-block-end: var(--chakra-spacing-4);
+}
+
+.runs-page .runs-segment {
+  padding: var(--chakra-spacing-1-5) var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  cursor: pointer;
+}
+
+.runs-page .runs-segment:first-child {
+  border-start-start-radius: var(--chakra-radii-md);
+  border-end-start-radius: var(--chakra-radii-md);
+}
+
+.runs-page .runs-segment:last-child {
+  border-start-end-radius: var(--chakra-radii-md);
+  border-end-end-radius: var(--chakra-radii-md);
+}
+
+.runs-page .runs-segment + .runs-segment {
+  border-inline-start: 0;
+}
+
+.runs-page .runs-segment--active {
+  background: var(--chakra-colors-bg-subtle);
+  font-weight: var(--chakra-font-weights-semibold);
+}
+
+.runs-page .runs-segment:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.runs-page .runs-affected {
+  max-height: 400px;
+  margin-block-end: var(--chakra-spacing-4);
+  overflow-y: auto;
+}
+
+.runs-page .runs-affected-heading {
+  margin-block-end: var(--chakra-spacing-2);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-semibold);
+}
+
+.runs-page .runs-affected-table {
+  width: 100%;
+}
+
+.runs-page .runs-affected-empty {
+  margin-block: var(--chakra-spacing-4);
+  color: var(--chakra-colors-fg-subtle);
+  font-size: var(--chakra-font-sizes-sm);
+  text-align: center;
+}
+
+.runs-page .runs-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-4);
+  margin-block-end: var(--chakra-spacing-2);
+}
+
+.runs-page .runs-options-note {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.runs-page .runs-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.runs-page .runs-mark-item:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}

@@ -142,8 +142,8 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 |---|---|---|---|---|
 | RT-01 | `/`, `/home` (Dashboard) | FND-05, FND-08, FND-15, FND-18 | XL | open |
 | RT-02 | `/dags` (DagsList) | FND-05, FND-06, FND-07, FND-08, FND-18 | XL | open |
-| RT-03 | `/dag_runs` (DagRuns global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | open |
-| RT-04 | `/task_instances` (TaskInstances global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | open |
+| RT-03 | `/dag_runs` (DagRuns global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | **done** (SSR + hydration; native BFF cursors/filters; bulk clear/mark/delete; parity harness RT-03) |
+| RT-04 | `/task_instances` (TaskInstances global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | **done** (SSR + hydration; native BFF cursors/filters; bulk clear/mark/delete; parity harness RT-04) |
 | RT-05 | `/dags/:dagId` (shell/header) | FND-09, FND-08, FND-18 | M | open |
 | RT-06 | `/dags/:dagId` (Overview) | RT-05, FND-10, FND-15 | L | open |
 | RT-07 | `/dags/:dagId/tasks` | RT-05, FND-06, FND-07 | M | open |

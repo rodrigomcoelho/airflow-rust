@@ -241,6 +241,10 @@ pub fn DataTable(
     rows: Vec<DataTableRow>,
     /// Human-readable model name already localized by the page.
     model_name: String,
+    /// The model key used for the persisted column visibility (`dataTable:<key>:...`). Defaults to
+    /// `model_name`; pages whose display name is translated pass the reference key here.
+    #[props(default)]
+    storage_model_name: Option<String>,
     /// Localized model name for a specific count (plural rules live in i18n).
     #[props(default)]
     model_name_for_count: Option<Callback<usize, String>>,
@@ -309,7 +313,8 @@ pub fn DataTable(
             .collect::<BTreeSet<String>>()
     });
 
-    let effect_model = model_name.clone();
+    let storage_model = storage_model_name.unwrap_or_else(|| model_name.clone());
+    let effect_model = storage_model.clone();
     let effect_columns = columns.clone();
     let effect_initial = initial_column_visibility.clone();
     use_effect(move || {
@@ -321,7 +326,7 @@ pub fn DataTable(
         }
     });
 
-    let persist_model = model_name.clone();
+    let persist_model = storage_model;
     let toggle_column = EventHandler::new(move |(column_id, checked): (String, bool)| {
         let mut next = (*visibility.read()).clone();
         next.insert(column_id, checked);

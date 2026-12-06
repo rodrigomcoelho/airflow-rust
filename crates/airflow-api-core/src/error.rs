@@ -20,6 +20,8 @@ pub enum ApiError {
     },
     /// Database or configuration failure.
     Internal(String),
+    /// An already-shaped FastAPI response produced by the domain layer.
+    Response { status: u16, body: String },
 }
 
 fn quoted(value: &str) -> String {
@@ -32,6 +34,7 @@ impl ApiError {
             ApiError::BadRequest(_) | ApiError::Unsupported(_) => 400,
             ApiError::Invalid { .. } => 422,
             ApiError::Internal(_) => 500,
+            ApiError::Response { status, .. } => *status,
         }
     }
 
@@ -75,6 +78,7 @@ impl ApiError {
                 let _ = message;
                 r#"{"detail":"Internal Server Error"}"#.to_string()
             }
+            ApiError::Response { body, .. } => body.clone(),
         }
     }
 }
@@ -89,11 +93,24 @@ impl std::fmt::Display for ApiError {
                 write!(formatter, "invalid query parameter {field}={input}")
             }
             ApiError::Internal(message) => formatter.write_str(message),
+            ApiError::Response { status, body } => {
+                write!(formatter, "HTTP {status}: {body}")
+            }
         }
     }
 }
 
 impl std::error::Error for ApiError {}
+
+impl From<airflow_dags::ApiError> for ApiError {
+    /// Keep the domain layer's FastAPI envelope, including a JSON `detail`.
+    fn from(error: airflow_dags::ApiError) -> Self {
+        Self::Response {
+            status: error.status(),
+            body: error.body(),
+        }
+    }
+}
 
 impl From<sqlx::Error> for ApiError {
     fn from(err: sqlx::Error) -> Self {

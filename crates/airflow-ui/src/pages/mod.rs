@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 use crate::Route;
 
 pub(crate) mod pools;
+pub(crate) mod runs;
 
 #[component]
 fn Placeholder() -> Element {
@@ -32,6 +33,12 @@ pub(crate) fn PageNoParams() -> Element {
     // with every other parameterless route, so the ported page is selected here.
     if matches!(route, Route::Pools {}) {
         return rsx! { pools::PoolsPage {} };
+    }
+    if matches!(route, Route::DagRuns {}) {
+        return rsx! { runs::DagRunsPage {} };
+    }
+    if matches!(route, Route::TaskInstances {}) {
+        return rsx! { runs::TaskInstancesPage {} };
     }
     rsx! { Placeholder {} }
 }
