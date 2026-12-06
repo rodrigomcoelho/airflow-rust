@@ -3,12 +3,12 @@
 //! A route family is added here only when every navigable tab of the family is ported, because a
 //! Dioxus shell cannot host a React tab in the same panel; an unported tab would otherwise render
 //! an empty page instead of falling back. `/pools` is the first owned family (RT-26, ADR-123);
-//! every other URL keeps the React SPA.
+//! `/connections` follows (RT-24). Every other URL keeps the React SPA.
 //!
 //! Prefixes are segment-based: `/dags` owns `/dags` and `/dags/<anything>`, never `/dagsx`.
 
 /// URL prefixes owned by the Dioxus UI.
-pub const OWNED_PREFIXES: &[&str] = &["/pools"];
+pub const OWNED_PREFIXES: &[&str] = &["/pools", "/connections"];
 
 /// Whether `path` belongs to one of `prefixes`, matching whole path segments only.
 ///
@@ -36,14 +36,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_pools_is_owned() {
+    fn pools_and_connections_are_owned() {
         assert!(owned("/pools"));
         assert!(owned("/pools/"));
+        assert!(owned("/connections"));
+        assert!(owned("/connections/"));
         assert!(!owned("/"));
         assert!(!owned("/home"));
         assert!(!owned("/dags/canary"));
         assert!(!owned("/variables"));
         assert!(!owned("/poolsx"));
+        assert!(!owned("/connectionsx"));
     }
 
     #[test]

@@ -1,9 +1,10 @@
-//! `GET /api/v2/plugins` and `GET /api/v2/providers`: the installed plugin/provider metadata.
+//! `GET /api/v2/plugins`, `GET /api/v2/providers` and the connection provider metadata.
 //!
-//! Both lists are Python-defined (`plugins_manager.get_plugin_info()`,
-//! `ProvidersManager().providers`), so the native API asks `scripts/metadata_child.py` and relays the
-//! `PluginCollectionResponse`/`ProviderCollectionResponse` body. Sources:
-//! `routes/public/plugins.py:33-62`, `routes/public/providers.py:31-51`.
+//! These lists are Python-defined (`plugins_manager.get_plugin_info()`,
+//! `ProvidersManager().providers`, the provider hooks behind `HookMetaService` and
+//! `Connection.test_connection`), so the native API asks `scripts/metadata_child.py` and relays the
+//! body. Sources: `routes/public/plugins.py:33-62`, `routes/public/providers.py:31-51`,
+//! `routes/ui/connections.py:28-36`, `routes/public/connections.py:337-435`.
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -17,6 +18,20 @@ pub fn native() -> bool {
 }
 
 pub async fn fetch(mode: &str, limit: Option<i64>, offset: Option<i64>) -> Result<String, String> {
+    request(json!({"mode": mode, "limit": limit, "offset": offset})).await
+}
+
+/// `GET /ui/connections/hook_meta`: the provider hook metadata, Python-defined.
+pub async fn hook_meta() -> Result<String, String> {
+    request(json!({"mode": "hook_meta"})).await
+}
+
+/// `POST /api/v2/connections/test`: provider hooks implement the test, so it runs in the child.
+pub async fn connection_test(body: Value) -> Result<String, String> {
+    request(json!({"mode": "connection_test", "body": body})).await
+}
+
+async fn request(request: Value) -> Result<String, String> {
     let command = std::env::var("RUST_API_METADATA_CHILD")
         .map_err(|_| "RUST_API_METADATA_CHILD is not configured".to_string())?;
     let mut child = tokio::process::Command::new("sh")
@@ -29,7 +44,6 @@ pub async fn fetch(mode: &str, limit: Option<i64>, offset: Option<i64>) -> Resul
         .spawn()
         .map_err(|err| format!("metadata child: {err}"))?;
     if let Some(mut stdin) = child.stdin.take() {
-        let request = json!({"mode": mode, "limit": limit, "offset": offset});
         stdin
             .write_all(request.to_string().as_bytes())
             .await

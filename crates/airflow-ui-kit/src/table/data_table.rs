@@ -420,10 +420,11 @@ pub fn DataTable(
         let header = column.header.clone();
         if !column.sortable {
             header_cells.push(rsx! {
+                // The React `Table.ColumnHeader` has no test id; adding one here would create a
+                // selector in the Rust capture that the parity gate cannot pair with React.
                 th {
                     class: "airflow-table-header-cell",
                     scope: "col",
-                    "data-testid": format!("table-header-{}", column.id),
                     {header}
                 }
             });
@@ -458,7 +459,6 @@ pub fn DataTable(
             th {
                 class: "airflow-table-header-cell",
                 scope: "col",
-                "data-testid": format!("table-header-{}", column.id),
                 button {
                     r#type: "button",
                     class: format!("airflow-button airflow-button--plain airflow-button--sm airflow-table-sort{sorted_class}"),
@@ -934,15 +934,16 @@ fn column_menu_item(
     aria_label: String,
     on_toggle: EventHandler<(String, bool)>,
 ) -> Element {
-    let test_id = format!("column-toggle-{column_id}");
     let column_id = column_id.to_string();
     let class = if disabled {
         "airflow-checkbox airflow-menu-item airflow-checkbox--disabled"
     } else {
         "airflow-checkbox airflow-menu-item"
     };
+    // The React `FilterMenuButton` items have no test id; one here would only exist in the Rust
+    // capture and break the parity selector pairing.
     rsx! {
-        label { class, "data-testid": test_id,
+        label { class,
             input {
                 r#type: "checkbox",
                 class: "airflow-checkbox-input",

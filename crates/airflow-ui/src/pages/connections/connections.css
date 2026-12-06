@@ -1,0 +1,234 @@
+/*
+ * Connections page recipes. Values come from the 3.4.0 Chakra props in
+ * `pages/Connections/*.tsx`, `components/DataTable/*` and `components/SearchBar.tsx`; tokens are
+ * the kit's `--chakra-*` variables.
+ */
+
+/*
+ * TODO(FND-05): Chakra's preflight (and therefore the React page) sets
+ * `font-feature-settings: "cv11"` on the root, which changes Inter's `a` glyph. The shell reset
+ * copied the smoothing rules but not this one; scope the stand-in here until the shell owns it.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+/*
+ * TODO(FND-05): the shell reset is missing the Chakra preflight border defaults. Fill them here
+ * until the shell owns the complete preflight; the parity gate compares computed border values.
+ */
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+/*
+ * TODO(FND-07): the kit SearchBar recipe draws the border on the wrapper and keeps the controls
+ * at 24 px, but `SearchBar.tsx` uses a 36 px `Input` with absolutely positioned addons and
+ * `size="xs"` (32 px) IconButtons. Scope the React geometry to this page until the filter unit
+ * fixes the shared recipe.
+ */
+.connections-page .airflow-search-bar {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.connections-page .airflow-search-bar:focus-within {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.connections-page .airflow-search-bar input {
+  display: block;
+  position: relative;
+  inset: 0;
+  width: 100%;
+  height: var(--chakra-sizes-9);
+  padding-block: 0;
+  padding-inline: var(--chakra-sizes-9);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: normal;
+  overflow: clip;
+}
+
+.connections-page .airflow-search-bar-leading {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  display: flex;
+  align-items: center;
+  padding-inline: var(--chakra-spacing-3);
+  margin-inline-end: 0;
+  pointer-events: none;
+}
+
+/* `FiSearch` inherits the `sm` 14 px text style of the InputGroup. */
+.connections-page .airflow-search-bar-leading .airflow-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.connections-page .airflow-search-bar-trailing {
+  position: absolute;
+  inset-inline-end: var(--chakra-spacing-1);
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  transform: translateY(-50%);
+}
+
+.connections-page .airflow-search-clear,
+.connections-page .airflow-search-advanced {
+  display: flex;
+  position: relative;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+  gap: var(--chakra-spacing-1);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-brand-fg);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1rem;
+  white-space: nowrap;
+}
+
+/* `Flex justifyContent="end"` around the four row IconButtons. */
+.connections-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Chakra `IconButton`: the button recipe's 14 px inline padding is removed (px=0). */
+.connections-actions .airflow-button {
+  width: var(--chakra-sizes-9);
+  min-width: var(--chakra-sizes-9);
+  padding-inline: 0;
+}
+
+.connections-test-icon--ok {
+  color: green;
+}
+
+.connections-test-icon--ko {
+  color: red;
+}
+
+/* `NothingFoundInfo.tsx`: Box textAlign=center + Stack gap 2, title `2xl` bold. */
+.connections-nothing-found {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+  text-align: center;
+}
+
+.connections-nothing-found p {
+  margin: 0;
+}
+
+.connections-nothing-found-title {
+  font-size: var(--chakra-font-sizes-2xl);
+  font-weight: var(--chakra-font-weights-bold);
+  line-height: 1.33;
+}
+
+/* `ConnectionForm.tsx`: VStack gap 5 p 3. */
+.connections-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-5);
+  padding: var(--chakra-spacing-3);
+}
+
+.connections-field {
+  align-items: flex-start;
+}
+
+/* `Stack gap=6 key={selectedConnType} mb=4 mt=4 width=100%`. */
+.connections-form-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-6);
+  width: 100%;
+  margin-block: var(--chakra-spacing-4);
+}
+
+/* The enclosed accordion's trigger (`Accordion.ItemTrigger`). */
+.connections-json {
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+}
+
+.connections-json-trigger {
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-4);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+}
+
+.connections-json .airflow-textarea,
+.connections-json .airflow-field-error,
+.connections-json .airflow-field-helper {
+  margin: var(--chakra-spacing-4);
+  width: calc(100% - 2 * var(--chakra-spacing-4));
+}
+
+/* `Box as="footer" display=flex justifyContent=end mr=3 mt=4`. */
+.connections-form-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-inline-end: var(--chakra-spacing-3);
+  margin-block-start: var(--chakra-spacing-4);
+}
+
+/* Duplicate's info alert (`Alert status="info"`). */
+.connections-info-alert {
+  background: var(--chakra-colors-blue-subtle);
+  color: var(--chakra-colors-blue-fg);
+}
+
+/* `DeleteConnectionButton.tsx`: Text md/semibold; Code p=4 with block margins. */
+.connections-delete-message {
+  margin-block-end: var(--chakra-spacing-4);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.5;
+}
+
+.connections-delete-code {
+  display: block;
+  margin-block: var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-4);
+  border-radius: var(--chakra-radii-sm);
+  background: var(--chakra-colors-bg-muted);
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  white-space: pre-wrap;
+  word-break: break-all;
+}

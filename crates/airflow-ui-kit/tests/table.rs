@@ -371,11 +371,11 @@ fn column_menu_lists_hideable_columns_with_checkboxes() {
     });
 
     assert!(
-        html.contains(r#"data-testid="column-toggle-owner""#),
+        html.contains(r#"aria-label="Filter table columns owner""#),
         "{html}"
     );
-    assert!(html.contains(r#"data-testid="column-toggle-state""#));
-    assert!(!html.contains(r#"data-testid="column-toggle-name""#));
+    assert!(html.contains(r#"aria-label="Filter table columns state""#));
+    assert!(!html.contains(r#"aria-label="Filter table columns name""#));
     assert!(html.contains("Owner"));
     assert!(html.contains("checked"));
 }
