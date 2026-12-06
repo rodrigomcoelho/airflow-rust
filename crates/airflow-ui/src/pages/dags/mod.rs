@@ -394,9 +394,9 @@ pub(crate) fn DagsPage() -> Element {
     rsx! {
         Title { "{title}" }
         style { dangerous_inner_html: DAGS_CSS }
-        div { class: "dags-page", style: "display:contents",
-            DagsToasterProvider {
-                DagsLayout {
+        DagsLayout {
+            div { class: "dags-page", style: "display:contents",
+                DagsToasterProvider {
                     div { class: "dags-layout",
                         if show_folder_tree {
                             aside { class: "dags-folders",
