@@ -1,0 +1,617 @@
+/*
+ * Detail shell recipes. Ports the Chakra values of
+ * `airflow-core/src/airflow/ui/src/layouts/Details/*` (Apache Airflow 3.4.0).
+ * Every value is a token variable, so light/dark and the deployment theme apply unchanged.
+ */
+
+.detail-layout {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+@media (max-width: 767px) {
+  .detail-layout { min-width: 1280px; }
+}
+
+/* DetailsLayout.tsx:232-239: `HStack justify=space-between mb=3 mx=-3 px=3`. */
+.detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  margin-bottom: var(--chakra-spacing-3);
+  min-height: 32px;
+}
+
+.detail-header__left,
+.detail-header__right {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  min-width: 0;
+}
+
+.detail-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  padding: 2px var(--chakra-spacing-2);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-orange-subtle);
+  color: var(--chakra-colors-orange-fg);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  white-space: nowrap;
+}
+
+/* Breadcrumb.tsx: Row is `HStack align=stretch nav radius=md overflow=hidden width=fit-content`. */
+.detail-breadcrumb {
+  display: flex;
+  align-items: stretch;
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--chakra-radii-md);
+}
+
+.detail-crumb {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  margin-inline-start: -10px;
+}
+
+.detail-crumb--first { margin-inline-start: 0; }
+
+.detail-crumb__segment {
+  display: flex;
+  align-items: stretch;
+  background: var(--chakra-colors-bg-muted);
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%, 10px 50%);
+}
+
+.detail-crumb--first .detail-crumb__segment {
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%);
+}
+
+.detail-crumb--last .detail-crumb__segment {
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 10px 50%);
+}
+
+.detail-crumb--first.detail-crumb--last .detail-crumb__segment { clip-path: none; }
+
+.detail-crumb__naming {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0;
+  min-width: 0;
+  padding: var(--chakra-spacing-1\.5) var(--chakra-spacing-4) var(--chakra-spacing-1\.5) var(--chakra-spacing-5);
+  color: inherit;
+  text-decoration: none;
+}
+
+.detail-crumb--first .detail-crumb__naming { padding-inline-start: var(--chakra-spacing-3); }
+.detail-crumb--last .detail-crumb__naming { padding-inline-end: var(--chakra-spacing-3); }
+
+a.detail-crumb__naming:hover,
+.detail-crumb__segment:has(a.detail-crumb__naming:hover) { background: var(--chakra-colors-bg-subtle); }
+
+.detail-crumb__caption {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.detail-crumb__value-row {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1\.5);
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.detail-crumb__value {
+  overflow: hidden;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 22ch;
+}
+
+.detail-crumb__value--current { font-weight: var(--chakra-font-weights-medium); }
+.detail-crumb__state--pending { visibility: hidden; }
+
+.detail-crumb__divider {
+  align-self: stretch;
+  width: 1px;
+  background: var(--chakra-colors-bg);
+}
+
+.detail-crumb__chevron {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-inline: var(--chakra-spacing-2);
+  border: 0;
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+.detail-crumb__chevron:hover { background: var(--chakra-colors-bg-subtle); color: var(--chakra-colors-fg); }
+.detail-crumb__chevron:focus-visible { outline: 2px solid var(--chakra-colors-brand-focus-ring); outline-offset: -2px; }
+
+/* CrumbSwitcher's popover: a search field over the loaded siblings. */
+.detail-switcher {
+  position: absolute;
+  top: calc(100% + var(--chakra-spacing-1));
+  inset-inline-start: 0;
+  z-index: var(--chakra-z-index-popover);
+  width: 320px;
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.detail-switcher__search {
+  width: 100%;
+  height: var(--chakra-sizes-8);
+  padding-inline: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-sm);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.detail-switcher__list {
+  max-height: 280px;
+  margin: var(--chakra-spacing-1) 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.detail-switcher__option {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  width: 100%;
+  padding: var(--chakra-spacing-1\.5) var(--chakra-spacing-2);
+  border: 0;
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.detail-switcher__option:hover { background: var(--chakra-colors-bg-subtle); }
+.detail-switcher__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail-switcher__empty { margin: var(--chakra-spacing-2); color: var(--chakra-colors-fg-muted); font-size: var(--chakra-font-sizes-sm); }
+
+/* TogglePause.tsx: the Chakra switch recipe (sm), brand when active and orange when draining. */
+.detail-switch {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-bg-emphasized);
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.detail-switch[aria-checked="true"] { background: var(--chakra-colors-brand-solid); }
+.detail-switch--draining { background: var(--chakra-colors-orange-solid); }
+.detail-switch:disabled { opacity: 0.5; cursor: default; }
+.detail-switch:focus-visible { outline: 2px solid var(--chakra-colors-brand-focus-ring); outline-offset: 2px; }
+
+.detail-switch__thumb {
+  position: absolute;
+  top: 2px;
+  inset-inline-start: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--chakra-radii-full);
+  background: white;
+  color: var(--chakra-colors-orange-solid);
+  transition: inset-inline-start 0.2s ease;
+}
+
+.detail-switch[aria-checked="true"] .detail-switch__thumb { inset-inline-start: 18px; }
+
+/* TriggerDag: outline "Trigger" button; the caret keeps the shared edge single. */
+.detail-trigger { position: relative; display: inline-flex; align-items: stretch; }
+.detail-trigger__main { border-start-end-radius: var(--chakra-radii-md); border-end-end-radius: var(--chakra-radii-md); }
+.detail-trigger__main--attached {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+  border-inline-end-width: 0;
+}
+.detail-trigger__caret {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  border: 1px solid var(--chakra-colors-border);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-start-end-radius: var(--chakra-radii-md);
+  border-end-end-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+}
+.detail-trigger__caret:hover { background: var(--chakra-colors-bg-subtle); }
+.detail-trigger__caret:disabled { opacity: 0.5; cursor: default; }
+
+.detail-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  inset-inline-end: 0;
+  z-index: var(--chakra-z-index-popover);
+  min-width: 220px;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.detail-menu__item {
+  display: block;
+  width: 100%;
+  padding: var(--chakra-spacing-1\.5) var(--chakra-spacing-2);
+  border: 0;
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  text-align: start;
+  cursor: pointer;
+}
+.detail-menu__item:hover { background: var(--chakra-colors-bg-subtle); }
+
+/* DetailsLayout.tsx:267-456: two panels and the transparent resize handle. */
+.detail-split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+
+.detail-split__main {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding-block: 6px;
+}
+
+.detail-split__handle {
+  position: relative;
+  flex: 0 0 8px;
+  align-self: stretch;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.detail-split__handle::before {
+  content: "";
+  position: absolute;
+  inset-block: 6px;
+  inset-inline-start: 3px;
+  width: 2px;
+  border-radius: var(--chakra-radii-full);
+  background: transparent;
+}
+
+.detail-split__handle:hover::before,
+.detail-split__handle:focus-visible::before { background: var(--chakra-colors-brand-solid); }
+.detail-split__handle:focus-visible { outline: none; }
+
+.detail-split__collapse {
+  position: absolute;
+  top: 50%;
+  inset-inline-start: 50%;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-bg-muted);
+  color: var(--chakra-colors-fg);
+  box-shadow: var(--chakra-shadows-md);
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+}
+
+.detail-split__reopen {
+  position: absolute;
+  top: 50%;
+  inset-inline-end: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 40px;
+  border: 0;
+  border-start-start-radius: 100%;
+  border-end-start-radius: 100%;
+  background: var(--chakra-colors-fg-subtle);
+  color: var(--chakra-colors-fg);
+  box-shadow: var(--chakra-shadows-md);
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.detail-split__details {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 20%;
+  min-height: 0;
+  padding-inline-start: var(--chakra-spacing-2);
+  position: relative;
+}
+
+.detail-progress {
+  height: 2px;
+  background: var(--chakra-colors-brand-solid);
+  transition: visibility 0.2s ease;
+}
+
+.detail-outlet {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--chakra-spacing-2) var(--chakra-spacing-3);
+}
+
+/* NavTabs.tsx: 40 px rows, brand underline, bold current. */
+.detail-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  margin-bottom: var(--chakra-spacing-2);
+  border-bottom: 2px solid var(--chakra-colors-border-emphasized);
+  overflow-x: auto;
+}
+
+.detail-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--chakra-spacing-1);
+  height: 40px;
+  margin-bottom: -2px;
+  padding-inline: var(--chakra-spacing-4);
+  border-bottom: 2px solid transparent;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+}
+
+.detail-tab:hover { color: var(--chakra-colors-brand-solid); }
+.detail-tab--active {
+  border-bottom-color: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-fg);
+  font-weight: var(--chakra-font-weights-bold);
+}
+.detail-tab--active:hover { color: var(--chakra-colors-fg); }
+.detail-tab__icon { width: 16px; height: 16px; object-fit: contain; }
+
+@media (max-width: 600px) {
+  .detail-tab__icon + .detail-tab__label { display: none; }
+}
+
+/* PanelButtons.tsx: the toggle groups and the two popovers. */
+.detail-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  border: 2px solid var(--chakra-colors-bg-muted);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-muted);
+  overflow: hidden;
+  position: relative;
+}
+
+.detail-panel__buttons {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-2);
+}
+
+.detail-panel__left,
+.detail-panel__right {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.detail-toggle-group {
+  display: inline-flex;
+  align-items: stretch;
+  padding: 2px;
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-xs);
+}
+
+.detail-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 26px;
+  padding: 0 var(--chakra-spacing-1);
+  border: 0;
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+.detail-toggle:hover:not(:disabled) { background: var(--chakra-colors-bg-subtle); color: var(--chakra-colors-fg); }
+.detail-toggle--active { background: var(--chakra-colors-brand-solid); color: white; }
+.detail-toggle--active:hover:not(:disabled) { background: var(--chakra-colors-brand-solid); color: white; }
+.detail-toggle:disabled { opacity: 0.45; cursor: default; }
+.detail-toggle:focus-visible { outline: 2px solid var(--chakra-colors-brand-focus-ring); outline-offset: 1px; }
+
+.detail-panel__filters { padding: 0 var(--chakra-spacing-2) var(--chakra-spacing-2); }
+
+.detail-panel__body { flex: 1; min-height: 0; overflow: hidden; }
+
+.detail-panel__shared-scroll {
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+
+.detail-panel__gantt-row { display: flex; align-items: flex-start; gap: 0; max-width: 100%; min-height: 100%; overflow: clip; }
+.detail-gantt-slot { flex: 1; min-width: 240px; }
+
+.detail-popover {
+  position: absolute;
+  top: calc(100% - var(--chakra-spacing-1));
+  inset-inline-end: var(--chakra-spacing-2);
+  z-index: var(--chakra-z-index-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+  width: 320px;
+  max-height: 70vh;
+  padding: var(--chakra-spacing-3);
+  overflow-y: auto;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.detail-popover--filter { width: 280px; }
+.detail-popover__title { margin: 0; font-size: var(--chakra-font-sizes-sm); font-weight: var(--chakra-font-weights-semibold); }
+.detail-popover__section { margin: 0; font-size: var(--chakra-font-sizes-xs); font-weight: var(--chakra-font-weights-semibold); }
+.detail-popover__hint { margin: 0; color: var(--chakra-colors-fg-muted); font-size: var(--chakra-font-sizes-xs); }
+.detail-popover__hint--active { color: var(--chakra-colors-brand-solid); font-weight: var(--chakra-font-weights-medium); }
+
+.detail-check { display: flex; align-items: center; gap: var(--chakra-spacing-2); font-size: var(--chakra-font-sizes-sm); }
+
+.detail-direction { display: flex; flex-direction: column; gap: 2px; }
+.detail-direction__choice {
+  padding: var(--chakra-spacing-1) var(--chakra-spacing-2);
+  border: 0;
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  text-align: start;
+  cursor: pointer;
+}
+.detail-direction__choice:hover:not(:disabled) { background: var(--chakra-colors-bg-subtle); }
+.detail-direction__choice--active { background: var(--chakra-colors-brand-solid); color: white; }
+.detail-direction__choice:disabled { opacity: 0.45; cursor: default; }
+
+.detail-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.detail-field__label { color: var(--chakra-colors-fg); font-size: var(--chakra-font-sizes-sm); font-weight: var(--chakra-font-weights-medium); }
+.detail-field__helper { color: var(--chakra-colors-fg-muted); font-size: var(--chakra-font-sizes-xs); }
+.detail-field__warning { color: var(--chakra-colors-orange-fg); font-size: var(--chakra-font-sizes-xs); }
+.detail-field__error { color: var(--chakra-colors-fg-error); font-size: var(--chakra-font-sizes-xs); }
+.detail-field-row { display: flex; gap: var(--chakra-spacing-3); }
+.detail-field-row > .detail-field { flex: 1; }
+
+.detail-input {
+  width: 100%;
+  min-height: var(--chakra-sizes-8);
+  padding: var(--chakra-spacing-1) var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-sm);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+}
+.detail-input:focus { outline: 2px solid var(--chakra-colors-brand-focus-ring); outline-offset: -1px; }
+.detail-input--area { resize: vertical; }
+.detail-input--code { font-family: var(--chakra-fonts-mono); font-size: var(--chakra-font-sizes-xs); }
+
+.detail-radio-row { display: flex; flex-wrap: wrap; gap: var(--chakra-spacing-2); }
+.detail-radio { display: flex; align-items: flex-start; gap: var(--chakra-spacing-2); font-size: var(--chakra-font-sizes-sm); }
+.detail-radio--card {
+  flex: 1;
+  min-width: 160px;
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-subtle);
+}
+.detail-radio--card:has(input:checked) { border-color: var(--chakra-colors-brand-solid); background: var(--chakra-colors-brand-subtle); }
+.detail-radio__title { display: block; font-weight: var(--chakra-font-weights-medium); }
+.detail-radio__description { display: block; color: var(--chakra-colors-fg-muted); font-size: var(--chakra-font-sizes-xs); }
+
+.detail-trigger-form { display: flex; flex-direction: column; gap: var(--chakra-spacing-4); }
+.detail-link-button {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--chakra-colors-brand-solid);
+  font-size: var(--chakra-font-sizes-sm);
+  cursor: pointer;
+}
+.detail-link-button:hover { text-decoration: underline; }
+.detail-primary-button {
+  padding: var(--chakra-spacing-1) var(--chakra-spacing-3);
+  border: 0;
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-brand-solid);
+  color: white;
+  cursor: pointer;
+}
+
+.detail-graph { height: 100%; min-height: 320px; }
+.detail-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  min-height: 240px;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* GraphView is designed for a full-height pane; keep its canvas inside the panel. */
+.detail-graph > .airflow-graph { height: 100%; }
+
+/* The Gantt slot keeps the grid at the reference's 20-80 split until FND-12 lands. */
+.detail-panel__gantt-row > .airflow-grid { flex: 0 1 auto; }

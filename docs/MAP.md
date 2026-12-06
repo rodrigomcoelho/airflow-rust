@@ -123,7 +123,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | FND-06 `table` | DataTable: tabela/cards, paginação, multi-sort, colunas por `modelName`, seleção, expandir | FND-02, FND-08 | L | open |
 | FND-07 `filters` | FilterBar/SearchBar/advanced search, presets, padrões texto/prefixo, sync de URL | FND-02, FND-04, FND-08 | XL | open |
 | FND-08 `cells` | StateBadge/StateIcon, Time, DurationCell, ActionBar, Toaster, ErrorAlert, modal de confirmação | FND-02 | M | open |
-| FND-09 `detail-shell` | DetailsLayout, tabs, breadcrumbs, switchers, grid/gantt/graph, pause/trigger, contexto de plugin | FND-04, FND-05, FND-06, FND-08, FND-10, FND-11, FND-12 | XL | open |
+| FND-09 `detail-shell` | DetailsLayout, tabs, breadcrumbs, switchers, grid/gantt/graph, pause/trigger, contexto de plugin | FND-04, FND-05, FND-06, FND-08, FND-10, FND-11, FND-12 | XL | **done** (`airflow-ui::detail`: shell + `/ui/api/detail/*`; gantt slot para FND-12, estrutura do graph via prop até FND-11; gallery `detail_gallery`) |
 | FND-10 `grid` | grade run × task: virtualização, grupos, NDJSON `ti_summaries`, ceiling de paginação | FND-04, FND-08, FND-19 | XL | **done** (`airflow-ui-widgets::grid`, BFF em `airflow-api-core` e rota NDJSON crua em `/ui/api/grid/ti_summaries`) |
 | FND-11 `graph` | layout ELK no servidor, SVG pan/zoom/minimap, edges, grupos, filtros, dark | FND-04, FND-08 | XL | open |
 | FND-12 `gantt` | timeline SVG/CSS, tries, eixo, scroll compartilhado com o Grid | FND-04, FND-08 | M | open |
