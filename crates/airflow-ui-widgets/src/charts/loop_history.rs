@@ -4,6 +4,7 @@
 //! bounded loop groups. Bars are green when the loop ends cleanly, red when it
 //! fails and muted for other outcomes.
 
+use airflow_ui_i18n::TranslateArgs;
 use dioxus::prelude::*;
 
 use super::scale::median;
@@ -86,6 +87,9 @@ pub struct LoopHistoryChartProps {
     /// Chart width override; the component measures itself when absent.
     #[props(default)]
     pub width_px: Option<f64>,
+    /// Active UI language, e.g. `en` or `de`.
+    #[props(default = "en".to_string())]
+    pub language: String,
     /// Called with the run when a bar is clicked; prevents the full-page link.
     #[props(default)]
     pub on_run_click: Option<EventHandler<LoopHistoryRun>>,
@@ -96,6 +100,7 @@ pub struct LoopHistoryChartProps {
 /// Port of `pages/Task/Overview/LoopHistoryChart.tsx`.
 #[component]
 pub fn LoopHistoryChart(props: LoopHistoryChartProps) -> Element {
+    let locale = crate::i18n::use_widget_locale(&props.language);
     let mut measured_width = use_signal(|| props.width_px);
     let runs = props.runs.clone();
     if runs.is_empty() {
@@ -112,6 +117,15 @@ pub fn LoopHistoryChart(props: LoopHistoryChartProps) -> Element {
         .map(|run| run.iterations_ran)
         .collect::<Vec<_>>();
     let cap = runs.last().map(|run| run.max_iterations).unwrap_or(0);
+    let title = locale.t("dag", "loop.history.title");
+    let median_label = locale.t("dag", "loop.history.stats.medianIterations");
+    let cap_hits_label = locale.t("dag", "loop.history.stats.capHits");
+    let cap_label = locale.t_args(
+        "dag",
+        "loop.history.capLabel",
+        &TranslateArgs::new().var("max", cap),
+    );
+    let axis_label = locale.t("dag", "loop.history.iterationsAxis");
     let cap_hits = runs
         .iter()
         .filter(|run| run.status == LoopRunStatus::RanToCap)
@@ -139,14 +153,14 @@ pub fn LoopHistoryChart(props: LoopHistoryChartProps) -> Element {
 
     rsx! {
         div { class: "airflow-chart airflow-loop-history",
-            h3 { class: "airflow-chart__title airflow-loop-history__title", "Iterations per run" }
+            h3 { class: "airflow-chart__title airflow-loop-history__title", "{title}" }
             div { class: "airflow-loop-history__stats",
                 div { class: "airflow-loop-history__stat",
-                    span { class: "airflow-loop-history__stat-label", "Median iterations" }
+                    span { class: "airflow-loop-history__stat-label", "{median_label}" }
                     span { class: "airflow-loop-history__stat-value", "{format_median(median_iterations)}" }
                 }
                 div { class: "airflow-loop-history__stat",
-                    span { class: "airflow-loop-history__stat-label", "Hit the limit" }
+                    span { class: "airflow-loop-history__stat-label", "{cap_hits_label}" }
                     span { class: "airflow-loop-history__stat-value", "{cap_hits}" }
                 }
             }
@@ -241,7 +255,7 @@ pub fn LoopHistoryChart(props: LoopHistoryChartProps) -> Element {
                     class: "airflow-chart__annotation-label",
                     x: PLOT_LEFT_PX + 4.0,
                     y: cap_y - 4.0,
-                    "Limit: {cap}"
+                    "{cap_label}"
                 }
                 text {
                     class: "airflow-chart__axis-title",
@@ -249,7 +263,7 @@ pub fn LoopHistoryChart(props: LoopHistoryChartProps) -> Element {
                     y: PLOT_TOP_PX + 4.0,
                     transform: "rotate(-90 12 {PLOT_TOP_PX + 4.0})",
                     text_anchor: "end",
-                    "Iterations"
+                    "{axis_label}"
                 }
             }
         }

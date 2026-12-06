@@ -67,6 +67,9 @@ pub struct PoolBarProps {
     /// Dashboard aggregate mode (no pool name; deferred is in the bar).
     #[props(default)]
     pub dashboard: bool,
+    /// Active UI language, e.g. `en` or `de`.
+    #[props(default = "en".to_string())]
+    pub language: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,14 +100,8 @@ impl SlotKind {
         }
     }
 
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Open => "Open",
-            Self::Running => "Running",
-            Self::Queued => "Queued",
-            Self::Scheduled => "Scheduled",
-            Self::Deferred => "Deferred",
-        }
+    fn label(self, locale: &crate::i18n::WidgetLocale) -> String {
+        locale.t("common", &format!("states.{}", self.key()))
     }
 
     const fn palette(self) -> Palette {
@@ -135,6 +132,7 @@ impl SlotKind {
 /// Instances list, while the free `open` slots do not.
 #[component]
 pub fn PoolBar(props: PoolBarProps) -> Element {
+    let locale = crate::i18n::use_widget_locale(&props.language);
     let unlimited = props.total_slots == UNLIMITED_SLOTS;
     let dashboard = props.dashboard;
     let include_deferred_in_bar = props.include_deferred;
@@ -195,6 +193,7 @@ pub fn PoolBar(props: PoolBarProps) -> Element {
                         } else {
                             format_number(value.max(0) as usize)
                         };
+                        let label = slot.label(&locale);
                         let fill = format!(
                             "background:var(--chakra-colors-{}-solid);color:var(--chakra-colors-{}-contrast);",
                             slot.palette().as_str(),
@@ -205,7 +204,7 @@ pub fn PoolBar(props: PoolBarProps) -> Element {
                                 class: "airflow-pool-bar__slot",
                                 style: fill,
                                 Tooltip {
-                                    content: rsx! { "{slot.label()}" },
+                                    content: rsx! { "{label}" },
                                     side: TooltipSide::Top,
                                     StateIcon { size: 14, state: slot.icon_state() }
                                     span { class: "airflow-pool-bar__count", "{display_value}" }
@@ -243,9 +242,14 @@ pub fn PoolBar(props: PoolBarProps) -> Element {
             }
             div { class: "airflow-pool-bar__info",
                 for (slot, value) in info {
-                    span { class: "airflow-pool-bar__info-item",
-                        StateIcon { size: 12, state: slot.icon_state() }
-                        span { "{slot.label()}: {format_number(value.max(0) as usize)}" }
+                    {
+                        let label = slot.label(&locale);
+                        rsx! {
+                            span { class: "airflow-pool-bar__info-item",
+                                StateIcon { size: 12, state: slot.icon_state() }
+                                span { "{label}: {format_number(value.max(0) as usize)}" }
+                            }
+                        }
                     }
                 }
             }
@@ -280,5 +284,15 @@ mod tests {
         let slots = PoolSlots::new(127, 1, 2, 3, 4);
         assert_eq!(slots.value(SlotKind::Open), 127);
         assert_eq!(slots.value(SlotKind::Deferred), 4);
+    }
+
+    #[test]
+    fn slot_labels_use_the_common_states_keys() {
+        let locale = crate::i18n::WidgetLocale::new("de");
+        assert_eq!(SlotKind::Open.label(&locale), "Frei");
+        assert_eq!(SlotKind::Running.label(&locale), "Laufend");
+        assert_eq!(SlotKind::Queued.label(&locale), "Wartend");
+        assert_eq!(SlotKind::Scheduled.label(&locale), "Geplant");
+        assert_eq!(SlotKind::Deferred.label(&locale), "Delegiert");
     }
 }

@@ -41,6 +41,9 @@ pub struct SlowestTaskInstancesChartProps {
     /// Timezone for the run label.
     #[props(default = "UTC".to_string())]
     pub timezone: String,
+    /// Active UI language, e.g. `en` or `de`.
+    #[props(default = "en".to_string())]
+    pub language: String,
     /// Chart width override; the component measures itself when absent.
     #[props(default)]
     pub width_px: Option<f64>,
@@ -54,17 +57,21 @@ pub struct SlowestTaskInstancesChartProps {
 /// Port of `components/SlowestTaskInstancesChart.tsx`.
 #[component]
 pub fn SlowestTaskInstancesChart(props: SlowestTaskInstancesChartProps) -> Element {
+    let locale = crate::i18n::use_widget_locale(&props.language);
     let mut measured_width = use_signal(|| props.width_px);
     let items = props.items.clone();
+    let title = locale.t("components", "slowestTaskInstances.title");
+    let duration_label = locale.t("common", "duration");
 
     if items.is_empty() {
+        let empty = locale.t("components", "slowestTaskInstances.empty");
         return rsx! {
             div { class: "airflow-chart airflow-slowest-chart", "data-testid": "slowest-task-instances-chart",
-                h3 { class: "airflow-chart__title", "Slowest task instances" }
+                h3 { class: "airflow-chart__title", "{title}" }
                 div {
                     class: "airflow-chart__empty",
                     style: "height:{SLOWEST_CHART_HEIGHT_PX}px",
-                    "No completed task instances in this range"
+                    "{empty}"
                 }
             }
         };
@@ -101,7 +108,7 @@ pub fn SlowestTaskInstancesChart(props: SlowestTaskInstancesChartProps) -> Eleme
 
     rsx! {
         div { class: "airflow-chart airflow-slowest-chart", "data-testid": "slowest-task-instances-chart",
-            h3 { class: "airflow-chart__title", "Slowest task instances" }
+            h3 { class: "airflow-chart__title", "{title}" }
             svg {
                 class: "airflow-chart__svg",
                 width: "100%",
@@ -226,7 +233,7 @@ pub fn SlowestTaskInstancesChart(props: SlowestTaskInstancesChartProps) -> Eleme
                     x: width - 4.0,
                     y: SLOWEST_CHART_HEIGHT_PX - 4.0,
                     text_anchor: "end",
-                    "Duration"
+                    "{duration_label}"
                 }
                 text {
                     class: "airflow-chart__axis-title",
@@ -234,7 +241,7 @@ pub fn SlowestTaskInstancesChart(props: SlowestTaskInstancesChartProps) -> Eleme
                     y: PLOT_TOP_PX + 4.0,
                     transform: "rotate(-90 12 {PLOT_TOP_PX + 4.0})",
                     text_anchor: "end",
-                    "Duration"
+                    "{duration_label}"
                 }
             }
         }

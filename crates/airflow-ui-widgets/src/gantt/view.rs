@@ -5,8 +5,9 @@
 //! boxes (the upstream Gantt is not SVG); state colors come from the kit's
 //! semantic tokens so dark mode is the page's `.dark` class.
 //!
-//! TODO(FND-03 i18n): tooltip labels and the axis duration words are English
-//! stand-ins for `components:*` / `common:*` keys.
+//! Tooltip labels resolve the upstream `common:*` keys through the `language`
+//! prop. The elapsed axis uses the kit's narrow duration words, which remain
+//! English until `airflow-ui-i18n` exposes Intl unit formatting.
 
 use std::collections::HashSet;
 
@@ -33,6 +34,9 @@ pub struct GanttTimelineProps {
     /// Timezone for tooltip timestamps.
     #[props(default = "UTC".to_string())]
     pub timezone: String,
+    /// Active UI language, e.g. `en` or `de`.
+    #[props(default = "en".to_string())]
+    pub language: String,
     /// Body width override; the component measures itself when absent.
     #[props(default)]
     pub width_px: Option<f64>,
@@ -72,6 +76,7 @@ pub struct GanttTimelineProps {
 #[component]
 pub fn GanttTimeline(props: GanttTimelineProps) -> Element {
     let data = props.data.clone();
+    let locale = crate::i18n::use_widget_locale(&props.language);
     let mut measured_width = use_signal(|| props.width_px);
     let mut measured_viewport = use_signal(|| None::<f64>);
     let mut local_scroll_top = use_signal(|| 0.0f64);
@@ -267,8 +272,9 @@ pub fn GanttTimeline(props: GanttTimelineProps) -> Element {
                                                     &max_try_by_key,
                                                 )
                                                 .map(|link| link.href(&search));
-                                                let tooltip = tooltip_content(&item, &timezone);
-                                                let title = tooltip_title(&item);
+                                                let tooltip =
+                                                    tooltip_content(&item, &timezone, &locale);
+                                                let title = tooltip_title(&item, &locale);
                                                 let click_item = item.clone();
                                                 rsx! {
                                                     div {
@@ -427,87 +433,122 @@ fn adjacent_try(
     next.task_instance_id == item.task_instance_id && next.try_number == Some(try_number)
 }
 
-fn tooltip_title(item: &GanttDataItem) -> String {
-    let state = state_label(item.state);
+fn tooltip_title(item: &GanttDataItem, locale: &crate::i18n::WidgetLocale) -> String {
+    let state = state_label(item.state, locale);
     match &item.loop_iteration {
         Some(iteration) => format!(
-            "{} · {} · iteration {}",
-            item.task_id, state, iteration.iteration
+            "{} · {} · {} {}",
+            item.task_id,
+            state,
+            locale.t("common", "taskInstance.iteration"),
+            iteration.iteration
         ),
 
         None => format!("{} · {}", item.task_id, state),
     }
 }
 
-fn tooltip_content(item: &GanttDataItem, timezone: &str) -> Element {
+fn tooltip_content(
+    item: &GanttDataItem,
+    timezone: &str,
+    locale: &crate::i18n::WidgetLocale,
+) -> Element {
     // The tooltip reports the whole try, not the phase this bar draws; the
     // segment bounds are the fallback when the try has no start/end strings.
     let seconds = elapsed_seconds(item.start_when.as_deref(), item.end_when.as_deref())
         .unwrap_or_else(|| (item.end_ms() - item.start_ms()).max(0) as f64 / 1000.0);
     let duration = render_duration(Some(seconds)).unwrap_or_else(|| "0s".to_string());
+    let duration = format!("{}: {duration}", locale.t("common", "duration"));
+    let task_id = format!("{}: {}", locale.t("common", "taskId"), item.task_id);
+    let state = format!(
+        "{}: {}",
+        locale.t("common", "state"),
+        state_label(item.state, locale)
+    );
+    let iteration = item.loop_iteration.as_ref().map(|iteration| {
+        format!(
+            "{}: {}",
+            locale.t("common", "taskInstance.iteration"),
+            iteration.iteration
+        )
+    });
+    let try_number = item
+        .try_number
+        .map(|try_number| format!("{}: {try_number}", locale.t("common", "tryNumber")));
+    let scheduled = item.scheduled_when.as_ref().map(|scheduled| {
+        (
+            format!("{}: ", locale.t("common", "taskInstance.scheduledWhen")),
+            scheduled.clone(),
+        )
+    });
+    let queued = item.queued_when.as_ref().map(|queued| {
+        (
+            format!("{}: ", locale.t("common", "taskInstance.queuedWhen")),
+            queued.clone(),
+        )
+    });
+    let start = item.start_when.as_ref().map(|start| {
+        (
+            format!("{}: ", locale.t("common", "startDate")),
+            start.clone(),
+        )
+    });
+    let end = item
+        .end_when
+        .as_ref()
+        .map(|end| (format!("{}: ", locale.t("common", "endDate")), end.clone()));
     rsx! {
         div { class: "airflow-gantt__tooltip",
-            div { class: "airflow-gantt__tooltip-title", "{item.task_id}" }
-            div { "State: {state_label(item.state)}" }
-            if let Some(iteration) = &item.loop_iteration {
-                div { "Iteration: {iteration.iteration}" }
+            div { class: "airflow-gantt__tooltip-title", "{task_id}" }
+            div { "{state}" }
+            if let Some(iteration) = iteration {
+                div { "{iteration}" }
             }
-            if let Some(try_number) = item.try_number {
-                div { "Try Number: {try_number}" }
+            if let Some(try_number) = try_number {
+                div { "{try_number}" }
             }
-            if let Some(scheduled) = &item.scheduled_when {
+            if let Some((label, scheduled)) = scheduled {
                 div {
-                    "Scheduled: "
-                    Time { datetime: scheduled.clone(), timezone: timezone.to_string() }
+                    "{label}"
+                    Time { datetime: scheduled, timezone: timezone.to_string() }
                 }
             }
-            if let Some(queued) = &item.queued_when {
+            if let Some((label, queued)) = queued {
                 div {
-                    "Queued: "
-                    Time { datetime: queued.clone(), timezone: timezone.to_string() }
+                    "{label}"
+                    Time { datetime: queued, timezone: timezone.to_string() }
                 }
             }
-            if let Some(start) = &item.start_when {
+            if let Some((label, start)) = start {
                 div {
-                    "Start Date: "
-                    Time { datetime: start.clone(), timezone: timezone.to_string() }
+                    "{label}"
+                    Time { datetime: start, timezone: timezone.to_string() }
                 }
             }
-            if let Some(end) = &item.end_when {
+            if let Some((label, end)) = end {
                 div {
-                    "End Date: "
-                    Time { datetime: end.clone(), timezone: timezone.to_string() }
+                    "{label}"
+                    Time { datetime: end, timezone: timezone.to_string() }
                 }
             }
-            div { "Duration: {duration}" }
+            div { "{duration}" }
         }
     }
 }
 
-fn state_label(state: Option<TaskState>) -> &'static str {
-    match state {
-        Some(TaskState::AwaitingInput) => "Awaiting Input",
-        Some(TaskState::Deferred) => "Deferred",
-        Some(TaskState::Failed) => "Failed",
-        Some(TaskState::Queued) => "Queued",
-        Some(TaskState::Removed) => "Removed",
-        Some(TaskState::Restarting) => "Restarting",
-        Some(TaskState::Running) => "Running",
-        Some(TaskState::Scheduled) => "Scheduled",
-        Some(TaskState::Skipped) => "Skipped",
-        Some(TaskState::Success) => "Success",
-        Some(TaskState::UpForReschedule) => "Up For Reschedule",
-        Some(TaskState::UpForRetry) => "Up For Retry",
-        Some(TaskState::UpstreamFailed) => "Upstream Failed",
-        None => "No Status",
-    }
+fn state_label(state: Option<TaskState>, locale: &crate::i18n::WidgetLocale) -> String {
+    let key = match state {
+        Some(state) => format!("states.{}", state.as_str()),
+        None => "states.no_status".to_string(),
+    };
+    locale.t("common", &key)
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
-    use super::super::types::build_max_try_by_key;
+    use super::super::types::{GanttLoopIteration, build_max_try_by_key};
     use super::*;
 
     const MIN_MS: i64 = 1_710_410_400_000;
@@ -551,6 +592,33 @@ mod tests {
         let joined = vec![&first, &same];
         assert!(adjacent_try(&joined, 0, 1, &first));
         assert!(adjacent_try(&joined, 1, -1, &same));
+    }
+
+    #[test]
+    fn tooltip_labels_use_the_common_keys() {
+        let locale = crate::i18n::WidgetLocale::new("de");
+        let mut segment = item(MIN_MS, MAX_MS);
+        segment.state = Some(TaskState::Running);
+        segment.scheduled_when = Some("2024-03-14T09:58:00Z".to_string());
+        segment.queued_when = Some("2024-03-14T09:59:00Z".to_string());
+        segment.start_when = Some("2024-03-14T10:00:00Z".to_string());
+        segment.end_when = Some("2024-03-14T10:05:00Z".to_string());
+        segment.loop_iteration = Some(GanttLoopIteration {
+            loop_id: "loop".to_string(),
+            iteration: 2,
+        });
+
+        let html = dioxus_ssr::render_element(tooltip_content(&segment, "UTC", &locale));
+        assert!(html.contains("Task ID: task_1"));
+        assert!(html.contains("Status: Laufend"));
+        assert!(html.contains("Iteration: 2"));
+        assert!(html.contains("Versuch Nummer: 1"));
+        assert!(html.contains("Geplant ab:"));
+        assert!(html.contains("Wartend seit:"));
+        assert!(html.contains("Startdatum:"));
+        assert!(html.contains("Enddatum:"));
+        assert!(html.contains("Laufzeit:"));
+        assert_eq!(state_label(None, &locale), "Kein Status");
     }
 
     #[test]

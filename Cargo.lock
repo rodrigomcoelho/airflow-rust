@@ -413,6 +413,7 @@ dependencies = [
 name = "airflow-ui-widgets"
 version = "0.1.1"
 dependencies = [
+ "airflow-ui-i18n",
  "airflow-ui-kit",
  "chrono",
  "dioxus",

@@ -4,6 +4,7 @@
 //! pre-formatted run timestamps, a duration y-axis, a dashed median line, a
 //! bottom legend and clickable bars.
 
+use airflow_ui_i18n::TranslateArgs;
 use dioxus::prelude::*;
 
 use airflow_ui_kit::state::{Palette, TaskState};
@@ -88,6 +89,9 @@ pub struct DurationChartProps {
     /// Timezone for the x labels.
     #[props(default = "UTC".to_string())]
     pub timezone: String,
+    /// Active UI language, e.g. `en` or `de`.
+    #[props(default = "en".to_string())]
+    pub language: String,
     /// Chart width override; the component measures itself when absent.
     #[props(default)]
     pub width_px: Option<f64>,
@@ -105,6 +109,7 @@ pub struct DurationChartProps {
 /// task-instance title and URL semantics.
 #[component]
 pub fn DurationChart(props: DurationChartProps) -> Element {
+    let locale = crate::i18n::use_widget_locale(&props.language);
     let mut measured_width = use_signal(|| props.width_px);
 
     let now = props.now_ms.unwrap_or_else(now_ms);
@@ -143,12 +148,19 @@ pub fn DurationChart(props: DurationChartProps) -> Element {
         .collect::<Vec<_>>();
     let label_indexes = tick_indices(entries.len(), 3);
 
-    let title = match (props.kind, entries.len()) {
-        (DurationKind::DagRun, 1) => "Last Dag Run".to_string(),
-        (DurationKind::DagRun, count) => format!("Last {count} Dag Runs"),
-        (DurationKind::TaskInstance, 1) => "Last Task Instance".to_string(),
-        (DurationKind::TaskInstance, count) => format!("Last {count} Task Instances"),
+    let title_key = match props.kind {
+        DurationKind::DagRun => "durationChart.lastDagRun",
+        DurationKind::TaskInstance => "durationChart.lastTaskInstance",
     };
+    let title = locale.t_args(
+        "components",
+        title_key,
+        &TranslateArgs::new().count(entries.len() as f64),
+    );
+    let queued_label = locale.t("components", "durationChart.queuedDuration");
+    let run_label = locale.t("components", "durationChart.runDuration");
+    let run_after_label = locale.t("common", "dagRun.runAfter");
+    let duration_label = locale.t("common", "duration");
     let legend_run_color = entries.first().and_then(|entry| entry.state).map_or_else(
         || "var(--chakra-colors-none-solid)".to_string(),
         |state| palette_color(state.palette()),
@@ -158,7 +170,12 @@ pub fn DurationChart(props: DurationChartProps) -> Element {
     let band_width = plot_width / entries.len().max(1) as f64;
     let bar_width = band_width * 0.7;
     let median_y = plot_bottom - (median_total / axis_max) * plot_height;
-    let median_label = format!("Total: {}", format_duration(median_total));
+    let median_duration = format_duration(median_total);
+    let median_label = locale.t_args(
+        "components",
+        "durationChart.medianTotalDuration",
+        &TranslateArgs::new().var("duration", &median_duration),
+    );
     let on_bar_click = props.on_bar_click;
 
     rsx! {
@@ -217,9 +234,11 @@ pub fn DurationChart(props: DurationChartProps) -> Element {
                                 |state| palette_color(state.palette()),
                             );
                         let title = format!(
-                            "{}\nQueued Duration: {}\nRun Duration: {}",
+                            "{}\n{}: {}\n{}: {}",
                             x_labels.get(index).cloned().unwrap_or_default(),
+                            queued_label,
                             format_duration(queued[index]),
+                            run_label,
                             format_duration(run[index])
                         );
                         let entry_value = entry.clone();
@@ -294,7 +313,7 @@ pub fn DurationChart(props: DurationChartProps) -> Element {
                     x: PLOT_LEFT_PX + plot_width,
                     y: svg_height - 4.0,
                     text_anchor: "end",
-                    "Run After"
+                    "{run_after_label}"
                 }
                 text {
                     class: "airflow-chart__axis-title",
@@ -302,7 +321,7 @@ pub fn DurationChart(props: DurationChartProps) -> Element {
                     y: PLOT_TOP_PX + 4.0,
                     transform: "rotate(-90 12 {PLOT_TOP_PX + 4.0})",
                     text_anchor: "end",
-                    "Duration"
+                    "{duration_label}"
                 }
             }
             div { class: "airflow-chart__legend",
@@ -311,14 +330,14 @@ pub fn DurationChart(props: DurationChartProps) -> Element {
                         class: "airflow-chart__legend-swatch",
                         style: "background:{legend_queued_color}",
                     }
-                    "Queued Duration"
+                    "{queued_label}"
                 }
                 span { class: "airflow-chart__legend-item",
                     span {
                         class: "airflow-chart__legend-swatch",
                         style: "background:{legend_run_color}",
                     }
-                    "Run Duration"
+                    "{run_label}"
                 }
             }
         }

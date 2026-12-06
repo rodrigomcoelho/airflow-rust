@@ -38,6 +38,8 @@
 //! row geometry and scroll contract shared with the Grid. `charts` is FND-15:
 //! SVG ports of the four Chart.js surfaces plus the pool usage bar.
 
+mod i18n;
+
 pub mod charts;
 pub mod gantt;
 pub mod graph;

@@ -220,6 +220,68 @@ fn pool_bar_links_used_slots_and_formats_thousands() {
 }
 
 #[test]
+fn translates_the_chart_labels_with_the_upstream_keys() {
+    let entries = vec![duration_entry(
+        TaskState::Success,
+        "2024-03-14T09:59:00Z",
+        "2024-03-14T10:00:00Z",
+        "2024-03-14T10:05:00Z",
+    )];
+    let html = render(rsx! {
+        DurationChart {
+            entries,
+            kind: DurationKind::DagRun,
+            width_px: Some(800.0),
+            now_ms: Some(0),
+            language: "de".to_string(),
+        }
+    });
+    assert!(html.contains("Letzter Dag Lauf"));
+    assert!(html.contains("Zeit in der Warteschlange"));
+    assert!(html.contains("Gesamt: 6m"));
+
+    let html = render(rsx! {
+        LoopHistoryChart {
+            runs: vec![LoopHistoryRun {
+                run_id: "run-a".to_string(),
+                status: LoopRunStatus::RanToCap,
+                iterations_ran: 3,
+                max_iterations: 3,
+                loop_region_id: None,
+            }],
+            dag_id: "dag".to_string(),
+            group_id: "loop".to_string(),
+            width_px: Some(800.0),
+            language: "de".to_string(),
+        }
+    });
+    assert!(html.contains("Iterationen pro Lauf"));
+    assert!(html.contains("Median der Iterationen"));
+    assert!(html.contains("Erreicht das Limit"));
+    assert!(html.contains("Begrenzung: 3"));
+
+    let html = render(rsx! {
+        PoolBar {
+            slots: PoolSlots::new(10, 2, 1, 1, 1),
+            total_slots: 14,
+            pool_name: Some("default_pool".to_string()),
+            language: "de".to_string(),
+        }
+    });
+    assert!(html.contains("Geplant: 1"));
+    assert!(html.contains("Delegiert: 1"));
+
+    let html = render(rsx! {
+        SlowestTaskInstancesChart {
+            items: Vec::new(),
+            width_px: Some(800.0),
+            language: "de".to_string(),
+        }
+    });
+    assert!(html.contains("Keine abgeschlossenen Task Instanzen in diesem Bereich"));
+}
+
+#[test]
 fn unlimited_pool_shows_infinity_and_still_sizes_slots() {
     let html = render(rsx! {
         PoolBar {

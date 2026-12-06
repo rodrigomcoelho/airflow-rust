@@ -9,10 +9,8 @@
 //! - [`PoolBar`] — `components/PoolBar.tsx` (pools list and dashboard summary).
 //!
 //! Every color is a kit semantic token; dark mode is the page's `.dark` class.
-//!
-//! TODO(FND-03 i18n): chart titles, axis titles, legends, tooltips and the pool
-//! slot labels are English stand-ins for the upstream `components:*`,
-//! `common:*` and `dag:*` keys.
+//! Labels resolve the upstream `components:*`, `common:*` and `dag:*` keys with
+//! the `language` prop (English by default).
 
 pub mod duration;
 pub mod loop_history;

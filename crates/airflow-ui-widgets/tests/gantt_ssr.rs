@@ -129,7 +129,24 @@ fn marks_the_selected_row_and_builds_link_and_pinned_pass() {
     assert!(!html.contains("try_number=9"));
     assert!(html.contains("airflow-gantt__bar--pinned"));
     assert!(html.contains("border-top:2px solid var(--airflow-gantt-pinned-outline)"));
-    assert!(html.contains("iteration 2"));
+    assert!(html.contains("Iteration 2"));
+}
+
+#[test]
+fn translates_the_tooltip_with_the_upstream_keys() {
+    let data = GanttData::build(
+        &[node("task_1")],
+        &[try_row("task_1", 1, TaskState::Running)],
+        &[],
+        Some(&run()),
+        MIN_MS,
+    );
+    let html = render(rsx! {
+        GanttTimeline { data, width_px: Some(800.0), language: "de".to_string() }
+    });
+
+    assert!(html.contains("task_1 · Laufend"));
+    assert!(!html.contains("task_1 · Running"));
 }
 
 #[test]
