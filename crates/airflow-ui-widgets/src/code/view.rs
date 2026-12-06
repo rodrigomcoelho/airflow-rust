@@ -118,7 +118,7 @@ pub struct CodeDiffViewProps {
     /// The selected version's source.
     pub modified: String,
     /// API language or fence info string.
-    #[props(default)]
+    #[props(default = "python".to_string())]
     pub language: String,
     /// Accessible label for the copy control.
     #[props(default = "Copy".to_string())]
