@@ -8,6 +8,12 @@
   margin: 0;
 }
 
+.runs-page a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1\.5);
+}
+
 .runs-page .runs-strong-link {
   font-weight: var(--chakra-font-weights-bold);
 }
@@ -20,6 +26,8 @@
 
 .runs-page .runs-version-list {
   display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
   font-size: var(--chakra-font-sizes-sm);
 }
 
