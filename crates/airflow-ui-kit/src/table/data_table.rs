@@ -726,7 +726,7 @@ pub fn DataTable(
                                         class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button",
                                         aria_label: labels.filter_columns.clone(),
                                         title: labels.filter_columns.clone(),
-                                        {lu_columns3(Some(16))}
+                                        {lu_columns3(Some(14))}
                                     }
                                     div {
                                         class: "airflow-menu-content",

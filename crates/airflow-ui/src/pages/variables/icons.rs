@@ -36,7 +36,7 @@ pub(crate) fn md_add(size: u32) -> Element {
             height: "{size}",
             view_box: "0 0 24 24",
             fill: "currentColor",
-            path { d: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" }
+            path { d: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z" }
         }
     }
 }
@@ -52,7 +52,7 @@ pub(crate) fn md_expand(size: u32) -> Element {
             height: "{size}",
             view_box: "0 0 24 24",
             fill: "currentColor",
-            path { d: "M21 21H3v-6h2v4h14v-4h2v6zm0-12h-2V5H5v4H3V3h18v6z" }
+            path { d: "M4 20h16v2H4zM4 2h16v2H4zm9 7h3l-4-4-4 4h3v6H8l4 4 4-4h-3z" }
         }
     }
 }
@@ -68,7 +68,7 @@ pub(crate) fn md_compress(size: u32) -> Element {
             height: "{size}",
             view_box: "0 0 24 24",
             fill: "currentColor",
-            path { d: "M9 3h2v6H5V7h4V3zm4 12h6v2h-4v4h-2v-6z" }
+            path { d: "M8 19h3v3h2v-3h3l-4-4zm8-15h-3V1h-2v3H8l4 4zM4 9v2h16V9zM4 12h16v2H4z" }
         }
     }
 }

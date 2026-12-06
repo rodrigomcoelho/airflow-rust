@@ -208,7 +208,7 @@ pub(crate) fn VariablesPage() -> Element {
                             "aria-label": expand_label.clone(),
                             title: expand_label,
                             onclick: move |_| expanded.set(true),
-                            {icons::md_expand(16)}
+                            {icons::md_expand(14)}
                         }
                         Button {
                             size: ButtonSize::Sm,
@@ -217,7 +217,7 @@ pub(crate) fn VariablesPage() -> Element {
                             "aria-label": collapse_label.clone(),
                             title: collapse_label,
                             onclick: move |_| expanded.set(false),
-                            {icons::md_compress(16)}
+                            {icons::md_compress(14)}
                         }
                     }
                 }),
