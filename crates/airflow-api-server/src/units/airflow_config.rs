@@ -59,4 +59,3 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     )
         .into_response()
 }
-
