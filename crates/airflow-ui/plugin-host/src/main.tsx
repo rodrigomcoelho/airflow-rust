@@ -292,6 +292,10 @@ export function mountView(element: HTMLElement | null, payload: MountPayload): v
     return;
   }
 
+  // Publish the system before the bundle import below: a plugin that reads
+  // `globalThis.ChakraUISystem` at module scope must see the host theme, like it does upstream.
+  systemFor(payload.theme);
+
   const previous = views.get(id);
   if (previous !== undefined) {
     previous.root.unmount();
@@ -324,6 +328,10 @@ export function unmount(id: string): void {
  * upstream's "mount on first click, stay mounted after onClose" behaviour.
  */
 export function openAction(payload: ActionPayload): void {
+  // Same reason as `mountView`: the theme is global to plugin bundles and must exist before the
+  // first import.
+  systemFor(payload.theme);
+
   let handle = actions.get(payload.id);
   if (handle === undefined) {
     const container = document.createElement("div");
