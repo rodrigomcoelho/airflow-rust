@@ -1,0 +1,479 @@
+/* FND-13 task log viewer. Every value is a kit token; the page owns the Chakra reset. */
+
+.airflow-logs {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 8px;
+  color: var(--chakra-colors-fg);
+  font-size: 14px;
+  box-sizing: border-box;
+}
+
+.airflow-logs__header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.airflow-logs__tries {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.airflow-logs__tries-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.airflow-logs__tries-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.airflow-logs__tries-select {
+  width: 200px;
+  min-height: 32px;
+  padding: 4px 8px;
+  color: inherit;
+  background: var(--chakra-colors-bg);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+}
+
+.airflow-logs__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.airflow-logs__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.airflow-logs__select {
+  position: relative;
+  display: inline-block;
+}
+
+.airflow-logs__select-trigger {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  max-width: 250px;
+  min-height: 32px;
+  padding: 2px 8px;
+  color: inherit;
+  font: inherit;
+  background: var(--chakra-colors-bg);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  cursor: pointer;
+}
+
+.airflow-logs__select-trigger:hover {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+.airflow-logs__select-placeholder {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.airflow-logs__select-chevron {
+  display: inline-flex;
+  margin-inline-start: auto;
+  color: var(--chakra-colors-fg-muted);
+}
+
+.airflow-logs__menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1400;
+}
+
+.airflow-logs__menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  inset-inline-start: 0;
+  z-index: 1401;
+  min-width: 200px;
+  max-height: 320px;
+  overflow: auto;
+  padding: 4px;
+  background: var(--chakra-colors-bg-panel);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.airflow-logs__popover--fullscreen {
+  z-index: 1700;
+}
+
+.airflow-logs__menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  border-radius: var(--chakra-radii-sm);
+  cursor: pointer;
+}
+
+.airflow-logs__menu-item:hover {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+.airflow-logs__menu-item-icon {
+  display: inline-flex;
+  color: var(--chakra-colors-fg-muted);
+}
+
+.airflow-logs__menu-item-label {
+  flex: 1;
+}
+
+.airflow-logs__menu-item-hotkey {
+  color: var(--chakra-colors-fg-muted);
+  font-size: 12px;
+}
+
+.airflow-logs__icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--chakra-colors-fg-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--chakra-radii-md);
+  cursor: pointer;
+}
+
+.airflow-logs__icon-button:hover {
+  background: var(--chakra-colors-bg-subtle);
+  color: var(--chakra-colors-fg);
+}
+
+.airflow-logs__icon-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.airflow-logs__icon-button--xs {
+  width: 24px;
+  height: 24px;
+}
+
+.airflow-logs__search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 150px;
+  max-width: 350px;
+  min-height: 32px;
+  padding: 0 6px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+}
+
+.airflow-logs__search-icon {
+  display: inline-flex;
+  color: var(--chakra-colors-fg-muted);
+}
+
+.airflow-logs__search-input {
+  flex: 1;
+  min-width: 60px;
+  padding: 4px 0;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.airflow-logs__search-count {
+  color: var(--chakra-colors-fg-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.airflow-logs__external-row {
+  padding-block: 8px;
+}
+
+.airflow-logs__external {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-decoration: none;
+}
+
+.airflow-logs__no-try {
+  margin: 4px 0;
+  color: var(--chakra-colors-fg-muted);
+}
+
+.airflow-logs__content {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.airflow-logs__progress {
+  height: 2px;
+  flex: none;
+  background: transparent;
+}
+
+.airflow-logs__progress[data-loading="true"] {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--chakra-colors-brand-solid),
+    transparent
+  );
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: airflow-logs-progress 1.2s linear infinite;
+}
+
+@keyframes airflow-logs-progress {
+  from {
+    background-position: -40% 0;
+  }
+  to {
+    background-position: 100% 0;
+  }
+}
+
+.airflow-logs__scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: auto;
+  padding-block: 12px;
+}
+
+.airflow-logs__code {
+  display: block;
+  width: 100%;
+  padding-bottom: 8px;
+  overflow-x: auto;
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.airflow-logs__code--wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.airflow-logs__rows {
+  position: relative;
+  min-width: 100%;
+}
+
+.airflow-logs__row {
+  position: absolute;
+  inset-inline-start: 0;
+  min-height: 20px;
+  line-height: 20px;
+  white-space: inherit;
+}
+
+.airflow-logs__row--header {
+  color: var(--chakra-colors-fg-info);
+  cursor: pointer;
+}
+
+.airflow-logs__row--current {
+  background: var(--chakra-colors-yellow-emphasized);
+}
+
+.airflow-logs__row--match {
+  background: var(--chakra-colors-yellow-subtle);
+}
+
+.airflow-logs__row--hash {
+  background: var(--chakra-colors-brand-emphasized);
+}
+
+.airflow-logs__group-marker {
+  user-select: none;
+}
+
+.airflow-logs__ansi {
+  font-family: inherit;
+  font-size: inherit;
+  white-space: inherit;
+}
+
+.airflow-logs__ansi *::selection {
+  background: var(--chakra-colors-blue-emphasized);
+}
+
+.airflow-logs__link {
+  color: var(--chakra-colors-fg-info);
+  text-decoration: underline;
+}
+
+.airflow-logs__line-number {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 3em;
+  margin-inline-end: 10px;
+  padding-inline-end: 5px;
+  color: var(--chakra-colors-fg-muted);
+  text-align: end;
+  text-decoration: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.airflow-logs__line {
+  white-space: inherit;
+}
+
+.airflow-logs__level {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.airflow-logs__key {
+  color: var(--chakra-colors-fg-info);
+}
+
+.airflow-logs__mark {
+  background: var(--chakra-colors-yellow-subtle);
+  color: inherit;
+}
+
+.airflow-logs__details {
+  white-space: pre-wrap;
+}
+
+.airflow-logs__traceback {
+  margin-inline-start: 20em;
+  white-space: pre-wrap;
+}
+
+.airflow-logs__traceback-title {
+  color: var(--chakra-colors-fg-info);
+  cursor: pointer;
+}
+
+.airflow-logs__frame {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.airflow-logs__frame--user span:first-child {
+  color: var(--chakra-colors-fg-info);
+}
+
+.airflow-logs__frame-source {
+  display: block;
+  padding-inline-start: 16px;
+}
+
+.airflow-logs__preamble {
+  opacity: 0.7;
+}
+
+.airflow-logs__preamble-label {
+  font-weight: 500;
+}
+
+.airflow-logs__scroll-button {
+  position: absolute;
+  inset-inline-end: 4px;
+  background: var(--chakra-colors-bg-panel);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-full);
+}
+
+.airflow-logs__scroll-button--top {
+  top: 4px;
+}
+
+.airflow-logs__scroll-button--bottom {
+  bottom: 4px;
+}
+
+.airflow-logs--pending {
+  gap: 8px;
+}
+
+.airflow-logs__alert {
+  display: flex;
+  gap: 8px;
+  padding: 12px;
+  color: var(--chakra-colors-info-fg);
+  background: var(--chakra-colors-info-subtle);
+  border-radius: var(--chakra-radii-md);
+}
+
+.airflow-logs__alert-icon {
+  font-weight: 700;
+}
+
+.airflow-logs__alert-title {
+  font-weight: 600;
+}
+
+.airflow-logs__alert-action {
+  margin-top: 12px;
+}
+
+.airflow-logs__fullscreen-header {
+  margin-bottom: 8px;
+}
+
+.airflow-dialog[data-logs-fullscreen="true"] {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  border-radius: 0;
+}
+
+.airflow-dialog[data-logs-fullscreen="true"] .airflow-dialog-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.airflow-dialog[data-logs-fullscreen="true"] .airflow-logs__content {
+  flex: 1;
+  min-height: 0;
+}

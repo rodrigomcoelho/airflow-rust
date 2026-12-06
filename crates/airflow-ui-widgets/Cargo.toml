@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Airflow 3.4.0 UI widgets: server-side ELK graph layout and SVG rendering"
+description = "Airflow 3.4.0 UI widgets: ELK graph layout and SVG, log viewer, code/diff viewer, GFM markdown"
 
 [lib]
 name = "airflow_ui_widgets"
@@ -14,6 +14,7 @@ path = "src/lib.rs"
 
 [dependencies]
 airflow-ui-kit = { path = "../airflow-ui-kit" }
+comrak = { version = "=1.3.0", default-features = false }
 dioxus = { version = "=0.7.10", default-features = false, features = [
     "document",
     "hooks",
@@ -23,5 +24,18 @@ dioxus = { version = "=0.7.10", default-features = false, features = [
 ] }
 dioxus-ssr = "=0.7.10"
 elk-layout = "=0.12.4"
+katex-rs = "=0.4.0"
+merman = { version = "=0.11.0", default-features = false, features = [
+    "all-diagrams",
+    "svg",
+] }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+similar = "=3.2.1"
+syntect = { version = "=5.3.0", default-features = false, features = [
+    "default-syntaxes",
+    "regex-fancy",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-timers = { version = "0.3", features = ["futures"] }

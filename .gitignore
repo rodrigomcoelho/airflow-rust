@@ -3,6 +3,7 @@ reference/
 .venv/
 .env
 logs/
+!crates/airflow-ui-widgets/src/logs/
 __pycache__/
 *.pyc
 config/airflow.cfg
