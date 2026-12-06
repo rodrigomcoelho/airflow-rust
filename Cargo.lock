@@ -431,6 +431,7 @@ dependencies = [
  "dioxus",
  "dioxus-ssr",
  "elk-layout",
+ "form_urlencoded",
  "gloo-timers",
  "katex-rs",
  "merman",
