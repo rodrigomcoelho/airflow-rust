@@ -1,0 +1,257 @@
+//! `/ui/api/dags*`: the Dags list BFF.
+//!
+//! Reads call `airflow-api-core::ui::dags`, the same in-process code the REST front door uses for
+//! `/ui/dags` (ADR-118). Writes reuse the domain functions behind `/api/v2/dags` so the browser
+//! never reaches the Python fallback.
+//!
+//! Sources: `api_fastapi/core_api/routes/ui/dags.py` (list/folders/timetable types/counts),
+//! `routes/public/dags.py:305-560` (patch/favorite/delete) and
+//! `routes/public/dag_run.py:768-880` (trigger).
+
+use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use airflow_ui_api::dto::dags::{
+    DagFolderCollection, DagRecentTaskStateCountsCollection, DagRunStateCountsCollection,
+    DagTimetableTypeCollection, UiDagCollection,
+};
+
+#[cfg(feature = "server")]
+use crate::data::auth;
+#[cfg(feature = "server")]
+use crate::data::auth::server_error;
+
+/// `DAGPatchBody` (`datamodels/dags.py:164-181`): exactly one of the two fields.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DagPatchBody {
+    #[serde(default)]
+    pub is_paused: Option<bool>,
+    #[serde(default)]
+    pub scheduling_state: Option<String>,
+}
+
+/// `GET /ui/dags` with the page's query string.
+#[get("/ui/api/dags?query")]
+pub async fn dags(query: Option<String>) -> Result<UiDagCollection, ServerFnError> {
+    let claims = auth::require("can_read", "DAGs").await?;
+    let Some(pool) = airflow_db::pool().await else {
+        return Err(server_error(500, "Internal Server Error"));
+    };
+    let collection = airflow_api_core::ui::dags::list(
+        pool,
+        query.as_deref().unwrap_or_default(),
+        claims.sub.as_deref(),
+        None,
+        None,
+    )
+    .await
+    .map_err(api_error)?;
+    Ok(collection)
+}
+
+/// `GET /ui/dags/folders`.
+#[get("/ui/api/dags/folders")]
+pub async fn dag_folders() -> Result<DagFolderCollection, ServerFnError> {
+    auth::require("can_read", "DAGs").await?;
+    let Some(pool) = airflow_db::pool().await else {
+        return Err(server_error(500, "Internal Server Error"));
+    };
+    let folders = airflow_api_core::ui::dags::folders(pool, None)
+        .await
+        .map_err(api_error)?;
+    Ok(folders)
+}
+
+/// `GET /ui/dags/timetable_types` (offset/limit/timetable_type_prefix_pattern).
+#[get("/ui/api/dags/timetable_types?query")]
+pub async fn dag_timetable_types(
+    query: Option<String>,
+) -> Result<DagTimetableTypeCollection, ServerFnError> {
+    auth::require("can_read", "DAGs").await?;
+    let Some(pool) = airflow_db::pool().await else {
+        return Err(server_error(500, "Internal Server Error"));
+    };
+    let types = airflow_api_core::ui::dags::timetable_types(
+        pool,
+        query.as_deref().unwrap_or_default(),
+        None,
+    )
+    .await
+    .map_err(api_error)?;
+    Ok(types)
+}
+
+/// `GET /ui/dags/run_state_counts`; `query` carries the repeated `dag_ids`.
+#[get("/ui/api/dags/run_state_counts?query")]
+pub async fn dag_run_state_counts(
+    query: Option<String>,
+) -> Result<DagRunStateCountsCollection, ServerFnError> {
+    auth::require("can_read", "DAGs").await?;
+    auth::require("can_read", "DAG Runs").await?;
+    let Some(pool) = airflow_db::pool().await else {
+        return Err(server_error(500, "Internal Server Error"));
+    };
+    let counts = airflow_api_core::ui::dags::run_state_counts(
+        pool,
+        query.as_deref().unwrap_or_default(),
+        None,
+    )
+    .await
+    .map_err(api_error)?;
+    Ok(counts)
+}
+
+/// `GET /ui/dags/recent_task_instance_state_counts`; `query` carries the repeated `dag_run_ids`.
+#[get("/ui/api/dags/recent_task_state_counts?query")]
+pub async fn dag_recent_task_state_counts(
+    query: Option<String>,
+) -> Result<DagRecentTaskStateCountsCollection, ServerFnError> {
+    auth::require("can_read", "DAGs").await?;
+    auth::require("can_read", "Task Instances").await?;
+    let Some(pool) = airflow_db::pool().await else {
+        return Err(server_error(500, "Internal Server Error"));
+    };
+    let counts = airflow_api_core::ui::dags::recent_task_state_counts(
+        pool,
+        query.as_deref().unwrap_or_default(),
+        None,
+    )
+    .await
+    .map_err(api_error)?;
+    Ok(counts)
+}
+
+/// `PATCH /api/v2/dags/{dag_id}` (`routes/public/dags.py:315-363`).
+#[patch("/ui/api/dags?dag_id")]
+pub async fn patch_dag(
+    dag_id: String,
+    body: DagPatchBody,
+) -> Result<serde_json::Value, ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_edit", "DAGs").await?;
+    let bytes =
+        serde_json::to_vec(&body).map_err(|_| server_error(500, "Internal Server Error"))?;
+    let dag = airflow_dags::patch_dag(&dag_id, &bytes, None)
+        .await
+        .map_err(dag_error)?;
+    value(&dag)
+}
+
+/// `POST /api/v2/dags/{dag_id}/favorite`.
+#[post("/ui/api/dags/favorite?dag_id")]
+pub async fn favorite_dag(dag_id: String) -> Result<(), ServerFnError> {
+    auth::require_same_origin()?;
+    let claims = auth::require("can_read", "DAGs").await?;
+    set_favorite(&dag_id, claims.sub.as_deref(), true).await
+}
+
+/// `POST /api/v2/dags/{dag_id}/unfavorite`.
+#[post("/ui/api/dags/unfavorite?dag_id")]
+pub async fn unfavorite_dag(dag_id: String) -> Result<(), ServerFnError> {
+    auth::require_same_origin()?;
+    let claims = auth::require("can_read", "DAGs").await?;
+    set_favorite(&dag_id, claims.sub.as_deref(), false).await
+}
+
+/// `POST /api/v2/dags/{dag_id}/dagRuns` (`routes/public/dag_run.py:768-880`), from the UI.
+#[post("/ui/api/dags/dag_runs?dag_id")]
+pub async fn trigger_dag(
+    dag_id: String,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_create", "DAG Runs").await?;
+    auth::require("can_edit", "DAGs").await?;
+    let claims = auth::require("can_read", "DAGs").await?;
+    let bytes =
+        serde_json::to_vec(&body).map_err(|_| server_error(500, "Internal Server Error"))?;
+    let run = airflow_dags::create_dag_run(
+        &dag_id,
+        &bytes,
+        airflow_dags::TriggeredBy::Ui,
+        airflow_dags::RunKind::Manual,
+        claims.sub.as_deref(),
+    )
+    .await
+    .map_err(dag_error)?;
+    value(&run)
+}
+
+/// `DELETE /api/v2/dags/{dag_id}` (`routes/public/dags.py:524-552`).
+#[delete("/ui/api/dags?dag_id")]
+pub async fn delete_dag(dag_id: String) -> Result<(), ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_delete", "DAGs").await?;
+    airflow_dags::delete_dag(&dag_id)
+        .await
+        .map_err(|error| match error {
+            airflow_dags::DeleteDagError::NotFound => {
+                server_error(404, format!("Dag with id: {dag_id} was not found"))
+            }
+            airflow_dags::DeleteDagError::RunningTaskInstances => server_error(
+                409,
+                format!("Task instances of dag with id: '{dag_id}' are still running"),
+            ),
+        })
+}
+
+#[cfg(feature = "server")]
+async fn set_favorite(
+    dag_id: &str,
+    user_id: Option<&str>,
+    favorite: bool,
+) -> Result<(), ServerFnError> {
+    let Some(user_id) = user_id else {
+        return Err(server_error(401, "Not authenticated"));
+    };
+    airflow_dags::set_favorite(dag_id, user_id, favorite)
+        .await
+        .map_err(|error| {
+            let status = error.status();
+            let message = match error {
+                airflow_dags::FavoriteError::NotFound => {
+                    format!("Dag with id '{dag_id}' not found")
+                }
+                airflow_dags::FavoriteError::AlreadyFavorite => {
+                    "Dag is already marked as favorite".to_string()
+                }
+                airflow_dags::FavoriteError::NotFavorite => {
+                    "Dag is not marked as favorite".to_string()
+                }
+            };
+            server_error(status, message)
+        })
+}
+
+#[cfg(feature = "server")]
+fn value(raw: &str) -> Result<serde_json::Value, ServerFnError> {
+    serde_json::from_str(raw).map_err(|_| server_error(500, "Internal Server Error"))
+}
+
+#[cfg(feature = "server")]
+fn api_error(error: airflow_api_core::ApiError) -> ServerFnError {
+    use airflow_api_core::ApiError;
+    let status = error.status();
+    let message = match &error {
+        ApiError::Internal(_) => "Internal Server Error".to_string(),
+        ApiError::BadRequest(message) | ApiError::Unsupported(message) => message.clone(),
+        ApiError::Invalid { .. } => error.to_string(),
+    };
+    server_error(status, message)
+}
+
+#[cfg(feature = "server")]
+fn dag_error(error: airflow_dags::ApiError) -> ServerFnError {
+    use airflow_dags::ApiError;
+    let status = error.status();
+    let message = match &error {
+        ApiError::BadRequest(message) | ApiError::NotFound(message) => message.clone(),
+        ApiError::NotFoundValue(value)
+        | ApiError::Unprocessable(value)
+        | ApiError::Conflict(value) => value.to_string(),
+        ApiError::UnsupportedMedia(message) | ApiError::Internal(message) => message.clone(),
+        ApiError::NotPorted(message) => message.clone(),
+    };
+    server_error(status, message)
+}

@@ -5,10 +5,14 @@
 //! an empty page instead of falling back. `/pools` is the first owned family (RT-26, ADR-123);
 //! every other URL keeps the React SPA.
 //!
-//! Prefixes are segment-based: `/dags` owns `/dags` and `/dags/<anything>`, never `/dagsx`.
+//! Prefixes are segment-based: `/pools` owns `/pools` and `/pools/<anything>`, never `/poolsx`.
+//! An exact route (`/dags`) owns that URL only, because its children are a different unit and must
+//! keep falling back to React.
 
 /// URL prefixes owned by the Dioxus UI.
 pub const OWNED_PREFIXES: &[&str] = &["/pools"];
+/// Single URLs owned without their children (`/dags` is the list; `/dags/:id` is RT-05+).
+pub const OWNED_ROUTES: &[&str] = &["/dags"];
 
 /// Whether `path` belongs to one of `prefixes`, matching whole path segments only.
 ///
@@ -28,7 +32,8 @@ pub fn owned_by(prefixes: &[&str], path: &str) -> bool {
 
 /// Whether the current manifest owns `path`.
 pub fn owned(path: &str) -> bool {
-    owned_by(OWNED_PREFIXES, path)
+    let path = path.trim_end_matches('/');
+    OWNED_ROUTES.contains(&path) || owned_by(OWNED_PREFIXES, path)
 }
 
 #[cfg(test)]
@@ -36,12 +41,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_pools_is_owned() {
+    fn the_list_routes_are_owned() {
         assert!(owned("/pools"));
         assert!(owned("/pools/"));
+        assert!(owned("/dags"));
+        assert!(owned("/dags/"));
         assert!(!owned("/"));
         assert!(!owned("/home"));
         assert!(!owned("/dags/canary"));
+        assert!(!owned("/dags/canary/runs/1"));
         assert!(!owned("/variables"));
         assert!(!owned("/poolsx"));
     }

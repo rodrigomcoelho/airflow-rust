@@ -43,6 +43,9 @@ test.describe("Dags list", () => {
     await forEachTarget(browser, async (page) => {
       await page.goto("/dags");
       await page.locator('a[href*="/dags/ui_parity_healthy"]').first().waitFor();
+      // The Dioxus page is hydrated after the SSR markup paints; wait for the WASM bootstrap so
+      // the first keystroke is handled instead of racing hydration.
+      await page.waitForLoadState("networkidle");
 
       const search = page.getByPlaceholder("Search Dags");
       await search.fill("UI parity healthy");

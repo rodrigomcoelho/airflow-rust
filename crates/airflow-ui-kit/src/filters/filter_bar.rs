@@ -221,10 +221,11 @@ pub fn FilterBar(
                             event.prevent_default();
                             menu_open.set(!menu_open());
                         },
-                        {super::icons::icon(super::types::FilterIcon::Filter, Some(16))}
+                        {super::icons::icon(super::types::FilterIcon::Filter, Some(14))}
                         "{labels.add_filter}"
                     }
-                    div { class: "airflow-filter-menu", role: "menu",
+                    if menu_open() {
+                        div { class: "airflow-filter-menu", role: "menu",
                         for config in available {
                             {
                                 let config_for_click = config.clone();
@@ -246,6 +247,7 @@ pub fn FilterBar(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }

@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 
 use crate::Route;
 
+pub(crate) mod dags;
 pub(crate) mod pools;
 
 #[component]
@@ -32,6 +33,10 @@ pub(crate) fn PageNoParams() -> Element {
     // with every other parameterless route, so the ported page is selected here.
     if matches!(route, Route::Pools {}) {
         return rsx! { pools::PoolsPage {} };
+    }
+    // `/dags` owns only the list; the DAG detail family stays on React until RT-05..RT-21 land.
+    if matches!(route, Route::Dags {}) {
+        return rsx! { dags::DagsPage {} };
     }
     rsx! { Placeholder {} }
 }

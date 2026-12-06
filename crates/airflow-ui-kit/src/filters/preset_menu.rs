@@ -56,9 +56,10 @@ pub fn PresetFiltersMenu(
                         event.prevent_default();
                         open.set(!open());
                     },
-                    {icons::bookmark(Some(16))}
+                    {icons::bookmark(Some(14))}
                     "{labels.title}"
                 }
+                if open() {
                 div { class: "airflow-filter-preset-menu",
                     div { class: "airflow-filter-preset-heading",
                         span { "{labels.title}" }
@@ -158,6 +159,8 @@ pub fn PresetFiltersMenu(
                         }
                     }
                 }
+                }
+
             }
         }
 

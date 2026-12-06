@@ -53,7 +53,7 @@ pub fn AdvancedSearchToggle(
                 title: tooltip,
                 onclick,
                 onmousedown,
-                {icons::regex(Some(16))}
+                {icons::regex(None)}
             }
         },
         AdvancedSearchVariant::Standalone => rsx! {
@@ -66,7 +66,7 @@ pub fn AdvancedSearchToggle(
                 title: tooltip,
                 onclick,
                 onmousedown,
-                {icons::regex(Some(16))}
+                {icons::regex(None)}
             }
         },
     }
