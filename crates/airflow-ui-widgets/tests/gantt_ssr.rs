@@ -159,11 +159,7 @@ fn shared_scroll_renders_only_the_visible_rows() {
         GanttTimeline {
             data,
             width_px: Some(800.0),
-            scroll: GanttScroll {
-                top_px: GANTT_ROW_OFFSET_PX + 20.0 * 50.0,
-                viewport_height_px: Some(100.0),
-                first_row_offset_px: GANTT_ROW_OFFSET_PX,
-            },
+            scroll: GanttScroll::shared(GANTT_ROW_OFFSET_PX + 20.0 * 50.0, 100.0),
         }
     });
 

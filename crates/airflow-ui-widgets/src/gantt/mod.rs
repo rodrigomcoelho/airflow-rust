@@ -4,8 +4,9 @@
 //! pipeline lives in [`types`]; [`GanttTimeline`] draws the CSS timeline.
 //!
 //! The widget shares its row geometry and vertical scroll with the Grid
-//! (FND-10): [`ROW_HEIGHT_PX`], [`GANTT_ROW_OFFSET_PX`] and [`GanttScroll`] are
-//! the contract between the two units.
+//! (FND-10): the constants come from `grid::constants`, and [`GanttScroll`] is
+//! built from the Grid's `ScrollMetrics` so both render the same
+//! `grid::virtual_window` rows.
 
 pub mod types;
 pub mod view;

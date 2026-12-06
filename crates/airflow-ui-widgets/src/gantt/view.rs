@@ -18,9 +18,9 @@ use airflow_ui_kit::datetime::render_duration;
 use airflow_ui_kit::state::{Palette, TaskState};
 
 use super::types::{
-    GANTT_ROW_OFFSET_PX, GANTT_STATE_ICON_SIZE_PX, GanttAxisTickLabelAlign, GanttData,
-    GanttDataItem, GanttScroll, MIN_SEGMENT_RENDER_PX, ROW_HEIGHT_PX, build_gantt_time_axis_ticks,
-    elapsed_seconds, row_window, tick_count_for_width,
+    GANTT_STATE_ICON_SIZE_PX, GanttAxisTickLabelAlign, GanttData, GanttDataItem, GanttScroll,
+    MIN_SEGMENT_RENDER_PX, ROW_HEIGHT_PX, build_gantt_time_axis_ticks, elapsed_seconds,
+    tick_count_for_width,
 };
 
 /// Gantt stylesheet; the shell includes it once.
@@ -82,18 +82,9 @@ pub fn GanttTimeline(props: GanttTimelineProps) -> Element {
     let mut local_scroll_top = use_signal(|| 0.0f64);
 
     let width_px = measured_width.read().or(props.width_px);
-    let (scroll_top_px, viewport_height_px, first_row_offset_px) = match props.scroll {
-        Some(scroll) => (
-            scroll.top_px,
-            scroll.viewport_height_px,
-            scroll.first_row_offset_px,
-        ),
-        None => (
-            *local_scroll_top.read(),
-            *measured_viewport.read(),
-            GANTT_ROW_OFFSET_PX,
-        ),
-    };
+    let scroll = props
+        .scroll
+        .unwrap_or_else(|| GanttScroll::new(*local_scroll_top.read(), *measured_viewport.read()));
 
     let tick_count = tick_count_for_width(width_px);
     let ticks = build_gantt_time_axis_ticks(data.min_ms, data.max_ms, tick_count)
@@ -107,12 +98,7 @@ pub fn GanttTimeline(props: GanttTimelineProps) -> Element {
             (tick, text_align, transform)
         })
         .collect::<Vec<_>>();
-    let window = row_window(
-        data.rows.len(),
-        scroll_top_px,
-        viewport_height_px,
-        first_row_offset_px,
-    );
+    let window = scroll.row_window(data.rows.len());
 
     let selected_id = props
         .selected_task_id

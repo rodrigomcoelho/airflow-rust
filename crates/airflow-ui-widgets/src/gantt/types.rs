@@ -14,24 +14,23 @@ use airflow_ui_kit::datetime::{parse_datetime, render_duration};
 use airflow_ui_kit::state::TaskState;
 use chrono::{SecondsFormat, Utc};
 
-/// Grid row height in CSS pixels (`Grid/constants.ts` `ROW_HEIGHT`).
-pub const ROW_HEIGHT_PX: f64 = 20.0;
+/// Grid row height in CSS pixels, shared with [`crate::grid`] (`ROW_HEIGHT`).
+pub const ROW_HEIGHT_PX: f64 = crate::grid::constants::ROW_HEIGHT;
 
-/// Task bar height inside a row (`TASK_BAR_HEIGHT_PX`).
-pub const TASK_BAR_HEIGHT_PX: f64 = 14.0;
+/// Task bar height inside a row, shared with [`crate::grid`] (`TASK_BAR_HEIGHT_PX`).
+pub const TASK_BAR_HEIGHT_PX: f64 = crate::grid::constants::TASK_BAR_HEIGHT_PX;
 
-/// Height of the sticky time axis (`GANTT_AXIS_HEIGHT_PX`).
-pub const GANTT_AXIS_HEIGHT_PX: f64 = 36.0;
+/// Height of the sticky time axis, shared with [`crate::grid`].
+pub const GANTT_AXIS_HEIGHT_PX: f64 = crate::grid::constants::GANTT_AXIS_HEIGHT_PX;
 
-/// Padding above the axis so the Gantt rows line up with the Grid header
-/// (`GANTT_TOP_PADDING_PX` = grid header padding + header height - axis height).
-pub const GANTT_TOP_PADDING_PX: f64 = 80.0;
+/// Padding above the axis so the Gantt rows line up with the Grid header.
+pub const GANTT_TOP_PADDING_PX: f64 = crate::grid::constants::GANTT_TOP_PADDING_PX;
 
-/// Distance from the scroll origin to the first task row (`GANTT_ROW_OFFSET_PX`).
-pub const GANTT_ROW_OFFSET_PX: f64 = 116.0;
+/// Distance from the scroll origin to the first task row, shared with [`crate::grid`].
+pub const GANTT_ROW_OFFSET_PX: f64 = crate::grid::constants::GANTT_ROW_OFFSET_PX;
 
-/// Rows kept mounted above and below the viewport (`@tanstack/react-virtual` overscan).
-pub const ROW_OVERSCAN: usize = 5;
+/// Rows kept mounted above and below the viewport, shared with [`crate::grid`].
+pub const ROW_OVERSCAN: usize = crate::grid::virtual_window::OVERSCAN;
 
 /// Default number of axis labels when the body width is unknown (`GANTT_TIME_AXIS_TICK_COUNT`).
 pub const GANTT_TIME_AXIS_TICK_COUNT: usize = 8;
@@ -551,26 +550,24 @@ pub fn tick_count_for_width(body_width_px: Option<f64>) -> usize {
 
 /// The visible row window for a shared or standalone scroll container.
 ///
-/// Returns an exclusive end. With no viewport height (SSR) every row renders.
+/// Delegates to the Grid's virtualizer window ([`crate::grid::virtual_window`]),
+/// so both widgets render the same rows from the same `scrollTop`/`clientHeight`
+/// pair. With no viewport height (SSR) every row renders.
 pub fn row_window(
     row_count: usize,
     scroll_top_px: f64,
     viewport_height_px: Option<f64>,
-    first_row_offset_px: f64,
 ) -> std::ops::Range<usize> {
-    let Some(viewport_height) = viewport_height_px else {
-        return 0..row_count;
-    };
-    let first = ((scroll_top_px - first_row_offset_px) / ROW_HEIGHT_PX).floor();
-    let first = if first.is_finite() && first > 0.0 {
-        first as usize
-    } else {
-        0
-    };
-    let visible = (viewport_height / ROW_HEIGHT_PX).ceil().max(1.0) as usize + 1;
-    let start = first.saturating_sub(ROW_OVERSCAN).min(row_count);
-    let end = (first + visible + ROW_OVERSCAN).min(row_count);
-    start..end
+    match viewport_height_px {
+        Some(viewport_height) => crate::grid::virtual_window::visible_window(
+            row_count,
+            scroll_top_px,
+            viewport_height,
+            true,
+        )
+        .range(),
+        None => 0..row_count,
+    }
 }
 
 /// Max try number per task/region, keyed like `getGanttTryKey`.
@@ -675,39 +672,47 @@ pub fn gantt_segment_link(
     Some(GanttSegmentLink { path, params })
 }
 
-/// Scroll position the timeline receives from its container.
+/// Scroll position the timeline receives from the Grid's scroll container.
 ///
-/// The Grid owns the shared vertical scroll during the detail page's Gantt
-/// view; this is the minimal contract between the two units until FND-10
-/// exports its virtualizer state. `None` viewport height renders every row.
+/// The Grid owns the shared vertical scroll in the combined detail view; build
+/// this from its [`ScrollMetrics`](crate::grid::virtual_window::ScrollMetrics)
+/// with [`GanttScroll::from_grid`]. `None` viewport height renders every row
+/// for standalone SSR and the examples.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GanttScroll {
     /// Current scroll offset of the container.
     pub top_px: f64,
     /// Visible height of the container, or `None` for full SSR rendering.
     pub viewport_height_px: Option<f64>,
-    /// Scroll offset of the first row: `GANTT_ROW_OFFSET_PX` standalone, plus
-    /// any outer padding when sharing the Grid's container.
-    pub first_row_offset_px: f64,
 }
 
 impl GanttScroll {
+    /// Builds the contract from an explicit offset and viewport height.
+    pub const fn new(top_px: f64, viewport_height_px: Option<f64>) -> Self {
+        Self {
+            top_px,
+            viewport_height_px,
+        }
+    }
+
     /// The standalone contract: full SSR rendering.
     pub const fn standalone() -> Self {
-        Self {
-            top_px: 0.0,
-            viewport_height_px: None,
-            first_row_offset_px: GANTT_ROW_OFFSET_PX,
-        }
+        Self::new(0.0, None)
     }
 
     /// The shared contract, for a Grid container that reports its scroll.
     pub const fn shared(top_px: f64, viewport_height_px: f64) -> Self {
-        Self {
-            top_px,
-            viewport_height_px: Some(viewport_height_px),
-            first_row_offset_px: GANTT_ROW_OFFSET_PX,
-        }
+        Self::new(top_px, Some(viewport_height_px))
+    }
+
+    /// The Grid's `onscroll` metrics, in the shape the Gantt virtualizer reads.
+    pub const fn from_grid(metrics: crate::grid::virtual_window::ScrollMetrics) -> Self {
+        Self::new(metrics.scroll_top, Some(metrics.client_height))
+    }
+
+    /// The rows this scroll position keeps mounted.
+    pub fn row_window(&self, row_count: usize) -> std::ops::Range<usize> {
+        row_window(row_count, self.top_px, self.viewport_height_px)
     }
 }
 
@@ -887,10 +892,21 @@ mod tests {
 
     #[test]
     fn row_window_follows_the_shared_scroll_offset() {
-        let window = row_window(100, 116.0 + 20.0 * 10.0, Some(200.0), 116.0);
-        assert_eq!(window.start, 5);
-        assert!(window.end >= 20);
-        assert_eq!(row_window(10, 0.0, None, 116.0), 0..10);
+        let window = row_window(100, 116.0 + 20.0 * 10.0, Some(200.0));
+        assert_eq!(window, 5..25);
+        assert_eq!(row_window(10, 0.0, None), 0..10);
+    }
+
+    #[test]
+    fn scroll_contract_is_the_grid_metrics() {
+        let metrics = crate::grid::virtual_window::ScrollMetrics::new(516.0, 100.0);
+        let scroll = GanttScroll::from_grid(metrics);
+        assert_eq!(scroll.top_px, 516.0);
+        assert_eq!(scroll.viewport_height_px, Some(100.0));
+        assert_eq!(
+            scroll.row_window(100),
+            crate::grid::virtual_window::visible_window(100, 516.0, 100.0, true).range()
+        );
     }
 
     #[test]
