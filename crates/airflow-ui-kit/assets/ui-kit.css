@@ -325,6 +325,13 @@
   padding-inline: var(--chakra-spacing-1);
 }
 
+/* StateIcon/RunTypeIcon are rendered at 1em inside these cells, like react-icons. */
+.airflow-state-badge .airflow-icon,
+.airflow-run-type-icon .airflow-icon {
+  width: 1em;
+  height: 1em;
+}
+
 /* Upstream leaves the text color unset when `state` is `null`, so the
  * no-status badge inherits `fg` instead of using the palette contrast. */
 .airflow-state-badge--uncolored {
@@ -949,6 +956,12 @@
   color: inherit;
 }
 
+/* Table headers pass `boxSize={3}` to the sort icon; the generic icon rule would keep it 16 px. */
+.airflow-table-sort-icon .airflow-icon {
+  width: 12px;
+  height: 12px;
+}
+
 .airflow-table-sort-index {
   font-size: var(--chakra-font-sizes-xs);
   line-height: 1rem;
@@ -1082,8 +1095,9 @@
 }
 
 .airflow-checkbox--xs .airflow-checkbox-control {
-  width: var(--chakra-sizes-3);
-  height: var(--chakra-sizes-3);
+  /* Chakra's size xs is 14 px; the token scale has no 3.5 step. */
+  width: 0.875rem;
+  height: 0.875rem;
 }
 
 .airflow-checkbox-label {

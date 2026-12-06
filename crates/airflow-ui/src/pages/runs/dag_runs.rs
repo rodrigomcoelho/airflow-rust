@@ -98,7 +98,9 @@ fn cells_for(shell: &ShellContext, run: &DagRunResponse, expanded_all: bool) -> 
         rsx! { Time { datetime: run.logical_date.clone(), timezone: timezone.clone() } },
         rsx! { {state} },
         rsx! { {run_type} },
-        rsx! { "{run.triggering_user_name.clone().unwrap_or_default()}" },
+        rsx! {
+            p { class: "runs-text", "{run.triggering_user_name.clone().unwrap_or_default()}" }
+        },
         rsx! { Time { datetime: run.start_date.clone(), timezone: timezone.clone() } },
         rsx! { Time { datetime: run.end_date.clone(), timezone: timezone.clone() } },
         rsx! { DurationCell { duration: run.duration } },
@@ -508,6 +510,7 @@ mod tests {
         let html = super::super::test_support::render_with_shell(rsx! {
             RowProbe { run: run() }
         });
+        println!("HTML:{html}");
         assert!(html.contains("manual__2026-01-15T12:00:00+00:00"));
         assert!(html.contains("Failed"));
         assert!(html.contains("runs-strong-link"));

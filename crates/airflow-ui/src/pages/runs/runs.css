@@ -4,6 +4,10 @@
  * Scoped under `.runs-page`, which uses `display: contents` so the shell's layout is untouched.
  */
 
+.runs-page .runs-text {
+  margin: 0;
+}
+
 .runs-page .runs-strong-link {
   font-weight: var(--chakra-font-weights-bold);
 }
@@ -15,7 +19,7 @@
 }
 
 .runs-page .runs-version-list {
-  display: inline;
+  display: flex;
   font-size: var(--chakra-font-sizes-sm);
 }
 
@@ -83,6 +87,14 @@
   font-size: 13px;
   line-height: 19px;
   white-space: pre-wrap;
+}
+
+.runs-page summary {
+  list-style: none;
+}
+
+.runs-page summary::-webkit-details-marker {
+  display: none;
 }
 
 .runs-page .runs-mark-menu {
