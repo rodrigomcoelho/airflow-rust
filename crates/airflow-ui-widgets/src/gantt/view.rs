@@ -229,10 +229,11 @@ pub fn GanttTimeline(props: GanttTimelineProps) -> Element {
                                                     .unwrap_or(Palette::None)
                                                     .css_vars();
                                                 style.push_str(&format!(
-                                                    "left:{}%;width:{}%;max-width:{}%;",
+                                                    "left:{}%;width:{}%;max-width:{}%;z-index:{};",
                                                     layout.left_pct,
                                                     layout.width_pct,
-                                                    100.0 - layout.left_pct
+                                                    100.0 - layout.left_pct,
+                                                    segment_index + 1
                                                 ));
                                                 if touches_prev {
                                                     style.push_str("border-top-left-radius:0;border-bottom-left-radius:0;");
