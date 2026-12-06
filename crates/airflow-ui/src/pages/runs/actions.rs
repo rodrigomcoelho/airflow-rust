@@ -175,11 +175,18 @@ pub(crate) fn ActionErrors(
     }
 }
 
-fn icon_button(label: String, onclick: impl FnMut(MouseEvent) + 'static, icon: Element) -> Element {
+fn icon_button(
+    label: String,
+    palette: Option<Palette>,
+    onclick: impl FnMut(MouseEvent) + 'static,
+    icon: Element,
+) -> Element {
+    let style = palette.map(Palette::css_vars).unwrap_or_default();
     rsx! {
         button {
             r#type: "button",
             class: "airflow-button airflow-button--ghost airflow-button--sm airflow-icon-button runs-row-action",
+            style,
             aria_label: label.clone(),
             title: label,
             onclick,
@@ -316,7 +323,7 @@ pub(crate) fn DagRunNoteButton(run: DagRunResponse) -> Element {
     );
     let title = shell.t("common", "note.dagRun");
     rsx! {
-        {icon_button(label, move |_| open.set(true), icons::note(16, has_note))}
+        {icon_button(label, None, move |_| open.set(true), icons::note(16, has_note))}
         {note_dialog(
             &shell,
             open(),
@@ -403,7 +410,7 @@ pub(crate) fn TaskInstanceNoteButton(ti: TaskInstanceResponse) -> Element {
     );
     let title = shell.t("common", "note.taskInstance");
     rsx! {
-        {icon_button(label, move |_| open.set(true), icons::note(16, has_note))}
+        {icon_button(label, None, move |_| open.set(true), icons::note(16, has_note))}
         {note_dialog(
             &shell,
             open(),
@@ -564,7 +571,7 @@ pub(crate) fn DeleteDagRunButton(run: DagRunResponse) -> Element {
             .map(|error| QueryError::from_status(400, error.error))
     });
     rsx! {
-        {icon_button(label, move |_| open.set(true), icons::trash(16))}
+        {icon_button(label, Some(Palette::Danger), move |_| open.set(true), icons::trash(16))}
         {delete_dialog(
             &shell,
             open(),
@@ -681,7 +688,7 @@ pub(crate) fn DeleteTaskInstanceButton(ti: TaskInstanceResponse) -> Element {
             .map(|error| QueryError::from_status(400, error.error))
     });
     rsx! {
-        {icon_button(label, move |_| open.set(true), icons::trash(16))}
+        {icon_button(label, Some(Palette::Danger), move |_| open.set(true), icons::trash(16))}
         {delete_dialog(
             &shell,
             open(),
@@ -1157,7 +1164,7 @@ pub(crate) fn ClearDagRunButton(run: DagRunResponse) -> Element {
     );
     let mut open_dialog = move || open.set(true);
     rsx! {
-        {icon_button(label, move |_| open_dialog(), icons::redo(16))}
+        {icon_button(label, None, move |_| open_dialog(), icons::redo(16))}
         {clear_row_dialog(
             &shell,
             open(),
@@ -1250,7 +1257,7 @@ pub(crate) fn ClearTaskInstanceButton(ti: TaskInstanceResponse) -> Element {
     );
     let mut open_dialog = move || open.set(true);
     rsx! {
-        {icon_button(label, move |_| open_dialog(), icons::redo(16))}
+        {icon_button(label, None, move |_| open_dialog(), icons::redo(16))}
         {clear_row_dialog(
             &shell,
             open(),

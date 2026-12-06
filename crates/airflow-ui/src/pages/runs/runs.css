@@ -45,10 +45,6 @@
   justify-content: flex-end;
 }
 
-.runs-page .runs-row-action {
-  color: var(--chakra-colors-fg-muted);
-}
-
 .runs-page .runs-json-preview {
   display: flex;
   align-items: center;
