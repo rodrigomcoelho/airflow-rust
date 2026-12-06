@@ -221,7 +221,7 @@ pub fn FilterBar(
                             event.prevent_default();
                             menu_open.set(!menu_open());
                         },
-                        {super::icons::icon(super::types::FilterIcon::Filter, Some(14))}
+                        {super::icons::icon(super::types::FilterIcon::Filter, Some(16))}
                         "{labels.add_filter}"
                     }
                     if menu_open() {

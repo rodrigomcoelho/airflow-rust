@@ -577,9 +577,9 @@ pub fn DataTable(
                                 expanded.set(next);
                             },
                             {if is_expanded {
-                                fi_chevron_down(Some(14))
+                                fi_chevron_down(Some(16))
                             } else {
-                                fi_chevron_right(Some(14))
+                                fi_chevron_right(Some(16))
                             }}
                         }
                     }
@@ -641,7 +641,7 @@ pub fn DataTable(
                         span {
                             class: "airflow-button airflow-button--plain airflow-button--sm airflow-pagination-ellipsis",
                             aria_hidden: "true",
-                            {hi_mini_ellipsis_horizontal(Some(14))}
+                            {hi_mini_ellipsis_horizontal(Some(16))}
                         }
                     });
                 }
@@ -728,7 +728,7 @@ pub fn DataTable(
                                         class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button",
                                         aria_label: labels.filter_columns.clone(),
                                         title: labels.filter_columns.clone(),
-                                        {lu_columns3(Some(14))}
+                                        {lu_columns3(Some(16))}
                                     }
                                     div {
                                         class: "airflow-menu-content",
@@ -753,7 +753,7 @@ pub fn DataTable(
                                                 handler.call(TableDisplay::Card);
                                             }
                                         },
-                                        {fi_grid(Some(14))}
+                                        {fi_grid(Some(16))}
                                     }
                                     button {
                                         r#type: "button",
@@ -768,7 +768,7 @@ pub fn DataTable(
                                                 handler.call(TableDisplay::Table);
                                             }
                                         },
-                                        {fi_align_justify(Some(14))}
+                                        {fi_align_justify(Some(16))}
                                     }
                                 }
                             }
@@ -812,7 +812,7 @@ pub fn DataTable(
                                 change_state.call(next);
                             })
                         },
-                        hi_chevron_left(Some(14)),
+                        hi_chevron_left(Some(16)),
                     )}
                     {offset_items.into_iter()}
                     {table_icon_button(
@@ -828,7 +828,7 @@ pub fn DataTable(
                                 change_state.call(next);
                             })
                         },
-                        hi_chevron_right(Some(14)),
+                        hi_chevron_right(Some(16)),
                     )}
                 }
             }
@@ -850,7 +850,7 @@ pub fn DataTable(
                                 }
                             })
                         },
-                        hi_chevron_left(Some(14)),
+                        hi_chevron_left(Some(16)),
                     )}
                     {table_icon_button(
                         &labels.next_page,
@@ -868,7 +868,7 @@ pub fn DataTable(
                                 }
                             })
                         },
-                        hi_chevron_right(Some(14)),
+                        hi_chevron_right(Some(16)),
                     )}
                 }
             }

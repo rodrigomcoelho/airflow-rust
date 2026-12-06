@@ -60,9 +60,19 @@ body {
   --cp-focus-ring: var(--chakra-colors-brand-focus-ring);
 }
 
-/* The kit's legacy `.airflow-icon` rules force 16/20 px; Airflow's react-icons use `1em`, so the
- * icon tracks the button/badge text size like the reference. */
-.dags-page .airflow-icon {
+/* Airflow's react-icons render at 16 px inside buttons; only the inline schedule icon (14),
+ * the state badge icon (1em) and the sparkline icon (1em of the 12 px bar) are smaller. */
+.dags-schedule-inner .airflow-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.dags-page .airflow-state-badge .airflow-icon {
+  width: 1em;
+  height: 1em;
+}
+
+.dags-page .dags-recent-run-bar .airflow-icon {
   width: 1em;
   height: 1em;
 }

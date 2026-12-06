@@ -354,7 +354,7 @@ pub(crate) fn FavoriteButton(dag_id: String, is_favorite: bool) -> Element {
             title: label,
             disabled: pending,
             onclick: move |_| toggle.mutate().call(is_favorite),
-            if is_favorite { {star_icon(14, true)} } else { {star_icon(14, false)} }
+            if is_favorite { {star_icon(16, true)} } else { {star_icon(16, false)} }
         }
     }
 }
@@ -413,7 +413,7 @@ pub(crate) fn DeleteButton(dag_id: String, display_name: String) -> Element {
             aria_label: label.clone(),
             title: label.clone(),
             onclick: move |_| open.set(true),
-            {trash_icon(14)}
+            {trash_icon(16)}
         }
         ConfirmationModal {
             open: open(),
@@ -477,7 +477,7 @@ pub(crate) fn TriggerButton(dag_id: String, display_name: String, disabled: bool
             disabled,
             "data-testid": "trigger-dag-button",
             onclick: move |_| open.set(true),
-            {play_icon(14)}
+            {play_icon(16)}
         }
         TriggerDialog {
             open: open(),

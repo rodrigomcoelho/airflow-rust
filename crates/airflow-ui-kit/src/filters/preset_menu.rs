@@ -56,7 +56,7 @@ pub fn PresetFiltersMenu(
                         event.prevent_default();
                         open.set(!open());
                     },
-                    {icons::bookmark(Some(14))}
+                    {icons::bookmark(Some(16))}
                     "{labels.title}"
                 }
                 if open() {
