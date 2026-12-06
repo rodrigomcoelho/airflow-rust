@@ -121,6 +121,7 @@ pub(crate) fn ProvidersPage() -> Element {
 
     rsx! {
         Title { "{title}" }
+        style { dangerous_inner_html: super::ADMIN_CSS }
         // `<Box px={2}>` around the DataTable.
         div { style: "padding-inline: var(--chakra-spacing-2)",
             DataTable {

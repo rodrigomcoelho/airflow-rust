@@ -820,8 +820,8 @@
   min-height: 0;
   width: 100%;
   color: var(--chakra-colors-fg);
-  font-size: var(--chakra-font-sizes-sm);
-  line-height: 1.25rem;
+  /* The table recipe sets `sm` on the `<table>`; the DataTable root inherits the page text like
+   * the React `Box` does. Card pages override this when their card recipe differs. */
 }
 
 .airflow-data-table-header {
@@ -901,29 +901,26 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--chakra-colors-bg);
+  /* Chakra's `chakra-body-bg` resolves transparent in 3.4.0; the rows keep their own bg. */
+  background: transparent;
 }
 
-/* Chakra Table `size=sm`: px=2 py=2. A sortable header overrides py to 1 in
- * `TableList.tsx:74` so the plain sort button does not inflate the row. */
+/* Chakra Table `size=sm`: px=2 py=2, but `TableList.tsx:74,113` overrides py to 1 on every
+ * column header. The border color comes from Chakra's preflight, not the line variant. */
 .airflow-table th {
-  padding-block: var(--chakra-spacing-2);
+  padding-block: var(--chakra-spacing-1);
   padding-inline: var(--chakra-spacing-2);
-  border-bottom: 1px solid var(--chakra-colors-border-muted);
-  background: var(--chakra-colors-bg);
+  border-bottom: 1px solid var(--chakra-colors-border);
+  background: transparent;
   color: var(--chakra-colors-fg);
   font-weight: var(--chakra-font-weights-medium);
   text-align: start;
   white-space: nowrap;
 }
 
-.airflow-table th.airflow-table-header-cell--sortable {
-  padding-block: var(--chakra-spacing-1);
-}
-
 .airflow-table td {
   padding: var(--chakra-spacing-2);
-  border-bottom: 1px solid var(--chakra-colors-border-muted);
+  border-bottom: 1px solid var(--chakra-colors-border);
   text-align: start;
 }
 
@@ -937,7 +934,6 @@
 
 .airflow-table-sort {
   gap: var(--chakra-spacing-1);
-  min-width: 0;
   padding: 0;
   border: 0;
   font-weight: var(--chakra-font-weights-medium);

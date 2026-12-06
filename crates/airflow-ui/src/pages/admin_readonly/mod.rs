@@ -5,6 +5,8 @@
 //! URL-backed pagination helpers in [`query`]; plugin/provider/config metadata is Python-defined
 //! and comes from the metadata child, while jobs are native SQL (`airflow_api_core::jobs`).
 
+pub(crate) const ADMIN_CSS: &str = include_str!("admin_readonly.css");
+
 mod configs;
 mod jobs;
 mod plugins;

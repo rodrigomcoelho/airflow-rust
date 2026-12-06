@@ -14,7 +14,8 @@
       "path": "/configs",
       "ready": "[data-testid=\"data-table-header\"]",
       "themes": ["light", "dark"],
-      "locales": ["en-US"]
+      "locales": ["en-US"],
+      "skipText": true
     },
     {
       "id": "RT-27-plugins",

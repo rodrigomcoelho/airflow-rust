@@ -5,12 +5,21 @@
 //! cells. `core.multi_team` deployments fall back to React (ADR-117), so the team column and the
 //! `teams` filter are not rendered.
 
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+use airflow_ui_api::LocalStorage;
 use airflow_ui_api::{MemoryStorage, QueryKey, TableState};
 use airflow_ui_kit::TableUrlState;
-use airflow_ui_kit::filters::{apply_filter_values, read_filter_values};
+use airflow_ui_kit::filters::{
+    PresetSave, apply_filter_values, delete_preset, read_filter_values, save_preset, toggle_default,
+};
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+use airflow_ui_kit::filters::{
+    load_default_preset, load_presets, store_default_preset, store_presets,
+};
 use airflow_ui_kit::{
     ApiError, DataTable, DataTableColumn, DataTableRow, FilterBar, FilterBarLabels, FilterConfig,
-    FilterIcon, FilterOption, FilterValues, StateBadge, TableLabels, TaskState, Time,
+    FilterIcon, FilterOption, FilterValues, PresetFilter, PresetFiltersMenu, PresetLabels,
+    StateBadge, TableLabels, TaskState, Time,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -113,6 +122,57 @@ pub(crate) fn JobsPage() -> Element {
         });
     });
 
+    // `PresetFiltersMenu` stores its presets and the pinned default per page in localStorage.
+    // SSR renders the empty set; the first client effect loads the browser's copy.
+    let mut presets = use_signal(Vec::<PresetFilter>::new);
+    let mut default_preset = use_signal(|| Option::<String>::None);
+    use_effect(move || {
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        {
+            let storage = browser_storage();
+            presets.set(load_presets(&storage, PAGE_NAME));
+            default_preset.set(load_default_preset(&storage, PAGE_NAME));
+        }
+    });
+    let save_filter_preset = use_callback(move |preset: PresetFilter| {
+        let mut next = presets();
+        let current = url.peek().clone();
+        if save_preset(&mut next, &preset.name, &current) == PresetSave::Saved {
+            presets.set(next.clone());
+            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+            store_presets(&mut browser_storage(), PAGE_NAME, &next);
+        }
+    });
+    let filters_for_preset = filters.clone();
+    let apply_filter_preset = use_callback(move |preset: PresetFilter| {
+        let next_url = preset.params();
+        let next_table =
+            TableUrlState::new(page_size).read(&next_url, PAGE_NAME, &MemoryStorage::new());
+        let next_values = read_filter_values(&filters_for_preset, &next_url);
+        table.set(next_table);
+        values.set(next_values);
+        url.set(next_url.clone());
+        push_url(PAGE_NAME, &next_url);
+    });
+    let delete_filter_preset = use_callback(move |name: String| {
+        let mut next = presets();
+        let next_default = delete_preset(&mut next, default_preset.peek().as_deref(), &name);
+        presets.set(next.clone());
+        default_preset.set(next_default.clone());
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        {
+            let mut storage = browser_storage();
+            store_presets(&mut storage, PAGE_NAME, &next);
+            store_default_preset(&mut storage, PAGE_NAME, next_default.as_deref());
+        }
+    });
+    let toggle_filter_preset_default = use_callback(move |name: String| {
+        let next = toggle_default(default_preset.peek().as_deref(), &name);
+        default_preset.set(next.clone());
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        store_default_preset(&mut browser_storage(), PAGE_NAME, next.as_deref());
+    });
+
     let is_loading = jobs.is_loading();
     let data = jobs.data.clone().filter(|_| !is_loading);
     let rendered = data
@@ -166,6 +226,7 @@ pub(crate) fn JobsPage() -> Element {
 
     rsx! {
         Title { "{title}" }
+        style { dangerous_inner_html: super::ADMIN_CSS }
         // `<Box p={2}>` around the DataTable.
         div { style: "padding: var(--chakra-spacing-2)",
             DataTable {
@@ -183,10 +244,21 @@ pub(crate) fn JobsPage() -> Element {
                     FilterBar {
                         configs: filters.clone(),
                         initial_values: values(),
-                        show_preset_filters: false,
                         on_filters_change: move |values| change_filters.call(values),
                         timezone: shell.timezone(),
                         labels: filter_labels(shell),
+                        preset_filters: rsx! {
+                            PresetFiltersMenu {
+                                presets: presets(),
+                                default_preset: default_preset(),
+                                current: url(),
+                                labels: PresetLabels::default(),
+                                on_save: move |preset| save_filter_preset.call(preset),
+                                on_apply: move |preset| apply_filter_preset.call(preset),
+                                on_delete: move |name| delete_filter_preset.call(name),
+                                on_toggle_default: move |name| toggle_filter_preset_default.call(name),
+                            }
+                        },
                     }
                 },
                 labels: TableLabels::default(),
@@ -360,6 +432,41 @@ fn end_key(key: QueryKey) -> Option<QueryKey> {
         QueryKey::EndDateRange => Some(QueryKey::EndDateLte),
         _ => None,
     }
+}
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+fn browser_storage() -> impl LocalStorage {
+    struct BrowserStorage;
+
+    impl LocalStorage for BrowserStorage {
+        fn get(&self, key: &str) -> Option<String> {
+            web_sys::window()?
+                .local_storage()
+                .ok()
+                .flatten()?
+                .get_item(key)
+                .ok()
+                .flatten()
+        }
+
+        fn set(&mut self, key: &str, value: &str) {
+            if let Some(storage) =
+                web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+            {
+                let _ = storage.set_item(key, value);
+            }
+        }
+
+        fn remove(&mut self, key: &str) {
+            if let Some(storage) =
+                web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+            {
+                let _ = storage.remove_item(key);
+            }
+        }
+    }
+
+    BrowserStorage
 }
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
