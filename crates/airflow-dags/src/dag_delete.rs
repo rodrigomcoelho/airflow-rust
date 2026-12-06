@@ -45,7 +45,7 @@ async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError
     }
 
     let tables: Vec<String> = sqlx::query_scalar(
-        "select table_name from information_schema.columns \
+        "select table_name::text from information_schema.columns \
          where table_schema = 'public' and column_name = 'dag_id' \
            and table_name <> 'log' order by table_name",
     )
