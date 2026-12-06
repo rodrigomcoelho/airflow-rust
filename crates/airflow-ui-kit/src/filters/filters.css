@@ -676,6 +676,7 @@
   cursor: pointer;
   font-size: var(--chakra-font-sizes-sm);
   font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
   list-style: none;
   text-align: center;
   white-space: nowrap;

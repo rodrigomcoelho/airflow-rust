@@ -60,6 +60,13 @@ body {
   --cp-focus-ring: var(--chakra-colors-brand-focus-ring);
 }
 
+/* The kit's legacy `.airflow-icon` rules force 16/20 px; Airflow's react-icons use `1em`, so the
+ * icon tracks the button/badge text size like the reference. */
+.dags-page .airflow-icon {
+  width: 1em;
+  height: 1em;
+}
+
 .dags-page .airflow-data-table {
   font-size: var(--chakra-font-sizes-md);
   line-height: 1.5;
