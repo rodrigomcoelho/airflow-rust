@@ -4,6 +4,143 @@
  * `ImportVariablesForm.tsx` and the delete dialogs; tokens are the kit's `--chakra-*` variables.
  */
 
+/*
+ * TODO(FND-05): the same shell preflight stand-ins the Pools page scopes until the shell owns
+ * them: the root font feature, the global border reset and the nav button typography. The parity
+ * gate compares the nav and every border's computed values on this page too.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
+/*
+ * TODO(FND-07): the kit DataTable root always uses the table's `sm` text style; the React page
+ * root inherits the 16/24 body text and only the table recipe is `sm`, so the header, filters and
+ * action rows measure 16/24 before their own recipes apply.
+ */
+.variables-page .airflow-data-table {
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 1.5;
+}
+
+/*
+ * TODO(FND-07): the kit SearchBar recipe draws the border on the wrapper and keeps the controls at
+ * 24 px, but `SearchBar.tsx` uses a 36 px `Input` with absolutely positioned addons and 32 px
+ * `xs` IconButtons. Scope the React geometry to this page until the filter unit fixes the recipe.
+ */
+.variables-page .airflow-search-bar {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.variables-page .airflow-search-bar:focus-within {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.variables-page .airflow-search-bar input {
+  display: block;
+  position: relative;
+  inset: 0;
+  width: 100%;
+  height: var(--chakra-sizes-9);
+  padding-block: 0;
+  padding-inline: var(--chakra-sizes-9);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: normal;
+  overflow: clip;
+}
+
+.variables-page .airflow-search-bar-leading {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  display: flex;
+  align-items: center;
+  padding-inline: var(--chakra-spacing-3);
+  margin-inline-end: 0;
+  pointer-events: none;
+}
+
+.variables-page .airflow-search-bar-leading .airflow-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.variables-page .airflow-search-bar-trailing {
+  position: absolute;
+  inset-inline-end: var(--chakra-spacing-1);
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  transform: translateY(-50%);
+}
+
+.variables-page .airflow-search-clear,
+.variables-page .airflow-search-advanced {
+  display: flex;
+  position: relative;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+  gap: var(--chakra-spacing-1);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-brand-fg);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1rem;
+  white-space: nowrap;
+}
+
 .variables-field {
   display: flex;
   flex-direction: column;

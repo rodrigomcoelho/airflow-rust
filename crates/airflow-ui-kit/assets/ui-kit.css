@@ -901,14 +901,12 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--chakra-colors-bg);
 }
 
 .airflow-table th {
   padding-block: var(--chakra-spacing-1);
   padding-inline: var(--chakra-spacing-2);
   border-bottom: 1px solid var(--chakra-colors-border-muted);
-  background: var(--chakra-colors-bg);
   color: var(--chakra-colors-fg);
   font-weight: var(--chakra-font-weights-medium);
   text-align: start;
