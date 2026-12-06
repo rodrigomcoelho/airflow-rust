@@ -39,6 +39,16 @@
 //! header/content widgets. It ports
 //! `airflow-core/src/airflow/ui/src/pages/TaskInstance/Logs` from Apache
 //! Airflow 3.4.0.
+//!
+//! `code` is FND-14: [`code::CodeView`] is the read-only Monaco replacement
+//! (syntect highlighting, line numbers, wrap, copy) and [`code::CodeDiffView`]
+//! is the side-by-side DAG version diff. `markdown` is FND-16:
+//! [`markdown::Markdown`] renders GFM through comrak, code fences through the
+//! same highlighter, and `math`/`mermaid` fences through `katex-rs`/`merman`.
+//! Both export their stylesheet (`code::CODE_CSS`, `markdown::MARKDOWN_CSS`);
+//! the shell includes each once.
 
+pub mod code;
 pub mod graph;
 pub mod logs;
+pub mod markdown;
