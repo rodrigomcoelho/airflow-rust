@@ -132,7 +132,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | FND-15 `charts` | barras SVG: duração, tasks lentas, métricas históricas, uso de pool | FND-02 | M | open |
 | FND-16 `markdown` | GFM, code fences, KaTeX, Mermaid (`merman`), docs de Dag/task | FND-02 | M | open |
 | FND-17 `forms` | campos padrão/dinâmicos, validação, dirty, modal, `hook_meta` de connection | FND-02, FND-08 | L | open |
-| FND-18 `plugin-host` | ilha React/Chakra/Emotion, iframe, actions, `applies_to`, tabs de plugin | FND-02, FND-04 | L | open |
+| FND-18 `plugin-host` | ilha React/Chakra/Emotion, iframe, actions, `applies_to`, tabs de plugin | FND-02, FND-04 | L | done |
 | FND-19 `url-contract` | 129 query keys, repetidas, 22 localStorage, aliases/redirects, sentinela `"~"` | — | M | open |
 | FND-20 `fullstack` | dispatcher, SSR/hydration, manifesto de ownership, fallback React, assets, auth/cookies, streaming | FND-01, FND-05, FND-18 | L | open |
 
