@@ -929,7 +929,6 @@
 
 .airflow-table-sort {
   gap: var(--chakra-spacing-1);
-  min-width: 0;
   padding: 0;
   border: 0;
   font-weight: var(--chakra-font-weights-medium);
