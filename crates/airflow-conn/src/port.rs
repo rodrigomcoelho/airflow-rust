@@ -1115,12 +1115,12 @@ async fn variable_collection_page(
 /// stay stable (`parameters/sort.py:112-119`).
 fn variable_order(params: &VariableListParams) -> String {
     let column = |name: &str| match name {
-        "key" => "v.key",
-        "_val" => "v.val",
-        "description" => "v.description",
-        "is_encrypted" => "v.is_encrypted",
-        "team_name" => "v.team_name",
-        _ => "v.id",
+        "key" => "key",
+        "_val" => "val",
+        "description" => "description",
+        "is_encrypted" => "is_encrypted",
+        "team_name" => "team_name",
+        _ => "id",
     };
     let mut terms: Vec<String> = params
         .order_by
@@ -1139,7 +1139,7 @@ fn variable_order(params: &VariableListParams) -> String {
         .iter()
         .any(|value| split_order(value).0 == "id")
     {
-        terms.push("v.id asc".to_string());
+        terms.push("id asc".to_string());
     }
     terms.join(", ")
 }
@@ -1753,11 +1753,11 @@ mod tests {
 
     #[test]
     fn variable_order_maps_the_model_aliases() {
-        assert_eq!(variable_order(&VariableListParams::default()), "v.id asc");
+        assert_eq!(variable_order(&VariableListParams::default()), "id asc");
         let ordered = VariableListParams {
             order_by: vec!["key".to_string(), "-_val".to_string()],
             ..VariableListParams::default()
         };
-        assert_eq!(variable_order(&ordered), "v.key asc, v.val desc, v.id asc");
+        assert_eq!(variable_order(&ordered), "key asc, val desc, id asc");
     }
 }

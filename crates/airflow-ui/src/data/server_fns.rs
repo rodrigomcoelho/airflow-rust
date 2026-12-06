@@ -159,6 +159,8 @@ pub struct VariableBulkResponse {
     #[serde(default)]
     pub create: Option<VariableBulkResult>,
     #[serde(default)]
+    pub update: Option<VariableBulkResult>,
+    #[serde(default)]
     pub delete: Option<VariableBulkResult>,
 }
 
