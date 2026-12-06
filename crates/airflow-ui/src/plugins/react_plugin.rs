@@ -37,10 +37,27 @@ pub fn ReactPluginMount(
         theme,
     };
     let mount = island::mount_script(&id, &payload);
-    use_effect(move || island::run(mount.clone()));
+    // `use_effect` runs after every render; `mountView` updates the existing root with the new
+    // payload, so plugin state survives parent refreshes. A changed id (the same component slot
+    // now hosts a different plugin) unmounts the old root first.
+    let mut mounted_id = use_signal(|| None::<String>);
+    let effect_id = id.clone();
+    use_effect(move || {
+        let previous = mounted_id.peek().clone();
+        if previous.as_deref() != Some(effect_id.as_str()) {
+            if let Some(previous) = previous {
+                island::run(island::unmount_script(&previous));
+            }
+            mounted_id.set(Some(effect_id.clone()));
+        }
+        island::run(mount.clone());
+    });
 
-    let cleanup_id = id.clone();
-    use_drop(move || island::run(island::unmount_script(&cleanup_id)));
+    use_drop(move || {
+        if let Some(id) = mounted_id.peek().clone() {
+            island::run(island::unmount_script(&id));
+        }
+    });
 
     let destination = react_app.destination_str().unwrap_or("base");
     rsx! {

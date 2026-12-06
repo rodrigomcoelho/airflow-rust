@@ -118,6 +118,8 @@ fn sync_script(id: &str, page: &str, params: &PluginParams, base_path: &str) -> 
         "(() => {{\
            const frame = document.getElementById({id});\
            if (!frame) return;\
+           if (frame.__airflowPluginSync) return;\
+           frame.__airflowPluginSync = true;\
            const page = {page};\
            const base = {base};\
            let synced = {synced};\
