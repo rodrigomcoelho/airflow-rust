@@ -130,7 +130,9 @@ fn line_tokens(
             index += 1;
         }
         position = next;
-        if position == line.len() && index >= changes.len() {
+        // A malformed grammar can report a change past the line end; stop once
+        // every byte is consumed so that change cannot stall the loop.
+        if position == line.len() {
             break;
         }
     }
@@ -296,6 +298,18 @@ mod tests {
         assert_eq!(cr.len(), 2);
         assert_eq!(texts(&cr[0]), "one");
         assert_eq!(texts(&cr[1]), "two");
+    }
+
+    #[test]
+    fn out_of_range_grammar_changes_terminate() {
+        let mut stack = ScopeStack::new();
+        let tokens = line_tokens(
+            "a\n",
+            &[(usize::MAX, syntect::parsing::ScopeStackOp::Noop)],
+            &mut stack,
+        );
+        assert_eq!(texts(&tokens), "a");
+        assert_eq!(tokens[0].class, TOKEN);
     }
 
     #[test]
