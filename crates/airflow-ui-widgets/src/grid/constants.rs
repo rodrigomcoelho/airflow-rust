@@ -42,6 +42,9 @@ pub const TASK_NAME_COLUMN_MIN_WIDTH_PX: f64 = 200.0;
 /// Approximate root font size used by `estimateTaskNameColumnWidthPx`.
 pub const ROOT_FONT_SIZE_PX: f64 = 16.0;
 /// Gradient marking a saved note on a run bar or task cell (`NOTE_GRADIENT`).
+///
+/// Upstream relies on Chakra's `colorPalette` aliases; the renderer builds the same gradient from
+/// the concrete state palette in [`crate::grid::model::note_background`].
 pub const NOTE_GRADIENT: &str = "linear-gradient(45deg, var(--chakra-colors-color-palette-solid) calc(100% - 8px), var(--chakra-colors-color-palette-emphasized) calc(100% - 8px))";
 
 /// Task-name indent for a tree depth: `(depth * 0.75 + 0.5)rem`, as `TaskNames.indent`.

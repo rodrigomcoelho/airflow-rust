@@ -364,6 +364,7 @@ dependencies = [
  "dioxus",
  "dioxus-ssr",
  "form_urlencoded",
+ "futures-core",
  "gloo-timers",
  "jsonwebtoken",
  "serde",
@@ -413,7 +414,10 @@ dependencies = [
 name = "airflow-ui-widgets"
 version = "0.1.1"
 dependencies = [
+ "airflow-ui-api",
+ "airflow-ui-i18n",
  "airflow-ui-kit",
+ "chrono",
  "dioxus",
  "dioxus-ssr",
  "elk-layout",

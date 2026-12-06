@@ -1,0 +1,535 @@
+/*
+ * The run x task grid. Values follow the Chakra recipes in
+ * airflow-core/src/airflow/ui/src/layouts/Details/Grid/** and the tokens in
+ * airflow-ui-kit/tokens.css; the shell loads TOKENS_CSS before this sheet.
+ */
+
+.airflow-grid {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--chakra-colors-bg);
+}
+
+/* Beside the Gantt, `Grid.tsx:302-309` keeps the grid at its content width. */
+.airflow-grid--gantt {
+  flex-grow: 0;
+  flex-shrink: 0;
+  width: fit-content;
+  height: auto;
+}
+
+.airflow-grid__scroller {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.airflow-grid__header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  min-width: max-content;
+  background: var(--chakra-colors-bg);
+  border-top-left-radius: var(--chakra-radii-md);
+  border-top-right-radius: var(--chakra-radii-md);
+}
+
+.airflow-grid__names-header {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex-grow: 1;
+  flex-shrink: 0;
+  min-width: 200px;
+  padding-top: 16px;
+  background: var(--chakra-colors-bg);
+  border-top-left-radius: var(--chakra-radii-md);
+}
+
+.airflow-grid__runs-header {
+  position: relative;
+  display: flex;
+  flex-direction: row-reverse;
+  flex-shrink: 0;
+  padding-top: 16px;
+}
+
+.airflow-grid__runs {
+  position: relative;
+  display: flex;
+  flex-direction: row-reverse;
+  isolation: isolate;
+}
+
+.airflow-grid__axis {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 0;
+  border-bottom: 1px solid var(--chakra-colors-border);
+}
+
+.airflow-grid__tick {
+  position: absolute;
+  right: 4px;
+  white-space: nowrap;
+  color: var(--chakra-colors-border-emphasized);
+  font-size: var(--chakra-font-sizes-xs, 0.75rem);
+  line-height: 1;
+}
+
+.airflow-grid__bar {
+  position: relative;
+  background: transparent;
+  transition: background-color 0.2s;
+}
+
+.airflow-grid__bar[data-selected="true"] {
+  background: var(--chakra-colors-brand-emphasized);
+}
+
+.airflow-grid__bar-button {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 18px;
+  height: 100px;
+  padding: 0 5px 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.airflow-grid__bar-fill {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  width: 14px;
+  min-height: 14px;
+  padding-bottom: 2px;
+  border-radius: 2px;
+  color: var(--chakra-colors-fg);
+  z-index: 1;
+}
+
+.airflow-grid__bar-fill .airflow-icon {
+  color: white;
+}
+
+.airflow-grid__spacer {
+  flex-shrink: 0;
+  min-width: 16px;
+}
+
+.airflow-grid__pager {
+  position: absolute;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--chakra-radii-sm, 0.25rem);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+}
+
+.airflow-grid__pager:hover {
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-grid__pager--newer,
+.airflow-grid__pager--reset {
+  right: 4px;
+}
+
+.airflow-grid__pager--newer {
+  bottom: 0;
+}
+
+.airflow-grid__pager--reset {
+  bottom: 26px;
+}
+
+.airflow-grid__pager--older {
+  bottom: 0;
+  left: -24px;
+}
+
+.airflow-grid__legend {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--chakra-radii-sm, 0.25rem);
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+.airflow-grid__legend:hover {
+  background: var(--chakra-colors-bg-muted);
+}
+
+.airflow-grid__legend-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 320px;
+}
+
+.airflow-grid__legend-title {
+  font-size: var(--chakra-font-sizes-xs, 0.75rem);
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.airflow-grid__legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--chakra-font-sizes-xs, 0.75rem);
+}
+
+.airflow-grid__legend-spacer {
+  flex-shrink: 0;
+  width: 1em;
+}
+
+.airflow-grid__body {
+  position: relative;
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+  background: var(--chakra-colors-bg);
+}
+
+.airflow-grid__names {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex-grow: 1;
+  flex-shrink: 0;
+  min-width: 200px;
+  background: var(--chakra-colors-bg);
+}
+
+.airflow-grid__row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  height: 20px;
+  border-bottom: 1px solid var(--chakra-colors-border);
+  cursor: pointer;
+  transition: background-color 0.2s;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.airflow-grid__row[data-first="true"] {
+  border-top: 1px solid var(--chakra-colors-border);
+}
+
+.airflow-grid__row[data-group="true"] {
+  border-color: var(--chakra-colors-border-emphasized);
+}
+
+.airflow-grid__row[data-selected="true"] {
+  background: var(--chakra-colors-brand-emphasized);
+}
+
+/* `gridHover.css:25-28`: the crosshair follows every element carrying the id attributes, so a
+   hovered cell highlights its whole row and column and the selected cells keep their background. */
+[data-run-id].grid-hover-col:not([data-selected="true"]),
+[data-task-id].grid-hover-row:not([data-selected="true"]) {
+  background-color: var(--chakra-colors-brand-muted);
+}
+
+.airflow-grid__row-link {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  color: inherit;
+  font-size: var(--chakra-font-sizes-sm, 0.875rem);
+  font-weight: 400;
+  line-height: 1;
+  text-decoration: none;
+  outline: none;
+}
+
+.airflow-grid__row-link:hover {
+  text-decoration: none;
+}
+
+.airflow-grid__row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.airflow-grid__row-icon {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+.airflow-grid__group-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 4px;
+  padding: 0 4px;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  color: inherit;
+}
+
+.airflow-grid__group-toggle .airflow-icon {
+  transition: transform 0.5s;
+}
+
+.airflow-grid__group-toggle[data-open="false"] .airflow-icon {
+  transform: rotate(180deg);
+}
+
+.airflow-grid__columns {
+  position: relative;
+  display: flex;
+  flex-direction: row-reverse;
+  flex-shrink: 0;
+  isolation: isolate;
+}
+
+.airflow-grid__column {
+  position: relative;
+  width: 18px;
+  flex-shrink: 0;
+  background: transparent;
+  transition: background-color 0.2s;
+}
+
+.airflow-grid__column[data-selected="true"] {
+  background: var(--chakra-colors-brand-emphasized);
+}
+
+.airflow-grid__cell {
+  position: absolute;
+  left: 0;
+  width: 18px;
+  height: 20px;
+  border-bottom: 1px solid var(--chakra-colors-border);
+}
+
+.airflow-grid__cell[data-first="true"] {
+  border-top: 1px solid var(--chakra-colors-border);
+}
+
+.airflow-grid__column[data-selected="true"] .airflow-grid__cell {
+  border-bottom-width: 0;
+  border-top-width: 0;
+}
+
+.airflow-grid__cell[data-selected="true"] {
+  background: var(--chakra-colors-brand-emphasized);
+}
+
+.airflow-grid__cell-inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 20px;
+  position: relative;
+}
+
+.airflow-grid__cell-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.airflow-grid__badge-frame {
+  display: flex;
+}
+
+/* `GridTI.tsx:122-135`: the outer span pads the badge so the back-card shadow sits 2.5px out. */
+.airflow-grid__badge-frame--stacked {
+  padding: 0 2.5px 2.5px 0;
+}
+
+.airflow-grid__badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 4px;
+  color: white;
+}
+
+
+.airflow-grid__badge[data-selected="true"] {
+  outline: 2px solid var(--chakra-colors-brand-solid);
+  outline-offset: 1px;
+}
+
+.dark .airflow-grid__badge[data-selected="true"] {
+  outline-color: var(--chakra-colors-brand-contrast);
+}
+
+.airflow-grid__version-bundle {
+  position: absolute;
+  top: 93px;
+  left: -2px;
+  z-index: 1;
+  color: var(--chakra-colors-orange-focus-ring);
+}
+
+.airflow-grid__version-dag {
+  position: absolute;
+  top: -6px;
+  left: -5px;
+  z-index: 1;
+  width: 2px;
+  height: 104px;
+}
+
+.airflow-grid__version-dag-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--chakra-colors-orange-focus-ring);
+}
+
+.airflow-grid__version-dag-dot {
+  position: absolute;
+  top: -4px;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  transform: translateX(-50%);
+  border-radius: 9999px;
+  background: var(--chakra-colors-orange-focus-ring);
+}
+
+.airflow-grid__version-row {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  z-index: 1;
+  width: 18px;
+  height: 2px;
+  transform: translate(-50%, -50%);
+  background: var(--chakra-colors-orange-focus-ring);
+}
+
+.airflow-grid__version-row::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  transform: translate(-50%, -50%);
+  border-radius: 9999px;
+  background: var(--chakra-colors-orange-focus-ring);
+}
+
+.airflow-grid__empty {
+  padding: 16px;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm, 0.875rem);
+}
+
+.airflow-grid__tooltip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--chakra-font-sizes-xs, 0.75rem);
+}
+
+.airflow-grid__tooltip-strong {
+  font-weight: 700;
+}
+
+.airflow-grid__tooltip-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-start: 8px;
+}
+
+.airflow-grid__tooltip-swatch {
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-radius: 2px;
+}
+
+/* Deterministic tooltip used instead of the dioxus-primitives one (see render.rs). */
+.airflow-grid__tip-root {
+  position: relative;
+  display: inline-flex;
+}
+
+.airflow-grid__tip-content {
+  display: none;
+  position: absolute;
+  left: 50%;
+  z-index: 1000;
+  transform: translateX(-50%);
+  min-width: max-content;
+  max-width: 320px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  background: var(--chakra-colors-bg-inverted);
+  color: var(--chakra-colors-fg-inverted);
+  font-size: var(--chakra-font-sizes-xs, 0.75rem);
+  line-height: 16px;
+  font-weight: 500;
+  box-shadow: var(--chakra-shadows-md, 0 4px 6px -1px rgb(0 0 0 / 0.1));
+  pointer-events: none;
+}
+
+.airflow-grid__tip-content[data-side="bottom"] {
+  top: calc(100% + 5px);
+}
+
+.airflow-grid__tip-content[data-side="top"] {
+  bottom: calc(100% + 5px);
+}
+
+.airflow-grid__tip-root:hover > .airflow-grid__tip-content,
+.airflow-grid__tip-root:focus-within > .airflow-grid__tip-content {
+  display: block;
+}

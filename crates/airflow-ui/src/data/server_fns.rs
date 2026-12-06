@@ -200,7 +200,7 @@ where
 }
 
 #[cfg(feature = "server")]
-fn api_error(error: airflow_api_core::ApiError) -> ServerFnError {
+pub(crate) fn api_error(error: airflow_api_core::ApiError) -> ServerFnError {
     use airflow_api_core::ApiError;
     let status = error.status();
     let message = match &error {
@@ -212,7 +212,7 @@ fn api_error(error: airflow_api_core::ApiError) -> ServerFnError {
 }
 
 #[cfg(feature = "server")]
-fn internal_error(error: String) -> ServerFnError {
+pub(crate) fn internal_error(error: String) -> ServerFnError {
     // The reference masks internal errors; the SQL text must not reach the browser.
     let _ = error;
     server_error(500, "Internal Server Error")
