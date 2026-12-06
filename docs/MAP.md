@@ -124,7 +124,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | FND-07 `filters` | FilterBar/SearchBar/advanced search, presets, padrões texto/prefixo, sync de URL | FND-02, FND-04, FND-08 | XL | open |
 | FND-08 `cells` | StateBadge/StateIcon, Time, DurationCell, ActionBar, Toaster, ErrorAlert, modal de confirmação | FND-02 | M | open |
 | FND-09 `detail-shell` | DetailsLayout, tabs, breadcrumbs, switchers, grid/gantt/graph, pause/trigger, contexto de plugin | FND-04, FND-05, FND-06, FND-08, FND-10, FND-11, FND-12 | XL | open |
-| FND-10 `grid` | grade run × task: virtualização, grupos, NDJSON `ti_summaries`, ceiling de paginação | FND-04, FND-08, FND-19 | XL | open |
+| FND-10 `grid` | grade run × task: virtualização, grupos, NDJSON `ti_summaries`, ceiling de paginação | FND-04, FND-08, FND-19 | XL | **done** (`airflow-ui-widgets::grid`, BFF em `airflow-api-core` e rota NDJSON crua em `/ui/api/grid/ti_summaries`) |
 | FND-11 `graph` | layout ELK no servidor, SVG pan/zoom/minimap, edges, grupos, filtros, dark | FND-04, FND-08 | XL | open |
 | FND-12 `gantt` | timeline SVG/CSS, tries, eixo, scroll compartilhado com o Grid | FND-04, FND-08 | M | **done** (2026-12-06) |
 | FND-13 `logs` | viewer virtualizado, ANSI, log estruturado, filtros, busca, copiar/download, link externo | FND-02, FND-04, FND-08 | XL | **done** (2026-12-06) |
@@ -165,7 +165,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-23 | `/assets/:assetId`, `/assets/:assetId/asset-state-store` | FND-02, FND-04, FND-06, FND-07, FND-11, FND-17 | XL | open |
 | RT-24 | `/connections` | FND-05, FND-06, FND-07, FND-17 | L | open |
 | RT-25 | `/variables` | FND-05, FND-06, FND-07, FND-17 | L | open |
-| RT-26 | `/pools` | FND-05, FND-06, FND-07, FND-17 | M | open |
+| RT-26 | `/pools` | FND-05, FND-06, FND-07, FND-17 | M | **done** (SSR + hydration + JWT/refresh + CSRF; Docker `dx` build; `harness/ui-parity` RT-26 owned) |
 | RT-27 | `/configs`, `/plugins`, `/providers`, `/jobs` | FND-05, FND-06, FND-07 | M | open |
 | RT-28 | `/dag_bundles`, `/dag_bundles/:bundleName` | FND-05, FND-06, FND-08 | M | open |
 | RT-29 | `/deadlines`, `/events` | FND-05, FND-06, FND-07, FND-08 | M | open |

@@ -3,3 +3,4 @@
 //! The Dioxus server functions call this module; it never reaches the Python fallback.
 
 pub mod dags;
+pub mod grid;

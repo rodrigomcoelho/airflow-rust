@@ -5,6 +5,10 @@
 //! `airflow-core/src/airflow/ui/src/components/Graph` and the graph half of
 //! `.../layouts/Details/Graph` from Apache Airflow 3.4.0.
 //!
+//! `grid` is FND-10: the run × task grid of the detail pages, ported from
+//! `.../layouts/Details/Grid` (virtualized rows, task groups, run bars, version
+//! flags, NDJSON `ti_summaries` consumption and Shift+Arrow navigation).
+//!
 //! ```
 //! use airflow_ui_widgets::graph::{
 //!     Direction, GraphEdge, GraphNode, GraphStructure, LayoutOptions, NodeType,
@@ -58,5 +62,6 @@ pub mod charts;
 pub mod code;
 pub mod gantt;
 pub mod graph;
+pub mod grid;
 pub mod logs;
 pub mod markdown;

@@ -1,9 +1,8 @@
 //! `/ui/api/*` server functions for the data layer, calling `airflow-api-core` in-process.
 //!
-//! ADR-118: server functions never call the Python fallback. The reads go through the shared
-//! application layer (`airflow_api_core::admin`, which owns the same SQL as `/api/v2`), and the
-//! mutations use the domain layer until the page unit moves their orchestration into
-//! `airflow-api-core` (TODO RT-25/RT-26).
+//! ADR-118: server functions never call the Python fallback. Pool reads and writes go through the
+//! shared application layer (`airflow_api_core::admin`, which owns the same SQL as `/api/v2`);
+//! variables still use the domain layer until RT-25 ports their writes (TODO RT-25).
 //!
 //! Auth: every function resolves the caller from the request cookie/Bearer and enforces the same
 //! FAB permission as the REST route: `Pools` for the pool family, `Variables` for the variable
@@ -29,6 +28,9 @@ use airflow_ui_api::dto::admin::{
 };
 
 use crate::data::config::UiConfig;
+use crate::shell::model::ShellData;
+#[cfg(feature = "server")]
+use crate::shell::model::{CurrentUser, ExtraMenuItem, MENU_ITEMS};
 
 #[cfg(feature = "server")]
 use crate::data::auth::{self, server_error};
@@ -43,6 +45,25 @@ pub struct PoolBody {
     pub description: Option<String>,
     #[serde(default)]
     pub include_deferred: bool,
+    #[serde(default)]
+    pub team_name: Option<String>,
+}
+
+/// The editable fields of `PATCH /api/v2/pools/{pool_name}` plus the reference's `update_mask`:
+/// `None` means "leave it alone", `clear_description` writes SQL NULL. The form only fills the
+/// fields the user changed so two tabs editing different fields do not overwrite each other.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolUpdate {
+    pub name: String,
+    #[serde(default)]
+    pub slots: Option<i64>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub clear_description: bool,
+    #[serde(default)]
+    pub include_deferred: Option<bool>,
     #[serde(default)]
     pub team_name: Option<String>,
 }
@@ -66,16 +87,163 @@ pub async fn config() -> Result<UiConfig, ServerFnError> {
     Ok(UiConfig::from_config())
 }
 
-/// `GET /ui/pools` equivalent: the `/api/v2/pools` rows the reference page renders.
+/// `/ui/auth/menus` + `/ui/auth/me` for the shell.
 ///
-/// The shared application layer currently answers the reference's first page
-/// (`[api] fallback_page_limit`); `limit`/`offset`/`order_by`/name filters land with RT-26, when
-/// the page unit ports the parameterised service. The key builder already accepts them.
-#[get("/ui/api/pools")]
-pub async fn pools() -> Result<PoolCollection, ServerFnError> {
+/// TODO(FND-04/FND-05): the shell unit will own the full contract (plugins, custom logo, version,
+/// teams); this native subset is what the nav needs, filtered with the same FAB `menu_access`
+/// permissions as `fab_auth_manager.filter_authorized_menu_items`. A failed lookup falls back to
+/// the static admin menu so a transient DB error cannot blank the sidebar; page data still
+/// enforces its own permissions.
+#[get("/ui/api/shell")]
+pub async fn shell() -> Result<ShellData, ServerFnError> {
+    Ok(load_shell().await)
+}
+
+#[cfg(feature = "server")]
+async fn load_shell() -> ShellData {
+    let Ok(claims) = auth::claims().await else {
+        return ShellData::default();
+    };
+    let Some(user_id) = claims.sub.clone() else {
+        return ShellData::default();
+    };
+    let Ok(permissions) = airflow_fab::authorize::Permissions::load(&user_id).await else {
+        return ShellData::default();
+    };
+    let current_user = airflow_fab::username(&user_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|username| CurrentUser {
+            id: user_id.parse().unwrap_or_default(),
+            username,
+            teams: None,
+        });
+    ShellData {
+        authorized_menu_items: MENU_ITEMS
+            .iter()
+            .filter(|item| permissions.has("menu_access", menu_resource(item)))
+            .map(|item| (*item).to_string())
+            .collect(),
+        extra_menu_items: SECURITY_MENU
+            .iter()
+            .filter(|(_, resource, _)| permissions.has("menu_access", resource))
+            .map(|(text, _, href)| ExtraMenuItem {
+                text: (*text).to_string(),
+                href: (*href).to_string(),
+            })
+            .collect(),
+        current_user,
+        enable_swagger_ui: UiConfig::from_config().enable_swagger_ui,
+        ..ShellData::default()
+    }
+}
+
+/// `_MAP_MENU_ITEM_TO_FAB_RESOURCE_TYPE` (`fab_auth_manager.py:170-201`): the resource a menu
+/// entry needs `menu_access` on.
+#[cfg(feature = "server")]
+fn menu_resource(item: &str) -> &'static str {
+    match item {
+        "Required Actions" => "HITL Detail",
+        "Assets" => "Assets",
+        "Audit Log" => "Audit Logs",
+        "Config" => "Configurations",
+        "Connections" => "Connections",
+        "Dags" | "Dag Bundles" => "DAGs",
+        "Deadlines" => "DAG Runs",
+        "Docs" => "Documentation",
+        "Jobs" => "Jobs",
+        "Plugins" => "Plugins",
+        "Pools" => "Pools",
+        "Providers" => "Providers",
+        "Variables" => "Variables",
+        "XComs" => "XComs",
+        _ => "",
+    }
+}
+
+/// `get_extra_menu_items` (`fab_auth_manager.py:743-778`).
+#[cfg(feature = "server")]
+const SECURITY_MENU: &[(&str, &str, &str)] = &[
+    ("Users", "List Users", "/auth/users/list/"),
+    ("Roles", "List Roles", "/auth/roles/list/"),
+    ("Actions", "Actions", "/auth/actions/list/"),
+    ("Resources", "Resources", "/auth/resources/list/"),
+    ("Permissions", "Permission Pairs", "/auth/permissions/list/"),
+];
+
+/// `GET /api/v2/pools` equivalent: the rows the reference page renders.
+///
+/// `query` is the same query string the REST route accepts (`limit`, `offset`, repeated
+/// `order_by`, `pool_name_pattern`/`pool_name_prefix_pattern`), so the page and a bookmark
+/// resolve through one parser and one SQL path.
+#[get("/ui/api/pools?query")]
+pub async fn pools(query: Option<String>) -> Result<PoolCollection, ServerFnError> {
     auth::require("can_read", "Pools").await?;
-    let pools = airflow_api_core::admin::pools().await.map_err(api_error)?;
+    let params = airflow_conn::PoolListParams::parse(query.as_deref().unwrap_or_default())
+        .map_err(pool_list_error)?;
+    let pools = airflow_api_core::admin::pools_page(&params)
+        .await
+        .map_err(api_error)?;
     ui(pools)
+}
+
+/// `PATCH /api/v2/pools/{pool_name}` (`routes/public/pools.py:140-171`).
+///
+/// `PoolUpdate` carries the reference `update_mask`: only the fields the edit dialog changed are
+/// written. `default_pool` keeps its description, like the upstream form's disabled textarea
+/// (`PoolForm.tsx:150`).
+#[patch("/ui/api/pools?pool_name")]
+pub async fn update_pool(
+    pool_name: String,
+    body: PoolUpdate,
+) -> Result<PoolResponse, ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_edit", "Pools").await?;
+    reject_team(&body.team_name)?;
+    if body.name != pool_name {
+        return Err(server_error(
+            400,
+            "The pool name in the request body does not match the URL parameter",
+        ));
+    }
+    let description = if pool_name == "default_pool" {
+        None
+    } else if body.clear_description {
+        Some(None)
+    } else {
+        body.description.as_deref().map(Some)
+    };
+    if !airflow_conn::pool_exists(&pool_name)
+        .await
+        .map_err(internal_error)?
+    {
+        return Err(server_error(
+            404,
+            format!("The Pool with name: `{pool_name}` was not found"),
+        ));
+    }
+    let pool = airflow_api_core::admin::update_pool(
+        &pool_name,
+        body.slots,
+        description,
+        body.include_deferred,
+    )
+    .await
+    .map_err(api_error)?;
+    ui(pool)
+}
+
+#[cfg(feature = "server")]
+fn pool_list_error(error: airflow_conn::PoolListError) -> ServerFnError {
+    let message = match &error {
+        airflow_conn::PoolListError::Disallowed(name) => format!(
+            "Ordering with '{name}' is disallowed or the attribute does not exist on the model"
+        ),
+        airflow_conn::PoolListError::Invalid { message, .. } => message.clone(),
+        airflow_conn::PoolListError::BadRequest(message) => message.clone(),
+    };
+    server_error(error.status(), message)
 }
 
 /// `GET /api/v2/variables` equivalent, with the same first-page limitation as [`pools`] until
@@ -106,14 +274,14 @@ pub async fn create_pool(body: PoolBody) -> Result<PoolResponse, ServerFnError> 
             format!("The Pool with name: `{}` already exists", body.name),
         ));
     }
-    let pool = airflow_conn::insert_pool(
+    let pool = airflow_api_core::admin::create_pool(
         &body.name,
         body.slots,
         body.description.as_deref(),
         body.include_deferred,
     )
     .await
-    .map_err(internal_error)?;
+    .map_err(api_error)?;
     ui(pool)
 }
 
@@ -128,9 +296,9 @@ pub async fn delete_pool(pool_name: String) -> Result<(), ServerFnError> {
     if pool_name == "default_pool" {
         return Err(server_error(400, "Default Pool can't be deleted"));
     }
-    match airflow_conn::delete_pool(&pool_name)
+    match airflow_api_core::admin::delete_pool(&pool_name)
         .await
-        .map_err(internal_error)?
+        .map_err(api_error)?
     {
         true => Ok(()),
         false => Err(server_error(
@@ -200,7 +368,7 @@ where
 }
 
 #[cfg(feature = "server")]
-fn api_error(error: airflow_api_core::ApiError) -> ServerFnError {
+pub(crate) fn api_error(error: airflow_api_core::ApiError) -> ServerFnError {
     use airflow_api_core::ApiError;
     let status = error.status();
     let message = match &error {
@@ -212,7 +380,7 @@ fn api_error(error: airflow_api_core::ApiError) -> ServerFnError {
 }
 
 #[cfg(feature = "server")]
-fn internal_error(error: String) -> ServerFnError {
+pub(crate) fn internal_error(error: String) -> ServerFnError {
     // The reference masks internal errors; the SQL text must not reach the browser.
     let _ = error;
     server_error(500, "Internal Server Error")
@@ -347,7 +515,7 @@ mod tests {
             .into_parts()
             .0;
         let error = FullstackContext::new(parts)
-            .scope(unauthorized(pools()))
+            .scope(unauthorized(pools(None)))
             .await;
         match error {
             ServerFnError::ServerError { code, message, .. } => {
@@ -387,6 +555,100 @@ mod tests {
             ServerFnError::ServerError { code, .. } => assert_eq!(code, 401),
             other => panic!("expected a 401, got {other:?}"),
         }
+    }
+
+    fn cross_site_request(method: &str) -> dioxus::fullstack::http::request::Parts {
+        Request::builder()
+            .method(method)
+            .uri("/ui/api/pools")
+            .header("sec-fetch-site", "cross-site")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0
+    }
+
+    fn body(name: &str) -> PoolBody {
+        PoolBody {
+            name: name.to_string(),
+            slots: 1,
+            description: None,
+            include_deferred: false,
+            team_name: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn cross_site_writes_are_rejected_before_auth() {
+        let parts = cross_site_request("POST");
+        let error = FullstackContext::new(parts)
+            .scope(create_pool(body("p")))
+            .await
+            .expect_err("cross-site create");
+        match error {
+            ServerFnError::ServerError { code, .. } => assert_eq!(code, 403),
+            other => panic!("expected a 403, got {other:?}"),
+        }
+
+        let parts = cross_site_request("PATCH");
+        let error = FullstackContext::new(parts)
+            .scope(update_pool(
+                "p".to_string(),
+                PoolUpdate {
+                    name: "p".to_string(),
+                    slots: None,
+                    description: None,
+                    clear_description: false,
+                    include_deferred: None,
+                    team_name: None,
+                },
+            ))
+            .await
+            .expect_err("cross-site update");
+        match error {
+            ServerFnError::ServerError { code, .. } => assert_eq!(code, 403),
+            other => panic!("expected a 403, got {other:?}"),
+        }
+
+        let parts = cross_site_request("DELETE");
+        let error = FullstackContext::new(parts)
+            .scope(delete_pool("p".to_string()))
+            .await
+            .expect_err("cross-site delete");
+        match error {
+            ServerFnError::ServerError { code, .. } => assert_eq!(code, 403),
+            other => panic!("expected a 403, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_shell_falls_back_to_the_static_menu_without_a_token() {
+        let parts = Request::builder()
+            .uri("/ui/api/shell")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let shell = FullstackContext::new(parts)
+            .scope(shell())
+            .await
+            .expect("shell data");
+        assert_eq!(
+            shell.authorized_menu_items,
+            ShellData::default().authorized_menu_items
+        );
+        assert!(shell.extra_menu_items.is_empty());
+        assert!(shell.current_user.is_none());
+    }
+
+    #[test]
+    fn every_menu_item_maps_to_its_fab_resource() {
+        assert_eq!(menu_resource("Required Actions"), "HITL Detail");
+        assert_eq!(menu_resource("Dag Bundles"), "DAGs");
+        assert_eq!(menu_resource("Deadlines"), "DAG Runs");
+        assert_eq!(menu_resource("Config"), "Configurations");
+        assert_eq!(menu_resource("Pools"), "Pools");
+        assert_eq!(menu_resource("unknown"), "");
     }
 
     #[test]

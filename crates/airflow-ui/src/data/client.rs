@@ -23,7 +23,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use chrono::Utc;
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -126,7 +128,7 @@ pub struct RetryPolicy {
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self {
-            attempts: if cfg!(feature = "web") {
+            attempts: if cfg!(all(feature = "web", target_arch = "wasm32")) {
                 DEFAULT_RETRY_ATTEMPTS
             } else {
                 0
@@ -163,7 +165,7 @@ impl Default for FetchOptions {
 
 struct CacheEntry {
     value: Rc<dyn Any>,
-    updated_at: Instant,
+    updated_at: i64,
     /// Set by [`QueryClient::invalidate`]; a stale entry is served while it is refetched.
     stale: bool,
 }
@@ -190,9 +192,12 @@ impl CacheStore {
     }
 
     fn is_fresh(&self, key: &QueryKey, stale_time: Duration) -> bool {
-        self.entries
-            .get(key)
-            .is_some_and(|entry| !entry.stale && entry.updated_at.elapsed() < stale_time)
+        // Milliseconds from chrono, not `Instant`: `Instant::now()` panics on wasm32.
+        let Some(entry) = self.entries.get(key) else {
+            return false;
+        };
+        let age = Utc::now().timestamp_millis() - entry.updated_at;
+        !entry.stale && age < stale_time.as_millis() as i64
     }
 
     fn store<T: 'static>(&mut self, key: &QueryKey, value: T) {
@@ -200,7 +205,7 @@ impl CacheStore {
             key.clone(),
             CacheEntry {
                 value: Rc::new(value),
-                updated_at: Instant::now(),
+                updated_at: Utc::now().timestamp_millis(),
                 stale: false,
             },
         );

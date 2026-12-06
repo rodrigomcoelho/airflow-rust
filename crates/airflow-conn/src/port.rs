@@ -6,10 +6,11 @@
 //! `shared/secrets_masker/src/airflow_shared/secrets_masker/secrets_masker.py`. Citations below use the
 //! short form of those paths.
 //!
-//! Every list route is offset-paginated with no `order_by` in the recorded requests, so the page is
-//! the first `[api] fallback_page_limit` rows of `order by <primary key>` and `total_entries` is the
-//! unclamped count before the page (`parameters/sort.py:64-65,112-117`, `parameters/base.py:47,116-117`,
-//! `common/db/common.py:143`).
+//! The pages are offset-paginated and `total_entries` is the unclamped count before the page
+//! (`parameters/base.py:47,116-117`, `common/db/common.py:143`). `/api/v2/pools` also accepts
+//! repeated `order_by` and the two name patterns, so `PoolListParams` binds the query exactly like
+//! FastAPI (`parameters/sort.py:64-117`); variables and connections still return the first
+//! `[api] fallback_page_limit` rows of `order by <primary key>`.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -102,25 +103,208 @@ impl ConnectionCollection {
 
 /// `[api] fallback_page_limit` clamped by `[api] maximum_page_limit` — the page a request without
 /// `limit` gets (`parameters/base.py:47,116-117`).
+fn api_conf(key: &str, default: i64) -> i64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+fn maximum_page_limit() -> i64 {
+    api_conf("AIRFLOW__API__MAXIMUM_PAGE_LIMIT", 100)
+}
+
 fn page_limit() -> i64 {
-    let conf = |key: &str, default: i64| {
-        std::env::var(key)
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(default)
-    };
-    conf("AIRFLOW__API__FALLBACK_PAGE_LIMIT", 50).min(conf("AIRFLOW__API__MAXIMUM_PAGE_LIMIT", 100))
+    api_conf("AIRFLOW__API__FALLBACK_PAGE_LIMIT", 50).min(maximum_page_limit())
 }
 
 fn database_error(err: sqlx::Error) -> String {
     err.to_string()
 }
 
-pub async fn pools() -> Result<PoolCollection, String> {
+/// The `GET /api/v2/pools` list parameters (`routes/public/pools.py`, `parameters/base.py`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PoolListParams {
+    /// `limit`; `None` keeps `[api] fallback_page_limit` (clamped by `[api] maximum_page_limit`).
+    pub limit: Option<i64>,
+    pub offset: i64,
+    /// Repeated `order_by` terms; `-` is descending. Defaults to `name` ascending.
+    pub order_by: Vec<String>,
+    /// `pool_name_pattern`: case-insensitive substring match on the name.
+    pub pool_name_pattern: Option<String>,
+    /// `pool_name_prefix_pattern`: case-insensitive prefix match on the name.
+    pub pool_name_prefix_pattern: Option<String>,
+}
+
+/// Why a pool list query is rejected, shaped like the FastAPI answer (`ApiError` mirrors it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PoolListError {
+    /// 400: an unknown attribute in `order_by` (`parameters/sort.py:101-106`).
+    Disallowed(String),
+    /// 422: a single query parameter failed validation.
+    Invalid {
+        field: String,
+        input: String,
+        message: String,
+        kind: &'static str,
+    },
+    /// 400: both name filters at once, or a key this route does not apply.
+    BadRequest(String),
+}
+
+impl PoolListError {
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::BadRequest(_) | Self::Disallowed(_) => 400,
+            Self::Invalid { .. } => 422,
+        }
+    }
+
+    pub fn body(&self) -> String {
+        match self {
+            Self::Disallowed(name) => serde_json::json!({
+                "detail": format!(
+                    "Ordering with '{name}' is disallowed or the attribute does not exist on the model"
+                ),
+            })
+            .to_string(),
+            Self::Invalid {
+                field,
+                input,
+                message,
+                kind,
+            } => {
+                let mut error = serde_json::json!({
+                    "type": kind,
+                    "loc": ["query", field],
+                    "msg": message,
+                    "input": input,
+                });
+                if *kind == "greater_than_equal" {
+                    error["ctx"] = serde_json::json!({ "ge": 0 });
+                }
+                serde_json::json!({ "detail": [error] }).to_string()
+            }
+            Self::BadRequest(message) => serde_json::json!({ "detail": message }).to_string(),
+        }
+    }
+}
+
+/// The attributes the pool list accepts in `order_by`. The computed slot counters are not columns;
+/// upstream's allow-list is the `Pool` model's sortable attributes, and the UI only sends `name`.
+const POOL_ORDER_FIELDS: [&str; 5] = [
+    "name",
+    "slots",
+    "description",
+    "include_deferred",
+    "team_name",
+];
+
+impl PoolListParams {
+    /// Parses the raw query string the way FastAPI binds it.
+    pub fn parse(query: &str) -> Result<Self, PoolListError> {
+        let mut params = Self::default();
+        for pair in query
+            .trim_start_matches('?')
+            .split('&')
+            .filter(|p| !p.is_empty())
+        {
+            let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = percent_decode(raw_key);
+            let value = percent_decode(raw_value);
+            match key.as_str() {
+                "limit" => {
+                    params.limit = Some(parse_non_negative("limit", &value)?);
+                }
+                "offset" => {
+                    params.offset = parse_non_negative("offset", &value)?;
+                }
+                "order_by" => {
+                    let (name, _) = split_order(&value);
+                    if !POOL_ORDER_FIELDS.contains(&name) {
+                        return Err(PoolListError::Disallowed(name.to_string()));
+                    }
+                    params.order_by.push(value);
+                }
+                "pool_name_pattern" => params.pool_name_pattern = Some(value),
+                "pool_name_prefix_pattern" => params.pool_name_prefix_pattern = Some(value),
+                other => {
+                    return Err(PoolListError::BadRequest(format!(
+                        "the native BFF does not apply the query parameter '{other}'"
+                    )));
+                }
+            }
+        }
+        if params.pool_name_pattern.is_some() && params.pool_name_prefix_pattern.is_some() {
+            return Err(PoolListError::BadRequest(
+                "Cannot specify both pool_name_pattern and pool_name_prefix_pattern".to_string(),
+            ));
+        }
+        Ok(params)
+    }
+}
+
+fn parse_non_negative(field: &str, input: &str) -> Result<i64, PoolListError> {
+    match input.parse::<i64>() {
+        Ok(value) if value >= 0 => Ok(value),
+        _ => Err(PoolListError::Invalid {
+            field: field.to_string(),
+            input: input.to_string(),
+            message: "Input should be a valid integer greater than or equal to 0".to_string(),
+            kind: "greater_than_equal",
+        }),
+    }
+}
+
+fn split_order(value: &str) -> (&str, bool) {
+    match value.strip_prefix('-') {
+        Some(rest) => (rest, true),
+        None => (value, false),
+    }
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hex = &value[index + 1..index + 3];
+                match u8::from_str_radix(hex, 16) {
+                    Ok(byte) => {
+                        decoded.push(byte);
+                        index += 3;
+                    }
+                    Err(_) => {
+                        decoded.push(b'%');
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// `GET /api/v2/pools` with the page's filter, sort and pagination parameters.
+pub async fn pools_page(params: &PoolListParams) -> Result<PoolCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    pool_collection(pool).await.map_err(database_error)
+    pool_collection(pool, params).await.map_err(database_error)
+}
+
+pub async fn pools() -> Result<PoolCollection, String> {
+    pools_page(&PoolListParams::default()).await
 }
 
 pub async fn variables() -> Result<VariableCollection, String> {
@@ -616,14 +800,37 @@ fn pool_response(row: &PgRow) -> Result<PoolResponse, sqlx::Error> {
     })
 }
 
-async fn pool_collection(pool: &PgPool) -> Result<PoolCollection, sqlx::Error> {
-    let total_entries: i64 = sqlx::query_scalar("select count(*) from slot_pool")
-        .fetch_one(pool)
-        .await?;
+async fn pool_collection(
+    pool: &PgPool,
+    params: &PoolListParams,
+) -> Result<PoolCollection, sqlx::Error> {
+    let name_pattern = params.pool_name_pattern.as_deref();
+    let prefix_pattern = params.pool_name_prefix_pattern.as_deref();
+    let total_entries: i64 = sqlx::query_scalar(
+        "select count(*) from slot_pool p
+          where ($1::text is null or p.pool ilike '%' || $1 || '%')
+            and ($2::text is null or p.pool ilike $2 || '%')",
+    )
+    .bind(name_pattern)
+    .bind(prefix_pattern)
+    .fetch_one(pool)
+    .await?;
+
+    let order = pool_order(params);
+    let limit = params
+        .limit
+        .unwrap_or_else(page_limit)
+        .clamp(0, maximum_page_limit());
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{POOL_SELECT} order by p.id limit $1"
+        "{POOL_SELECT}
+          where ($1::text is null or p.pool ilike '%' || $1 || '%')
+            and ($2::text is null or p.pool ilike $2 || '%')
+          order by {order} limit $3 offset $4"
     )))
-    .bind(page_limit())
+    .bind(name_pattern)
+    .bind(prefix_pattern)
+    .bind(limit)
+    .bind(params.offset)
     .fetch_all(pool)
     .await?;
     let mut pools = Vec::with_capacity(rows.len());
@@ -634,6 +841,35 @@ async fn pool_collection(pool: &PgPool) -> Result<PoolCollection, sqlx::Error> {
         pools,
         total_entries,
     })
+}
+
+/// `apply_sorting` (`parameters/sort.py:112-117`): the requested terms, then the primary key so
+/// offset pages stay stable.
+fn pool_order(params: &PoolListParams) -> String {
+    let column = |name: &str| match name {
+        "slots" => "p.slots",
+        "description" => "p.description",
+        "include_deferred" => "p.include_deferred",
+        "team_name" => "p.team_name",
+        _ => "p.pool",
+    };
+    let mut terms: Vec<String> = params
+        .order_by
+        .iter()
+        .map(|value| {
+            let (name, descending) = split_order(value);
+            format!(
+                "{} {}",
+                column(name),
+                if descending { "desc" } else { "asc" }
+            )
+        })
+        .collect();
+    if terms.is_empty() {
+        terms.push("p.pool asc".to_string());
+    }
+    terms.push("p.id asc".to_string());
+    terms.join(", ")
 }
 
 fn variable_response(row: &PgRow) -> Result<VariableResponse, sqlx::Error> {
@@ -1158,5 +1394,84 @@ mod tests {
         // Encrypted extras are not decrypted (documented shortcut).
         assert_eq!(connection_extra(Some(r#"{"a":1}"#), true), Ok(None));
         assert!(connection_extra(Some("not json"), false).is_err());
+    }
+
+    #[test]
+    fn pool_list_query_parses_like_fastapi() {
+        let params =
+            PoolListParams::parse("limit=25&offset=2&order_by=-name&pool_name_pattern=ui_parity")
+                .unwrap();
+        assert_eq!(params.limit, Some(25));
+        assert_eq!(params.offset, 2);
+        assert_eq!(params.order_by, ["-name"]);
+        assert_eq!(params.pool_name_pattern.as_deref(), Some("ui_parity"));
+        assert!(params.pool_name_prefix_pattern.is_none());
+
+        let prefix = PoolListParams::parse("pool_name_prefix_pattern=default%5Fpool").unwrap();
+        assert_eq!(
+            prefix.pool_name_prefix_pattern.as_deref(),
+            Some("default_pool")
+        );
+        assert!(PoolListParams::parse("").unwrap().order_by.is_empty());
+    }
+
+    #[test]
+    fn pool_list_query_rejects_bad_values() {
+        assert!(matches!(
+            PoolListParams::parse("order_by=occupied_slots"),
+            Err(PoolListError::Disallowed(name)) if name == "occupied_slots"
+        ));
+        assert!(matches!(
+            PoolListParams::parse("limit=-1"),
+            Err(PoolListError::Invalid { field, .. }) if field == "limit"
+        ));
+        assert!(matches!(
+            PoolListParams::parse("offset=nope"),
+            Err(PoolListError::Invalid { field, .. }) if field == "offset"
+        ));
+        assert!(matches!(
+            PoolListParams::parse("unknown=1"),
+            Err(PoolListError::BadRequest(_))
+        ));
+        assert!(matches!(
+            PoolListParams::parse(
+                "pool_name_pattern=a&pool_name_prefix_pattern=b"
+            ),
+            Err(PoolListError::BadRequest(message)) if message.contains("Cannot specify both")
+        ));
+    }
+
+    #[test]
+    fn pool_order_defaults_to_name_and_keeps_the_primary_key_stable() {
+        assert_eq!(
+            pool_order(&PoolListParams::default()),
+            "p.pool asc, p.id asc"
+        );
+        let descending = PoolListParams {
+            order_by: vec!["-slots".to_string(), "name".to_string()],
+            ..PoolListParams::default()
+        };
+        assert_eq!(
+            pool_order(&descending),
+            "p.slots desc, p.pool asc, p.id asc"
+        );
+    }
+
+    #[test]
+    fn pool_error_bodies_match_the_fastapi_shapes() {
+        let disallowed = PoolListError::Disallowed("open_slots".to_string());
+        assert_eq!(disallowed.status(), 400);
+        assert_eq!(
+            disallowed.body(),
+            r#"{"detail":"Ordering with 'open_slots' is disallowed or the attribute does not exist on the model"}"#
+        );
+        let invalid = PoolListError::Invalid {
+            field: "limit".to_string(),
+            input: "-1".to_string(),
+            message: "Input should be a valid integer greater than or equal to 0".to_string(),
+            kind: "greater_than_equal",
+        };
+        assert_eq!(invalid.status(), 422);
+        assert!(invalid.body().contains(r#""ctx":{"ge":0}"#));
     }
 }
