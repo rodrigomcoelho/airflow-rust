@@ -64,6 +64,9 @@ pub struct TrendCountChartProps {
     pub end_date: String,
 }
 
+/// Ten-bucket event sparkline, green when quiet and red when any bucket has an event.
+///
+/// Port of `components/TrendCountChart.tsx`.
 #[component]
 pub fn TrendCountChart(props: TrendCountChartProps) -> Element {
     let values = aggregate_events_into_intervals(&props.events, &props.start_date, &props.end_date);

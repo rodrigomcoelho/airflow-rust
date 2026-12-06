@@ -97,6 +97,10 @@ pub struct DurationChartProps {
     pub on_bar_click: Option<EventHandler<DurationEntry>>,
 }
 
+/// Stacked queued + run duration bars with the median total line.
+///
+/// Port of `components/DurationChart.tsx`; `kind` selects the DAG-run or
+/// task-instance title and URL semantics.
 #[component]
 pub fn DurationChart(props: DurationChartProps) -> Element {
     let mut measured_width = use_signal(|| props.width_px);

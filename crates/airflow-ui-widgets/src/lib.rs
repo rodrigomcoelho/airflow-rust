@@ -33,6 +33,10 @@
 //! [`graph::export_svg`] (ADR-111 keeps SVG instead of the upstream PNG).
 //! Server functions should use [`graph::layout_cached`], keyed by structure,
 //! open groups, direction and DAG version.
+//!
+//! `gantt` is FND-12: the run timeline from `layouts/Details/Gantt`, with the
+//! row geometry and scroll contract shared with the Grid. `charts` is FND-15:
+//! SVG ports of the four Chart.js surfaces plus the pool usage bar.
 
 pub mod charts;
 pub mod gantt;

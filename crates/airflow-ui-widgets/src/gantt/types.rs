@@ -824,6 +824,19 @@ mod tests {
     }
 
     #[test]
+    fn running_try_reports_now_on_every_segment() {
+        let mut try_row = try_row("task_1", 1);
+        try_row.state = Some(TaskState::Running);
+        try_row.end_date = None;
+        try_row.queued_dttm = Some("2024-03-14T09:59:00Z".to_string());
+        let items = transform_gantt_data(&[try_row], &[node("task_1")], &[], MIN_MS + 300_000);
+        assert_eq!(items.len(), 2);
+        for item in &items {
+            assert_eq!(item.end_when.as_deref(), Some("2024-03-14T10:05:00.000Z"));
+        }
+    }
+
+    #[test]
     fn tooltip_elapsed_seconds_reads_the_whole_try() {
         assert_eq!(
             elapsed_seconds(Some("2024-03-14T10:00:00Z"), Some("2024-03-14T10:05:00Z")),

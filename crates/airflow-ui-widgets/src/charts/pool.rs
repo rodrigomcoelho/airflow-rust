@@ -129,6 +129,10 @@ impl SlotKind {
     }
 }
 
+/// Slot usage bar for one pool, or the dashboard's aggregate row.
+///
+/// Port of `components/PoolBar.tsx`; used slots link to the filtered Task
+/// Instances list, while the free `open` slots do not.
 #[component]
 pub fn PoolBar(props: PoolBarProps) -> Element {
     let unlimited = props.total_slots == UNLIMITED_SLOTS;

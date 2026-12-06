@@ -49,6 +49,9 @@ pub struct SlowestTaskInstancesChartProps {
     pub on_bar_click: Option<EventHandler<SlowTaskInstance>>,
 }
 
+/// Horizontal slowest-task bars with a duration label past each bar tip.
+///
+/// Port of `components/SlowestTaskInstancesChart.tsx`.
 #[component]
 pub fn SlowestTaskInstancesChart(props: SlowestTaskInstancesChartProps) -> Element {
     let mut measured_width = use_signal(|| props.width_px);

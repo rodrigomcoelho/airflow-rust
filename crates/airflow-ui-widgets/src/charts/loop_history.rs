@@ -91,6 +91,9 @@ pub struct LoopHistoryChartProps {
     pub on_run_click: Option<EventHandler<LoopHistoryRun>>,
 }
 
+/// Iterations per run for a bounded loop group, with the cap line and two stats.
+///
+/// Port of `pages/Task/Overview/LoopHistoryChart.tsx`.
 #[component]
 pub fn LoopHistoryChart(props: LoopHistoryChartProps) -> Element {
     let mut measured_width = use_signal(|| props.width_px);

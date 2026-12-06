@@ -53,6 +53,10 @@
   stroke-dasharray: 6 4;
 }
 
+.airflow-loop-history__cap {
+  stroke-dasharray: 4 4;
+}
+
 .airflow-chart__annotation-label {
   fill: var(--chakra-colors-fg-muted);
   font-size: 11px;

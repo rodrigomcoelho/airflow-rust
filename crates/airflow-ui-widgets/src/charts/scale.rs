@@ -70,7 +70,8 @@ pub fn date_tick_format(values: &[String]) -> &'static str {
         .map(|datetime| datetime.timestamp_millis());
     match (first, last) {
         (Some(first), Some(last)) if (last - first).abs() < 86_400_000 => "%H:%M:%S",
-        _ => "%b %d %H:%M",
+        (Some(_), Some(_)) => "%b %d %H:%M",
+        _ => "%b %d",
     }
 }
 
@@ -150,6 +151,10 @@ mod tests {
                 "2024-03-16T10:00:00Z".to_string()
             ]),
             "%b %d %H:%M"
+        );
+        assert_eq!(
+            date_tick_format(&["not-a-date".to_string(), "also-not".to_string()]),
+            "%b %d"
         );
     }
 
