@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Airflow 3.4.0 UI widgets: server-side ELK graph layout and SVG rendering"
+description = "Airflow 3.4.0 UI widgets: ELK graph layout and SVG, code/diff viewer, GFM markdown"
 
 [lib]
 name = "airflow_ui_widgets"
