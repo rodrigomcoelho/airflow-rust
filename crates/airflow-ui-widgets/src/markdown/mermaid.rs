@@ -24,17 +24,28 @@ pub fn render_mermaid(chart: &str, dark: bool) -> Result<String, String> {
     }));
     let parser = SemanticParser::new().with_site_config(config);
     let renderer = Renderer::new().with_semantic_parser(parser);
+    // Merman scopes its generated CSS and marker references with this id; two
+    // diagrams in one page must not share it. A content hash stays stable
+    // between SSR and hydration, unlike a render counter.
+    let mut request = SvgRequest::default();
+    request.options.diagram_id = Some(diagram_id(chart, theme));
     let output = renderer
-        .render(RenderRequest::svg(
-            chart,
-            OperationControl::new(),
-            SvgRequest::default(),
-        ))
+        .render(RenderRequest::svg(chart, OperationControl::new(), request))
         .map_err(|error| error.to_string())?;
     match output {
         RenderOutput::Svg(Some(svg)) => Ok(svg.svg().to_string()),
         _ => Err("no Mermaid diagram detected".to_string()),
     }
+}
+
+/// FNV-1a over the chart and theme; stable across targets and renders.
+fn diagram_id(chart: &str, theme: &str) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in chart.bytes().chain(theme.bytes()) {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("airflow-mermaid-{hash:016x}")
 }
 
 #[cfg(test)]
@@ -77,5 +88,28 @@ mod tests {
         )
         .unwrap();
         assert!(!svg.contains("<script"));
+    }
+
+    #[test]
+    fn each_diagram_gets_a_stable_unique_scoped_id() {
+        fn root_id(svg: &str) -> &str {
+            svg.split_once("id=\"")
+                .and_then(|(_, rest)| rest.split_once('"'))
+                .map(|(id, _)| id)
+                .unwrap()
+        }
+
+        let first = render_mermaid("flowchart LR\n  A --> B", false).unwrap();
+        let other = render_mermaid("flowchart LR\n  A --> C", false).unwrap();
+        assert!(root_id(&first).starts_with("airflow-mermaid-"));
+        assert_ne!(root_id(&first), root_id(&other));
+        assert_ne!(
+            root_id(&first),
+            root_id(&render_mermaid("flowchart LR\n  A --> B", true).unwrap())
+        );
+        assert_eq!(
+            root_id(&first),
+            root_id(&render_mermaid("flowchart LR\n  A --> B", false).unwrap())
+        );
     }
 }
