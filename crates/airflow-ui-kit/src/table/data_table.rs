@@ -308,6 +308,9 @@ pub fn DataTable(
             .cloned()
             .collect::<BTreeSet<String>>()
     });
+    // The React columns menu mounts its content lazily; a closed `details` would still expose
+    // every `column-toggle-*` node to the DOM/style snapshot.
+    let mut columns_open = use_signal(|| false);
 
     let effect_model = model_name.clone();
     let effect_columns = columns.clone();
@@ -721,18 +724,26 @@ pub fn DataTable(
                                 {presentation}
                             }
                             if render_columns_menu {
-                                details { class: "airflow-menu-root",
+                                details {
+                                    class: "airflow-menu-root",
+                                    open: columns_open(),
                                     summary {
                                         class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button",
                                         aria_label: labels.filter_columns.clone(),
                                         title: labels.filter_columns.clone(),
+                                        onclick: move |event| {
+                                            event.prevent_default();
+                                            columns_open.set(!columns_open());
+                                        },
                                         {lu_columns3(Some(16))}
                                     }
-                                    div {
-                                        class: "airflow-menu-content",
-                                        role: "group",
-                                        aria_label: labels.filter_columns.clone(),
-                                        {menu_items.into_iter()}
+                                    if columns_open() {
+                                        div {
+                                            class: "airflow-menu-content",
+                                            role: "group",
+                                            aria_label: labels.filter_columns.clone(),
+                                            {menu_items.into_iter()}
+                                        }
                                     }
                                 }
                             }

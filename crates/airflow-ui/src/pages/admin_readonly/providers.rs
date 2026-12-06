@@ -163,11 +163,11 @@ fn package_cell(package_name: &str, version: &str, documentation_url: Option<&st
     let href = docs_url(package_name, version, documentation_url);
     rsx! {
         a {
+            class: "airflow-admin-link",
             aria_label: "{package_name}",
             href: "{href}",
             rel: "noopener noreferrer",
             target: "_blank",
-            style: "color: var(--chakra-colors-fg-info); text-decoration: underline; text-underline-offset: 2px",
             "{package_name}"
         }
     }
@@ -181,10 +181,10 @@ fn description_cell(description: &str) -> Element {
             if is_url(part) {
                 a {
                     key: "{index}",
+                    class: "airflow-admin-link",
                     href: "{part}",
                     rel: "noopener noreferrer",
                     target: "_blank",
-                    style: "color: var(--chakra-colors-fg-info); text-decoration: underline; text-underline-offset: 2px",
                     "{part}"
                 }
             } else {

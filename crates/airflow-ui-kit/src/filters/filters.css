@@ -660,7 +660,7 @@
   position: relative;
 }
 
-.airflow-filter-preset > summary {
+.airflow-filter-preset > details > summary {
   display: flex;
   position: relative;
   inset: 0;
@@ -682,7 +682,7 @@
   white-space: nowrap;
 }
 
-.airflow-filter-preset > summary::-webkit-details-marker {
+.airflow-filter-preset > details > summary::-webkit-details-marker {
   display: none;
 }
 

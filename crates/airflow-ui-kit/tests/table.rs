@@ -356,7 +356,7 @@ fn columns_menu_counts_the_selection_and_expander_columns() {
 }
 
 #[test]
-fn column_menu_lists_hideable_columns_with_checkboxes() {
+fn column_menu_mounts_its_content_lazily() {
     let html = render(rsx! {
         DataTable {
             columns: vec![
@@ -370,14 +370,11 @@ fn column_menu_lists_hideable_columns_with_checkboxes() {
         }
     });
 
-    assert!(
-        html.contains(r#"data-testid="column-toggle-owner""#),
-        "{html}"
-    );
-    assert!(html.contains(r#"data-testid="column-toggle-state""#));
+    assert!(html.contains(r#"aria-label="Filter table columns""#), "{html}");
+    // The React menu mounts its content on open; a closed table has no toggle nodes.
+    assert!(!html.contains(r#"data-testid="column-toggle-owner""#), "{html}");
+    assert!(!html.contains(r#"data-testid="column-toggle-state""#));
     assert!(!html.contains(r#"data-testid="column-toggle-name""#));
-    assert!(html.contains("Owner"));
-    assert!(html.contains("checked"));
 }
 
 #[test]

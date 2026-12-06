@@ -38,3 +38,11 @@ body {
   font-size: var(--chakra-font-sizes-2xs);
   line-height: 1.25rem;
 }
+
+/* Chakra Link default variant `plain`: no underline until hover. */
+.airflow-admin-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1\.5);
+  color: var(--chakra-colors-fg-info);
+}
