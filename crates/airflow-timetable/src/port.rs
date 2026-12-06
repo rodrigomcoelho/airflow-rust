@@ -119,10 +119,7 @@ impl CronSchedule {
     }
 
     /// `make_aware` of a wall-clock reading in this schedule's timezone.
-    pub fn localize_partition(
-        &self,
-        naive: NaiveDateTime,
-    ) -> Result<DateTime<Utc>, TimetableError> {
+    pub fn localize_partition(&self, naive: NaiveDateTime) -> Result<DateTime<Utc>, TimetableError> {
         self.tz.make_aware(naive)
     }
 

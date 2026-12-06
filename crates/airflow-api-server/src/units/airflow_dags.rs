@@ -347,7 +347,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         return match airflow_dags::parse_warning_params(query) {
             Ok(params) => match airflow_dags::warnings(&params).await {
                 Ok(collection) => json(StatusCode::OK, collection.to_json()),
-                Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+                Err(err) => json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                ),
             },
             Err(err) => json(
                 StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST),
@@ -377,9 +380,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     r#"{{"detail":"The DagRun with dag_id: `{dag_id}` and run_id: `{run_id}` cannot be deleted in {state} state"}}"#
                 ),
             ),
-            Err(airflow_dags::DeleteRunError::Database(err)) => {
-                json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err))
-            }
+            Err(airflow_dags::DeleteRunError::Database(err)) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -444,7 +448,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 ),
             ),
             Ok(collection) => json(StatusCode::OK, collection.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -497,7 +504,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     r#"{{"detail":"The Task Instance with dag_id: `{dag_id}`, run_id: `{run_id}`, task_id: `{task_id}`, try_number: `{task_try_number}` and map_index: `{map_index}` was not found"}}"#
                 ),
             ),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -592,10 +602,8 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     }
 
     if route == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}"
-        || route
-            == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dry_run"
-        || route
-            == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dry_run"
+        || route == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dry_run"
+        || route == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dry_run"
     {
         let dry_run = route.ends_with("/dry_run");
         let (Some(dag_id), Some(run_id), Some(task_id)) = (
@@ -846,14 +854,20 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if path.ends_with("dagTags") {
         return match airflow_dags::tags().await {
             Ok(tags) => json(StatusCode::OK, tags.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
     if path.ends_with("dagBundles") {
         return match airflow_dags::bundles().await {
             Ok(bundles) => json(StatusCode::OK, bundles.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -884,7 +898,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     airflow_fab::authorize::Entity::Code,
                 ),
                 Err(err) => {
-                    return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                    return json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        crate::error::body(&err),
+                    );
                 }
             },
             None => false,
@@ -940,7 +957,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     r#"{{"detail":"The DagVersion with dag_id: `{dag_id}` and version_number: `{version_number}` was not found"}}"#
                 ),
             ),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1010,7 +1030,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     r#"{{"detail":"The Task Instance with dag_id: `{dag_id}`, run_id: `{run_id}` and task_id: `{task_id}` was not found"}}"#
                 ),
             ),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1044,7 +1067,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         return match airflow_dags::dag_tasks(dag_id).await {
             Ok(tasks) => json(StatusCode::OK, tasks.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1065,7 +1091,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 })
                 .to_string(),
             ),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1080,7 +1109,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         return match airflow_dags::dag_stats(dag_ids.as_deref()).await {
             Ok(stats) => json(StatusCode::OK, stats.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1149,7 +1181,8 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         return match airflow_dags::logs::external(raw_try) {
             Err((status, body)) => {
-                let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+                let status =
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
                 let body = if status == StatusCode::INTERNAL_SERVER_ERROR {
                     crate::error::body(&body)
                 } else {
@@ -1225,7 +1258,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
             Ok(permissions) => permissions,
             Err(err) => {
-                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                );
             }
         };
         for entity_dag_id in airflow_dags::bulk_clear_entities(dag_id, &body) {
@@ -1358,7 +1394,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
             Ok(permissions) => permissions,
             Err(err) => {
-                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                );
             }
         };
         if !airflow_fab::authorize::authorize_dag(
@@ -1437,7 +1476,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
             Ok(permissions) => permissions,
             Err(err) => {
-                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                );
             }
         };
         let Some(pool) = airflow_db::pool().await else {
@@ -1449,7 +1491,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let dag_ids = match airflow_dags::parse::dag_ids(pool, &payload).await {
             Ok(ids) => ids,
             Err(err) => {
-                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                );
             }
         };
         if dag_ids.is_empty() {
@@ -1469,7 +1514,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     );
                 }
                 Err(err) => {
-                    return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                    return json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        crate::error::body(&err),
+                    );
                 }
             }
         } else if !all_dags_editable(&dag_ids, |dag_id| {
@@ -1501,7 +1549,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         .await;
         return match airflow_dags::parse::insert(pool, &payload).await {
             Ok(()) => json(StatusCode::CREATED, "null".to_string()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1556,7 +1607,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 StatusCode::NOT_FOUND,
                 airflow_dags::dependencies::missing(dag_id, run_id, task_id, map_index),
             ),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1584,7 +1638,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             let pool = match airflow_dags::task_state_store::db().await {
                 Ok(pool) => pool,
                 Err(err) => {
-                    return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                    return json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        crate::error::body(&err),
+                    );
                 }
             };
             match airflow_dags::task_state_store::task_instance_exists(
@@ -1605,13 +1662,19 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     );
                 }
                 Err(err) => {
-                    return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                    return json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        crate::error::body(&err),
+                    );
                 }
             }
             return match airflow_dags::task_state_store::clear(pool, &scope, all_map_indices).await
             {
                 Ok(()) => StatusCode::NO_CONTENT.into_response(),
-                Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+                Err(err) => json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                ),
             };
         }
         let (limit, offset) = match airflow_dags::task_state_store::page(query) {
@@ -1621,12 +1684,18 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let pool = match airflow_dags::task_state_store::db().await {
             Ok(pool) => pool,
             Err(err) => {
-                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                );
             }
         };
         return match airflow_dags::task_state_store::list(pool, &scope, limit, offset).await {
             Ok(entries) => json(StatusCode::OK, entries.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1650,7 +1719,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let pool = match airflow_dags::task_state_store::db().await {
             Ok(pool) => pool,
             Err(err) => {
-                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                );
             }
         };
         if method == "GET" {
@@ -1660,7 +1732,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     StatusCode::NOT_FOUND,
                     airflow_dags::task_state_store::missing_key(key),
                 ),
-                Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+                Err(err) => json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                ),
             };
         }
         if method == "DELETE" {
@@ -1673,12 +1748,18 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     );
                 }
                 Err(err) => {
-                    return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                    return json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        crate::error::body(&err),
+                    );
                 }
             }
             return match airflow_dags::task_state_store::delete_key(pool, &scope, key).await {
                 Ok(()) => StatusCode::NO_CONTENT.into_response(),
-                Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+                Err(err) => json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                ),
             };
         }
         let body = match axum::body::to_bytes(req.into_body(), BODY_LIMIT).await {
@@ -1699,7 +1780,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 );
             }
             Err(err) => {
-                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                );
             }
         }
         if method == "PUT" {
@@ -1716,7 +1800,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             {
                 Ok(true) => StatusCode::NO_CONTENT.into_response(),
                 Ok(false) => json(StatusCode::NOT_FOUND, missing_dag_run(dag_id, run_id)),
-                Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+                Err(err) => json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                ),
             };
         }
         let value = match airflow_dags::task_state_store::patch_body(&body) {
@@ -1734,7 +1821,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(airflow_dags::task_state_store::Patch::NoRun) => {
                 json(StatusCode::NOT_FOUND, missing_dag_run(dag_id, run_id))
             }
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1762,7 +1852,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(airflow_dags::hitl::Lookup::NoDetail(id)) => {
                 json(StatusCode::NOT_FOUND, missing_detail(&id))
             }
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1796,7 +1889,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(airflow_dags::hitl::Lookup::NoDetail(id)) => {
                 json(StatusCode::NOT_FOUND, missing_detail(&id))
             }
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1817,7 +1913,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         return match airflow_dags::hitl::hitl_details(dag_id, run_id, &list_params).await {
             Ok(details) => json(StatusCode::OK, details.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1856,13 +1955,19 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 }
                 Ok(Some(_)) => {}
                 Err(err) => {
-                    return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                    return json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        crate::error::body(&err),
+                    );
                 }
             }
         }
         return match airflow_dags::task_instances_for(dag_id, run_id, &list_params).await {
             Ok(instances) => json(StatusCode::OK, instances.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1892,7 +1997,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 serde_json::json!({ "detail": format!("XCom entry with key: `{key}` not found") })
                     .to_string(),
             ),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1917,7 +2025,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         return match airflow_dags::xcom_entries(dag_id, run_id, task_id, &list_params).await {
             Ok(entries) => json(StatusCode::OK, entries.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1938,7 +2049,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         return match airflow_dags::dag_runs(dag_id, &list_params).await {
             Ok(runs) => json(StatusCode::OK, runs.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1973,7 +2087,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     r#"{{"detail":"The DagRun with dag_id: `{dag_id}` and run_id: `{run_id}` was not found"}}"#
                 ),
             ),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -1994,7 +2111,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         return match airflow_dags::dag_versions(dag_id, &list_params).await {
             Ok(versions) => json(StatusCode::OK, versions.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -2025,7 +2145,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     // Shared with the Dioxus server functions instead of calling the crate directly.
     match airflow_api_core::dags::list(&params).await {
         Ok(dags) => json(StatusCode::OK, dags.to_json()),
-        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+        Err(err) => json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::error::body(&err),
+        ),
     }
 }
 
@@ -2094,10 +2217,7 @@ async fn dag_run_wait_response(
     let result_task_ids = (!values.is_empty()).then_some(values);
     if result_task_ids.is_some() {
         let Some(user) = user.as_deref() else {
-            return json(
-                StatusCode::FORBIDDEN,
-                r#"{"detail":"Forbidden"}"#.to_string(),
-            );
+            return json(StatusCode::FORBIDDEN, r#"{"detail":"Forbidden"}"#.to_string());
         };
         match airflow_fab::authorize::Permissions::load(user).await {
             Ok(permissions) => {
@@ -2110,7 +2230,10 @@ async fn dag_run_wait_response(
                 }
             }
             Err(err) => {
-                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                );
             }
         }
     }
@@ -2126,7 +2249,10 @@ async fn dag_run_wait_response(
             );
         }
         Err(err) => {
-            return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+            return json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            );
         }
     }
 

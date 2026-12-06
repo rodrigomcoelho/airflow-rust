@@ -280,7 +280,8 @@ pub async fn trigger(
         &carrier,
     )
     .await?;
-    airflow_dags::deadlines::create_for_run(&mut tx, dag_id, run_pk, &version_id).await?;
+    airflow_dags::deadlines::create_for_run(&mut tx, dag_id, run_pk, &version_id)
+        .await?;
     tx.commit().await?;
     Ok(())
 }

@@ -756,11 +756,7 @@ mod tests {
         let work = root.join("work");
         ensure_private_dir(&work).expect("a fresh directory is accepted");
         assert_eq!(
-            std::fs::metadata(&work)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777,
+            std::fs::metadata(&work).expect("metadata").permissions().mode() & 0o777,
             0o700
         );
 
@@ -769,11 +765,7 @@ mod tests {
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).expect("mode");
         ensure_private_dir(&open).expect("a writable directory is tightened");
         assert_eq!(
-            std::fs::metadata(&open)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777,
+            std::fs::metadata(&open).expect("metadata").permissions().mode() & 0o777,
             0o700
         );
 

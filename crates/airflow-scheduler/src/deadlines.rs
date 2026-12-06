@@ -244,8 +244,8 @@ async fn run_executor_callback(pool: PgPool, callback_id: String, raw: Value, da
         "dags_folder": dags_folder,
         "relative_fileloc": relative.unwrap_or_default(),
     });
-    let python =
-        std::env::var("RUST_SCHEDULER_PYTHON").unwrap_or_else(|_| "python3.13".to_string());
+    let python = std::env::var("RUST_SCHEDULER_PYTHON")
+        .unwrap_or_else(|_| "python3.13".to_string());
     let child = tokio::process::Command::new(python)
         .args(["-c", EXECUTOR_CALLBACK_CHILD])
         .stdin(std::process::Stdio::piped())
@@ -276,13 +276,8 @@ async fn run_executor_callback(pool: PgPool, callback_id: String, raw: Value, da
         });
     let answer: Value = line
         .and_then(|line| serde_json::from_str(&line).ok())
-        .unwrap_or_else(
-            || json!({"state": "failed", "output": "callback child produced no answer"}),
-        );
-    let state = answer
-        .get("state")
-        .and_then(Value::as_str)
-        .unwrap_or("failed");
+        .unwrap_or_else(|| json!({"state": "failed", "output": "callback child produced no answer"}));
+    let state = answer.get("state").and_then(Value::as_str).unwrap_or("failed");
     let output = answer.get("output").cloned().unwrap_or(Value::Null);
     let _ = sqlx::query("update callback set state = $2, output = $3 where id = $1::uuid")
         .bind(&callback_id)

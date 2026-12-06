@@ -1085,11 +1085,7 @@ pub async fn patch_task_group(
         let mut targets: HashSet<String> = group_tasks.iter().cloned().collect();
         if body.include_downstream {
             let downstream = crate::clear::relatives(&tasks, &group_tasks, false, true);
-            targets.extend(
-                downstream
-                    .into_iter()
-                    .filter(|id| !is_teardown(tasks.get(id))),
-            );
+            targets.extend(downstream.into_iter().filter(|id| !is_teardown(tasks.get(id))));
         }
         if body.include_upstream {
             targets.extend(crate::clear::relatives(&tasks, &group_tasks, true, false));
@@ -1105,9 +1101,7 @@ pub async fn patch_task_group(
         }
         response_ids = ids;
         if !dry_run {
-            set_states(&mut tx, &response_ids, state)
-                .await
-                .map_err(internal)?;
+            set_states(&mut tx, &response_ids, state).await.map_err(internal)?;
             clear_failed_downstream(&mut tx, dag_id, run_id, &group_tasks, &tasks)
                 .await
                 .map_err(internal)?;
@@ -1135,10 +1129,7 @@ fn stale_created_notes(body: &str, ids: &HashSet<String>) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(body) else {
         return body.to_string();
     };
-    if let Some(items) = value
-        .get_mut("task_instances")
-        .and_then(Value::as_array_mut)
-    {
+    if let Some(items) = value.get_mut("task_instances").and_then(Value::as_array_mut) {
         for item in items {
             if item
                 .get("id")

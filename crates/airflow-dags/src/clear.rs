@@ -1693,50 +1693,53 @@ pub async fn clear_partitions(dag_id: &str, bytes: &[u8]) -> Result<String, ApiE
         .and_then(|dag| dag.get("timetable"))
         .and_then(|timetable| airflow_timetable::from_serialized(timetable).ok())
         .ok_or_else(|| {
-            ApiError::NotPorted("the partition date window needs the native timetable".to_string())
+            ApiError::NotPorted(
+                "the partition date window needs the native timetable".to_string(),
+            )
         })?;
     let start = partition_bound(&body, "partition_date_start", &timetable);
     let end = partition_bound(&body, "partition_date_end", &timetable);
 
-    let runs: Vec<PartitionRun> = if let Some(run_id) = run_id {
-        sqlx::query_as(
-            "select id, run_id, partition_key, partition_date from dag_run \
+    let runs: Vec<PartitionRun> =
+        if let Some(run_id) = run_id {
+            sqlx::query_as(
+                "select id, run_id, partition_key, partition_date from dag_run \
                  where dag_id = $1 and run_id = $2 order by partition_date, run_id",
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .fetch_all(pool)
-        .await
-        .map_err(internal)?
-    } else if let Some(partition_key) = partition_key {
-        sqlx::query_as(
-            "select id, run_id, partition_key, partition_date from dag_run \
+            )
+            .bind(dag_id)
+            .bind(run_id)
+            .fetch_all(pool)
+            .await
+            .map_err(internal)?
+        } else if let Some(partition_key) = partition_key {
+            sqlx::query_as(
+                "select id, run_id, partition_key, partition_date from dag_run \
                  where dag_id = $1 and partition_key = $2 order by partition_date, run_id",
-        )
-        .bind(dag_id)
-        .bind(partition_key)
-        .fetch_all(pool)
-        .await
-        .map_err(internal)?
-    } else if start.is_some() || end.is_some() {
-        sqlx::query_as(
-            "select id, run_id, partition_key, partition_date from dag_run \
+            )
+            .bind(dag_id)
+            .bind(partition_key)
+            .fetch_all(pool)
+            .await
+            .map_err(internal)?
+        } else if start.is_some() || end.is_some() {
+            sqlx::query_as(
+                "select id, run_id, partition_key, partition_date from dag_run \
                  where dag_id = $1 and (partition_key is not null or partition_date is not null) \
                    and ($2::timestamptz is null or partition_date >= $2) \
                    and ($3::timestamptz is null or partition_date <= $3) \
                  order by partition_date, run_id",
-        )
-        .bind(dag_id)
-        .bind(start)
-        .bind(end)
-        .fetch_all(pool)
-        .await
-        .map_err(internal)?
-    } else {
-        return Err(ApiError::BadRequest(
-            "Exactly one selector must be provided".to_string(),
-        ));
-    };
+            )
+            .bind(dag_id)
+            .bind(start)
+            .bind(end)
+            .fetch_all(pool)
+            .await
+            .map_err(internal)?
+        } else {
+            return Err(ApiError::BadRequest(
+                "Exactly one selector must be provided".to_string(),
+            ));
+        };
     // Runs already cleared (both fields none) are skipped without `clear_task_instances`.
     let ids: Vec<i32> = runs
         .iter()
@@ -1744,20 +1747,15 @@ pub async fn clear_partitions(dag_id: &str, bytes: &[u8]) -> Result<String, ApiE
         .map(|(id, _, _, _)| *id)
         .collect();
     if !dry_run && !ids.is_empty() {
-        sqlx::query(
-            "update dag_run set partition_key = null, partition_date = null where id = any($1)",
-        )
-        .bind(&ids)
-        .execute(pool)
-        .await
-        .map_err(internal)?;
+        sqlx::query("update dag_run set partition_key = null, partition_date = null where id = any($1)")
+            .bind(&ids)
+            .execute(pool)
+            .await
+            .map_err(internal)?;
     }
     let mut task_instances_cleared: i64 = 0;
     if clear_tis {
-        let run_ids: Vec<String> = runs
-            .iter()
-            .map(|(_, run_id, _, _)| run_id.clone())
-            .collect();
+        let run_ids: Vec<String> = runs.iter().map(|(_, run_id, _, _)| run_id.clone()).collect();
         if !run_ids.is_empty() {
             task_instances_cleared = sqlx::query_scalar(
                 "select count(*) from task_instance where dag_id = $1 and run_id = any($2)",

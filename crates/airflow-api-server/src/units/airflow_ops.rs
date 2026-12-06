@@ -120,7 +120,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 StatusCode::NOT_FOUND,
                 format!(r#"{{"detail":"The Event Log with id: `{id}` not found"}}"#),
             ),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
 
@@ -145,7 +148,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 );
             }
             Err(err) => {
-                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                );
             }
         };
         let dag_ids =
@@ -154,7 +160,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             {
                 Ok(dag_ids) => dag_ids,
                 Err(err) => {
-                    return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                    return json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        crate::error::body(&err),
+                    );
                 }
             };
         if dag_ids.is_empty() {
@@ -214,7 +223,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
             Ok(permissions) => permissions,
             Err(err) => {
-                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                );
             }
         };
         let dag_id = if params.dag_id == "~" {
@@ -261,7 +273,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
 
     match body {
         Ok(body) => json(StatusCode::OK, body),
-        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+        Err(err) => json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::error::body(&err),
+        ),
     }
 }
 
@@ -297,7 +312,10 @@ async fn backfill(
     let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
         Ok(permissions) => permissions,
         Err(err) => {
-            return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+            return json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            );
         }
     };
     let id = match raw_id.parse::<i32>() {
@@ -309,7 +327,10 @@ async fn backfill(
         Ok(Some(dag_id)) => dag_id,
         Ok(None) => return backfill_not_found(),
         Err(err) => {
-            return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+            return json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            );
         }
     };
     // `_authorize_backfill_in_path` (`security.py:565-584`).
@@ -345,7 +366,10 @@ async fn backfill(
         return match airflow_ops::backfill_dag_runs(id, &params).await {
             Ok(Some(runs)) => json(StatusCode::OK, runs.to_json()),
             Ok(None) => backfill_not_found(),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ),
         };
     }
     if route.ends_with("/pause") || route.ends_with("/unpause") {
@@ -364,7 +388,10 @@ async fn backfill(
     match airflow_ops::backfill(id).await {
         Ok(Some(backfill)) => json(StatusCode::OK, backfill.to_json()),
         Ok(None) => backfill_not_found(),
-        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+        Err(err) => json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::error::body(&err),
+        ),
     }
 }
 

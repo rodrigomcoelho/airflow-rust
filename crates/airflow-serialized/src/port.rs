@@ -133,10 +133,9 @@ impl DeadlinePlan {
     fn rewrite(&self, data: &mut Value) {
         let ids: Vec<Value> = match self {
             DeadlinePlan::Reuse { uuids, .. } => uuids.iter().cloned().map(Value::String).collect(),
-            DeadlinePlan::Fresh { mapping } => mapping
-                .iter()
-                .map(|(id, _)| Value::String(id.clone()))
-                .collect(),
+            DeadlinePlan::Fresh { mapping } => {
+                mapping.iter().map(|(id, _)| Value::String(id.clone())).collect()
+            }
         };
         data["dag"]["deadline"] = Value::Array(ids);
     }
@@ -267,7 +266,12 @@ async fn prepare_deadlines(
     Ok(DeadlinePlan::Fresh {
         mapping: definitions
             .iter()
-            .map(|definition| (uuid::Uuid::now_v7().to_string(), definition.raw.clone()))
+            .map(|definition| {
+                (
+                    uuid::Uuid::now_v7().to_string(),
+                    definition.raw.clone(),
+                )
+            })
             .collect(),
     })
 }
@@ -473,7 +477,9 @@ pub async fn write_dag(
             let fresh: Vec<(String, Value)> = plan
                 .mapping()
                 .iter()
-                .map(|(_, definition)| (uuid::Uuid::now_v7().to_string(), definition.clone()))
+                .map(|(_, definition)| {
+                    (uuid::Uuid::now_v7().to_string(), definition.clone())
+                })
                 .collect();
             if rewritten.is_none() {
                 let mut copy = original_data.clone();
@@ -594,27 +600,19 @@ mod tests {
     fn reuse_matches_by_definition_and_keeps_the_stored_ids() {
         let first = json!({"reference_type": "DagRunQueuedAtDeadline"});
         let second = json!({"reference_type": "Fixed", "at": "2026-01-01T00:00:00Z"});
-        let definitions = vec![
-            definition("a", first.clone()),
-            definition("b", second.clone()),
+        let definitions = vec![definition("a", first.clone()), definition("b", second.clone())];
+        let stored = vec![
+            alert("id-b", "b", second),
+            alert("id-a", "a", first),
         ];
-        let stored = vec![alert("id-b", "b", second), alert("id-a", "a", first)];
         let plan = reuse_plan(&definitions, &["id-b".into(), "id-a".into()], &stored)
             .expect("definitions match");
-        let DeadlinePlan::Reuse {
-            uuids,
-            mapping,
-            name_updates,
-        } = plan
-        else {
+        let DeadlinePlan::Reuse { uuids, mapping, name_updates } = plan else {
             panic!("expected reuse");
         };
         assert_eq!(uuids, ["id-b", "id-a"]);
         assert_eq!(
-            mapping
-                .iter()
-                .map(|(id, _)| id.as_str())
-                .collect::<Vec<_>>(),
+            mapping.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
             ["id-a", "id-b"]
         );
         assert!(name_updates.is_empty());
@@ -625,13 +623,6 @@ mod tests {
         let reference = json!({"reference_type": "DagRunQueuedAtDeadline"});
         let mut changed = definition("a", reference.clone());
         changed.interval = json!({"__data__": 60.0});
-        assert!(
-            reuse_plan(
-                &[changed],
-                &["id-a".into()],
-                &[alert("id-a", "a", reference)]
-            )
-            .is_none()
-        );
+        assert!(reuse_plan(&[changed], &["id-a".into()], &[alert("id-a", "a", reference)]).is_none());
     }
 }

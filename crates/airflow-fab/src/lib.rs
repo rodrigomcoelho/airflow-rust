@@ -6,6 +6,6 @@ pub mod authorize;
 pub mod port;
 
 pub use port::{
-    CreateUserOutcome, authenticate, create_user, csrf_token, hash_password, username, verify_csrf,
-    verify_password,
+    CreateUserOutcome, authenticate, create_user, csrf_token, hash_password, verify_csrf,
+    username, verify_password,
 };

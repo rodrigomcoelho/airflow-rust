@@ -261,10 +261,7 @@ mod tests {
     fn next_must_be_a_same_host_path() {
         assert!(safe_next("/ui/dags?x=1", None));
         assert!(safe_next("http://localhost:8080/", Some("localhost:8080")));
-        assert!(safe_next(
-            "https://localhost:8080/ui",
-            Some("localhost:8080")
-        ));
+        assert!(safe_next("https://localhost:8080/ui", Some("localhost:8080")));
         assert!(!safe_next("http://localhost:8081/", Some("localhost:8080")));
         assert!(!safe_next("http://evil.example/", Some("localhost:8080")));
         assert!(!safe_next("javascript:alert(1)", Some("localhost:8080")));

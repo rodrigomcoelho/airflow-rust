@@ -48,7 +48,10 @@ fn not_found_pool(name: &str) -> String {
 }
 
 fn server_error(err: String) -> Response {
-    json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err))
+    json(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        crate::error::body(&err),
+    )
 }
 
 pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) -> Response {
@@ -117,13 +120,9 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
 
     // The application layer both REST and the Dioxus server functions call (decision 12).
     let body = if route.ends_with("pools") {
-        airflow_api_core::admin::pools()
-            .await
-            .map(|pools| pools.to_json())
+        airflow_api_core::admin::pools().await.map(|pools| pools.to_json())
     } else if route.ends_with("variables") {
-        airflow_api_core::admin::variables()
-            .await
-            .map(|vars| vars.to_json())
+        airflow_api_core::admin::variables().await.map(|vars| vars.to_json())
     } else {
         airflow_api_core::admin::connections()
             .await
@@ -132,7 +131,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
 
     match body {
         Ok(body) => json(StatusCode::OK, body),
-        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+        Err(err) => json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::error::body(&err),
+        ),
     }
 }
 

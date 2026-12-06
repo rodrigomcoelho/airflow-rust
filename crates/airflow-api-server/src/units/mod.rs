@@ -599,13 +599,7 @@ async fn route_19(State(original): State<Original>, req: Request) -> Response {
     {
         return original::proxy(State(original), req).await;
     }
-    dags_or_proxy(
-        original,
-        "GET /api/v2/dags/{dag_id}/dagVersions",
-        params,
-        req,
-    )
-    .await
+    dags_or_proxy(original, "GET /api/v2/dags/{dag_id}/dagVersions", params, req).await
 }
 
 async fn route_20(State(original): State<Original>, req: Request) -> Response {
@@ -1779,12 +1773,7 @@ async fn route_102(State(original): State<Original>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, 1 << 20).await {
         Ok(bytes) => bytes,
-        Err(_) => {
-            return json_response(
-                axum::http::StatusCode::BAD_REQUEST,
-                r#"{"detail":"body too large"}"#.to_string(),
-            );
-        }
+        Err(_) => return json_response(axum::http::StatusCode::BAD_REQUEST, r#"{"detail":"body too large"}"#.to_string()),
     };
     let Some(create) = ::airflow_ops::parse_create_backfill(&bytes) else {
         return original::proxy(State(original), rebuild(&parts, bytes)).await;
@@ -1812,8 +1801,7 @@ async fn route_102(State(original): State<Original>, req: Request) -> Response {
     match result {
         Ok(body) => json_response(axum::http::StatusCode::OK, body),
         Err(err) => json_response(
-            axum::http::StatusCode::from_u16(err.status())
-                .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+            axum::http::StatusCode::from_u16(err.status()).unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
             err.body(),
         ),
     }
@@ -1831,12 +1819,7 @@ async fn route_103(State(original): State<Original>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, 1 << 20).await {
         Ok(bytes) => bytes,
-        Err(_) => {
-            return json_response(
-                axum::http::StatusCode::BAD_REQUEST,
-                r#"{"detail":"body too large"}"#.to_string(),
-            );
-        }
+        Err(_) => return json_response(axum::http::StatusCode::BAD_REQUEST, r#"{"detail":"body too large"}"#.to_string()),
     };
     let Some(create) = ::airflow_ops::parse_create_backfill(&bytes) else {
         return original::proxy(State(original), rebuild(&parts, bytes)).await;
@@ -1850,8 +1833,7 @@ async fn route_103(State(original): State<Original>, req: Request) -> Response {
             original::proxy(State(original), rebuild(&parts, bytes)).await
         }
         Err(err) => json_response(
-            axum::http::StatusCode::from_u16(err.status())
-                .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+            axum::http::StatusCode::from_u16(err.status()).unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
             err.body(),
         ),
     }
@@ -1940,12 +1922,8 @@ fn metadata_params(query: &str) -> Option<(Option<i64>, Option<i64>)> {
 }
 
 fn metadata_multi_team() -> bool {
-    ::airflow_config::get("core", "multi_team").is_some_and(|value| {
-        matches!(
-            value.trim().to_lowercase().as_str(),
-            "true" | "t" | "1" | "yes" | "on"
-        )
-    })
+    ::airflow_config::get("core", "multi_team")
+        .is_some_and(|value| matches!(value.trim().to_lowercase().as_str(), "true" | "t" | "1" | "yes" | "on"))
 }
 
 async fn metadata_route(

@@ -696,14 +696,8 @@ mod tests {
             .expect("inside symlink");
 
         assert!(matching_files_in(&base, &dir.join("attempt=1.log")).is_empty());
-        assert_eq!(
-            matching_files_in(&base, &dir.join("attempt=2.log")).len(),
-            1
-        );
-        assert_eq!(
-            matching_files_in(&base, &dir.join("attempt=3.log")).len(),
-            1
-        );
+        assert_eq!(matching_files_in(&base, &dir.join("attempt=2.log")).len(), 1);
+        assert_eq!(matching_files_in(&base, &dir.join("attempt=3.log")).len(), 1);
         std::fs::remove_dir_all(&root).ok();
     }
 }
