@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Airflow 3.4.0 UI widgets: server-side ELK graph layout, SVG rendering and the run × task grid"
+description = "Airflow 3.4.0 UI widgets: ELK graph layout and SVG, code/diff viewer, GFM markdown, run x task grid"
 
 [lib]
 name = "airflow_ui_widgets"
@@ -17,6 +17,7 @@ airflow-ui-api = { path = "../airflow-ui-api" }
 airflow-ui-i18n = { path = "../airflow-ui-i18n" }
 airflow-ui-kit = { path = "../airflow-ui-kit" }
 chrono = { workspace = true }
+comrak = { version = "=1.3.0", default-features = false }
 dioxus = { version = "=0.7.10", default-features = false, features = [
     "document",
     "hooks",
@@ -26,5 +27,15 @@ dioxus = { version = "=0.7.10", default-features = false, features = [
 ] }
 dioxus-ssr = "=0.7.10"
 elk-layout = "=0.12.4"
+katex-rs = "=0.4.0"
+merman = { version = "=0.11.0", default-features = false, features = [
+    "all-diagrams",
+    "svg",
+] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+similar = "=3.2.1"
+syntect = { version = "=5.3.0", default-features = false, features = [
+    "default-syntaxes",
+    "regex-fancy",
+] }

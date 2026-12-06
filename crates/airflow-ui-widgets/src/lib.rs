@@ -37,6 +37,16 @@
 //! [`graph::export_svg`] (ADR-111 keeps SVG instead of the upstream PNG).
 //! Server functions should use [`graph::layout_cached`], keyed by structure,
 //! open groups, direction and DAG version.
+//!
+//! `code` is FND-14: [`code::CodeView`] is the read-only Monaco replacement
+//! (syntect highlighting, line numbers, wrap, copy) and [`code::CodeDiffView`]
+//! is the side-by-side DAG version diff. `markdown` is FND-16:
+//! [`markdown::Markdown`] renders GFM through comrak, code fences through the
+//! same highlighter, and `math`/`mermaid` fences through `katex-rs`/`merman`.
+//! Both export their stylesheet (`code::CODE_CSS`, `markdown::MARKDOWN_CSS`);
+//! the shell includes each once.
 
+pub mod code;
 pub mod graph;
 pub mod grid;
+pub mod markdown;
