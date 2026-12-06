@@ -93,6 +93,7 @@ pub(crate) fn DeleteVariableButton(delete_key: String, disabled: bool) -> Elemen
             size: ButtonSize::Sm,
             variant: ButtonVariant::Ghost,
             palette: Palette::Danger,
+            class: "airflow-icon-button",
             disabled,
             "aria-label": label.clone(),
             title: label.clone(),

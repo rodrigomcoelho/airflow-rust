@@ -204,6 +204,7 @@ pub(crate) fn VariablesPage() -> Element {
                         Button {
                             size: ButtonSize::Sm,
                             variant: if is_expanded { ButtonVariant::Solid } else { ButtonVariant::Outline },
+                            class: "airflow-icon-button",
                             "data-testid": "expand-all-button",
                             "aria-label": expand_label.clone(),
                             title: expand_label,
@@ -213,6 +214,7 @@ pub(crate) fn VariablesPage() -> Element {
                         Button {
                             size: ButtonSize::Sm,
                             variant: if is_expanded { ButtonVariant::Outline } else { ButtonVariant::Solid },
+                            class: "airflow-icon-button",
                             "data-testid": "collapse-all-button",
                             "aria-label": collapse_label.clone(),
                             title: collapse_label,

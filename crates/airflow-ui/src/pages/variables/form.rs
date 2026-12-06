@@ -56,6 +56,7 @@ pub(crate) fn EditVariableButton(variable: VariableResponse, disabled: bool) -> 
         Button {
             size: ButtonSize::Sm,
             variant: ButtonVariant::Ghost,
+            class: "airflow-icon-button",
             disabled,
             "aria-label": label.clone(),
             title: label.clone(),
