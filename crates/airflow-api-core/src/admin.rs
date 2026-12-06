@@ -195,10 +195,18 @@ pub async fn bulk_delete_connections(
             }],
         });
     }
-    for connection_id in connection_ids {
-        airflow_conn::delete_connection_row(connection_id)
-            .await
-            .map_err(ApiError::Internal)?;
+    if !airflow_conn::delete_connections(connection_ids)
+        .await
+        .map_err(ApiError::Internal)?
+    {
+        // A row disappeared between the existence check and the transaction.
+        return Ok(BulkDeleteResult {
+            success: Vec::new(),
+            errors: vec![BulkDeleteError {
+                error: "The connections were not found.".to_string(),
+                status_code: 404,
+            }],
+        });
     }
     Ok(BulkDeleteResult {
         success: connection_ids.to_vec(),

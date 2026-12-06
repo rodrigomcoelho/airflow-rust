@@ -727,6 +727,30 @@ fn merge_masked(new: &Value, old: &Value, sensitive: bool) -> Value {
     }
 }
 
+/// Bulk delete with the default `action_on_non_existence=fail`: all requested rows are deleted in
+/// one transaction, or nothing is (`services/public/connections.py:112-144`). `false` means at
+/// least one row disappeared before the delete.
+pub async fn delete_connections(connection_ids: &[String]) -> Result<bool, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let mut transaction = pool.begin().await.map_err(database_error)?;
+    for connection_id in connection_ids {
+        let deleted = sqlx::query("delete from connection where conn_id = $1")
+            .bind(connection_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(database_error)?
+            .rows_affected();
+        if deleted == 0 {
+            transaction.rollback().await.map_err(database_error)?;
+            return Ok(false);
+        }
+    }
+    transaction.commit().await.map_err(database_error)?;
+    Ok(true)
+}
+
 /// `delete_connection` (`routes/public/connections.py:148-165`); `false` means it was not there.
 pub async fn delete_connection_row(name: &str) -> Result<bool, String> {
     let pool = airflow_db::pool()
