@@ -504,14 +504,14 @@ fn TriggerDialog(
     on_submit: EventHandler<serde_json::Value>,
 ) -> Element {
     let shell = use_shell();
-    if !open {
-        return rsx! {};
-    }
     let mut logical_date = use_signal(|| Utc::now().format("%Y-%m-%dT%H:%M").to_string());
     let mut run_id = use_signal(String::new);
     let mut note = use_signal(String::new);
     let mut conf = use_signal(String::new);
     let mut local_error = use_signal(|| None::<String>);
+    if !open {
+        return rsx! {};
+    }
     let submit = move |_| {
         let parsed = if conf().trim().is_empty() {
             Ok(serde_json::json!({}))
