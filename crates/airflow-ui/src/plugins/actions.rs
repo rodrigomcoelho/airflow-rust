@@ -515,6 +515,19 @@ mod tests {
     }
 
     #[test]
+    fn the_host_stylesheet_renders_once_with_the_slot_and_action_classes() {
+        let html = dioxus_ssr::render_element(rsx! {
+            PluginHostStyles {}
+        });
+        assert!(html.contains("airflow-plugin-slot--inline"), "{html}");
+        assert!(html.contains("airflow-plugin-action"), "{html}");
+        assert!(
+            html.contains(r#"data-airflow-plugin-host="styles""#),
+            "{html}"
+        );
+    }
+
+    #[test]
     fn action_props_are_serialized_for_the_island() {
         let payload = IslandActionPayload {
             id: "x".into(),
