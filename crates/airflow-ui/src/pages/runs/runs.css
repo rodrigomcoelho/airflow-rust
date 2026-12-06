@@ -1,4 +1,22 @@
 /*
+ * TODO(FND-05): Chakra's preflight sets `font-feature-settings: "cv11"` on the root and the
+ * global border reset below. The shell reset does not carry them yet; scope the stand-ins here
+ * until it does (the parity gate compares these computed values).
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+/*
  * RT-03/RT-04 page recipes. Values come from the 3.4.0 Chakra props on the Dag Runs and Task
  * Instances pages and their action dialogs; tokens are the kit's `--chakra-*` variables.
  * Scoped under `.runs-page`, which uses `display: contents` so the shell's layout is untouched.
