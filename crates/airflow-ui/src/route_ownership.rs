@@ -2,10 +2,11 @@
 //!
 //! A route family is added here only when every navigable tab of the family is ported, because a
 //! Dioxus shell cannot host a React tab in the same panel; an unported tab would otherwise render
-//! an empty page instead of falling back. `/pools` (RT-26, ADR-123), `/connections` (RT-24), the
-//! two global lists `/dag_runs` and `/task_instances` (RT-03, RT-04), the four read-only admin
-//! pages `/configs`, `/plugins`, `/providers` and `/jobs` (RT-27) and the root family `/` and
-//! `/home` (RT-01) are owned; every other URL keeps the React SPA.
+//! an empty page instead of falling back. `/pools` (RT-26, ADR-123), `/dags` (RT-02), the two
+//! global lists `/dag_runs` and `/task_instances` (RT-03, RT-04), `/connections` (RT-24),
+//! `/variables` (RT-25), the four read-only admin pages `/configs`, `/plugins`, `/providers` and
+//! `/jobs` (RT-27) and the root family `/` and `/home` (RT-01) are owned; every other URL keeps
+//! the React SPA.
 //!
 //! Prefixes are segment-based: `/pools` owns `/pools` and `/pools/<anything>`, never `/poolsx`.
 //! A listed single URL (`/dags`, `/`, `/home`) owns only itself: `/dags/:id` is RT-05+ and must
@@ -13,14 +14,15 @@
 
 /// URL prefixes owned by the Dioxus UI.
 pub const OWNED_PREFIXES: &[&str] = &[
-    "/pools",
+    "/configs",
     "/connections",
     "/dag_runs",
-    "/task_instances",
-    "/configs",
-    "/plugins",
-    "/providers",
     "/jobs",
+    "/plugins",
+    "/pools",
+    "/providers",
+    "/task_instances",
+    "/variables",
 ];
 /// Single URLs owned without their children (the root family and the Dag list).
 pub const OWNED_ROUTES: &[&str] = &["/", "/dags", "/home"];
@@ -58,15 +60,16 @@ mod tests {
     #[test]
     fn the_ported_families_are_owned() {
         for path in [
-            "/pools",
+            "/configs",
             "/connections",
             "/dag_runs",
-            "/task_instances",
-            "/configs",
-            "/plugins",
-            "/providers",
-            "/jobs",
             "/dags",
+            "/jobs",
+            "/plugins",
+            "/pools",
+            "/providers",
+            "/task_instances",
+            "/variables",
         ] {
             assert!(owned(path), "{path}");
             assert!(owned(&format!("{path}/")), "{path}/");
@@ -77,7 +80,7 @@ mod tests {
         assert!(!owned("/required_actions"));
         assert!(!owned("/dags/canary"));
         assert!(!owned("/dags/canary/runs/1"));
-        assert!(!owned("/variables"));
+        assert!(!owned("/variablesx"));
         assert!(!owned("/poolsx"));
         // `/pluginsv2` is the legacy FAB-proxy prefix, not the Plugins page.
         assert!(!owned("/pluginsv2"));

@@ -375,6 +375,13 @@ fn column_menu_mounts_its_items_only_when_open() {
         html.contains(r#"aria-label="Filter table columns""#),
         "{html}"
     );
+    // The reference menu is portalled and unmounted while closed; the style/geometry parity
+    // snapshot must not find its items in the initial DOM.
+    assert!(
+        !html.contains(r#"data-testid="column-toggle-owner""#),
+        "{html}"
+    );
+    assert!(!html.contains(r#"data-testid="column-toggle-state""#));
     assert!(html.contains(r#"aria-haspopup="true""#), "{html}");
     assert!(
         !html.contains(r#"aria-label="Filter table columns owner""#),
