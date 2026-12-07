@@ -295,6 +295,72 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
+/// The `GET /api/v2/connections` list parameters (`routes/public/connections.py:212-240`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionListParams {
+    /// `limit`; `None` keeps `[api] fallback_page_limit` (clamped by `[api] maximum_page_limit`).
+    pub limit: Option<i64>,
+    pub offset: i64,
+    /// Repeated `order_by` terms; `-` is descending. Defaults to the primary key (`id`).
+    pub order_by: Vec<String>,
+    /// `connection_id_pattern`: case-insensitive substring match on the id.
+    pub connection_id_pattern: Option<String>,
+    /// `connection_id_prefix_pattern`: case-insensitive prefix match on the id.
+    pub connection_id_prefix_pattern: Option<String>,
+}
+
+/// The attributes the connection list accepts in `order_by`; `connection_id` is the UI name of the
+/// `conn_id` column (`routes/public/connections.py:220`, alias `{"connection_id": "conn_id"}`).
+const CONNECTION_ORDER_FIELDS: [&str; 8] = [
+    "connection_id",
+    "conn_id",
+    "conn_type",
+    "description",
+    "host",
+    "port",
+    "id",
+    "team_name",
+];
+
+impl ConnectionListParams {
+    /// Parses the raw query string the way FastAPI binds it.
+    pub fn parse(query: &str) -> Result<Self, PoolListError> {
+        let mut params = Self::default();
+        for pair in query
+            .trim_start_matches('?')
+            .split('&')
+            .filter(|p| !p.is_empty())
+        {
+            let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = percent_decode(raw_key);
+            let value = percent_decode(raw_value);
+            match key.as_str() {
+                "limit" => {
+                    params.limit = Some(parse_non_negative("limit", &value)?);
+                }
+                "offset" => {
+                    params.offset = parse_non_negative("offset", &value)?;
+                }
+                "order_by" => {
+                    let (name, _) = split_order(&value);
+                    if !CONNECTION_ORDER_FIELDS.contains(&name) {
+                        return Err(PoolListError::Disallowed(name.to_string()));
+                    }
+                    params.order_by.push(value);
+                }
+                "connection_id_pattern" => params.connection_id_pattern = Some(value),
+                "connection_id_prefix_pattern" => params.connection_id_prefix_pattern = Some(value),
+                other => {
+                    return Err(PoolListError::BadRequest(format!(
+                        "the native BFF does not apply the query parameter '{other}'"
+                    )));
+                }
+            }
+        }
+        Ok(params)
+    }
+}
+
 /// `GET /api/v2/pools` with the page's filter, sort and pagination parameters.
 pub async fn pools_page(params: &PoolListParams) -> Result<PoolCollection, String> {
     let pool = airflow_db::pool()
@@ -517,6 +583,10 @@ fn encrypt_stored(value: &str) -> Result<(Option<String>, bool), String> {
 /// `patch_connection` (`routes/public/connections.py:300-334`) without `update_mask`. The password
 /// setter ignores a falsy value (`models/crypto.py:116-121`), so an absent/empty password keeps the
 /// stored one; an explicit null `extra` clears it and `""` arrives here as `"{}"`.
+///
+/// The UI sends the response's redacted values back unchanged: `***` means "keep the stored
+/// secret" (`services/public/connections.py:60-88`), so this merges the mask with the decrypted
+/// stored extra before writing.
 #[expect(clippy::too_many_arguments)]
 pub async fn update_connection(
     name: &str,
@@ -532,13 +602,24 @@ pub async fn update_connection(
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    let (stored_password, is_encrypted) = match password.filter(|value| !value.is_empty()) {
+    let (stored_password, is_encrypted) = match password
+        .filter(|value| !value.is_empty())
+        .filter(|value| *value != MASK)
+    {
         Some(value) => {
             let (token, encrypted) = encrypt_stored(value)?;
             (token, Some(encrypted))
         }
         None => (None, None),
     };
+    let merged_extra = match extra {
+        Some(Some(value)) if !value.is_empty() => {
+            let stored = stored_extra_plain(name, pool).await?;
+            Some(Some(merge_masked_extra(value, stored.as_deref())?))
+        }
+        other => other.map(|value| value.map(str::to_string)),
+    };
+    let extra = merged_extra.as_ref().map(|value| value.as_deref());
     let (stored_extra, is_extra_encrypted) = match extra {
         Some(Some(value)) if !value.is_empty() => {
             let (token, encrypted) = encrypt_stored(value)?;
@@ -586,6 +667,88 @@ pub async fn update_connection(
     connection(name)
         .await?
         .ok_or_else(|| "the connection disappeared after the update".to_string())
+}
+
+/// The stored, decrypted `extra` of a connection, for merging the response's redacted values.
+async fn stored_extra_plain(name: &str, pool: &PgPool) -> Result<Option<String>, String> {
+    let row = sqlx::query("select extra, is_extra_encrypted from connection where conn_id = $1")
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stored: Option<String> = row.try_get("extra").map_err(database_error)?;
+    let encrypted: bool = row.try_get("is_extra_encrypted").map_err(database_error)?;
+    Ok(match (stored, encrypted) {
+        (Some(value), true) => decrypt_to_string(&value),
+        (value, false) => value,
+        (None, true) => None,
+    })
+}
+
+/// `merge(json.loads(new), json.loads(old))` (`services/public/connections.py:79-87`).
+fn merge_masked_extra(new: &str, old: Option<&str>) -> Result<String, String> {
+    let new: Value =
+        serde_json::from_str(new).map_err(|err| format!("connection extra is not JSON: {err}"))?;
+    let Some(old) = old.and_then(|old| serde_json::from_str::<Value>(old).ok()) else {
+        return Ok(new.to_string());
+    };
+    Ok(merge_masked(&new, &old, false).to_string())
+}
+
+/// `SecretsMasker.merge`: a `***` under a sensitive key restores the stored value.
+fn merge_masked(new: &Value, old: &Value, sensitive: bool) -> Value {
+    match (new, old) {
+        (Value::String(text), _) if sensitive && text == MASK => old.clone(),
+        (Value::Object(new), Value::Object(old)) => {
+            let mut merged = serde_json::Map::new();
+            for (key, value) in new {
+                let child_sensitive = sensitive || should_hide_value_for_key(key);
+                let value = old.get(key).map_or_else(
+                    || value.clone(),
+                    |old| merge_masked(value, old, child_sensitive),
+                );
+                merged.insert(key.clone(), value);
+            }
+            Value::Object(merged)
+        }
+        (Value::Array(new), Value::Array(old)) => Value::Array(
+            new.iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    old.get(index)
+                        .map_or_else(|| value.clone(), |old| merge_masked(value, old, sensitive))
+                })
+                .collect(),
+        ),
+        _ => new.clone(),
+    }
+}
+
+/// Bulk delete with the default `action_on_non_existence=fail`: all requested rows are deleted in
+/// one transaction, or nothing is (`services/public/connections.py:112-144`). `false` means at
+/// least one row disappeared before the delete.
+pub async fn delete_connections(connection_ids: &[String]) -> Result<bool, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let mut transaction = pool.begin().await.map_err(database_error)?;
+    for connection_id in connection_ids {
+        let deleted = sqlx::query("delete from connection where conn_id = $1")
+            .bind(connection_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(database_error)?
+            .rows_affected();
+        if deleted == 0 {
+            transaction.rollback().await.map_err(database_error)?;
+            return Ok(false);
+        }
+    }
+    transaction.commit().await.map_err(database_error)?;
+    Ok(true)
 }
 
 /// `delete_connection` (`routes/public/connections.py:148-165`); `false` means it was not there.
@@ -738,10 +901,17 @@ pub async fn variable_keys() -> Result<Vec<String>, String> {
 }
 
 pub async fn connections() -> Result<ConnectionCollection, String> {
+    connections_page(&ConnectionListParams::default()).await
+}
+
+/// `GET /api/v2/connections` with the page's filter, sort and pagination parameters.
+pub async fn connections_page(
+    params: &ConnectionListParams,
+) -> Result<ConnectionCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    connection_collection(pool).await
+    connection_collection(pool, params).await
 }
 
 /// Occupied slots: running + queued, plus deferred when the pool opts in
@@ -913,16 +1083,41 @@ const CONNECTION_SELECT: &str = r#"
     from connection
 "#;
 
-async fn connection_collection(pool: &PgPool) -> Result<ConnectionCollection, String> {
-    let total_entries: i64 = sqlx::query_scalar("select count(*) from connection")
-        .fetch_one(pool)
-        .await
-        .map_err(database_error)?;
+async fn connection_collection(
+    pool: &PgPool,
+    params: &ConnectionListParams,
+) -> Result<ConnectionCollection, String> {
+    // shortcut: the upstream prefix/pattern params also treat `|` as OR and `~` as match-all
+    // (`parameters/search.py:84-200`); the UI sends one plain term, so literal ILIKE is enough
+    // until a shared list-filter helper owns the full grammar.
+    let name_pattern = params.connection_id_pattern.as_deref();
+    let prefix_pattern = params.connection_id_prefix_pattern.as_deref();
+    let total_entries: i64 = sqlx::query_scalar(
+        "select count(*) from connection
+          where ($1::text is null or conn_id ilike '%' || $1 || '%')
+            and ($2::text is null or conn_id ilike $2 || '%')",
+    )
+    .bind(name_pattern)
+    .bind(prefix_pattern)
+    .fetch_one(pool)
+    .await
+    .map_err(database_error)?;
 
+    let order = connection_order(params);
+    let limit = params
+        .limit
+        .unwrap_or_else(page_limit)
+        .clamp(0, maximum_page_limit());
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{CONNECTION_SELECT} order by id limit $1"
+        "{CONNECTION_SELECT}
+          where ($1::text is null or conn_id ilike '%' || $1 || '%')
+            and ($2::text is null or conn_id ilike $2 || '%')
+          order by {order} limit $3 offset $4"
     )))
-    .bind(page_limit())
+    .bind(name_pattern)
+    .bind(prefix_pattern)
+    .bind(limit)
+    .bind(params.offset)
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
@@ -936,6 +1131,36 @@ async fn connection_collection(pool: &PgPool) -> Result<ConnectionCollection, St
         connections,
         total_entries,
     })
+}
+
+/// `apply_sorting` (`parameters/sort.py:112-117`): the requested terms, then the primary key so
+/// offset pages stay stable.
+fn connection_order(params: &ConnectionListParams) -> String {
+    let column = |name: &str| match name {
+        "conn_type" => "conn_type",
+        "description" => "description",
+        "host" => "host",
+        "port" => "port",
+        "team_name" => "team_name",
+        "id" => "id",
+        _ => "conn_id",
+    };
+    let mut terms: Vec<String> = params
+        .order_by
+        .iter()
+        .map(|value| {
+            let (name, descending) = split_order(value);
+            format!(
+                "{} {}",
+                column(name),
+                if descending { "desc" } else { "asc" }
+            )
+        })
+        .collect();
+    if !terms.iter().any(|term| term.starts_with("id ")) {
+        terms.push("id asc".to_string());
+    }
+    terms.join(", ")
 }
 
 fn connection_from_row(row: &PgRow) -> Result<ConnectionResponse, String> {
@@ -1413,6 +1638,80 @@ mod tests {
             Some("default_pool")
         );
         assert!(PoolListParams::parse("").unwrap().order_by.is_empty());
+    }
+
+    #[test]
+    fn update_merges_redacted_passwords_and_sensitive_extra_keys() {
+        assert_eq!(
+            merge_masked_extra(
+                r#"{"password":"***","host":"h","token":"***"}"#,
+                Some(r#"{"password":"real","host":"old","token":"secret"}"#)
+            )
+            .unwrap(),
+            r#"{"password":"real","host":"h","token":"secret"}"#
+        );
+        assert_eq!(
+            merge_masked_extra(r#"{"password":"new"}"#, Some(r#"{"password":"old"}"#)).unwrap(),
+            r#"{"password":"new"}"#
+        );
+        assert_eq!(
+            merge_masked_extra(r#"{"a":1}"#, None).unwrap(),
+            r#"{"a":1}"#
+        );
+        // Nested objects under a sensitive key are force-sensitive.
+        assert_eq!(
+            merge_masked_extra(
+                r#"{"config":{"token":"***","url":"new"}}"#,
+                Some(r#"{"config":{"token":"secret","url":"old"}}"#)
+            )
+            .unwrap(),
+            r#"{"config":{"token":"secret","url":"new"}}"#
+        );
+    }
+
+    #[test]
+    fn connection_list_query_parses_like_fastapi() {
+        let params = ConnectionListParams::parse(
+            "limit=25&offset=2&order_by=-conn_type&connection_id_prefix_pattern=ui%5Fparity",
+        )
+        .unwrap();
+        assert_eq!(params.limit, Some(25));
+        assert_eq!(params.offset, 2);
+        assert_eq!(params.order_by, ["-conn_type"]);
+        assert_eq!(
+            params.connection_id_prefix_pattern.as_deref(),
+            Some("ui_parity")
+        );
+        assert!(params.connection_id_pattern.is_none());
+
+        let advanced =
+            ConnectionListParams::parse("connection_id_pattern=ui%7Chttp&order_by=connection_id")
+                .unwrap();
+        assert_eq!(advanced.connection_id_pattern.as_deref(), Some("ui|http"));
+        assert_eq!(advanced.order_by, ["connection_id"]);
+        assert!(matches!(
+            ConnectionListParams::parse("order_by=password"),
+            Err(PoolListError::Disallowed(name)) if name == "password"
+        ));
+        assert!(matches!(
+            ConnectionListParams::parse("connection_id_pattern=x&unknown=1"),
+            Err(PoolListError::BadRequest(message)) if message.contains("unknown")
+        ));
+    }
+
+    #[test]
+    fn connection_order_maps_the_ui_names_and_appends_the_primary_key() {
+        let mut params = ConnectionListParams::default();
+        assert_eq!(connection_order(&params), "id asc");
+
+        params.order_by = vec!["-connection_id".to_string(), "port".to_string()];
+        assert_eq!(connection_order(&params), "conn_id desc, port asc, id asc");
+
+        params.order_by = vec!["conn_id".to_string(), "-conn_type".to_string()];
+        assert_eq!(
+            connection_order(&params),
+            "conn_id asc, conn_type desc, id asc"
+        );
     }
 
     #[test]

@@ -225,7 +225,7 @@ pub fn FilterBar(
                         "{labels.add_filter}"
                     }
                     if menu_open() {
-                        div { class: "airflow-filter-menu", role: "menu",
+                    div { class: "airflow-filter-menu", role: "menu",
                         for config in available {
                             {
                                 let config_for_click = config.clone();
@@ -248,7 +248,7 @@ pub fn FilterBar(
                                 }
                             }
                         }
-                        }
+                    }
                     }
                 }
             }

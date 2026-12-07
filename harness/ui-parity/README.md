@@ -4,8 +4,9 @@ Per-route acceptance gate for the Dioxus rewrite (ADR decision 16). It loads one
 fixture dataset into the metadata database, renders the reference React UI and the Rust UI against
 it, and compares text, states, computed styles and pixels on the same machine and browser.
 
-The ownership manifest (`routes.json`) lists `/pools` (RT-26) and `/dags` (RT-02). The parity
-test compares React and Rust for every listed route and variant; the always-on **React baseline
+The ownership manifest (`routes.json`) lists `/pools` (RT-26), `/dags` (RT-02),
+`/connections` (RT-24) and the four read-only admin pages (RT-27). The
+parity test compares React and Rust for every listed route and variant; the always-on **React baseline
 capture** still runs on both CI architectures and proves login, fixtures, theme, RTL and
 screenshots work.
 
@@ -88,6 +89,11 @@ from `formatNumber`, and the kit formatter is ASCII until FND-03 port lands loca
 (`Intl.NumberFormat("ar")` yields Arabic-Indic digits in React, so the text comparison would fail).
 Add `ar` back with the i18n unit. `ready` is the CSS selector that proves the fixture rendered.
 `mask` hides unstable regions (charts, canvases) in both screenshots with the same color.
+
+RT-27's `/configs` sets `skipText`: the fixture stack runs React with
+`AIRFLOW__RUST_UI__MODE=react` and Rust with `rust`, and `conf.as_dict` surfaces that unknown
+`AIRFLOW__*` variable as the last `[rust_ui] mode` row. Pixel and computed-style comparisons still
+run; the differing row is below the viewport.
 
 For each route and variant the runner captures React, then Rust, and requires:
 

@@ -118,7 +118,7 @@ fn filter_bar_renders_a_pill_for_every_kind() {
 }
 
 #[test]
-fn filter_bar_shows_the_add_control_only_while_configs_are_unused() {
+fn filter_bar_shows_the_add_menu_only_for_unused_configs() {
     let used = render(rsx! {
         FilterBar {
             configs: configs(),
@@ -130,8 +130,7 @@ fn filter_bar_shows_the_add_control_only_while_configs_are_unused() {
 
     let empty = render(rsx! { FilterBar { configs: configs() } });
     assert!(empty.contains(r#"data-testid="add-filter-button""#));
-    // Chakra's menu mounts on open; a closed menu stays out of the SSR DOM so the
-    // page snapshot matches the React page.
+    // The upstream Menu mounts its content lazily, so a closed bar has no filter items.
     assert!(!empty.contains(r#"data-testid="add-filter-dag_id""#));
     assert!(!empty.contains(r#"data-testid="add-filter-run_state""#));
     assert!(!empty.contains("airflow-filter-reset"));
@@ -177,7 +176,7 @@ fn filter_bar_renders_the_preset_slot_only_when_asked() {
 }
 
 #[test]
-fn preset_menu_mounts_its_body_only_while_open() {
+fn preset_menu_renders_the_trigger_and_mounts_its_content_lazily() {
     let html = render(rsx! {
         PresetFiltersMenu {
             presets: vec![
@@ -190,13 +189,17 @@ fn preset_menu_mounts_its_body_only_while_open() {
         }
     });
     assert!(html.contains(r#"data-testid="preset-filters-button""#));
-    // Chakra's popover mounts its content on open; a closed menu stays out of the SSR DOM so
-    // the page snapshot matches the React page.
+    // `Popover.Root lazyMount unmountOnExit` upstream: the closed menu has no content nodes.
     assert!(!html.contains(r#"data-testid="preset-filter-name""#));
     assert!(!html.contains(r#"data-testid="preset-filter-save""#));
     assert!(!html.contains("Mine"));
-    assert!(!html.contains("Other"));
-    assert!(!html.contains("Delete preset filter"));
+    assert!(!html.contains("No preset filters"));
+
+    let empty = render(rsx! {
+        PresetFiltersMenu { current: QueryParams::new(), labels: PresetLabels::default() }
+    });
+    assert!(empty.contains(r#"data-testid="preset-filters-button""#));
+    assert!(!empty.contains("No preset filters"));
 }
 
 #[test]

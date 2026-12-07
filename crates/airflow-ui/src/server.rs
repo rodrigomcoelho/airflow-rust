@@ -281,6 +281,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssr_renders_the_read_only_admin_pages_with_their_titles() {
+        for (path, title, heading) in [
+            ("/configs", "Config", "0 Configs"),
+            ("/plugins", "Plugins", "Plugins"),
+            ("/providers", "Providers", "Providers"),
+            ("/jobs", "Jobs", "Jobs"),
+        ] {
+            let (status, content_type, body) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(
+                content_type.starts_with("text/html"),
+                "{path}: {content_type}"
+            );
+            assert!(
+                body.contains(&format!("<title>{title} - Airflow</title>")),
+                "{path} title: {body}"
+            );
+            assert!(
+                body.contains(r#"data-testid="data-table-header""#),
+                "{path} table header: {body}"
+            );
+            assert!(
+                body.contains(&format!(">{heading}<")),
+                "{path} heading {heading}: {body}"
+            );
+            // Without a token every data server function answers 401; the page still renders.
+            assert!(body.contains("401"), "{path}: {body}");
+        }
+    }
+
+    #[tokio::test]
     async fn ssr_renders_the_pools_page_with_its_data_shell() {
         let (status, content_type, body) = get("/pools").await;
         assert_eq!(status, StatusCode::OK);
@@ -297,6 +328,28 @@ mod tests {
         // The page title composes the instance name like `useDocumentTitleProvider`.
         assert!(
             body.contains("<title>Pools - Airflow</title>") || body.contains("Pools - Airflow")
+        );
+        // Without a token both server functions answer 401; the page still renders its shell.
+        assert!(body.contains("401"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn ssr_renders_the_connections_page_with_its_data_shell() {
+        let (status, content_type, body) = get("/connections").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"));
+        assert!(body.contains("Connections"), "{body}");
+        assert!(
+            body.contains(r#"data-testid="data-table-header""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"class="connections-page""#), "{body}");
+        assert!(body.contains(r#"data-testid="table-list""#), "{body}");
+        assert!(body.contains(r#"data-testid="search-dags""#), "{body}");
+        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
+        assert!(
+            body.contains("<title>Connections - Airflow</title>")
+                || body.contains("Connections - Airflow")
         );
         // Without a token both server functions answer 401; the page still renders its shell.
         assert!(body.contains("401"), "{body}");
@@ -335,6 +388,34 @@ mod tests {
         assert!(is_server_fn(
             &axum::http::Method::DELETE,
             "/ui/api/variables"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::GET,
+            "/ui/api/connections"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::POST,
+            "/ui/api/connections"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::PATCH,
+            "/ui/api/connections"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::DELETE,
+            "/ui/api/connections"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::GET,
+            "/ui/api/connections/hook_meta"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::POST,
+            "/ui/api/connections/test"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::POST,
+            "/ui/api/connections/bulk_delete"
         ));
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/config"));
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/shell"));

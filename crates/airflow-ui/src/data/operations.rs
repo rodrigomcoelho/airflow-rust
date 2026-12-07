@@ -7,6 +7,8 @@
 use crate::data::key::QueryKey;
 
 pub const CONFIG: &str = "ConfigServiceGetConfigs";
+pub const CONNECTION_LIST: &str = "ConnectionServiceGetConnections";
+pub const CONNECTION_HOOK_META: &str = "ConnectionServiceHookMetaData";
 pub const DAG_LIST: &str = "DagServiceGetDagsUi";
 pub const DAG_FOLDERS: &str = "DagServiceGetDagFolders";
 pub const DAG_RUN_STATE_COUNTS: &str = "DagServiceGetDagRunStateCountsUi";
