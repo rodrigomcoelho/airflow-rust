@@ -65,6 +65,9 @@ jobs:
           npm run typecheck
           npx playwright install --with-deps chromium
           sudo apt-get install -y --no-install-recommends fonts-noto-core
+          # apt leaves root-owned files behind; actions/cache must be able to read the archive dir.
+          sudo rm -rf "$RUNNER_TEMP/apt-archives/lock" "$RUNNER_TEMP/apt-archives/partial"
+          sudo chown -R "$USER" "$RUNNER_TEMP/apt-archives"
 
       - name: Capture the React baseline
         run: bash harness/ui-parity/run.sh react
@@ -131,6 +134,9 @@ jobs:
           npm run typecheck
           npx playwright install --with-deps chromium
           sudo apt-get install -y --no-install-recommends fonts-noto-core
+          # apt leaves root-owned files behind; actions/cache must be able to read the archive dir.
+          sudo rm -rf "$RUNNER_TEMP/apt-archives/lock" "$RUNNER_TEMP/apt-archives/partial"
+          sudo chown -R "$USER" "$RUNNER_TEMP/apt-archives"
 
       - name: Compare React and Rust
         if: steps.manifest.outputs.count != '0'
