@@ -903,9 +903,8 @@ fn configured_secret(value: Option<String>) -> Option<String> {
 /// `get_mandatory_value("api", "secret_key")`: an unconfigured key is an error, never an empty
 /// signing key (a token signed with the placeholder is forgeable by every reader of the template).
 fn signing_secret() -> Result<String, sqlx::Error> {
-    configured_secret(airflow_config::get("api", "secret_key")).ok_or_else(|| {
-        sqlx::Error::Protocol("the [api] secret_key is not configured".to_string())
-    })
+    configured_secret(airflow_config::get("api", "secret_key"))
+        .ok_or_else(|| sqlx::Error::Protocol("the [api] secret_key is not configured".to_string()))
 }
 
 /// itsdangerous `URLSafeSerializer(secret).dumps({"bundle_name", "relative_fileloc"})`, uncompressed
@@ -1581,10 +1580,7 @@ mod tests {
     /// in the reference), or the file token's signature means nothing.
     #[test]
     fn a_placeholder_secret_key_cannot_sign() {
-        assert_eq!(
-            configured_secret(Some("{SECRET_KEY}".to_string())),
-            None
-        );
+        assert_eq!(configured_secret(Some("{SECRET_KEY}".to_string())), None);
         assert_eq!(configured_secret(Some(String::new())), None);
         assert_eq!(configured_secret(None), None);
         assert_eq!(

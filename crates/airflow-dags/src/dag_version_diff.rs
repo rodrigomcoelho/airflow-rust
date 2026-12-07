@@ -265,7 +265,11 @@ async fn load_versions(
     }
     let serialized_ids: Vec<String> = rows
         .iter()
-        .filter_map(|row| row.try_get::<Option<String>, _>("serialized_id").ok().flatten())
+        .filter_map(|row| {
+            row.try_get::<Option<String>, _>("serialized_id")
+                .ok()
+                .flatten()
+        })
         .collect();
     if !serialized_ids.is_empty() {
         let alerts = sqlx::query(
@@ -304,17 +308,11 @@ async fn load_versions(
 }
 
 /// `_get_serialized_diff_data`: the stored deadline UUIDs are replaced by their alert definitions.
-fn resolve_deadlines(
-    data: Option<&Value>,
-    alerts: &[StoredAlert],
-) -> Result<Option<Value>, ()> {
+fn resolve_deadlines(data: Option<&Value>, alerts: &[StoredAlert]) -> Result<Option<Value>, ()> {
     let Some(data) = data else {
         return Ok(None);
     };
-    let Some(items) = data
-        .pointer("/dag/deadline")
-        .and_then(Value::as_array)
-    else {
+    let Some(items) = data.pointer("/dag/deadline").and_then(Value::as_array) else {
         return Ok(Some(data.clone()));
     };
     if !items.iter().any(Value::is_string) {
@@ -329,7 +327,10 @@ fn resolve_deadlines(
         };
         let alert = alerts.iter().find(|alert| alert.id == id).ok_or(())?;
         let mut definition = Map::new();
-        definition.insert("name".into(), alert.name.clone().map_or(Value::Null, Value::String));
+        definition.insert(
+            "name".into(),
+            alert.name.clone().map_or(Value::Null, Value::String),
+        );
         definition.insert("reference".into(), alert.reference.clone());
         definition.insert("interval".into(), alert.interval.clone());
         definition.insert("callback".into(), alert.callback.clone());
@@ -762,9 +763,7 @@ fn apply_task_defaults(dag: &mut Map<String, Value>) -> Result<(), CanonError> {
             // (`serialization/dag_version_diff.py:731-780`): stored partial values win, outer
             // partial fields move in, then the schema defaults fill the rest.
             let mut partial = Map::new();
-            if let Some(stored_partial) = task_data
-                .get("partial_kwargs")
-                .and_then(Value::as_object)
+            if let Some(stored_partial) = task_data.get("partial_kwargs").and_then(Value::as_object)
             {
                 for (field, value) in stored_partial {
                     let value = if is_encoded_partial_value(value) {
@@ -1052,14 +1051,14 @@ fn canonicalize_value(value: &Value, path: &[String]) -> Result<Value, CanonErro
                     if let Some(seconds) = seconds
                         && let Some(encoded) = serde_json::Number::from_f64(seconds)
                     {
-                            deadline.insert(
-                                "interval".into(),
-                                json!({
-                                    "__classname__": "datetime.timedelta",
-                                    "__version__": 2,
-                                    "__data__": encoded,
-                                }),
-                            );
+                        deadline.insert(
+                            "interval".into(),
+                            json!({
+                                "__classname__": "datetime.timedelta",
+                                "__version__": 2,
+                                "__data__": encoded,
+                            }),
+                        );
                     }
                 }
                 rewritten = deadline;
@@ -1577,30 +1576,29 @@ fn category(path: &[String]) -> &'static str {
     if path.first().is_some_and(|root| root == "provenance") {
         return "provenance";
     }
-    let field: Option<&str> =
-        if path.len() >= 2 && path[0] == "dag" && path[1] == "tasks" {
-            let mut field = path.get(3).map(String::as_str);
-            if field == Some("partial_kwargs") && path.len() >= 5 {
-                field = path.get(4).map(String::as_str);
-            }
-            field
-        } else if path.len() >= 3 && path[0] == "dag" && path[1] == "default_args" {
-            path.get(2).map(String::as_str)
-        } else if path.first().is_some_and(|root| root == "dag") {
-            let field = path.get(1).map(String::as_str).unwrap_or("");
-            if field == "task_group"
-                && let Some(group) = classify_task_group_path(path)
-                && group
-                    .remainder
-                    .first()
-                    .is_some_and(|field| group_metadata_fields().iter().any(|item| item == field))
-            {
-                return "metadata";
-            }
-            return dag_field_category(field).unwrap_or("unknown");
-        } else {
-            return "unknown";
-        };
+    let field: Option<&str> = if path.len() >= 2 && path[0] == "dag" && path[1] == "tasks" {
+        let mut field = path.get(3).map(String::as_str);
+        if field == Some("partial_kwargs") && path.len() >= 5 {
+            field = path.get(4).map(String::as_str);
+        }
+        field
+    } else if path.len() >= 3 && path[0] == "dag" && path[1] == "default_args" {
+        path.get(2).map(String::as_str)
+    } else if path.first().is_some_and(|root| root == "dag") {
+        let field = path.get(1).map(String::as_str).unwrap_or("");
+        if field == "task_group"
+            && let Some(group) = classify_task_group_path(path)
+            && group
+                .remainder
+                .first()
+                .is_some_and(|field| group_metadata_fields().iter().any(|item| item == field))
+        {
+            return "metadata";
+        }
+        return dag_field_category(field).unwrap_or("unknown");
+    } else {
+        return "unknown";
+    };
 
     // Unclassified task fields fall back to `task`, over-reporting impact rather than under it.
     if let Some(field) = field {

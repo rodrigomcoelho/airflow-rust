@@ -5,9 +5,10 @@ use serde_json::Value;
 
 #[test]
 fn hashes_all_122_documents() {
-    let serialized: Vec<Value> =
-        serde_json::from_str(include_str!("../../airflow-dagrow/tests/fixtures/serialized.json"))
-            .expect("serialized fixture");
+    let serialized: Vec<Value> = serde_json::from_str(include_str!(
+        "../../airflow-dagrow/tests/fixtures/serialized.json"
+    ))
+    .expect("serialized fixture");
     let expected: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/dag-hashes.json")).expect("hash fixture");
     let expected: std::collections::HashMap<&str, &str> = expected

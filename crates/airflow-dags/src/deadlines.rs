@@ -23,9 +23,7 @@ fn parse_json(text: Option<String>) -> Value {
 }
 
 fn reference_name(reference: &Value) -> Option<&str> {
-    reference
-        .get("reference_type")
-        .and_then(Value::as_str)
+    reference.get("reference_type").and_then(Value::as_str)
 }
 
 /// `int(value)` from `SerializedVariableInterval.resolve`
@@ -55,8 +53,8 @@ fn python_seconds(value: &Value) -> Option<i64> {
 /// `Variable.get`'s value: `json.loads(val)` when it parses, else the raw text
 /// (`models/variable.py:98-107`).
 fn variable_seconds(stored: &str) -> Option<i64> {
-    let value = serde_json::from_str::<Value>(stored)
-        .unwrap_or_else(|_| Value::String(stored.to_string()));
+    let value =
+        serde_json::from_str::<Value>(stored).unwrap_or_else(|_| Value::String(stored.to_string()));
     python_seconds(&value)
 }
 
@@ -171,7 +169,8 @@ async fn evaluate(
                 return Ok(None);
             }
             let seconds: Option<f64> = row.try_get("seconds")?;
-            Ok(seconds.map(|seconds| Utc::now() + Duration::milliseconds((seconds * 1000.0) as i64)))
+            Ok(seconds
+                .map(|seconds| Utc::now() + Duration::milliseconds((seconds * 1000.0) as i64)))
         }
         _ => Ok(None),
     }
@@ -204,10 +203,7 @@ fn serde_value(value: &Value) -> Value {
 }
 
 /// The callback row's `type`, `fetch_method` and inner `data` for one alert callback definition.
-fn callback_row(
-    callback: &Value,
-    dag_id: &str,
-) -> Option<(&'static str, &'static str, Value)> {
+fn callback_row(callback: &Value, dag_id: &str) -> Option<(&'static str, &'static str, Value)> {
     let classname = callback.get("__classname__").and_then(Value::as_str)?;
     let data = callback.get("__data__").cloned().unwrap_or(Value::Null);
     let path = data.get("path")?.as_str()?.to_string();
@@ -268,12 +264,11 @@ pub async fn create_for_run(
             .fetch_optional(&mut **tx)
             .await?
             .flatten();
-    let serialized_id: Option<String> = sqlx::query_scalar(
-        "select id::text from serialized_dag where dag_version_id = $1::uuid",
-    )
-    .bind(dag_version_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let serialized_id: Option<String> =
+        sqlx::query_scalar("select id::text from serialized_dag where dag_version_id = $1::uuid")
+            .bind(dag_version_id)
+            .fetch_optional(&mut **tx)
+            .await?;
     let Some(serialized_id) = serialized_id else {
         return Ok(());
     };

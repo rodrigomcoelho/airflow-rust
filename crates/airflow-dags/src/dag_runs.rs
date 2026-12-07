@@ -520,19 +520,23 @@ async fn wait_results(
     "#;
     let rows = match result_task_ids {
         Some(ids) => {
-            sqlx::query(sqlx::AssertSqlSafe(format!("{base} and ti.task_id = any($3) order by ti.task_id, ti.region_index")))
-                .bind(dag_id)
-                .bind(run_id)
-                .bind(ids)
-                .fetch_all(pool)
-                .await?
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "{base} and ti.task_id = any($3) order by ti.task_id, ti.region_index"
+            )))
+            .bind(dag_id)
+            .bind(run_id)
+            .bind(ids)
+            .fetch_all(pool)
+            .await?
         }
         None => {
-            sqlx::query(sqlx::AssertSqlSafe(format!("{base} and x.dag_result is true order by ti.task_id, ti.region_index")))
-                .bind(dag_id)
-                .bind(run_id)
-                .fetch_all(pool)
-                .await?
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "{base} and x.dag_result is true order by ti.task_id, ti.region_index"
+            )))
+            .bind(dag_id)
+            .bind(run_id)
+            .fetch_all(pool)
+            .await?
         }
     };
 
@@ -554,7 +558,9 @@ async fn wait_results(
             .map(|row| row.try_get::<Option<String>, _>("region_id"))
             .collect::<Result<Vec<_>, _>>()?;
         let distinct_regions: std::collections::HashSet<_> = regions.iter().collect();
-        if distinct_regions.len() > 1 || (group.len() > 1 && map_indexes.iter().any(|value| *value < 0)) {
+        if distinct_regions.len() > 1
+            || (group.len() > 1 && map_indexes.iter().any(|value| *value < 0))
+        {
             // The reference raises `Ambiguous current producers` (a 500); flat map indices cannot
             // produce it here, so the task is left out rather than failing the whole stream.
             continue;
