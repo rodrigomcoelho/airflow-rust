@@ -39,8 +39,23 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     ./scripts/build-rust-ui.sh && \
     cp -R "$CARGO_TARGET_DIR/dx/airflow-ui/release/web/public" /opt/airflow-ui
 
-FROM rust:1.99-bookworm AS build
+# `rust:1.99-bookworm` plus cargo-chef 0.1.78, pinned by digest. The recipe only changes with a
+# manifest or the lockfile, so a source-only edit reuses the `cook` layer.
+FROM lukemathwalker/cargo-chef:0.1.78-rust-1.99-bookworm@sha256:022ee6109960abe8e3e34588f5ce1ba03d5005b03a489f7534dba9bc0c1fae76 AS chef
 WORKDIR /build
+
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock /build/
+COPY crates/ /build/crates/
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS build
+WORKDIR /build
+COPY --from=planner /build/recipe.json recipe.json
+# Compile the six binaries' dependencies before the sources: the layer survives source edits.
+RUN cargo chef cook --release --locked --recipe-path recipe.json \
+      --bin run-original-stack --bin airflow --bin airflow-scheduler \
+      --bin airflow-worker --bin airflow-triggerer --bin airflow-dagproc
 COPY Cargo.toml Cargo.lock /build/
 COPY crates/ /build/crates/
 # `include_str!` embeds the worker bridge and the triggerer child from this directory.
