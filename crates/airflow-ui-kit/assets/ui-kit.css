@@ -222,7 +222,7 @@
 }
 
 .airflow-button--outline {
-  border-color: var(--cp-border, var(--cp-muted));
+  border-color: var(--cp-border, var(--chakra-colors-gray-border));
   background: transparent;
   color: var(--cp-fg);
 }
@@ -974,6 +974,14 @@
   width: 1%;
 }
 
+/* The selection checkbox carries the page's `borderWidth={1}` root border and
+ * `verticalAlign="middle"` (useRowSelection.tsx in 3.4.0). */
+.airflow-table-select .airflow-checkbox {
+  border-width: 1px;
+  border-color: var(--chakra-colors-border);
+  vertical-align: middle;
+}
+
 .airflow-table-empty {
   padding-block: var(--chakra-spacing-4);
 }
@@ -1096,9 +1104,9 @@
 }
 
 .airflow-checkbox--xs .airflow-checkbox-control {
-  /* Chakra's size xs is 14 px; the token scale has no 3.5 step. */
-  width: 0.875rem;
-  height: 0.875rem;
+  /* Chakra 3.37 `checkmark` size xs is `boxSize: 3` (12 px). */
+  width: var(--chakra-sizes-3);
+  height: var(--chakra-sizes-3);
 }
 
 .airflow-checkbox-label {
