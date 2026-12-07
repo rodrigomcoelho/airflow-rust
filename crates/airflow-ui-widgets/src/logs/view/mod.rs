@@ -467,10 +467,10 @@ pub fn use_incomplete_log_poll(enabled: bool, interval_ms: u64, on_poll: Option<
             let interval = interval_ms.max(250) as u32;
             loop {
                 gloo_timers::future::TimeoutFuture::new(interval).await;
-                if enabled_signal() {
-                    if let Some(handler) = on_poll {
-                        handler.call(());
-                    }
+                if enabled_signal()
+                    && let Some(handler) = on_poll
+                {
+                    handler.call(());
                 }
             }
         }

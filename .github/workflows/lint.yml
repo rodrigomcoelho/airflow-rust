@@ -1,0 +1,52 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TARGET_DIR: target/ci-lint
+
+jobs:
+  lint:
+    name: rustfmt and clippy (linux/amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The toolchain the Dockerfile builds with; clippy and rustfmt match the compiler.
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.99.0
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "."
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy the workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # The UI compiles its server and client halves under different feature sets, so a plain
+      # workspace check never sees them.
+      - name: Clippy the UI server
+        run: cargo clippy -p airflow-ui --features server --all-targets --locked -- -D warnings
+
+      - name: Clippy the UI client
+        run: cargo clippy -p airflow-ui --target wasm32-unknown-unknown --locked -- -D warnings

@@ -348,13 +348,13 @@ pub async fn write_dag(
     .fetch_optional(&mut **tx)
     .await?;
 
-    if let Some(row) = &existing {
-        if let Some(interval) = min_update_interval {
-            let last_updated: chrono::DateTime<chrono::Utc> = row.try_get("last_updated")?;
-            let elapsed = (chrono::Utc::now() - last_updated).num_milliseconds() as f64 / 1000.0;
-            if elapsed < interval {
-                return Ok(Outcome::Unchanged);
-            }
+    if let Some(row) = &existing
+        && let Some(interval) = min_update_interval
+    {
+        let last_updated: chrono::DateTime<chrono::Utc> = row.try_get("last_updated")?;
+        let elapsed = (chrono::Utc::now() - last_updated).num_milliseconds() as f64 / 1000.0;
+        if elapsed < interval {
+            return Ok(Outcome::Unchanged);
         }
     }
 
