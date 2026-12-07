@@ -90,6 +90,11 @@ from `formatNumber`, and the kit formatter is ASCII until FND-03 port lands loca
 Add `ar` back with the i18n unit. `ready` is the CSS selector that proves the fixture rendered.
 `mask` hides unstable regions (charts, canvases) in both screenshots with the same color.
 
+RT-27's `/configs` sets `skipText`: the fixture stack runs React with
+`AIRFLOW__RUST_UI__MODE=react` and Rust with `rust`, and `conf.as_dict` surfaces that unknown
+`AIRFLOW__*` variable as the last `[rust_ui] mode` row. Pixel and computed-style comparisons still
+run; the differing row is below the viewport.
+
 For each route and variant the runner captures React, then Rust, and requires:
 
 - no uncaught page errors and no HTTP 4xx/5xx on either side;

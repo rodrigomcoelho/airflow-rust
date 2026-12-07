@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 
 use crate::Route;
 
+pub(crate) mod admin_readonly;
 pub(crate) mod assets;
 pub(crate) mod connections;
 pub(crate) mod pools;
@@ -30,19 +31,18 @@ fn Placeholder() -> Element {
 #[component]
 pub(crate) fn PageNoParams() -> Element {
     let route = use_route::<Route>();
-    // `/pools` is the first owned route (ADR-123); `/connections` is RT-24. The frozen table
-    // keeps sharing this wrapper with every other parameterless route, so ported pages are
-    // selected here.
-    if matches!(route, Route::Pools {}) {
-        return rsx! { pools::PoolsPage {} };
+    // The frozen table keeps sharing this wrapper with every other parameterless route, so the
+    // ported pages are selected here (RT-22, RT-24, RT-26 and RT-27).
+    match route {
+        Route::Pools {} => rsx! { pools::PoolsPage {} },
+        Route::Connections {} => rsx! { connections::ConnectionsPage {} },
+        Route::Assets {} => rsx! { assets::AssetsPage {} },
+        Route::Configs {} => rsx! { admin_readonly::ConfigsPage {} },
+        Route::Plugins {} => rsx! { admin_readonly::PluginsPage {} },
+        Route::Providers {} => rsx! { admin_readonly::ProvidersPage {} },
+        Route::Jobs {} => rsx! { admin_readonly::JobsPage {} },
+        _ => rsx! { Placeholder {} },
     }
-    if matches!(route, Route::Connections {}) {
-        return rsx! { connections::ConnectionsPage {} };
-    }
-    if matches!(route, Route::Assets {}) {
-        return rsx! { assets::AssetsPage {} };
-    }
-    rsx! { Placeholder {} }
 }
 
 #[component]

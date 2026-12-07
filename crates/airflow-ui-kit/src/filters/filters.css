@@ -53,20 +53,25 @@
 }
 
 .airflow-filter-add > summary {
-  display: inline-flex;
+  display: flex;
+  position: relative;
+  inset: 0;
   align-items: center;
+  justify-content: center;
   gap: var(--chakra-spacing-2);
   height: var(--chakra-sizes-9);
   padding-inline: var(--chakra-spacing-3\.5);
   border: 1px solid var(--chakra-colors-gray-muted);
   border-radius: 9999px;
   background: var(--chakra-colors-gray-muted);
-  color: var(--chakra-colors-fg);
+  color: var(--chakra-colors-brand-fg);
   cursor: pointer;
   font-size: var(--chakra-font-sizes-sm);
   font-weight: var(--chakra-font-weights-medium);
   list-style: none;
   line-height: 1.25rem;
+  text-align: center;
+  white-space: nowrap;
   user-select: none;
 }
 
@@ -655,23 +660,29 @@
   position: relative;
 }
 
-.airflow-filter-preset > summary {
-  display: inline-flex;
+.airflow-filter-preset > details > summary {
+  display: flex;
+  position: relative;
+  inset: 0;
   align-items: center;
+  justify-content: center;
   gap: var(--chakra-spacing-2);
   height: var(--chakra-sizes-9);
   padding-inline: var(--chakra-spacing-3\.5);
   border: 1px solid var(--chakra-colors-border);
   border-radius: 9999px;
-  background: var(--chakra-colors-bg);
-  color: var(--chakra-colors-fg);
+  background: transparent;
+  color: var(--chakra-colors-gray-fg);
   cursor: pointer;
   font-size: var(--chakra-font-sizes-sm);
   font-weight: var(--chakra-font-weights-medium);
   list-style: none;
+  line-height: 1.25rem;
+  text-align: center;
+  white-space: nowrap;
 }
 
-.airflow-filter-preset > summary::-webkit-details-marker {
+.airflow-filter-preset > details > summary::-webkit-details-marker {
   display: none;
 }
 
