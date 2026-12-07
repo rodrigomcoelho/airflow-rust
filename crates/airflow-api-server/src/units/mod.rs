@@ -330,14 +330,14 @@ async fn route_1(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_2(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONFIG") {
+    if sent_to_original("AIRFLOW_CONFIG") || airflow_api_core::config::expose_config() {
         return original::proxy(State(original), req).await;
     }
     airflow_config::handle("GET /api/v2/config", HashMap::new(), req).await
 }
 
 async fn route_3(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONFIG") {
+    if sent_to_original("AIRFLOW_CONFIG") || airflow_api_core::config::expose_config() {
         return original::proxy(State(original), req).await;
     }
     airflow_config::handle(
