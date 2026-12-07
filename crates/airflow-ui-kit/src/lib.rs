@@ -55,3 +55,5 @@ pub use table::{
     toggle_selected, total_pages,
 };
 pub use theme::{COMPONENTS_CSS, FILTERS_CSS, Stylesheet, TOKENS_CSS, ThemeOverrides, stylesheet};
+
+// Dependency-cache probe: comment-only, reverted after measuring.
