@@ -49,6 +49,10 @@
 .airflow-icon {
   display: inline-block;
   flex-shrink: 0;
+  /* Chakra's recipes size their icons: 16 px by default, 20 px in large buttons, and the table
+   * sort icon opts out at 12 px (see `.airflow-table-sort .airflow-icon`). */
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
   line-height: 1;
   vertical-align: middle;
 }
@@ -141,54 +145,8 @@
   gap: var(--chakra-spacing-3);
 }
 
-.airflow-button /* Chakra's reset is global; these roots keep their measured boxes even when a
- * consumer only loads this sheet. */
-.airflow-button,
-.airflow-badge,
-.airflow-alert,
-.airflow-actionbar-content,
-.airflow-actionbar-selection,
-.airflow-actionbar-close,
-.airflow-toast,
-.airflow-toast-close,
-.airflow-tooltip,
-.airflow-dialog,
-.airflow-dialog-overlay,
-.airflow-dialog-header,
-.airflow-dialog-body,
-.airflow-dialog-footer,
-.airflow-dialog-close,
-.airflow-truncated-text {
-  box-sizing: border-box;
-}
-
-.airflow-icon {
-  width: var(--chakra-sizes-4);
-  height: var(--chakra-sizes-4);
-}
-
-.airflow-button--lg /* Chakra's reset is global; these roots keep their measured boxes even when a
- * consumer only loads this sheet. */
-.airflow-button,
-.airflow-badge,
-.airflow-alert,
-.airflow-actionbar-content,
-.airflow-actionbar-selection,
-.airflow-actionbar-close,
-.airflow-toast,
-.airflow-toast-close,
-.airflow-tooltip,
-.airflow-dialog,
-.airflow-dialog-overlay,
-.airflow-dialog-header,
-.airflow-dialog-body,
-.airflow-dialog-footer,
-.airflow-dialog-close,
-.airflow-truncated-text {
-  box-sizing: border-box;
-}
-
-.airflow-icon {
+/* Large buttons render their icons at 20 px (`size=lg`); the sort icon opts out further down. */
+.airflow-button--lg .airflow-icon {
   width: var(--chakra-sizes-5);
   height: var(--chakra-sizes-5);
 }
@@ -756,28 +714,7 @@
   color: var(--chakra-colors-fg);
 }
 
-.airflow-dialog-close /* Chakra's reset is global; these roots keep their measured boxes even when a
- * consumer only loads this sheet. */
-.airflow-button,
-.airflow-badge,
-.airflow-alert,
-.airflow-actionbar-content,
-.airflow-actionbar-selection,
-.airflow-actionbar-close,
-.airflow-toast,
-.airflow-toast-close,
-.airflow-tooltip,
-.airflow-dialog,
-.airflow-dialog-overlay,
-.airflow-dialog-header,
-.airflow-dialog-body,
-.airflow-dialog-footer,
-.airflow-dialog-close,
-.airflow-truncated-text {
-  box-sizing: border-box;
-}
-
-.airflow-icon {
+.airflow-dialog-close .airflow-icon {
   width: var(--chakra-sizes-4);
   height: var(--chakra-sizes-4);
 }
@@ -904,6 +841,8 @@
   z-index: 1;
 }
 
+/* Chakra Table `size=sm`: px=2 py=2, but `TableList.tsx:74,113` overrides py to 1 on every
+ * column header. The border color comes from Chakra's preflight, not the line variant. */
 .airflow-table th {
   /* `TableList.tsx` passes paddingBlock=1 on every header, so the size-sm py=2 is overridden. */
   padding-block: var(--chakra-spacing-1);
@@ -935,6 +874,13 @@
   padding: 0;
   border: 0;
   font-weight: var(--chakra-font-weights-medium);
+}
+
+/* `TableList.tsx` renders a sort icon as `<Icon boxSize={3}>`; its inline size beats the
+ * button recipe's 16 px. */
+.airflow-table-sort .airflow-icon {
+  width: var(--chakra-sizes-3);
+  height: var(--chakra-sizes-3);
 }
 
 .airflow-table-sort:hover,
