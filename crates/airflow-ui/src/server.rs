@@ -264,6 +264,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssr_renders_the_read_only_admin_pages_with_their_titles() {
+        for (path, title, heading) in [
+            ("/configs", "Config", "0 Configs"),
+            ("/plugins", "Plugins", "Plugins"),
+            ("/providers", "Providers", "Providers"),
+            ("/jobs", "Jobs", "Jobs"),
+        ] {
+            let (status, content_type, body) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(
+                content_type.starts_with("text/html"),
+                "{path}: {content_type}"
+            );
+            assert!(
+                body.contains(&format!("<title>{title} - Airflow</title>")),
+                "{path} title: {body}"
+            );
+            assert!(
+                body.contains(r#"data-testid="data-table-header""#),
+                "{path} table header: {body}"
+            );
+            assert!(
+                body.contains(&format!(">{heading}<")),
+                "{path} heading {heading}: {body}"
+            );
+            // Without a token every data server function answers 401; the page still renders.
+            assert!(body.contains("401"), "{path}: {body}");
+        }
+    }
+
+    #[tokio::test]
     async fn ssr_renders_the_pools_page_with_its_data_shell() {
         let (status, content_type, body) = get("/pools").await;
         assert_eq!(status, StatusCode::OK);
