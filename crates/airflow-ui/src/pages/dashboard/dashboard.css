@@ -23,6 +23,31 @@ body {
 }
 
 /*
+ * TODO(FND-05): same shell-preflight stand-ins as the Pools page, scoped to this page until the
+ * shell owns them. The parity gate compares the nav's computed styles and geometry.
+ */
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
+/*
  * `Dashboard.tsx:65-70`: the page Box is `overflow=auto` and `px={{base:2, md:4}}` inside the
  * shell's 12 px main-content padding. `display:contents` is not used here because the Box is a
  * real flex child that stretches to the main column height and scrolls its 1.4k px content.
