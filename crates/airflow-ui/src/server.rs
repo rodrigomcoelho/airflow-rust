@@ -334,6 +334,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssr_renders_the_variables_page_with_its_data_shell() {
+        let (status, content_type, body) = get("/variables").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"));
+        assert!(body.contains("Variables"), "{body}");
+        assert!(
+            body.contains(r#"data-testid="data-table-header""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"class="variables-page""#), "{body}");
+        assert!(body.contains(r#"class="airflow-data-table""#), "{body}");
+        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
+        // The page title composes the instance name like `useDocumentTitleProvider`.
+        assert!(
+            body.contains("<title>Variables - Airflow</title>")
+                || body.contains("Variables - Airflow")
+        );
+        // Without a token the list server function answers 401; the page still renders its shell.
+        assert!(body.contains("401"), "{body}");
+    }
+
+    #[tokio::test]
     async fn ssr_renders_the_connections_page_with_its_data_shell() {
         let (status, content_type, body) = get("/connections").await;
         assert_eq!(status, StatusCode::OK);
@@ -411,6 +433,16 @@ mod tests {
         assert!(is_server_fn(
             &axum::http::Method::DELETE,
             "/ui/api/variables"
+        ));
+        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/variables"));
+        assert!(is_server_fn(&axum::http::Method::POST, "/ui/api/variables"));
+        assert!(is_server_fn(
+            &axum::http::Method::PATCH,
+            "/ui/api/variables"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::PATCH,
+            "/ui/api/variables/bulk"
         ));
         assert!(is_server_fn(
             &axum::http::Method::GET,
