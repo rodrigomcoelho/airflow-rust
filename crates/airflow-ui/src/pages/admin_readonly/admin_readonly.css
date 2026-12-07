@@ -1,0 +1,54 @@
+/*
+ * RT-27 page recipes: the read-only admin tables.
+ *
+ * TODO(FND-05): the shell reset does not own Chakra's full preflight yet. These are the same
+ * stand-ins the Pools page carries until it does; the parity gate compares the computed values,
+ * and Chakra skips a border unless `border-style` is solid.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
+/* Chakra Link default variant `plain`: no underline until hover. */
+.airflow-admin-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1\.5);
+  color: var(--chakra-colors-fg-info);
+}
+
+/* The inner groups sit flush; only the outer nav owns the 4 px block padding
+ * (`Nav.tsx:150-240`, VStack py=1). The shell adds it to the bottom group too. */
+.airflow-nav-group--bottom {
+  padding-block-end: 0;
+}

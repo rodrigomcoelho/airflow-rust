@@ -224,6 +224,7 @@ pub fn FilterBar(
                         {super::icons::icon(super::types::FilterIcon::Filter, Some(16))}
                         "{labels.add_filter}"
                     }
+                    if menu_open() {
                     div { class: "airflow-filter-menu", role: "menu",
                         for config in available {
                             {
@@ -247,6 +248,7 @@ pub fn FilterBar(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

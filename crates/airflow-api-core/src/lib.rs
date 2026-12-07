@@ -10,8 +10,10 @@
 //! never call the Python fallback.
 
 pub mod admin;
+pub mod config;
 pub mod dags;
 pub mod error;
+pub mod jobs;
 pub mod ui;
 
 pub use error::ApiError;
