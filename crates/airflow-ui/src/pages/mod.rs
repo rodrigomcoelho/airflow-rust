@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 use crate::Route;
 
 pub(crate) mod admin_readonly;
+pub(crate) mod connections;
 pub(crate) mod pools;
 
 #[component]
@@ -30,9 +31,10 @@ fn Placeholder() -> Element {
 pub(crate) fn PageNoParams() -> Element {
     let route = use_route::<Route>();
     // The frozen table keeps sharing this wrapper with every other parameterless route, so the
-    // ported pages are selected here (RT-26 and RT-27).
+    // ported pages are selected here (RT-24, RT-26 and RT-27).
     match route {
         Route::Pools {} => rsx! { pools::PoolsPage {} },
+        Route::Connections {} => rsx! { connections::ConnectionsPage {} },
         Route::Configs {} => rsx! { admin_readonly::ConfigsPage {} },
         Route::Plugins {} => rsx! { admin_readonly::PluginsPage {} },
         Route::Providers {} => rsx! { admin_readonly::ProvidersPage {} },

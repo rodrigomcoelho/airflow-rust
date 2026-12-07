@@ -317,6 +317,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssr_renders_the_connections_page_with_its_data_shell() {
+        let (status, content_type, body) = get("/connections").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"));
+        assert!(body.contains("Connections"), "{body}");
+        assert!(
+            body.contains(r#"data-testid="data-table-header""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"class="connections-page""#), "{body}");
+        assert!(body.contains(r#"data-testid="table-list""#), "{body}");
+        assert!(body.contains(r#"data-testid="search-dags""#), "{body}");
+        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
+        assert!(
+            body.contains("<title>Connections - Airflow</title>")
+                || body.contains("Connections - Airflow")
+        );
+        // Without a token both server functions answer 401; the page still renders its shell.
+        assert!(body.contains("401"), "{body}");
+    }
+
+    #[tokio::test]
     async fn unknown_server_functions_are_not_registered() {
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/health"));
         assert!(!is_server_fn(&axum::http::Method::GET, "/ui/api/nope"));
@@ -349,6 +371,34 @@ mod tests {
         assert!(is_server_fn(
             &axum::http::Method::DELETE,
             "/ui/api/variables"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::GET,
+            "/ui/api/connections"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::POST,
+            "/ui/api/connections"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::PATCH,
+            "/ui/api/connections"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::DELETE,
+            "/ui/api/connections"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::GET,
+            "/ui/api/connections/hook_meta"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::POST,
+            "/ui/api/connections/test"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::POST,
+            "/ui/api/connections/bulk_delete"
         ));
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/config"));
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/shell"));

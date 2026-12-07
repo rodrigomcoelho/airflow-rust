@@ -302,15 +302,13 @@ pub fn DataTable(
         &BTreeMap::new(),
     );
     let mut visibility = use_signal(|| initial_visibility);
+    let mut columns_menu_open = use_signal(|| false);
     let mut expanded = use_signal(|| {
         initially_expanded
             .iter()
             .cloned()
             .collect::<BTreeSet<String>>()
     });
-    // The React columns menu mounts its content lazily; a closed `details` would still expose
-    // every `column-toggle-*` node to the DOM/style snapshot.
-    let mut columns_open = use_signal(|| false);
 
     let effect_model = model_name.clone();
     let effect_columns = columns.clone();
@@ -423,6 +421,8 @@ pub fn DataTable(
         let header = column.header.clone();
         if !column.sortable {
             header_cells.push(rsx! {
+                // The React `Table.ColumnHeader` has no test id; adding one here would create a
+                // selector in the Rust capture that the parity gate cannot pair with React.
                 th {
                     class: "airflow-table-header-cell",
                     scope: "col",
@@ -501,7 +501,7 @@ pub fn DataTable(
             let mut cells: Vec<Element> = Vec::new();
             if selectable {
                 cells.push(rsx! {
-                    td { class: "airflow-table-select",
+                    td { class: "airflow-table-select", "data-testid": "table-cell-select",
                         span { class: "airflow-skeleton", "data-testid": "skeleton", style: "height:16px;width:10px" }
                     }
                 });
@@ -539,7 +539,7 @@ pub fn DataTable(
                 let selected_for_row = selected.clone();
                 let aria_label = format!("{} {}", labels.select_row, row.id);
                 cells.push(rsx! {
-                    td { class: "airflow-table-select",
+                    td { class: "airflow-table-select", "data-testid": "table-cell-select",
                         {table_checkbox(
                             selected.contains(&row.id),
                             false,
@@ -724,20 +724,21 @@ pub fn DataTable(
                                 {presentation}
                             }
                             if render_columns_menu {
-                                details {
-                                    class: "airflow-menu-root",
-                                    open: columns_open(),
-                                    summary {
+                                // A controlled popover: the React Menu content is not mounted
+                                // while closed, so hiding it here keeps the DOM and the body
+                                // text identical (and avoids duplicate header labels).
+                                div { class: "airflow-menu-root",
+                                    button {
+                                        r#type: "button",
                                         class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button",
                                         aria_label: labels.filter_columns.clone(),
+                                        aria_haspopup: "true",
+                                        aria_expanded: columns_menu_open(),
                                         title: labels.filter_columns.clone(),
-                                        onclick: move |event| {
-                                            event.prevent_default();
-                                            columns_open.set(!columns_open());
-                                        },
-                                        {lu_columns3(Some(16))}
+                                        onclick: move |_| columns_menu_open.toggle(),
+                                        {lu_columns3(Some(14))}
                                     }
-                                    if columns_open() {
+                                    if columns_menu_open() {
                                         div {
                                             class: "airflow-menu-content",
                                             role: "group",
@@ -943,15 +944,16 @@ fn column_menu_item(
     aria_label: String,
     on_toggle: EventHandler<(String, bool)>,
 ) -> Element {
-    let test_id = format!("column-toggle-{column_id}");
     let column_id = column_id.to_string();
     let class = if disabled {
         "airflow-checkbox airflow-menu-item airflow-checkbox--disabled"
     } else {
         "airflow-checkbox airflow-menu-item"
     };
+    // The React `FilterMenuButton` items have no test id; one here would only exist in the Rust
+    // capture and break the parity selector pairing.
     rsx! {
-        label { class, "data-testid": test_id,
+        label { class,
             input {
                 r#type: "checkbox",
                 class: "airflow-checkbox-input",
@@ -1058,3 +1060,31 @@ fn persist_column_visibility(model_name: &str, visibility: &BTreeMap<String, boo
 
 #[cfg(not(target_arch = "wasm32"))]
 fn persist_column_visibility(_model_name: &str, _visibility: &BTreeMap<String, bool>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn ItemProbe() -> Element {
+        column_menu_item(
+            "owner",
+            rsx! { "Owner" },
+            true,
+            false,
+            "Filter table columns owner".to_string(),
+            EventHandler::new(|_| {}),
+        )
+    }
+
+    #[test]
+    fn a_column_menu_item_renders_its_label_and_state() {
+        let html = dioxus_ssr::render_element(rsx! { ItemProbe {} });
+        assert!(html.contains("Owner"), "{html}");
+        assert!(
+            html.contains(r#"aria-label="Filter table columns owner""#),
+            "{html}"
+        );
+        assert!(html.contains("checked"), "{html}");
+    }
+}

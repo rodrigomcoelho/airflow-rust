@@ -151,6 +151,13 @@ pub struct JobCollection {
     pub total_entries: i64,
 }
 
+/// `ConnectionTestResponse` (`datamodels/connections.py:133-137`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionTestResponse {
+    pub status: bool,
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
