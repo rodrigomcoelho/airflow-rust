@@ -102,7 +102,7 @@ pub(crate) fn CreateAssetEventButton(asset: AssetResponse) -> Element {
     rsx! {
         button {
             r#type: "button",
-            class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button assets-event-button",
+            class: "airflow-button airflow-button--ghost airflow-button--sm airflow-icon-button assets-event-button",
             aria_label: label.clone(),
             title: label.clone(),
             onclick: move |_| open.set(true),
