@@ -612,4 +612,14 @@ mod tests {
         assert!(html.contains(">Triggerer<"), "{html}");
         assert!(html.contains(">Dag Processor<"), "{html}");
     }
+
+    #[test]
+    fn the_unit_owns_only_the_root_family() {
+        assert!(OWNED_PREFIXES.is_empty());
+        assert_eq!(OWNED_ROUTES, &["/", "/home"]);
+        assert!(crate::route_ownership::owned("/"));
+        assert!(crate::route_ownership::owned("/home"));
+        assert!(!crate::route_ownership::owned("/home/canary"));
+        assert!(!crate::route_ownership::owned("/homepage"));
+    }
 }
