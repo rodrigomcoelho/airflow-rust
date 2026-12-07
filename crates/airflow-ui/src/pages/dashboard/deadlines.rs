@@ -95,7 +95,7 @@ fn DeadlineSection(
                 div { class: "dashboard-deadline-header",
                     h3 { class: "dashboard-deadline-title", "{title}" }
                 }
-                hr { class: "dashboard-separator" }
+                hr { class: "dashboard-separator dashboard-separator--flush" }
                 if loading {
                     div { class: "dashboard-deadline-skeletons", "data-testid": "deadline-section-skeleton",
                         div { class: "dashboard-deadline-skeleton dashboard-deadline-skeleton--wide" }
@@ -111,7 +111,7 @@ fn DeadlineSection(
                     }
                 }
                 if has_more {
-                    hr { class: "dashboard-separator" }
+                    hr { class: "dashboard-separator dashboard-separator--flush" }
                     div { class: "dashboard-deadline-more",
                         a { href: "{show_more_to}", "{show_more_label}" }
                     }

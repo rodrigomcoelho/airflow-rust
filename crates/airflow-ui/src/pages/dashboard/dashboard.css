@@ -541,6 +541,12 @@ body {
   border-block-start: 1px solid var(--chakra-colors-border);
 }
 
+/* `DeadlineSection.tsx` renders plain `Separator`s (no margin); the 12 px margin of
+ * `.dashboard-separator` belongs to the historical-metrics cards (`Separator my={3}`). */
+.dashboard-separator--flush {
+  margin-block: 0;
+}
+
 .dashboard-metric-stack {
   display: flex;
   flex-direction: column;
