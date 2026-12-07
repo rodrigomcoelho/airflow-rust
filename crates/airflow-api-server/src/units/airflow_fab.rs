@@ -248,7 +248,7 @@ pub async fn handle_ui_token(req: Request) -> Response {
         ),
         Err(err) => json(
             StatusCode::INTERNAL_SERVER_ERROR,
-            crate::error::body(&err.message()),
+            crate::error::body(err.message()),
         ),
     }
 }
@@ -261,7 +261,10 @@ mod tests {
     fn next_must_be_a_same_host_path() {
         assert!(safe_next("/ui/dags?x=1", None));
         assert!(safe_next("http://localhost:8080/", Some("localhost:8080")));
-        assert!(safe_next("https://localhost:8080/ui", Some("localhost:8080")));
+        assert!(safe_next(
+            "https://localhost:8080/ui",
+            Some("localhost:8080")
+        ));
         assert!(!safe_next("http://localhost:8081/", Some("localhost:8080")));
         assert!(!safe_next("http://evil.example/", Some("localhost:8080")));
         assert!(!safe_next("javascript:alert(1)", Some("localhost:8080")));

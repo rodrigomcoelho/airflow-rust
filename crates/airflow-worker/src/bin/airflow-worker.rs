@@ -165,17 +165,14 @@ fn consume(url: &str, queue: &str, slot: usize) {
             }
         };
         loop {
-            let popped: Option<(String, String)> = match redis::cmd("BRPOP")
-                .arg(queue)
-                .arg(1)
-                .query(&mut connection)
-            {
-                Ok(popped) => popped,
-                Err(err) => {
-                    eprintln!("airflow-worker: slot {slot} lost the broker: {err}");
-                    break;
-                }
-            };
+            let popped: Option<(String, String)> =
+                match redis::cmd("BRPOP").arg(queue).arg(1).query(&mut connection) {
+                    Ok(popped) => popped,
+                    Err(err) => {
+                        eprintln!("airflow-worker: slot {slot} lost the broker: {err}");
+                        break;
+                    }
+                };
             let Some((_, raw)) = popped else {
                 continue;
             };

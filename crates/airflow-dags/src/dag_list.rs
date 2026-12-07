@@ -45,9 +45,8 @@ pub(crate) fn configured_secret(value: Option<&str>) -> Option<String> {
 
 /// The `[api] secret_key`; an unconfigured value is the route's own error, never an empty key.
 pub fn signing_secret() -> Result<String, sqlx::Error> {
-    configured_secret(airflow_config::get("api", "secret_key").as_deref()).ok_or_else(|| {
-        sqlx::Error::Protocol("the [api] secret_key is not configured".to_string())
-    })
+    configured_secret(airflow_config::get("api", "secret_key").as_deref())
+        .ok_or_else(|| sqlx::Error::Protocol("the [api] secret_key is not configured".to_string()))
 }
 
 #[derive(Debug, Clone, Serialize)]

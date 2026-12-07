@@ -7,7 +7,7 @@
 use dioxus::prelude::*;
 
 use airflow_ui_api::dto::dashboard::{Deadline, DeadlineCollection};
-use airflow_ui_kit::components::Time;
+use airflow_ui_kit::components::{Time, TruncatedText};
 
 use crate::shell::context::use_shell;
 use crate::shell::icons::fi_clock;
@@ -95,7 +95,7 @@ fn DeadlineSection(
                 div { class: "dashboard-deadline-header",
                     h3 { class: "dashboard-deadline-title", "{title}" }
                 }
-                hr { class: "dashboard-separator" }
+                hr { class: "dashboard-separator dashboard-separator--flush" }
                 if loading {
                     div { class: "dashboard-deadline-skeletons", "data-testid": "deadline-section-skeleton",
                         div { class: "dashboard-deadline-skeleton dashboard-deadline-skeleton--wide" }
@@ -111,7 +111,7 @@ fn DeadlineSection(
                     }
                 }
                 if has_more {
-                    hr { class: "dashboard-separator" }
+                    hr { class: "dashboard-separator dashboard-separator--flush" }
                     div { class: "dashboard-deadline-more",
                         a { href: "{show_more_to}", "{show_more_label}" }
                     }
@@ -127,11 +127,13 @@ fn DeadlineItem(deadline: Deadline) -> Element {
     rsx! {
         div { class: "dashboard-deadline-item",
             div { class: "dashboard-deadline-links",
+                // `DeadlineItem.tsx` wraps both links in `TruncatedText` (`Text` → `p`), which is
+                // also what separates them into their own innerText paragraphs.
                 a { class: "dashboard-deadline-dag", href: "/dags/{deadline.dag_id}",
-                    "{deadline.dag_id}"
+                    TruncatedText { text: deadline.dag_id.clone() }
                 }
                 a { class: "dashboard-deadline-run", href: "/dags/{deadline.dag_id}/runs/{deadline.dag_run_id}",
-                    "{deadline.dag_run_id}"
+                    TruncatedText { text: deadline.dag_run_id.clone() }
                 }
             }
             div { class: "dashboard-deadline-time",

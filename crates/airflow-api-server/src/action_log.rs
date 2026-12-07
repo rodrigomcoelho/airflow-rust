@@ -271,12 +271,9 @@ fn redact(value: &Value, name: &str, depth: usize) -> Value {
                 .map(|(key, sub)| (key.clone(), redact(sub, key, depth + 1)))
                 .collect(),
         ),
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|sub| redact(sub, "", depth + 1))
-                .collect(),
-        ),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|sub| redact(sub, "", depth + 1)).collect())
+        }
         other => other.clone(),
     }
 }
@@ -329,9 +326,9 @@ fn mask_connection_fields(map: &Map<String, Value>) -> Map<String, Value> {
                             .map(|key| (key.clone(), Value::String(MASK.to_string())))
                             .collect(),
                     ),
-                    Some(Ok(_)) => {
-                        Value::String("Expected JSON object in `extra` field, got non-dict JSON".into())
-                    }
+                    Some(Ok(_)) => Value::String(
+                        "Expected JSON object in `extra` field, got non-dict JSON".into(),
+                    ),
                     _ => Value::String("Encountered non-JSON in `extra` field".into()),
                 };
                 return (key.clone(), masked);
@@ -488,6 +485,16 @@ pub async fn record(action: Action<'_>, user_id: Option<&str>) {
     .map_err(|err| eprintln!("airflow: audit log failed: {err}"));
 }
 
+/// FAB's `get_display_name`: `"{first_name} {last_name}"`, the `triggering_user_name` of a
+/// backfill (`providers/fab/.../models/__init__.py:365-367`).
+pub async fn user_display_name(user_id: Option<&str>) -> Option<String> {
+    let pool = airflow_db::pool().await?;
+    owner(pool, user_id)
+        .await
+        .ok()
+        .and_then(|(_, display)| display)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,10 +524,14 @@ mod tests {
         .expect("body");
         let (extra, _) = masked_extra("post_connection", "", &HashMap::new(), Some(&body));
         assert_eq!(extra["password"], Value::String(MASK.into()));
-        assert_eq!(extra["extra"], serde_json::json!({"a": MASK, "api_key": MASK}));
+        assert_eq!(
+            extra["extra"],
+            serde_json::json!({"a": MASK, "api_key": MASK})
+        );
         assert_eq!(extra["conn_type"], Value::String("http".into()));
 
-        let body = parse_body(br#"{"key":"k","value":"hunter2","description":"kept"}"#).expect("body");
+        let body =
+            parse_body(br#"{"key":"k","value":"hunter2","description":"kept"}"#).expect("body");
         let (extra, _) = masked_extra("post_variable", "", &HashMap::new(), Some(&body));
         assert_eq!(extra["value"], Value::String(MASK.into()));
         assert_eq!(extra["description"], Value::String("kept".into()));
@@ -534,11 +545,4 @@ mod tests {
         assert_eq!(extra["conf"], serde_json::json!({"api_token": MASK}));
         assert_eq!(extra["note"], Value::String("n".into()));
     }
-}
-
-/// FAB's `get_display_name`: `"{first_name} {last_name}"`, the `triggering_user_name` of a
-/// backfill (`providers/fab/.../models/__init__.py:365-367`).
-pub async fn user_display_name(user_id: Option<&str>) -> Option<String> {
-    let pool = airflow_db::pool().await?;
-    owner(pool, user_id).await.ok().and_then(|(_, display)| display)
 }

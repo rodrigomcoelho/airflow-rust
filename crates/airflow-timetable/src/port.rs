@@ -119,7 +119,10 @@ impl CronSchedule {
     }
 
     /// `make_aware` of a wall-clock reading in this schedule's timezone.
-    pub fn localize_partition(&self, naive: NaiveDateTime) -> Result<DateTime<Utc>, TimetableError> {
+    pub fn localize_partition(
+        &self,
+        naive: NaiveDateTime,
+    ) -> Result<DateTime<Utc>, TimetableError> {
         self.tz.make_aware(naive)
     }
 
@@ -512,11 +515,8 @@ impl Timetable {
         let now = Utc::now();
         let mut infos = Vec::new();
         let mut last: Option<RunInfo> = None;
-        loop {
-            let Some(info) = self.next_run_info(last.as_ref(), now, &restriction)? else {
-                break;
-            };
-            last = Some(info.clone());
+        while let Some(info) = self.next_run_info(last.as_ref(), now, &restriction)? {
+            last = Some(info);
             infos.push(info);
         }
         Ok(infos)

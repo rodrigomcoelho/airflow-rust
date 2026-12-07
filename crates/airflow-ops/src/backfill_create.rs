@@ -187,9 +187,7 @@ fn dag_object(dag: &Dag) -> Result<&Map<String, Value>, BackfillError> {
         .ok_or(BackfillError::Unsupported)
 }
 
-fn timetable(
-    dag: &Dag,
-) -> Result<airflow_timetable::Timetable, BackfillError> {
+fn timetable(dag: &Dag) -> Result<airflow_timetable::Timetable, BackfillError> {
     let dag = dag_object(dag)?;
     let serialized = dag.get("timetable").ok_or(BackfillError::Unsupported)?;
     airflow_timetable::from_serialized(serialized).map_err(|_| BackfillError::Unsupported)
@@ -331,7 +329,8 @@ async fn insert_run(
     user_name: &str,
 ) -> Result<i32, sqlx::Error> {
     let run_id = run_id(info);
-    let carrier = json!({"__var": {"traceparent": carrier()["traceparent"].clone()}, "__type": "dict"});
+    let carrier =
+        json!({"__var": {"traceparent": carrier()["traceparent"].clone()}, "__type": "dict"});
     sqlx::query_scalar(
         r#"
         insert into dag_run (
@@ -442,16 +441,9 @@ pub async fn create(body: &CreateBody, user_name: &str) -> Result<String, Backfi
             .map_err(internal)?;
         if state.is_some() {
             let reason = no_create_reason(state.as_deref());
-            insert_association(
-                &mut tx,
-                backfill_id,
-                None,
-                info,
-                sort_ordinal,
-                Some(reason),
-            )
-            .await
-            .map_err(internal)?;
+            insert_association(&mut tx, backfill_id, None, info, sort_ordinal, Some(reason))
+                .await
+                .map_err(internal)?;
             continue;
         }
         let run_pk = insert_run(&mut tx, &dag, body, info, backfill_id, user_name)
@@ -466,9 +458,7 @@ pub async fn create(body: &CreateBody, user_name: &str) -> Result<String, Backfi
             &body.dag_id,
             &run_id(info),
             &dag.dag_version_id,
-            dag.data
-                .get("dag")
-                .ok_or(BackfillError::Unsupported)?,
+            dag.data.get("dag").ok_or(BackfillError::Unsupported)?,
             Some(info.logical_date),
             &carrier,
         )
@@ -570,7 +560,6 @@ fn python_iso_z(value: &DateTime<Utc>) -> String {
     let base = value.to_rfc3339_opts(SecondsFormat::Micros, true);
     base.replace(".000000Z", "Z")
 }
-
 
 #[cfg(test)]
 mod tests {
