@@ -1,0 +1,1355 @@
+//! The left panel: view toggles, grid filters, the grid/graph widgets and the gantt slot.
+//!
+//! Ports `PanelButtons.tsx`, `GridFilters.tsx`, the grid half of `DetailsLayout.tsx:302-403` and
+//! `Graph/Graph.tsx` from Apache Airflow 3.4.0. The widgets themselves are the FND-10/FND-11
+//! crates; this module owns their data fetching, the view switch and the panel chrome.
+//!
+//! SSR timing follows ADR-119: the grid loads only in the wasm build (its first fetch is disabled
+//! on the server), while the graph renders when a structure is passed in. The gallery and the
+//! SSR tests build a static grid instead of going through the network.
+//!
+//! Gantt: the FND-12 timeline is mounted from the Grid structure and the per-task summary span;
+//! the task summary has no per-try timestamps, so scheduled/queued and multiple-try segments are a
+//! documented gap until the `/ui/gantt` endpoint lands.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use airflow_ui_api::QueryKey;
+use airflow_ui_api::dto::grid::{GridNode, GridRun, GridTISummaries};
+use airflow_ui_kit::TaskState;
+use airflow_ui_kit::{
+    DateRangeValue, FilterBar, FilterBarLabels, FilterConfig, FilterOption, FilterValue,
+    FilterValues,
+};
+use airflow_ui_widgets::gantt::{
+    GANTT_CSS, GanttData, GanttDataItem, GanttGridSummary, GanttScroll, GanttTask, GanttTimeline,
+    GanttTry,
+};
+use airflow_ui_widgets::graph::{
+    Direction, GRAPH_CSS, GraphStructure, GraphView, LayoutOptions, compute_layout,
+};
+use airflow_ui_widgets::grid::{
+    GRID_CSS, Grid, GridNavigation, GridSelection, VersionIndicatorMode, compute_pagination_state,
+    flatten_nodes,
+};
+use dioxus::prelude::*;
+
+use crate::data::config::use_config;
+use crate::data::detail;
+use crate::data::error::QueryError;
+use crate::data::grid;
+use crate::data::hooks::{QueryOptions, use_query};
+use crate::data::refresh::{AutoRefresh, RefetchInterval};
+
+use super::model::{DagView, effective_limit, width_based_config};
+use super::query::DetailFilters;
+
+/// `true` only in the wasm build; the grid's first paint is the shell, not its columns (ADR-119).
+const CLIENT: bool = cfg!(all(feature = "web", target_arch = "wasm32"));
+
+/// Every string the panel chrome shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelLabels {
+    pub show_grid: String,
+    pub show_gantt: String,
+    pub show_graph: String,
+    pub options: String,
+    pub number_of_runs: String,
+    pub expand_all: String,
+    pub collapse_all: String,
+    pub version_indicator: String,
+    pub version_options: Vec<(String, String)>,
+    pub all_dependencies: String,
+    pub graph_direction: String,
+    pub direction_options: Vec<(String, String)>,
+    pub task_filter: String,
+    pub active_filter: String,
+    pub click_task: String,
+    pub selected_task: String,
+    pub direction: String,
+    pub upstream: String,
+    pub downstream: String,
+    pub both: String,
+    pub depth: String,
+    pub mode: String,
+    pub static_mode: String,
+    pub traverse_mode: String,
+    pub clear_filter: String,
+    pub no_graph_data: String,
+    pub run_id_filter: String,
+    pub state_filter: String,
+    pub run_type_filter: String,
+    pub triggering_user_filter: String,
+    pub run_after_filter: String,
+    pub start_date_filter: String,
+    pub end_date_filter: String,
+    pub close: String,
+}
+
+/// The grid/graph/gantt panel and its chrome.
+#[component]
+pub fn DetailMainPanel(
+    dag_id: String,
+    #[props(default)] run_id: Option<String>,
+    #[props(default)] group_id: Option<String>,
+    #[props(default)] task_id: Option<String>,
+    #[props(default = "-1".to_string())] map_index: String,
+    view: DagView,
+    limit: usize,
+    offset: usize,
+    filters: DetailFilters,
+    search_params: String,
+    version: VersionIndicatorMode,
+    #[props(default)] open_group_ids: Vec<String>,
+    #[props(default)] graph: Option<GraphStructure>,
+    #[props(default)] all_dependencies: bool,
+    #[props(default)] direction: Direction,
+    language: String,
+    timezone: String,
+    labels: PanelLabels,
+    filter_labels: FilterBarLabels,
+    run_state_options: Vec<(String, String)>,
+    run_type_options: Vec<(String, String)>,
+    route_path: String,
+    on_view_change: EventHandler<DagView>,
+    on_limit_change: EventHandler<usize>,
+    on_offset_change: EventHandler<usize>,
+    on_jump_latest: EventHandler<()>,
+    on_filters_change: EventHandler<DetailFilters>,
+    on_version_change: EventHandler<VersionIndicatorMode>,
+    on_open_groups_change: EventHandler<Vec<String>>,
+    on_all_dependencies_change: EventHandler<bool>,
+    on_direction_change: EventHandler<Direction>,
+    on_select: EventHandler<GridSelection>,
+    on_navigate: EventHandler<String>,
+    on_graph_select: EventHandler<(String, bool)>,
+) -> Element {
+    let mut width = use_signal(|| 1_000.0_f64);
+    let responsive = view == DagView::Gantt;
+    let effective = effective_limit(limit, width(), responsive);
+    let options = width_based_config(width(), responsive).options;
+    let mut stream_open = use_signal(|| false);
+    let mut options_open = use_signal(|| false);
+    let structure_query = grid_structure_query(&filters, effective);
+    let structure_key = detail::grid_structure_key(&structure_query);
+    let structure_for_fetch = structure_query.clone();
+    let dag_for_structure = dag_id.clone();
+    let structure = use_query(
+        structure_key,
+        move || {
+            let dag_id = dag_for_structure.clone();
+            let query = structure_for_fetch.clone();
+            async move {
+                grid::grid_structure(dag_id, query)
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        QueryOptions {
+            placeholder_data: true,
+            enabled: CLIENT,
+            ..QueryOptions::default()
+        },
+    )?;
+    let structure_nodes = structure.data.clone().unwrap_or_default();
+    let groups = grid_group_ids(&structure_nodes);
+    let mode = navigation_mode(run_id.as_deref(), task_id.as_deref());
+    rsx! {
+        style { dangerous_inner_html: "{GRID_CSS}\n{GRAPH_CSS}\n{GANTT_CSS}" }
+        div { class: "detail-panel",
+            div {
+                class: "detail-panel__buttons",
+                onmounted: move |event: Event<MountedData>| {
+                    let mounted = event.data();
+                    spawn(async move {
+                        if let Ok(rect) = mounted.get_client_rect().await {
+                            width.set(rect.size.width);
+                        }
+                    });
+                },
+                div { class: "detail-panel__left",
+                    div { class: "detail-toggle-group", role: "group",
+                        button {
+                            r#type: "button",
+                            class: if view == DagView::Grid { "detail-toggle detail-toggle--active" } else { "detail-toggle" },
+                            title: labels.show_grid.clone(),
+                            "aria-label": labels.show_grid.clone(),
+                            "aria-pressed": view == DagView::Grid,
+                            "data-testid": "grid-view-button",
+                            onclick: move |_| on_view_change.call(DagView::Grid),
+                            {grid_icon()}
+                        }
+                        if run_id.is_some() {
+                            button {
+                                r#type: "button",
+                                class: if view == DagView::Gantt { "detail-toggle detail-toggle--active" } else { "detail-toggle" },
+                                title: labels.show_gantt.clone(),
+                                "aria-label": labels.show_gantt.clone(),
+                                "aria-pressed": view == DagView::Gantt,
+                                "data-testid": "gantt-view-button",
+                                onclick: move |_| on_view_change.call(DagView::Gantt),
+                                {gantt_icon()}
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            class: if view == DagView::Graph { "detail-toggle detail-toggle--active" } else { "detail-toggle" },
+                            title: labels.show_graph.clone(),
+                            "aria-label": labels.show_graph.clone(),
+                            "aria-pressed": view == DagView::Graph,
+                            "data-testid": "graph-view-button",
+                            onclick: move |_| on_view_change.call(DagView::Graph),
+                            {graph_icon()}
+                        }
+                    }
+                }
+                div { class: "detail-panel__right",
+                    if !groups.is_empty() {
+                        {
+                            let groups = groups.clone();
+                            let expanded = groups.iter().filter(|id| open_group_ids.contains(id)).count();
+                            let all_open = expanded == groups.len();
+                            let none_open = expanded == 0;
+                            rsx! {
+                                div { class: "detail-toggle-group",
+                                    button {
+                                        r#type: "button",
+                                        class: "detail-toggle",
+                                        title: labels.expand_all.clone(),
+                                        "aria-label": labels.expand_all.clone(),
+                                        disabled: all_open,
+                                        onclick: {
+                                            let groups = groups.clone();
+                                            move |_| on_open_groups_change.call(groups.clone())
+                                        },
+                                        {expand_icon(false)}
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "detail-toggle",
+                                        title: labels.collapse_all.clone(),
+                                        "aria-label": labels.collapse_all.clone(),
+                                        disabled: none_open,
+                                        onclick: move |_| on_open_groups_change.call(Vec::new()),
+                                        {expand_icon(true)}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if filters.upstream || filters.downstream { "detail-toggle detail-toggle--active" } else { "detail-toggle" },
+                        title: labels.task_filter.clone(),
+                        "aria-label": labels.task_filter.clone(),
+                        "aria-haspopup": "dialog",
+                        "aria-expanded": stream_open(),
+                        "data-testid": "task-stream-filter",
+                        onclick: move |_| stream_open.toggle(),
+                        {filter_icon()}
+                    }
+                    button {
+                        r#type: "button",
+                        class: "detail-toggle",
+                        title: labels.options.clone(),
+                        "aria-label": labels.options.clone(),
+                        "aria-haspopup": "dialog",
+                        "aria-expanded": options_open(),
+                        "data-testid": "panel-options",
+                        onclick: move |_| options_open.toggle(),
+                        {settings_icon()}
+                    }
+                }
+                if stream_open() {
+                    TaskStreamPopover {
+                        task_id: task_id.clone(),
+                        filters: filters.clone(),
+                        labels: labels.clone(),
+                        on_change: move |filters| on_filters_change.call(filters),
+                        on_close: move |_| stream_open.set(false),
+                    }
+                }
+                if options_open() {
+                    OptionsPopover {
+                        view,
+                        limit: effective,
+                        options,
+                        version,
+                        all_dependencies,
+                        direction,
+                        labels: labels.clone(),
+                        on_limit_change,
+                        on_version_change,
+                        on_all_dependencies_change,
+                        on_direction_change,
+                        on_close: move |_| options_open.set(false),
+                    }
+                }
+            }
+            if view != DagView::Graph {
+                div { class: "detail-panel__filters",
+                    FilterBar {
+                        configs: filter_configs(&labels, &run_state_options, &run_type_options, view == DagView::Gantt),
+                        initial_values: filter_values(&filters, view == DagView::Gantt),
+                        show_preset_filters: false,
+                        timezone: timezone.clone(),
+                        labels: filter_labels.clone(),
+                        advanced_search: vec![
+                            (QueryKey::RunIdPattern, filters.run_id_advanced),
+                            (QueryKey::TriggeringUserNamePattern, filters.triggering_user_advanced),
+                        ],
+                        on_filters_change: {
+                            let current = filters.clone();
+                            move |values| {
+                                let mut next = current.clone();
+                                apply_filter_values(&mut next, &values);
+                                on_filters_change.call(next);
+                            }
+                        },
+                        on_advanced_search_change: {
+                            let current = filters.clone();
+                            move |(key, enabled): (QueryKey, bool)| {
+                                let mut next = current.clone();
+                                if key == QueryKey::RunIdPattern {
+                                    next.run_id_advanced = enabled;
+                                } else if key == QueryKey::TriggeringUserNamePattern {
+                                    next.triggering_user_advanced = enabled;
+                                }
+                                on_filters_change.call(next);
+                            }
+                        },
+                    }
+                }
+            }
+            div { class: "detail-panel__body",
+                match view {
+                    DagView::Graph => rsx! {
+                        GraphPanel {
+                            structure: graph,
+                            direction,
+                            open_group_ids: open_group_ids.clone(),
+                            selected_task_id: task_id.clone(),
+                            selected_group_id: group_id.clone(),
+                            no_data: labels.no_graph_data.clone(),
+                            on_select: move |(id, is_group)| on_graph_select.call((id, is_group)),
+                            on_open_groups: move |groups| on_open_groups_change.call(groups),
+                        }
+                    },
+                    DagView::Gantt if run_id.is_some() => rsx! {
+                        div { class: "detail-panel__shared-scroll",
+                            div { class: "detail-panel__gantt-row",
+                                GridPanel {
+                                    dag_id: dag_id.clone(),
+                                    run_id: run_id.clone(),
+                                    group_id: group_id.clone(),
+                                    task_id: task_id.clone(),
+                                    map_index,
+                                    limit: effective,
+                                    offset,
+                                    filters: filters.clone(),
+                                    search_params: search_params.clone(),
+                                    version,
+                                    open_group_ids: open_group_ids.clone(),
+                                    structure: structure_nodes.clone(),
+                                    navigation_mode: mode,
+                                    language: language.clone(),
+                                    timezone: timezone.clone(),
+                                    show_gantt: true,
+                                    on_offset_change,
+                                    on_jump_latest,
+                                    on_open_groups_change,
+                                    on_select,
+                                    on_navigate,
+                                }
+                                GanttPanel {
+                                    dag_id,
+                                    run_id: run_id.clone().unwrap_or_default(),
+                                    structure: structure_nodes,
+                                    open_group_ids,
+                                    selected_task_id: task_id,
+                                    selected_group_id: group_id,
+                                    timezone,
+                                    language,
+                                    search: search_params,
+                                    no_data: labels.no_graph_data.clone(),
+                                    on_navigate,
+                                }
+                            }
+                        }
+                    },
+                    _ => rsx! {
+                        GridPanel {
+                            dag_id,
+                            run_id,
+                            group_id,
+                            task_id,
+                            map_index,
+                            limit: effective,
+                            offset,
+                            filters: filters.clone(),
+                            search_params,
+                            version,
+                            open_group_ids,
+                            structure: structure_nodes,
+                            language,
+                            timezone,
+                            on_offset_change,
+                            on_jump_latest,
+                            on_open_groups_change,
+                            on_select,
+                            on_navigate,
+                            navigation_mode: mode,
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn grid_group_ids(structure: &[GridNode]) -> Vec<String> {
+    fn walk(nodes: &[GridNode], out: &mut Vec<String>) {
+        for node in nodes {
+            if let Some(children) = &node.children {
+                out.push(node.id.clone());
+                walk(children, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(structure, &mut out);
+    out
+}
+
+fn navigation_mode(
+    run_id: Option<&str>,
+    task_id: Option<&str>,
+) -> airflow_ui_widgets::grid::NavigationMode {
+    match (run_id.is_some(), task_id.is_some()) {
+        (true, true) => airflow_ui_widgets::grid::NavigationMode::TaskInstance,
+        (true, false) => airflow_ui_widgets::grid::NavigationMode::Run,
+        (false, true) => airflow_ui_widgets::grid::NavigationMode::Task,
+        (false, false) => airflow_ui_widgets::grid::NavigationMode::TaskInstance,
+    }
+}
+
+/// The filter configs `GridFilters.tsx:19-31` builds, with the labels and states translated.
+fn filter_configs(
+    labels: &PanelLabels,
+    run_states: &[(String, String)],
+    run_types: &[(String, String)],
+    gantt: bool,
+) -> Vec<FilterConfig> {
+    let options = |items: &[(String, String)]| {
+        items
+            .iter()
+            .map(|(value, label)| FilterOption::new(label.clone(), value.clone()))
+            .collect()
+    };
+    let mut configs = vec![
+        FilterConfig::advanced_text(QueryKey::RunIdPattern, labels.run_id_filter.clone())
+            .without_hotkey(),
+        FilterConfig::select(
+            QueryKey::State,
+            labels.state_filter.clone(),
+            options(run_states),
+        ),
+        FilterConfig::select(
+            QueryKey::RunType,
+            labels.run_type_filter.clone(),
+            options(run_types),
+        ),
+        FilterConfig::advanced_text(
+            QueryKey::TriggeringUserNamePattern,
+            labels.triggering_user_filter.clone(),
+        )
+        .without_hotkey(),
+        FilterConfig::date_range(
+            QueryKey::RunAfterRange,
+            labels.run_after_filter.clone(),
+            QueryKey::RunAfterGte,
+            QueryKey::RunAfterLte,
+        ),
+    ];
+    if gantt {
+        configs.push(FilterConfig::date_range(
+            QueryKey::StartDateRange,
+            labels.start_date_filter.clone(),
+            QueryKey::StartDateGte,
+            QueryKey::StartDateLte,
+        ));
+        configs.push(FilterConfig::date_range(
+            QueryKey::EndDateRange,
+            labels.end_date_filter.clone(),
+            QueryKey::EndDateGte,
+            QueryKey::EndDateLte,
+        ));
+    }
+    configs
+}
+
+fn filter_values(filters: &DetailFilters, gantt: bool) -> FilterValues {
+    let mut values = Vec::new();
+    let text = |value: &Option<String>| value.clone().map(FilterValue::Text);
+    if let Some(value) = text(&filters.run_id) {
+        values.push((QueryKey::RunIdPattern, value));
+    }
+    if let Some(value) = text(&filters.state) {
+        values.push((QueryKey::State, value));
+    }
+    if let Some(value) = text(&filters.run_type) {
+        values.push((QueryKey::RunType, value));
+    }
+    if let Some(value) = text(&filters.triggering_user) {
+        values.push((QueryKey::TriggeringUserNamePattern, value));
+    }
+    if filters.run_after_gte.is_some() || filters.run_after_lte.is_some() {
+        values.push((
+            QueryKey::RunAfterRange,
+            FilterValue::DateRange(DateRangeValue::new(
+                filters.run_after_gte.clone(),
+                filters.run_after_lte.clone(),
+            )),
+        ));
+    }
+    if gantt {
+        if filters.start_date_gte.is_some() || filters.start_date_lte.is_some() {
+            values.push((
+                QueryKey::StartDateRange,
+                FilterValue::DateRange(DateRangeValue::new(
+                    filters.start_date_gte.clone(),
+                    filters.start_date_lte.clone(),
+                )),
+            ));
+        }
+        if filters.end_date_gte.is_some() || filters.end_date_lte.is_some() {
+            values.push((
+                QueryKey::EndDateRange,
+                FilterValue::DateRange(DateRangeValue::new(
+                    filters.end_date_gte.clone(),
+                    filters.end_date_lte.clone(),
+                )),
+            ));
+        }
+    }
+    FilterValues::from_entries(values)
+}
+
+fn apply_filter_values(filters: &mut DetailFilters, values: &FilterValues) {
+    let text = |key: QueryKey| {
+        values
+            .get(key)
+            .and_then(FilterValue::as_text)
+            .map(str::to_string)
+    };
+    filters.run_id = text(QueryKey::RunIdPattern);
+    filters.state = text(QueryKey::State);
+    filters.run_type = text(QueryKey::RunType);
+    filters.triggering_user = text(QueryKey::TriggeringUserNamePattern);
+    let range = |key: QueryKey| match values.get(key) {
+        Some(FilterValue::DateRange(range)) => (range.start_date.clone(), range.end_date.clone()),
+        _ => (None, None),
+    };
+    (filters.run_after_gte, filters.run_after_lte) = range(QueryKey::RunAfterRange);
+    (filters.start_date_gte, filters.start_date_lte) = range(QueryKey::StartDateRange);
+    (filters.end_date_gte, filters.end_date_lte) = range(QueryKey::EndDateRange);
+}
+
+/// The task-stream popover (`TaskStreamFilter.tsx`): an upstream/downstream stream around the
+/// selected task, with an optional depth. Loop traversal mode belongs to the loops unit; this
+/// first port keeps the static mode, which is the default.
+#[component]
+fn TaskStreamPopover(
+    #[props(default)] task_id: Option<String>,
+    filters: DetailFilters,
+    labels: PanelLabels,
+    on_change: EventHandler<DetailFilters>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let mut depth = use_signal(|| filters.depth.clone().unwrap_or_default());
+    let direction_active = filters.upstream || filters.downstream;
+    let has_root = filters.root.is_some();
+    let active = if direction_active {
+        let direction = match (filters.upstream, filters.downstream) {
+            (true, true) => labels.both.clone(),
+            (true, false) => labels.upstream.clone(),
+            (false, true) => labels.downstream.clone(),
+            (false, false) => String::new(),
+        };
+        Some(format!(
+            "{}: {} - {direction}",
+            labels.active_filter,
+            filters.root.clone().unwrap_or_default()
+        ))
+    } else {
+        None
+    };
+    let apply = {
+        let current = filters.clone();
+        let task_id = task_id.clone();
+        Rc::new(move |(upstream, downstream, depth): (bool, bool, String)| {
+            let mut next = current.clone();
+            let has_direction = upstream || downstream;
+            next.upstream = upstream;
+            next.downstream = downstream;
+            next.root = task_id.clone();
+            next.depth = (has_direction && !depth.trim().is_empty()).then_some(depth);
+            next.mode = has_direction.then(|| "static".to_string());
+            on_change.call(next);
+        })
+    };
+    let upstream_active = filters.upstream;
+    let downstream_active = filters.downstream;
+    rsx! {
+        div { class: "detail-popover detail-popover--filter", role: "dialog",
+            "data-testid": "task-stream-filter-popover",
+            p { class: "detail-popover__title", "{labels.task_filter}" }
+            if let Some(active) = active {
+                p { class: "detail-popover__hint detail-popover__hint--active", "{active}" }
+            }
+            if task_id.is_none() {
+                p { class: "detail-popover__hint", "{labels.click_task}" }
+            } else if let Some(task_id) = &task_id {
+                p { class: "detail-popover__hint", "{labels.selected_task}: {task_id}" }
+            }
+            p { class: "detail-popover__section", "{labels.direction}" }
+            div { class: "detail-direction",
+                button {
+                    r#type: "button",
+                    class: if filters.upstream && !filters.downstream { "detail-direction__choice detail-direction__choice--active" } else { "detail-direction__choice" },
+                    disabled: task_id.is_none(),
+                    onclick: {
+                        let apply = apply.clone();
+                        let depth = depth();
+                        move |_| apply((true, false, depth.clone()))
+                    },
+                    "{labels.upstream}"
+                }
+                button {
+                    r#type: "button",
+                    class: if filters.downstream && !filters.upstream { "detail-direction__choice detail-direction__choice--active" } else { "detail-direction__choice" },
+                    disabled: task_id.is_none(),
+                    onclick: {
+                        let apply = apply.clone();
+                        let depth = depth();
+                        move |_| apply((false, true, depth.clone()))
+                    },
+                    "{labels.downstream}"
+                }
+                button {
+                    r#type: "button",
+                    class: if filters.upstream && filters.downstream { "detail-direction__choice detail-direction__choice--active" } else { "detail-direction__choice" },
+                    disabled: task_id.is_none(),
+                    onclick: {
+                        let apply = apply.clone();
+                        let depth = depth();
+                        move |_| apply((true, true, depth.clone()))
+                    },
+                    "{labels.both}"
+                }
+            }
+            p { class: "detail-popover__section", "{labels.depth}" }
+            input {
+                r#type: "number",
+                min: "1",
+                class: "detail-input",
+                placeholder: labels.depth.clone(),
+                disabled: !has_root || !direction_active,
+                value: "{depth}",
+                oninput: move |event| depth.set(event.value()),
+                onchange: {
+                    let apply = apply.clone();
+                    move |_| apply((upstream_active, downstream_active, depth()))
+                },
+            }
+            p { class: "detail-popover__section", "{labels.mode}" }
+            div { class: "detail-direction",
+                button {
+                    r#type: "button",
+                    class: if filters.mode.as_deref() != Some("traverse") { "detail-direction__choice detail-direction__choice--active" } else { "detail-direction__choice" },
+                    disabled: !direction_active,
+                    onclick: {
+                        let current = filters.clone();
+                        move |_| {
+                            let mut next = current.clone();
+                            next.mode = Some("static".into());
+                            on_change.call(next);
+                        }
+                    },
+                    "{labels.static_mode}"
+                }
+                button {
+                    r#type: "button",
+                    class: if filters.mode.as_deref() == Some("traverse") { "detail-direction__choice detail-direction__choice--active" } else { "detail-direction__choice" },
+                    disabled: !direction_active,
+                    onclick: {
+                        let current = filters.clone();
+                        move |_| {
+                            let mut next = current.clone();
+                            next.mode = Some("traverse".into());
+                            on_change.call(next);
+                        }
+                    },
+                    "{labels.traverse_mode}"
+                }
+            }
+            if direction_active {
+                button {
+                    r#type: "button",
+                    class: "detail-link-button",
+                    onclick: {
+                        let mut cleared = filters.clone();
+                        move |_| {
+                            cleared.root = None;
+                            cleared.upstream = false;
+                            cleared.downstream = false;
+                            cleared.depth = None;
+                            cleared.mode = None;
+                            on_change.call(cleared.clone());
+                            on_close.call(());
+                        }
+                    },
+                    "{labels.clear_filter}"
+                }
+            }
+        }
+    }
+}
+
+/// The options popover (`PanelButtons.tsx:188-257`): run limit + version indicator for the grid,
+/// dependency + direction for the graph.
+#[component]
+fn OptionsPopover(
+    view: DagView,
+    limit: usize,
+    options: Vec<usize>,
+    version: VersionIndicatorMode,
+    all_dependencies: bool,
+    direction: Direction,
+    labels: PanelLabels,
+    on_limit_change: EventHandler<usize>,
+    on_version_change: EventHandler<VersionIndicatorMode>,
+    on_all_dependencies_change: EventHandler<bool>,
+    on_direction_change: EventHandler<Direction>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let version_value = match version {
+        VersionIndicatorMode::All => "all",
+        VersionIndicatorMode::BundleVersion => "bundle",
+        VersionIndicatorMode::DagVersion => "dag",
+        VersionIndicatorMode::None => "none",
+    };
+    rsx! {
+        div { class: "detail-popover", role: "dialog", "data-testid": "panel-options-popover",
+            if view == DagView::Graph {
+                label { class: "detail-check",
+                    input {
+                        r#type: "checkbox",
+                        checked: all_dependencies,
+                        "data-testid": "show-all-dependencies",
+                        onchange: move |event| on_all_dependencies_change.call(event.checked()),
+                    }
+                    span { "{labels.all_dependencies}" }
+                }
+                label { class: "detail-field",
+                    span { class: "detail-field__label", "{labels.graph_direction}" }
+                    select {
+                        class: "detail-input",
+                        value: match direction {
+                            Direction::Right => "RIGHT",
+                            Direction::Left => "LEFT",
+                            Direction::Up => "UP",
+                            Direction::Down => "DOWN",
+                        },
+                        onchange: move |event| {
+                            let direction = match event.value().as_str() {
+                                "LEFT" => Direction::Left,
+                                "UP" => Direction::Up,
+                                "DOWN" => Direction::Down,
+                                _ => Direction::Right,
+                            };
+                            on_direction_change.call(direction);
+                        },
+                        for (value, label) in labels.direction_options.clone() {
+                            option { value: "{value}", "{label}" }
+                        }
+                    }
+                }
+            } else {
+                label { class: "detail-field",
+                    span { class: "detail-field__label", "{labels.number_of_runs}" }
+                    select {
+                        class: "detail-input",
+                        "data-testid": "display-dag-run-options",
+                        value: "{limit}",
+                        onchange: move |event| {
+                            if let Ok(value) = event.value().parse() {
+                                on_limit_change.call(value);
+                            }
+                        },
+                        for value in options {
+                            option { value: "{value}", "{value}" }
+                        }
+                    }
+                }
+                label { class: "detail-field",
+                    span { class: "detail-field__label", "{labels.version_indicator}" }
+                    select {
+                        class: "detail-input",
+                        value: "{version_value}",
+                        onchange: move |event| {
+                            let mode = match event.value().as_str() {
+                                "bundle" => VersionIndicatorMode::BundleVersion,
+                                "dag" => VersionIndicatorMode::DagVersion,
+                                "none" => VersionIndicatorMode::None,
+                                _ => VersionIndicatorMode::All,
+                            };
+                            on_version_change.call(mode);
+                        },
+                        for (value, label) in labels.version_options.clone() {
+                            option { value: "{value}", "{label}" }
+                        }
+                    }
+                }
+            }
+            button {
+                r#type: "button",
+                class: "detail-link-button",
+                "aria-label": labels.close.clone(),
+                onclick: move |_| on_close.call(()),
+                "✕"
+            }
+        }
+    }
+}
+
+/// The grid panel. The query strings are the same keys the REST routes accept; `limit + 1`
+/// over-fetches one run so the pager can tell whether older runs exist (`Grid.tsx:103-118`).
+#[component]
+fn GridPanel(
+    dag_id: String,
+    #[props(default)] run_id: Option<String>,
+    #[props(default)] group_id: Option<String>,
+    #[props(default)] task_id: Option<String>,
+    #[props(default = "-1".to_string())] map_index: String,
+    limit: usize,
+    offset: usize,
+    filters: DetailFilters,
+    search_params: String,
+    version: VersionIndicatorMode,
+    #[props(default)] open_group_ids: Vec<String>,
+    #[props(default)] structure: Vec<GridNode>,
+    #[props(default)] navigation_mode: airflow_ui_widgets::grid::NavigationMode,
+    language: String,
+    timezone: String,
+    #[props(default)] show_gantt: bool,
+    on_offset_change: EventHandler<usize>,
+    on_jump_latest: EventHandler<()>,
+    on_open_groups_change: EventHandler<Vec<String>>,
+    on_select: EventHandler<GridSelection>,
+    on_navigate: EventHandler<String>,
+) -> Element {
+    let config = use_config()?;
+    let auto_refresh = config
+        .data
+        .as_ref()
+        .map(|config| AutoRefresh::from_seconds(config.auto_refresh_interval))
+        .unwrap_or_default();
+    let runs_query = grid_runs_query(&filters, offset, limit + 1);
+    let runs_key = detail::grid_runs_key(&runs_query);
+    let runs_for_fetch = runs_query.clone();
+    let dag_for_runs = dag_id.clone();
+    let runs = use_query(
+        runs_key,
+        move || {
+            let dag_id = dag_for_runs.clone();
+            let query = runs_for_fetch.clone();
+            async move {
+                grid::grid_runs(dag_id, query)
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        QueryOptions {
+            placeholder_data: true,
+            enabled: CLIENT,
+            refetch_interval: Some(RefetchInterval::dynamic(
+                move |data: Option<&Vec<GridRun>>| {
+                    data.is_some_and(|runs| {
+                        runs.iter()
+                            .any(|run| matches!(run.state.as_deref(), Some("queued" | "running")))
+                    })
+                    .then(|| auto_refresh.base())
+                    .flatten()
+                },
+            )),
+            ..QueryOptions::default()
+        },
+    )?;
+    let all_runs = runs.data.clone().unwrap_or_default();
+    let columns = all_runs.iter().take(limit).cloned().collect::<Vec<_>>();
+    let run_ids = columns
+        .iter()
+        .map(|run| run.run_id.clone())
+        .collect::<Vec<_>>();
+    let summaries_param = run_ids.join("\n");
+    let summaries_key = detail::grid_summaries_key(&dag_id, &summaries_param);
+    let dag_for_summaries = dag_id.clone();
+    let summaries = use_query(
+        summaries_key,
+        move || {
+            let dag_id = dag_for_summaries.clone();
+            let run_ids = summaries_param.clone();
+            async move {
+                detail::grid_summaries(dag_id, run_ids)
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        QueryOptions {
+            placeholder_data: true,
+            enabled: CLIENT && !run_ids.is_empty(),
+            ..QueryOptions::default()
+        },
+    )?;
+    let latest_query = grid_runs_query(&DetailFilters::default(), 0, 1);
+    let latest_key = detail::grid_runs_key(&latest_query);
+    let latest_for_fetch = latest_query.clone();
+    let dag_for_latest = dag_id.clone();
+    let latest = use_query(
+        latest_key,
+        move || {
+            let dag_id = dag_for_latest.clone();
+            let query = latest_for_fetch.clone();
+            async move {
+                grid::grid_runs(dag_id, query)
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        QueryOptions {
+            enabled: CLIENT,
+            ..QueryOptions::default()
+        },
+    )?;
+    let latest_run_id = latest
+        .data
+        .as_ref()
+        .and_then(|runs| runs.first())
+        .map(|run| run.run_id.clone());
+    let pagination = compute_pagination_state(
+        Some(all_runs.as_slice()),
+        latest_run_id.as_deref(),
+        limit,
+        offset,
+    );
+    let summaries_by_run: BTreeMap<String, GridTISummaries> = summaries
+        .data
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|summary| (summary.run_id.clone(), summary))
+        .collect();
+    let groups_for_toggle = open_group_ids.clone();
+    let on_group = move |id: String| {
+        let mut next = groups_for_toggle.clone();
+        if let Some(index) = next.iter().position(|candidate| *candidate == id) {
+            next.remove(index);
+        } else {
+            next.push(id);
+        }
+        on_open_groups_change.call(next);
+    };
+    rsx! {
+        Grid {
+            dag_id: dag_id.clone(),
+            runs: columns,
+            structure,
+            summaries: summaries_by_run,
+            open_group_ids: open_group_ids.clone(),
+            selected_run_id: run_id.clone(),
+            selected_task_id: task_id.clone(),
+            selected_group_id: group_id.clone(),
+            mode: navigation_mode,
+            show_version_indicator: version,
+            has_newer_runs: pagination.has_newer_runs,
+            has_older_runs: pagination.has_older_runs,
+            latest_not_visible: pagination.latest_not_visible,
+            loading: runs.is_loading(),
+            search_params: search_params.clone(),
+            show_gantt,
+            map_index,
+            language: language.clone(),
+            timezone: timezone.clone(),
+            on_select: Some(on_select),
+            on_toggle_group: Some(EventHandler::new(move |id: String| on_group(id))),
+            on_navigate: Some(EventHandler::new(move |navigation: GridNavigation| {
+                on_navigate.call(navigation.path)
+            })),
+            on_newer_runs: Some(EventHandler::new(move |_| {
+                on_offset_change.call(offset.saturating_sub(limit))
+            })),
+            on_older_runs: Some(EventHandler::new(move |_| {
+                on_offset_change.call(offset + limit)
+            })),
+            on_jump_to_latest: Some(on_jump_latest),
+        }
+    }
+}
+
+/// The Gantt timeline (FND-12). The widget is merged; its `/ui/gantt` BFF endpoint is not, so the
+/// rows come from the Grid structure and each task's summary span is one execution bar. Per-try
+/// segments (scheduled/queued/try splits) need that endpoint and stay a documented gap until the
+/// Gantt data unit lands.
+#[component]
+fn GanttPanel(
+    dag_id: String,
+    run_id: String,
+    structure: Vec<GridNode>,
+    #[props(default)] open_group_ids: Vec<String>,
+    #[props(default)] selected_task_id: Option<String>,
+    #[props(default)] selected_group_id: Option<String>,
+    #[props(default = "UTC".to_string())] timezone: String,
+    #[props(default = "en".to_string())] language: String,
+    #[props(default)] search: String,
+    no_data: String,
+    on_navigate: EventHandler<String>,
+) -> Element {
+    let summaries_key = detail::grid_summaries_key(&dag_id, &run_id);
+    let dag_for_summaries = dag_id.clone();
+    let run_for_summaries = run_id.clone();
+    let summaries = use_query(
+        summaries_key,
+        move || {
+            let dag_id = dag_for_summaries.clone();
+            let run_id = run_for_summaries.clone();
+            async move {
+                detail::grid_summaries(dag_id, run_id)
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        QueryOptions {
+            placeholder_data: true,
+            enabled: CLIENT,
+            ..QueryOptions::default()
+        },
+    )?;
+    let flat = flatten_nodes(&structure, &open_group_ids);
+    let rows: Vec<GanttTask> = flat
+        .nodes
+        .iter()
+        .map(|task| GanttTask {
+            id: task.id().to_string(),
+            label: task.label().to_string(),
+            depth: task.depth as u32,
+            is_group: task.is_group,
+            is_mapped: task.is_mapped(),
+        })
+        .collect();
+    let summary = summaries.data.as_ref().and_then(|rows| rows.first());
+    let mut tries = Vec::new();
+    let mut group_summaries = Vec::new();
+    if let Some(summary) = summary {
+        for instance in &summary.task_instances {
+            group_summaries.push(GanttGridSummary {
+                task_id: instance.task_id.clone(),
+                state: instance.state.as_deref().and_then(TaskState::from_api),
+                min_start_date: instance.min_start_date.clone(),
+                max_end_date: instance.max_end_date.clone(),
+            });
+            if let Some(start) = &instance.min_start_date {
+                tries.push(GanttTry {
+                    id: format!("{run_id}:{}", instance.task_id),
+                    task_id: instance.task_id.clone(),
+                    task_display_name: instance.task_display_name.clone(),
+                    try_number: 1,
+                    state: instance.state.as_deref().and_then(TaskState::from_api),
+                    start_date: Some(start.clone()),
+                    end_date: instance.max_end_date.clone(),
+                    ..GanttTry::default()
+                });
+            }
+        }
+    }
+    if rows.is_empty() {
+        return rsx! {
+            div { class: "detail-empty", "data-testid": "gantt-empty", "{no_data}" }
+        };
+    }
+    let data = GanttData::build(
+        &rows,
+        &tries,
+        &group_summaries,
+        None,
+        chrono::Utc::now().timestamp_millis(),
+    );
+    let navigate_dag = dag_id.clone();
+    let navigate_run = run_id.clone();
+    let on_segment = move |item: GanttDataItem| {
+        let target = if item.is_group {
+            format!("/dags/{navigate_dag}/tasks/group/{}", item.task_id)
+        } else {
+            let base = format!(
+                "/dags/{navigate_dag}/runs/{navigate_run}/tasks/{}",
+                item.task_id
+            );
+            if item.is_mapped
+                && let Some(map_index) = item.map_index
+            {
+                format!("{base}/mapped/{map_index}")
+            } else {
+                base
+            }
+        };
+        on_navigate.call(target);
+    };
+    rsx! {
+        div { class: "detail-gantt", "data-testid": "detail-gantt",
+            GanttTimeline {
+                data,
+                timezone,
+                language,
+                scroll: Some(GanttScroll::standalone()),
+                selected_task_id,
+                selected_group_id,
+                dag_id,
+                run_id,
+                search,
+                on_segment_click: Some(EventHandler::new(on_segment)),
+            }
+        }
+    }
+}
+
+/// The graph panel. The structure arrives as a prop because the native `/ui/structure` endpoint is
+/// FND-11 work; until it lands, Wave 2 pages pass the structure they already fetch, and the gallery
+/// passes a fixture. Layout runs through the same `compute_layout` the server uses.
+#[component]
+fn GraphPanel(
+    #[props(default)] structure: Option<GraphStructure>,
+    #[props(default)] direction: Direction,
+    #[props(default)] open_group_ids: Vec<String>,
+    #[props(default)] selected_task_id: Option<String>,
+    #[props(default)] selected_group_id: Option<String>,
+    no_data: String,
+    on_select: EventHandler<(String, bool)>,
+    on_open_groups: EventHandler<Vec<String>>,
+) -> Element {
+    let Some(structure) = structure else {
+        return rsx! {
+            div { class: "detail-empty", "data-testid": "graph-empty", "{no_data}" }
+        };
+    };
+    let options = LayoutOptions {
+        direction,
+        open_group_ids: open_group_ids.clone(),
+        dag_version: None,
+    };
+    let layout = compute_layout(&structure, &options);
+    let Ok(layout) = layout else {
+        return rsx! {
+            div { class: "detail-empty", "data-testid": "graph-empty", "{no_data}" }
+        };
+    };
+    let selected = selected_task_id.or(selected_group_id);
+    let layout_for_click = layout.clone();
+    let on_toggle = move |id: String| {
+        let mut next = open_group_ids.clone();
+        if let Some(index) = next.iter().position(|candidate| *candidate == id) {
+            next.remove(index);
+        } else {
+            next.push(id);
+        }
+        on_open_groups.call(next);
+    };
+    let on_node = move |id: String| {
+        let is_group = layout_for_click.node(&id).is_some_and(|node| node.is_group);
+        on_select.call((id, is_group));
+    };
+    rsx! {
+        div { class: "detail-graph", "data-testid": "detail-graph",
+            GraphView {
+                layout,
+                selected_node_id: selected,
+                on_select: Some(EventHandler::new(on_node)),
+                on_toggle_group: Some(EventHandler::new(on_toggle)),
+            }
+        }
+    }
+}
+
+fn grid_runs_query(filters: &DetailFilters, offset: usize, limit: usize) -> String {
+    let mut pairs = vec![
+        ("limit".to_string(), limit.to_string()),
+        ("offset".to_string(), offset.to_string()),
+        ("order_by".to_string(), "-run_after".to_string()),
+    ];
+    pairs.extend(filters.pairs(false));
+    encode(&pairs)
+}
+
+fn grid_structure_query(filters: &DetailFilters, limit: usize) -> String {
+    let mut pairs = vec![
+        ("limit".to_string(), limit.to_string()),
+        ("order_by".to_string(), "-run_after".to_string()),
+    ];
+    pairs.extend(filters.structure_pairs());
+    encode(&pairs)
+}
+
+fn encode(pairs: &[(String, String)]) -> String {
+    form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs.iter().map(|(key, value)| (key, value)))
+        .finish()
+}
+
+// Small inline icons: react-icons FiGrid, LuChartGantt, MdOutlineAccountTree, MdSettings, FiFilter,
+// FiChevronsDown/Up.
+fn grid_icon() -> Element {
+    icon("M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z")
+}
+
+fn gantt_icon() -> Element {
+    icon("M3 3v18h18M7 8h8M7 12h5M7 16h10")
+}
+
+fn graph_icon() -> Element {
+    icon("M4 4h6v6H4zM14 14h6v6h-6zM10 7h4M14 17h-3a2 2 0 0 1-2-2v-4")
+}
+
+fn settings_icon() -> Element {
+    icon(
+        "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
+    )
+}
+
+fn filter_icon() -> Element {
+    icon("M22 3H2l8 9.5V19l4 2v-8.5z")
+}
+
+fn expand_icon(collapse: bool) -> Element {
+    if collapse {
+        icon("m7 15 5 5 5-5M7 9l5-5 5 5")
+    } else {
+        icon("m7 20 5-5 5 5M7 4l5 5 5-5")
+    }
+}
+
+fn icon(path: &str) -> Element {
+    let path = path.to_string();
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "16",
+            height: "16",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            path { d: path }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_run_query_keeps_the_reference_window() {
+        let filters = DetailFilters {
+            state: Some("failed".into()),
+            run_id: Some("etl".into()),
+            run_after_gte: Some("2026-01-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        let query = grid_runs_query(&filters, 20, 11);
+        assert!(query.starts_with("limit=11&offset=20&order_by=-run_after"));
+        assert!(query.contains("run_after_gte=2026-01-01T00%3A00%3A00Z"));
+        assert!(query.contains("state=failed"));
+        assert!(query.contains("run_id_prefix_pattern=etl"));
+        assert!(!query.contains("start_date"));
+    }
+
+    #[test]
+    fn structure_queries_drop_the_run_date_window() {
+        let filters = DetailFilters {
+            run_after_lte: Some("2026-01-01T00:00:00Z".into()),
+            state: Some("success".into()),
+            upstream: true,
+            root: Some("extract".into()),
+            depth: Some("2".into()),
+            ..Default::default()
+        };
+        let query = grid_structure_query(&filters, 10);
+        assert!(!query.contains("run_after_lte"));
+        assert!(query.contains("state=success"));
+        assert!(query.contains("upstream=true"));
+        assert!(query.contains("root=extract"));
+        assert!(query.contains("depth=2"));
+    }
+
+    #[test]
+    fn filter_values_round_trip() {
+        let filters = DetailFilters {
+            run_id: Some("etl".into()),
+            state: Some("failed".into()),
+            run_after_gte: Some("2026-01-01".into()),
+            run_after_lte: Some("2026-01-02".into()),
+            ..Default::default()
+        };
+        let values = filter_values(&filters, false);
+        let mut read = DetailFilters::default();
+        apply_filter_values(&mut read, &values);
+        assert_eq!(read.run_id.as_deref(), Some("etl"));
+        assert_eq!(read.state.as_deref(), Some("failed"));
+        assert_eq!(read.run_after_gte.as_deref(), Some("2026-01-01"));
+        assert_eq!(read.run_after_lte.as_deref(), Some("2026-01-02"));
+    }
+
+    #[test]
+    fn the_navigation_mode_follows_the_route_depth() {
+        use airflow_ui_widgets::grid::NavigationMode;
+        assert_eq!(navigation_mode(None, None), NavigationMode::TaskInstance);
+        assert_eq!(navigation_mode(Some("run"), None), NavigationMode::Run);
+        assert_eq!(navigation_mode(None, Some("task")), NavigationMode::Task);
+        assert_eq!(
+            navigation_mode(Some("run"), Some("task")),
+            NavigationMode::TaskInstance
+        );
+    }
+
+    #[test]
+    fn group_ids_come_from_the_structure_tree() {
+        let child = GridNode {
+            id: "extract".into(),
+            label: "extract".into(),
+            children: None,
+            is_mapped: None,
+            is_loop: None,
+            loop_max_iterations: None,
+            loop_exit_task_id: None,
+            loop_exit_criteria_doc: None,
+            setup_teardown_type: None,
+            doc_md: None,
+        };
+        let structure = vec![GridNode {
+            id: "ingest".into(),
+            label: "ingest".into(),
+            children: Some(vec![child]),
+            is_mapped: None,
+            is_loop: None,
+            loop_max_iterations: None,
+            loop_exit_task_id: None,
+            loop_exit_criteria_doc: None,
+            setup_teardown_type: None,
+            doc_md: None,
+        }];
+        assert_eq!(grid_group_ids(&structure), ["ingest"]);
+    }
+}
