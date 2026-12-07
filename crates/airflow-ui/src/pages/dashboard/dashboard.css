@@ -79,6 +79,11 @@ body {
   text-decoration: none;
 }
 
+/* `NeedsReviewButton.tsx`: the HITL card sits in a `Box maxW="250px"`. */
+.dashboard-stats-hitl {
+  max-width: 250px;
+}
+
 .dashboard-stats-link--button {
   display: inline-block;
   padding: 0;
@@ -358,12 +363,17 @@ body {
 }
 
 .dashboard-time-select {
-  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
   width: 200px;
   height: var(--chakra-sizes-9);
+}
+
+/* The popup anchor; the outer root is `position: static` in the reference. */
+.dashboard-select-anchor {
+  position: relative;
+  height: 100%;
 }
 
 .dashboard-select-trigger {
@@ -602,8 +612,11 @@ body {
 }
 
 .dashboard-asset-sort {
-  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   width: 130px;
+  height: var(--chakra-sizes-9);
 }
 
 .dashboard-asset-sort .dashboard-select-trigger {

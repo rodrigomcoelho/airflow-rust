@@ -67,6 +67,9 @@ pub fn StateBadge(
     #[props(extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
     let palette = palette.unwrap_or_else(|| state.map_or(Palette::None, TaskState::palette));
+    // `state={null}` with no caller palette leaves the text color unset; an explicit palette
+    // (the Stats and Asset badges) keeps the solid variant's contrast color.
+    let uncolored = state.is_none() && palette == Palette::None;
     let has_children = children.is_some();
     let class = format!(
         "airflow-badge airflow-badge--solid airflow-state-badge airflow-state-badge--{}{}{}",
@@ -76,7 +79,7 @@ pub fn StateBadge(
         } else {
             " airflow-state-badge--icon-only"
         },
-        if state.is_none() {
+        if uncolored {
             " airflow-state-badge--uncolored"
         } else {
             ""

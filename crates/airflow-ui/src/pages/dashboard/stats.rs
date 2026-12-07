@@ -32,10 +32,22 @@ pub(crate) fn StatsSection(
     plugin_import_errors_loading: bool,
 ) -> Element {
     let shell = use_shell();
-    let failed = stats.as_ref().map(|stats| stats.failed_dag_count).unwrap_or(0);
-    let queued = stats.as_ref().map(|stats| stats.queued_dag_count).unwrap_or(0);
-    let running = stats.as_ref().map(|stats| stats.running_dag_count).unwrap_or(0);
-    let active = stats.as_ref().map(|stats| stats.active_dag_count).unwrap_or(0);
+    let failed = stats
+        .as_ref()
+        .map(|stats| stats.failed_dag_count)
+        .unwrap_or(0);
+    let queued = stats
+        .as_ref()
+        .map(|stats| stats.queued_dag_count)
+        .unwrap_or(0);
+    let running = stats
+        .as_ref()
+        .map(|stats| stats.running_dag_count)
+        .unwrap_or(0);
+    let active = stats
+        .as_ref()
+        .map(|stats| stats.active_dag_count)
+        .unwrap_or(0);
     let hitl = hitl_count.unwrap_or(0);
     let dag_import_errors = import_errors.unwrap_or(0);
     let plugin_errors = plugin_import_errors.unwrap_or(0);
@@ -48,14 +60,17 @@ pub(crate) fn StatsSection(
             }
             div { class: "dashboard-stats-cards",
                 if hitl > 0 {
-                    StatsCard {
-                        palette: Palette::AwaitingInput,
-                        state: None,
-                        count: hitl,
-                        label: shell.t("hitl", "requiredAction_other"),
-                        href: "/required_actions?response_received=false",
-                        icon: rsx! { {lu_user_round_pen("1em")} },
-                        loading: hitl_loading,
+                    div { class: "dashboard-stats-hitl",
+                        StatsCard {
+                            palette: Palette::AwaitingInput,
+                            state: None,
+                            count: hitl,
+                            label: shell.t("hitl", "requiredAction_other"),
+                            href: "/required_actions?response_received=false",
+                            icon: rsx! { {lu_user_round_pen("1em")} },
+                            loading: hitl_loading,
+                            button_style: true,
+                        }
                     }
                 }
                 StatsCard {
@@ -138,13 +153,21 @@ fn StatsCard(
     href: String,
     #[props(default)] icon: Option<Element>,
     #[props(default)] loading: bool,
+    /// The HITL card is a `Box as="button"` upstream, so its text aligns centrally.
+    #[props(default)]
+    button_style: bool,
 ) -> Element {
     if loading {
         return rsx! { div { class: "dashboard-stats-skeleton" } };
     }
     let count = format_number(count.max(0) as usize);
+    let class = if button_style {
+        "dashboard-stats-link dashboard-stats-link--button"
+    } else {
+        "dashboard-stats-link"
+    };
     rsx! {
-        a { class: "dashboard-stats-link", href: "{href}",
+        a { class, href: "{href}",
             div { class: "dashboard-stats-card", "data-testid": "stats-card",
                 StateBadge {
                     state,

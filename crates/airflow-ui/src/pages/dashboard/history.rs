@@ -41,7 +41,9 @@ pub(crate) const TASK_STATES: [&str; 14] = [
 ///
 /// V8 uses binary insertion sort for this length. Reimplementing that search (rather than a
 /// stable sort) reproduces the reference's equal-count order, which is visible in the bars.
-pub(crate) fn sort_task_states(counts: &std::collections::BTreeMap<String, i64>) -> Vec<&'static str> {
+pub(crate) fn sort_task_states(
+    counts: &std::collections::BTreeMap<String, i64>,
+) -> Vec<&'static str> {
     let mut states = TASK_STATES.to_vec();
     for index in 1..states.len() {
         let pivot = states[index];
@@ -70,6 +72,8 @@ pub(crate) fn HistorySection(
     loading: bool,
     asset_events: Option<AssetEventCollection>,
     assets_loading: bool,
+    asset_order: String,
+    on_asset_order: EventHandler<String>,
     start_date: String,
 ) -> Element {
     let shell = use_shell();
@@ -92,7 +96,12 @@ pub(crate) fn HistorySection(
                     }
                 }
                 div { class: "dashboard-history-assets",
-                    AssetEvents { data: asset_events, loading: assets_loading }
+                    AssetEvents {
+                        data: asset_events,
+                        loading: assets_loading,
+                        order: asset_order,
+                        on_order: on_asset_order,
+                    }
                 }
             }
         }
@@ -239,7 +248,9 @@ fn MetricSection(
                         StateBadge {
                             state: task_state,
                             size: BadgeSize::Md,
-                            show_icon: task_state.is_some(),
+                            // `state === "no_status" ? null : state`: `null` still renders the
+                            // dashed-circle icon.
+                            show_icon: true,
                             "{count_text}"
                         }
                     }

@@ -7,9 +7,7 @@
 
 use dioxus::prelude::*;
 
-use airflow_ui_api::dto::dashboard::{
-    AssetEvent, AssetEventCollection, DagRunAssetReference,
-};
+use airflow_ui_api::dto::dashboard::{AssetEvent, AssetEventCollection, DagRunAssetReference};
 use airflow_ui_kit::components::{BadgeSize, StateBadge, Time};
 use airflow_ui_kit::state::TaskState;
 use airflow_ui_kit::table::{DataTable, DataTableRow, TableDisplay, TableLabels, format_number};
@@ -19,11 +17,18 @@ use crate::shell::context::use_shell;
 use super::icons::{fi_chevron_right, fi_database};
 
 #[component]
-pub(crate) fn AssetEvents(data: Option<AssetEventCollection>, loading: bool) -> Element {
+pub(crate) fn AssetEvents(
+    data: Option<AssetEventCollection>,
+    loading: bool,
+    order: String,
+    on_order: EventHandler<String>,
+) -> Element {
     let shell = use_shell();
-    let mut order = use_signal(|| "-timestamp".to_string());
     let mut menu_open = use_signal(|| false);
-    let asset_events = data.as_ref().map(|data| data.asset_events.clone()).unwrap_or_default();
+    let asset_events = data
+        .as_ref()
+        .map(|data| data.asset_events.clone())
+        .unwrap_or_default();
     let total = data.as_ref().map(|data| data.total_entries).unwrap_or(0);
     let rows = asset_events
         .into_iter()
@@ -32,7 +37,7 @@ pub(crate) fn AssetEvents(data: Option<AssetEventCollection>, loading: bool) -> 
                 .with_card(rsx! { AssetEventCard { event } })
         })
         .collect::<Vec<_>>();
-    let sort_label = if order().starts_with('-') {
+    let sort_label = if order.starts_with('-') {
         shell.t("dashboard", "sortBy.newestFirst")
     } else {
         shell.t("dashboard", "sortBy.oldestFirst")
@@ -58,35 +63,36 @@ pub(crate) fn AssetEvents(data: Option<AssetEventCollection>, loading: bool) -> 
         }
     };
     let actions = rsx! {
-        div { class: "dashboard-asset-sort",
-            button {
-                r#type: "button",
-                class: "dashboard-select-trigger",
-                "data-testid": "asset-sort-duration",
-                aria_haspopup: "listbox",
-                aria_expanded: menu_open(),
-                onclick: move |_| menu_open.toggle(),
-                span { class: "dashboard-select-value", "{sort_label}" }
-                span { class: "dashboard-select-indicator", aria_hidden: "true",
-                    {fi_chevron_right("16")}
+        div { class: "dashboard-asset-sort", "data-testid": "asset-sort-duration",
+            div { class: "dashboard-select-anchor",
+                button {
+                    r#type: "button",
+                    class: "dashboard-select-trigger",
+                    aria_haspopup: "listbox",
+                    aria_expanded: menu_open(),
+                    onclick: move |_| menu_open.toggle(),
+                    span { class: "dashboard-select-value", "{sort_label}" }
+                    span { class: "dashboard-select-indicator", aria_hidden: "true",
+                        {fi_chevron_right("16")}
+                    }
                 }
-            }
-            if menu_open() {
-                div { class: "dashboard-select-popup", role: "listbox",
-                    for (value, label) in [
-                        ("-timestamp", shell.t("dashboard", "sortBy.newestFirst")),
-                        ("timestamp", shell.t("dashboard", "sortBy.oldestFirst")),
-                    ] {
-                        button {
-                            r#type: "button",
-                            role: "option",
-                            class: "dashboard-select-option",
-                            aria_selected: order() == value,
-                            onclick: move |_| {
-                                order.set(value.to_string());
-                                menu_open.set(false);
-                            },
-                            "{label}"
+                if menu_open() {
+                    div { class: "dashboard-select-popup", role: "listbox",
+                        for (value, label) in [
+                            ("-timestamp", shell.t("dashboard", "sortBy.newestFirst")),
+                            ("timestamp", shell.t("dashboard", "sortBy.oldestFirst")),
+                        ] {
+                            button {
+                                r#type: "button",
+                                role: "option",
+                                class: "dashboard-select-option",
+                                aria_selected: order == value,
+                                onclick: move |_| {
+                                    on_order.call(value.to_string());
+                                    menu_open.set(false);
+                                },
+                                "{label}"
+                            }
                         }
                     }
                 }
@@ -206,7 +212,7 @@ fn DagRunGroup(runs: Vec<DagRunAssetReference>, prefix: String) -> Element {
         return rsx! {
             div { class: "dashboard-asset-runs",
                 p { class: "dashboard-asset-run-label",
-                    "{prefix} {shell.t_args(\"common\", \"dagRun_one\", &airflow_ui_i18n::TranslateArgs::new().count(1.0))}:"
+                    "{prefix} {shell.t_args(\"common\", \"dagRun_one\", &airflow_ui_i18n::TranslateArgs::new().count(1.0))}: "
                 }
                 StateBadge {
                     state: TaskState::from_api(&run.state),

@@ -39,7 +39,10 @@ async fn pool() -> Result<&'static PgPool, ApiError> {
 
 /// `_round_down` (`dashboard.py:57-60`): two significant digits, never upwards.
 pub fn round_down(value: i64) -> i64 {
-    let digits = value.unsigned_abs().checked_ilog10().map_or(1, |power| power + 1);
+    let digits = value
+        .unsigned_abs()
+        .checked_ilog10()
+        .map_or(1, |power| power + 1);
     if digits <= 2 {
         return value;
     }
@@ -94,9 +97,7 @@ async fn compute_state_counts(
 }
 
 /// `GET /ui/dashboard/dag_stats` (`dashboard.py:157-190`).
-pub async fn dag_stats(
-    readable: Option<&HashSet<String>>,
-) -> Result<DashboardDagStats, ApiError> {
+pub async fn dag_stats(readable: Option<&HashSet<String>>) -> Result<DashboardDagStats, ApiError> {
     let pool = pool().await?;
     let mut counts = QueryBuilder::new(
         "select coalesce(sum(case when not d.is_paused and not d.is_draining then 1 else 0 end), 0) \
@@ -170,7 +171,10 @@ pub async fn historical_metrics(
         "select state, count(*) as cnt from (select dr.state as state from dag_run dr \
           where dr.run_after >= ",
     );
-    dag_runs.push_bind(start_date).push(" and dr.run_after <= ").push_bind(end);
+    dag_runs
+        .push_bind(start_date)
+        .push(" and dr.run_after <= ")
+        .push_bind(end);
     readable_filter(&mut dag_runs, "dr.dag_id", readable);
     dag_runs
         .push(" order by dr.id limit ")
@@ -200,7 +204,10 @@ pub async fn historical_metrics(
         dag_run_states.insert(state.to_string(), *dag_run_counts.get(state).unwrap_or(&0));
     }
     let mut task_instance_states = BTreeMap::new();
-    task_instance_states.insert("no_status".to_string(), *ti_counts.get("no_status").unwrap_or(&0));
+    task_instance_states.insert(
+        "no_status".to_string(),
+        *ti_counts.get("no_status").unwrap_or(&0),
+    );
     for state in TASK_STATES {
         task_instance_states.insert(state.to_string(), *ti_counts.get(state).unwrap_or(&0));
     }
@@ -274,12 +281,14 @@ impl DeadlineQuery {
             let Some(value) = params.get_raw(name) else {
                 return Ok(None);
             };
-            parse_datetime(value).map(Some).ok_or_else(|| ApiError::Invalid {
-                field: name.to_string(),
-                input: value.to_string(),
-                message: "Input should be a valid datetime".to_string(),
-                kind: "datetime_parsing",
-            })
+            parse_datetime(value)
+                .map(Some)
+                .ok_or_else(|| ApiError::Invalid {
+                    field: name.to_string(),
+                    input: value.to_string(),
+                    message: "Input should be a valid datetime".to_string(),
+                    kind: "datetime_parsing",
+                })
         };
         let limit = parse_page_size("limit", params.get_raw("limit"), DEFAULT_PAGE_SIZE)?;
         let offset = parse_page_size("offset", params.get_raw("offset"), 0)?;
@@ -327,18 +336,15 @@ impl DeadlineQuery {
     }
 }
 
-fn parse_page_size(
-    field: &str,
-    value: Option<&str>,
-    default: i64,
-) -> Result<i64, ApiError> {
+fn parse_page_size(field: &str, value: Option<&str>, default: i64) -> Result<i64, ApiError> {
     let Some(value) = value else {
         return Ok(default);
     };
     let parsed = value.parse::<i64>().map_err(|_| ApiError::Invalid {
         field: field.to_string(),
         input: value.to_string(),
-        message: "Input should be a valid integer, unable to parse string as an integer".to_string(),
+        message: "Input should be a valid integer, unable to parse string as an integer"
+            .to_string(),
         kind: "int_parsing",
     })?;
     if parsed < 0 {
@@ -489,7 +495,7 @@ pub async fn pending_hitl_count(
         "select count(*) from hitl_detail h \
            join task_instance ti on ti.id = h.ti_id \
            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id \
-          where ti.working_set and ti.state in ('deferred', 'awaiting_input') \
+          where ti.state in ('deferred', 'awaiting_input') \
             and h.responded_at is null",
     );
     readable_filter(&mut query, "ti.dag_id", readable);

@@ -99,16 +99,33 @@ pub async fn shell() -> Result<ShellData, ServerFnError> {
     Ok(load_shell().await)
 }
 
+/// `AIRFLOW__RUST_UI__FIXED_NOW`: pins the fixture clock (ADR-122) so SSR relative times match
+/// the frozen browser clock the parity harness sets.
+#[cfg(feature = "server")]
+fn fixture_clock() -> Option<chrono::DateTime<chrono::Utc>> {
+    airflow_config::get("rust_ui", "fixed_now")
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value.trim()).ok())
+        .map(|value| value.with_timezone(&chrono::Utc))
+}
+
+#[cfg(feature = "server")]
+fn shell_base() -> ShellData {
+    ShellData {
+        clock: fixture_clock(),
+        ..ShellData::default()
+    }
+}
+
 #[cfg(feature = "server")]
 async fn load_shell() -> ShellData {
     let Ok(claims) = auth::claims().await else {
-        return ShellData::default();
+        return shell_base();
     };
     let Some(user_id) = claims.sub.clone() else {
-        return ShellData::default();
+        return shell_base();
     };
     let Ok(permissions) = airflow_fab::authorize::Permissions::load(&user_id).await else {
-        return ShellData::default();
+        return shell_base();
     };
     let current_user = airflow_fab::username(&user_id)
         .await
@@ -135,7 +152,7 @@ async fn load_shell() -> ShellData {
             .collect(),
         current_user,
         enable_swagger_ui: UiConfig::from_config().enable_swagger_ui,
-        ..ShellData::default()
+        ..shell_base()
     }
 }
 

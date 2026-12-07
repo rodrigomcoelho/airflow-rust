@@ -26,11 +26,11 @@ use std::time::Duration;
 
 use chrono::Timelike;
 
-use airflow_ui_api::dto::dashboard::{
-    AssetEventCollection, DashboardDagStats, HealthResponse,
-    HistoricalMetricData, HitlPending, ImportErrorCollection, PluginImportErrorCollection,
-};
 use airflow_ui_api::dto::dags::UiDagCollection;
+use airflow_ui_api::dto::dashboard::{
+    AssetEventCollection, DashboardDagStats, HealthResponse, HistoricalMetricData, HitlPending,
+    ImportErrorCollection, PluginImportErrorCollection,
+};
 use airflow_ui_kit::components::Time;
 use airflow_ui_kit::{ApiError, ErrorAlert};
 use airflow_ui_widgets::charts::CHARTS_CSS;
@@ -105,11 +105,12 @@ pub(crate) fn DashboardPage(#[props(default)] landing: bool) -> Element {
     let title = format!("{} - {instance_name}", shell.t("common", "nav.home"));
 
     let now = shell.data.read().now();
-    let default_start = (now - chrono::Duration::hours(24))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let default_start =
+        (now - chrono::Duration::hours(24)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let default_end = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut start_date = use_signal(|| default_start.clone());
     let mut end_date = use_signal(|| default_end.clone());
+    let mut asset_order = use_signal(|| "-timestamp".to_string());
     let start = start_date();
     let end = end_date();
     // `useDashboardDeadlines.ts:17`: pending deadlines compare against the start of the minute.
@@ -170,7 +171,7 @@ pub(crate) fn DashboardPage(#[props(default)] landing: bool) -> Element {
                 .await
                 .map_err(QueryError::from_server_fn)
         },
-        QueryOptions::<HitlPending>::default(),
+        live::<HitlPending>(interval),
     )?;
     let import_errors_query = use_query(
         QueryKey::new(IMPORT_ERRORS).params(vec![("limit".to_string(), "1".to_string())]),
@@ -228,11 +229,7 @@ pub(crate) fn DashboardPage(#[props(default)] landing: bool) -> Element {
                 "deadline_time_gte",
                 &start,
             );
-            let query = format!(
-                "{query}&{}={}",
-                "deadline_time_lt",
-                encode(&end)
-            );
+            let query = format!("{query}&{}={}", "deadline_time_lt", encode(&end));
             move || {
                 let query = query.clone();
                 async move {
@@ -245,10 +242,7 @@ pub(crate) fn DashboardPage(#[props(default)] landing: bool) -> Element {
         live(interval),
     )?;
     let historical_query = use_query(
-        QueryKey::new(HISTORICAL_METRICS).params(vec![(
-            "start_date".to_string(),
-            start.clone(),
-        )]),
+        QueryKey::new(HISTORICAL_METRICS).params(vec![("start_date".to_string(), start.clone())]),
         {
             let query = format!("start_date={}", encode(&start));
             move || {
@@ -265,13 +259,14 @@ pub(crate) fn DashboardPage(#[props(default)] landing: bool) -> Element {
     let asset_events_query = use_query(
         QueryKey::new(ASSET_EVENTS).params(vec![
             ("limit".to_string(), "6".to_string()),
-            ("order_by".to_string(), "-timestamp".to_string()),
+            ("order_by".to_string(), asset_order()),
             ("timestamp_gte".to_string(), start.clone()),
             ("timestamp_lte".to_string(), end.clone()),
         ]),
         {
             let query = format!(
-                "limit=6&order_by=-timestamp&timestamp_gte={}&timestamp_lte={}",
+                "limit=6&order_by={}&timestamp_gte={}&timestamp_lte={}",
+                encode(&asset_order()),
                 encode(&start),
                 encode(&end)
             );
@@ -381,6 +376,8 @@ pub(crate) fn DashboardPage(#[props(default)] landing: bool) -> Element {
                         loading: historical_query.is_loading(),
                         asset_events: asset_events_query.data.clone(),
                         assets_loading: asset_events_query.is_loading(),
+                        asset_order: asset_order(),
+                        on_asset_order: move |order: String| asset_order.set(order),
                         start_date: start.clone(),
                     }
                 }
@@ -438,42 +435,43 @@ fn TimeRangeSelector(
     rsx! {
         div { class: "dashboard-time-range",
             {fi_calendar("1em")}
-            div { class: "dashboard-time-select",
-                button {
-                    r#type: "button",
-                    class: "dashboard-select-trigger dashboard-time-trigger",
-                    "data-testid": "filter-duration",
-                    aria_haspopup: "listbox",
-                    aria_expanded: open(),
-                    onclick: move |_| open.toggle(),
-                    span { class: "dashboard-select-value", "{selected}" }
-                    span { class: "dashboard-select-indicator", aria_hidden: "true",
-                        ChevronDown {}
+            div { class: "dashboard-time-select", "data-testid": "filter-duration",
+                div { class: "dashboard-select-anchor",
+                    button {
+                        r#type: "button",
+                        class: "dashboard-select-trigger dashboard-time-trigger",
+                        aria_haspopup: "listbox",
+                        aria_expanded: open(),
+                        onclick: move |_| open.toggle(),
+                        span { class: "dashboard-select-value", "{selected}" }
+                        span { class: "dashboard-select-indicator", aria_hidden: "true",
+                            ChevronDown {}
+                        }
                     }
-                }
-                if open() {
-                    div { class: "dashboard-select-popup", role: "listbox",
-                        for (value, label) in options {
-                            button {
-                                r#type: "button",
-                                role: "option",
-                                class: "dashboard-select-option",
-                                aria_selected: value == selected_hours(),
-                                onclick: move |_| {
-                                    selected_hours.set(value.to_string());
-                                    let now = shell.data.read().now();
-                                    let start = (now - chrono::Duration::hours(
-                                        value.parse::<i64>().unwrap_or(24),
-                                    ))
-                                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                                    let end = now.to_rfc3339_opts(
-                                        chrono::SecondsFormat::Millis,
-                                        true,
-                                    );
-                                    on_change.call((start, end));
-                                    open.set(false);
-                                },
-                                "{label}"
+                    if open() {
+                        div { class: "dashboard-select-popup", role: "listbox",
+                            for (value, label) in options {
+                                button {
+                                    r#type: "button",
+                                    role: "option",
+                                    class: "dashboard-select-option",
+                                    aria_selected: value == selected_hours(),
+                                    onclick: move |_| {
+                                        selected_hours.set(value.to_string());
+                                        let now = shell.data.read().now();
+                                        let start = (now - chrono::Duration::hours(
+                                            value.parse::<i64>().unwrap_or(24),
+                                        ))
+                                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                                        let end = now.to_rfc3339_opts(
+                                            chrono::SecondsFormat::Millis,
+                                            true,
+                                        );
+                                        on_change.call((start, end));
+                                        open.set(false);
+                                    },
+                                    "{label}"
+                                }
                             }
                         }
                     }
@@ -504,5 +502,100 @@ fn ChevronDown() -> Element {
             stroke_linejoin: "round",
             path { d: "m6 9 6 6 6-6" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::QueryClient;
+    use crate::shell::context::provide_shell_with;
+    use crate::shell::model::ShellData;
+    use crate::shell::preferences::Bootstrap;
+    use airflow_ui_api::dto::dashboard::{MetaDatabaseHealth, SchedulerHealth, TriggererHealth};
+
+    #[component]
+    fn Fixture(children: Element) -> Element {
+        use_context_provider(QueryClient::new);
+        let _ = provide_shell_with(Bootstrap::default(), ShellData::default());
+        rsx! { {children} }
+    }
+
+    fn stats() -> DashboardDagStats {
+        DashboardDagStats {
+            active_dag_count: 6,
+            failed_dag_count: 2,
+            running_dag_count: 1,
+            queued_dag_count: 3,
+        }
+    }
+
+    #[test]
+    fn ssr_renders_the_stats_cards_with_their_filters() {
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture {
+                StatsSection {
+                    stats: Some(stats()),
+                    stats_loading: false,
+                    hitl_count: Some(1),
+                    hitl_loading: false,
+                    import_errors: Some(2),
+                    import_errors_loading: false,
+                    plugin_import_errors: Some(1),
+                    plugin_import_errors_loading: false,
+                }
+            }
+        });
+        assert!(html.contains(">Stats<"), "{html}");
+        assert!(html.contains(">Failed Dags<"), "{html}");
+        assert!(html.contains(">Queued Dags<"), "{html}");
+        assert!(html.contains(">Running Dags<"), "{html}");
+        assert!(html.contains(">Active Dags<"), "{html}");
+        assert!(html.contains("Dag Import Errors"), "{html}");
+        assert!(html.contains("Plugin Import Error"), "{html}");
+        assert!(
+            html.contains("href=\"/dags?last_dag_run_state=failed\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("href=\"/dags?has_import_errors=true\""),
+            "{html}"
+        );
+        assert!(html.contains("data-testid=\"stats-card\""), "{html}");
+    }
+
+    #[test]
+    fn ssr_renders_the_health_badges_from_detailed_status() {
+        let health = HealthResponse {
+            metadatabase: MetaDatabaseHealth {
+                status: "healthy".into(),
+            },
+            scheduler: SchedulerHealth {
+                status: "healthy".into(),
+                latest_scheduler_heartbeat: None,
+                detailed_status: Some("degraded".into()),
+                instances: None,
+            },
+            triggerer: TriggererHealth {
+                status: "unhealthy".into(),
+                latest_triggerer_heartbeat: None,
+                detailed_status: None,
+                instances: None,
+            },
+            dag_processor: airflow_ui_api::dto::dashboard::DagProcessorHealth {
+                status: "healthy".into(),
+                latest_dag_processor_heartbeat: None,
+                detailed_status: None,
+                instances: None,
+            },
+        };
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture { HealthSection { data: Some(health), loading: false } }
+        });
+        assert!(html.contains(">Health<"), "{html}");
+        assert!(html.contains(">MetaDatabase<"), "{html}");
+        assert!(html.contains(">Scheduler<"), "{html}");
+        assert!(html.contains(">Triggerer<"), "{html}");
+        assert!(html.contains(">Dag Processor<"), "{html}");
     }
 }

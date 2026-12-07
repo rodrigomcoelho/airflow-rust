@@ -39,10 +39,7 @@ pub(crate) fn DashboardDeadlines(
         .read()
         .now()
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let pending_path = deadline_path(&[
-        ("deadline_time_gte", now.as_str()),
-        ("missed", "false"),
-    ]);
+    let pending_path = deadline_path(&[("deadline_time_gte", now.as_str()), ("missed", "false")]);
     let missed_path = deadline_path(&[
         ("deadline_time_gte", start_date.as_str()),
         ("deadline_time_lte", end_date.as_str()),

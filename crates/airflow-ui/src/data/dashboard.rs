@@ -12,11 +12,11 @@
 
 use dioxus::prelude::*;
 
+use airflow_ui_api::dto::dags::UiDagCollection;
 use airflow_ui_api::dto::dashboard::{
     AssetEventCollection, DashboardDagStats, DeadlineCollection, HealthResponse,
     HistoricalMetricData, HitlPending, ImportErrorCollection, PluginImportErrorCollection,
 };
-use airflow_ui_api::dto::dags::UiDagCollection;
 
 #[cfg(feature = "server")]
 use crate::data::auth;
@@ -52,8 +52,11 @@ pub async fn historical_metrics(
     #[cfg(feature = "server")]
     {
         let permissions = auth::require_dag_read().await?;
+        auth::require("can_read", "DAG Runs").await?;
+        auth::require("can_read", "Task Instances").await?;
         let readable = permissions.readable_dags();
-        let params = airflow_ui_api::query::QueryParams::parse(query.as_deref().unwrap_or_default());
+        let params =
+            airflow_ui_api::query::QueryParams::parse(query.as_deref().unwrap_or_default());
         let start = params
             .get_raw("start_date")
             .and_then(parse_datetime)
@@ -90,7 +93,8 @@ pub async fn health() -> Result<HealthResponse, ServerFnError> {
 pub async fn import_errors(query: Option<String>) -> Result<ImportErrorCollection, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        auth::authenticated().await?;
+        // `AccessView.IMPORT_ERRORS` maps to the `can_read` action on `ImportError` FAB.
+        auth::require("can_read", "ImportError").await?;
         airflow_api_core::ui::dashboard::import_errors(query.as_deref().unwrap_or_default())
             .await
             .map_err(api_error)
@@ -123,6 +127,7 @@ pub async fn deadlines(query: Option<String>) -> Result<DeadlineCollection, Serv
     #[cfg(feature = "server")]
     {
         let permissions = auth::require_dag_read().await?;
+        auth::require("can_read", "DAG Runs").await?;
         let readable = permissions.readable_dags();
         let parsed = airflow_api_core::ui::dashboard::DeadlineQuery::parse(
             query.as_deref().unwrap_or_default(),

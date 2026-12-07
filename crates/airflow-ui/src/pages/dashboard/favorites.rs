@@ -18,7 +18,9 @@ use super::icons::md_star_outline;
 #[component]
 pub(crate) fn FavoriteDags(favorites: Option<UiDagCollection>) -> Element {
     let shell = use_shell();
-    let dags = favorites.map(|favorites| favorites.dags).unwrap_or_default();
+    let dags = favorites
+        .map(|favorites| favorites.dags)
+        .unwrap_or_default();
     rsx! {
         div { class: "dashboard-favorites",
             div { class: "dashboard-section-heading",
@@ -102,6 +104,7 @@ fn RecentRuns(latest_runs: Vec<DagRunLight>) -> Element {
                     rsx! {
                         a {
                             class: "dashboard-recent-run",
+                            "data-testid": "recent-run",
                             href: "/dags/{run.dag_id}/runs/{run.run_id}/",
                             title: "{title}",
                             style: "height:{height}px;background:var(--chakra-colors-{palette.as_str()}-solid)",
