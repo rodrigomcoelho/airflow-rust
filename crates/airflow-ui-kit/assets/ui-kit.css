@@ -855,7 +855,6 @@
 }
 
 .airflow-table td {
-  align-items: center;
   padding: var(--chakra-spacing-2);
   border-bottom: 1px solid var(--chakra-colors-border);
   text-align: start;

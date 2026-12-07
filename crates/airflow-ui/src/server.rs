@@ -240,7 +240,6 @@ mod tests {
     async fn ssr_renders_a_placeholder_for_every_family() {
         for (path, title) in [
             ("/home", "Dashboard"),
-            ("/dags", "DAGs"),
             ("/dags/canary", "DAG overview"),
             ("/dags/canary/runs/manual__1", "Task instances"),
             ("/dags/canary/runs/manual__1/tasks/consume/logs", "Logs"),
@@ -261,6 +260,24 @@ mod tests {
             );
             assert!(body.contains(title), "{path} must render {title:?}: {body}");
         }
+    }
+
+    #[tokio::test]
+    async fn ssr_renders_the_dags_page_with_its_data_shell() {
+        let (status, content_type, body) = get("/dags").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"));
+        assert!(body.contains("Dags"), "{body}");
+        assert!(
+            body.contains(r#"data-testid="data-table-header""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"class="dags-page""#), "{body}");
+        assert!(body.contains(r#"class="airflow-data-table""#), "{body}");
+        assert!(body.contains(r#"data-testid="card-no-rows""#), "{body}");
+        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
+        assert!(body.contains("<title>Dags - Airflow</title>") || body.contains("Dags - Airflow"));
+        assert!(body.contains("401"), "{body}");
     }
 
     #[tokio::test]

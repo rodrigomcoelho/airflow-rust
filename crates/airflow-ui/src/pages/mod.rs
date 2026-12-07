@@ -9,6 +9,7 @@ use crate::Route;
 
 pub(crate) mod admin_readonly;
 pub(crate) mod connections;
+pub(crate) mod dags;
 pub(crate) mod pools;
 pub(crate) mod variables;
 
@@ -32,9 +33,11 @@ fn Placeholder() -> Element {
 pub(crate) fn PageNoParams() -> Element {
     let route = use_route::<Route>();
     // The frozen table keeps sharing this wrapper with every other parameterless route, so the
-    // ported pages are selected here (RT-24, RT-25, RT-26 and RT-27).
+    // ported pages are selected here (RT-02, RT-24, RT-25, RT-26 and RT-27).
     match route {
         Route::Pools {} => rsx! { pools::PoolsPage {} },
+        // `/dags` owns only the list; the DAG detail family stays on React until RT-05..RT-21 land.
+        Route::Dags {} => rsx! { dags::DagsPage {} },
         Route::Variables {} => rsx! { variables::VariablesPage {} },
         Route::Connections {} => rsx! { connections::ConnectionsPage {} },
         Route::Configs {} => rsx! { admin_readonly::ConfigsPage {} },

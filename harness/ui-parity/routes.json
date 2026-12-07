@@ -3,54 +3,101 @@
   "now": "2026-01-15T12:00:00.000Z",
   "routes": [
     {
-      "id": "RT-26",
-      "path": "/pools",
+      "id": "RT-02",
+      "path": "/dags",
       "ready": "[data-testid=\"card-list\"]",
-      "themes": ["light", "dark"],
-      "locales": ["en-US"]
-    },
-    {
-      "id": "RT-25",
-      "path": "/variables",
-      "ready": "table",
-      "themes": ["light", "dark"],
-      "locales": ["en-US"]
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "locales": [
+        "en-US"
+      ]
     },
     {
       "id": "RT-24",
       "path": "/connections",
       "ready": "[data-testid=\"table-list\"]",
-      "themes": ["light", "dark"],
-      "locales": ["en-US"]
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "locales": [
+        "en-US"
+      ]
+    },
+    {
+      "id": "RT-25",
+      "path": "/variables",
+      "ready": "table",
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "locales": [
+        "en-US"
+      ]
+    },
+    {
+      "id": "RT-26",
+      "path": "/pools",
+      "ready": "[data-testid=\"card-list\"]",
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "locales": [
+        "en-US"
+      ]
     },
     {
       "id": "RT-27-configs",
       "path": "/configs",
       "ready": "[data-testid=\"data-table-header\"]",
-      "themes": ["light", "dark"],
-      "locales": ["en-US"],
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "locales": [
+        "en-US"
+      ],
       "skipText": true
-    },
-    {
-      "id": "RT-27-plugins",
-      "path": "/plugins",
-      "ready": "[data-testid=\"data-table-header\"]",
-      "themes": ["light", "dark"],
-      "locales": ["en-US"]
-    },
-    {
-      "id": "RT-27-providers",
-      "path": "/providers",
-      "ready": "[data-testid=\"data-table-header\"]",
-      "themes": ["light", "dark"],
-      "locales": ["en-US"]
     },
     {
       "id": "RT-27-jobs",
       "path": "/jobs",
       "ready": "[data-testid=\"data-table-header\"]",
-      "themes": ["light", "dark"],
-      "locales": ["en-US"]
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "locales": [
+        "en-US"
+      ]
+    },
+    {
+      "id": "RT-27-plugins",
+      "path": "/plugins",
+      "ready": "[data-testid=\"data-table-header\"]",
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "locales": [
+        "en-US"
+      ]
+    },
+    {
+      "id": "RT-27-providers",
+      "path": "/providers",
+      "ready": "[data-testid=\"data-table-header\"]",
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "locales": [
+        "en-US"
+      ]
     }
   ]
 }

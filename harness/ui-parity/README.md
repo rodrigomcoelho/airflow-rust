@@ -4,9 +4,10 @@ Per-route acceptance gate for the Dioxus rewrite (ADR decision 16). It loads one
 fixture dataset into the metadata database, renders the reference React UI and the Rust UI against
 it, and compares text, states, computed styles and pixels on the same machine and browser.
 
-The ownership manifest (`routes.json`) lists `/pools` (RT-26) and `/connections` (RT-24). The
-parity test compares React and Rust for every listed route and variant; the always-on **React
-baseline capture** still runs on both CI architectures and proves login, fixtures, theme, RTL and
+The ownership manifest (`routes.json`) lists `/pools` (RT-26), `/dags` (RT-02),
+`/connections` (RT-24) and the four read-only admin pages (RT-27). The
+parity test compares React and Rust for every listed route and variant; the always-on **React baseline
+capture** still runs on both CI architectures and proves login, fixtures, theme, RTL and
 screenshots work.
 
 ## Run
