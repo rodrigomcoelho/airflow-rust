@@ -77,13 +77,20 @@ pub fn Button(
     #[props(default)] size: ButtonSize,
     #[props(default)] disabled: bool,
     #[props(default)] onclick: Option<EventHandler<MouseEvent>>,
+    /// Extra classes merged after the recipe classes (e.g. `airflow-icon-button`).
+    #[props(default)]
+    class: Option<String>,
     children: Element,
     #[props(extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
     let class = format!(
-        "airflow-button airflow-button--{} airflow-button--{}",
+        "airflow-button airflow-button--{} airflow-button--{}{}",
         variant.as_str(),
-        size.as_str()
+        size.as_str(),
+        class
+            .filter(|extra| !extra.is_empty())
+            .map(|extra| format!(" {extra}"))
+            .unwrap_or_default()
     );
     rsx! {
         button {
