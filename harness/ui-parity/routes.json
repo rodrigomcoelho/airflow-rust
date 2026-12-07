@@ -15,6 +15,30 @@
       ]
     },
     {
+      "id": "RT-03",
+      "path": "/dag_runs",
+      "ready": "[data-testid=\"table-list\"]",
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "locales": [
+        "en-US"
+      ]
+    },
+    {
+      "id": "RT-04",
+      "path": "/task_instances",
+      "ready": "[data-testid=\"table-list\"]",
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "locales": [
+        "en-US"
+      ]
+    },
+    {
       "id": "RT-24",
       "path": "/connections",
       "ready": "[data-testid=\"table-list\"]",
