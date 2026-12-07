@@ -13,12 +13,14 @@
 //! functions and body types here. The facade keeps `crate::data::server_fns::<fn>` call sites
 //! unchanged, so a new unit never edits another unit's registrations.
 
+pub(crate) mod browse;
 pub(crate) mod common;
 pub(crate) mod connections;
 pub(crate) mod pools;
 pub(crate) mod shell;
 pub(crate) mod variables;
 
+pub use browse::{deadlines, event_logs};
 #[cfg(feature = "server")]
 pub(crate) use common::{api_error, internal_error};
 pub use connections::{

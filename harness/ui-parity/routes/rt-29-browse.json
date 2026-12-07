@@ -1,0 +1,16 @@
+[
+  {
+    "id": "RT-29-deadlines",
+    "path": "/deadlines",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-29-events",
+    "path": "/events",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]

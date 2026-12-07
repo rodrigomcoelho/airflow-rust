@@ -16,6 +16,8 @@ pub const DAG_FOLDERS: &str = "DagServiceGetDagFolders";
 pub const DAG_LIST: &str = "DagServiceGetDagsUi";
 pub const DAG_RECENT_TASK_STATE_COUNTS: &str = "DagServiceGetRecentTaskInstanceStateCountsUi";
 pub const DAG_RUN_STATE_COUNTS: &str = "DagServiceGetDagRunStateCountsUi";
+pub const DEADLINE_LIST: &str = "DeadlineServiceGetDeadlines";
+pub const EVENT_LOG_LIST: &str = "EventLogServiceGetEventLogs";
 pub const POOL_LIST: &str = "PoolServiceGetPools";
 pub const VARIABLE_LIST: &str = "VariableServiceGetVariables";
 
