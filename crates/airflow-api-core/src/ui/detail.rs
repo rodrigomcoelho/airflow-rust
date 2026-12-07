@@ -156,7 +156,20 @@ fn db_unavailable() -> ApiError {
 /// Domain writes already carry FastAPI's status and `detail`; keep both instead of flattening a
 /// 409/422 into a 500.
 fn write_error(error: airflow_dags::ApiError) -> ApiError {
-    error.into()
+    match error {
+        airflow_dags::ApiError::Internal(message) => ApiError::Internal(message),
+        other => {
+            let status = other.status();
+            let body: serde_json::Value = serde_json::from_str(&other.body())
+                .unwrap_or_else(|_| serde_json::json!({ "detail": other.body() }));
+            let message = match body.get("detail") {
+                Some(serde_json::Value::String(message)) => message.clone(),
+                Some(detail) => detail.to_string(),
+                None => other.body(),
+            };
+            ApiError::Response { status, message }
+        }
+    }
 }
 
 fn list_error(error: ListError) -> ApiError {
