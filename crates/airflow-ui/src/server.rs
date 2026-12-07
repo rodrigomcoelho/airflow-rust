@@ -339,6 +339,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssr_renders_the_browse_pages_with_their_tables() {
+        for (path, title, heading) in [
+            ("/deadlines", "Deadlines", "Deadlines"),
+            ("/events", "Audit Log", "Events"),
+        ] {
+            let (status, content_type, body) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(
+                content_type.starts_with("text/html"),
+                "{path}: {content_type}"
+            );
+            assert!(
+                body.contains(&format!("<title>{title} - Airflow</title>")),
+                "{path} title: {body}"
+            );
+            assert!(
+                body.contains(r#"data-testid="data-table-header""#),
+                "{path} table header: {body}"
+            );
+            assert!(
+                body.contains(&format!(">{heading}<")),
+                "{path} heading {heading}: {body}"
+            );
+            // Both pages render the reference FilterBar with its preset menu.
+            assert!(body.contains("Add Filter"), "{path}: {body}");
+            // Without a token the data server function answers 401; the page still renders.
+            assert!(body.contains("401"), "{path}: {body}");
+        }
+    }
+
+    #[tokio::test]
     async fn unknown_server_functions_are_not_registered() {
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/health"));
         assert!(!is_server_fn(&axum::http::Method::GET, "/ui/api/nope"));

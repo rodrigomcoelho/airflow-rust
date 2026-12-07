@@ -27,6 +27,12 @@ delete from hitl_detail where ti_id in (
     select id from task_instance where dag_id like 'ui_parity_%'
 );
 delete from log where owner = 'ui-parity';
+delete from deadline where id in (
+    '00000000-0000-4000-8000-00000000e001', '00000000-0000-4000-8000-00000000e002'
+);
+delete from callback where id in (
+    '00000000-0000-4000-8000-0000000000d1', '00000000-0000-4000-8000-0000000000d2'
+);
 delete from task_instance where dag_id like 'ui_parity_%';
 delete from dagrun_asset_event where dag_run_id in (
     select id from dag_run where dag_id like 'ui_parity_%'
@@ -387,6 +393,28 @@ insert into log (id, dttm, dag_id, task_id, map_index, event, logical_date, run_
      '{"state": "failed"}', 3, '20000000-0000-4000-8000-000000000007', null),
     (960005, '2026-01-15 11:55:00+00', null, null, null, 'variable_updated', null, null, 'ui-parity',
      'UI Parity', '{"key": "ui_parity_thresholds"}', null, null, null);
+
+-- Two run deadlines: one missed (failed run) and one pending (healthy run). `callback.data` uses
+-- the `ExtendedJSON` serde shape, which is what the deadline route decodes to read `data.path`.
+insert into callback (id, type, fetch_method, data, bundle_name, state, output, priority_weight,
+                      created_at, trigger_id) values
+    ('00000000-0000-4000-8000-0000000000d1', 'triggerer', 'import_path',
+     '{"__var": {"path": "ui_parity.notify_missed", "queue": null, "dag_id": "ui_parity_failed"},
+       "__type": "dict"}',
+     'ui_parity', 'success', null, 1, '2026-01-15 05:00:04+00', null),
+    ('00000000-0000-4000-8000-0000000000d2', 'executor', 'import_path',
+     '{"__var": {"path": "ui_parity.notify_pending", "executor": null, "dag_id": "ui_parity_healthy"},
+       "__type": "dict"}',
+     'ui_parity', 'scheduled', null, 1, '2026-01-15 06:00:03+00', null);
+
+insert into deadline (id, created_at, last_updated_at, dagrun_id, deadline_time, missed,
+                       callback_id, deadline_alert_id) values
+    ('00000000-0000-4000-8000-00000000e001', '2026-01-15 05:00:05+00',
+     '2026-01-15 05:00:05+00', 910002, '2026-01-15 05:30:00+00', true,
+     '00000000-0000-4000-8000-0000000000d1', null),
+    ('00000000-0000-4000-8000-00000000e002', '2026-01-15 06:00:04+00',
+     '2026-01-15 06:00:04+00', 910001, '2026-01-15 11:30:00+00', false,
+     '00000000-0000-4000-8000-0000000000d2', null);
 
 -- Explicit ids were used above; keep the sequences ahead of them so later writes cannot collide.
 select setval('dag_run_id_seq', (select greatest(coalesce(max(id), 1), 910004) from dag_run));

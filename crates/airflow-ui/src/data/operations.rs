@@ -9,6 +9,8 @@ use crate::data::key::QueryKey;
 pub const CONFIG: &str = "ConfigServiceGetConfigs";
 pub const CONNECTION_LIST: &str = "ConnectionServiceGetConnections";
 pub const CONNECTION_HOOK_META: &str = "ConnectionServiceHookMetaData";
+pub const DEADLINE_LIST: &str = "DeadlineServiceGetDeadlines";
+pub const EVENT_LOG_LIST: &str = "EventLogServiceGetEventLogs";
 pub const POOL_LIST: &str = "PoolServiceGetPools";
 pub const VARIABLE_LIST: &str = "VariableServiceGetVariables";
 
@@ -16,7 +18,6 @@ pub const VARIABLE_LIST: &str = "VariableServiceGetVariables";
 pub fn config_key() -> QueryKey {
     QueryKey::new(CONFIG)
 }
-
 /// `usePoolServiceGetPoolsKey`: the operation plus the canonical query the page sends.
 pub fn pool_list_key(params: &airflow_ui_api::QueryParams) -> QueryKey {
     QueryKey::new(POOL_LIST).params(

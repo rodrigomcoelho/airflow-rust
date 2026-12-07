@@ -2,9 +2,9 @@
 //!
 //! A route family is added here only when every navigable tab of the family is ported, because a
 //! Dioxus shell cannot host a React tab in the same panel; an unported tab would otherwise render
-//! an empty page instead of falling back. `/pools` (RT-26, ADR-123), `/connections` (RT-24) and
-//! the four read-only admin pages `/configs`, `/plugins`, `/providers` and `/jobs` (RT-27) are
-//! owned; every other URL keeps the React SPA.
+//! an empty page instead of falling back. `/pools` (RT-26, ADR-123), `/connections` (RT-24), the
+//! four read-only admin pages `/configs`, `/plugins`, `/providers` and `/jobs` (RT-27) and the two
+//! browse lists `/deadlines` and `/events` (RT-29) are owned; every other URL keeps the React SPA.
 //!
 //! Prefixes are segment-based: `/dags` owns `/dags` and `/dags/<anything>`, never `/dagsx`.
 
@@ -16,6 +16,8 @@ pub const OWNED_PREFIXES: &[&str] = &[
     "/plugins",
     "/providers",
     "/jobs",
+    "/deadlines",
+    "/events",
 ];
 
 /// Whether `path` belongs to one of `prefixes`, matching whole path segments only.
@@ -52,6 +54,8 @@ mod tests {
             "/plugins",
             "/providers",
             "/jobs",
+            "/deadlines",
+            "/events",
         ] {
             assert!(owned(path), "{path}");
             assert!(owned(&format!("{path}/")), "{path}/");

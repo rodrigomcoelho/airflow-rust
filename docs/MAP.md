@@ -168,7 +168,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-26 | `/pools` | FND-05, FND-06, FND-07, FND-17 | M | **done** (SSR + hydration + JWT/refresh + CSRF; Docker `dx` build; `harness/ui-parity` RT-26 owned) |
 | RT-27 | `/configs`, `/plugins`, `/providers`, `/jobs` | FND-05, FND-06, FND-07 | M | **done** (SSR + hydration; plugin/provider/config metadata via the metadata child; native jobs SQL; `harness/ui-parity` RT-27 routes owned) |
 | RT-28 | `/dag_bundles`, `/dag_bundles/:bundleName` | FND-05, FND-06, FND-08 | M | open |
-| RT-29 | `/deadlines`, `/events` | FND-05, FND-06, FND-07, FND-08 | M | open |
+| RT-29 | `/deadlines`, `/events` | FND-05, FND-06, FND-07, FND-08 | M | **done** (SSR + hydration; native reads in `airflow-api-core`; `harness/ui-parity` RT-29 routes owned) |
 | RT-30 | `/xcoms` (XCom global) | RT-16 | L | open |
 | RT-31 | `/required_actions` (HITL) | FND-05, FND-06, FND-07, FND-17 | M | open |
 | RT-32 | `/settings`, `/security/:page/*` | FND-02, FND-05 | M | open |

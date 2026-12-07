@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 use crate::Route;
 
 pub(crate) mod admin_readonly;
+pub(crate) mod browse;
 pub(crate) mod connections;
 pub(crate) mod pools;
 
@@ -39,6 +40,8 @@ pub(crate) fn PageNoParams() -> Element {
         Route::Plugins {} => rsx! { admin_readonly::PluginsPage {} },
         Route::Providers {} => rsx! { admin_readonly::ProvidersPage {} },
         Route::Jobs {} => rsx! { admin_readonly::JobsPage {} },
+        Route::Deadlines {} => rsx! { browse::DeadlinesPage {} },
+        Route::Events {} => rsx! { browse::EventsPage {} },
         _ => rsx! { Placeholder {} },
     }
 }

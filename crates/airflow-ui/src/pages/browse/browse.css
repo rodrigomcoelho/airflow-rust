@@ -1,0 +1,59 @@
+/* Page recipes for the browse pages (RT-29), scoped by the `browse-` prefix. */
+
+/* Chakra `Link color="fg.info"`: the Dag and run links in the deadlines table. */
+.browse-link {
+  color: var(--chakra-colors-fg-info);
+  text-decoration: none;
+}
+
+.browse-link:hover {
+  text-decoration: underline;
+}
+
+/* `JsonPreviewBadges`: a single line of surface badges plus the expand button. */
+.browse-json-preview {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  min-width: 200px;
+}
+
+.browse-json-badge {
+  max-width: 380px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.browse-json-label {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.browse-json-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--chakra-fonts-mono);
+}
+
+.browse-json-more {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding-inline: 6px;
+  border: 0;
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-gray-subtle);
+  color: var(--chakra-colors-gray-fg);
+  font-size: var(--chakra-font-sizes-xs);
+  cursor: pointer;
+}
+
+/* The expanded state stands in for the reference Monaco editor. */
+.browse-json-full {
+  max-height: 300px;
+  margin: 0;
+  overflow: auto;
+  font-family: var(--chakra-fonts-mono);
+  font-size: 13px;
+  line-height: 19px;
+  white-space: pre-wrap;
+}
