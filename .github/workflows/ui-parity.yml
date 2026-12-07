@@ -119,8 +119,9 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: ui-parity:ci
-          cache-from: type=gha,scope=ui-parity
-          cache-to: type=gha,scope=ui-parity,mode=max
+          # The three workflows build the same Dockerfile: one scope per arch shares the layers.
+          cache-from: type=gha,scope=amd64
+          cache-to: type=gha,scope=amd64,mode=max
 
       - name: Install the harness and Chromium
         if: steps.manifest.outputs.count != '0'

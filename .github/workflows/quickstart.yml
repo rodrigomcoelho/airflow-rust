@@ -98,8 +98,9 @@ jobs:
           platforms: ${{ matrix.platform }}
           load: true
           tags: rust-airflow:quickstart
-          cache-from: type=gha,scope=quickstart-${{ matrix.arch }}
-          cache-to: type=gha,scope=quickstart-${{ matrix.arch }},mode=max
+          # The three workflows build the same Dockerfile: one scope per arch shares the layers.
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
 
       - name: Run the tutorial
         env:
