@@ -43,6 +43,10 @@ pub struct UiConfig {
     /// settings reader, so the native config reports the `[api] dashboard_alert` JSON when set.
     #[serde(default)]
     pub dashboard_alert: Vec<UiAlert>,
+    /// `[core] test_connection`: `Enabled`, `Disabled` or `Hidden`.
+    pub test_connection: String,
+    /// `/api/v2/version.version`, used by the Connections empty-state docs link.
+    pub version: String,
 }
 
 impl UiConfig {
@@ -71,6 +75,9 @@ impl UiConfig {
                 .unwrap_or_else(|| "Airflow".to_string()),
             multi_team: config_bool("core", "multi_team", false),
             dashboard_alert: dashboard_alerts(),
+            test_connection: airflow_config::get("core", "test_connection")
+                .unwrap_or_else(|| "Disabled".to_string()),
+            version: airflow_version::version_info().version.to_string(),
         }
     }
 }
@@ -147,6 +154,8 @@ mod tests {
             instance_name: "Airflow".into(),
             multi_team: false,
             dashboard_alert: Vec::new(),
+            test_connection: "Disabled".into(),
+            version: "3.4.0".into(),
         };
         let json = serde_json::to_value(&config).unwrap();
         for field in [
@@ -158,6 +167,8 @@ mod tests {
             "require_confirmation_dag_change",
             "instance_name",
             "multi_team",
+            "test_connection",
+            "version",
         ] {
             assert!(json.get(field).is_some(), "missing {field}");
         }
@@ -176,6 +187,8 @@ mod tests {
             instance_name: "Airflow".into(),
             multi_team: false,
             dashboard_alert: Vec::new(),
+            test_connection: "Disabled".into(),
+            version: "3.4.0".into(),
         };
         assert_eq!(config.auto_refresh().base(), None);
         config.auto_refresh_interval = 7;

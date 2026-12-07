@@ -77,10 +77,6 @@ select {
   width: 100%;
 }
 
-.airflow-nav-group--bottom {
-  padding-block-end: var(--chakra-spacing-1);
-}
-
 .airflow-nav-logo {
   display: flex;
   align-items: center;

@@ -370,6 +370,7 @@ dependencies = [
  "airflow-ui-i18n",
  "airflow-ui-kit",
  "airflow-ui-widgets",
+ "airflow-version",
  "chrono",
  "chrono-tz",
  "dioxus",
