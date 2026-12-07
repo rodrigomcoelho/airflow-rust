@@ -10,12 +10,19 @@
   text-decoration: underline;
 }
 
+/* `RenderedJsonField`: the cell's flex wrapper, 200 px wide even when the payload is a badge row. */
+.browse-json-field {
+  display: flex;
+  flex: 1;
+  gap: var(--chakra-spacing-2);
+  min-width: 200px;
+}
+
 /* `JsonPreviewBadges`: a single line of surface badges plus the expand button. */
 .browse-json-preview {
   display: flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
-  min-width: 200px;
 }
 
 .browse-json-badge {

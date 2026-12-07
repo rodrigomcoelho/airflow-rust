@@ -446,7 +446,9 @@ fn JsonField(extra: Option<String>, open: bool, on_expand: EventHandler<()>) -> 
     if open {
         let pretty = serde_json::to_string_pretty(&value).unwrap_or(raw);
         return rsx! {
-            pre { class: "browse-json-full", dir: "ltr", "{pretty}" }
+            div { class: "browse-json-field",
+                pre { class: "browse-json-full", dir: "ltr", "{pretty}" }
+            }
         };
     }
     let Some(entries) = json_preview(&value) else {
@@ -484,8 +486,13 @@ fn JsonField(extra: Option<String>, open: bool, on_expand: EventHandler<()>) -> 
     }
     let hidden = entries.len() - badges.len();
     let can_expand = hidden > 0 || badges.iter().any(|badge| badge.complex);
+    let preview_width = (used_width + if can_expand { 64.0 } else { 0.0 }).min(380.0);
     rsx! {
-        div { class: "browse-json-preview", "data-testid": "json-preview-badges",
+        div { class: "browse-json-field",
+        div {
+            class: "browse-json-preview",
+            "data-testid": "json-preview-badges",
+            style: "min-width: {preview_width}px",
             for badge in badges {
                 span {
                     key: "{badge.entry.id}",
@@ -518,6 +525,7 @@ fn JsonField(extra: Option<String>, open: bool, on_expand: EventHandler<()>) -> 
                     }
                 }
             }
+        }
         }
     }
 }
