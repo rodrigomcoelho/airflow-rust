@@ -1,6 +1,6 @@
 // Proves the React baseline half of the harness works on this machine and on the CI arch: login,
 // seed, theme, RTL and a real screenshot of every smoke route. The parity suite is a no-op while
-// `routes.json` is empty, so this spec is the always-on check.
+// The route manifest can be empty, so this spec is the always-on check.
 import { expect, test } from "@playwright/test";
 
 import { capture } from "./support/capture.ts";

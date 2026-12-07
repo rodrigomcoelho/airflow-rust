@@ -1,29 +1,15 @@
 //! Which URL prefixes the front door sends to the Dioxus router instead of the React SPA.
 //!
-//! A route family is added here only when every navigable tab of the family is ported, because a
-//! Dioxus shell cannot host a React tab in the same panel; an unported tab would otherwise render
-//! an empty page instead of falling back. `/pools` (RT-26, ADR-123), `/connections` (RT-24), the
-//! two global lists `/dag_runs` and `/task_instances` (RT-03, RT-04) and the four read-only admin
-//! pages `/configs`, `/plugins`, `/providers` and `/jobs` (RT-27) are owned; every other URL keeps
-//! the React SPA.
+//! Ownership lives next to each page module (`crate::pages`) and is collected here: a route family
+//! is owned only when every navigable tab of the family is ported, because a Dioxus shell cannot
+//! host a React tab in the same panel; an unported tab would otherwise render an empty page
+//! instead of falling back. Every other URL keeps the React SPA.
 //!
 //! Prefixes are segment-based: `/pools` owns `/pools` and `/pools/<anything>`, never `/poolsx`.
 //! An exact route (`/dags`) owns that URL only, because its children are a different unit and must
 //! keep falling back to React.
 
-/// URL prefixes owned by the Dioxus UI.
-pub const OWNED_PREFIXES: &[&str] = &[
-    "/pools",
-    "/connections",
-    "/dag_runs",
-    "/task_instances",
-    "/configs",
-    "/plugins",
-    "/providers",
-    "/jobs",
-];
-/// Single URLs owned without their children (`/dags` is the list; `/dags/:id` is RT-05+).
-pub const OWNED_ROUTES: &[&str] = &["/dags"];
+use crate::pages::UNITS;
 
 /// Whether `path` belongs to one of `prefixes`, matching whole path segments only.
 ///
@@ -43,8 +29,15 @@ pub fn owned_by(prefixes: &[&str], path: &str) -> bool {
 
 /// Whether the current manifest owns `path`.
 pub fn owned(path: &str) -> bool {
-    let path = path.trim_end_matches('/');
-    OWNED_ROUTES.contains(&path) || owned_by(OWNED_PREFIXES, path)
+    // Keep the root path as `/`: trimming it would turn it into the empty prefix.
+    let path = if path == "/" {
+        path
+    } else {
+        path.trim_end_matches('/')
+    };
+    UNITS
+        .iter()
+        .any(|unit| unit.owned_routes.contains(&path) || owned_by(unit.owned_prefixes, path))
 }
 
 #[cfg(test)]
@@ -52,30 +45,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_ported_families_are_owned() {
-        for path in [
-            "/pools",
-            "/connections",
-            "/dag_runs",
-            "/task_instances",
-            "/configs",
-            "/plugins",
-            "/providers",
-            "/jobs",
-            "/dags",
-        ] {
-            assert!(owned(path), "{path}");
-            assert!(owned(&format!("{path}/")), "{path}/");
+    fn every_registered_route_is_owned() {
+        for unit in UNITS {
+            for prefix in unit.owned_prefixes {
+                assert!(owned(prefix), "{prefix}");
+                assert!(owned(&format!("{prefix}/")), "{prefix}/");
+                assert!(!owned(&format!("{prefix}x")), "{prefix}x");
+            }
+            for route in unit.owned_routes {
+                assert!(owned(route), "{route}");
+                if *route != "/" {
+                    assert!(owned(&format!("{route}/")), "{route}/");
+                    assert!(!owned(&format!("{route}/child")), "{route}/child");
+                }
+                assert!(!owned(&format!("{route}x")), "{route}x");
+            }
         }
-        assert!(!owned("/"));
-        assert!(!owned("/home"));
-        assert!(!owned("/dags/canary"));
-        assert!(!owned("/dags/canary/runs/1"));
-        assert!(!owned("/variables"));
-        assert!(!owned("/poolsx"));
+    }
+
+    #[test]
+    fn unregistered_paths_keep_the_react_spa() {
+        assert!(!owned(""));
         // `/pluginsv2` is the legacy FAB-proxy prefix, not the Plugins page.
         assert!(!owned("/pluginsv2"));
-        assert!(!owned("/connectionsx"));
     }
 
     #[test]

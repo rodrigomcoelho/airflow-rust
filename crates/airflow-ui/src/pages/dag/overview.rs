@@ -4,7 +4,7 @@
 //! failed-task and failed-run trend buttons, the Dag-run duration chart, the slowest-task-instance
 //! chart and the created asset events of the Dag.
 //!
-//! The data comes from the Dag-page server functions (`data::dag`) and the shared detail reads:
+//! The data comes from the Dag-page server functions (`data::server_fns::dag`) and the shared detail reads:
 //! the wildcard run's task instances (`dagRunId: "~"`), the Dag runs filtered by state and
 //! `run_after`, `/ui/grid/runs`, and `/assets/events` narrowed to `source_dag_id`.
 //!
@@ -26,14 +26,14 @@ use airflow_ui_widgets::charts::{
     SlowestTaskInstancesChart, TrendCountChart,
 };
 
-use crate::data::dag::{
-    AssetEventCollection, AssetEventRow, TaskInstanceCollection, TaskInstanceRow,
-};
 use crate::data::detail::grid_runs_key;
 use crate::data::detail::{self, DagRunSummaryCollection};
 use crate::data::error::QueryError;
 use crate::data::grid;
 use crate::data::hooks::{QueryOptions, use_query};
+use crate::data::server_fns::{
+    AssetEventCollection, AssetEventRow, TaskInstanceCollection, TaskInstanceRow,
+};
 use crate::shell::use_shell;
 
 /// `const defaultHour = "24"`.
@@ -65,7 +65,7 @@ pub(crate) fn OverviewTab(dag_id: String) -> Element {
         encode(&range_end)
     );
     let failed_tasks_query = use_query(
-        crate::data::dag::task_instances_key(&dag_id, &failed_tasks_params),
+        crate::data::server_fns::task_instances_key(&dag_id, &failed_tasks_params),
         {
             let dag_id = dag_id.clone();
             let query = failed_tasks_params.clone();
@@ -73,7 +73,7 @@ pub(crate) fn OverviewTab(dag_id: String) -> Element {
                 let dag_id = dag_id.clone();
                 let query = query.clone();
                 async move {
-                    crate::data::dag::task_instances(dag_id, query)
+                    crate::data::server_fns::task_instances(dag_id, query)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -95,7 +95,7 @@ pub(crate) fn OverviewTab(dag_id: String) -> Element {
         encode(&range_end)
     );
     let slowest_query = use_query(
-        crate::data::dag::task_instances_key(&dag_id, &slowest_params),
+        crate::data::server_fns::task_instances_key(&dag_id, &slowest_params),
         {
             let dag_id = dag_id.clone();
             let query = slowest_params.clone();
@@ -103,7 +103,7 @@ pub(crate) fn OverviewTab(dag_id: String) -> Element {
                 let dag_id = dag_id.clone();
                 let query = query.clone();
                 async move {
-                    crate::data::dag::task_instances(dag_id, query)
+                    crate::data::server_fns::task_instances(dag_id, query)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -125,7 +125,7 @@ pub(crate) fn OverviewTab(dag_id: String) -> Element {
         encode(&range_end)
     );
     let failed_runs_query = use_query(
-        crate::data::dag::dag_runs_key(&dag_id, &failed_runs_params),
+        crate::data::server_fns::dag_runs_key(&dag_id, &failed_runs_params),
         {
             let dag_id = dag_id.clone();
             let query = failed_runs_params.clone();
@@ -176,7 +176,7 @@ pub(crate) fn OverviewTab(dag_id: String) -> Element {
         encode(&range_end)
     );
     let asset_events_query = use_query(
-        crate::data::dag::asset_events_key(&dag_id, &asset_query),
+        crate::data::server_fns::asset_events_key(&dag_id, &asset_query),
         {
             let dag_id = dag_id.clone();
             let query = asset_query.clone();
@@ -184,7 +184,7 @@ pub(crate) fn OverviewTab(dag_id: String) -> Element {
                 let dag_id = dag_id.clone();
                 let query = query.clone();
                 async move {
-                    crate::data::dag::asset_events(dag_id, query)
+                    crate::data::server_fns::asset_events(dag_id, query)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -565,7 +565,7 @@ fn AssetEventCard(event: AssetEventRow, timezone: String) -> Element {
 
 /// `components/Assets/TriggeredRuns.tsx`: created runs split into triggering and included.
 #[component]
-fn TriggeredRuns(runs: Vec<crate::data::dag::AssetEventDagRun>) -> Element {
+fn TriggeredRuns(runs: Vec<crate::data::server_fns::AssetEventDagRun>) -> Element {
     let shell = use_shell();
     let triggered = runs
         .iter()
@@ -590,7 +590,7 @@ fn TriggeredRuns(runs: Vec<crate::data::dag::AssetEventDagRun>) -> Element {
 }
 
 #[component]
-fn RunGroup(runs: Vec<crate::data::dag::AssetEventDagRun>, prefix: String) -> Element {
+fn RunGroup(runs: Vec<crate::data::server_fns::AssetEventDagRun>, prefix: String) -> Element {
     let shell = use_shell();
     if runs.len() == 1 {
         let run = &runs[0];

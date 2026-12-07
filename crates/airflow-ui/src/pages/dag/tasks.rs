@@ -18,9 +18,9 @@ use airflow_ui_kit::{
 use dioxus::prelude::*;
 
 use crate::data::config::use_config;
-use crate::data::dag::TaskCollection;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
+use crate::data::server_fns::TaskCollection;
 use crate::shell::use_shell;
 
 use super::query::{TaskFilters, current_query, push_url};
@@ -41,13 +41,13 @@ pub(crate) fn TasksTab(dag_id: String) -> Element {
     let mut url = use_signal(|| initial.clone());
 
     let tasks_query = use_query(
-        crate::data::dag::tasks_key(&dag_id),
+        crate::data::server_fns::tasks_key(&dag_id),
         {
             let dag_id = dag_id.clone();
             move || {
                 let dag_id = dag_id.clone();
                 async move {
-                    crate::data::dag::tasks(dag_id)
+                    crate::data::server_fns::tasks(dag_id)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }

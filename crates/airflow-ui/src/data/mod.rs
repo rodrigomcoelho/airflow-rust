@@ -47,7 +47,6 @@
 
 pub mod client;
 pub mod config;
-pub mod dag;
 pub mod detail;
 pub mod error;
 pub mod example;

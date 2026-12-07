@@ -9,7 +9,7 @@ import { type Manifest, routeOwned, type RouteSpec } from "./manifest.ts";
 export function owned(manifest: Manifest, id: string, pathPrefix: string): RouteSpec | undefined {
   const route = routeOwned(manifest, id);
   if (route !== undefined && !route.path.startsWith(pathPrefix)) {
-    throw new Error(`${id} is ${route.path} in routes.json, expected a path under ${pathPrefix}`);
+    throw new Error(`${id} is ${route.path} in the route manifest, expected a path under ${pathPrefix}`);
   }
   return route;
 }

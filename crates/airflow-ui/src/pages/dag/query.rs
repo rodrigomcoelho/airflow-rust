@@ -10,7 +10,7 @@
 
 use airflow_ui_api::{QueryKey, QueryParams};
 
-use crate::data::dag::TaskRow;
+use crate::data::server_fns::TaskRow;
 
 /// The filtered state of the Tasks tab.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

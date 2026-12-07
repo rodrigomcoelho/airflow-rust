@@ -95,14 +95,14 @@ jobs:
 
       - name: Count owned routes
         id: manifest
-        run: echo "count=$(node -p 'require("./harness/ui-parity/routes.json").routes.length')" >> "$GITHUB_OUTPUT"
+        run: echo "count=$(node --experimental-strip-types harness/ui-parity/scripts/route-count.ts)" >> "$GITHUB_OUTPUT"
 
       - name: Nothing to compare yet
         if: steps.manifest.outputs.count == '0'
         run: |
-          echo "routes.json lists 0 owned routes; the React baseline job is the gate."
+          echo "The route manifest lists 0 owned routes; the React baseline job is the gate."
           node --experimental-strip-types --test harness/ui-parity/tests/unit/manifest.test.ts
-          echo "Add the first route to harness/ui-parity/routes.json when its route family lands."
+          echo "Add harness/ui-parity/routes/<unit>.json when its route family lands."
 
       - name: Free disk space
         if: steps.manifest.outputs.count != '0'

@@ -164,7 +164,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-22 | `/assets` (AssetsList) | FND-05, FND-06, FND-07, FND-08 | M | open |
 | RT-23 | `/assets/:assetId`, `/assets/:assetId/asset-state-store` | FND-02, FND-04, FND-06, FND-07, FND-11, FND-17 | XL | open |
 | RT-24 | `/connections` | FND-05, FND-06, FND-07, FND-17 | L | **done** (SSR + hydration; table, search, add/edit/duplicate/delete, bulk delete, test; `hook_meta` via the metadata child; `harness/ui-parity` RT-24 owned) |
-| RT-25 | `/variables` | FND-05, FND-06, FND-07, FND-17 | L | open |
+| RT-25 | `/variables` | FND-05, FND-06, FND-07, FND-17 | L | **done** (SSR + hydration; table/search/add/edit/delete/bulk delete/JSON import; `harness/ui-parity` RT-25 owned) |
 | RT-26 | `/pools` | FND-05, FND-06, FND-07, FND-17 | M | **done** (SSR + hydration + JWT/refresh + CSRF; Docker `dx` build; `harness/ui-parity` RT-26 owned) |
 | RT-27 | `/configs`, `/plugins`, `/providers`, `/jobs` | FND-05, FND-06, FND-07 | M | **done** (SSR + hydration; plugin/provider/config metadata via the metadata child; native jobs SQL; `harness/ui-parity` RT-27 routes owned) |
 | RT-28 | `/dag_bundles`, `/dag_bundles/:bundleName` | FND-05, FND-06, FND-08 | M | open |
@@ -187,9 +187,14 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 - **Wave 2** (famílias de detalhe, depois de FND-09/10/11/12 verdes): RT-05 + RT-06 + RT-07 + RT-11,
   RT-08, RT-09, RT-10, RT-12, RT-13 + RT-15, RT-14, RT-16 + RT-17 + RT-18, RT-19 + RT-20 +
   RT-21, RT-23, RT-33.
-- **Regra de conflito**: lane não edita arquivo compartilhado, `routes.rs`, `Cargo.toml`, JSON de
-  locale, código gerado da API nem CSS global. Precisa de primitive nova? PR pequeno no dono do kit.
-  Cada lane usa `CARGO_TARGET_DIR=target/<lane>` (ou `sccache`) para não brigar pelo lock.
+- **Regra de conflito**: lane não edita arquivo compartilhado fora das linhas de registro da própria
+  unit, nem `routes.rs`, `Cargo.toml`, JSON de locale, código gerado da API ou CSS global. Cada
+  unit registra a si mesma no próprio módulo (`pages/<unit>/mod.rs` expõe `page`, `OWNED_PREFIXES`
+  e `OWNED_ROUTES`) e entra em uma única lista alfabética em `pages/mod.rs`, um item por linha; as
+  demais listas (`mod` de `data/`, `dto/`, `ui/`, operações e as rotas de paridade) são um item por
+  linha, ordenadas, e as rotas de paridade ficam em `harness/ui-parity/routes/<unit>.json` (arquivo
+  novo por unit). Precisa de primitive nova? PR pequeno no dono do kit. Cada lane usa
+  `CARGO_TARGET_DIR=target/<lane>` (ou `sccache`) para não brigar pelo lock.
 - **Merge**: um PR por pacote de rota, com os testes de paridade do pacote, squash-merge quando
   verde (ADR-114). O `MAP.md` é o estado: a unit muda para `done` só com a prova do gate.
 

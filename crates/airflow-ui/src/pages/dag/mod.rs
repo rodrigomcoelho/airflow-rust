@@ -6,12 +6,13 @@
 //! `/dags/{dag_id}/details` (RT-11) and the shell/header they share (RT-05).
 //!
 //! The other tabs of the family (`runs`, `calendar`, `backfills`, `events`, `code`, `versions`)
-//! keep their placeholder pages, so the route family is not handed to the front door yet: the
-//! ownership manifest follows the whole family (`docs/MAP.md`, conflict rule). The tab strip uses
-//! native anchors, so a click on an unported tab does a full page load into whatever serves it.
+//! keep their placeholder pages and the unit owns no URL yet (`OWNED_PREFIXES`/`OWNED_ROUTES` are
+//! empty): the ownership manifest follows the whole family (`docs/MAP.md`, conflict rule). The tab
+//! strip uses native anchors, so a click on an unported tab does a full page load into whatever
+//! serves it.
 //!
 //! Data comes from the shared detail reads (`data::detail`) and the Dag-page reads
-//! (`data::dag`), which call `airflow-api-core` in process (ADR-118).
+//! (`data::server_fns::dag`), which call `airflow-api-core` in process (ADR-118).
 
 mod details;
 mod header;
@@ -24,6 +25,7 @@ use dioxus::prelude::*;
 
 use airflow_ui_widgets::charts::CHARTS_CSS;
 
+use crate::Route;
 use crate::data::config::use_config;
 use crate::data::detail::{self, DagDetails, DagRunSummary};
 use crate::data::error::QueryError;
@@ -38,6 +40,25 @@ use overview::OverviewTab;
 use tasks::TasksTab;
 
 const DAG_CSS: &str = include_str!("dag.css");
+
+/// RT-05/06/07/11 render the four tabs but do not hand the family to the front door yet.
+pub(crate) const OWNED_PREFIXES: &[&str] = &[];
+pub(crate) const OWNED_ROUTES: &[&str] = &[];
+
+pub(crate) fn page(route: &Route) -> Option<Element> {
+    match route {
+        Route::DagOverview { dag_id } => Some(rsx! {
+            DagPage { dag_id: dag_id.clone(), tab: DagTab::Overview }
+        }),
+        Route::DagTasks { dag_id } => Some(rsx! {
+            DagPage { dag_id: dag_id.clone(), tab: DagTab::Tasks }
+        }),
+        Route::DagDetails { dag_id } => Some(rsx! {
+            DagPage { dag_id: dag_id.clone(), tab: DagTab::Details }
+        }),
+        _ => None,
+    }
+}
 
 /// Which tab of the Dag family a route renders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,5 +213,112 @@ mod tests {
         assert_eq!(DagTab::Overview.path("etl"), "/dags/etl");
         assert_eq!(DagTab::Tasks.path("etl"), "/dags/etl/tasks");
         assert_eq!(DagTab::Details.path("etl"), "/dags/etl/details");
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use crate::server::{is_server_fn, router, test_ssr::get};
+    use dioxus::server::axum::body::Body;
+    use dioxus::server::axum::http::{Method, Request, StatusCode};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn ssr_renders_the_dag_page_tabs_with_the_header_and_tab_strip() {
+        for (path, marker) in [
+            ("/dags/canary", r#"class="dag-overview""#),
+            ("/dags/canary/tasks", r#"class="dag-tasks""#),
+            ("/dags/canary/details", r#"data-testid="detail-outlet""#),
+        ] {
+            let (status, content_type, body) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(
+                content_type.starts_with("text/html"),
+                "{path}: {content_type}"
+            );
+            assert!(
+                body.contains(r#"data-testid="header-card""#),
+                "{path} header: {body}"
+            );
+            assert!(
+                body.contains(r#"href="/dags/canary/tasks""#),
+                "{path} tab strip: {body}"
+            );
+            assert!(
+                body.contains(r#"data-testid="detail-tabs""#),
+                "{path} tabs: {body}"
+            );
+            assert!(body.contains(marker), "{path} outlet: {body}");
+            // Without a token every data server function answers 401; the page still renders.
+            assert!(body.contains("401"), "{path}: {body}");
+        }
+    }
+
+    #[test]
+    fn the_dag_endpoints_are_registered() {
+        for path in [
+            "/ui/api/detail/dag/canary",
+            "/ui/api/detail/dag/canary/asset_events",
+            "/ui/api/detail/dag/canary/runs",
+            "/ui/api/detail/dag/canary/task_instances",
+            "/ui/api/detail/dag/canary/tasks",
+            "/ui/api/grid/runs/canary",
+        ] {
+            assert!(is_server_fn(&Method::GET, path), "{path}");
+        }
+        assert!(is_server_fn(&Method::PATCH, "/ui/api/detail/dag/canary"));
+        assert!(is_server_fn(
+            &Method::POST,
+            "/ui/api/detail/dag/canary/runs"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_path_server_function_reaches_its_permission_check() {
+        // A path-parameter server function must reach the handler (401 without a token), never
+        // fail path extraction: the front door's `is_server_fn` matcher and the macro's extractor
+        // have to agree on the route shape.
+        let response = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/ui/api/grid/runs/canary?query=limit%3D1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("server function");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = dioxus::server::axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("Wrong number of path arguments"),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_query_string_server_function_parses_its_named_query() {
+        // A `?query` parameter is a named field, not the raw catch-all: a catch-all (`?:query`)
+        // asks `serde_qs` for a primitive, which it cannot deserialize.
+        let response = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/ui/api/detail/dag/canary/task_instances?query=limit%3D1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("server function");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = dioxus::server::axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("cannot deserialize primitive"),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
 }

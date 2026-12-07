@@ -1,0 +1,413 @@
+/*
+ * Variables page recipes. Values come from the 3.4.0 Chakra props in
+ * `pages/Variables/Variables.tsx`, `ManageVariable/VariableForm.tsx`,
+ * `ImportVariablesForm.tsx` and the delete dialogs; tokens are the kit's `--chakra-*` variables.
+ */
+
+/*
+ * TODO(FND-05): the same shell preflight stand-ins the Pools page scopes until the shell owns
+ * them: the root font feature, the global border reset and the nav button typography. The parity
+ * gate compares the nav and every border's computed values on this page too.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
+/*
+ * The selection checkboxes pass `borderWidth={1}` to the Chakra checkbox root
+ * (`useRowSelection.tsx:76-108`), which adds a 1 px transparent-to-border ring outside the 12 px
+ * control and sets the select column's min-content width.
+ */
+.variables-page .airflow-checkbox {
+  border-width: 1px;
+}
+
+/*
+ * TODO(FND-07): the kit DataTable root always uses the table's `sm` text style; the React page
+ * root inherits the 16/24 body text and only the table recipe is `sm`, so the header, filters and
+ * action rows measure 16/24 before their own recipes apply.
+ */
+.variables-page .airflow-data-table {
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 1.5;
+}
+
+/*
+ * TODO(FND-07): the kit SearchBar recipe draws the border on the wrapper and keeps the controls at
+ * 24 px, but `SearchBar.tsx` uses a 36 px `Input` with absolutely positioned addons and 32 px
+ * `xs` IconButtons. Scope the React geometry to this page until the filter unit fixes the recipe.
+ */
+.variables-page .airflow-search-bar {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.variables-page .airflow-search-bar:focus-within {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.variables-page .airflow-search-bar input {
+  display: block;
+  position: relative;
+  inset: 0;
+  width: 100%;
+  height: var(--chakra-sizes-9);
+  padding-block: 0;
+  padding-inline: var(--chakra-sizes-9);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: normal;
+  overflow: clip;
+}
+
+.variables-page .airflow-search-bar-leading {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  display: flex;
+  align-items: center;
+  padding-inline: var(--chakra-spacing-3);
+  margin-inline-end: 0;
+  pointer-events: none;
+}
+
+.variables-page .airflow-search-bar-leading .airflow-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.variables-page .airflow-search-bar-trailing {
+  position: absolute;
+  inset-inline-end: var(--chakra-spacing-1);
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  transform: translateY(-50%);
+}
+
+.variables-page .airflow-search-clear,
+.variables-page .airflow-search-advanced {
+  display: flex;
+  position: relative;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+  gap: var(--chakra-spacing-1);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-brand-fg);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1rem;
+  white-space: nowrap;
+}
+
+.variables-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1\.5);
+}
+
+.variables-field--spaced {
+  margin-top: var(--chakra-spacing-4);
+}
+
+.variables-field-label {
+  display: block;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.4;
+}
+
+.variables-field-error {
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.variables-json-warning {
+  margin-top: var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-orange-subtle);
+  color: var(--chakra-colors-orange-fg);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.variables-form-error {
+  margin-top: var(--chakra-spacing-4);
+}
+
+.variables-form-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  margin-top: var(--chakra-spacing-8);
+}
+
+.variables-form-spacer {
+  flex: 1;
+}
+
+/* Table cells */
+
+.variables-key {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--chakra-colors-fg-info);
+  cursor: pointer;
+  font: inherit;
+  font-weight: var(--chakra-font-weights-bold);
+  text-align: start;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.variables-key:hover {
+  text-decoration: underline;
+}
+
+.variables-key-text {
+  margin: 0;
+}
+
+.variables-cell {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.variables-cell-text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.variables-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Key details dialog (`TrimText` modal) */
+
+.variables-detail + .variables-detail {
+  margin-top: var(--chakra-spacing-4);
+}
+
+.variables-detail-label {
+  margin: 0 0 var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg);
+  font-weight: var(--chakra-font-weights-bold);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.variables-detail-value {
+  margin: 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-subtle);
+  color: var(--chakra-colors-fg);
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-sm);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.variables-detail-value--empty {
+  color: var(--chakra-colors-gray-emphasized);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+/* Expand/collapse pair (`ButtonGroup attached variant="outline"`) */
+
+.variables-expand-buttons {
+  display: inline-flex;
+}
+
+.variables-expand-buttons .airflow-button:first-child {
+  margin-inline-end: -1px;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.variables-expand-buttons .airflow-button:last-child {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+/* Delete dialogs */
+
+.variables-delete-message {
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-semibold);
+}
+
+.variables-delete-code {
+  display: block;
+  margin: var(--chakra-spacing-2) 0;
+  padding: var(--chakra-spacing-4);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-muted);
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Import dialog */
+
+.variables-upload {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1\.5);
+  margin-bottom: var(--chakra-spacing-6);
+}
+
+.variables-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.variables-file-trigger {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  cursor: pointer;
+}
+
+.variables-file-item {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-subtle);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.variables-file-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.variables-file-size {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.variables-file-remove {
+  border: 0;
+  background: none;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-lg);
+  line-height: 1;
+}
+
+.variables-parsing {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.variables-conflict {
+  margin: 0 0 var(--chakra-spacing-6);
+  padding: 0;
+  border: 0;
+}
+
+.variables-conflict-options {
+  display: flex;
+  gap: var(--chakra-spacing-2);
+  margin-top: var(--chakra-spacing-3);
+}
+
+.variables-radio-card {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1);
+  padding: var(--chakra-spacing-2\.5) var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  cursor: pointer;
+  text-align: start;
+}
+
+.variables-radio-card--selected {
+  border-color: var(--chakra-colors-brand-solid);
+  background: var(--chakra-colors-brand-subtle);
+}
+
+.variables-radio-title {
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.variables-radio-description {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1.4;
+}

@@ -30,6 +30,7 @@ use form::{
 };
 use query::{ConnectionsUrlState, current_query, page_url, push_url, replace_url};
 
+use crate::Route;
 use crate::data::QueryKey as CacheKey;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
@@ -37,6 +38,16 @@ use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::operations::CONNECTION_HOOK_META;
 use crate::data::server_fns;
 use crate::shell::use_shell;
+
+pub(crate) const OWNED_PREFIXES: &[&str] = &["/connections"];
+pub(crate) const OWNED_ROUTES: &[&str] = &[];
+
+pub(crate) fn page(route: &Route) -> Option<Element> {
+    match route {
+        Route::Connections {} => Some(rsx! { ConnectionsPage {} }),
+        _ => None,
+    }
+}
 
 const CONNECTIONS_CSS: &str = include_str!("connections.css");
 
@@ -349,3 +360,44 @@ async fn debounce() {
 
 #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
 async fn debounce() {}
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use crate::server::{is_server_fn, test_ssr::get};
+    use dioxus::server::axum::http::{Method, StatusCode};
+
+    #[tokio::test]
+    async fn ssr_renders_the_connections_page_with_its_data_shell() {
+        let (status, content_type, body) = get("/connections").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"));
+        assert!(body.contains("Connections"), "{body}");
+        assert!(
+            body.contains(r#"data-testid="data-table-header""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"class="connections-page""#), "{body}");
+        assert!(body.contains(r#"data-testid="table-list""#), "{body}");
+        assert!(body.contains(r#"data-testid="search-dags""#), "{body}");
+        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
+        assert!(
+            body.contains("<title>Connections - Airflow</title>")
+                || body.contains("Connections - Airflow")
+        );
+        // Without a token both server functions answer 401; the page still renders its shell.
+        assert!(body.contains("401"), "{body}");
+    }
+
+    #[test]
+    fn the_connection_endpoints_are_registered() {
+        for method in [Method::GET, Method::POST, Method::PATCH, Method::DELETE] {
+            assert!(is_server_fn(&method, "/ui/api/connections"), "{method}");
+        }
+        assert!(is_server_fn(&Method::GET, "/ui/api/connections/hook_meta"));
+        assert!(is_server_fn(&Method::POST, "/ui/api/connections/test"));
+        assert!(is_server_fn(
+            &Method::POST,
+            "/ui/api/connections/bulk_delete"
+        ));
+    }
+}
