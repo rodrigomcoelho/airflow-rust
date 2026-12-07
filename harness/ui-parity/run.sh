@@ -5,7 +5,7 @@
 #   bash harness/ui-parity/run.sh parity     # React vs Rust for the manifest routes
 #   bash harness/ui-parity/run.sh --keep ... # keep containers and the database
 #
-# `parity` with an empty routes.json still passes: the parity spec reports 0 routes, while the
+# `parity` with an empty route manifest still passes: the parity spec reports 0 routes, while the
 # React baseline spec captures the smoke routes and proves the stack and login work.
 set -euo pipefail
 exec < /dev/null

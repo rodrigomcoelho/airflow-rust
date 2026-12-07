@@ -187,9 +187,14 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 - **Wave 2** (famílias de detalhe, depois de FND-09/10/11/12 verdes): RT-05 + RT-06 + RT-07 + RT-11,
   RT-08, RT-09, RT-10, RT-12, RT-13 + RT-15, RT-14, RT-16 + RT-17 + RT-18, RT-19 + RT-20 +
   RT-21, RT-23, RT-33.
-- **Regra de conflito**: lane não edita arquivo compartilhado, `routes.rs`, `Cargo.toml`, JSON de
-  locale, código gerado da API nem CSS global. Precisa de primitive nova? PR pequeno no dono do kit.
-  Cada lane usa `CARGO_TARGET_DIR=target/<lane>` (ou `sccache`) para não brigar pelo lock.
+- **Regra de conflito**: lane não edita arquivo compartilhado fora das linhas de registro da própria
+  unit, nem `routes.rs`, `Cargo.toml`, JSON de locale, código gerado da API ou CSS global. Cada
+  unit registra a si mesma no próprio módulo (`pages/<unit>/mod.rs` expõe `page`, `OWNED_PREFIXES`
+  e `OWNED_ROUTES`) e entra em uma única lista alfabética em `pages/mod.rs`, um item por linha; as
+  demais listas (`mod` de `data/`, `dto/`, `ui/`, operações e as rotas de paridade) são um item por
+  linha, ordenadas, e as rotas de paridade ficam em `harness/ui-parity/routes/<unit>.json` (arquivo
+  novo por unit). Precisa de primitive nova? PR pequeno no dono do kit. Cada lane usa
+  `CARGO_TARGET_DIR=target/<lane>` (ou `sccache`) para não brigar pelo lock.
 - **Merge**: um PR por pacote de rota, com os testes de paridade do pacote, squash-merge quando
   verde (ADR-114). O `MAP.md` é o estado: a unit muda para `done` só com a prova do gate.
 

@@ -3,8 +3,8 @@
 //! Auth matches the routes the UI calls: `Audit Logs` for the event-log read
 //! (`routes/public/event_logs.py`, mapped in `units/permissions.rs`) and `DAGs` read for deadlines
 //! (`requires_access_dag(method="GET", access_entity=RUN)` in `routes/ui/deadlines.py`). Both reads
-//! are native: events reuse `airflow-ops` through `airflow-api-core::events`, deadlines run the new
-//! query in `airflow-api-core::deadlines`.
+//! are native: events reuse `airflow-ops` through `airflow-api-core::ui::events`, deadlines run the
+//! query in `airflow-api-core::ui::deadlines`.
 
 #[cfg(feature = "server")]
 use dioxus::prelude::ServerFnError;
@@ -20,7 +20,7 @@ pub async fn event_logs(query: Option<String>) -> Result<EventLogCollection, Ser
         use crate::data::auth;
 
         auth::require("can_read", "Audit Logs").await?;
-        airflow_api_core::events::event_logs(query.as_deref().unwrap_or_default())
+        airflow_api_core::ui::events::event_logs(query.as_deref().unwrap_or_default())
             .await
             .map_err(crate::data::server_fns::api_error)
     }
@@ -38,7 +38,7 @@ pub async fn deadlines(query: Option<String>) -> Result<DeadlineCollection, Serv
         use crate::data::auth;
 
         auth::require("can_read", "DAGs").await?;
-        airflow_api_core::deadlines::deadlines(query.as_deref().unwrap_or_default())
+        airflow_api_core::ui::deadlines::deadlines(query.as_deref().unwrap_or_default())
             .await
             .map_err(crate::data::server_fns::api_error)
     }
@@ -51,15 +51,7 @@ pub async fn deadlines(query: Option<String>) -> Result<DeadlineCollection, Serv
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
-
-    async fn unauthorized(
-        future: impl std::future::Future<Output = Result<impl std::fmt::Debug, ServerFnError>>,
-    ) -> ServerFnError {
-        match future.await {
-            Err(error) => error,
-            Ok(value) => panic!("expected a 401, got {value:?}"),
-        }
-    }
+    use crate::data::server_fns::common::test_support::unauthorized;
 
     #[tokio::test]
     async fn every_read_requires_authentication_before_any_work() {
@@ -71,27 +63,6 @@ mod tests {
                 ServerFnError::ServerError { code, .. } => assert_eq!(code, 401),
                 other => panic!("expected a 401, got {other:?}"),
             }
-        }
-    }
-
-    #[test]
-    fn server_functions_are_registered() {
-        let functions = dioxus::server::ServerFunction::collect();
-        for path in ["/ui/api/events", "/ui/api/deadlines"] {
-            assert!(
-                functions.iter().any(|function| function.path() == path),
-                "{path} is not registered"
-            );
-        }
-    }
-
-    #[test]
-    fn the_router_matches_them_segment_wise() {
-        for path in ["/ui/api/events", "/ui/api/deadlines"] {
-            assert!(crate::server::is_server_fn(
-                &dioxus::server::axum::http::Method::GET,
-                path
-            ));
         }
     }
 }

@@ -13,7 +13,7 @@ import { compareText, formatTextDiff } from "./support/text.ts";
 const manifest = loadManifest();
 
 test.describe("route parity", () => {
-  test("routes.json is valid and uses the fixture clock", () => {
+  test("the route manifest is valid and uses the fixture clock", () => {
     // Loading already validates every entry; this test exists so a run with no owned routes is a
     // green run instead of Playwright's "no tests found" error. The clock check keeps
     // `routes.json` and `fixtures/seed.sql` (2026-01-15T12:00:00Z) from drifting apart.

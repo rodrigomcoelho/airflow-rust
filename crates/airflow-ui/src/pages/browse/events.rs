@@ -74,7 +74,7 @@ pub(crate) fn EventsPage() -> Element {
         move || {
             let query = query_string.clone();
             async move {
-                super::server::event_logs(Some(query))
+                crate::data::server_fns::event_logs(Some(query))
                     .await
                     .map_err(QueryError::from_server_fn)
             }

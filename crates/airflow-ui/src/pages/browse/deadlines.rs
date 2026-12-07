@@ -66,7 +66,7 @@ pub(crate) fn DeadlinesPage() -> Element {
         move || {
             let query = query_string.clone();
             async move {
-                super::server::deadlines(Some(query))
+                crate::data::server_fns::deadlines(Some(query))
                     .await
                     .map_err(QueryError::from_server_fn)
             }

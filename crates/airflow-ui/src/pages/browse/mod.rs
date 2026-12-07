@@ -11,7 +11,6 @@
 mod deadlines;
 mod events;
 mod query;
-mod server;
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 use airflow_ui_api::LocalStorage;
@@ -27,6 +26,7 @@ use airflow_ui_kit::{
 };
 use dioxus::prelude::*;
 
+use crate::Route;
 use crate::shell::{ShellContext, use_shell};
 
 pub(crate) use deadlines::DeadlinesPage;
@@ -36,6 +36,20 @@ pub(crate) use query::{
 };
 
 pub(crate) const BROWSE_CSS: &str = include_str!("browse.css");
+
+/// The two browse lists this unit owns (RT-29).
+pub(crate) const OWNED_PREFIXES: &[&str] = &["/deadlines", "/events"];
+/// No exact route is owned: the browse pages are whole prefixes.
+pub(crate) const OWNED_ROUTES: &[&str] = &[];
+
+/// The route variants this unit renders; every other variant stays with the placeholder.
+pub(crate) fn page(route: &Route) -> Option<Element> {
+    match route {
+        Route::Deadlines {} => Some(rsx! { DeadlinesPage {} }),
+        Route::Events {} => Some(rsx! { EventsPage {} }),
+        _ => None,
+    }
+}
 
 /// `FilterBar` labels shared by both pages (RT-27 copied the same set).
 pub(crate) fn filter_labels(shell: ShellContext) -> FilterBarLabels {
@@ -191,4 +205,50 @@ fn browser_storage() -> impl LocalStorage {
     }
 
     BrowserStorage
+}
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use crate::server::{is_server_fn, test_ssr::get};
+    use dioxus::server::axum::http::{Method, StatusCode};
+
+    #[tokio::test]
+    async fn ssr_renders_the_browse_pages_with_their_tables() {
+        for (path, title, heading) in [
+            ("/deadlines", "Deadlines", "Deadlines"),
+            ("/events", "Audit Log", "Events"),
+        ] {
+            let (status, content_type, body) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(
+                content_type.starts_with("text/html"),
+                "{path}: {content_type}"
+            );
+            assert!(
+                body.contains(&format!("<title>{title} - Airflow</title>")),
+                "{path} title: {body}"
+            );
+            assert!(
+                body.contains(r#"data-testid="data-table-header""#),
+                "{path} table header: {body}"
+            );
+            assert!(
+                body.contains(&format!(">{heading}<")),
+                "{path} heading {heading}: {body}"
+            );
+            // Both pages render the reference FilterBar with its preset menu.
+            assert!(body.contains("Add Filter"), "{path}: {body}");
+            // Without a token the data server function answers 401; the page still renders.
+            assert!(body.contains("401"), "{path}: {body}");
+        }
+    }
+
+    #[test]
+    fn the_browse_endpoints_are_registered() {
+        for path in ["/ui/api/events", "/ui/api/deadlines"] {
+            assert!(is_server_fn(&Method::GET, path), "{path} is not registered");
+        }
+        assert!(!is_server_fn(&Method::POST, "/ui/api/events"));
+        assert!(!is_server_fn(&Method::POST, "/ui/api/deadlines"));
+    }
 }

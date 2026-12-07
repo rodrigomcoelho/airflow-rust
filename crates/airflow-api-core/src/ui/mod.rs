@@ -3,7 +3,9 @@
 //! The Dioxus server functions call this module; it never reaches the Python fallback.
 
 pub mod dags;
+pub mod deadlines;
 pub mod detail;
+pub mod events;
 pub mod grid;
 pub mod runs;
 pub mod structure;
