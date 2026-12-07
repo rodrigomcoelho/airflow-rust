@@ -1,0 +1,178 @@
+//! Native `/api/v2/dags*` reads and writes the detail shell uses, plus the buffered grid
+//! summaries companion.
+//!
+//! Sources (Apache Airflow 3.4.0):
+//! - `airflow-core/src/airflow/ui/src/layouts/Details/DetailsLayout.tsx:90-205` reads the Dag,
+//!   the selected run and the pending runs;
+//! - `.../DagBreadcrumb.tsx:127-296` reads the Dag details, the run, the task and the task
+//!   instance behind the crumbs;
+//! - `.../ToggleGroups.tsx`, `.../PanelButtons.tsx` and `components/TriggerDag/*` are the
+//!   pause/trigger writes.
+//!
+//! The detail shell has no owned route yet (FND-09), so these functions are the shared read/write
+//! surface the Wave 2 route units call instead of re-porting the endpoints. They defer to
+//! `airflow-dags`, which owns the SQL and the REST body validation; this layer only maps errors
+//! and opens the pool. Grid reads keep using [`super::grid`].
+//!
+//! `grid_summaries` is the buffered companion to the raw NDJSON `/ui/api/grid/ti_summaries`
+//! route: the shell renders the first grid after hydration and can take one object per run in a
+//! single response. The streaming route stays the reference behavior for column-by-column
+//! painting; this helper exists so a presentational shell does not need its own stream reader.
+
+use airflow_dags::ListError;
+use airflow_ui_api::dto::grid::GridTISummaries;
+
+use crate::error::ApiError;
+
+/// `GET /api/v2/dags/{dag_id}/details` (`routes/public/dags.py:238-300`).
+pub async fn dag_details(dag_id: &str, user_id: Option<&str>) -> Result<Option<String>, ApiError> {
+    airflow_dags::dag_details::dag_details(dag_id, user_id)
+        .await
+        .map_err(ApiError::Internal)
+}
+
+/// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}` (`routes/public/dag_run.py`).
+pub async fn dag_run(dag_id: &str, run_id: &str) -> Result<Option<String>, ApiError> {
+    Ok(airflow_dags::dag_run(dag_id, run_id)
+        .await
+        .map_err(ApiError::Internal)?
+        .map(|run| run.to_json()))
+}
+
+/// `GET /api/v2/dags/{dag_id}/dagRuns` (`routes/public/dag_run.py:540-565`).
+///
+/// The query string is passed through; [`airflow_dags::parse_run_params`] owns the exact
+/// FastAPI contract (ordering allow-list, repeated `state`, range keys).
+pub async fn dag_runs(dag_id: &str, query: &str) -> Result<String, ApiError> {
+    let params = airflow_dags::parse_run_params(query).map_err(list_error)?;
+    airflow_dags::dag_runs(dag_id, &params)
+        .await
+        .map(|collection| collection.to_json())
+        .map_err(ApiError::Internal)
+}
+
+/// `GET /ui/dags` with the reference filters (`routes/ui/dags.py:98`).
+///
+/// `readable_dags` is `None`: the native capability path (ADR-117) sends deployments with
+/// per-Dag grants to React, so the native UI only ever serves the global `DAGs` read.
+pub async fn dags(query: &str, user_id: Option<&str>) -> Result<String, ApiError> {
+    let collection = super::dags::list(
+        airflow_db::pool().await.ok_or_else(db_unavailable)?,
+        query,
+        user_id,
+        None,
+        None,
+    )
+    .await?;
+    serde_json::to_string(&collection).map_err(|error| ApiError::Internal(error.to_string()))
+}
+
+/// `GET /api/v2/dags/{dag_id}/tasks/{task_id}` (`routes/public/tasks.py`).
+pub async fn task(dag_id: &str, task_id: &str) -> Result<Option<String>, ApiError> {
+    Ok(airflow_dags::dag_task(dag_id, task_id)
+        .await
+        .map_err(ApiError::Internal)?
+        .map(|task| task.to_string()))
+}
+
+/// The single task instance behind the breadcrumb, filtered by `task_id` and `map_index`.
+///
+/// `map_index = -1` is the upstream "unmapped" value; the list route accepts it.
+pub async fn task_instance(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i64,
+) -> Result<Option<String>, ApiError> {
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("limit", "1")
+        .append_pair("task_id", task_id)
+        .append_pair("map_index", &map_index.to_string())
+        .finish();
+    let params = airflow_dags::parse_ti_list_params(&query).map_err(list_error)?;
+    let collection = airflow_dags::task_instances_for(dag_id, run_id, &params)
+        .await
+        .map_err(ApiError::Internal)?;
+    collection
+        .task_instances
+        .first()
+        .map(|instance| {
+            serde_json::to_string(instance).map_err(|error| ApiError::Internal(error.to_string()))
+        })
+        .transpose()
+}
+
+/// `PATCH /api/v2/dags/{dag_id}` (`routes/public/dags.py:325-363`).
+pub async fn patch_dag(
+    dag_id: &str,
+    body: &[u8],
+    update_mask: Option<Vec<String>>,
+) -> Result<String, ApiError> {
+    airflow_dags::patch_dag(dag_id, body, update_mask)
+        .await
+        .map_err(write_error)
+}
+
+/// `POST /api/v2/dags/{dag_id}/dagRuns` from the UI (`dag_run.py:782-880`).
+///
+/// `TriggeredBy::Ui` is what the REST front door infers from the `Referer` header; a server
+/// function has no browser referer, so the caller states it directly. The FAB `DAGs` create
+/// permission and the drain edit permission are enforced by the server function.
+pub async fn trigger_dag(
+    dag_id: &str,
+    body: &[u8],
+    user_id: Option<&str>,
+) -> Result<String, ApiError> {
+    airflow_dags::create_dag_run(
+        dag_id,
+        body,
+        airflow_dags::TriggeredBy::Ui,
+        airflow_dags::RunKind::Manual,
+        user_id,
+    )
+    .await
+    .map_err(write_error)
+}
+
+/// The buffered `ti_summaries` read: one [`GridTISummaries`] per run id, in request order.
+pub async fn grid_summaries(
+    dag_id: &str,
+    run_ids: &[String],
+) -> Result<Vec<GridTISummaries>, ApiError> {
+    let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
+    let mut summaries = Vec::with_capacity(run_ids.len());
+    for run_id in run_ids {
+        if let Some(summary) = super::grid::grid_ti_summaries_for_run(pool, dag_id, run_id).await? {
+            summaries.push(summary);
+        }
+    }
+    Ok(summaries)
+}
+
+fn db_unavailable() -> ApiError {
+    ApiError::Internal("database unavailable".to_string())
+}
+
+/// Domain writes already carry FastAPI's status and `detail`; keep both instead of flattening a
+/// 409/422 into a 500.
+fn write_error(error: airflow_dags::ApiError) -> ApiError {
+    error.into()
+}
+
+fn list_error(error: ListError) -> ApiError {
+    match error {
+        ListError::Invalid {
+            field,
+            input,
+            message,
+            kind,
+        } => ApiError::Invalid {
+            field,
+            input,
+            message,
+            kind,
+        },
+        ListError::Message(message) => ApiError::BadRequest(message),
+        other => ApiError::BadRequest(other.body()),
+    }
+}

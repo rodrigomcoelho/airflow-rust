@@ -47,6 +47,7 @@
 
 pub mod client;
 pub mod config;
+pub mod detail;
 pub mod error;
 pub mod example;
 pub mod grid;
@@ -64,6 +65,11 @@ pub mod middleware;
 
 pub use client::{FetchOptions, QueryClient, QueryResult, QueryStatus, RetryPolicy};
 pub use config::{UiConfig, use_auto_refresh, use_config};
+pub use detail::{
+    DAG_DETAILS, DAG_LIST, DAG_RUN, DAG_RUN_LIST, DagDetails, DagRunSummary,
+    DagRunSummaryCollection, TaskInstanceSummary, TaskSummary, TriggerRequest, dag_details_key,
+    dag_list_key, dag_run_key, dag_run_list_key, task_instance_key, task_key,
+};
 pub use error::{AuthReaction, QueryError, QueryErrorKind, login_redirect_url};
 pub use example::PoolsVariablesExample;
 pub use hooks::{

@@ -20,8 +20,8 @@ pub enum ApiError {
     },
     /// Database or configuration failure.
     Internal(String),
-    /// An already-shaped FastAPI response produced by the domain layer.
-    Response { status: u16, body: String },
+    /// A domain write already shaped its FastAPI error: keep its status and message.
+    Response { status: u16, message: String },
 }
 
 fn quoted(value: &str) -> String {
@@ -78,7 +78,9 @@ impl ApiError {
                 let _ = message;
                 r#"{"detail":"Internal Server Error"}"#.to_string()
             }
-            ApiError::Response { body, .. } => body.clone(),
+            ApiError::Response { message, .. } => {
+                format!(r#"{{"detail":{}}}"#, quoted(message))
+            }
         }
     }
 }
@@ -93,9 +95,7 @@ impl std::fmt::Display for ApiError {
                 write!(formatter, "invalid query parameter {field}={input}")
             }
             ApiError::Internal(message) => formatter.write_str(message),
-            ApiError::Response { status, body } => {
-                write!(formatter, "HTTP {status}: {body}")
-            }
+            ApiError::Response { message, .. } => formatter.write_str(message),
         }
     }
 }
@@ -103,12 +103,20 @@ impl std::fmt::Display for ApiError {
 impl std::error::Error for ApiError {}
 
 impl From<airflow_dags::ApiError> for ApiError {
-    /// Keep the domain layer's FastAPI envelope, including a JSON `detail`.
+    /// Keep the domain layer's FastAPI status and `detail` instead of flattening it into a 500.
     fn from(error: airflow_dags::ApiError) -> Self {
-        Self::Response {
-            status: error.status(),
-            body: error.body(),
+        if let airflow_dags::ApiError::Internal(message) = error {
+            return Self::Internal(message);
         }
+        let status = error.status();
+        let body: serde_json::Value = serde_json::from_str(&error.body())
+            .unwrap_or_else(|_| serde_json::json!({ "detail": error.body() }));
+        let message = match body.get("detail") {
+            Some(serde_json::Value::String(message)) => message.clone(),
+            Some(detail) => detail.to_string(),
+            None => error.body(),
+        };
+        Self::Response { status, message }
     }
 }
 

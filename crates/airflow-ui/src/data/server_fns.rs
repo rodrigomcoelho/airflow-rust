@@ -375,7 +375,7 @@ pub(crate) fn api_error(error: airflow_api_core::ApiError) -> ServerFnError {
         ApiError::Internal(_) => "Internal Server Error".to_string(),
         ApiError::BadRequest(message) | ApiError::Unsupported(message) => message.clone(),
         ApiError::Invalid { .. } => error.to_string(),
-        ApiError::Response { body, .. } => body.clone(),
+        ApiError::Response { message, .. } => message.clone(),
     };
     server_error(status, message)
 }
