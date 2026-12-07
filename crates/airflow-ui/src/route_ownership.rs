@@ -2,9 +2,10 @@
 //!
 //! A route family is added here only when every navigable tab of the family is ported, because a
 //! Dioxus shell cannot host a React tab in the same panel; an unported tab would otherwise render
-//! an empty page instead of falling back. `/pools` (RT-26, ADR-123), `/connections` (RT-24) and
-//! the four read-only admin pages `/configs`, `/plugins`, `/providers` and `/jobs` (RT-27) are
-//! owned; every other URL keeps the React SPA.
+//! an empty page instead of falling back. `/pools` (RT-26, ADR-123), `/connections` (RT-24), the
+//! two global lists `/dag_runs` and `/task_instances` (RT-03, RT-04) and the four read-only admin
+//! pages `/configs`, `/plugins`, `/providers` and `/jobs` (RT-27) are owned; every other URL keeps
+//! the React SPA.
 //!
 //! Prefixes are segment-based: `/pools` owns `/pools` and `/pools/<anything>`, never `/poolsx`.
 //! An exact route (`/assets`, `/dags`) owns that URL only, because its children are a different
@@ -14,6 +15,8 @@
 pub const OWNED_PREFIXES: &[&str] = &[
     "/pools",
     "/connections",
+    "/dag_runs",
+    "/task_instances",
     "/configs",
     "/plugins",
     "/providers",
@@ -54,6 +57,8 @@ mod tests {
         for path in [
             "/pools",
             "/connections",
+            "/dag_runs",
+            "/task_instances",
             "/configs",
             "/plugins",
             "/providers",

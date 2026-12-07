@@ -6,4 +6,5 @@ pub mod assets;
 pub mod dags;
 pub mod detail;
 pub mod grid;
+pub mod runs;
 pub mod structure;

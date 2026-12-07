@@ -286,6 +286,13 @@
   padding-inline: var(--chakra-spacing-1);
 }
 
+/* StateIcon/RunTypeIcon are rendered at 1em inside these cells, like react-icons. */
+.airflow-state-badge .airflow-icon,
+.airflow-run-type-icon .airflow-icon {
+  width: 1em;
+  height: 1em;
+}
+
 /* Upstream leaves the text color unset when `state` is `null`, so the
  * no-status badge inherits `fg` instead of using the palette contrast. */
 .airflow-state-badge--uncolored {
@@ -900,6 +907,15 @@
   line-height: 1rem;
 }
 
+/* The selection checkbox carries the page's `borderWidth={1}` root border and
+ * `verticalAlign="middle"` (useRowSelection.tsx in 3.4.0). */
+.airflow-table-select .airflow-checkbox {
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+  vertical-align: middle;
+}
+
 .airflow-table-empty {
   padding-block: var(--chakra-spacing-4);
 }
@@ -1089,12 +1105,12 @@
 }
 
 .airflow-button-group > .airflow-button:not(:first-child) {
-  margin-inline-start: -1px;
   border-start-start-radius: 0;
   border-end-start-radius: 0;
 }
 
 .airflow-button-group > .airflow-button:not(:last-child) {
+  margin-inline-end: -1px;
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }
