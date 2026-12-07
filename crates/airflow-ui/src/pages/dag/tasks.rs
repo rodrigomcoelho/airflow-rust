@@ -101,7 +101,6 @@ pub(crate) fn TasksTab(dag_id: String) -> Element {
     let current_table = table();
     let mut search_generation = use_signal(|| 0u64);
     let search = use_callback({
-        let apply = apply;
         move |value: String| {
             let next_generation = *search_generation.peek() + 1;
             search_generation.set(next_generation);
@@ -143,7 +142,6 @@ pub(crate) fn TasksTab(dag_id: String) -> Element {
     let retries = unique(data.tasks.iter().map(|task| task.retries.to_string()));
     let model_no_count = shell.t("common", "task_other");
     let model_for_count = {
-        let shell = shell;
         Callback::new(move |count: usize| {
             shell.t_args(
                 "common",
@@ -238,13 +236,10 @@ pub(crate) fn TasksTab(dag_id: String) -> Element {
                                 placeholder: shell.t("tasks", "selectOperator"),
                                 values: operators.clone(),
                                 selected: current.operators.clone(),
-                                on_change: {
-                                    let apply = apply;
-                                    move |values: Vec<String>| {
-                                        let mut next = filters();
-                                        next.operators = values;
-                                        apply.call(next);
-                                    }
+                                on_change: move |values: Vec<String>| {
+                                    let mut next = filters();
+                                    next.operators = values;
+                                    apply.call(next);
                                 },
                             }
                             AttrSelectMulti {
@@ -252,13 +247,10 @@ pub(crate) fn TasksTab(dag_id: String) -> Element {
                                 placeholder: shell.t("tasks", "selectTriggerRules"),
                                 values: trigger_rules.clone(),
                                 selected: current.trigger_rules.clone(),
-                                on_change: {
-                                    let apply = apply;
-                                    move |values: Vec<String>| {
-                                        let mut next = filters();
-                                        next.trigger_rules = values;
-                                        apply.call(next);
-                                    }
+                                on_change: move |values: Vec<String>| {
+                                    let mut next = filters();
+                                    next.trigger_rules = values;
+                                    apply.call(next);
                                 },
                             }
                             AttrSelectMulti {
@@ -267,13 +259,10 @@ pub(crate) fn TasksTab(dag_id: String) -> Element {
                                 placeholder: shell.t("tasks", "selectRetryValues"),
                                 values: retries.clone(),
                                 selected: current.retries.clone(),
-                                on_change: {
-                                    let apply = apply;
-                                    move |values: Vec<String>| {
-                                        let mut next = filters();
-                                        next.retries = values;
-                                        apply.call(next);
-                                    }
+                                on_change: move |values: Vec<String>| {
+                                    let mut next = filters();
+                                    next.retries = values;
+                                    apply.call(next);
                                 },
                             }
                             AttrSelectSingle {
@@ -284,13 +273,10 @@ pub(crate) fn TasksTab(dag_id: String) -> Element {
                                     ("false".to_string(), shell.t("tasks", "notMapped")),
                                 ],
                                 selected: current.mapped.clone(),
-                                on_change: {
-                                    let apply = apply;
-                                    move |value: Option<String>| {
-                                        let mut next = filters();
-                                        next.mapped = value;
-                                        apply.call(next);
-                                    }
+                                on_change: move |value: Option<String>| {
+                                    let mut next = filters();
+                                    next.mapped = value;
+                                    apply.call(next);
                                 },
                             }
                         }
