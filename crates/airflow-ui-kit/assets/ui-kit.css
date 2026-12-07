@@ -141,8 +141,17 @@
   gap: var(--chakra-spacing-3);
 }
 
-/* Icons carry their own size (`icons_gen` writes width/height), matching the
- * React callsites' explicit `boxSize`; Chakra's button recipe does not resize them. */
+/* Chakra's button recipe sizes its svg children at 16 px. Upstream callsites that need another
+ * size wrap the icon in `<Icon boxSize>` (see `.airflow-table-sort .airflow-icon`). */
+.airflow-button .airflow-icon {
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+}
+
+.airflow-button--lg .airflow-icon {
+  width: var(--chakra-sizes-5);
+  height: var(--chakra-sizes-5);
+}
 
 .airflow-button--solid {
   background: var(--cp-solid);
@@ -869,6 +878,13 @@
   padding: 0;
   border: 0;
   font-weight: var(--chakra-font-weights-medium);
+}
+
+/* `TableList.tsx` renders a sort icon as `<Icon boxSize={3}>`; its inline size beats the
+ * button recipe's 16 px. */
+.airflow-table-sort .airflow-icon {
+  width: var(--chakra-sizes-3);
+  height: var(--chakra-sizes-3);
 }
 
 .airflow-table-sort:hover,
