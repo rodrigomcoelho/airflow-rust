@@ -4,4 +4,5 @@ pub mod admin;
 pub mod dags;
 pub mod dashboard;
 pub mod grid;
+pub mod runs;
 pub mod structure;

@@ -109,9 +109,14 @@ impl Permissions {
             .any(|(action, resource)| action == "can_read" && resource.starts_with("DAG:"))
     }
 
-    /// The Dags a caller may read, as the `ReadableDagsFilterDep` scope: `None` for the global
-    /// `can_read` on `DAGs` (every Dag, including ones created later), `Some(ids)` for the
-    /// per-Dag grants.
+    /// Whether the user may use a Dag list at all: the global read or any per-Dag grant
+    /// (`_is_authorized_list_dags`, `fab_auth_manager.py:134-137`).
+    pub fn can_read_any_dag(&self) -> bool {
+        self.has("can_read", "DAGs") || self.has_read_on_any_dag()
+    }
+
+    /// `readable_dags`: `None` when the global read makes every Dag readable, otherwise the
+    /// concrete `DAG:<id>` grants the list may show.
     pub fn readable_dags(&self) -> Option<HashSet<String>> {
         if self.has("can_read", "DAGs") {
             return None;
@@ -120,7 +125,8 @@ impl Permissions {
             self.allowed
                 .iter()
                 .filter(|(action, _)| action == "can_read")
-                .filter_map(|(_, resource)| resource.strip_prefix("DAG:").map(str::to_string))
+                .filter_map(|(_, resource)| resource.strip_prefix("DAG:"))
+                .map(str::to_string)
                 .collect(),
         )
     }

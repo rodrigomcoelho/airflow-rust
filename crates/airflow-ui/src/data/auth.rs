@@ -123,10 +123,7 @@ pub async fn permissions() -> Result<airflow_fab::authorize::Permissions, Server
 /// `requires_access_dag(method="GET")`: the global `DAGs` read or any per-Dag read.
 pub async fn require_dag_read() -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
     let permissions = permissions().await?;
-    let any_dag = permissions
-        .readable_dags()
-        .is_some_and(|scope| !scope.is_empty());
-    if !permissions.has("can_read", "DAGs") && !any_dag {
+    if !permissions.can_read_any_dag() {
         return Err(server_error(403, "Forbidden"));
     }
     Ok(permissions)
