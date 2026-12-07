@@ -46,9 +46,11 @@ pub async fn create_asset_event(
     .await
     .map_err(|error| match error {
         CreateEventError::Db(error) => ApiError::Internal(error.to_string()),
-        CreateEventError::PartitionedUnsupported => ApiError::Unsupported(
-            "a partition key for a Dag with a partitioned timetable".to_string(),
-        ),
+        CreateEventError::PartitionedUnsupported => ApiError::Response {
+            status: 400,
+            message: "Materializing a partition key into a Dag with a partitioned timetable is not supported"
+                .to_string(),
+        },
     })?;
     let Some(created) = created else {
         return Err(ApiError::Response {
