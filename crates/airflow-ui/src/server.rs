@@ -387,6 +387,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssr_renders_the_global_run_lists_without_a_principal() {
+        for (path, title) in [
+            ("/dag_runs", "Dag Runs - Airflow"),
+            ("/task_instances", "Task Instances - Airflow"),
+        ] {
+            let (status, content_type, body) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(content_type.starts_with("text/html"), "{path}");
+            assert!(body.contains(title), "{path}: {body}");
+            assert!(body.contains(r#"class="runs-page""#), "{path}");
+            assert!(
+                body.contains(r#"data-testid="data-table-header""#),
+                "{path}"
+            );
+            assert!(body.contains(r#"data-testid="table-no-rows""#), "{path}");
+            assert!(body.contains(r#"class="airflow-nav-tabs""#), "{path}");
+            assert!(body.contains("initial_dioxus_hydration_data"), "{path}");
+            // Both data server functions answer 401 without a token; the shell still renders.
+            assert!(body.contains("401"), "{path}");
+        }
+    }
+
+    #[tokio::test]
     async fn unknown_server_functions_are_not_registered() {
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/health"));
         assert!(!is_server_fn(&axum::http::Method::GET, "/ui/api/nope"));
@@ -450,6 +473,22 @@ mod tests {
         ));
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/config"));
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/shell"));
+        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/dag_runs"));
+        assert!(is_server_fn(
+            &axum::http::Method::GET,
+            "/ui/api/task_instances"
+        ));
+        for path in [
+            "/ui/api/dag_runs/bulk",
+            "/ui/api/dag_runs/clear",
+            "/ui/api/dag_runs/patch",
+            "/ui/api/task_instances/bulk",
+            "/ui/api/task_instances/clear",
+            "/ui/api/task_instances/patch",
+        ] {
+            assert!(is_server_fn(&axum::http::Method::POST, path), "{path}");
+            assert!(!is_server_fn(&axum::http::Method::GET, path), "{path}");
+        }
         // A method a path does not register stays unmatched.
         assert!(is_server_fn(&axum::http::Method::PATCH, "/ui/api/pools"));
         assert!(!is_server_fn(&axum::http::Method::PUT, "/ui/api/pools"));
