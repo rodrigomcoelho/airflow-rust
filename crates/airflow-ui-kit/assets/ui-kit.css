@@ -141,15 +141,8 @@
   gap: var(--chakra-spacing-3);
 }
 
-.airflow-button .airflow-icon {
-  width: var(--chakra-sizes-4);
-  height: var(--chakra-sizes-4);
-}
-
-.airflow-button--lg .airflow-icon {
-  width: var(--chakra-sizes-5);
-  height: var(--chakra-sizes-5);
-}
+/* Icons carry their own size (`icons_gen` writes width/height), matching the
+ * React callsites' explicit `boxSize`; Chakra's button recipe does not resize them. */
 
 .airflow-button--solid {
   background: var(--cp-solid);
