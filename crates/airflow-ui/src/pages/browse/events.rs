@@ -404,7 +404,7 @@ fn ExpandCollapseButtons(
                     height: "16",
                     view_box: "0 0 24 24",
                     fill: "currentColor",
-                    path { d: "M4 4h6V2H4c-1.1 0-2 .9-2 2v6h2V4zm16 0v6h2V4c0-1.1-.9-2-2-2h-6v2h6zM4 14H2v6c0 1.1.9 2 2 2h6v-2H4v-6zm16 6h-6v2h6c1.1 0 2-.9 2-2v-6h-2v6z" }
+                    path { d: "M4 20h16v2H4zM4 2h16v2H4zm9 7h3l-4-4-4 4h3v6H8l4 4 4-4h-3z" }
                 }
             }
             button {
@@ -427,7 +427,7 @@ fn ExpandCollapseButtons(
                     height: "16",
                     view_box: "0 0 24 24",
                     fill: "currentColor",
-                    path { d: "M8 3H5c-1.1 0-2 .9-2 2v3h2V5h3V3zm0 18H5v-3H3v3c0 1.1.9 2 2 2h3v-2zm11-2h-3v2h3c1.1 0 2-.9 2-2v-3h-2v3zM21 3h-3v2h3v3h2V5c0-1.1-.9-2-2-2z" }
+                    path { d: "M8 19h3v3h2v-3h3l-4-4-4 4zm8-15h-3V1h-2v3H8l4 4 4-4zM4 9v2h16V9H4zM4 12h16v2H4z" }
                 }
             }
         }
