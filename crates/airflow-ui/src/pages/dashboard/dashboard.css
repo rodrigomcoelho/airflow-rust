@@ -47,11 +47,6 @@ body {
   line-height: 1.25rem;
 }
 
-/* The shell keeps an extra 4 px under the bottom nav group; the reference anchors the group to
- * the nav's own 4 px padding. */
-.airflow-nav-group--bottom {
-  padding-block-end: 0;
-}
 
 /*
  * `Dashboard.tsx:65-70`: the page Box is `overflow=auto` and `px={{base:2, md:4}}` inside the
