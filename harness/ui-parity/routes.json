@@ -24,8 +24,7 @@
       ],
       "locales": [
         "en-US"
-      ],
-      "skipText": true
+      ]
     },
     {
       "id": "RT-04",
@@ -37,8 +36,7 @@
       ],
       "locales": [
         "en-US"
-      ],
-      "skipText": true
+      ]
     }
   ]
 }
