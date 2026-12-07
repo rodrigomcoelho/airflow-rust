@@ -171,6 +171,8 @@ pub enum FilterIcon {
     Search,
     Clock,
     CheckCircle,
+    Pause,
+    Star,
 }
 
 impl FilterIcon {

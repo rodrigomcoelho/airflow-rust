@@ -15,12 +15,13 @@
 //! - `has_pending_actions` and `teams` are rejected until the HITL family lands and multi-team
 //!   is supported (ADR-11); they are never silently dropped.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use airflow_dags::dag_list::{DAG_SELECT, Dag, build_dag, signing_secret};
 use airflow_ui_api::dto::dags::{
-    DagFolder, DagFolderCollection, DagRunLight, DagTag as UiDagTag, DagTimetableTypeCollection,
-    UiDag, UiDagCollection,
+    DagFolder, DagFolderCollection, DagRecentTaskStateCounts, DagRecentTaskStateCountsCollection,
+    DagRunLight, DagRunStateCounts, DagRunStateCountsCollection, DagRunStateCountsResponse,
+    DagTag as UiDagTag, DagTimetableTypeCollection, UiDag, UiDagCollection,
 };
 use airflow_ui_api::query::{QueryKey, QueryParams, parse_bool};
 use chrono::{DateTime, Utc};
@@ -730,7 +731,7 @@ fn single_prefix_clause(column: &str, raw: &str) -> (String, Vec<Bind>) {
         binds.push(Bind::Text(upper));
     }
     sql.push_str(&format!(" and substr({column}, 1, ?) = ?"));
-    binds.push(Bind::Int(lower.chars().count() as i64));
+    binds.push(Bind::Int32(lower.chars().count() as i32));
     binds.push(Bind::Text(lower));
     (sql, binds)
 }
@@ -1141,6 +1142,7 @@ pub async fn timetable_types(
             Bind::Text(value) => statement.bind(value),
             Bind::Texts(values) => statement.bind(values),
             Bind::Int(value) => statement.bind(value),
+            Bind::Int32(value) => statement.bind(value),
             Bind::Bool(value) => statement.bind(value),
         };
     }
@@ -1151,6 +1153,222 @@ pub async fn timetable_types(
         timetable_types: rows,
     })
 }
+
+/// `GET /ui/dags/run_state_counts` (`routes/ui/dags.py:468-516`).
+///
+/// One capped count per requested Dag and run state. The cap keeps a Dag with a very long
+/// history from scanning its whole run table; the UI renders `N+` once a count reaches it.
+pub async fn run_state_counts(
+    pool: &PgPool,
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<DagRunStateCountsCollection, ApiError> {
+    let params = QueryParams::parse(query);
+    let requested: Vec<String> = params
+        .get_all_raw(DagQueryKey::DagIds.as_str())
+        .into_iter()
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect();
+    if requested.is_empty() {
+        return Err(ApiError::Invalid {
+            field: "dag_ids".into(),
+            input: String::new(),
+            message: "List should have at least 1 item after validation, not 0".into(),
+            kind: "too_short",
+        });
+    }
+    let requested: Vec<String> = requested
+        .into_iter()
+        .filter(|dag_id| readable_dags.is_none_or(|readable| readable.contains(dag_id)))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let mut dags = Vec::new();
+    if !requested.is_empty() {
+        let rows = sqlx::query(
+            "select d.dag_id, \
+                least(count(dr.id) filter (where dr.state = 'queued'), $2::bigint) as queued, \
+                least(count(dr.id) filter (where dr.state = 'running'), $2::bigint) as running, \
+                least(count(dr.id) filter (where dr.state = 'success'), $2::bigint) as success, \
+                least(count(dr.id) filter (where dr.state = 'failed'), $2::bigint) as failed \
+             from dag d left join dag_run dr on dr.dag_id = d.dag_id \
+             where d.dag_id = any($1) group by d.dag_id order by d.dag_id",
+        )
+        .bind(&requested)
+        .bind(STATE_COUNT_CAP)
+        .fetch_all(pool)
+        .await?;
+        for row in rows {
+            dags.push(DagRunStateCountsResponse {
+                dag_id: row.try_get("dag_id")?,
+                state_counts: DagRunStateCounts {
+                    queued: row.try_get("queued")?,
+                    running: row.try_get("running")?,
+                    success: row.try_get("success")?,
+                    failed: row.try_get("failed")?,
+                },
+            });
+        }
+    }
+
+    Ok(DagRunStateCountsCollection {
+        dags,
+        state_count_limit: STATE_COUNT_CAP,
+    })
+}
+
+/// `GET /ui/dags/recent_task_instance_state_counts` (`routes/ui/dags.py:519-620`).
+///
+/// The counts cover every running run of the requested Dags, or the latest requested run when a
+/// Dag has none. Runs the caller may not read are dropped, like the Python route.
+pub async fn recent_task_state_counts(
+    pool: &PgPool,
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<DagRecentTaskStateCountsCollection, ApiError> {
+    let params = QueryParams::parse(query);
+    let run_ids: Vec<i64> = params
+        .get_all_raw(DagQueryKey::DagRunIds.as_str())
+        .into_iter()
+        .filter_map(|value| value.parse().ok())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if run_ids.is_empty() {
+        return Err(ApiError::Invalid {
+            field: "dag_run_ids".into(),
+            input: String::new(),
+            message: "List should have at least 1 item after validation, not 0".into(),
+            kind: "too_short",
+        });
+    }
+
+    let rows = sqlx::query(
+        "select id, dag_id, run_id, run_after from dag_run where id = any($1) order by run_after",
+    )
+    .bind(&run_ids)
+    .fetch_all(pool)
+    .await?;
+    let mut latest: BTreeMap<String, (i64, String)> = BTreeMap::new();
+    let mut requested_dags = Vec::new();
+    for row in rows {
+        let dag_id: String = row.try_get("dag_id")?;
+        if readable_dags.is_some_and(|readable| !readable.contains(&dag_id)) {
+            continue;
+        }
+        let id: i32 = row.try_get("id")?;
+        let run_id: String = row.try_get("run_id")?;
+        // `order by run_after` asc means the last row per Dag is the latest requested run.
+        latest.insert(dag_id.clone(), (i64::from(id), run_id));
+        requested_dags.push(dag_id);
+    }
+    requested_dags.sort();
+    requested_dags.dedup();
+
+    let mut dags = Vec::new();
+    if !requested_dags.is_empty() {
+        let running_rows = sqlx::query(
+            "select dag_id, run_id, run_after from dag_run \
+             where state = 'running' and dag_id = any($1) order by run_after, run_id",
+        )
+        .bind(&requested_dags)
+        .fetch_all(pool)
+        .await?;
+        let mut counted: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in running_rows {
+            counted
+                .entry(row.try_get("dag_id")?)
+                .or_default()
+                .push(row.try_get("run_id")?);
+        }
+        for dag_id in &requested_dags {
+            counted.entry(dag_id.clone()).or_insert_with(|| {
+                let (_, run_id) = latest
+                    .get(dag_id)
+                    .cloned()
+                    .expect("every requested Dag has a latest run");
+                vec![run_id]
+            });
+        }
+
+        let counted_dags: Vec<String> = counted.keys().cloned().collect();
+        let counted_run_ids: Vec<String> = counted
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let count_rows = sqlx::query(
+            "select dag_id, run_id, state, count(id) as cnt from task_instance \
+             where dag_id = any($1) and run_id = any($2) \
+             group by dag_id, run_id, state",
+        )
+        .bind(&counted_dags)
+        .bind(&counted_run_ids)
+        .fetch_all(pool)
+        .await?;
+
+        let mut state_counts: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
+        let mut counted_pairs: HashSet<(String, String)> = HashSet::new();
+        for (dag_id, runs) in &counted {
+            for run_id in runs {
+                counted_pairs.insert((dag_id.clone(), run_id.clone()));
+            }
+        }
+        for row in count_rows {
+            let dag_id: String = row.try_get("dag_id")?;
+            let run_id: String = row.try_get("run_id")?;
+            if !counted_pairs.contains(&(dag_id.clone(), run_id)) {
+                continue;
+            }
+            let count: i64 = row.try_get("cnt")?;
+            if count == 0 {
+                continue;
+            }
+            let state: Option<String> = row.try_get("state")?;
+            let key = state.unwrap_or_else(|| "no_status".to_string());
+            *state_counts
+                .entry(dag_id)
+                .or_default()
+                .entry(key)
+                .or_default() += count;
+        }
+
+        for dag_id in requested_dags {
+            let run_ids = counted.remove(&dag_id).unwrap_or_default();
+            dags.push(DagRecentTaskStateCounts {
+                state_counts: state_counts.remove(&dag_id).unwrap_or_default(),
+                dag_id,
+                run_ids,
+            });
+        }
+    }
+
+    Ok(DagRecentTaskStateCountsCollection { dags })
+}
+
+/// The query keys of the two count endpoints. They are not part of the public URL contract enum
+/// because upstream reads them as `list[str]`/`list[int]` query parameters, not as SearchParams.
+#[derive(Clone, Copy)]
+enum DagQueryKey {
+    DagIds,
+    DagRunIds,
+}
+
+impl DagQueryKey {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::DagIds => "dag_ids",
+            Self::DagRunIds => "dag_run_ids",
+        }
+    }
+}
+
+/// `STATE_COUNT_CAP` (`routes/ui/dags.py:100`).
+pub const STATE_COUNT_CAP: i64 = 1000;
 
 fn parse_timetable_query(query: &str) -> Result<(i64, i64, Option<String>), ApiError> {
     let params = QueryParams::parse(query);
@@ -1199,6 +1417,7 @@ enum Bind {
     Text(String),
     Texts(Vec<String>),
     Int(i64),
+    Int32(i32),
     Bool(bool),
 }
 
@@ -1210,6 +1429,7 @@ fn bind_one<'q>(
         Bind::Text(value) => query.bind(value),
         Bind::Texts(values) => query.bind(values),
         Bind::Int(value) => query.bind(value),
+        Bind::Int32(value) => query.bind(value),
         Bind::Bool(value) => query.bind(value),
     }
 }
@@ -1233,6 +1453,7 @@ fn bind_all_scalar<'q>(
             Bind::Text(value) => query.bind(value),
             Bind::Texts(values) => query.bind(values),
             Bind::Int(value) => query.bind(value),
+            Bind::Int32(value) => query.bind(value),
             Bind::Bool(value) => query.bind(value),
         };
     }
@@ -1374,11 +1595,11 @@ mod tests {
                 Bind::Text("%b%".into()),
                 Bind::Text("x".into()),
                 Bind::Text("y".into()),
-                Bind::Int(1),
+                Bind::Int32(1),
                 Bind::Text("x".into()),
                 Bind::Text("y".into()),
                 Bind::Text("z".into()),
-                Bind::Int(1),
+                Bind::Int32(1),
                 Bind::Text("y".into()),
             ]
         );

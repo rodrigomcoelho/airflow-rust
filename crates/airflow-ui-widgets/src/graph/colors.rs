@@ -5,6 +5,7 @@
 //! canvas colors.
 
 use super::elk::CHAR_WIDTH;
+use super::states::NodeState;
 use super::types::{LayoutNode, NodeType, SetupTeardownType};
 
 /// The theme foreground in light mode, as upstream's `LIGHT_TEXT` (`nodeColors.ts:23`).
@@ -172,16 +173,25 @@ pub fn detail_width(node: &LayoutNode) -> f64 {
     (node.width - 24.0).max(24.0)
 }
 
-/// The minimap fill by depth parity (`layouts/Details/Graph/utils/nodeColor.ts`).
-pub fn minimap_fill(node: &LayoutNode) -> Option<&'static str> {
+/// The minimap fill: the task-instance state when the node has one and is not an open group,
+/// otherwise the depth parity (`layouts/Details/Graph/utils/nodeColor.ts:20-38`).
+pub fn minimap_fill(node: &LayoutNode, state: Option<&NodeState>) -> Option<String> {
     if node.node_type == NodeType::Join || node.width <= 0.0 || node.height <= 0.0 {
         return None;
     }
-    Some(if node.depth.is_multiple_of(2) {
-        "var(--chakra-colors-bg-muted)"
-    } else {
-        "var(--chakra-colors-bg-emphasized)"
-    })
+    if !node.is_open
+        && let Some(color) = state.and_then(NodeState::color)
+    {
+        return Some(color);
+    }
+    Some(
+        if node.depth.is_multiple_of(2) {
+            "var(--chakra-colors-bg-muted)"
+        } else {
+            "var(--chakra-colors-bg-emphasized)"
+        }
+        .to_string(),
+    )
 }
 
 #[cfg(test)]
