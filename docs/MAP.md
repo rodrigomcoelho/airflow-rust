@@ -125,7 +125,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | FND-08 `cells` | StateBadge/StateIcon, Time, DurationCell, ActionBar, Toaster, ErrorAlert, modal de confirmação | FND-02 | M | open |
 | FND-09 `detail-shell` | DetailsLayout, tabs, breadcrumbs, switchers, grid/gantt/graph, pause/trigger, contexto de plugin | FND-04, FND-05, FND-06, FND-08, FND-10, FND-11, FND-12 | XL | **done** (`airflow-ui::detail`: shell + `/ui/api/detail/*`; gantt montado com spans do summary, `/ui/gantt` BFF pendente; estrutura do graph via prop até FND-11; gallery `detail_gallery`) |
 | FND-10 `grid` | grade run × task: virtualização, grupos, NDJSON `ti_summaries`, ceiling de paginação | FND-04, FND-08, FND-19 | XL | **done** (`airflow-ui-widgets::grid`, BFF em `airflow-api-core` e rota NDJSON crua em `/ui/api/grid/ti_summaries`) |
-| FND-11 `graph` | layout ELK no servidor, SVG pan/zoom/minimap, edges, grupos, filtros, dark | FND-04, FND-08 | XL | open |
+| FND-11 `graph` | layout ELK no servidor, SVG pan/zoom/minimap, edges, grupos, filtros, dark | FND-04, FND-08 | XL | **done** (`airflow-ui-widgets::graph`: ELK, SVG com pan/zoom/minimap, labels, grupos, estados de TI; BFF `/ui/api/graph/structure` sobre `airflow-api-core::ui::structure` com paridade do 3.4.0; detail shell monta o Graph panel; gallery `graph_gallery`) |
 | FND-12 `gantt` | timeline SVG/CSS, tries, eixo, scroll compartilhado com o Grid | FND-04, FND-08 | M | **done** (2026-12-06) |
 | FND-13 `logs` | viewer virtualizado, ANSI, log estruturado, filtros, busca, copiar/download, link externo | FND-02, FND-04, FND-08 | XL | **done** (2026-12-06) |
 | FND-14 `code` | viewer read-only + diff, syntax highlight, line numbers, wrap | FND-02 | M | **done** (2026-12-05) |
@@ -141,7 +141,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | id | rotas (página) | depends_on | size | estado |
 |---|---|---|---|---|
 | RT-01 | `/`, `/home` (Dashboard) | FND-05, FND-08, FND-15, FND-18 | XL | open |
-| RT-02 | `/dags` (DagsList) | FND-05, FND-06, FND-07, FND-08, FND-18 | XL | open |
+| RT-02 | `/dags` (DagsList) | FND-05, FND-06, FND-07, FND-08, FND-18 | XL | **done** (2026-12-07; SSR + hydration + BFF + CSRF; `harness/ui-parity` RT-02 owned) |
 | RT-03 | `/dag_runs` (DagRuns global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | open |
 | RT-04 | `/task_instances` (TaskInstances global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | open |
 | RT-05 | `/dags/:dagId` (shell/header) | FND-09, FND-08, FND-18 | M | open |

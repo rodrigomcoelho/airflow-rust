@@ -1,0 +1,745 @@
+/*
+ * Dags list recipes. Values come from the 3.4.0 Chakra props in
+ * `pages/DagsList/*`, `components/DataTable/*`, `components/StateBadge.tsx`,
+ * `components/TogglePause.tsx`, `components/DagRunInfo.tsx`,
+ * `components/LimitedItemsList.tsx` and the CardList recipes. Tokens are the
+ * kit's `--chakra-*` variables.
+ */
+
+/*
+ * TODO(FND-05): Chakra's preflight is global and the React page has it. The
+ * shell reset copies the smoothing rules but not `font-feature-settings`, and
+ * does not set the default border style; scope the stand-ins here until the
+ * shell owns the complete preflight, like the Pools page.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+/* The shell reset is missing the nav Button recipe; fill it like the Pools page until FND-05. */
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
+/* Card mode inherits the page text (16/24); the table recipe is the DataTable's `sm`. */
+.dags-page {
+  /* Raw kit-button markup on this page (row actions, DataTable toggles) needs the palette
+   * variables a `Palette` component would inject; Airflow's default palette is brand. */
+  --cp-solid: var(--chakra-colors-brand-solid);
+  --cp-contrast: var(--chakra-colors-brand-contrast);
+  --cp-fg: var(--chakra-colors-brand-fg);
+  --cp-muted: var(--chakra-colors-brand-muted);
+  --cp-subtle: var(--chakra-colors-brand-subtle);
+  --cp-border: var(--chakra-colors-brand-emphasized);
+  --cp-focus-ring: var(--chakra-colors-brand-focus-ring);
+}
+
+/* Airflow's react-icons render at 16 px inside buttons; only the inline schedule icon (14),
+ * the state badge icon (1em) and the sparkline icon (1em of the 12 px bar) are smaller. */
+.dags-schedule-inner .airflow-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.dags-page .airflow-state-badge .airflow-icon {
+  width: 1em;
+  height: 1em;
+}
+
+.dags-page .dags-recent-run-bar .airflow-icon {
+  width: 1em;
+  height: 1em;
+}
+
+.dags-page .airflow-data-table {
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 1.5;
+}
+
+.dags-page .airflow-button {
+  text-align: center;
+}
+
+/* `DagsList.tsx:307-321`: Flex align=flex-start gap=4 pb=8 with a 280 px sticky panel. */
+.dags-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-4);
+  padding-block-end: var(--chakra-spacing-8);
+}
+
+.dags-folders {
+  position: sticky;
+  top: 0;
+  flex-shrink: 0;
+  width: 280px;
+  overflow-y: auto;
+}
+
+.dags-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.dags-folders-title {
+  margin: 0 0 var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg);
+  font-family: var(--chakra-fonts-heading);
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.5;
+}
+
+.dags-folders-list {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.dags-folder-row {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  width: 100%;
+  height: var(--chakra-sizes-8);
+  padding-inline: var(--chakra-spacing-3);
+  border: 0;
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  text-align: start;
+}
+
+.dags-folder-row:hover {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+.dags-folder-row--selected {
+  background: var(--chakra-colors-blue-subtle);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.dags-folder-row--bundle {
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.dags-folders-empty {
+  padding: 4px 8px;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.dags-folders-skeletons {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.dags-folder-skeleton {
+  display: block;
+  height: 24px;
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-emphasized);
+}
+
+/* `DagsList.tsx:338-347`: a VStack of the search bar and the FilterBar. */
+.dags-filter-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-2);
+  width: 100%;
+}
+
+.dags-page .airflow-search-bar {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.dags-page .airflow-search-bar:focus-within {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.dags-page .airflow-search-bar input {
+  display: block;
+  position: relative;
+  inset: 0;
+  width: 100%;
+  height: var(--chakra-sizes-9);
+  padding-block: 0;
+  padding-inline: var(--chakra-sizes-9);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: normal;
+  overflow: clip;
+}
+
+.dags-page .airflow-search-bar-leading {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  display: flex;
+  align-items: center;
+  padding-inline: var(--chakra-spacing-3);
+  pointer-events: none;
+}
+
+.dags-page .airflow-search-bar-leading .airflow-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.dags-page .airflow-search-bar-trailing {
+  position: absolute;
+  inset-inline-end: var(--chakra-spacing-1);
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  transform: translateY(-50%);
+}
+
+.dags-page .airflow-search-clear,
+.dags-page .airflow-search-advanced {
+  display: flex;
+  position: relative;
+  inset: 0;
+  gap: var(--chakra-spacing-1);
+  text-align: center;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+  gap: var(--chakra-spacing-1);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-brand-fg);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1rem;
+  white-space: nowrap;
+}
+
+/* Chakra `Link`: fg.info, underlined on hover; RouterLink overrides the color only. */
+.dags-page a {
+  color: var(--chakra-colors-fg-info);
+  text-decoration: none;
+}
+
+.dags-page a:hover {
+  text-decoration: underline;
+}
+
+/* Card — `DagCard.tsx:68-90` and `CardList.tsx`. */
+.airflow-card {
+  min-width: 0;
+}
+
+.dags-card {
+  min-height: 140px;
+  overflow: hidden;
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-radius: 8px;
+  color: var(--chakra-colors-fg);
+}
+
+.dags-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-block: var(--chakra-spacing-1);
+  padding-inline: var(--chakra-spacing-3);
+  background: var(--chakra-colors-bg-muted);
+}
+
+.dags-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  min-width: 0;
+}
+
+.dags-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 2px;
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.dags-card-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  min-height: var(--chakra-sizes-8);
+}
+
+.dags-tags {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  min-width: 0;
+}
+
+.dags-tags .airflow-icon {
+  line-height: inherit;
+}
+
+.dags-tags-text {
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.5;
+}
+
+.dags-tag--selected {
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.dags-tag-separator {
+  color: var(--chakra-colors-fg);
+}
+
+.dags-tags-more {
+  white-space: nowrap;
+}
+
+/* `DagCard.tsx:91-183`: 4 columns, 2 rows, gap 1, px 3 py 2. */
+.dags-card-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  grid-template-rows: auto auto;
+  gap: var(--chakra-spacing-1);
+  padding-block: var(--chakra-spacing-2);
+  padding-inline: var(--chakra-spacing-3);
+}
+
+.dags-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: start;
+  gap: var(--chakra-spacing-1);
+  min-width: 0;
+}
+
+.dags-stat-label {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-family: var(--chakra-fonts-heading);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.25rem;
+}
+
+.dags-stat-value {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  min-width: 0;
+}
+
+.dags-schedule-inner {
+  display: block;
+  margin: 0;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.5;
+}
+
+.dags-card-runs {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+/* `RecentRuns.tsx:70-108`: row-reverse bars, 65 px plot area, 12 px wide. */
+.dags-recent-runs {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-end;
+  gap: var(--chakra-spacing-1);
+  min-height: 69px;
+  padding-block-end: var(--chakra-spacing-1);
+}
+
+.dags-recent-run {
+  display: block;
+}
+
+.dags-recent-run-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  width: 12px;
+  min-height: 12px;
+  border-radius: 4px;
+  color: var(--chakra-colors-white);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.dags-state-counts,
+.dags-recent-task-counts {
+  display: flex;
+  gap: var(--chakra-spacing-1);
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.dags-card-state-counts .dags-state-counts {
+  gap: var(--chakra-spacing-1);
+}
+
+.dags-state-count,
+.dags-recent-task-count {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 2px;
+}
+
+.dags-count-skeleton {
+  display: inline-block;
+  width: 44px;
+  height: 22px;
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-bg-emphasized);
+  animation: airflow-skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+/* `DagRunInfo.tsx:94-103`: the timestamp then the state badge. */
+.dags-run-info {
+  display: block;
+  white-space: normal;
+}
+
+.dags-run-time {
+  margin-inline-end: var(--chakra-spacing-2);
+  font-size: inherit;
+}
+
+/* The reference's `StateBadge` wrapped in the run tooltip is icon-only (22 px), not the
+ * text badge recipe the kit uses when the hidden children slot is present. */
+.dags-run-info .airflow-state-badge {
+  height: 22px;
+  padding-inline: var(--chakra-spacing-1);
+}
+
+.dags-run-tooltip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
+/* TogglePause — Chakra `sm` switch (32x16 track, 12 px thumb) with Airflow's
+ * `switch` recipe override (`shadowColor: gray.400/500`, `bg.emphasized` track). */
+.dags-switch-root {
+  position: relative;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.dags-switch-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.dags-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 32px;
+  height: 16px;
+  padding: 2px;
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-bg-emphasized);
+  box-shadow: inset 0 0 0 1px var(--chakra-colors-fg-subtle);
+  transition: background-color var(--chakra-durations-moderate) ease;
+}
+
+.dags-switch--checked {
+  justify-content: flex-end;
+  background: var(--chakra-colors-gray-solid);
+}
+
+.dags-switch-input:focus-visible + .dags-switch {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 2px;
+}
+
+.dags-switch-input:disabled + .dags-switch {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dags-switch-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-white);
+  box-shadow: var(--chakra-shadows-xs);
+  color: var(--chakra-colors-fg);
+}
+
+.dags-switch-thumb .airflow-icon {
+  width: 10px;
+  height: 10px;
+}
+
+/* DrainingBadge — warning subtle badge with the hourglass. */
+.dags-draining {
+  position: relative;
+}
+
+.dags-draining-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  height: var(--chakra-sizes-6);
+  padding-inline: var(--chakra-spacing-2);
+  border: 0;
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-amber-subtle);
+  color: var(--chakra-colors-amber-fg);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1rem;
+}
+
+.dags-draining-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  inset-inline-start: 0;
+  z-index: var(--chakra-z-index-popover);
+  width: 340px;
+  padding: var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.dags-draining-message {
+  margin: 0;
+}
+
+/* DeleteDagButton uses colorPalette="danger". */
+.dags-delete {
+  --cp-fg: var(--chakra-colors-red-fg);
+  color: var(--chakra-colors-red-fg);
+}
+
+.dags-page a.dags-recent-run {
+  color: var(--chakra-colors-fg);
+}
+
+.dags-delete-pending {
+  display: block;
+  margin-block-start: var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* SortSelect (`SortSelect.tsx`): a 310 px sm Select. */
+.dags-sort {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1\.5);
+  width: 310px;
+}
+
+.dags-sort-inner {
+  position: relative;
+  width: 100%;
+}
+
+.dags-sort-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-1);
+  width: 100%;
+  height: var(--chakra-sizes-9);
+  padding-inline: var(--chakra-spacing-2\.5);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  text-align: start;
+}
+
+.dags-sort-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dags-sort-indicator {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.dags-sort-popup {
+  position: absolute;
+  top: calc(100% + 4px);
+  inset-inline-start: 0;
+  z-index: var(--chakra-z-index-dropdown);
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.dags-sort-option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: var(--chakra-sizes-8);
+  padding-inline: var(--chakra-spacing-2);
+  border: 0;
+  border-radius: var(--chakra-radii-l1);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  text-align: start;
+}
+
+.dags-sort-option:hover,
+.dags-sort-option[aria-selected="true"] {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+/* Card skeleton: `DagCard`'s `customSkeleton` is 140 px tall. */
+.dags-card-skeleton {
+  display: block;
+  width: 100%;
+  height: 140px;
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-emphasized);
+  animation: airflow-skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+/* RecentTaskStateCountsHeader. */
+.dags-column-header {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.dags-column-info {
+  display: inline-flex;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+/* NeedsReviewBadge is a plain button wrapping the awaiting-input badge. */
+.dags-needs-review {
+  display: block;
+  border-radius: var(--chakra-radii-full);
+}
+
+/* Trigger dialog fields. */
+.dags-trigger-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-3);
+}
+
+.dags-trigger-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.dags-trigger-field input,
+.dags-trigger-field textarea {
+  width: 100%;
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-family: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.dags-form-error {
+  margin: 0;
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* `DagRunStateCounts` uses `fontSize="xs"`; the badge keeps its 24 px box. */
+.dags-state-counts .airflow-state-badge[data-dags-zero="true"] {
+  opacity: 0.4;
+}
