@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 
 use crate::Route;
 
+pub(crate) mod assets;
 pub(crate) mod connections;
 pub(crate) mod pools;
 
@@ -37,6 +38,9 @@ pub(crate) fn PageNoParams() -> Element {
     }
     if matches!(route, Route::Connections {}) {
         return rsx! { connections::ConnectionsPage {} };
+    }
+    if matches!(route, Route::Assets {}) {
+        return rsx! { assets::AssetsPage {} };
     }
     rsx! { Placeholder {} }
 }

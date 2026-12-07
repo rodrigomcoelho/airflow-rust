@@ -308,6 +308,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssr_renders_the_assets_page_with_its_data_shell() {
+        let (status, content_type, body) = get("/assets").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"));
+        assert!(body.contains("Assets"), "{body}");
+        assert!(
+            body.contains(r#"data-testid="data-table-header""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"class="assets-page""#), "{body}");
+        assert!(body.contains(r#"data-testid="table-list""#), "{body}");
+        assert!(body.contains(r#"data-testid="search-dags""#), "{body}");
+        assert!(
+            body.contains(r#"data-testid="add-filter-button""#),
+            "{body}"
+        );
+        for column in [
+            "Name",
+            "Last Asset Event",
+            "Group",
+            "Scheduled Dags",
+            "Producing Tasks",
+            "Consuming Tasks",
+            "Aliases",
+            "Watchers",
+        ] {
+            assert!(body.contains(column), "missing column {column}: {body}");
+        }
+        assert!(body.contains("Preset Filters"), "{body}");
+        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
+        // Without a token every server function answers 401; the page still renders its shell.
+        assert!(body.contains("401"), "{body}");
+    }
+
+    #[tokio::test]
     async fn unknown_server_functions_are_not_registered() {
         assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/health"));
         assert!(!is_server_fn(&axum::http::Method::GET, "/ui/api/nope"));
@@ -356,6 +391,15 @@ mod tests {
         assert!(is_server_fn(
             &axum::http::Method::DELETE,
             "/ui/api/connections"
+        ));
+        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/assets"));
+        assert!(is_server_fn(
+            &axum::http::Method::POST,
+            "/ui/api/assets/events"
+        ));
+        assert!(is_server_fn(
+            &axum::http::Method::POST,
+            "/ui/api/assets/materialize"
         ));
         assert!(is_server_fn(
             &axum::http::Method::GET,

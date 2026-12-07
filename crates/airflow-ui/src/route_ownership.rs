@@ -6,9 +6,16 @@
 //! `/connections` follows (RT-24). Every other URL keeps the React SPA.
 //!
 //! Prefixes are segment-based: `/dags` owns `/dags` and `/dags/<anything>`, never `/dagsx`.
+//!
+//! [`OWNED_PATHS`] holds single pages whose children are separate units: the assets list (RT-22)
+//! is owned while the asset detail (RT-23) still falls back to React, so `/assets/<id>` must not
+//! inherit the list's ownership.
 
 /// URL prefixes owned by the Dioxus UI.
 pub const OWNED_PREFIXES: &[&str] = &["/pools", "/connections"];
+
+/// Exact paths owned without owning their children (`/assets/<id>` is RT-23).
+pub const OWNED_PATHS: &[&str] = &["/assets"];
 
 /// Whether `path` belongs to one of `prefixes`, matching whole path segments only.
 ///
@@ -28,7 +35,8 @@ pub fn owned_by(prefixes: &[&str], path: &str) -> bool {
 
 /// Whether the current manifest owns `path`.
 pub fn owned(path: &str) -> bool {
-    owned_by(OWNED_PREFIXES, path)
+    let path = path.trim_end_matches('/');
+    OWNED_PATHS.contains(&path) || owned_by(OWNED_PREFIXES, path)
 }
 
 #[cfg(test)]
@@ -36,17 +44,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pools_and_connections_are_owned() {
+    fn pools_connections_and_the_asset_list_are_owned() {
         assert!(owned("/pools"));
         assert!(owned("/pools/"));
         assert!(owned("/connections"));
         assert!(owned("/connections/"));
+        assert!(owned("/assets"));
+        assert!(owned("/assets/"));
         assert!(!owned("/"));
         assert!(!owned("/home"));
         assert!(!owned("/dags/canary"));
         assert!(!owned("/variables"));
         assert!(!owned("/poolsx"));
         assert!(!owned("/connectionsx"));
+        assert!(!owned("/assetsx"));
+    }
+
+    #[test]
+    fn the_asset_list_does_not_own_its_detail_routes() {
+        // RT-23 (`/assets/:asset_id` and its state store) still renders the React page.
+        assert!(!owned("/assets/1"));
+        assert!(!owned("/assets/1/asset-state-store"));
+        assert!(!owned("/assets/1/plugin/page"));
     }
 
     #[test]
