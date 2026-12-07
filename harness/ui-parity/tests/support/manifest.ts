@@ -1,8 +1,10 @@
-// The parity route manifest. `routes.json` lists only routes whose Rust implementation is owned;
-// the harness never compares a route that is still served by the React fallback.
-import { readFileSync } from "node:fs";
+// The parity route manifest. `routes.json` carries the clock and one `routes/<unit>.json` file per
+// unit lists that unit's routes; the harness never compares a route that is still served by the
+// React fallback.
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 
-import { MANIFEST_FILE, SMOKE_ROUTES_FILE } from "./env.ts";
+import { MANIFEST_FILE, ROUTES_DIR, SMOKE_ROUTES_FILE } from "./env.ts";
 
 export type Theme = "light" | "dark";
 
@@ -149,8 +151,34 @@ function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-export function loadManifest(path = MANIFEST_FILE): Manifest {
-  return validateManifest(readJson(path));
+function unitRoutes(dir: string): unknown[] {
+  if (!existsSync(dir)) {
+    return [];
+  }
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".json"))
+    .sort()
+    .flatMap((name) => {
+      const routes = readJson(join(dir, name));
+      if (!Array.isArray(routes)) {
+        throw new Error(`routes/${name} must be a JSON array`);
+      }
+      return routes;
+    });
+}
+
+export function loadManifest(
+  path = MANIFEST_FILE,
+  routesDir = process.env.UI_PARITY_ROUTES ? undefined : ROUTES_DIR,
+): Manifest {
+  const base = record(readJson(path), "manifest");
+  if (!Array.isArray(base.routes)) {
+    throw new Error("manifest.routes must be an array");
+  }
+  return validateManifest({
+    ...base,
+    routes: [...base.routes, ...(routesDir ? unitRoutes(routesDir) : [])],
+  });
 }
 
 export function loadSmokeRoutes(path = SMOKE_ROUTES_FILE): SmokeRoute[] {

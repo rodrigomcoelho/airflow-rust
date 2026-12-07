@@ -1,0 +1,9 @@
+[
+  {
+    "id": "RT-26",
+    "path": "/pools",
+    "ready": "[data-testid=\"card-list\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]
