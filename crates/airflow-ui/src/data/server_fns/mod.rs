@@ -1,0 +1,31 @@
+//! `/ui/api/*` server functions, one module per page unit.
+//!
+//! ADR-118: server functions never call the Python fallback; they call `airflow-api-core`
+//! in-process. Auth: every function resolves the caller from the request cookie/Bearer and
+//! enforces the same FAB permission as the REST route; mutations also run the same-origin check
+//! from `docs/research/ui-dioxus-fullstack.md` §2.4.
+//!
+//! Success responses are always HTTP 200 with the JSON entity; a non-2xx is carried by
+//! `ServerFnError.code`, which the Dioxus client decodes into `QueryError`. That is a server
+//! function contract, not the REST contract: the REST routes keep their exact 201/204 statuses.
+//!
+//! A unit owns its file: add `pub(crate) mod <unit>;` in the sorted list below, then re-export its
+//! functions and body types here. The facade keeps `crate::data::server_fns::<fn>` call sites
+//! unchanged, so a new unit never edits another unit's registrations.
+
+pub(crate) mod common;
+pub(crate) mod connections;
+pub(crate) mod pools;
+pub(crate) mod shell;
+pub(crate) mod variables;
+
+#[cfg(feature = "server")]
+pub(crate) use common::{api_error, internal_error};
+pub use connections::{
+    BulkDeleteBody, BulkDeleteError, BulkDeleteResult, ConnectionBody, ConnectionUpdateBody,
+    bulk_delete_connections, connection_hook_meta, connections, create_connection,
+    delete_connection, test_connection, update_connection,
+};
+pub use pools::{PoolBody, PoolUpdate, create_pool, delete_pool, pools, update_pool};
+pub use shell::{config, shell};
+pub use variables::{VariableBody, create_variable, delete_variable, variables};
