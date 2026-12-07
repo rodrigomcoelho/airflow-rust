@@ -37,6 +37,9 @@ x-airflow: &airflow
     AIRFLOW_CONFIG: /opt/airflow/config/airflow.cfg
     PYTHONDONTWRITEBYTECODE: "1"
     RUST_UI_DIST: /opt/airflow/ui-dist
+    # The browser clock is frozen at `routes.json:now`; the Rust SSR range selector and relative
+    # times must use the same instant so server and client HTML agree. React ignores the key.
+    AIRFLOW__RUST_UI__FIXED_NOW: "2026-01-15T12:00:00Z"
     RUST_ORIGINAL_COMMAND: python3.13 -m airflow api-server --port {port}
     RUST_LOG_DISPLAY_FOLDER: /opt/airflow/logs
     RUST_API_CHILD: python3.13 /opt/airflow/scripts/extra_links_child.py

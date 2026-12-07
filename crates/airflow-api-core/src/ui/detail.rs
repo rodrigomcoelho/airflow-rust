@@ -18,6 +18,12 @@
 //! route: the shell renders the first grid after hydration and can take one object per run in a
 //! single response. The streaming route stays the reference behavior for column-by-column
 //! painting; this helper exists so a presentational shell does not need its own stream reader.
+//!
+//! The three page reads below (`dag_tasks`, `dag_task_instances`, `dag_asset_events`) feed the
+//! Dag Overview, Tasks and asset-event panels (RT-05/RT-06/RT-07). They reuse the domain crates
+//! instead of porting new SQL: `/api/v2/dags/{dag_id}/tasks`, the wildcard
+//! `/dagRuns/~/taskInstances` list the Overview filters, and `/api/v2/assets/events` narrowed by
+//! `source_dag_id`.
 
 use airflow_dags::ListError;
 use airflow_ui_api::dto::grid::GridTISummaries;
@@ -132,6 +138,59 @@ pub async fn trigger_dag(
     )
     .await
     .map_err(write_error)
+}
+
+/// `GET /api/v2/dags/{dag_id}/tasks` (`routes/public/tasks.py`).
+pub async fn dag_tasks(dag_id: &str) -> Result<String, ApiError> {
+    airflow_dags::dag_tasks(dag_id)
+        .await
+        .map(|collection| collection.to_json())
+        .map_err(ApiError::Internal)
+}
+
+/// `GET /api/v2/dags/{dag_id}/dagRuns/~/taskInstances` (`routes/public/task_instances.py`).
+///
+/// The Overview reads every run's task instances through the wildcard run id (`~`), exactly like
+/// the generated `useTaskInstanceServiceGetTaskInstances({ dagRunId: "~" })` call.
+pub async fn dag_task_instances(dag_id: &str, query: &str) -> Result<String, ApiError> {
+    let params = airflow_dags::parse_ti_list_params(query).map_err(list_error)?;
+    airflow_dags::task_instances_for(dag_id, "~", &params)
+        .await
+        .map(|collection| collection.to_json())
+        .map_err(ApiError::Internal)
+}
+
+/// `GET /api/v2/assets/events` (`routes/public/assets.py:293`).
+///
+/// The supported query keys are the reference's; a value the native route does not parse is a
+/// 400, never a silently dropped filter (`asset_events_supported`).
+pub async fn dag_asset_events(query: &str) -> Result<String, ApiError> {
+    if !airflow_assets::upstream_events::asset_events_supported(query) {
+        return Err(ApiError::BadRequest(
+            "Unsupported asset event filter".to_string(),
+        ));
+    }
+    let params = airflow_assets::upstream_events::parse(query).map_err(|error| {
+        let status = error.status;
+        let detail = serde_json::from_str::<serde_json::Value>(&error.body)
+            .ok()
+            .and_then(|body| body.get("detail").cloned())
+            .map_or(error.body, |detail| {
+                detail
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| detail.to_string())
+            });
+        ApiError::Response {
+            status,
+            message: detail,
+        }
+    })?;
+    let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
+    airflow_assets::upstream_events::asset_events(pool, &params)
+        .await
+        .map(|collection| collection.to_json())
+        .map_err(|error| ApiError::Internal(error.to_string()))
 }
 
 /// The buffered `ti_summaries` read: one [`GridTISummaries`] per run id, in request order.

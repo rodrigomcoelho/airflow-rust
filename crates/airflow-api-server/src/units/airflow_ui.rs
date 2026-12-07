@@ -269,6 +269,14 @@ pub fn init() {
 }
 
 async fn render(router: &axum::Router, req: Request) -> Response {
+    // The front door reaches this function through its own wildcard routes (`/ui/api/{*path}` and
+    // the page fallback). Axum appends an inner router's captures to `UrlParams` already in the
+    // request, so a server function's `Path<T>` would see the outer wildcard as an extra
+    // parameter. Start the inner dispatch with empty extensions: the Dioxus router installs its
+    // own `MatchedPath`/`UrlParams` and its `refresh_jwt` middleware installs the principal.
+    let (mut parts, body) = req.into_parts();
+    parts.extensions.clear();
+    let req = Request::from_parts(parts, body);
     router.clone().oneshot(req).await.unwrap_or_else(|error| {
         eprintln!("airflow: the Dioxus UI failed to render: {error}");
         (StatusCode::INTERNAL_SERVER_ERROR, "Dioxus UI render failed").into_response()
@@ -414,6 +422,45 @@ mod tests {
         assert!(!environment_supported("/airflow", false));
         assert!(!environment_supported("/", true));
         assert!(!environment_supported("/airflow", true));
+    }
+
+    #[tokio::test]
+    async fn a_server_function_path_parameter_survives_the_ui_api_wildcard() {
+        use axum::body::Body;
+        use axum::routing::any;
+        use tower::ServiceExt;
+
+        // The front door matches `/ui/api/{*path}` and forwards the request to the Dioxus
+        // router. Axum would otherwise leave the wildcard in `UrlParams`, and the server
+        // function's `Path<T>` would see two parameters.
+        let app = axum::Router::new().route(
+            "/ui/api/{*path}",
+            any(|req: Request| async move { render(&::airflow_ui::server::router(), req).await }),
+        );
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/ui/api/grid/runs/canary?query=limit%3D1")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("route");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .expect("body");
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("Wrong number of path arguments"),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
 
     #[tokio::test]

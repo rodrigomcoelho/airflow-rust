@@ -42,6 +42,7 @@ units![
     admin_readonly,
     browse,
     connections,
+    dag,
     dags,
     pools,
     runs,

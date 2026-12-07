@@ -16,6 +16,7 @@
 pub(crate) mod browse;
 pub(crate) mod common;
 pub(crate) mod connections;
+pub(crate) mod dag;
 pub(crate) mod pools;
 pub(crate) mod shell;
 pub(crate) mod variables;
@@ -27,6 +28,12 @@ pub use connections::{
     BulkDeleteBody, BulkDeleteError, BulkDeleteResult, ConnectionBody, ConnectionUpdateBody,
     bulk_delete_connections, connection_hook_meta, connections, create_connection,
     delete_connection, test_connection, update_connection,
+};
+pub use dag::{
+    ASSET_EVENTS, AssetEventCollection, AssetEventDagRun, AssetEventRow, DAG_RUNS,
+    DAG_TASK_INSTANCES, DAG_TASKS, TaskCollection, TaskInstanceCollection, TaskInstanceRow,
+    TaskRow, asset_events, asset_events_key, dag_runs_key, task_instances, task_instances_key,
+    tasks, tasks_key,
 };
 pub use pools::{PoolBody, PoolUpdate, create_pool, delete_pool, pools, update_pool};
 pub use shell::{config, shell};
