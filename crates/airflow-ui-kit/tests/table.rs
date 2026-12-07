@@ -370,9 +370,15 @@ fn column_menu_mounts_its_content_lazily() {
         }
     });
 
-    assert!(html.contains(r#"aria-label="Filter table columns""#), "{html}");
+    assert!(
+        html.contains(r#"aria-label="Filter table columns""#),
+        "{html}"
+    );
     // The React menu mounts its content on open; a closed table has no toggle nodes.
-    assert!(!html.contains(r#"data-testid="column-toggle-owner""#), "{html}");
+    assert!(
+        !html.contains(r#"data-testid="column-toggle-owner""#),
+        "{html}"
+    );
     assert!(!html.contains(r#"data-testid="column-toggle-state""#));
     assert!(!html.contains(r#"data-testid="column-toggle-name""#));
 }

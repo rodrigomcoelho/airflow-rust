@@ -672,7 +672,7 @@
   border: 1px solid var(--chakra-colors-border);
   border-radius: 9999px;
   background: transparent;
-  color: var(--chakra-colors-fg);
+  color: var(--chakra-colors-gray-fg);
   cursor: pointer;
   font-size: var(--chakra-font-sizes-sm);
   font-weight: var(--chakra-font-weights-medium);

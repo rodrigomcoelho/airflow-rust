@@ -141,54 +141,12 @@
   gap: var(--chakra-spacing-3);
 }
 
-.airflow-button /* Chakra's reset is global; these roots keep their measured boxes even when a
- * consumer only loads this sheet. */
-.airflow-button,
-.airflow-badge,
-.airflow-alert,
-.airflow-actionbar-content,
-.airflow-actionbar-selection,
-.airflow-actionbar-close,
-.airflow-toast,
-.airflow-toast-close,
-.airflow-tooltip,
-.airflow-dialog,
-.airflow-dialog-overlay,
-.airflow-dialog-header,
-.airflow-dialog-body,
-.airflow-dialog-footer,
-.airflow-dialog-close,
-.airflow-truncated-text {
-  box-sizing: border-box;
-}
-
-.airflow-icon {
+.airflow-button .airflow-icon {
   width: var(--chakra-sizes-4);
   height: var(--chakra-sizes-4);
 }
 
-.airflow-button--lg /* Chakra's reset is global; these roots keep their measured boxes even when a
- * consumer only loads this sheet. */
-.airflow-button,
-.airflow-badge,
-.airflow-alert,
-.airflow-actionbar-content,
-.airflow-actionbar-selection,
-.airflow-actionbar-close,
-.airflow-toast,
-.airflow-toast-close,
-.airflow-tooltip,
-.airflow-dialog,
-.airflow-dialog-overlay,
-.airflow-dialog-header,
-.airflow-dialog-body,
-.airflow-dialog-footer,
-.airflow-dialog-close,
-.airflow-truncated-text {
-  box-sizing: border-box;
-}
-
-.airflow-icon {
+.airflow-button--lg .airflow-icon {
   width: var(--chakra-sizes-5);
   height: var(--chakra-sizes-5);
 }
@@ -753,28 +711,7 @@
   color: var(--chakra-colors-fg);
 }
 
-.airflow-dialog-close /* Chakra's reset is global; these roots keep their measured boxes even when a
- * consumer only loads this sheet. */
-.airflow-button,
-.airflow-badge,
-.airflow-alert,
-.airflow-actionbar-content,
-.airflow-actionbar-selection,
-.airflow-actionbar-close,
-.airflow-toast,
-.airflow-toast-close,
-.airflow-tooltip,
-.airflow-dialog,
-.airflow-dialog-overlay,
-.airflow-dialog-header,
-.airflow-dialog-body,
-.airflow-dialog-footer,
-.airflow-dialog-close,
-.airflow-truncated-text {
-  box-sizing: border-box;
-}
-
-.airflow-icon {
+.airflow-dialog-close .airflow-icon {
   width: var(--chakra-sizes-4);
   height: var(--chakra-sizes-4);
 }
