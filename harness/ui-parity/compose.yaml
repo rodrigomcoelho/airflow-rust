@@ -28,6 +28,10 @@ x-airflow: &airflow
     AIRFLOW__API_AUTH__JWT_ISSUER: airflow
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    # `/configs` renders the full table only when the administrator exposes the configuration;
+    # the default is off and the React page would answer 403, which the parity runner counts as an
+    # HTTP problem. Sensitive values stay masked by the API.
+    AIRFLOW__API__EXPOSE_CONFIG: "true"
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
     AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
     AIRFLOW_CONFIG: /opt/airflow/config/airflow.cfg
