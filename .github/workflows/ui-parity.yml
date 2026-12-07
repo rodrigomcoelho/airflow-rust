@@ -6,8 +6,8 @@ name: UI parity
 on:
   workflow_call:
     inputs:
-      image-artifact:
-        description: Artifact prefix of an image built earlier in this run (`<prefix>-amd64`)
+      build-artifacts:
+        description: Artifact prefix of the UI bundle and server binaries built in this run
         type: string
         required: true
   workflow_dispatch:
@@ -84,7 +84,7 @@ jobs:
   parity:
     name: Route parity
     # A manual run only refreshes the React baseline; dispatch "Build the image" for full parity.
-    if: inputs.image-artifact != ''
+    if: inputs.build-artifacts != ''
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -104,17 +104,6 @@ jobs:
           echo "The route manifest lists 0 owned routes; the React baseline job is the gate."
           node --experimental-strip-types --test harness/ui-parity/tests/unit/manifest.test.ts
           echo "Add harness/ui-parity/routes/<unit>.json when its route family lands."
-
-      - name: Download the pull request image
-        if: steps.manifest.outputs.count != '0'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ inputs.image-artifact }}-amd64
-          path: ${{ runner.temp }}/image
-
-      - name: Load the pull request image
-        if: steps.manifest.outputs.count != '0'
-        run: docker load -i "$RUNNER_TEMP/image/image.tar" && rm -rf "$RUNNER_TEMP/image" && df -h /
 
       - name: Restore the browser packages
         if: steps.manifest.outputs.count != '0'
@@ -137,6 +126,14 @@ jobs:
           # apt leaves root-owned files behind; actions/cache must be able to read the archive dir.
           sudo rm -rf "$RUNNER_TEMP/apt-archives/lock" "$RUNNER_TEMP/apt-archives/partial"
           sudo chown -R "$USER" "$RUNNER_TEMP/apt-archives"
+
+      - name: Assemble the pull request image
+        if: steps.manifest.outputs.count != '0'
+        uses: ./.github/actions/assemble-image
+        with:
+          prefix: ${{ inputs.build-artifacts }}
+          arch: amd64
+          token: ${{ github.token }}
 
       - name: Compare React and Rust
         if: steps.manifest.outputs.count != '0'

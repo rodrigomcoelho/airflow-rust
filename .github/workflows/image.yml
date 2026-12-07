@@ -112,11 +112,117 @@ jobs:
             echo "revision=$revision"
           } >> "$GITHUB_OUTPUT"
 
+  # Unpublished builds (pull requests, main pushes, manual runs) compile the UI bundle and the
+  # server binaries on separate runners, in parallel, with Swatinem/rust-cache; each test job then
+  # assembles the image from them (see .github/actions/assemble-image). Matching the Dockerfile:
+  # the bundle is architecture-independent and the binaries build on the same bookworm toolchain
+  # image as the `build` stage, so they link against the runtime image's glibc.
+  ui:
+    name: Build the UI bundle
+    needs: meta
+    if: needs.meta.outputs.push != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: target/ci-ui
+      DX_HOME: /home/runner/.dx
+      DX_VERSION: "0.7.11"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the Rust toolchain and dx
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.0 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.99.0
+          base="https://github.com/DioxusLabs/dioxus/releases/download/v${DX_VERSION}/dx-x86_64-unknown-linux-gnu"
+          curl -fsSL "$base.tar.gz" -o "$RUNNER_TEMP/dx.tar.gz"
+          curl -fsSL "$base.sha256" -o "$RUNNER_TEMP/dx.sha256"
+          expected="$(grep '\.tar\.gz$' "$RUNNER_TEMP/dx.sha256" | awk '{print $1}')"
+          echo "$expected  $RUNNER_TEMP/dx.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$RUNNER_TEMP/dx.tar.gz" -C "$HOME/.local/bin" dx
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> target/ci-ui"
+          cache-directories: /home/runner/.dx
+          # Restored everywhere, written by main only, to keep the 10 GB cache budget.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # wasm-opt -Oz takes ~2 minutes and only shrinks the bundle; pull requests skip it, main and
+      # releases keep it.
+      - name: Skip wasm-opt on pull requests
+        if: github.event_name == 'pull_request'
+        run: printf '\n[web.wasm_opt]\nlevel = "0"\n' >> crates/airflow-ui/Dioxus.toml
+
+      - name: Build the bundle
+        run: |
+          set -euo pipefail
+          ./scripts/build-rust-ui.sh
+          mkdir -p "$RUNNER_TEMP/context/opt"
+          cp -R "$CARGO_TARGET_DIR/dx/airflow-ui/release/web/public" "$RUNNER_TEMP/context/opt/airflow-ui"
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-ui
+          path: ${{ runner.temp }}/context
+          if-no-files-found: error
+          retention-days: 1
+
+  server:
+    name: Build the server binaries (linux/${{ matrix.arch }})
+    needs: meta
+    if: needs.meta.outputs.push != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # A pull request builds amd64 only; pushes keep both arches.
+        include: >-
+          ${{ fromJSON(github.event_name != 'pull_request'
+          && '[{"arch":"amd64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]'
+          || '[{"arch":"amd64","runner":"ubuntu-latest"}]') }}
+    runs-on: ${{ matrix.runner }}
+    # The Dockerfile's `chef` image: rust 1.99 on bookworm, like the runtime image's glibc.
+    container: lukemathwalker/cargo-chef:0.1.78-rust-1.99-bookworm@sha256:022ee6109960abe8e3e34588f5ce1ba03d5005b03a489f7534dba9bc0c1fae76
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: target/ci-server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> target/ci-server"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the binaries
+        run: |
+          set -euo pipefail
+          cargo build --release --locked \
+            --bin run-original-stack --bin airflow --bin airflow-scheduler \
+            --bin airflow-worker --bin airflow-triggerer --bin airflow-dagproc
+          out="$RUNNER_TEMP/context/build/target/release"
+          mkdir -p "$out"
+          for bin in run-original-stack airflow airflow-scheduler airflow-worker airflow-triggerer airflow-dagproc; do
+            cp "$CARGO_TARGET_DIR/release/$bin" "$out/"
+          done
+
+      - name: Upload the binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-server-${{ matrix.arch }}
+          path: ${{ runner.temp }}/context
+          if-no-files-found: error
+          retention-days: 1
+
+  # A called (release) build compiles inside Docker for both arches and pushes by digest.
   build:
     name: Build linux/${{ matrix.arch }}
     needs: meta
-    # Only the called (release candidate) path pushes; job permissions cannot
-    # be conditional, so this shared job keeps packages: write.
+    if: needs.meta.outputs.push == 'true'
     permissions:
       contents: read
       packages: write
@@ -131,15 +237,12 @@ jobs:
           || '[{"arch":"amd64","platform":"linux/amd64","runner":"ubuntu-latest"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    env:
-      SAVE_UI_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.sha }}
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        id: buildx
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -147,43 +250,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      # The `ui` stage's cache mounts (cargo registry, target dir, dx tools) live in the Actions
-      # cache: one entry per arch, written only by main pushes and restored everywhere, so a
-      # source-only change rebuilds the workspace crates and nothing else.
-      - name: Restore the UI build cache
-        if: env.SAVE_UI_CACHE != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/cache-mount
-          key: ui-build-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            ui-build-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}-
-            ui-build-${{ matrix.arch }}-
-
-      - name: Restore and save the UI build cache
-        if: env.SAVE_UI_CACHE == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/cache-mount
-          key: ui-build-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            ui-build-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}-
-            ui-build-${{ matrix.arch }}-
-
-      - name: Inject the UI build cache into BuildKit
-        uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3.4.0
-        with:
-          builder: ${{ steps.buildx.outputs.name }}
-          dockerfile: Dockerfile
-          cache-dir: ${{ runner.temp }}/cache-mount
-          scratch-dir: ${{ runner.temp }}/cache-scratch
-          # Only a main push extracts the mounts back for actions/cache to save.
-          skip-extraction: ${{ env.SAVE_UI_CACHE != 'true' }}
-
-      - name: Drop the restored cache copy
-        if: env.SAVE_UI_CACHE != 'true'
-        run: rm -rf "$RUNNER_TEMP/cache-mount" "$RUNNER_TEMP/cache-scratch"
 
       - name: Build the image
         id: build
@@ -202,34 +268,20 @@ jobs:
             org.opencontainers.image.version=${{ needs.meta.outputs.version }}
             org.opencontainers.image.ref.name=${{ needs.meta.outputs.ref_name }}
             io.github.rodrigomcoelho.airflow-rust.airflow-version=3.4.0
-          # An unpublished build exports a loadable tarball that the test jobs below reuse.
-          outputs: ${{ needs.meta.outputs.push == 'true' && 'type=image,name=ghcr.io/rodrigomcoelho/airflow-rust,push-by-digest=true,name-canonical=true,push=true' || format('type=docker,name=rust-airflow:ci,dest={0}/image.tar', runner.temp) }}
-          provenance: ${{ needs.meta.outputs.push == 'true' && 'mode=max' || 'false' }}
-          sbom: ${{ needs.meta.outputs.push == 'true' }}
+          outputs: type=image,name=ghcr.io/rodrigomcoelho/airflow-rust,push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
           # A registry cache has no 10 GB limit, so the cook layer survives across PR runs.
           cache-from: type=registry,ref=ghcr.io/rodrigomcoelho/airflow-rust:buildcache-${{ matrix.arch }}
           cache-to: type=registry,ref=ghcr.io/rodrigomcoelho/airflow-rust:buildcache-${{ matrix.arch }},mode=max,compression=zstd,ignore-error=true
 
-      - name: Upload the image
-        if: needs.meta.outputs.push != 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: image-${{ matrix.arch }}
-          path: ${{ runner.temp }}/image.tar
-          if-no-files-found: error
-          retention-days: 1
-          # The layers are already compressed.
-          compression-level: 0
-
       - name: Export digest
-        if: needs.meta.outputs.push == 'true'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        if: needs.meta.outputs.push == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digests-${{ matrix.arch }}
@@ -294,25 +346,28 @@ jobs:
         run: |
           docker buildx imagetools inspect "$IMAGE:${{ needs.meta.outputs.ref_name }}"
 
-  # Unpublished builds test the image they just built; a release build is tested by its caller.
+  # Unpublished builds test what they just built; a release build is tested by its caller. The
+  # test jobs only need `meta`: they set up while the build jobs run and wait for their artifacts.
   quickstart:
     name: Quick start
-    needs: [meta, build]
+    needs: meta
     if: needs.meta.outputs.push != 'true'
     uses: ./.github/workflows/quickstart.yml
     permissions:
       contents: read
       packages: read
+      actions: read
     with:
-      image-artifact: image
+      build-artifacts: build
 
   ui-parity:
     name: UI parity
-    needs: [meta, build]
+    needs: meta
     if: needs.meta.outputs.push != 'true' && needs.meta.outputs.ui_parity == 'true'
     uses: ./.github/workflows/ui-parity.yml
     permissions:
       contents: read
       packages: read
+      actions: read
     with:
-      image-artifact: image
+      build-artifacts: build
