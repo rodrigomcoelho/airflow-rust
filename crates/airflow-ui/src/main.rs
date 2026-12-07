@@ -23,4 +23,3 @@ fn main() {
     #[cfg(not(any(feature = "web", feature = "server")))]
     eprintln!("airflow-ui: build with the `web` or `server` feature");
 }
-// ci: warm cache measurement, reverted before merge.
