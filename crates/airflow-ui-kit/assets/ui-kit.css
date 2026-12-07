@@ -222,7 +222,8 @@
 }
 
 .airflow-button--outline {
-  border-color: var(--cp-border, var(--cp-muted));
+  background: transparent;
+  border-color: var(--chakra-colors-border);
   color: var(--cp-fg);
 }
 
@@ -946,6 +947,12 @@
   display: inline-flex;
   align-items: center;
   color: inherit;
+}
+
+/* Chakra renders the TanStack sort arrow at `sizes.3` (`css-1ppkc6t`), not the icon default. */
+.airflow-table-sort-icon .airflow-icon {
+  width: var(--chakra-sizes-3);
+  height: var(--chakra-sizes-3);
 }
 
 .airflow-table-sort-index {
