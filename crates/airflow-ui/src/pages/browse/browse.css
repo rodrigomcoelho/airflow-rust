@@ -34,6 +34,11 @@ body {
   white-space: normal;
 }
 
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
 /* Chakra `Link` (plain variant) with the page's `color="fg.info"`: an inline-flex box, which is
  * what gives `TruncatedText` its 200 px minimum instead of stretching over the cell. */
 .browse-link {
