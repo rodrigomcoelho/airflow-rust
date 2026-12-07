@@ -394,6 +394,7 @@ fn ExpandCollapseButtons(
                 "data-testid": "expand-all-button",
                 aria_label: expand_label.clone(),
                 title: expand_label,
+                style: Palette::Brand.css_vars(),
                 onclick: move |_| on_expand.call(()),
                 svg {
                     class: "airflow-icon",
@@ -403,6 +404,7 @@ fn ExpandCollapseButtons(
                     height: "16",
                     view_box: "0 0 24 24",
                     fill: "currentColor",
+                    style: "width: 20px; height: 20px",
                     path { d: "M4 4h6V2H4c-1.1 0-2 .9-2 2v6h2V4zm16 0v6h2V4c0-1.1-.9-2-2-2h-6v2h6zM4 14H2v6c0 1.1.9 2 2 2h6v-2H4v-6zm16 6h-6v2h6c1.1 0 2-.9 2-2v-6h-2v6z" }
                 }
             }
@@ -416,6 +418,7 @@ fn ExpandCollapseButtons(
                 "data-testid": "collapse-all-button",
                 aria_label: collapse_label.clone(),
                 title: collapse_label,
+                style: Palette::Brand.css_vars(),
                 onclick: move |_| on_collapse.call(()),
                 svg {
                     class: "airflow-icon",
@@ -425,6 +428,7 @@ fn ExpandCollapseButtons(
                     height: "16",
                     view_box: "0 0 24 24",
                     fill: "currentColor",
+                    style: "width: 20px; height: 20px",
                     path { d: "M8 3H5c-1.1 0-2 .9-2 2v3h2V5h3V3zm0 18H5v-3H3v3c0 1.1.9 2 2 2h3v-2zm11-2h-3v2h3c1.1 0 2-.9 2-2v-3h-2v3zM21 3h-3v2h3v3h2V5c0-1.1-.9-2-2-2z" }
                 }
             }
