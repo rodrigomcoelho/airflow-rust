@@ -33,11 +33,22 @@ use import::ImportVariablesButton;
 use query::{VariablesUrlState, current_query, page_url, push_url, replace_url};
 use toast::VariablesToasterProvider;
 
+use crate::Route;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns;
 use crate::shell::use_shell;
+
+pub(crate) const OWNED_PREFIXES: &[&str] = &["/variables"];
+pub(crate) const OWNED_ROUTES: &[&str] = &[];
+
+pub(crate) fn page(route: &Route) -> Option<Element> {
+    match route {
+        Route::Variables {} => Some(rsx! { VariablesPage {} }),
+        _ => None,
+    }
+}
 
 const VARIABLES_CSS: &str = include_str!("variables.css");
 
@@ -383,5 +394,41 @@ mod tests {
             html.contains(r#"data-testid="table-cell-actions""#),
             "{html}"
         );
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use crate::server::{is_server_fn, test_ssr::get};
+    use dioxus::server::axum::http::{Method, StatusCode};
+
+    #[tokio::test]
+    async fn ssr_renders_the_variables_page_with_its_data_shell() {
+        let (status, content_type, body) = get("/variables").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"));
+        assert!(body.contains("Variables"), "{body}");
+        assert!(
+            body.contains(r#"data-testid="data-table-header""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"class="variables-page""#), "{body}");
+        assert!(body.contains(r#"class="airflow-data-table""#), "{body}");
+        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
+        // The page title composes the instance name like `useDocumentTitleProvider`.
+        assert!(
+            body.contains("<title>Variables - Airflow</title>")
+                || body.contains("Variables - Airflow")
+        );
+        // Without a token the list server function answers 401; the page still renders its shell.
+        assert!(body.contains("401"), "{body}");
+    }
+
+    #[test]
+    fn the_variable_endpoints_are_registered() {
+        assert!(is_server_fn(&Method::GET, "/ui/api/variables"));
+        assert!(is_server_fn(&Method::POST, "/ui/api/variables"));
+        assert!(is_server_fn(&Method::PATCH, "/ui/api/variables"));
+        assert!(is_server_fn(&Method::PATCH, "/ui/api/variables/bulk"));
     }
 }

@@ -1,0 +1,9 @@
+[
+  {
+    "id": "RT-22",
+    "path": "/assets",
+    "ready": "[data-testid=\"table-list\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]

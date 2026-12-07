@@ -26,10 +26,21 @@ use airflow_ui_kit::{
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
+use crate::Route;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::shell::{DagsLayout, use_shell};
+
+pub(crate) const OWNED_PREFIXES: &[&str] = &[];
+pub(crate) const OWNED_ROUTES: &[&str] = &["/dags"];
+
+pub(crate) fn page(route: &Route) -> Option<Element> {
+    match route {
+        Route::Dags {} => Some(rsx! { DagsPage {} }),
+        _ => None,
+    }
+}
 
 use actions::DagsToasterProvider;
 use query::{
@@ -938,5 +949,29 @@ mod tests {
             50,
             "the page default comes from fallback_page_limit"
         );
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use crate::server::test_ssr::get;
+    use dioxus::server::axum::http::StatusCode;
+
+    #[tokio::test]
+    async fn ssr_renders_the_dags_page_with_its_data_shell() {
+        let (status, content_type, body) = get("/dags").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"));
+        assert!(body.contains("Dags"), "{body}");
+        assert!(
+            body.contains(r#"data-testid="data-table-header""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"class="dags-page""#), "{body}");
+        assert!(body.contains(r#"class="airflow-data-table""#), "{body}");
+        assert!(body.contains(r#"data-testid="card-no-rows""#), "{body}");
+        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
+        assert!(body.contains("<title>Dags - Airflow</title>") || body.contains("Dags - Airflow"));
+        assert!(body.contains("401"), "{body}");
     }
 }

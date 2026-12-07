@@ -38,11 +38,23 @@ use dioxus::prelude::*;
 use modal::{AssetsToasterProvider, CreateAssetEventButton};
 use query::{AssetsUrlState, current_query, page_url, push_url, replace_url};
 
+use crate::Route;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns;
 use crate::shell::use_shell;
+
+/// The list owns `/assets` exactly; `/assets/:asset_id` and its tabs are RT-23 and stay on React.
+pub(crate) const OWNED_PREFIXES: &[&str] = &[];
+pub(crate) const OWNED_ROUTES: &[&str] = &["/assets"];
+
+pub(crate) fn page(route: &Route) -> Option<Element> {
+    match route {
+        Route::Assets {} => Some(rsx! { AssetsPage {} }),
+        _ => None,
+    }
+}
 
 const ASSETS_CSS: &str = include_str!("assets.css");
 
@@ -615,5 +627,53 @@ mod tests {
             updated_at: String::new(),
         });
         assert_eq!(inlet.label(), "d.t");
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use crate::server::{is_server_fn, test_ssr::get};
+    use dioxus::server::axum::http::{Method, StatusCode};
+
+    #[tokio::test]
+    async fn ssr_renders_the_assets_page_with_its_data_shell() {
+        let (status, content_type, body) = get("/assets").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"));
+        assert!(body.contains("Assets"), "{body}");
+        assert!(
+            body.contains(r#"data-testid="data-table-header""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"class="assets-page""#), "{body}");
+        assert!(body.contains(r#"data-testid="table-list""#), "{body}");
+        assert!(body.contains(r#"data-testid="search-dags""#), "{body}");
+        assert!(
+            body.contains(r#"data-testid="add-filter-button""#),
+            "{body}"
+        );
+        for column in [
+            "Name",
+            "Last Asset Event",
+            "Group",
+            "Scheduled Dags",
+            "Producing Tasks",
+            "Consuming Tasks",
+            "Aliases",
+            "Watchers",
+        ] {
+            assert!(body.contains(column), "missing column {column}: {body}");
+        }
+        assert!(body.contains("Preset Filters"), "{body}");
+        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
+        // Without a token every server function answers 401; the page still renders its shell.
+        assert!(body.contains("401"), "{body}");
+    }
+
+    #[test]
+    fn the_asset_endpoints_are_registered() {
+        assert!(is_server_fn(&Method::GET, "/ui/api/assets"));
+        assert!(is_server_fn(&Method::POST, "/ui/api/assets/events"));
+        assert!(is_server_fn(&Method::POST, "/ui/api/assets/materialize"));
     }
 }
