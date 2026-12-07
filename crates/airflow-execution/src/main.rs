@@ -300,7 +300,6 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
-#[expect(clippy::result_large_err)]
 fn authenticate(headers: &HeaderMap, id: Option<&str>) -> Result<airflow_auth::Claims, Response> {
     let Some(token) = bearer(headers) else {
         return Err(unauthorized());
@@ -334,7 +333,6 @@ fn authenticate(headers: &HeaderMap, id: Option<&str>) -> Result<airflow_auth::C
 }
 
 /// The token's task-instance id: every Execution API token must carry one.
-#[expect(clippy::result_large_err)]
 fn subject(claims: &airflow_auth::Claims) -> Result<&str, Response> {
     claims.sub.as_deref().ok_or_else(unauthorized)
 }
@@ -956,7 +954,6 @@ fn invalid_query(field: &str) -> Response {
 }
 
 /// The repeated-key query of `count`/`states` (`task_instances.py:1546-1560`).
-#[expect(clippy::result_large_err)]
 fn parse_ti_query(raw: Option<&str>) -> Result<(String, TiFilters, Option<Vec<String>>), Response> {
     let mut dag_id = None;
     let mut filters = TiFilters::default();
@@ -1235,7 +1232,6 @@ async fn trigger_run(
     }
 }
 
-#[expect(clippy::result_large_err)]
 fn parse_event_query(
     raw: Option<&str>,
 ) -> Result<
@@ -1440,7 +1436,6 @@ struct AssetStoreQuery {
     key: Option<String>,
 }
 
-#[expect(clippy::result_large_err)]
 fn asset_target(query: &AssetStoreQuery, by_uri: bool) -> Result<(String, String), Response> {
     let (column, value) = if by_uri {
         ("uri", query.uri.clone())
@@ -1458,7 +1453,6 @@ fn asset_target(query: &AssetStoreQuery, by_uri: bool) -> Result<(String, String
     }
 }
 
-#[expect(clippy::result_large_err)]
 fn asset_key(query: &AssetStoreQuery) -> Result<String, Response> {
     match query.key.clone().filter(|key| !key.is_empty()) {
         Some(key) => Ok(key),
