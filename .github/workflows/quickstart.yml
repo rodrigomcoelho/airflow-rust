@@ -40,6 +40,9 @@ jobs:
           {"arch":"arm64","platform":"linux/arm64","runner":"ubuntu-24.04-arm"}]'
           || '[{"arch":"amd64","platform":"linux/amd64","runner":"ubuntu-latest"}]') }}
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,6 +92,14 @@ jobs:
           IMAGE: ${{ inputs.image }}
         run: docker pull "$IMAGE"
 
+      - name: Log in to GHCR
+        if: inputs.image == ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build the image
         if: inputs.image == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -98,9 +109,8 @@ jobs:
           platforms: ${{ matrix.platform }}
           load: true
           tags: rust-airflow:quickstart
-          # The three workflows build the same Dockerfile: one scope per arch shares the layers.
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+          # The image workflow writes this cache; every workflow reads the same layers.
+          cache-from: type=registry,ref=ghcr.io/rodrigomcoelho/airflow-rust:buildcache-${{ matrix.arch }}
 
       - name: Run the tutorial
         env:

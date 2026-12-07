@@ -120,7 +120,6 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: needs.meta.outputs.push == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -147,8 +146,9 @@ jobs:
           outputs: ${{ needs.meta.outputs.push == 'true' && 'type=image,name=ghcr.io/rodrigomcoelho/airflow-rust,push-by-digest=true,name-canonical=true,push=true' || 'type=cacheonly' }}
           provenance: ${{ needs.meta.outputs.push == 'true' && 'mode=max' || 'false' }}
           sbom: ${{ needs.meta.outputs.push == 'true' }}
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+          # A registry cache has no 10 GB limit, so the cook layer survives across PR runs.
+          cache-from: type=registry,ref=ghcr.io/rodrigomcoelho/airflow-rust:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=ghcr.io/rodrigomcoelho/airflow-rust:buildcache-${{ matrix.arch }},mode=max,compression=zstd,ignore-error=true
 
       - name: Export digest
         if: needs.meta.outputs.push == 'true'
