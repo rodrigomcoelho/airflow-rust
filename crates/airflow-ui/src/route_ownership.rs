@@ -29,7 +29,12 @@ pub fn owned_by(prefixes: &[&str], path: &str) -> bool {
 
 /// Whether the current manifest owns `path`.
 pub fn owned(path: &str) -> bool {
-    let path = path.trim_end_matches('/');
+    // Keep the root path as `/`: trimming it would turn it into the empty prefix.
+    let path = if path == "/" {
+        path
+    } else {
+        path.trim_end_matches('/')
+    };
     UNITS
         .iter()
         .any(|unit| unit.owned_routes.contains(&path) || owned_by(unit.owned_prefixes, path))
