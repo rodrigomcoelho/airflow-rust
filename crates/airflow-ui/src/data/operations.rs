@@ -9,6 +9,7 @@
 
 use crate::data::key::QueryKey;
 
+pub const ASSET_LIST: &str = "AssetServiceGetAssetsUi";
 pub const CONFIG: &str = "ConfigServiceGetConfigs";
 pub const CONNECTION_HOOK_META: &str = "ConnectionServiceHookMetaData";
 pub const CONNECTION_LIST: &str = "ConnectionServiceGetConnections";

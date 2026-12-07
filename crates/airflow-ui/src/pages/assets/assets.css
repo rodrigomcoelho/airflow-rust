@@ -1,0 +1,290 @@
+/*
+ * Assets page recipes. Values come from the 3.4.0 Chakra props in
+ * `pages/AssetsList/*.tsx`, `components/Assets/ListPopover.tsx`, `pages/Asset/CreateAssetEvent*`
+ * and `components/DataTable/*`; tokens are the kit's `--chakra-*` variables.
+ */
+
+/*
+ * TODO(FND-05): Chakra's preflight (and therefore the React page) sets
+ * `font-feature-settings: "cv11"` on the root, which changes Inter's `a` glyph. The shell reset
+ * copied the smoothing rules but not this one; scope the stand-in here until the shell owns it.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+/*
+ * TODO(FND-05): the shell reset is missing the Chakra preflight border defaults. Fill them here
+ * until the shell owns the complete preflight; the parity gate compares computed border values.
+ */
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+/* TODO(FND-05): the shell nav reset is missing the Chakra Button typography and positioning that
+ * the React nav buttons have. Fill them here until the shell owns the complete preflight. */
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
+/*
+ * TODO(FND-07): the kit SearchBar recipe draws the border on the wrapper and keeps the controls
+ * at 24 px, but `SearchBar.tsx` uses a 36 px `Input` with absolutely positioned addons and
+ * `size="xs"` (32 px) IconButtons. Scope the React geometry to this page until the filter unit
+ * fixes the shared recipe.
+ */
+.assets-page .airflow-search-bar {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.assets-page .airflow-search-bar:focus-within {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.assets-page .airflow-search-bar input {
+  display: block;
+  position: relative;
+  inset: 0;
+  width: 100%;
+  height: var(--chakra-sizes-9);
+  padding-block: 0;
+  padding-inline: var(--chakra-sizes-9);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: normal;
+  overflow: clip;
+}
+
+.assets-page .airflow-search-bar-leading {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  display: flex;
+  align-items: center;
+  padding-inline: var(--chakra-spacing-3);
+  margin-inline-end: 0;
+  pointer-events: none;
+}
+
+.assets-page .airflow-search-bar input::placeholder {
+  color: var(--chakra-colors-fg-subtle);
+}
+
+.assets-page .airflow-search-bar-leading .airflow-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.assets-page .airflow-search-bar-trailing {
+  position: absolute;
+  inset-inline-end: var(--chakra-spacing-1);
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  transform: translateY(-50%);
+}
+
+.assets-page .airflow-search-clear .airflow-icon,
+.assets-page .airflow-search-advanced .airflow-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.assets-page .airflow-search-clear,
+.assets-page .airflow-search-advanced {
+  display: flex;
+  position: relative;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+  gap: var(--chakra-spacing-1);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-brand-fg);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1rem;
+  white-space: nowrap;
+}
+
+/* `VStack alignItems="flex-start" gap={2} w="100%"` around the search bar and filter bar. */
+.assets-filters {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-2);
+  width: 100%;
+}
+
+/* `RouterLink fontWeight="bold"` on the name column. */
+.assets-name-link {
+  font-weight: var(--chakra-font-weights-bold);
+  color: var(--chakra-colors-fg-info);
+}
+
+.assets-name-link:hover {
+  text-decoration: underline;
+}
+
+/* Chakra `IconButton` used by `CreateAssetEvent`: 14 px icon, no inline padding. */
+.assets-event-button {
+  width: var(--chakra-sizes-9);
+  min-width: var(--chakra-sizes-9);
+  padding-inline: 0;
+}
+
+.assets-page .airflow-table-sort-icon .airflow-icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* `DependencyPopover`/`ListPopover`: a `Popover` anchored to the outline count button. */
+.assets-popover {
+  position: relative;
+  display: inline-block;
+}
+
+.assets-popover-content {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + var(--chakra-spacing-1));
+  inset-inline-start: 0;
+  display: flex;
+  min-width: 12rem;
+  flex-direction: column;
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-emphasized);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.assets-popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  margin: 0;
+  padding-block: var(--chakra-spacing-2);
+}
+
+.assets-popover-row a {
+  color: var(--chakra-colors-fg-info);
+}
+
+.assets-popover-row a:hover {
+  text-decoration: underline;
+}
+
+/* `CreateAssetEventModal`: RadioCardRoot mb 6, fields mt 6. */
+.assets-event-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-6);
+}
+
+.assets-radio-cards {
+  display: flex;
+  align-items: stretch;
+  gap: var(--chakra-spacing-4);
+}
+
+.assets-radio-card {
+  display: flex;
+  position: relative;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1);
+  padding: var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  cursor: pointer;
+}
+
+.assets-radio-card--selected {
+  border-color: var(--chakra-colors-brand-solid);
+  box-shadow: 0 0 0 1px var(--chakra-colors-brand-solid);
+}
+
+.assets-radio-card input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.assets-radio-card-label {
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+}
+
+.assets-radio-card-description {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1rem;
+}
+
+.assets-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.assets-field-label {
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.assets-field-error {
+  margin: 0;
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* `JsonEditor`: the kit's textarea recipe, at least six rows tall. */
+.assets-field .airflow-json-editor {
+  min-height: 9rem;
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-sm);
+}

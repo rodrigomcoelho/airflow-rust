@@ -1,12 +1,16 @@
 //! `GET /api/v2/assets`, `GET /api/v2/assets/{id}`, `GET /api/v2/assets/{id}/queuedEvents`,
-//! `GET /api/v2/assets/aliases` and `GET /api/v2/assets/aliases/{id}`.
+//! `GET /api/v2/assets/aliases`, `GET /api/v2/assets/aliases/{id}`, the UI list `GET /ui/assets`
+//! and the manual event write `POST /api/v2/assets/events`.
 //!
-//! Sources: `core_api/routes/public/assets.py:141-290,540-624` (params, ordering allow-lists, the
-//! last-event lateral join), `core_api/datamodels/assets.py:48-178,233-246` (field order and the
-//! nested shapes), `common/parameters/search.py:160-219` (`|` OR, `~` alias, ILIKE and the prefix
-//! range), `common/parameters/asset.py:63-87` (`dag_ids` over the three reference tables),
-//! `common/parameters/filter.py:112-149` (`uri` ANY_EQUAL), `common/parameters/sort.py:184-207`
-//! (default order is the primary key) and `common/parameters/range.py:64-79,259` (`before`).
+//! Sources: `core_api/routes/public/assets.py:141-290,391-433,540-624` (params, ordering
+//! allow-lists, the last-event lateral join), `core_api/routes/ui/assets.py:53-128` (group/event
+//! filters and the last-event default order), `core_api/datamodels/assets.py:48-271` (field order,
+//! the nested shapes and the create body), `assets/manager.py:218-455`
+//! (`register_asset_change`), `common/parameters/search.py:160-219` (`|` OR, `~` alias, ILIKE and
+//! the prefix range), `common/parameters/asset.py:63-87` (`dag_ids` over the three reference
+//! tables), `common/parameters/filter.py:112-149` (`uri` ANY_EQUAL), `common/parameters/sort.py:184-207`
+//! (default order is the primary key for the public list; the UI list defaults to the last event)
+//! and `common/parameters/range.py:64-79,259` (`before`).
 //!
 //! The nested reference lists keep the order their tables return: the reference issues no
 //! ORDER BY for `scheduled_dags`, `producing_tasks`, `consuming_tasks`, `aliases` or `watchers`.
@@ -49,6 +53,19 @@ const ASSET_ORDER: &[(&str, &str)] = &[
     ("created_at", "a.created_at"),
     ("updated_at", "a.updated_at"),
 ];
+/// `GET /ui/assets` adds `group` and the last-event timestamp
+/// (`routes/ui/assets.py:88-108`).
+const ASSET_UI_ORDER: &[(&str, &str)] = &[
+    ("id", "a.id"),
+    ("name", "a.name"),
+    ("uri", "a.uri"),
+    ("group", "a.\"group\""),
+    ("created_at", "a.created_at"),
+    ("updated_at", "a.updated_at"),
+    ("last_asset_event_timestamp", "last_event.\"timestamp\""),
+];
+/// `SortParam(... ).dynamic_depends(default="-last_asset_event_timestamp")` on the UI route.
+const ASSET_UI_DEFAULT_ORDER: &str = "-last_asset_event_timestamp";
 const ASSET_PK: &str = "a.id";
 
 /// Ordering allow-list of `GET /assets/aliases` (`routes/public/assets.py:255-258`).
@@ -253,6 +270,9 @@ struct Paging {
 
 /// `GET /assets` parameters. Pattern values arrive already split on `|` and with the `~` alias
 /// applied; the filters follow the route's `filters=[...]` order (`routes/public/assets.py:200-216`).
+///
+/// The `group` filters and the event filters are only declared by `GET /ui/assets`
+/// (`routes/ui/assets.py:53-108`); [`parse_asset_params`] leaves them empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetParams {
     pub limit: i64,
@@ -264,36 +284,80 @@ pub struct AssetParams {
     pub name_prefix_pattern: Option<Vec<String>>,
     pub uri_pattern: Option<Vec<String>>,
     pub uri_prefix_pattern: Option<Vec<String>>,
+    pub group_pattern: Option<Vec<String>>,
+    pub group_prefix_pattern: Option<Vec<String>>,
     /// `dag_ids=a,b` or repeated; a single value containing a comma is split
     /// (`common/parameters/asset.py:69-74`).
     pub dag_ids: Option<Vec<String>>,
     /// `only_active` defaults to true (`routes/public/assets.py:136-138`).
     pub only_active: bool,
+    /// `has_events` (`_HasEventsFilter`, `common/parameters/asset.py:113-136`).
+    pub has_events: Option<bool>,
+    /// `last_asset_event_timestamp_range` bounds (`datetime_range_filter_factory`).
+    pub last_asset_event_timestamp_gte: Option<DateTime<Utc>>,
+    pub last_asset_event_timestamp_gt: Option<DateTime<Utc>>,
+    pub last_asset_event_timestamp_lte: Option<DateTime<Utc>>,
+    pub last_asset_event_timestamp_lt: Option<DateTime<Utc>>,
 }
 
 pub fn parse_asset_params(query: &str) -> Result<AssetParams, QueryError> {
+    parse_asset_params_with(query, ASSET_ORDER, None)
+}
+
+/// `GET /ui/assets` (`routes/ui/assets.py:53-108`): the public filters plus the group filters,
+/// `has_events`, the last-event range and the extra sortable attributes. The default order is
+/// `-last_asset_event_timestamp` instead of the primary key.
+pub fn parse_ui_asset_params(query: &str) -> Result<AssetParams, QueryError> {
+    parse_asset_params_with(query, ASSET_UI_ORDER, Some(ASSET_UI_DEFAULT_ORDER))
+}
+
+fn parse_asset_params_with(
+    query: &str,
+    order_allow_list: &[(&str, &'static str)],
+    default_order: Option<&'static str>,
+) -> Result<AssetParams, QueryError> {
     let mut uri = Vec::new();
     let mut name_pattern = None;
     let mut name_prefix_pattern = None;
     let mut uri_pattern = None;
     let mut uri_prefix_pattern = None;
+    let mut group_pattern = None;
+    let mut group_prefix_pattern = None;
     let mut dag_id_values = Vec::new();
     let mut only_active = true;
+    let mut has_events = None;
+    let mut last_gte = None;
+    let mut last_gt = None;
+    let mut last_lte = None;
+    let mut last_lt = None;
 
-    let params = parse(query, ASSET_ORDER, ASSET_PK, |key, value| {
-        match key {
-            "uri" => uri.push(value.to_string()),
-            "name_pattern" => name_pattern = Some(search_terms(value)),
-            "name_prefix_pattern" => name_prefix_pattern = Some(prefix_terms(value)),
-            "uri_pattern" => uri_pattern = Some(search_terms(value)),
-            "uri_prefix_pattern" => uri_prefix_pattern = Some(prefix_terms(value)),
-            "dag_ids" => dag_id_values.push(value.to_string()),
-            "only_active" => only_active = parse_bool("only_active", value)?,
-            // FastAPI ignores query parameters the route does not declare.
-            _ => {}
-        }
-        Ok(())
-    })?;
+    let params = parse(
+        query,
+        order_allow_list,
+        ASSET_PK,
+        default_order,
+        |key, value| {
+            match key {
+                "uri" => uri.push(value.to_string()),
+                "name_pattern" => name_pattern = Some(search_terms(value)),
+                "name_prefix_pattern" => name_prefix_pattern = Some(prefix_terms(value)),
+                "uri_pattern" => uri_pattern = Some(search_terms(value)),
+                "uri_prefix_pattern" => uri_prefix_pattern = Some(prefix_terms(value)),
+                "group_pattern" => group_pattern = Some(search_terms(value)),
+                "group_prefix_pattern" => group_prefix_pattern = Some(prefix_terms(value)),
+                "dag_ids" => dag_id_values.push(value.to_string()),
+                "only_active" => only_active = parse_bool("only_active", value)?,
+                "has_events" => has_events = Some(parse_bool("has_events", value)?),
+                "last_asset_event_timestamp_gte" => last_gte = parse_range(value)?,
+                "last_asset_event_timestamp_gt" => last_gt = parse_range(value)?,
+                "last_asset_event_timestamp_lte" => last_lte = parse_range(value)?,
+                "last_asset_event_timestamp_lt" => last_lt = parse_range(value)?,
+                // FastAPI ignores query parameters the route does not declare.
+                _ => {}
+            }
+            Ok(())
+        },
+    )?;
 
     let dag_ids = if dag_id_values.is_empty() {
         None
@@ -312,9 +376,33 @@ pub fn parse_asset_params(query: &str) -> Result<AssetParams, QueryError> {
         name_prefix_pattern,
         uri_pattern,
         uri_prefix_pattern,
+        group_pattern,
+        group_prefix_pattern,
         dag_ids,
         only_active,
+        has_events,
+        last_asset_event_timestamp_gte: last_gte,
+        last_asset_event_timestamp_gt: last_gt,
+        last_asset_event_timestamp_lte: last_lte,
+        last_asset_event_timestamp_lt: last_lt,
     })
+}
+
+/// A single datetime query parameter, in the ISO subset the range factory accepts. Pydantic's
+/// validator message is used verbatim for a value it cannot parse.
+fn parse_range(value: &str) -> Result<Option<DateTime<Utc>>, QueryError> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    parse_datetime(value)
+        .map(Some)
+        .ok_or_else(|| QueryError::Invalid {
+            field: "last_asset_event_timestamp_range",
+            input: value.to_string(),
+            message: "Input should be a valid datetime or date".to_string(),
+            kind: "datetime_parsing",
+            ctx: None,
+        })
 }
 
 /// `GET /assets/aliases`: `limit`/`offset`/`order_by` and the two name patterns
@@ -322,7 +410,7 @@ pub fn parse_asset_params(query: &str) -> Result<AssetParams, QueryError> {
 pub fn parse_alias_params(query: &str) -> Result<ListParams, QueryError> {
     let mut name_pattern = None;
     let mut name_prefix_pattern = None;
-    let paging = parse(query, ALIAS_ORDER, ALIAS_PK, |key, value| {
+    let paging = parse(query, ALIAS_ORDER, ALIAS_PK, None, |key, value| {
         match key {
             "name_pattern" => name_pattern = Some(search_terms(value)),
             "name_prefix_pattern" => name_prefix_pattern = Some(prefix_terms(value)),
@@ -385,6 +473,7 @@ fn parse(
     query: &str,
     allowed: &[(&str, &'static str)],
     pk: &'static str,
+    default_order: Option<&'static str>,
     mut extra: impl FnMut(&str, &str) -> Result<(), QueryError>,
 ) -> Result<Paging, QueryError> {
     let mut limit = FALLBACK_PAGE_LIMIT;
@@ -404,6 +493,11 @@ fn parse(
         }
     }
 
+    if requested.is_empty()
+        && let Some(default) = default_order
+    {
+        requested.push(default.to_string());
+    }
     // The length check runs before any attribute is resolved (`sort.py:68-72`).
     if requested.len() > MAX_ORDER_BY {
         return Err(QueryError::TooMany(requested));
@@ -566,6 +660,7 @@ impl Where {
 enum Bind {
     Text(String),
     Texts(Vec<String>),
+    Timestamp(DateTime<Utc>),
 }
 
 /// The route's filters, in `filters=[...]` order (`routes/public/assets.py:200-216`).
@@ -595,6 +690,35 @@ fn asset_where(params: &AssetParams) -> (String, Vec<Bind>) {
     }
     if let Some(terms) = &params.uri_prefix_pattern {
         out.prefix("a.uri", terms);
+    }
+    if let Some(terms) = &params.group_pattern {
+        out.search("a.\"group\"", terms);
+    }
+    if let Some(terms) = &params.group_prefix_pattern {
+        out.prefix("a.\"group\"", terms);
+    }
+    if let Some(has_events) = params.has_events {
+        out.clause(
+            if has_events {
+                "exists (select 1 from asset_event e where e.asset_id = a.id)"
+            } else {
+                "not exists (select 1 from asset_event e where e.asset_id = a.id)"
+            }
+            .to_string(),
+        );
+    }
+    // `RangeFilter` over `AssetEvent.timestamp` on the outer-joined last event: a left join
+    // narrowed by a WHERE on the right table drops the assets without an event, like upstream.
+    for (bound, value) in [
+        (">=", params.last_asset_event_timestamp_gte),
+        (">", params.last_asset_event_timestamp_gt),
+        ("<=", params.last_asset_event_timestamp_lte),
+        ("<", params.last_asset_event_timestamp_lt),
+    ] {
+        if let Some(value) = value {
+            let placeholder = out.bind(Bind::Timestamp(value));
+            out.clause(format!("last_event.\"timestamp\" {bound} {placeholder}"));
+        }
     }
     if let Some(dag_ids) = &params.dag_ids {
         // `_DagIdAssetReferenceFilter` (`common/parameters/asset.py:76-86`).
@@ -683,6 +807,7 @@ fn apply_binds<'q>(
         query = match bind {
             Bind::Text(value) => query.bind(value.clone()),
             Bind::Texts(values) => query.bind(values.clone()),
+            Bind::Timestamp(value) => query.bind(*value),
         };
     }
     query
@@ -789,7 +914,8 @@ pub(crate) fn isoformat_z_opt(value: Option<DateTime<Utc>>) -> Option<String> {
 pub async fn assets(pool: &PgPool, params: &AssetParams) -> Result<AssetCollection, sqlx::Error> {
     let (where_sql, binds) = asset_where(params);
 
-    let count_sql = format!("select count(*) from asset a where {where_sql}");
+    // The count keeps the last-event lateral because the timestamp range filters on it.
+    let count_sql = format!("select count(*) {ASSET_FROM} where {where_sql}");
     let total_entries: i64 = apply_binds(sqlx::query(sqlx::AssertSqlSafe(count_sql)), &binds)
         .fetch_one(pool)
         .await?
@@ -798,7 +924,7 @@ pub async fn assets(pool: &PgPool, params: &AssetParams) -> Result<AssetCollecti
     // Latest event = the highest id among the rows holding the highest timestamp
     // (`routes/public/assets.py:169-198`); the reference OUTER JOINs it, here a lateral.
     let sql = format!(
-        "{ASSET_SELECT} where {where_sql} order by {} limit ${} offset ${}",
+        "select {ASSET_COLUMNS} {ASSET_FROM} where {where_sql} order by {} limit ${} offset ${}",
         order_clause(&params.order),
         binds.len() + 1,
         binds.len() + 2
@@ -815,12 +941,9 @@ pub async fn assets(pool: &PgPool, params: &AssetParams) -> Result<AssetCollecti
     })
 }
 
-/// The asset columns and the last-event lateral shared by the list and the detail
+/// The last-event lateral shared by the list, its count and the detail
 /// (`routes/public/assets.py:169-198,590-599`).
-const ASSET_SELECT: &str = r#"
-    select a.id, a.name, a.uri, a."group" as "group", a.extra, a.created_at, a.updated_at,
-           last_event.id as last_asset_event_id,
-           last_event."timestamp" as last_asset_event_timestamp
+const ASSET_FROM: &str = r#"
     from asset a
     left join lateral (
         select e.id, e."timestamp"
@@ -829,6 +952,12 @@ const ASSET_SELECT: &str = r#"
         order by e."timestamp" desc, e.id desc
         limit 1
     ) last_event on true"#;
+
+/// The asset columns and the last event, shared by the list and the detail.
+const ASSET_COLUMNS: &str = r#"
+    a.id, a.name, a.uri, a."group" as "group", a.extra, a.created_at, a.updated_at,
+    last_event.id as last_asset_event_id,
+    last_event."timestamp" as last_asset_event_timestamp"#;
 
 /// `AssetResponse.from_asset_row` (`datamodels/assets.py:113-156`): the nested lists are fetched in
 /// one query each for the whole page, then attached per row.
@@ -871,7 +1000,7 @@ async fn hydrate(pool: &PgPool, rows: &[PgRow]) -> Result<Vec<Asset>, sqlx::Erro
 /// `GET /assets/{asset_id}` (`routes/public/assets.py:583-624`); `None` means the 404.
 pub async fn asset(pool: &PgPool, id: i32) -> Result<Option<Asset>, sqlx::Error> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{ASSET_SELECT} where a.id = $1"
+        "select {ASSET_COLUMNS} {ASSET_FROM} where a.id = $1"
     )))
     .bind(id)
     .fetch_optional(pool)
@@ -1146,6 +1275,123 @@ pub async fn alias(pool: &PgPool, id: i32) -> Result<Option<AssetAlias>, sqlx::E
         })),
         None => Ok(None),
     }
+}
+
+/// A manually created asset event (`POST /api/v2/assets/events`,
+/// `routes/public/assets.py:391-433` + `AssetManager.register_asset_change`).
+#[derive(Debug)]
+pub struct CreatedAssetEvent {
+    pub id: i32,
+    pub asset_id: i32,
+    pub extra: serde_json::Value,
+    pub timestamp: String,
+    pub partition_key: Option<String>,
+}
+
+/// Why a manual event could not be created.
+#[derive(Debug)]
+pub enum CreateEventError {
+    /// An `asset_event` write failed.
+    Db(sqlx::Error),
+    /// A partitioned consumer needs the partition mapper, which has no native implementation.
+    PartitionedUnsupported,
+}
+
+impl From<sqlx::Error> for CreateEventError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Db(error)
+    }
+}
+
+/// `register_asset_change(source_is_api=True)`: insert the event and queue the non-partitioned
+/// consumers whose Dag rows listen to it by id, name or uri.
+///
+/// `None` means the asset id does not exist. With a partition key, upstream queues only the
+/// partitioned Dags, through the partition mapper; that path is refused instead of silently
+/// dropping the event from those Dags.
+pub async fn create_asset_event(
+    pool: &PgPool,
+    asset_id: i32,
+    extra: &serde_json::Value,
+    partition_key: Option<&str>,
+) -> Result<Option<CreatedAssetEvent>, CreateEventError> {
+    let mut tx = pool.begin().await?;
+    let exists: Option<String> = sqlx::query_scalar("select name from asset where id = $1")
+        .bind(asset_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if exists.is_none() {
+        return Ok(None);
+    }
+
+    // The consumers narrow by the paused/draining flags; partitioning decides whether the event
+    // queues them (`AssetManager.register_asset_change`:305-423).
+    let consumers = r#"
+        from dag d, asset a
+        where a.id = $1
+          and not d.is_paused and not d.is_draining
+          and (
+            exists (select 1 from dag_schedule_asset_reference r
+                    where r.dag_id = d.dag_id and r.asset_id = a.id)
+            or exists (select 1 from dag_schedule_asset_name_reference n
+                       where n.dag_id = d.dag_id and n.name = a.name)
+            or exists (select 1 from dag_schedule_asset_uri_reference u
+                       where u.dag_id = d.dag_id and u.uri = a.uri)
+          )"#;
+    if partition_key.is_some() {
+        let partitioned: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select count(*) {consumers} and d.timetable_partitioned"
+        )))
+        .bind(asset_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if partitioned > 0 {
+            return Err(CreateEventError::PartitionedUnsupported);
+        }
+    }
+
+    let row = sqlx::query(
+        r#"insert into asset_event (asset_id, extra, partition_key, "timestamp")
+           values ($1, $2, $3, now())
+           returning id, "timestamp""#,
+    )
+    .bind(asset_id)
+    .bind(extra)
+    .bind(partition_key)
+    .fetch_one(&mut *tx)
+    .await?;
+    let id: i32 = row.try_get("id")?;
+    let timestamp: DateTime<Utc> = row.try_get("timestamp")?;
+
+    if partition_key.is_none() {
+        let dags: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select d.dag_id {consumers} and not d.timetable_partitioned"
+        )))
+        .bind(asset_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        if !dags.is_empty() {
+            sqlx::query(
+                r#"insert into asset_dag_run_queue (target_dag_id, asset_event_id, asset_id, created_at)
+                   select unnest($1::varchar[]), $2, $3, now()
+                   on conflict (target_dag_id, asset_event_id) do nothing"#,
+            )
+            .bind(&dags)
+            .bind(id)
+            .bind(asset_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    tx.commit().await?;
+    Ok(Some(CreatedAssetEvent {
+        id,
+        asset_id,
+        extra: extra.clone(),
+        timestamp: isoformat_z(timestamp),
+        partition_key: partition_key.map(str::to_string),
+    }))
 }
 
 async fn pool() -> Result<&'static PgPool, String> {
@@ -1590,6 +1836,75 @@ mod tests {
                 r#""last_asset_event":{"id":null,"timestamp":null}}"#
             )
         );
+    }
+
+    #[test]
+    fn ui_sorting_allows_group_and_the_last_event_and_defaults_to_it() {
+        assert_eq!(
+            parse_ui_asset_params("").expect("defaults").order,
+            vec![("last_event.\"timestamp\"", true), ("a.id", true)]
+        );
+        assert_eq!(
+            parse_ui_asset_params("order_by=group&order_by=name")
+                .expect("ok")
+                .order,
+            vec![("a.\"group\"", false), ("a.name", false), ("a.id", false)]
+        );
+        assert_eq!(
+            parse_ui_asset_params("order_by=last_asset_event_timestamp")
+                .expect("ok")
+                .order,
+            vec![("last_event.\"timestamp\"", false), ("a.id", false)]
+        );
+        // The public route keeps its primary-key default and rejects `group`.
+        assert!(parse_asset_params("order_by=group").is_err());
+    }
+
+    #[test]
+    fn ui_filters_parse_group_events_and_the_last_event_range() {
+        let params = parse_ui_asset_params(
+            "group_pattern=ui|other&group_prefix_pattern=u&has_events=false\
+             &last_asset_event_timestamp_gte=2026-01-15T06%3A00%3A00Z\
+             &last_asset_event_timestamp_lte=2026-01-15T07%3A00%3A00Z",
+        )
+        .expect("ok");
+        assert_eq!(
+            params.group_pattern,
+            Some(vec!["ui".to_string(), "other".to_string()])
+        );
+        assert_eq!(params.group_prefix_pattern, Some(vec!["u".to_string()]));
+        assert_eq!(params.has_events, Some(false));
+        assert_eq!(
+            params.last_asset_event_timestamp_gte,
+            Some(
+                DateTime::parse_from_rfc3339("2026-01-15T06:00:00Z")
+                    .unwrap()
+                    .to_utc()
+            )
+        );
+        assert!(params.last_asset_event_timestamp_lte.is_some());
+        assert!(parse_ui_asset_params("has_events=maybe").is_err());
+        assert!(parse_ui_asset_params("last_asset_event_timestamp_gte=not-a-date").is_err());
+    }
+
+    #[test]
+    fn ui_where_clauses_filter_group_events_and_the_last_event() {
+        let params = parse_ui_asset_params(
+            "group_pattern=ui&has_events=true&last_asset_event_timestamp_gte=2026-01-15T06%3A00%3A00Z",
+        )
+        .expect("ok");
+        let (sql, binds) = asset_where(&params);
+        assert!(sql.contains("a.\"group\" ilike $1"));
+        assert!(sql.contains("exists (select 1 from asset_event e where e.asset_id = a.id)"));
+        assert!(sql.contains("last_event.\"timestamp\" >= $2"));
+        assert!(matches!(&binds[0], Bind::Text(value) if value == "%ui%"));
+        assert!(matches!(
+            &binds[1],
+            Bind::Timestamp(value) if *value == DateTime::parse_from_rfc3339("2026-01-15T06:00:00Z").unwrap().to_utc()
+        ));
+
+        let (sql, _) = asset_where(&parse_ui_asset_params("has_events=false").expect("ok"));
+        assert!(sql.contains("not exists (select 1 from asset_event e where e.asset_id = a.id)"));
     }
 
     #[test]

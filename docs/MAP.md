@@ -161,7 +161,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-19 | `/dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex` + `details` | FND-09, FND-06, FND-10 | M | open |
 | RT-20 | `/dags/:dagId/runs/:runId/tasks/group/:groupId` + `iterations` | FND-09, FND-06, FND-10 | M | open |
 | RT-21 | `/dags/:dagId/tasks/:taskId`, `/dags/:dagId/tasks/group/:groupId` | FND-09, FND-06, FND-08, FND-16 | M | open |
-| RT-22 | `/assets` (AssetsList) | FND-05, FND-06, FND-07, FND-08 | M | open |
+| RT-22 | `/assets` (AssetsList) | FND-05, FND-06, FND-07, FND-08 | M | **done** (SSR + hydration; table, search+filters, sort/pagination, dependency/alias/watcher popovers, create event; `/assets` owned exactly, asset detail stays React; `harness/ui-parity` RT-22 owned) |
 | RT-23 | `/assets/:assetId`, `/assets/:assetId/asset-state-store` | FND-02, FND-04, FND-06, FND-07, FND-11, FND-17 | XL | open |
 | RT-24 | `/connections` | FND-05, FND-06, FND-07, FND-17 | L | **done** (SSR + hydration; table, search, add/edit/duplicate/delete, bulk delete, test; `hook_meta` via the metadata child; `harness/ui-parity` RT-24 owned) |
 | RT-25 | `/variables` | FND-05, FND-06, FND-07, FND-17 | L | **done** (SSR + hydration; table/search/add/edit/delete/bulk delete/JSON import; `harness/ui-parity` RT-25 owned) |
