@@ -330,7 +330,7 @@ pub(crate) fn EditConnectionButton(
             "aria-label": label.clone(),
             title: label.clone(),
             onclick: move |_| open.set(true),
-            {fi_edit(14)}
+            {fi_edit(16)}
         }
         Dialog {
             open: open(),
@@ -379,7 +379,7 @@ pub(crate) fn DuplicateConnectionButton(
             "aria-label": label.clone(),
             title: label.clone(),
             onclick: move |_| open.set(true),
-            {fi_copy(14)}
+            {fi_copy(16)}
         }
         Dialog {
             open: open(),
@@ -496,7 +496,7 @@ pub(crate) fn DeleteConnectionButton(connection_id: String, disabled: bool) -> E
             "aria-label": label.clone(),
             title: label.clone(),
             onclick: move |_| open.set(true),
-            {fi_trash(14)}
+            {fi_trash(16)}
         }
         Dialog {
             open: open(),
@@ -738,11 +738,11 @@ pub(crate) fn TestConnectionButton(
             if pending {
                 span { class: "airflow-spinner", aria_hidden: "true" }
             } else if icon() == 1 {
-                span { class: "connections-test-icon connections-test-icon--ok", {fi_wifi(14)} }
+                span { class: "connections-test-icon connections-test-icon--ok", {fi_wifi(16)} }
             } else if icon() == 2 {
-                span { class: "connections-test-icon connections-test-icon--ko", {fi_wifi_off(14)} }
+                span { class: "connections-test-icon connections-test-icon--ko", {fi_wifi_off(16)} }
             } else {
-                {fi_activity(14)}
+                {fi_activity(16)}
             }
         }
     }
@@ -1202,13 +1202,21 @@ fn fi_wifi_off(size: u32) -> Element {
     )
 }
 
-/// `MdAdd` (react-icons 5.7.0).
+/// `MdAdd` (react-icons 5.7.0). Material icons are filled paths, not strokes.
 fn md_add(size: u32) -> Element {
-    icon(
-        size,
-        "0 0 24 24",
-        rsx! { path { d: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" } },
-    )
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            path { fill: "none", d: "M0 0h24v24H0z" }
+            path { d: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" }
+        }
+    }
 }
 
 #[cfg(test)]

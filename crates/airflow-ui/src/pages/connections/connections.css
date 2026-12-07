@@ -102,6 +102,11 @@ body {
   pointer-events: none;
 }
 
+/* Chakra Input placeholder: `fg.subtle` (theme.ts leaves the Input recipe defaults). */
+.connections-page .airflow-search-bar input::placeholder {
+  color: var(--chakra-colors-fg-subtle);
+}
+
 /* `FiSearch` inherits the `sm` 14 px text style of the InputGroup. */
 .connections-page .airflow-search-bar-leading .airflow-icon {
   width: 14px;

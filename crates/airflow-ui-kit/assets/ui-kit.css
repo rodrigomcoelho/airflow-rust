@@ -222,12 +222,14 @@
 }
 
 .airflow-button--outline {
-  border-color: var(--cp-border, var(--cp-muted));
-  color: var(--cp-fg);
+  /* Chakra 3.37 outline: transparent over the page, `border` ring, palette `fg` text. */
+  background: transparent;
+  border-color: var(--chakra-colors-border);
+  color: var(--cp-fg, var(--chakra-colors-brand-fg));
 }
 
 .airflow-button--outline:hover:not(:disabled) {
-  background: var(--cp-subtle);
+  background: var(--cp-subtle, var(--chakra-colors-brand-subtle));
 }
 
 .airflow-button--ghost {
@@ -241,7 +243,8 @@
 
 .airflow-button--plain {
   background: transparent;
-  color: var(--cp-fg);
+  /* Raw-class callers (DataTable headers) have no inline palette vars; the recipe default is brand. */
+  color: var(--cp-fg, var(--chakra-colors-brand-fg));
 }
 
 /* Badge — Chakra 3.37 `badge` recipe (defaults: subtle/sm). */
