@@ -18,15 +18,14 @@ COPY crates/ /build/crates/
 RUN cargo chef prepare --recipe-path recipe.json
 
 # The Dioxus client is architecture-independent: build it once on the build platform and copy the
-# same public directory into both arch images. `DX_VERSION` pins the CLI to the dioxus version in
-# `Cargo.lock` (dx refuses a mismatch with an error line), `Cargo.lock` pins
+# same public directory into both arch images. `DX_VERSION` pins the CLI, `Cargo.lock` pins
 # wasm-bindgen (0.2.130) and `dx` downloads the matching wasm-bindgen CLI plus binaryen 127.
 # Trixie is required by the dx release binary (GLIBC 2.39); the wasm output does not depend on it.
 FROM --platform=$BUILDPLATFORM rust:1.99-trixie AS ui
 WORKDIR /build
 ENV CARGO_TARGET_DIR=/build/target
 ENV DX_HOME=/root/.dx
-ARG DX_VERSION=0.7.10
+ARG DX_VERSION=0.7.11
 RUN set -eux; \
     rustup target add wasm32-unknown-unknown; \
     arch="$(uname -m)"; \
