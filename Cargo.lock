@@ -36,6 +36,7 @@ dependencies = [
  "airflow-conn",
  "airflow-dags",
  "airflow-db",
+ "airflow-ops",
  "airflow-ui-api",
  "chrono",
  "form_urlencoded",

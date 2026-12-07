@@ -12,7 +12,9 @@
 pub mod admin;
 pub mod config;
 pub mod dags;
+pub mod deadlines;
 pub mod error;
+pub mod events;
 pub mod jobs;
 pub mod ui;
 

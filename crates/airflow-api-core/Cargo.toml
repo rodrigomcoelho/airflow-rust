@@ -21,5 +21,6 @@ airflow-config = { workspace = true }
 airflow-conn = { workspace = true }
 airflow-dags = { workspace = true }
 airflow-db = { workspace = true }
+airflow-ops = { workspace = true }
 form_urlencoded = { workspace = true }
 airflow-ui-api = { path = "../airflow-ui-api" }
