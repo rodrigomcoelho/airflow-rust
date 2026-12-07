@@ -988,17 +988,23 @@ fn placeholder_agg(version: Option<i32>) -> GroupAgg {
     agg
 }
 
+/// The serialized task fields both UI trees read. The structure builder reuses this walk.
 #[derive(Debug, Clone, Default)]
-struct TaskMeta {
-    display_name: String,
-    is_mapped: bool,
-    setup_teardown: Option<SetupTeardownType>,
-    upstream: Vec<String>,
-    downstream: Vec<String>,
-    doc_md: Option<String>,
+pub(crate) struct TaskMeta {
+    pub(crate) display_name: String,
+    pub(crate) is_mapped: bool,
+    pub(crate) setup_teardown: Option<SetupTeardownType>,
+    pub(crate) is_setup: bool,
+    pub(crate) is_teardown: bool,
+    pub(crate) operator: String,
+    pub(crate) ui_color: Option<String>,
+    pub(crate) ui_fgcolor: Option<String>,
+    pub(crate) upstream: Vec<String>,
+    pub(crate) downstream: Vec<String>,
+    pub(crate) doc_md: Option<String>,
 }
 
-fn task_metas(dag: &Value) -> BTreeMap<String, TaskMeta> {
+pub(crate) fn task_metas(dag: &Value) -> BTreeMap<String, TaskMeta> {
     let mut metas = BTreeMap::new();
     let Some(tasks) = dag.get("tasks").and_then(Value::as_array) else {
         return metas;
@@ -1011,18 +1017,32 @@ fn task_metas(dag: &Value) -> BTreeMap<String, TaskMeta> {
             continue;
         };
         let display_name = serialized
-            .get("task_display_name")
+            .get("_task_display_name")
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty() && *name != task_id)
+            .or_else(|| {
+                serialized
+                    .get("task_display_name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty() && *name != task_id)
+            })
             .or_else(|| serialized.get("label").and_then(Value::as_str))
             .map_or_else(|| short_task_id(task_id), str::to_string);
-        let setup_teardown = if serialized.get("is_setup").and_then(Value::as_bool) == Some(true) {
+        let is_setup = serialized.get("is_setup").and_then(Value::as_bool) == Some(true);
+        let is_teardown = serialized.get("is_teardown").and_then(Value::as_bool) == Some(true);
+        let setup_teardown = if is_setup {
             Some(SetupTeardownType::Setup)
-        } else if serialized.get("is_teardown").and_then(Value::as_bool) == Some(true) {
+        } else if is_teardown {
             Some(SetupTeardownType::Teardown)
         } else {
             None
         };
+        let operator = serialized
+            .get("_operator_name")
+            .and_then(Value::as_str)
+            .or_else(|| serialized.get("task_type").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_string();
         metas.insert(
             task_id.to_string(),
             TaskMeta {
@@ -1032,6 +1052,17 @@ fn task_metas(dag: &Value) -> BTreeMap<String, TaskMeta> {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 setup_teardown,
+                is_setup,
+                is_teardown,
+                operator,
+                ui_color: serialized
+                    .get("ui_color")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                ui_fgcolor: serialized
+                    .get("ui_fgcolor")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 upstream: string_list(serialized.get("upstream_task_ids")),
                 downstream: string_list(serialized.get("downstream_task_ids")),
                 doc_md: serialized
@@ -1041,10 +1072,28 @@ fn task_metas(dag: &Value) -> BTreeMap<String, TaskMeta> {
             },
         );
     }
+    // The serializer keeps only `downstream_task_ids`; upstream is the reverse edge. Rebuild it
+    // so the upstream walk, the subgraph filters and the topological sort see the whole graph.
+    let mut reverse: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (task_id, meta) in &metas {
+        for downstream in &meta.downstream {
+            reverse
+                .entry(downstream.clone())
+                .or_default()
+                .push(task_id.clone());
+        }
+    }
+    for (task_id, meta) in &mut metas {
+        for upstream in reverse.get(task_id).into_iter().flatten() {
+            if !meta.upstream.contains(upstream) {
+                meta.upstream.push(upstream.clone());
+            }
+        }
+    }
     metas
 }
 
-fn string_list(value: Option<&Value>) -> Vec<String> {
+pub(crate) fn string_list(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
         .map(|items| {
@@ -1057,12 +1106,12 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn short_task_id(task_id: &str) -> String {
+pub(crate) fn short_task_id(task_id: &str) -> String {
     task_id.rsplit('.').next().unwrap_or(task_id).to_string()
 }
 
 /// `inspect.cleandoc`: strip blank leading/trailing lines and the common indentation.
-fn cleandoc(text: &str) -> String {
+pub(crate) fn cleandoc(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.iter().position(|line| !line.trim().is_empty());
     let Some(start) = start else {
@@ -1194,7 +1243,7 @@ fn build_children(
     nodes
 }
 
-fn group_label(group: &Value, id: &str) -> String {
+pub(crate) fn group_label(group: &Value, id: &str) -> String {
     group
         .get("group_display_name")
         .and_then(Value::as_str)

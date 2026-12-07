@@ -6,6 +6,17 @@
 # ADR-001: `docker-compose.yaml` mirrors the reference services, ports, env, volumes and equivalent
 # healthchecks.
 
+# cargo-chef pins the dependency build: the recipe only changes with a manifest or the lockfile, so
+# a source-only edit reuses the `cook` layers instead of recompiling every crate. The image is
+# `rust:1.99-bookworm` plus cargo-chef 0.1.78, pinned by digest.
+FROM lukemathwalker/cargo-chef:0.1.78-rust-1.99-bookworm@sha256:022ee6109960abe8e3e34588f5ce1ba03d5005b03a489f7534dba9bc0c1fae76 AS chef
+WORKDIR /build
+
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock /build/
+COPY crates/ /build/crates/
+RUN cargo chef prepare --recipe-path recipe.json
+
 # The Dioxus client is architecture-independent: build it once on the build platform and copy the
 # same public directory into both arch images. `DX_VERSION` pins the CLI, `Cargo.lock` pins
 # wasm-bindgen (0.2.130) and `dx` downloads the matching wasm-bindgen CLI plus binaryen 127.
@@ -39,8 +50,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     ./scripts/build-rust-ui.sh && \
     cp -R "$CARGO_TARGET_DIR/dx/airflow-ui/release/web/public" /opt/airflow-ui
 
-FROM rust:1.99-bookworm AS build
+FROM chef AS build
 WORKDIR /build
+COPY --from=planner /build/recipe.json recipe.json
+# Compile the six binaries' dependencies before the sources: the layer survives source edits.
+RUN cargo chef cook --release --locked --recipe-path recipe.json \
+      --bin run-original-stack --bin airflow --bin airflow-scheduler \
+      --bin airflow-worker --bin airflow-triggerer --bin airflow-dagproc
 COPY Cargo.toml Cargo.lock /build/
 COPY crates/ /build/crates/
 # `include_str!` embeds the worker bridge and the triggerer child from this directory.

@@ -17,8 +17,6 @@
 //! Named stand-ins:
 //! - Gantt: the FND-12 widget is mounted; its `/ui/gantt` BFF endpoint is still missing, so bars
 //!   use each task's Grid summary span and per-try split segments wait for that endpoint.
-//! - Graph structure: the native `/ui/structure` endpoint belongs to FND-11; the page may pass a
-//!   `GraphStructure`, otherwise the panel renders its empty state.
 //! - Breadcrumb map-index options: the mapped-instance list endpoint lands with the mapped route
 //!   (RT-19); the crumb still names the index and falls back to plain text.
 //! - Split size persistence: the reference stores each layout in localStorage; this unit keeps it
@@ -36,7 +34,6 @@ pub mod trigger;
 
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::{ApiError, FilterBarLabels};
-use airflow_ui_widgets::graph::GraphStructure;
 use dioxus::prelude::*;
 use serde_json::json;
 
@@ -80,7 +77,6 @@ pub fn DetailsLayout(
     tabs: Vec<NavTab>,
     #[props(default)] plugin_destination: String,
     #[props(default)] plugin_context: AppliesToContext,
-    #[props(default)] graph: Option<GraphStructure>,
     #[props(default)] header: Option<Element>,
     #[props(default)] current_path: Option<String>,
     children: Element,
@@ -483,7 +479,6 @@ pub fn DetailsLayout(
             search_params: raw().to_query_string(),
             version: version(),
             open_group_ids: open_groups(),
-            graph,
             all_dependencies: all_dependencies(),
             direction: direction(),
             language: shell.language(),
