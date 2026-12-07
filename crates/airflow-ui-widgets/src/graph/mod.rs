@@ -10,6 +10,7 @@ pub mod colors;
 pub mod elk;
 pub mod render;
 pub mod selection;
+pub mod states;
 pub mod types;
 pub mod viewport;
 
@@ -17,6 +18,7 @@ pub use cache::{LAYOUT_CACHE, LayoutCache, layout_cached};
 pub use elk::{LayoutError, compute_layout, text_width};
 pub use render::{GRAPH_CSS, GraphView, GraphViewProps, export_svg};
 pub use selection::gate_path_edge_ids;
+pub use states::{NodeState, state_color};
 pub use types::{
     AssetConditionType, Direction, EdgeLabel, EdgeSection, EdgeType, GraphEdge, GraphLayout,
     GraphNode, GraphStructure, LayoutEdge, LayoutNode, LayoutOptions, NodeType, Point,

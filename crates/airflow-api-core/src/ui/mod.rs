@@ -6,3 +6,4 @@ pub mod dags;
 pub mod dashboard;
 pub mod detail;
 pub mod grid;
+pub mod structure;

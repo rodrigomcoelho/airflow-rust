@@ -51,6 +51,7 @@ pub mod dashboard;
 pub mod detail;
 pub mod error;
 pub mod example;
+pub mod graph;
 pub mod grid;
 pub mod hooks;
 pub mod key;

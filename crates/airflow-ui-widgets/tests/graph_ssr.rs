@@ -1,9 +1,11 @@
 //! SSR render tests for the graph component and the standalone SVG export.
 
+use std::collections::BTreeMap;
+
 use airflow_ui_widgets::graph::{
     AssetConditionType, Direction, EdgeLabel, EdgeSection, EdgeType, GraphEdge, GraphLayout,
-    GraphNode, GraphStructure, GraphView, LayoutEdge, LayoutNode, LayoutOptions, NodeType, Point,
-    SetupTeardownType, Viewport, compute_layout, export_svg,
+    GraphNode, GraphStructure, GraphView, LayoutEdge, LayoutNode, LayoutOptions, NodeState,
+    NodeType, Point, SetupTeardownType, Viewport, compute_layout, export_svg,
 };
 use dioxus::prelude::*;
 
@@ -225,7 +227,93 @@ fn handles_loop_mapped_and_custom_colors() {
     assert!(html.contains("↗"));
     assert!(html.contains("var(--chakra-colors-purple-600)"));
     assert!(html.contains(r##"fill="#ffffff""##));
-    assert!(html.contains("var(--chakra-colors-bg-subtle)"));
+    // No task-instance summaries: upstream renders no state row at all.
+    assert!(!html.contains("airflow-graph__state-badge"));
+    assert!(!html.contains("airflow-graph__state-bar"));
+}
+
+#[test]
+fn task_instance_states_color_the_card_border_bar_and_minimap() {
+    let structure = GraphStructure {
+        nodes: vec![
+            GraphNode {
+                is_mapped: Some(true),
+                ..task("extract", "extract")
+            },
+            GraphNode::group("group", "group", vec![task("group.a", "a")]),
+            task("load", "load"),
+        ],
+        edges: vec![
+            GraphEdge::new("extract", "load"),
+            GraphEdge::new("group", "load"),
+        ],
+    };
+    let layout = compute_layout(&structure, &LayoutOptions::default()).unwrap();
+    let states = BTreeMap::from([
+        (
+            "extract".to_string(),
+            NodeState {
+                state: Some("failed".to_string()),
+                child_states: BTreeMap::from([
+                    ("failed".to_string(), 1),
+                    ("success".to_string(), 2),
+                ]),
+            },
+        ),
+        (
+            "group".to_string(),
+            NodeState {
+                state: Some("running".to_string()),
+                child_states: BTreeMap::from([
+                    ("running".to_string(), 1),
+                    ("success".to_string(), 2),
+                ]),
+            },
+        ),
+    ]);
+    let html = render(rsx! {
+        GraphView { layout, states, show_controls: false }
+    });
+
+    // State border beats the neutral border; the badge and the proportional bar use the tokens.
+    assert!(html.contains(r#"stroke="var(--chakra-colors-failed-solid)""#));
+    assert!(html.contains(r#"data-state="failed""#));
+    assert!(html.contains(">failed</text>"));
+    assert!(html.contains("airflow-graph__state-bar"));
+    assert!(html.contains(r#"data-state="success""#));
+    // The collapsed group is coloured by its aggregate state in the minimap.
+    assert!(html.contains(r#"fill="var(--chakra-colors-running-solid)""#));
+}
+
+#[test]
+fn selection_keeps_the_blue_border_over_the_state_color() {
+    let layout = compute_layout(
+        &GraphStructure {
+            nodes: vec![task("extract", "extract")],
+            edges: Vec::new(),
+        },
+        &LayoutOptions::default(),
+    )
+    .unwrap();
+    let states = BTreeMap::from([(
+        "extract".to_string(),
+        NodeState {
+            state: Some("failed".to_string()),
+            child_states: BTreeMap::new(),
+        },
+    )]);
+    let html = render(rsx! {
+        GraphView {
+            layout,
+            states,
+            selected_node_id: Some("extract".to_string()),
+            show_minimap: false,
+            show_controls: false,
+        }
+    });
+
+    assert!(html.contains(r#"stroke="var(--chakra-colors-blue-500)""#));
+    assert!(!html.contains(r#"stroke="var(--chakra-colors-failed-solid)""#));
 }
 
 #[test]
@@ -263,7 +351,8 @@ fn export_svg_is_standalone_and_embeds_tokens() {
         ..LayoutEdge::default()
     });
 
-    let svg = export_svg(&layout, false);
+    let states = BTreeMap::new();
+    let svg = export_svg(&layout, &states, false);
     assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
     assert!(svg.contains("--chakra-colors-blue-500"));
     assert!(svg.contains(">extract</text>"));
@@ -272,7 +361,7 @@ fn export_svg_is_standalone_and_embeds_tokens() {
     assert!(!svg.contains("onclick"));
     assert!(!svg.contains("data-dioxus-id"));
 
-    let dark = export_svg(&layout, true);
+    let dark = export_svg(&layout, &states, true);
     assert!(dark.contains(r#"class="airflow-graph-export dark""#));
 }
 
