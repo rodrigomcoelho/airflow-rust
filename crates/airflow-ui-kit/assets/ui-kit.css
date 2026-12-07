@@ -222,13 +222,14 @@
 }
 
 .airflow-button--outline {
-  border-color: var(--cp-border, var(--chakra-colors-gray-border));
+  /* Chakra 3.37 outline: transparent over the page, `border` ring, palette `fg` text. */
   background: transparent;
-  color: var(--cp-fg);
+  border-color: var(--chakra-colors-border);
+  color: var(--cp-fg, var(--chakra-colors-brand-fg));
 }
 
 .airflow-button--outline:hover:not(:disabled) {
-  background: var(--cp-subtle);
+  background: var(--cp-subtle, var(--chakra-colors-brand-subtle));
 }
 
 .airflow-button--ghost {
@@ -242,7 +243,8 @@
 
 .airflow-button--plain {
   background: transparent;
-  color: var(--cp-fg);
+  /* Raw-class callers (DataTable headers) have no inline palette vars; the recipe default is brand. */
+  color: var(--cp-fg, var(--chakra-colors-brand-fg));
 }
 
 /* Badge — Chakra 3.37 `badge` recipe (defaults: subtle/sm). */
@@ -324,13 +326,6 @@
 
 .airflow-state-badge--icon-only {
   padding-inline: var(--chakra-spacing-1);
-}
-
-/* StateIcon/RunTypeIcon are rendered at 1em inside these cells, like react-icons. */
-.airflow-state-badge .airflow-icon,
-.airflow-run-type-icon .airflow-icon {
-  width: 1em;
-  height: 1em;
 }
 
 /* Upstream leaves the text color unset when `state` is `null`, so the
@@ -828,8 +823,6 @@
   min-height: 0;
   width: 100%;
   color: var(--chakra-colors-fg);
-  font-size: var(--chakra-font-sizes-sm);
-  line-height: 1.25rem;
 }
 
 .airflow-data-table-header {
@@ -839,8 +832,6 @@
   gap: var(--chakra-spacing-2);
   margin-block-end: var(--chakra-spacing-2);
   min-height: var(--chakra-sizes-10);
-  font-size: var(--chakra-font-sizes-md);
-  line-height: 1.5;
 }
 
 .airflow-data-table-header-main {
@@ -914,6 +905,7 @@
 }
 
 .airflow-table th {
+  /* `TableList.tsx` passes paddingBlock=1 on every header, so the size-sm py=2 is overridden. */
   padding-block: var(--chakra-spacing-1);
   padding-inline: var(--chakra-spacing-2);
   border-bottom: 1px solid var(--chakra-colors-border);
@@ -925,9 +917,9 @@
 
 .airflow-table td {
   padding: var(--chakra-spacing-2);
-  align-items: center;
   border-bottom: 1px solid var(--chakra-colors-border);
   text-align: start;
+  align-items: center;
 }
 
 .airflow-table--line tbody tr {
@@ -940,7 +932,6 @@
 
 .airflow-table-sort {
   gap: var(--chakra-spacing-1);
-  min-width: 0;
   padding: 0;
   border: 0;
   font-weight: var(--chakra-font-weights-medium);
@@ -958,20 +949,9 @@
   color: inherit;
 }
 
-/* Table headers pass `boxSize={3}` to the sort icon; the generic icon rule would keep it 16 px. */
-.airflow-table-sort-icon .airflow-icon {
-  width: 12px;
-  height: 12px;
-}
-
 .airflow-table-sort-index {
   font-size: var(--chakra-font-sizes-xs);
   line-height: 1rem;
-}
-
-.airflow-table-select,
-.airflow-table-expand {
-  width: 1%;
 }
 
 /* The selection checkbox carries the page's `borderWidth={1}` root border and
@@ -1105,7 +1085,6 @@
 }
 
 .airflow-checkbox--xs .airflow-checkbox-control {
-  /* Chakra 3.37 `checkmark` size xs is `boxSize: 3` (12 px). */
   width: var(--chakra-sizes-3);
   height: var(--chakra-sizes-3);
 }
@@ -1118,19 +1097,6 @@
 .airflow-menu-root {
   position: relative;
   display: inline-flex;
-}
-
-.airflow-menu-root > summary {
-  list-style: none;
-  cursor: pointer;
-}
-
-.airflow-menu-root > summary::-webkit-details-marker {
-  display: none;
-}
-
-.airflow-menu-root[open] > summary {
-  background: var(--chakra-colors-brand-subtle);
 }
 
 .airflow-menu-content {
@@ -1186,12 +1152,12 @@
 }
 
 .airflow-button-group > .airflow-button:not(:first-child) {
+  margin-inline-start: -1px;
   border-start-start-radius: 0;
   border-end-start-radius: 0;
 }
 
 .airflow-button-group > .airflow-button:not(:last-child) {
-  margin-inline-end: -1px;
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }

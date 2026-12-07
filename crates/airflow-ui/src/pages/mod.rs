@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 
 use crate::Route;
 
+pub(crate) mod connections;
 pub(crate) mod pools;
 pub(crate) mod runs;
 
@@ -29,8 +30,9 @@ fn Placeholder() -> Element {
 #[component]
 pub(crate) fn PageNoParams() -> Element {
     let route = use_route::<Route>();
-    // `/pools` is the first owned route (ADR-123). The frozen table keeps sharing this wrapper
-    // with every other parameterless route, so the ported page is selected here.
+    // `/pools` is the first owned route (ADR-123); `/connections` is RT-24. The frozen table
+    // keeps sharing this wrapper with every other parameterless route, so ported pages are
+    // selected here.
     if matches!(route, Route::Pools {}) {
         return rsx! { pools::PoolsPage {} };
     }
@@ -39,6 +41,9 @@ pub(crate) fn PageNoParams() -> Element {
     }
     if matches!(route, Route::TaskInstances {}) {
         return rsx! { runs::TaskInstancesPage {} };
+    }
+    if matches!(route, Route::Connections {}) {
+        return rsx! { connections::ConnectionsPage {} };
     }
     rsx! { Placeholder {} }
 }

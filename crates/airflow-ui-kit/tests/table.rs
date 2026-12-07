@@ -356,7 +356,7 @@ fn columns_menu_counts_the_selection_and_expander_columns() {
 }
 
 #[test]
-fn column_menu_lists_hideable_columns_with_checkboxes() {
+fn column_menu_mounts_its_items_only_when_open() {
     let html = render(rsx! {
         DataTable {
             columns: vec![
@@ -370,14 +370,17 @@ fn column_menu_lists_hideable_columns_with_checkboxes() {
         }
     });
 
+    // The React `Menu.Content` is not mounted closed; the trigger is an icon button.
     assert!(
         html.contains(r#"aria-label="Filter table columns""#),
         "{html}"
     );
-    // Column items mount only while the menu is open, like the reference `Menu.Content`.
-    assert!(!html.contains(r#"data-testid="column-toggle-owner""#));
-    assert!(!html.contains(r#"data-testid="column-toggle-state""#));
-    assert!(!html.contains(r#"data-testid="column-toggle-name""#));
+    assert!(html.contains(r#"aria-haspopup="true""#), "{html}");
+    assert!(
+        !html.contains(r#"aria-label="Filter table columns owner""#),
+        "{html}"
+    );
+    assert!(!html.contains("airflow-menu-content"), "{html}");
 }
 
 #[test]
