@@ -11,7 +11,7 @@
 ---
 x-rust-common:
   &rust-common
-  image: ${AIRFLOW_IMAGE_NAME:-ghcr.io/rodrigomcoelho/airflow-rust:0.2.0} # x-release-please-version
+  image: ${AIRFLOW_IMAGE_NAME:-ghcr.io/rodrigomcoelho/airflow-rust:0.1.1} # x-release-please-version
   env_file:
     - ${ENV_FILE_PATH:-.env}
   environment:
