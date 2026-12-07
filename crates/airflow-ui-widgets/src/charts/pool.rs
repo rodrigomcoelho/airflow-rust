@@ -207,7 +207,9 @@ pub fn PoolBar(props: PoolBarProps) -> Element {
                                     content: rsx! { "{label}" },
                                     side: TooltipSide::Top,
                                     StateIcon { size: 14, state: slot.icon_state() }
-                                    span { class: "airflow-pool-bar__count", "{display_value}" }
+                                    // A `Text` paragraph upstream; the block boundary is part
+                                    // of the page's visible text structure.
+                                    p { class: "airflow-pool-bar__count", "{display_value}" }
                                 }
                             }
                         };
@@ -247,7 +249,9 @@ pub fn PoolBar(props: PoolBarProps) -> Element {
                         rsx! {
                             span { class: "airflow-pool-bar__info-item",
                                 StateIcon { size: 12, state: slot.icon_state() }
-                                span { "{label}: {format_number(value.max(0) as usize)}" }
+                                p { class: "airflow-pool-bar__info-text",
+                                    "{label}: {format_number(value.max(0) as usize)}"
+                                }
                             }
                         }
                     }
