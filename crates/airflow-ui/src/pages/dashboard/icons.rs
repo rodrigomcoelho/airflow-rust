@@ -104,6 +104,15 @@ pub(crate) fn fi_chevron_right(size: &str) -> Element {
     )
 }
 
+pub(crate) fn fi_chevron_left(size: &str) -> Element {
+    line(
+        size,
+        rsx! {
+            polyline { points: "15 18 9 12 15 6" }
+        },
+    )
+}
+
 pub(crate) fn md_health(size: &str) -> Element {
     filled(
         size,

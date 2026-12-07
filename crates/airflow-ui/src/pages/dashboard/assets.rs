@@ -14,7 +14,8 @@ use airflow_ui_kit::table::{DataTable, DataTableRow, TableDisplay, TableLabels, 
 
 use crate::shell::context::use_shell;
 
-use super::icons::{fi_chevron_right, fi_database};
+use super::ChevronDown;
+use super::icons::fi_database;
 
 #[component]
 pub(crate) fn AssetEvents(
@@ -73,7 +74,7 @@ pub(crate) fn AssetEvents(
                     onclick: move |_| menu_open.toggle(),
                     span { class: "dashboard-select-value", "{sort_label}" }
                     span { class: "dashboard-select-indicator", aria_hidden: "true",
-                        {fi_chevron_right("16")}
+                        ChevronDown {}
                     }
                 }
                 if menu_open() {

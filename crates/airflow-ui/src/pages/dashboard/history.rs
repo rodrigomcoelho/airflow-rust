@@ -85,7 +85,7 @@ pub(crate) fn HistorySection(
             }
             div { class: "dashboard-history-grid",
                 div { class: "dashboard-history-metrics",
-                    if loading || data.is_none() {
+                    if loading {
                         div { class: "dashboard-metric-skeletons",
                             div { class: "dashboard-metric-skeleton" }
                             div { class: "dashboard-metric-skeleton" }
@@ -237,9 +237,11 @@ fn MetricSection(
     let used_radius = if state_width >= 100.0 { "5px" } else { "0" };
     let rest_radius = if runs == 0 { "5px" } else { "0" };
     let used_style = format!(
-        "width:{state_width}%;background:{background};border-start-end-radius:{used_radius};"
+        "width:{state_width}%;background:{background};border-start-end-radius:{used_radius};\
+         border-end-end-radius:{used_radius};"
     );
-    let rest_style = format!("border-start-start-radius:{rest_radius};");
+    let rest_style =
+        format!("border-start-start-radius:{rest_radius};border-end-start-radius:{rest_radius};");
     rsx! {
         div { class: "dashboard-metric",
             div { class: "dashboard-metric-row",

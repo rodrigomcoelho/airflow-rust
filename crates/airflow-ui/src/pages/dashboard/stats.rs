@@ -16,7 +16,8 @@ use airflow_ui_kit::table::format_number;
 use crate::shell::context::use_shell;
 
 use super::icons::{
-    fi_chevron_right, fi_clipboard, fi_zap, lu_file_warning, lu_plug, lu_user_round_pen,
+    fi_chevron_left, fi_chevron_right, fi_clipboard, fi_zap, lu_file_warning, lu_plug,
+    lu_user_round_pen,
 };
 
 /// The `<Stats>` section.
@@ -160,6 +161,7 @@ fn StatsCard(
     if loading {
         return rsx! { div { class: "dashboard-stats-skeleton" } };
     }
+    let shell = use_shell();
     let count = format_number(count.max(0) as usize);
     let class = if button_style {
         "dashboard-stats-link dashboard-stats-link--button"
@@ -181,7 +183,11 @@ fn StatsCard(
                 }
                 p { class: "dashboard-stats-label", "{label}" }
                 span { class: "dashboard-stats-chevron", aria_hidden: "true",
-                    {fi_chevron_right("16")}
+                    if shell.direction() == airflow_ui_i18n::Direction::Rtl {
+                        {fi_chevron_left("16")}
+                    } else {
+                        {fi_chevron_right("16")}
+                    }
                 }
             }
         }

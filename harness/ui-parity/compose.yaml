@@ -113,6 +113,8 @@ services:
     environment:
       <<: *airflow-env
       AIRFLOW__RUST_UI__MODE: rust
+      # Pin SSR relative times/dates to the fixture clock Playwright freezes in the browser.
+      AIRFLOW__RUST_UI__FIXED_NOW: "2026-01-15T12:00:00Z"
     ports:
       - "8081:8080"
     healthcheck:
