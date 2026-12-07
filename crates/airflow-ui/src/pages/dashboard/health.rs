@@ -85,7 +85,6 @@ fn health_badge(loading: bool, status: Option<&str>, title: String) -> Element {
         StateBadge {
             state: health_state(status),
             size: BadgeSize::Lg,
-            show_icon: false,
             title: "{title} — {status_text}",
             "{title}"
         }
