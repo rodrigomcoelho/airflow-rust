@@ -228,6 +228,7 @@ body {
   min-height: 12px;
   border-radius: 4px;
   color: var(--chakra-colors-white);
+  font-size: 12px;
   text-decoration: none;
 }
 

@@ -321,6 +321,12 @@
   padding-inline: var(--chakra-spacing-2);
 }
 
+/* `StateIcon` is a react-icons icon: its `1em` follows the badge font size. */
+.airflow-state-badge .airflow-icon {
+  width: 1em;
+  height: 1em;
+}
+
 .airflow-state-badge--icon-only {
   padding-inline: var(--chakra-spacing-1);
 }
