@@ -978,6 +978,7 @@
  * `verticalAlign="middle"` (useRowSelection.tsx in 3.4.0). */
 .airflow-table-select .airflow-checkbox {
   border-width: 1px;
+  border-style: solid;
   border-color: var(--chakra-colors-border);
   vertical-align: middle;
 }
