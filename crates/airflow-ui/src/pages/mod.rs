@@ -44,6 +44,7 @@ units![
     dags,
     pools,
     runs,
+    variables,
 ];
 
 #[component]

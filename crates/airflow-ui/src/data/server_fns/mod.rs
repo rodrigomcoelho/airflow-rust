@@ -28,4 +28,8 @@ pub use connections::{
 };
 pub use pools::{PoolBody, PoolUpdate, create_pool, delete_pool, pools, update_pool};
 pub use shell::{config, shell};
-pub use variables::{VariableBody, create_variable, delete_variable, variables};
+pub use variables::{
+    BulkOnExistence, BulkOnNonExistence, VariableBody, VariableBulkAction, VariableBulkBody,
+    VariableBulkError, VariableBulkResponse, VariableBulkResult, VariableUpdate, bulk_variables,
+    create_variable, delete_variable, update_variable, variables,
+};
