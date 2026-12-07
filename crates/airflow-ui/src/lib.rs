@@ -8,6 +8,7 @@
 
 pub mod app;
 pub mod data;
+pub mod detail;
 pub mod pages;
 pub mod plugins;
 pub mod route_ownership;
