@@ -20,7 +20,7 @@ use crate::shell::use_shell;
 
 struct Version {
     id: String,
-    bundle_name: String,
+    bundle_name: Option<String>,
     bundle_version: Option<String>,
     bundle_url: Option<String>,
     created_at: Option<String>,
@@ -64,7 +64,10 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
         .and_then(|value| {
             Some(Version {
                 id: value.get("id")?.as_str()?.to_string(),
-                bundle_name: value.get("bundle_name")?.as_str()?.to_string(),
+                bundle_name: value
+                    .get("bundle_name")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 bundle_version: value
                     .get("bundle_version")
                     .and_then(Value::as_str)
@@ -119,7 +122,7 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
                             table { class: "dag-details-version", "data-testid": "dag-version-details",
                                 tbody {
                                     Row { test_id: "version-id-row", label: shell.t("components", "versionDetails.versionId"), "{version.id}" }
-                                    Row { test_id: "version-bundle-name-row", label: shell.t("components", "versionDetails.bundleName"), "{version.bundle_name}" }
+                                    Row { test_id: "version-bundle-name-row", label: shell.t("components", "versionDetails.bundleName"), {version.bundle_name.clone().unwrap_or_default()} }
                                     if let Some(bundle_version) = version.bundle_version {
                                         Row { test_id: "version-bundle-version-row", label: shell.t("components", "versionDetails.bundleVersion"), "{bundle_version}" }
                                     }
