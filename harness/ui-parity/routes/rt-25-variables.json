@@ -1,0 +1,9 @@
+[
+  {
+    "id": "RT-25",
+    "path": "/variables",
+    "ready": "table",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]

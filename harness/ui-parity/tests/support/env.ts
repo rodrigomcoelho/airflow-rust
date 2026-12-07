@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 export const HARNESS_DIR = fileURLToPath(new URL("../..", import.meta.url));
 export const ARTIFACTS_DIR = join(HARNESS_DIR, "artifacts");
 export const MANIFEST_FILE = process.env.UI_PARITY_ROUTES ?? join(HARNESS_DIR, "routes.json");
+export const ROUTES_DIR = join(HARNESS_DIR, "routes");
 export const SMOKE_ROUTES_FILE = join(HARNESS_DIR, "fixtures", "smoke-routes.json");
 
 function url(name: string, fallback: string): string {

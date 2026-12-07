@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { routeVariants, validateManifest, validateSmokeRoutes } from "../support/manifest.ts";
+import { loadManifest, routeVariants, validateManifest, validateSmokeRoutes } from "../support/manifest.ts";
 
 const base = {
   version: 1,
@@ -64,5 +67,28 @@ test("smoke routes require expected text", () => {
   assert.throws(
     () => validateSmokeRoutes([{ id: "smoke-dags", path: "/dags", ready: "main", expectText: [] }]),
     /non-empty array/,
+  );
+});
+
+test("unit route files are merged in filename order", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ui-parity-routes-"));
+  const manifestFile = join(dir, "routes.json");
+  const unitDir = join(dir, "routes");
+  writeFileSync(manifestFile, JSON.stringify({ version: 1, now: base.now, routes: [] }));
+  // The directory has to exist; only JSON files are read, in sorted order.
+  mkdirSync(unitDir);
+  writeFileSync(join(unitDir, "rt-02-b.json"), JSON.stringify([{ id: "RT-02", path: "/b", ready: "main" }]));
+  writeFileSync(join(unitDir, "rt-01-a.json"), JSON.stringify([{ id: "RT-01", path: "/a", ready: "main" }]));
+  const manifest = loadManifest(manifestFile, unitDir);
+  assert.deepEqual(
+    manifest.routes.map((route) => route.id),
+    ["RT-01", "RT-02"],
+  );
+  assert.throws(
+    () => {
+      writeFileSync(join(unitDir, "bad.json"), JSON.stringify({ id: "RT-03" }));
+      loadManifest(manifestFile, unitDir);
+    },
+    /must be a JSON array/,
   );
 });

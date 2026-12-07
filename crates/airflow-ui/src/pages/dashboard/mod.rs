@@ -11,6 +11,8 @@
 //! `airflow-api-core` in process with the same filters the React hooks send. Sections keep the
 //! upstream flex order and VStack gap (24 px), including the empty Deadlines wrapper: it is what
 //! separates the time range from History when no deadline exists.
+//!
+//! The unit self-registers through [`page`] and owns the two exact root URLs.
 
 mod alerts;
 mod assets;
@@ -37,6 +39,7 @@ use airflow_ui_widgets::charts::CHARTS_CSS;
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
+use crate::Route;
 use crate::data::dashboard as dashboard_api;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::operations::POOL_LIST;
@@ -54,6 +57,17 @@ use history::HistorySection;
 use icons::fi_calendar;
 use pool_summary::PoolSummary;
 use stats::StatsSection;
+
+pub(crate) const OWNED_PREFIXES: &[&str] = &[];
+pub(crate) const OWNED_ROUTES: &[&str] = &["/", "/home"];
+
+pub(crate) fn page(route: &Route) -> Option<Element> {
+    match route {
+        Route::Landing {} => Some(rsx! { DashboardPage { landing: true } }),
+        Route::Dashboard {} => Some(rsx! { DashboardPage {} }),
+        _ => None,
+    }
+}
 
 const DASHBOARD_CSS: &str = include_str!("dashboard.css");
 

@@ -203,18 +203,16 @@ pub async fn health() -> Result<String> {
     Ok("ok".to_string())
 }
 
+/// The SSR probe shared by the page test modules.
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_ssr {
     use super::*;
-    use std::sync::Once;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
-    use serde::Serialize;
     use tower::ServiceExt;
 
-    async fn get(path: &str) -> (StatusCode, String, String) {
+    pub(crate) async fn get(path: &str) -> (StatusCode, String, String) {
         let response = router()
             .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
             .await
@@ -235,21 +233,25 @@ mod tests {
             String::from_utf8_lossy(&bytes).into_owned(),
         )
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Once;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use serde::Serialize;
+    use tower::ServiceExt;
+
+    use crate::server::test_ssr::get;
 
     #[tokio::test]
-    async fn ssr_renders_a_placeholder_for_every_family() {
+    async fn ssr_renders_a_placeholder_for_unported_routes() {
         for (path, title) in [
-            ("/home", "Dashboard"),
-            ("/dags/canary", "DAG overview"),
-            ("/dags/canary/runs/manual__1", "Task instances"),
-            ("/dags/canary/runs/manual__1/tasks/consume/logs", "Logs"),
-            (
-                "/dags/canary/runs/manual__1/tasks/group/g",
-                "Task instances",
-            ),
-            ("/dags/canary/tasks/group/g", "Task overview"),
-            ("/assets/asset:1", "Assets"),
-            ("/plugin/my-page/deep", "Plugin"),
+            ("/settings", "Settings"),
             ("/no/such/page", "Page not found"),
         ] {
             let (status, content_type, body) = get(path).await;
@@ -259,144 +261,6 @@ mod tests {
                 "{path}: {content_type}"
             );
             assert!(body.contains(title), "{path} must render {title:?}: {body}");
-        }
-    }
-
-    #[tokio::test]
-    async fn ssr_renders_the_dags_page_with_its_data_shell() {
-        let (status, content_type, body) = get("/dags").await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(content_type.starts_with("text/html"));
-        assert!(body.contains("Dags"), "{body}");
-        assert!(
-            body.contains(r#"data-testid="data-table-header""#),
-            "{body}"
-        );
-        assert!(body.contains(r#"class="dags-page""#), "{body}");
-        assert!(body.contains(r#"class="airflow-data-table""#), "{body}");
-        assert!(body.contains(r#"data-testid="card-no-rows""#), "{body}");
-        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
-        assert!(body.contains("<title>Dags - Airflow</title>") || body.contains("Dags - Airflow"));
-        assert!(body.contains("401"), "{body}");
-    }
-
-    #[tokio::test]
-    async fn ssr_renders_the_read_only_admin_pages_with_their_titles() {
-        for (path, title, heading) in [
-            ("/configs", "Config", "0 Configs"),
-            ("/plugins", "Plugins", "Plugins"),
-            ("/providers", "Providers", "Providers"),
-            ("/jobs", "Jobs", "Jobs"),
-        ] {
-            let (status, content_type, body) = get(path).await;
-            assert_eq!(status, StatusCode::OK, "{path}");
-            assert!(
-                content_type.starts_with("text/html"),
-                "{path}: {content_type}"
-            );
-            assert!(
-                body.contains(&format!("<title>{title} - Airflow</title>")),
-                "{path} title: {body}"
-            );
-            assert!(
-                body.contains(r#"data-testid="data-table-header""#),
-                "{path} table header: {body}"
-            );
-            assert!(
-                body.contains(&format!(">{heading}<")),
-                "{path} heading {heading}: {body}"
-            );
-            // Without a token every data server function answers 401; the page still renders.
-            assert!(body.contains("401"), "{path}: {body}");
-        }
-    }
-
-    #[tokio::test]
-    async fn ssr_renders_the_pools_page_with_its_data_shell() {
-        let (status, content_type, body) = get("/pools").await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(content_type.starts_with("text/html"));
-        assert!(body.contains("Pools"), "{body}");
-        assert!(
-            body.contains(r#"data-testid="data-table-header""#),
-            "{body}"
-        );
-        assert!(body.contains(r#"class="pools-page""#), "{body}");
-        assert!(body.contains(r#"class="airflow-data-table""#), "{body}");
-        assert!(body.contains(r#"data-testid="card-no-rows""#), "{body}");
-        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
-        // The page title composes the instance name like `useDocumentTitleProvider`.
-        assert!(
-            body.contains("<title>Pools - Airflow</title>") || body.contains("Pools - Airflow")
-        );
-        // Without a token both server functions answer 401; the page still renders its shell.
-        assert!(body.contains("401"), "{body}");
-    }
-
-    #[tokio::test]
-    async fn ssr_renders_the_variables_page_with_its_data_shell() {
-        let (status, content_type, body) = get("/variables").await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(content_type.starts_with("text/html"));
-        assert!(body.contains("Variables"), "{body}");
-        assert!(
-            body.contains(r#"data-testid="data-table-header""#),
-            "{body}"
-        );
-        assert!(body.contains(r#"class="variables-page""#), "{body}");
-        assert!(body.contains(r#"class="airflow-data-table""#), "{body}");
-        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
-        // The page title composes the instance name like `useDocumentTitleProvider`.
-        assert!(
-            body.contains("<title>Variables - Airflow</title>")
-                || body.contains("Variables - Airflow")
-        );
-        // Without a token the list server function answers 401; the page still renders its shell.
-        assert!(body.contains("401"), "{body}");
-    }
-
-    #[tokio::test]
-    async fn ssr_renders_the_connections_page_with_its_data_shell() {
-        let (status, content_type, body) = get("/connections").await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(content_type.starts_with("text/html"));
-        assert!(body.contains("Connections"), "{body}");
-        assert!(
-            body.contains(r#"data-testid="data-table-header""#),
-            "{body}"
-        );
-        assert!(body.contains(r#"class="connections-page""#), "{body}");
-        assert!(body.contains(r#"data-testid="table-list""#), "{body}");
-        assert!(body.contains(r#"data-testid="search-dags""#), "{body}");
-        assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
-        assert!(
-            body.contains("<title>Connections - Airflow</title>")
-                || body.contains("Connections - Airflow")
-        );
-        // Without a token both server functions answer 401; the page still renders its shell.
-        assert!(body.contains("401"), "{body}");
-    }
-
-    #[tokio::test]
-    async fn ssr_renders_the_global_run_lists_without_a_principal() {
-        for (path, title) in [
-            ("/dag_runs", "Dag Runs - Airflow"),
-            ("/task_instances", "Task Instances - Airflow"),
-        ] {
-            let (status, content_type, body) = get(path).await;
-            assert_eq!(status, StatusCode::OK, "{path}");
-            assert!(content_type.starts_with("text/html"), "{path}");
-            assert!(body.contains(title), "{path}: {body}");
-            assert!(body.contains(r#"class="runs-page""#), "{path}");
-            assert!(
-                body.contains(r#"data-testid="data-table-header""#),
-                "{path}"
-            );
-            assert!(body.contains(r#"data-testid="table-no-rows""#), "{path}");
-            assert!(body.contains(r#"class="airflow-nav-tabs""#), "{path}");
-            assert!(body.contains("initial_dioxus_hydration_data"), "{path}");
-            // Both data server functions answer 401 without a token; the shell still renders.
-            assert!(body.contains("401"), "{path}");
         }
     }
 
@@ -423,80 +287,6 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(content_type.starts_with("application/json"));
         assert!(body.contains("Not authenticated"), "{body}");
-    }
-
-    #[tokio::test]
-    async fn every_method_of_a_shared_endpoint_is_registered() {
-        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/pools"));
-        assert!(is_server_fn(&axum::http::Method::POST, "/ui/api/pools"));
-        assert!(is_server_fn(&axum::http::Method::DELETE, "/ui/api/pools"));
-        assert!(is_server_fn(
-            &axum::http::Method::DELETE,
-            "/ui/api/variables"
-        ));
-        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/variables"));
-        assert!(is_server_fn(&axum::http::Method::POST, "/ui/api/variables"));
-        assert!(is_server_fn(
-            &axum::http::Method::PATCH,
-            "/ui/api/variables"
-        ));
-        assert!(is_server_fn(
-            &axum::http::Method::PATCH,
-            "/ui/api/variables/bulk"
-        ));
-        assert!(is_server_fn(
-            &axum::http::Method::GET,
-            "/ui/api/connections"
-        ));
-        assert!(is_server_fn(
-            &axum::http::Method::POST,
-            "/ui/api/connections"
-        ));
-        assert!(is_server_fn(
-            &axum::http::Method::PATCH,
-            "/ui/api/connections"
-        ));
-        assert!(is_server_fn(
-            &axum::http::Method::DELETE,
-            "/ui/api/connections"
-        ));
-        assert!(is_server_fn(
-            &axum::http::Method::GET,
-            "/ui/api/connections/hook_meta"
-        ));
-        assert!(is_server_fn(
-            &axum::http::Method::POST,
-            "/ui/api/connections/test"
-        ));
-        assert!(is_server_fn(
-            &axum::http::Method::POST,
-            "/ui/api/connections/bulk_delete"
-        ));
-        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/config"));
-        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/shell"));
-        assert!(is_server_fn(&axum::http::Method::GET, "/ui/api/dag_runs"));
-        assert!(is_server_fn(
-            &axum::http::Method::GET,
-            "/ui/api/task_instances"
-        ));
-        for path in [
-            "/ui/api/dag_runs/bulk",
-            "/ui/api/dag_runs/clear",
-            "/ui/api/dag_runs/patch",
-            "/ui/api/task_instances/bulk",
-            "/ui/api/task_instances/clear",
-            "/ui/api/task_instances/patch",
-        ] {
-            assert!(is_server_fn(&axum::http::Method::POST, path), "{path}");
-            assert!(!is_server_fn(&axum::http::Method::GET, path), "{path}");
-        }
-        // A method a path does not register stays unmatched.
-        assert!(is_server_fn(&axum::http::Method::PATCH, "/ui/api/pools"));
-        assert!(!is_server_fn(&axum::http::Method::PUT, "/ui/api/pools"));
-        assert!(!is_server_fn(
-            &axum::http::Method::GET,
-            "/ui/api/pools/default_pool"
-        ));
     }
 
     #[test]

@@ -4,11 +4,10 @@ Per-route acceptance gate for the Dioxus rewrite (ADR decision 16). It loads one
 fixture dataset into the metadata database, renders the reference React UI and the Rust UI against
 it, and compares text, states, computed styles and pixels on the same machine and browser.
 
-The ownership manifest (`routes.json`) lists `/home` (RT-01), `/dags` (RT-02), the two global
-lists `/dag_runs` (RT-03) and `/task_instances` (RT-04), `/connections` (RT-24), `/variables`
-(RT-25), `/pools` (RT-26) and the four read-only admin pages (RT-27). The parity test compares React and Rust for
-every listed route and variant; the always-on **React baseline capture** still runs on both CI
-architectures and proves login, fixtures, theme, RTL and screenshots work.
+The ownership manifest lists only routes whose Rust implementation is owned, one file per unit
+under `routes/`. The parity test compares React and Rust for every listed route and variant; the
+always-on **React baseline capture** still runs on both CI architectures and proves login,
+fixtures, theme, RTL and screenshots work.
 
 ## Run
 
@@ -18,7 +17,7 @@ npm ci
 npx playwright install --with-deps chromium
 
 bash ../../harness/ui-parity/run.sh            # React baseline on both themes/locales
-bash ../../harness/ui-parity/run.sh parity     # React vs Rust for every route in routes.json
+bash ../../harness/ui-parity/run.sh parity     # React vs Rust for every route in the manifest
 bash ../../harness/ui-parity/run.sh --keep     # keep the stack for inspection
 ```
 
@@ -64,24 +63,24 @@ the api-server afterwards to drop its serialized-DAG cache).
 
 ## Route manifest
 
-`routes.json` lists only routes whose Rust implementation is owned. The unit id is the MAP unit
-(`RT-26`), so the adapted upstream specs can decide whether their route exists.
+`routes.json` carries the manifest clock (`now`) and an empty `routes` array. Each unit adds one
+`routes/<unit>.json` file with its own route objects; the loader merges every file in filename
+order, so a unit never edits a shared list.
 
 ```json
-{
-  "version": 1,
-  "now": "2026-01-15T12:00:00.000Z",
-  "routes": [
-    {
-      "id": "RT-26",
-      "path": "/pools",
-      "ready": "main",
-      "themes": ["light", "dark"],
-      "locales": ["en-US", "ar"]
-    }
-  ]
-}
+[
+  {
+    "id": "RT-26",
+    "path": "/pools",
+    "ready": "main",
+    "themes": ["light", "dark"],
+    "locales": ["en-US", "ar"]
+  }
+]
 ```
+
+The unit id is the MAP unit (`RT-26`), so the adapted upstream specs can decide whether their
+route exists.
 
 Defaults: both themes, `en-US` and `ar` (Arabic exercises RTL), `maxDiffPixelRatio: 0.001` (0.1%),
 no masks, viewport screenshot. RT-26 lists only `en-US` for now: its count and slot numbers come
@@ -135,8 +134,9 @@ shared fixture database.
    relative times in SSR also needs `AIRFLOW__RUST_UI__FIXED_NOW=2026-01-15T12:00:00Z` (or
    equivalent) so the server output matches the frozen browser clock. `/pools` has no timestamps,
    so RT-26 does not need it yet.
-3. **Route manifest.** `routes.json` is this file, not the `route_ownership.rs` table: the two are
-   kept in sync by hand when a route family lands (the harness does not parse Rust).
+3. **Route manifest.** `routes/<unit>.json` is the harness manifest, not the `route_ownership.rs`
+   table: the two are kept in sync by hand when a route family lands (the harness does not parse
+   Rust).
 
 The `--ui-fixtures` api-server mode from the decision is not used yet: the seed writes the same
 metadata rows the real stack stores, which works for both the React BFF and the future Rust server
@@ -157,4 +157,5 @@ other canvases must be masked per route until they are pixel-comparable.
   baseline capture works on both architectures.
 - **parity** runs on `ubuntu-latest`; with an empty manifest it runs the manifest unit test
   (0 routes) and passes. When a route is added it builds the image from the PR, runs `run.sh parity`
-  and uploads React, Rust and diff artifacts.
+  and uploads React, Rust and diff artifacts. The route count is the merged total of
+  `routes/*.json`.
