@@ -20,6 +20,8 @@ pub enum ApiError {
     },
     /// Database or configuration failure.
     Internal(String),
+    /// A domain write already shaped its FastAPI error: keep its status and message.
+    Response { status: u16, message: String },
 }
 
 fn quoted(value: &str) -> String {
@@ -32,6 +34,7 @@ impl ApiError {
             ApiError::BadRequest(_) | ApiError::Unsupported(_) => 400,
             ApiError::Invalid { .. } => 422,
             ApiError::Internal(_) => 500,
+            ApiError::Response { status, .. } => *status,
         }
     }
 
@@ -75,6 +78,9 @@ impl ApiError {
                 let _ = message;
                 r#"{"detail":"Internal Server Error"}"#.to_string()
             }
+            ApiError::Response { message, .. } => {
+                format!(r#"{{"detail":{}}}"#, quoted(message))
+            }
         }
     }
 }
@@ -89,6 +95,7 @@ impl std::fmt::Display for ApiError {
                 write!(formatter, "invalid query parameter {field}={input}")
             }
             ApiError::Internal(message) => formatter.write_str(message),
+            ApiError::Response { message, .. } => formatter.write_str(message),
         }
     }
 }
