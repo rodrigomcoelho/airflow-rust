@@ -13,9 +13,25 @@
 /* `RenderedJsonField`: the cell's flex wrapper, 200 px wide even when the payload is a badge row. */
 .browse-json-field {
   display: flex;
+  align-items: center;
   flex: 1;
-  gap: var(--chakra-spacing-2);
+  gap: var(--chakra-spacing-1);
   min-width: 200px;
+}
+
+.browse-json-field--expanded {
+  align-items: stretch;
+  gap: var(--chakra-spacing-2);
+}
+
+/* The copy control is invisible until the cell is hovered or focused. */
+.browse-json-clipboard {
+  opacity: 0;
+}
+
+.browse-json-clipboard-button {
+  height: 28px;
+  min-width: 28px;
 }
 
 /* `JsonPreviewBadges`: a single line of surface badges plus the expand button. */

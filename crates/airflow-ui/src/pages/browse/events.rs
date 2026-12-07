@@ -446,8 +446,9 @@ fn JsonField(extra: Option<String>, open: bool, on_expand: EventHandler<()>) -> 
     if open {
         let pretty = serde_json::to_string_pretty(&value).unwrap_or(raw);
         return rsx! {
-            div { class: "browse-json-field",
+            div { class: "browse-json-field browse-json-field--expanded",
                 pre { class: "browse-json-full", dir: "ltr", "{pretty}" }
+                JsonClipboard {}
             }
         };
     }
@@ -526,6 +527,41 @@ fn JsonField(extra: Option<String>, open: bool, on_expand: EventHandler<()>) -> 
                 }
             }
         }
+        JsonClipboard {}
+        }
+    }
+}
+
+/// The invisible copy control `RenderedJsonField` keeps mounted (it appears on hover/focus).
+/// It carries the reference's `json-clipboard-reveal` hook and its 28 px button, which is what
+/// gives the extra cell its height in the collapsed preview.
+#[component]
+fn JsonClipboard() -> Element {
+    let shell = use_shell();
+    let label = shell.t("components", "clipboard.copy");
+    rsx! {
+        div { class: "browse-json-clipboard", "data-testid": "json-clipboard-reveal",
+            button {
+                r#type: "button",
+                class: "airflow-button airflow-button--ghost airflow-button--xs airflow-icon-button browse-json-clipboard-button",
+                tabindex: "-1",
+                svg {
+                    class: "airflow-icon",
+                    "aria-hidden": "true",
+                    "focusable": "false",
+                    width: "16",
+                    height: "16",
+                    view_box: "0 0 24 24",
+                    fill: "none",
+                    stroke: "currentColor",
+                    stroke_width: "2",
+                    stroke_linecap: "round",
+                    stroke_linejoin: "round",
+                    rect { width: "8", height: "4", x: "8", y: "2", rx: "1", ry: "1" }
+                    path { d: "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" }
+                }
+                span { class: "airflow-visually-hidden", "{label}" }
+            }
         }
     }
 }
@@ -815,6 +851,10 @@ mod tests {
         assert!(html.contains("state:"), "{html}");
         assert!(html.contains("success"), "{html}");
         assert!(html.contains("airflow-badge--surface"), "{html}");
+        // `RenderedJsonField` keeps the invisible copy control mounted; it sets the cell height.
+        assert!(html.contains("json-clipboard-reveal"), "{html}");
+        assert!(html.contains("airflow-visually-hidden"), "{html}");
+        assert!(html.contains(">Copy<"), "{html}");
     }
 
     #[test]
