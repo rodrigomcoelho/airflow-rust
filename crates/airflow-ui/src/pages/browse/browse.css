@@ -52,11 +52,6 @@ body {
   text-underline-offset: 3px;
 }
 
-/* The clamped text inherits the link color, and `currentColor` is its border color upstream. */
-.browse-link .airflow-truncated-text {
-  border-color: currentColor;
-}
-
 /* `RenderedJsonField`: the cell's flex wrapper, 200 px wide even when the payload is a badge row. */
 .browse-json-field {
   display: flex;
