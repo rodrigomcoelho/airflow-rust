@@ -1,21 +1,15 @@
 name: UI parity
 
+# Pull requests and main pushes run this from the image workflow, which applies the paths filter
+# (harness/ui-parity, the UI and api-server crates, the Dockerfile and this file) and passes the
+# image it built.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "harness/ui-parity/**"
-      - ".github/workflows/ui-parity.yml"
-      - "crates/airflow-ui*/**"
-      - "crates/airflow-api-server/**"
-      - "Dockerfile"
-  pull_request:
-    paths:
-      - "harness/ui-parity/**"
-      - ".github/workflows/ui-parity.yml"
-      - "crates/airflow-ui*/**"
-      - "crates/airflow-api-server/**"
-      - "Dockerfile"
+  workflow_call:
+    inputs:
+      image-artifact:
+        description: Artifact prefix of an image built earlier in this run (`<prefix>-amd64`)
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       image:
@@ -45,22 +39,27 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
-      UI_PARITY_IMAGE: ${{ inputs.image || 'ghcr.io/rodrigomcoelho/airflow-rust:0.1.1' }}
+      # `inputs.image` only exists for a manual run; a call always uses the pinned release.
+      UI_PARITY_IMAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.image || 'ghcr.io/rodrigomcoelho/airflow-rust:0.1.1' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get clean
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
+      # The Azure apt mirror sometimes serves the Chromium dependencies at ~50 kB/s (12 minutes).
+      - name: Restore the browser packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt-archives
+          key: apt-ui-parity-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('harness/ui-parity/package-lock.json') }}
+
       - name: Install the harness and Chromium
         working-directory: harness/ui-parity
         run: |
+          mkdir -p "$RUNNER_TEMP/apt-archives/partial"
+          echo "Dir::Cache::Archives \"$RUNNER_TEMP/apt-archives\";" | sudo tee /etc/apt/apt.conf.d/99ci-archives
           npm ci --no-audit --no-fund
           npm run test:unit
           npm run typecheck
@@ -81,10 +80,9 @@ jobs:
 
   parity:
     name: Route parity
+    # A manual run only refreshes the React baseline; dispatch "Build the image" for full parity.
+    if: inputs.image-artifact != ''
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,39 +102,30 @@ jobs:
           node --experimental-strip-types --test harness/ui-parity/tests/unit/manifest.test.ts
           echo "Add harness/ui-parity/routes/<unit>.json when its route family lands."
 
-      - name: Free disk space
+      - name: Download the pull request image
         if: steps.manifest.outputs.count != '0'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get clean
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: steps.manifest.outputs.count != '0'
-
-      - name: Log in to GHCR
-        if: steps.manifest.outputs.count != '0'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          name: ${{ inputs.image-artifact }}-amd64
+          path: ${{ runner.temp }}/image
 
-      - name: Build the pull request image
+      - name: Load the pull request image
         if: steps.manifest.outputs.count != '0'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        run: docker load -i "$RUNNER_TEMP/image/image.tar" && rm -rf "$RUNNER_TEMP/image" && df -h /
+
+      - name: Restore the browser packages
+        if: steps.manifest.outputs.count != '0'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          context: .
-          file: Dockerfile
-          platforms: linux/amd64
-          load: true
-          tags: ui-parity:ci
-          # The image workflow writes this cache; every workflow reads the same layers.
-          cache-from: type=registry,ref=ghcr.io/rodrigomcoelho/airflow-rust:buildcache-amd64
+          path: ${{ runner.temp }}/apt-archives
+          key: apt-ui-parity-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('harness/ui-parity/package-lock.json') }}
 
       - name: Install the harness and Chromium
         if: steps.manifest.outputs.count != '0'
         working-directory: harness/ui-parity
         run: |
+          mkdir -p "$RUNNER_TEMP/apt-archives/partial"
+          echo "Dir::Cache::Archives \"$RUNNER_TEMP/apt-archives\";" | sudo tee /etc/apt/apt.conf.d/99ci-archives
           npm ci --no-audit --no-fund
           npm run test:unit
           npm run typecheck
@@ -146,7 +135,7 @@ jobs:
       - name: Compare React and Rust
         if: steps.manifest.outputs.count != '0'
         env:
-          UI_PARITY_IMAGE: ui-parity:ci
+          UI_PARITY_IMAGE: rust-airflow:ci
         run: bash harness/ui-parity/run.sh parity
 
       - name: Upload the parity artifacts
