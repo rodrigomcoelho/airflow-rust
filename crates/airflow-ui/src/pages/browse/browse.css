@@ -1,0 +1,173 @@
+/*
+ * RT-29 page recipes: the deadlines and events lists.
+ *
+ * TODO(FND-05): the shell reset does not own Chakra's full preflight yet. These are the same
+ * stand-ins the Pools and read-only admin pages carry until it does; the parity gate compares the
+ * computed values, and Chakra skips a border unless `border-style` is solid.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
+/* Chakra `Link` (plain variant) with the page's `color="fg.info"`: an inline-flex box, which is
+ * what gives `TruncatedText` its 200 px minimum instead of stretching over the cell. */
+.browse-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1\.5);
+  border-radius: var(--chakra-radii-l1);
+  color: var(--chakra-colors-fg-info);
+  text-decoration: none;
+  cursor: pointer;
+  outline: none;
+}
+
+.browse-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* `RenderedJsonField`: the cell's flex wrapper, 200 px wide even when the payload is a badge row. */
+.browse-json-field {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: var(--chakra-spacing-1);
+  min-width: 200px;
+}
+
+.browse-json-field--expanded {
+  align-items: stretch;
+  gap: var(--chakra-spacing-2);
+}
+
+/* `JsonPreviewBadges`: a single line of surface badges plus the expand button. */
+.browse-json-preview {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.browse-json-badge {
+  max-width: 380px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.browse-json-label {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.browse-json-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--chakra-fonts-mono);
+}
+
+.browse-json-value--muted {
+  color: var(--chakra-colors-fg-muted);
+}
+
+/* The expand chip: Chakra Button size="xs" variant="subtle" colorPalette="gray" with h=5, px=1.5. */
+.browse-json-more {
+  position: relative;
+  inset: 0;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: var(--chakra-spacing-1);
+  height: 20px;
+  padding-block: 0;
+  padding-inline: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-gray-subtle);
+  color: var(--chakra-colors-gray-fg);
+  font-family: inherit;
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1rem;
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+  outline: 0;
+  isolation: isolate;
+}
+
+/* The copy control is invisible until the cell is hovered or focused. */
+.browse-json-clipboard {
+  opacity: 0;
+}
+
+.browse-json-clipboard-button {
+  height: 28px;
+  min-width: 28px;
+}
+
+/* The expanded state stands in for the reference Monaco editor. */
+.browse-json-full {
+  max-height: 300px;
+  margin: 0;
+  overflow: auto;
+  font-family: var(--chakra-fonts-mono);
+  font-size: 13px;
+  line-height: 19px;
+  white-space: pre-wrap;
+}
+
+/* Chakra `ButtonGroup attached`: the shared edge loses its radius and overlap. */
+.browse-expand-group {
+  display: inline-flex;
+  align-items: center;
+}
+
+.browse-expand-group .airflow-button {
+  inset: 0;
+}
+
+/* The reference outline resolves `colorPalette.border` to the neutral border token. */
+.browse-expand-group .airflow-button--outline {
+  border-color: var(--chakra-colors-border);
+}
+
+.browse-expand-group .airflow-button:not(:last-child) {
+  margin-inline-end: -1px;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.browse-expand-group .airflow-button:not(:first-child) {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}

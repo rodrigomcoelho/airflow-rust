@@ -41,6 +41,7 @@ macro_rules! units {
 units![
     admin_readonly,
     assets,
+    browse,
     connections,
     dags,
     pools,

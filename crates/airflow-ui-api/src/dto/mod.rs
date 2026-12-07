@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod assets;
+pub mod browse;
 pub mod dags;
 pub mod grid;
 pub mod runs;
