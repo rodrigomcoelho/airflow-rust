@@ -223,7 +223,8 @@
 }
 
 .airflow-button--outline {
-  border-color: var(--cp-border, var(--cp-muted));
+  border-color: var(--chakra-colors-border);
+  background: transparent;
   color: var(--cp-fg);
 }
 
