@@ -32,6 +32,10 @@ pub struct UiConfig {
     pub require_confirmation_dag_change: bool,
     pub instance_name: String,
     pub multi_team: bool,
+    /// `[core] test_connection`: `Enabled`, `Disabled` or `Hidden`.
+    pub test_connection: String,
+    /// `/api/v2/version.version`, used by the Connections empty-state docs link.
+    pub version: String,
 }
 
 impl UiConfig {
@@ -59,6 +63,9 @@ impl UiConfig {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| "Airflow".to_string()),
             multi_team: config_bool("core", "multi_team", false),
+            test_connection: airflow_config::get("core", "test_connection")
+                .unwrap_or_else(|| "Disabled".to_string()),
+            version: airflow_version::version_info().version.to_string(),
         }
     }
 }
@@ -125,6 +132,8 @@ mod tests {
             require_confirmation_dag_change: false,
             instance_name: "Airflow".into(),
             multi_team: false,
+            test_connection: "Disabled".into(),
+            version: "3.4.0".into(),
         };
         let json = serde_json::to_value(&config).unwrap();
         for field in [
@@ -136,6 +145,8 @@ mod tests {
             "require_confirmation_dag_change",
             "instance_name",
             "multi_team",
+            "test_connection",
+            "version",
         ] {
             assert!(json.get(field).is_some(), "missing {field}");
         }
@@ -153,6 +164,8 @@ mod tests {
             require_confirmation_dag_change: false,
             instance_name: "Airflow".into(),
             multi_team: false,
+            test_connection: "Disabled".into(),
+            version: "3.4.0".into(),
         };
         assert_eq!(config.auto_refresh().base(), None);
         config.auto_refresh_interval = 7;

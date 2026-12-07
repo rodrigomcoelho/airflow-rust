@@ -1,14 +1,98 @@
-"""Plugins/providers metadata for the native API (ADR-100).
+"""Plugins/providers/connections metadata for the native API (ADR-100).
 
-The lists are Python-defined (`plugins_manager`, `ProvidersManager`), so the API asks this child,
-which mirrors `routes/public/{plugins,providers}.py` and prints the response body.
+The lists are Python-defined (`plugins_manager`, `ProvidersManager`, provider hooks), so the API
+asks this child, which mirrors `routes/public/{plugins,providers}.py`,
+`routes/ui/connections.py` and `routes/public/connections.py` and prints the response body.
 """
 import json
+import os
 import sys
+
+
+def connection_test(body: dict) -> dict:
+    """Mirror `test_connection` in `routes/public/connections.py`."""
+    from airflow.configuration import conf
+
+    if conf.get("core", "test_connection", fallback="Disabled").lower().strip() != "enabled":
+        return {
+            "error": {
+                "status": 403,
+                "message": "Testing connections is disabled in Airflow configuration. "
+                "Contact your deployment admin to enable it.",
+            }
+        }
+
+    from airflow.api_fastapi.core_api.datamodels.connections import ConnectionBody
+    from airflow.api_fastapi.core_api.services.public.connections import update_orm_from_pydantic
+    from airflow.exceptions import AirflowNotFoundException
+    from airflow.models import Connection
+    from airflow.secrets.environment_variables import CONN_ENV_PREFIX
+    from airflow.utils.strings import get_random_string
+
+    mask = "***"
+
+    def normalized(value):
+        return None if value in (None, "", 0) else value
+
+    try:
+        test_body = ConnectionBody.model_validate(body)
+    except Exception as error:  # noqa: BLE001 - surface the same validation message to the UI
+        return {"error": {"status": 422, "message": str(error)}}
+
+    transient_conn_id = get_random_string()
+    conn_env_var = f"{CONN_ENV_PREFIX}{transient_conn_id.upper()}"
+    try:
+        try:
+            existing = Connection.get_connection_from_secrets(test_body.connection_id)
+        except AirflowNotFoundException:
+            existing = None
+        if existing is not None:
+            fields_set = test_body.model_fields_set
+            host_changed = "host" in fields_set and normalized(test_body.host) != normalized(
+                existing.host
+            )
+            port_changed = "port" in fields_set and normalized(test_body.port) != normalized(
+                existing.port
+            )
+            supplies_password = (
+                "password" in fields_set and bool(test_body.password) and test_body.password != mask
+            )
+            if (host_changed or port_changed) and not supplies_password:
+                return {
+                    "error": {
+                        "status": 400,
+                        "message": "The host or port to test differs from the stored connection. "
+                        "Include the credentials to test in the request body.",
+                    }
+                }
+
+        if existing is not None:
+            existing.conn_id = transient_conn_id
+            update_orm_from_pydantic(existing, test_body)
+            conn = existing
+        else:
+            data = test_body.model_dump(by_alias=True)
+            data["conn_id"] = transient_conn_id
+            conn = Connection(**data)
+
+        os.environ[conn_env_var] = conn.get_uri()
+        status, message = conn.test_connection()
+        return {"status": status, "message": message}
+    finally:
+        os.environ.pop(conn_env_var, None)
 
 
 def main() -> str:
     request = json.load(sys.stdin)
+
+    if request["mode"] == "hook_meta":
+        from airflow.api_fastapi.core_api.services.ui.connections import HookMetaService
+
+        return json.dumps([meta.model_dump(mode="json") for meta in HookMetaService.hook_meta_data()])
+
+    if request["mode"] == "connection_test":
+        return json.dumps(connection_test(request.get("body") or {}))
+
     from airflow.configuration import conf
 
     fallback = conf.getint("api", "fallback_page_limit")

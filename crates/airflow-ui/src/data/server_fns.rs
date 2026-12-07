@@ -24,8 +24,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use airflow_ui_api::dto::admin::{
-    PoolCollection, PoolResponse, VariableCollection, VariableResponse,
+    ConnectionCollection, ConnectionResponse, ConnectionTestResponse, PoolCollection, PoolResponse,
+    VariableCollection, VariableResponse,
 };
+use airflow_ui_kit::forms::ConnectionHookMetaData;
 
 use crate::data::config::UiConfig;
 use crate::shell::model::ShellData;
@@ -173,6 +175,61 @@ pub struct VariableBulkResult {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VariableBulkError {
+    pub error: String,
+    pub status_code: u16,
+}
+
+/// The connection form body (`Connections.tsx:60-71`), after the page converted the form's strings
+/// to the API shape (`useAddConnection.ts:55-75`, `useEditConnection.tsx:93-115`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionBody {
+    pub connection_id: String,
+    pub conn_type: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub login: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub schema: Option<String>,
+    #[serde(default)]
+    pub port: Option<i32>,
+    #[serde(default)]
+    pub extra: Option<String>,
+    #[serde(default)]
+    pub team_name: Option<String>,
+}
+
+/// An edit request: the body plus `useEditConnection`'s `update_mask`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionUpdateBody {
+    pub connection: ConnectionBody,
+    pub update_mask: Vec<String>,
+}
+
+/// The UI's bulk delete action shape (`useBulkDeleteConnections.tsx:56-60`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BulkDeleteBody {
+    pub connection_ids: Vec<String>,
+}
+
+/// `BulkResponse.delete` (`datamodels/common.py:339-355`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BulkDeleteResult {
+    #[serde(default)]
+    pub success: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<BulkDeleteError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BulkDeleteError {
     pub error: String,
     pub status_code: u16,
 }
@@ -607,6 +664,246 @@ fn bulk_on_non_existence(value: BulkOnNonExistence) -> airflow_api_core::admin::
         BulkOnNonExistence::Skip => airflow_api_core::admin::BulkOnNonExistence::Skip,
     }
 }
+/// `GET /api/v2/connections` equivalent: the rows the reference page renders.
+#[get("/ui/api/connections?query")]
+pub async fn connections(query: Option<String>) -> Result<ConnectionCollection, ServerFnError> {
+    auth::require("can_read", "Connections").await?;
+    let params = airflow_conn::ConnectionListParams::parse(query.as_deref().unwrap_or_default())
+        .map_err(pool_list_error)?;
+    let connections = airflow_api_core::admin::connections_page(&params)
+        .await
+        .map_err(api_error)?;
+    ui(connections)
+}
+
+/// `GET /ui/connections/hook_meta` (`routes/ui/connections.py:28-36`).
+#[get("/ui/api/connections/hook_meta")]
+pub async fn connection_hook_meta() -> Result<Vec<ConnectionHookMetaData>, ServerFnError> {
+    auth::require("can_read", "Connections").await?;
+    let raw = airflow_api_core::admin::hook_meta()
+        .await
+        .map_err(api_error)?;
+    serde_json::from_str(&raw).map_err(|_| server_error(500, "Internal Server Error"))
+}
+
+/// `POST /api/v2/connections` (`routes/public/connections.py:269-280`).
+#[post("/ui/api/connections")]
+pub async fn create_connection(body: ConnectionBody) -> Result<ConnectionResponse, ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_create", "Connections").await?;
+    let write = connection_write(&body)?;
+    if airflow_conn::connection_exists(&write.connection_id)
+        .await
+        .map_err(internal_error)?
+    {
+        return Err(server_error(
+            409,
+            format!(
+                "The Connection with connection_id: `{}` already exists",
+                write.connection_id
+            ),
+        ));
+    }
+    let connection = airflow_api_core::admin::create_connection(&write)
+        .await
+        .map_err(api_error)?;
+    ui(connection)
+}
+
+/// `PATCH /api/v2/connections/{connection_id}` (`routes/public/connections.py:300-334`).
+#[patch("/ui/api/connections?connection_id")]
+pub async fn update_connection(
+    connection_id: String,
+    body: ConnectionUpdateBody,
+) -> Result<ConnectionResponse, ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_edit", "Connections").await?;
+    reject_team(&body.connection.team_name)?;
+    if body.connection.connection_id != connection_id {
+        return Err(server_error(
+            400,
+            "The connection_id in the request body does not match the URL parameter",
+        ));
+    }
+    validate_connection_id(&connection_id)?;
+    if !airflow_conn::connection_exists(&connection_id)
+        .await
+        .map_err(internal_error)?
+    {
+        return Err(server_error(
+            404,
+            format!("The Connection with connection_id: `{connection_id}` was not found"),
+        ));
+    }
+    let update = connection_update(&body.connection, &body.update_mask)?;
+    let connection = airflow_api_core::admin::update_connection(&connection_id, &update)
+        .await
+        .map_err(api_error)?;
+    ui(connection)
+}
+
+/// `DELETE /api/v2/connections/{connection_id}` (`routes/public/connections.py:148-165`).
+#[delete("/ui/api/connections?connection_id")]
+pub async fn delete_connection(connection_id: String) -> Result<(), ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_delete", "Connections").await?;
+    match airflow_api_core::admin::delete_connection(&connection_id)
+        .await
+        .map_err(api_error)?
+    {
+        true => Ok(()),
+        false => Err(server_error(
+            404,
+            format!("The Connection with connection_id: `{connection_id}` was not found"),
+        )),
+    }
+}
+
+/// `PATCH /api/v2/connections` with the page's single bulk delete action.
+#[post("/ui/api/connections/bulk_delete")]
+pub async fn bulk_delete_connections(
+    body: BulkDeleteBody,
+) -> Result<BulkDeleteResult, ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_delete", "Connections").await?;
+    let result = airflow_api_core::admin::bulk_delete_connections(&body.connection_ids)
+        .await
+        .map_err(api_error)?;
+    Ok(BulkDeleteResult {
+        success: result.success,
+        errors: result
+            .errors
+            .into_iter()
+            .map(|error| BulkDeleteError {
+                error: error.error,
+                status_code: error.status_code,
+            })
+            .collect(),
+    })
+}
+
+/// `POST /api/v2/connections/test` (`routes/public/connections.py:337-435`).
+#[post("/ui/api/connections/test")]
+pub async fn test_connection(
+    body: ConnectionBody,
+) -> Result<ConnectionTestResponse, ServerFnError> {
+    auth::require_same_origin()?;
+    auth::require("can_create", "Connections").await?;
+    auth::require("can_read", "Connections").await?;
+    reject_team(&body.team_name)?;
+    validate_connection_id(&body.connection_id)?;
+    let extra = normalized_extra(body.extra.clone())?;
+    let request = serde_json::json!({
+        "connection_id": body.connection_id,
+        "conn_type": body.conn_type,
+        "description": body.description,
+        "host": body.host,
+        "login": body.login,
+        "password": body.password,
+        "schema": body.schema,
+        "port": body.port,
+        "extra": extra,
+    });
+    airflow_api_core::admin::test_connection(request)
+        .await
+        .map_err(|error| server_error(error.status, error.message))
+}
+
+/// The regression/word-character class of `ConnectionBody.connection_id`
+/// (`core_api/datamodels/connections.py:222`: `^[\w.-]+$`, max 200).
+#[cfg(feature = "server")]
+fn validate_connection_id(connection_id: &str) -> Result<(), ServerFnError> {
+    if connection_id.is_empty()
+        || connection_id.chars().count() > 200
+        || !connection_id
+            .chars()
+            .all(|character| character.is_alphanumeric() || matches!(character, '_' | '.' | '-'))
+    {
+        return Err(server_error(422, "Invalid connection_id"));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "server")]
+fn normalized_extra(extra: Option<String>) -> Result<Option<String>, ServerFnError> {
+    let Some(extra) = extra.filter(|value| !value.trim().is_empty()) else {
+        return Ok(None);
+    };
+    match serde_json::from_str::<serde_json::Value>(&extra) {
+        Ok(serde_json::Value::Object(object)) if object.is_empty() => Ok(None),
+        Ok(serde_json::Value::Object(_)) => Ok(Some(extra)),
+        _ => Err(server_error(
+            422,
+            "The `extra` field must be a valid JSON object (e.g., {'key': 'value'})",
+        )),
+    }
+}
+
+/// On edit, an emptied textarea clears `extra`; `{}` is the page's "unchanged" value like
+/// `useEditConnection.tsx:103` (`extra: "{}" ? undefined`).
+#[cfg(feature = "server")]
+fn update_extra(value: Option<String>) -> Result<Option<Option<String>>, ServerFnError> {
+    match value {
+        Some(text) if text.trim().is_empty() => Ok(Some(None)),
+        Some(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(serde_json::Value::Object(object)) if object.is_empty() => Ok(None),
+            Ok(serde_json::Value::Object(_)) => Ok(Some(Some(text))),
+            _ => Err(server_error(
+                422,
+                "The `extra` field must be a valid JSON object (e.g., {'key': 'value'})",
+            )),
+        },
+        None => Ok(None),
+    }
+}
+
+#[cfg(feature = "server")]
+fn connection_write(
+    body: &ConnectionBody,
+) -> Result<airflow_api_core::admin::ConnectionWrite, ServerFnError> {
+    reject_team(&body.team_name)?;
+    validate_connection_id(&body.connection_id)?;
+    Ok(airflow_api_core::admin::ConnectionWrite {
+        connection_id: body.connection_id.clone(),
+        conn_type: body.conn_type.clone(),
+        description: non_empty(&body.description),
+        host: non_empty(&body.host),
+        login: non_empty(&body.login),
+        password: non_empty(&body.password),
+        schema: non_empty(&body.schema),
+        port: body.port,
+        extra: normalized_extra(body.extra.clone())?,
+    })
+}
+
+#[cfg(feature = "server")]
+fn connection_update(
+    body: &ConnectionBody,
+    update_mask: &[String],
+) -> Result<airflow_api_core::admin::ConnectionUpdate, ServerFnError> {
+    let masked = |field: &str| update_mask.iter().any(|value| value == field);
+    Ok(airflow_api_core::admin::ConnectionUpdate {
+        conn_type: body.conn_type.clone(),
+        description: masked("description").then(|| non_empty(&body.description)),
+        host: masked("host").then(|| non_empty(&body.host)),
+        login: masked("login").then(|| non_empty(&body.login)),
+        password: masked("password")
+            .then(|| non_empty(&body.password))
+            .flatten(),
+        schema: masked("schema").then(|| non_empty(&body.schema)),
+        port: masked("port").then_some(body.port),
+        extra: if masked("extra") {
+            update_extra(body.extra.clone())?
+        } else {
+            None
+        },
+    })
+}
+
+#[cfg(feature = "server")]
+fn non_empty(value: &Option<String>) -> Option<String> {
+    value.clone().filter(|value| !value.is_empty())
+}
 
 /// The domain `PoolResponse` and the UI DTO are byte-identical (proved by
 /// `airflow-api-core`'s round-trip test). Going through `serde_json` keeps one serializer instead
@@ -914,6 +1211,155 @@ mod tests {
         assert!(serde_json::from_str::<PoolBody>(body).is_err());
         let body = r#"{"key":"k","value":"v"}"#;
         assert!(serde_json::from_str::<VariableBody>(body).is_ok());
+        let body = r#"{"connection_id":"c","conn_type":"http","unknown":1}"#;
+        assert!(serde_json::from_str::<ConnectionBody>(body).is_err());
+    }
+
+    #[test]
+    fn connection_ids_match_the_upstream_pattern() {
+        assert!(validate_connection_id("http_default").is_ok());
+        assert!(validate_connection_id("team.conn-1").is_ok());
+        assert!(validate_connection_id("").is_err());
+        assert!(validate_connection_id("bad id").is_err());
+        assert!(validate_connection_id("bad/id").is_err());
+        assert!(validate_connection_id(&"a".repeat(201)).is_err());
+    }
+
+    #[test]
+    fn extra_objects_are_normalized_and_validated() {
+        assert_eq!(normalized_extra(None).unwrap(), None);
+        assert_eq!(normalized_extra(Some("  ".into())).unwrap(), None);
+        assert_eq!(normalized_extra(Some("{}".into())).unwrap(), None);
+        assert_eq!(
+            normalized_extra(Some(r#"{"a": 1}"#.into())).unwrap(),
+            Some(r#"{"a": 1}"#.to_string())
+        );
+        assert!(normalized_extra(Some("[]".into())).is_err());
+        assert!(normalized_extra(Some("nope".into())).is_err());
+
+        assert_eq!(update_extra(Some("  ".into())).unwrap(), Some(None));
+        assert_eq!(update_extra(Some("{}".into())).unwrap(), None);
+        assert_eq!(
+            update_extra(Some(r#"{"a": 1}"#.into())).unwrap(),
+            Some(Some(r#"{"a": 1}"#.to_string()))
+        );
+    }
+
+    #[test]
+    fn connection_updates_only_touch_masked_fields() {
+        let body = ConnectionBody {
+            connection_id: "c".into(),
+            conn_type: "http".into(),
+            description: Some("d".into()),
+            host: Some("h".into()),
+            login: None,
+            password: Some("***".into()),
+            schema: None,
+            port: Some(0),
+            extra: Some(r#"{"a": 1}"#.into()),
+            team_name: None,
+        };
+        let update = connection_update(&body, &["host".to_string(), "password".to_string()])
+            .expect("valid update");
+        assert_eq!(update.host, Some(Some("h".into())));
+        assert_eq!(update.password.as_deref(), Some("***"));
+        assert_eq!(update.description, None);
+        assert_eq!(update.port, None);
+        assert_eq!(update.extra, None);
+
+        let mut blank = body.clone();
+        blank.description = None;
+        let cleared = connection_update(&blank, &["description".to_string()]).unwrap();
+        assert_eq!(cleared.description, Some(None));
+    }
+
+    #[tokio::test]
+    async fn connection_routes_require_authentication_before_database_work() {
+        let parts = Request::builder()
+            .uri("/ui/api/connections")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let error = FullstackContext::new(parts)
+            .scope(unauthorized(connections(None)))
+            .await;
+        match error {
+            ServerFnError::ServerError { code, .. } => assert_eq!(code, 401),
+            other => panic!("expected a 401, got {other:?}"),
+        }
+
+        let parts = Request::builder()
+            .uri("/ui/api/connections/hook_meta")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let error = FullstackContext::new(parts)
+            .scope(unauthorized(connection_hook_meta()))
+            .await;
+        match error {
+            ServerFnError::ServerError { code, .. } => assert_eq!(code, 401),
+            other => panic!("expected a 401, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn cross_site_connection_writes_are_rejected_before_auth() {
+        let body = || ConnectionBody {
+            connection_id: "c".into(),
+            conn_type: "http".into(),
+            ..ConnectionBody::default()
+        };
+        let parts = cross_site_request("POST");
+        let error = FullstackContext::new(parts)
+            .scope(create_connection(body()))
+            .await
+            .expect_err("cross-site create");
+        assert_forbidden(error);
+
+        let parts = cross_site_request("PATCH");
+        let error = FullstackContext::new(parts)
+            .scope(update_connection(
+                "c".into(),
+                ConnectionUpdateBody {
+                    connection: body(),
+                    update_mask: Vec::new(),
+                },
+            ))
+            .await
+            .expect_err("cross-site update");
+        assert_forbidden(error);
+
+        let parts = cross_site_request("DELETE");
+        let error = FullstackContext::new(parts)
+            .scope(delete_connection("c".into()))
+            .await
+            .expect_err("cross-site delete");
+        assert_forbidden(error);
+
+        let parts = cross_site_request("POST");
+        let error = FullstackContext::new(parts)
+            .scope(bulk_delete_connections(BulkDeleteBody {
+                connection_ids: vec!["c".into()],
+            }))
+            .await
+            .expect_err("cross-site bulk delete");
+        assert_forbidden(error);
+
+        let parts = cross_site_request("POST");
+        let error = FullstackContext::new(parts)
+            .scope(test_connection(body()))
+            .await
+            .expect_err("cross-site test");
+        assert_forbidden(error);
+    }
+
+    fn assert_forbidden(error: ServerFnError) {
+        match error {
+            ServerFnError::ServerError { code, .. } => assert_eq!(code, 403),
+            other => panic!("expected a 403, got {other:?}"),
+        }
     }
 
     #[test]

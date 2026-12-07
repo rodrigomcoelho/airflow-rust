@@ -370,6 +370,7 @@ fn column_menu_mounts_its_items_only_when_open() {
         }
     });
 
+    // The React `Menu.Content` is not mounted closed; the trigger is an icon button.
     assert!(
         html.contains(r#"aria-label="Filter table columns""#),
         "{html}"
@@ -381,6 +382,12 @@ fn column_menu_mounts_its_items_only_when_open() {
         "{html}"
     );
     assert!(!html.contains(r#"data-testid="column-toggle-state""#));
+    assert!(html.contains(r#"aria-haspopup="true""#), "{html}");
+    assert!(
+        !html.contains(r#"aria-label="Filter table columns owner""#),
+        "{html}"
+    );
+    assert!(!html.contains("airflow-menu-content"), "{html}");
 }
 
 #[test]
