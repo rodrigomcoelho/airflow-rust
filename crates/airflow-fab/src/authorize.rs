@@ -108,6 +108,28 @@ impl Permissions {
             action == "can_read" && resource.starts_with("DAG:")
         })
     }
+
+    /// Whether the user may use a Dag list at all: the global read or any per-Dag grant
+    /// (`_is_authorized_list_dags`, `fab_auth_manager.py:134-137`).
+    pub fn can_read_any_dag(&self) -> bool {
+        self.has("can_read", "DAGs") || self.has_read_on_any_dag()
+    }
+
+    /// `readable_dags`: `None` when the global read makes every Dag readable, otherwise the
+    /// concrete `DAG:<id>` grants the list may show.
+    pub fn readable_dags(&self) -> Option<HashSet<String>> {
+        if self.has("can_read", "DAGs") {
+            return None;
+        }
+        Some(
+            self.allowed
+                .iter()
+                .filter(|(action, _)| action == "can_read")
+                .filter_map(|(_, resource)| resource.strip_prefix("DAG:"))
+                .map(str::to_string)
+                .collect(),
+        )
+    }
 }
 
 /// `is_authorized_dag` (`:456-514`).

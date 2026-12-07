@@ -142,8 +142,8 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 |---|---|---|---|---|
 | RT-01 | `/`, `/home` (Dashboard) | FND-05, FND-08, FND-15, FND-18 | XL | open |
 | RT-02 | `/dags` (DagsList) | FND-05, FND-06, FND-07, FND-08, FND-18 | XL | **done** (2026-12-07; SSR + hydration + BFF + CSRF; `harness/ui-parity` RT-02 owned) |
-| RT-03 | `/dag_runs` (DagRuns global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | open |
-| RT-04 | `/task_instances` (TaskInstances global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | open |
+| RT-03 | `/dag_runs` (DagRuns global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | **done** (SSR + hydration; native BFF cursors/filters; bulk clear/mark/delete; parity harness RT-03) |
+| RT-04 | `/task_instances` (TaskInstances global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | **done** (SSR + hydration; native BFF cursors/filters; bulk clear/mark/delete; parity harness RT-04) |
 | RT-05 | `/dags/:dagId` (shell/header) | FND-09, FND-08, FND-18 | M | **partial** (`airflow-ui::pages::dag`: header card (schedule/latest+next run/active runs/owners/tags/version), Dag docs markdown modal, tab strip; SSR + hydration; actions (favorite/reparse/delete/deadline/needs-review/plugins) left to the Dag actions units; detail-family ownership and the parity gate wait for the rest of the family tabs) |
 | RT-06 | `/dags/:dagId` (Overview) | RT-05, FND-10, FND-15 | L | **partial** (time range, failed-task/failed-run trend buttons, run duration + slowest-task charts, created asset events; `DagDeadlines` and `FailedLogs` stand in as named omissions; SSR + tests) |
 | RT-07 | `/dags/:dagId/tasks` | RT-05, FND-06, FND-07 | M | **partial** (task table with the reference columns + URL-backed search/operator/trigger-rule/retries/mapped filters; SSR + filter tests) |
