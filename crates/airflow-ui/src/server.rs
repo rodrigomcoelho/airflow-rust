@@ -241,7 +241,6 @@ mod tests {
         for (path, title) in [
             ("/home", "Dashboard"),
             ("/dags", "DAGs"),
-            ("/dags/canary", "DAG overview"),
             ("/dags/canary/runs/manual__1", "Task instances"),
             ("/dags/canary/runs/manual__1/tasks/consume/logs", "Logs"),
             (
@@ -260,6 +259,37 @@ mod tests {
                 "{path}: {content_type}"
             );
             assert!(body.contains(title), "{path} must render {title:?}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ssr_renders_the_dag_page_tabs_with_the_header_and_tab_strip() {
+        for (path, marker) in [
+            ("/dags/canary", r#"class="dag-overview""#),
+            ("/dags/canary/tasks", r#"class="dag-tasks""#),
+            ("/dags/canary/details", r#"data-testid="detail-outlet""#),
+        ] {
+            let (status, content_type, body) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(
+                content_type.starts_with("text/html"),
+                "{path}: {content_type}"
+            );
+            assert!(
+                body.contains(r#"data-testid="header-card""#),
+                "{path} header: {body}"
+            );
+            assert!(
+                body.contains(r#"href="/dags/canary/tasks""#),
+                "{path} tab strip: {body}"
+            );
+            assert!(
+                body.contains(r#"data-testid="detail-tabs""#),
+                "{path} tabs: {body}"
+            );
+            assert!(body.contains(marker), "{path} outlet: {body}");
+            // Without a token every data server function answers 401; the page still renders.
+            assert!(body.contains("401"), "{path}: {body}");
         }
     }
 
@@ -336,6 +366,55 @@ mod tests {
         );
         // Without a token both server functions answer 401; the page still renders its shell.
         assert!(body.contains("401"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_path_server_function_reaches_its_permission_check() {
+        // A path-parameter server function must reach the handler (401 without a token), never
+        // fail path extraction: the front door's `is_server_fn` matcher and the macro's extractor
+        // have to agree on the route shape.
+        let response = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/ui/api/grid/runs/canary?query=limit%3D1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("server function");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("Wrong number of path arguments"),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_query_string_server_function_parses_its_named_query() {
+        // A `?query` parameter is a named field, not the raw catch-all: a catch-all (`?:query`)
+        // asks `serde_qs` for a primitive, which it cannot deserialize.
+        let response = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/ui/api/detail/dag/canary/task_instances?query=limit%3D1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("server function");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("cannot deserialize primitive"),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
 
     #[tokio::test]

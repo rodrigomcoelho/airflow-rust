@@ -9,6 +9,7 @@ use crate::Route;
 
 pub(crate) mod admin_readonly;
 pub(crate) mod connections;
+pub(crate) mod dag;
 pub(crate) mod pools;
 
 #[component]
@@ -69,8 +70,15 @@ pub(crate) fn PagePlugin(page: String, rest: Vec<String>) -> Element {
 
 #[component]
 pub(crate) fn PageDag(dag_id: String) -> Element {
-    let _ = dag_id;
-    rsx! { Placeholder {} }
+    let route = use_route::<Route>();
+    // RT-05/06/07/11 own the shell, Overview, Tasks and Details tabs; the other tabs of the Dag
+    // family keep the placeholder until their units land.
+    match route {
+        Route::DagOverview { .. } => rsx! { dag::DagPage { dag_id, tab: dag::DagTab::Overview } },
+        Route::DagTasks { .. } => rsx! { dag::DagPage { dag_id, tab: dag::DagTab::Tasks } },
+        Route::DagDetails { .. } => rsx! { dag::DagPage { dag_id, tab: dag::DagTab::Details } },
+        _ => rsx! { Placeholder {} },
+    }
 }
 
 #[component]

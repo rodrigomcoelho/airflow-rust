@@ -17,7 +17,7 @@ use dioxus::prelude::*;
 use airflow_ui_api::dto::grid::{GridNode, GridRun};
 
 /// `GET /ui/grid/runs/{dag_id}` (`GridService.getGridRuns`).
-#[get("/ui/api/grid/runs/{dag_id}?:query")]
+#[get("/ui/api/grid/runs/{dag_id}?query")]
 pub async fn grid_runs(dag_id: String, query: String) -> Result<Vec<GridRun>, ServerFnError> {
     crate::data::auth::require("can_read", "DAGs").await?;
     let parsed = airflow_api_core::ui::grid::GridQuery::parse(&query).map_err(api_error)?;
@@ -28,7 +28,7 @@ pub async fn grid_runs(dag_id: String, query: String) -> Result<Vec<GridRun>, Se
 }
 
 /// `GET /ui/grid/structure/{dag_id}` (`GridService.getDagStructure`).
-#[get("/ui/api/grid/structure/{dag_id}?:query")]
+#[get("/ui/api/grid/structure/{dag_id}?query")]
 pub async fn grid_structure(dag_id: String, query: String) -> Result<Vec<GridNode>, ServerFnError> {
     crate::data::auth::require("can_read", "DAGs").await?;
     let parsed = airflow_api_core::ui::grid::GridQuery::parse(&query).map_err(api_error)?;

@@ -546,7 +546,7 @@ async fn run_versions(
         join dag_version v on v.id = ti.dag_version_id
         join dag d on d.dag_id = v.dag_id
         where ti.dag_id = $1 and ti.run_id = any($2) and dr.bundle_version is null
-        order by ti.run_id, v.id
+        order by ti.run_id, v.id::text
         "#,
     )
     .bind(dag_id)

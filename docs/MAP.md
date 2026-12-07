@@ -144,13 +144,13 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-02 | `/dags` (DagsList) | FND-05, FND-06, FND-07, FND-08, FND-18 | XL | open |
 | RT-03 | `/dag_runs` (DagRuns global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | open |
 | RT-04 | `/task_instances` (TaskInstances global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | open |
-| RT-05 | `/dags/:dagId` (shell/header) | FND-09, FND-08, FND-18 | M | open |
-| RT-06 | `/dags/:dagId` (Overview) | RT-05, FND-10, FND-15 | L | open |
-| RT-07 | `/dags/:dagId/tasks` | RT-05, FND-06, FND-07 | M | open |
+| RT-05 | `/dags/:dagId` (shell/header) | FND-09, FND-08, FND-18 | M | **partial** (`airflow-ui::pages::dag`: header card (schedule/latest+next run/active runs/owners/tags/version), Dag docs markdown modal, tab strip; SSR + hydration; actions (favorite/reparse/delete/deadline/needs-review/plugins) left to the Dag actions units; `/dags` ownership and the parity gate wait for the rest of the family tabs) |
+| RT-06 | `/dags/:dagId` (Overview) | RT-05, FND-10, FND-15 | L | **partial** (time range, failed-task/failed-run trend buttons, run duration + slowest-task charts, created asset events; `DagDeadlines` and `FailedLogs` stand in as named omissions; SSR + tests) |
+| RT-07 | `/dags/:dagId/tasks` | RT-05, FND-06, FND-07 | M | **partial** (task table with the reference columns + URL-backed search/operator/trigger-rule/retries/mapped filters; SSR + filter tests) |
 | RT-08 | `/dags/:dagId/calendar` | RT-05 | XL | open |
 | RT-09 | `/dags/:dagId/backfills`, `.../backfills/:backfillId` | RT-05, FND-06, FND-07 | M | open |
 | RT-10 | `/dags/:dagId/code`, `/dags/:dagId/versions` | RT-05, FND-14 | L | open |
-| RT-11 | `/dags/:dagId/details` | RT-05, FND-08 | S | open |
+| RT-11 | `/dags/:dagId/details` | RT-05, FND-08 | S | **partial** (details table with the reference rows/testids; JSON fields render expanded with a copy button; SSR + tests) |
 | RT-12 | `/dags/:dagId/runs/:runId` + `details`, `asset_events`, `callbacks` | FND-09, FND-06, FND-08 | L | open |
 | RT-13 | `/dags/:dagId/runs/:runId/tasks/:taskId` (shell/header) | FND-09, FND-08, FND-18 | M | open |
 | RT-14 | `.../tasks/:taskId/logs` | RT-13, FND-13 | XL | open |
