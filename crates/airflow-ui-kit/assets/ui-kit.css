@@ -173,12 +173,12 @@
 }
 
 .airflow-button--outline {
-  border-color: var(--cp-border, var(--cp-muted));
-  color: var(--cp-fg);
+  border-color: var(--cp-border, var(--chakra-colors-gray-border));
+  color: var(--cp-fg, var(--chakra-colors-gray-fg));
 }
 
 .airflow-button--outline:hover:not(:disabled) {
-  background: var(--cp-subtle);
+  background: var(--cp-subtle, var(--chakra-colors-gray-subtle));
 }
 
 .airflow-button--ghost {
