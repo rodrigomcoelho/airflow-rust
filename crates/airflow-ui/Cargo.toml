@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 airflow-ui-i18n = { path = "../airflow-ui-i18n" }
 airflow-ui-kit = { path = "../airflow-ui-kit" }
+airflow-ui-widgets = { path = "../airflow-ui-widgets" }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
 dioxus = { workspace = true }
