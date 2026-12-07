@@ -156,6 +156,23 @@ def main() -> str:
         page = valid[offset_value : offset_value + limit_value]
         return PluginCollectionResponse(plugins=page, total_entries=len(valid)).model_dump_json()
 
+    if request["mode"] == "plugins/importErrors":
+        from airflow import plugins_manager
+        from airflow.api_fastapi.core_api.datamodels.plugins import (
+            PluginImportErrorCollectionResponse,
+        )
+
+        import_errors = plugins_manager.get_import_errors()
+        return PluginImportErrorCollectionResponse.model_validate(
+            {
+                "import_errors": [
+                    {"source": source, "error": error}
+                    for source, error in import_errors.items()
+                ],
+                "total_entries": len(import_errors),
+            }
+        ).model_dump_json()
+
     from airflow.api_fastapi.core_api.datamodels.providers import ProviderCollectionResponse
     from airflow.api_fastapi.core_api.services.public.providers import _provider_mapper
     from airflow.providers_manager import ProvidersManager

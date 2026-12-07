@@ -45,6 +45,7 @@ units![
     connections,
     dag,
     dags,
+    dashboard,
     pools,
     runs,
     variables,

@@ -4,6 +4,7 @@
 
 pub mod assets;
 pub mod dags;
+pub mod dashboard;
 pub mod deadlines;
 pub mod detail;
 pub mod events;

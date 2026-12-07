@@ -47,6 +47,7 @@
 
 pub mod client;
 pub mod config;
+pub mod dashboard;
 pub mod detail;
 pub mod error;
 pub mod example;

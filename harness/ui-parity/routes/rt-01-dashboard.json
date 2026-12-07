@@ -1,0 +1,9 @@
+[
+  {
+    "id": "RT-01",
+    "path": "/home",
+    "ready": "[data-testid=\"stats-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]

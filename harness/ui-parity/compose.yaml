@@ -32,6 +32,10 @@ x-airflow: &airflow
     # the default is off and the React page would answer 403, which the parity runner counts as an
     # HTTP problem. Sensitive values stay masked by the API.
     AIRFLOW__API__EXPOSE_CONFIG: "true"
+    # Pin SSR relative times/dates to the fixture clock Playwright freezes in the browser. It is
+    # set on both services because `/configs` lists `AIRFLOW__*` variables: the row must exist in
+    # the React and Rust tables alike.
+    AIRFLOW__RUST_UI__FIXED_NOW: "2026-01-15T12:00:00Z"
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
     AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
     AIRFLOW_CONFIG: /opt/airflow/config/airflow.cfg

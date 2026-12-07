@@ -140,7 +140,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 
 | id | rotas (página) | depends_on | size | estado |
 |---|---|---|---|---|
-| RT-01 | `/`, `/home` (Dashboard) | FND-05, FND-08, FND-15, FND-18 | XL | open |
+| RT-01 | `/`, `/home` (Dashboard) | FND-05, FND-08, FND-15, FND-18 | XL | **done** (SSR + hydration + stats/health/pools/deadlines/history + plugin slot; `harness/ui-parity` RT-01 owned) |
 | RT-02 | `/dags` (DagsList) | FND-05, FND-06, FND-07, FND-08, FND-18 | XL | **done** (2026-12-07; SSR + hydration + BFF + CSRF; `harness/ui-parity` RT-02 owned) |
 | RT-03 | `/dag_runs` (DagRuns global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | **done** (SSR + hydration; native BFF cursors/filters; bulk clear/mark/delete; parity harness RT-03) |
 | RT-04 | `/task_instances` (TaskInstances global) | FND-05, FND-06, FND-07, FND-08, FND-18 | L | **done** (SSR + hydration; native BFF cursors/filters; bulk clear/mark/delete; parity harness RT-04) |
