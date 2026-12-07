@@ -5,8 +5,9 @@
 //! crates; this module owns their data fetching, the view switch and the panel chrome.
 //!
 //! SSR timing follows ADR-119: the grid loads only in the wasm build (its first fetch is disabled
-//! on the server), while the graph renders when a structure is passed in. The gallery and the
-//! SSR tests build a static grid instead of going through the network.
+//! on the server). The graph structure is awaited by SSR when the graph is the initial view and
+//! fetched by the client on a later switch; its task-instance states always load after hydration.
+//! The gallery and the SSR tests build a static grid instead of going through the network.
 //!
 //! Gantt: the FND-12 timeline is mounted from the Grid structure and the per-task summary span;
 //! the task summary has no per-try timestamps, so scheduled/queued and multiple-try segments are a
@@ -27,7 +28,7 @@ use airflow_ui_widgets::gantt::{
     GanttTry,
 };
 use airflow_ui_widgets::graph::{
-    Direction, GRAPH_CSS, GraphStructure, GraphView, LayoutOptions, compute_layout,
+    Direction, GRAPH_CSS, GraphStructure, GraphView, LayoutOptions, NodeState, layout_cached,
 };
 use airflow_ui_widgets::grid::{
     GRID_CSS, Grid, GridNavigation, GridSelection, VersionIndicatorMode, compute_pagination_state,
@@ -102,7 +103,6 @@ pub fn DetailMainPanel(
     search_params: String,
     version: VersionIndicatorMode,
     #[props(default)] open_group_ids: Vec<String>,
-    #[props(default)] graph: Option<GraphStructure>,
     #[props(default)] all_dependencies: bool,
     #[props(default)] direction: Direction,
     language: String,
@@ -154,6 +154,65 @@ pub fn DetailMainPanel(
     )?;
     let structure_nodes = structure.data.clone().unwrap_or_default();
     let groups = grid_group_ids(&structure_nodes);
+
+    // The Graph view reads the same structure endpoint the React UI does, filtered by the
+    // task-stream popover (`root`/`upstream`/`downstream`/`depth`). The first key is awaited by
+    // SSR only when the graph is the initial view; a later switch fetches on the client.
+    let graph_query = graph_structure_query(&filters);
+    let graph_key = crate::data::graph::structure_key(&dag_id, &graph_query);
+    let graph_query_for_fetch = graph_query.clone();
+    let graph_dag_id = dag_id.clone();
+    let graph_structure = use_query(
+        graph_key,
+        move || {
+            let dag_id = graph_dag_id.clone();
+            let query = graph_query_for_fetch.clone();
+            async move {
+                crate::data::graph::structure_data(dag_id, query)
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        QueryOptions {
+            placeholder_data: true,
+            enabled: view == DagView::Graph,
+            ..QueryOptions::default()
+        },
+    )?;
+    // Task-instance state is merged after layout (`Graph.tsx:142-155`), so it never invalidates
+    // the server-side ELK result.
+    let summaries_run = run_id.clone().unwrap_or_default();
+    let summaries_query = use_query(
+        detail::grid_summaries_key(&dag_id, &summaries_run),
+        {
+            let dag_id = dag_id.clone();
+            let run_id = summaries_run.clone();
+            move || {
+                let dag_id = dag_id.clone();
+                let run_id = run_id.clone();
+                async move {
+                    detail::grid_summaries(dag_id, run_id)
+                        .await
+                        .map_err(QueryError::from_server_fn)
+                }
+            }
+        },
+        QueryOptions {
+            enabled: CLIENT && run_id.is_some(),
+            ..QueryOptions::default()
+        },
+    )?;
+    let graph_states = summaries_query
+        .data
+        .as_ref()
+        .and_then(|summaries| {
+            summaries
+                .iter()
+                .find(|summary| Some(summary.run_id.as_str()) == run_id.as_deref())
+        })
+        .map(|summary| NodeState::by_task_id(&summary.task_instances))
+        .unwrap_or_default();
+
     let mode = navigation_mode(run_id.as_deref(), task_id.as_deref());
     rsx! {
         style { dangerous_inner_html: "{GRID_CSS}\n{GRAPH_CSS}\n{GANTT_CSS}" }
@@ -326,7 +385,8 @@ pub fn DetailMainPanel(
                 match view {
                     DagView::Graph => rsx! {
                         GraphPanel {
-                            structure: graph,
+                            structure: graph_structure.data.clone(),
+                            states: graph_states.clone(),
                             direction,
                             open_group_ids: open_group_ids.clone(),
                             selected_task_id: task_id.clone(),
@@ -1123,12 +1183,13 @@ fn GanttPanel(
     }
 }
 
-/// The graph panel. The structure arrives as a prop because the native `/ui/structure` endpoint is
-/// FND-11 work; until it lands, Wave 2 pages pass the structure they already fetch, and the gallery
-/// passes a fixture. Layout runs through the same `compute_layout` the server uses.
+/// The graph panel. The structure comes from `/ui/api/graph/structure`, the native port of
+/// `/ui/structure/structure_data`; layout runs through the same `compute_layout` the server uses.
+/// Task-instance states are merged into the renderer after layout.
 #[component]
 fn GraphPanel(
     #[props(default)] structure: Option<GraphStructure>,
+    #[props(default)] states: BTreeMap<String, NodeState>,
     #[props(default)] direction: Direction,
     #[props(default)] open_group_ids: Vec<String>,
     #[props(default)] selected_task_id: Option<String>,
@@ -1147,12 +1208,12 @@ fn GraphPanel(
         open_group_ids: open_group_ids.clone(),
         dag_version: None,
     };
-    let layout = compute_layout(&structure, &options);
-    let Ok(layout) = layout else {
+    let Ok(layout) = layout_cached(&structure, &options) else {
         return rsx! {
             div { class: "detail-empty", "data-testid": "graph-empty", "{no_data}" }
         };
     };
+    let layout = (*layout).clone();
     let selected = selected_task_id.or(selected_group_id);
     let layout_for_click = layout.clone();
     let on_toggle = move |id: String| {
@@ -1172,6 +1233,7 @@ fn GraphPanel(
         div { class: "detail-graph", "data-testid": "detail-graph",
             GraphView {
                 layout,
+                states,
                 selected_node_id: selected,
                 on_select: Some(EventHandler::new(on_node)),
                 on_toggle_group: Some(EventHandler::new(on_toggle)),
@@ -1196,6 +1258,27 @@ fn grid_structure_query(filters: &DetailFilters, limit: usize) -> String {
         ("order_by".to_string(), "-run_after".to_string()),
     ];
     pairs.extend(filters.structure_pairs());
+    encode(&pairs)
+}
+
+/// The Graph view's `structure_data` filters: the task-stream root and its upstream/downstream
+/// walk (`useGraphSearchParams.ts`), not the grid's run/filter keys.
+fn graph_structure_query(filters: &DetailFilters) -> String {
+    let mut pairs = Vec::new();
+    if filters.upstream || filters.downstream {
+        if let Some(root) = &filters.root {
+            pairs.push(("root".to_string(), root.clone()));
+        }
+        if filters.upstream {
+            pairs.push(("include_upstream".to_string(), "true".to_string()));
+        }
+        if filters.downstream {
+            pairs.push(("include_downstream".to_string(), "true".to_string()));
+        }
+        if let Some(depth) = &filters.depth {
+            pairs.push(("depth".to_string(), depth.clone()));
+        }
+    }
     encode(&pairs)
 }
 
@@ -1292,6 +1375,31 @@ mod tests {
         assert!(query.contains("upstream=true"));
         assert!(query.contains("root=extract"));
         assert!(query.contains("depth=2"));
+    }
+
+    #[test]
+    fn graph_structure_queries_keep_only_the_task_stream() {
+        let filters = DetailFilters {
+            state: Some("success".into()),
+            run_after_lte: Some("2026-01-01T00:00:00Z".into()),
+            root: Some("extract".into()),
+            upstream: true,
+            depth: Some("2".into()),
+            ..Default::default()
+        };
+        let query = graph_structure_query(&filters);
+        assert!(query.contains("root=extract"));
+        assert!(query.contains("include_upstream=true"));
+        assert!(query.contains("depth=2"));
+        assert!(!query.contains("include_downstream"));
+        assert!(!query.contains("state="));
+        assert!(!query.contains("run_after_lte"));
+
+        let inactive = DetailFilters {
+            root: Some("extract".into()),
+            ..Default::default()
+        };
+        assert!(graph_structure_query(&inactive).is_empty());
     }
 
     #[test]

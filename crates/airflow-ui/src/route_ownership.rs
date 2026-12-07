@@ -6,11 +6,9 @@
 //! the four read-only admin pages `/configs`, `/plugins`, `/providers` and `/jobs` (RT-27) are
 //! owned; every other URL keeps the React SPA.
 //!
-//! Prefixes are segment-based: `/dags` owns `/dags` and `/dags/<anything>`, never `/dagsx`.
-//!
-//! [`OWNED_PATHS`] holds single pages whose children are separate units: the assets list (RT-22)
-//! is owned while the asset detail (RT-23) still falls back to React, so `/assets/<id>` must not
-//! inherit the list's ownership.
+//! Prefixes are segment-based: `/pools` owns `/pools` and `/pools/<anything>`, never `/poolsx`.
+//! An exact route (`/assets`, `/dags`) owns that URL only, because its children are a different
+//! unit (RT-23, RT-05+) and must keep falling back to React.
 
 /// URL prefixes owned by the Dioxus UI.
 pub const OWNED_PREFIXES: &[&str] = &[
@@ -21,9 +19,9 @@ pub const OWNED_PREFIXES: &[&str] = &[
     "/providers",
     "/jobs",
 ];
-
-/// Exact paths owned without owning their children (`/assets/<id>` is RT-23).
-pub const OWNED_PATHS: &[&str] = &["/assets"];
+/// Single URLs owned without their children (`/assets` is the list, `/assets/:id` is RT-23;
+/// `/dags` is the list, `/dags/:id` is RT-05+).
+pub const OWNED_ROUTES: &[&str] = &["/assets", "/dags"];
 
 /// Whether `path` belongs to one of `prefixes`, matching whole path segments only.
 ///
@@ -44,7 +42,7 @@ pub fn owned_by(prefixes: &[&str], path: &str) -> bool {
 /// Whether the current manifest owns `path`.
 pub fn owned(path: &str) -> bool {
     let path = path.trim_end_matches('/');
-    OWNED_PATHS.contains(&path) || owned_by(OWNED_PREFIXES, path)
+    OWNED_ROUTES.contains(&path) || owned_by(OWNED_PREFIXES, path)
 }
 
 #[cfg(test)]
@@ -60,6 +58,7 @@ mod tests {
             "/plugins",
             "/providers",
             "/jobs",
+            "/dags",
         ] {
             assert!(owned(path), "{path}");
             assert!(owned(&format!("{path}/")), "{path}/");
@@ -69,6 +68,7 @@ mod tests {
         assert!(!owned("/"));
         assert!(!owned("/home"));
         assert!(!owned("/dags/canary"));
+        assert!(!owned("/dags/canary/runs/1"));
         assert!(!owned("/variables"));
         assert!(!owned("/poolsx"));
         // `/pluginsv2` is the legacy FAB-proxy prefix, not the Plugins page.

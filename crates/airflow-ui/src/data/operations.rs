@@ -10,6 +10,10 @@ pub const ASSET_LIST: &str = "AssetServiceGetAssetsUi";
 pub const CONFIG: &str = "ConfigServiceGetConfigs";
 pub const CONNECTION_LIST: &str = "ConnectionServiceGetConnections";
 pub const CONNECTION_HOOK_META: &str = "ConnectionServiceHookMetaData";
+pub const DAG_LIST: &str = "DagServiceGetDagsUi";
+pub const DAG_FOLDERS: &str = "DagServiceGetDagFolders";
+pub const DAG_RUN_STATE_COUNTS: &str = "DagServiceGetDagRunStateCountsUi";
+pub const DAG_RECENT_TASK_STATE_COUNTS: &str = "DagServiceGetRecentTaskInstanceStateCountsUi";
 pub const POOL_LIST: &str = "PoolServiceGetPools";
 pub const VARIABLE_LIST: &str = "VariableServiceGetVariables";
 

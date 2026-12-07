@@ -9,12 +9,14 @@
 //! TODO(FND-03 i18n): the English control labels and `Task Group` / `N Tasks`
 //! strings are local stand-ins for `components:graph.*`; switch them to the
 //! i18n resolver when the detail shell provides the locale context.
-//! TODO(FND-09/FND-10): task-instance state, the segmented child-state bar and
-//! the task-instance tooltip are merged after layout upstream; this renderer
-//! draws the structure-only neutral state bar until the detail shell passes
-//! those summaries in.
+//!
+//! Task-instance state is merged after layout, like `Graph.tsx:142-155`: the
+//! caller passes [`super::states::NodeState`] by node id, which colors the card
+//! border and the minimap and draws the `StateBadge`/`SegmentedStateBar` rows.
+//! The upstream task-instance tooltip is not ported (SVG `<title>` carries the
+//! group tooltip instead).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
@@ -24,6 +26,7 @@ use super::colors::{
     readable_text_for_fill, subtitle, truncate,
 };
 use super::selection::gate_path_edge_ids;
+use super::states::{NodeState, state_color};
 use super::types::{
     AssetConditionType, EdgeLabel, GraphLayout, LayoutEdge, LayoutNode, NodeType, Point,
 };
@@ -63,6 +66,9 @@ pub struct GraphViewProps {
     /// Render the zoom/fit controls.
     #[props(default = true)]
     pub show_controls: bool,
+    /// Task-instance state by node id for the selected Dag run; merged after layout.
+    #[props(default)]
+    pub states: BTreeMap<String, NodeState>,
 }
 
 /// The interactive graph surface: SVG canvas, controls and minimap.
@@ -154,6 +160,7 @@ pub fn GraphView(props: GraphViewProps) -> Element {
                     layout: layout.clone(),
                     selected_node_id: props.selected_node_id.clone(),
                     gate_edges: gate_edges.clone(),
+                    states: props.states.clone(),
                     on_select: props.on_select,
                     on_toggle_group: props.on_toggle_group,
                 }
@@ -202,6 +209,7 @@ pub fn GraphView(props: GraphViewProps) -> Element {
                     layout: layout.clone(),
                     viewport: *viewport.read(),
                     selected_node_id: props.selected_node_id.clone(),
+                    states: props.states.clone(),
                     on_center: move |point: Point| {
                         let current = *viewport.read();
                         viewport.set(current.centered_on(point.x, point.y));
@@ -249,6 +257,8 @@ pub(crate) struct GraphContentProps {
     #[props(default)]
     pub gate_edges: BTreeSet<String>,
     #[props(default)]
+    pub states: BTreeMap<String, NodeState>,
+    #[props(default)]
     pub on_select: Option<EventHandler<String>>,
     #[props(default)]
     pub on_toggle_group: Option<EventHandler<String>>,
@@ -275,6 +285,7 @@ pub(crate) fn GraphContent(props: GraphContentProps) -> Element {
                     key: "{node.id}",
                     node: node.clone(),
                     selected: props.selected_node_id.as_deref() == Some(node.id.as_str()),
+                    state: props.states.get(&node.id).cloned(),
                     on_select: props.on_select,
                     on_toggle_group: props.on_toggle_group,
                 }
@@ -345,6 +356,8 @@ struct GraphNodeViewProps {
     #[props(default)]
     selected: bool,
     #[props(default)]
+    state: Option<NodeState>,
+    #[props(default)]
     on_select: Option<EventHandler<String>>,
     #[props(default)]
     on_toggle_group: Option<EventHandler<String>>,
@@ -374,6 +387,7 @@ fn GraphNodeView(props: GraphNodeViewProps) -> Element {
             CardNodeView {
                 node: node.clone(),
                 selected: props.selected,
+                state: props.state.clone(),
                 on_toggle: props
                     .on_toggle_group
                     .map(|handler| EventHandler::new(move |_| handler.call(toggle_id.clone()))),
@@ -534,6 +548,8 @@ struct CardNodeViewProps {
     #[props(default)]
     selected: bool,
     #[props(default)]
+    state: Option<NodeState>,
+    #[props(default)]
     on_toggle: Option<EventHandler<()>>,
 }
 
@@ -550,10 +566,14 @@ fn CardNodeView(props: CardNodeViewProps) -> Element {
         .map(css_color)
         .or_else(|| readable_text_for_fill(node.ui_color.as_deref()).map(str::to_string))
         .unwrap_or_else(|| "var(--chakra-colors-fg)".to_string());
+    let state = props.state.clone();
     let border = if props.selected {
-        "var(--chakra-colors-blue-500)"
+        "var(--chakra-colors-blue-500)".to_string()
     } else {
-        "var(--chakra-colors-border)"
+        state
+            .as_ref()
+            .and_then(NodeState::color)
+            .unwrap_or_else(|| "var(--chakra-colors-border)".to_string())
     };
     let border_width = if props.selected { "4" } else { "2" };
     let group_button = node.is_group.then(|| {
@@ -563,10 +583,26 @@ fn CardNodeView(props: CardNodeViewProps) -> Element {
         format!("{sign} {count} {noun}")
     });
     let operator = subtitle.map(|text| truncate(&text, detail_width(&node)));
-    let team = node
-        .team
-        .as_deref()
-        .map(|text| truncate(text, detail_width(&node)));
+    let badge = state
+        .as_ref()
+        .and_then(|state| state.state.as_deref())
+        .map(str::to_string);
+    // A mapped task or collapsed group keeps the segmented bar at the very bottom, so its badge
+    // sits one row higher.
+    let badge_y = if has_state_bar(&node) {
+        node.height - 34.0
+    } else {
+        node.height - 26.0
+    };
+    // The badge occupies the row upstream gives the team line, so a state wins
+    // over the team (DAG structure nodes never carry a team).
+    let team = if state.is_none() {
+        node.team
+            .as_deref()
+            .map(|text| truncate(text, detail_width(&node)))
+    } else {
+        None
+    };
 
     rsx! {
         rect {
@@ -628,16 +664,92 @@ fn CardNodeView(props: CardNodeViewProps) -> Element {
                 }
             }
         }
-        if has_state_bar(&node) {
+        if let Some(badge) = badge {
+            StateBadgeView { state: badge, y: badge_y }
+        }
+        if has_state_bar(&node)
+            && let Some(state) = &state
+        {
+            SegmentedStateBarView {
+                state: state.clone(),
+                x: 10.0,
+                y: node.height - 9.0,
+                width: (node.width - 20.0).max(1.0),
+            }
+        }
+    }
+}
+
+/// A solid state pill (`StateBadge.tsx`) drawn in SVG instead of a Chakra badge.
+#[component]
+fn StateBadgeView(state: String, y: f64) -> Element {
+    let fill = state_color(&state);
+    let contrast = format!("var(--chakra-colors-{state}-contrast)");
+    let width = (state.chars().count() as f64 * 7.0 + 16.0).max(34.0);
+    rsx! {
+        g { class: "airflow-graph__state-badge", "data-state": "{state}",
             rect {
-                x: "10",
-                y: "{node.height - 9.0}",
-                width: "{(node.width - 20.0).max(1.0)}",
-                height: "5",
-                rx: "2",
-                fill: "var(--chakra-colors-bg-subtle)",
-                stroke: "var(--chakra-colors-border-emphasized)",
-                stroke_width: "1",
+                x: "12",
+                y: "{y}",
+                width: "{width}",
+                height: "19",
+                rx: "9.5",
+                fill: "{fill}",
+            }
+            text {
+                x: "{12.0 + width / 2.0}",
+                y: "{y + 13.5}",
+                text_anchor: "middle",
+                font_size: "11",
+                font_weight: "600",
+                fill: "{contrast}",
+                "{state}"
+            }
+        }
+    }
+}
+
+/// Proportional child-state bar (`SegmentedStateBar.tsx`): priority order, 2 px minimum.
+#[component]
+fn SegmentedStateBarView(state: NodeState, x: f64, y: f64, width: f64) -> Element {
+    let entries = state.sorted_child_states();
+    if entries.is_empty() {
+        return match state.state {
+            Some(single) => rsx! {
+                rect {
+                    class: "airflow-graph__state-segment",
+                    "data-state": "{single}",
+                    x: "{x}",
+                    y: "{y}",
+                    width: "{width}",
+                    height: "6",
+                    rx: "2",
+                    fill: "{state_color(&single)}",
+                }
+            },
+            None => rsx! {},
+        };
+    }
+    let total: i64 = entries.iter().map(|(_, count)| *count).sum();
+    let mut offset = x;
+    let mut segments = Vec::with_capacity(entries.len());
+    for (segment, count) in entries {
+        let segment_width = (width * count as f64 / total as f64).max(2.0);
+        segments.push((segment.to_string(), offset, segment_width));
+        offset += segment_width;
+    }
+    rsx! {
+        g { class: "airflow-graph__state-bar",
+            for (segment, segment_x, segment_width) in segments {
+                rect {
+                    class: "airflow-graph__state-segment",
+                    "data-state": "{segment}",
+                    x: "{segment_x}",
+                    y: "{y}",
+                    width: "{segment_width}",
+                    height: "6",
+                    fill: "{state_color(&segment)}",
+                }
             }
         }
     }
@@ -757,6 +869,8 @@ struct GraphMiniMapProps {
     viewport: Viewport,
     #[props(default)]
     selected_node_id: Option<String>,
+    #[props(default)]
+    states: BTreeMap<String, NodeState>,
     on_center: EventHandler<Point>,
 }
 
@@ -793,7 +907,7 @@ fn GraphMiniMap(props: GraphMiniMapProps) -> Element {
                 pointer_events: "none",
             }
             for node in layout.nodes.iter() {
-                if let Some(fill) = minimap_fill(node) {
+                if let Some(fill) = minimap_fill(node, props.states.get(&node.id)) {
                     rect {
                         key: "{node.id}",
                         x: "{node.x}",
@@ -886,11 +1000,16 @@ fn GraphControls(props: GraphControlsProps) -> Element {
 /// Renders a standalone SVG document for download (ADR-111 keeps SVG, not PNG).
 ///
 /// The document embeds the kit token sheet, so semantic-variable colors resolve
-/// outside the app. `dark` applies the kit's `.dark` token scope.
-pub fn export_svg(layout: &GraphLayout, dark: bool) -> String {
+/// outside the app. `states` merges the same task-instance colors as the live
+/// view; `dark` applies the kit's `.dark` token scope.
+pub fn export_svg(
+    layout: &GraphLayout,
+    states: &BTreeMap<String, NodeState>,
+    dark: bool,
+) -> String {
     let viewport = Viewport::fit(layout, 0.1);
     let content = dioxus_ssr::render_element(rsx! {
-        GraphContent { layout: layout.clone() }
+        GraphContent { layout: layout.clone(), states: states.clone() }
     });
     let background = dioxus_ssr::render_element(rsx! {
         GraphBackground {

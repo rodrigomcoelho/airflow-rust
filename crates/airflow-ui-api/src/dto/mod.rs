@@ -4,3 +4,4 @@ pub mod admin;
 pub mod assets;
 pub mod dags;
 pub mod grid;
+pub mod structure;
