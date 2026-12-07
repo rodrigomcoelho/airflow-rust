@@ -34,6 +34,10 @@
   font-family: var(--chakra-fonts-mono);
 }
 
+.browse-json-value--muted {
+  color: var(--chakra-colors-fg-muted);
+}
+
 .browse-json-more {
   display: inline-flex;
   align-items: center;

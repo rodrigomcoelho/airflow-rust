@@ -452,40 +452,82 @@ fn JsonField(extra: Option<String>, open: bool, on_expand: EventHandler<()>) -> 
     let Some(entries) = json_preview(&value) else {
         return rsx! {};
     };
-    let mut visible: Vec<JsonPreviewEntry> = entries.iter().take(4).cloned().collect();
-    let hidden = entries.len() - visible.len();
-    for entry in &mut visible {
-        entry.text = entry.display_text(&shell);
+    // `JsonPreviewBadges` fills one line up to 380 px and leaves the rest to the expand button.
+    // The width is an estimate from the 12 px badge font (7.3 px per glyph) plus the badge chrome,
+    // like the reference's own measurement.
+    let mut badges: Vec<BadgeText> = Vec::new();
+    let mut used_width = 0.0;
+    for (index, entry) in entries.iter().enumerate() {
+        let text = entry.display_text(&shell);
+        let label_chars = entry
+            .label
+            .as_ref()
+            .map_or(0, |label| label.chars().count() + 1);
+        let width = (text.chars().count() + label_chars) as f64 * 7.3 + 20.0;
+        let needs_button =
+            index + 1 < entries.len() || entry.complex || badges.iter().any(|badge| badge.complex);
+        if !badges.is_empty() && used_width + width + if needs_button { 64.0 } else { 0.0 } > 380.0
+        {
+            break;
+        }
+        let elided = text.chars().count() > 40;
+        let mut short = text.chars().take(40).collect::<String>();
+        if elided {
+            short.push('…');
+        }
+        badges.push(BadgeText {
+            entry: entry.clone(),
+            text: short,
+            complex: entry.complex,
+        });
+        used_width += width;
     }
+    let hidden = entries.len() - badges.len();
+    let can_expand = hidden > 0 || badges.iter().any(|badge| badge.complex);
     rsx! {
         div { class: "browse-json-preview", "data-testid": "json-preview-badges",
-            for entry in visible {
+            for badge in badges {
                 span {
-                    key: "{entry.id}",
+                    key: "{badge.entry.id}",
                     class: "airflow-badge airflow-badge--surface airflow-badge--sm browse-json-badge",
                     style: Palette::Gray.css_vars(),
-                    title: entry.full.clone(),
-                    if let Some(label) = entry.label.as_ref() {
+                    title: badge.entry.full.clone(),
+                    if let Some(label) = badge.entry.label.as_ref() {
                         span { class: "browse-json-label", "{label}:" }
                     }
-                    span { class: "browse-json-value", "{entry.text}" }
+                    span {
+                        class: if badge.complex { "browse-json-value browse-json-value--muted" } else { "browse-json-value" },
+                        "{badge.text}"
+                    }
                 }
             }
-            if hidden > 0 {
+            if can_expand {
                 button {
                     r#type: "button",
                     class: "browse-json-more",
                     "data-testid": "json-preview-more",
                     onclick: move |_| on_expand.call(()),
-                    {shell.t_args(
-                        "components",
-                        "limitedList",
-                        &airflow_ui_i18n::TranslateArgs::new().count(hidden as f64),
-                    )}
+                    if hidden > 0 {
+                        {shell.t_args(
+                            "components",
+                            "limitedList",
+                            &airflow_ui_i18n::TranslateArgs::new().count(hidden as f64),
+                        )}
+                    } else {
+                        {shell.t("common", "expand.expand")}
+                    }
                 }
             }
         }
     }
+}
+
+/// A rendered badge: the entry plus its display text and whether it stands for a nested value.
+#[derive(Clone)]
+struct BadgeText {
+    entry: JsonPreviewEntry,
+    text: String,
+    complex: bool,
 }
 
 /// One flattened top-level JSON value, the `JsonPreviewEntry` of `utils/jsonPreview.ts`.
@@ -495,6 +537,8 @@ struct JsonPreviewEntry {
     label: Option<String>,
     text: String,
     full: String,
+    /// Nested objects and arrays are hinted at, never shown inline.
+    complex: bool,
     /// Whole-array summaries are translated at render with their item count.
     item_count: Option<usize>,
 }
@@ -530,6 +574,7 @@ fn json_preview(value: &serde_json::Value) -> Option<Vec<JsonPreviewEntry>> {
                         label: None,
                         text,
                         full,
+                        complex: false,
                         item_count: None,
                     }
                 })
@@ -540,6 +585,7 @@ fn json_preview(value: &serde_json::Value) -> Option<Vec<JsonPreviewEntry>> {
             label: None,
             text: "[…]".into(),
             full: "[…]".into(),
+            complex: true,
             item_count: Some(items.len()),
         }]),
         Value::Object(map) => Some(
@@ -560,6 +606,7 @@ fn json_preview(value: &serde_json::Value) -> Option<Vec<JsonPreviewEntry>> {
                         label: Some(key.clone()),
                         text,
                         full,
+                        complex: is_complex,
                         item_count: if is_complex {
                             array_len(value).filter(|len| *len > 0)
                         } else {
