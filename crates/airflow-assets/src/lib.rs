@@ -6,10 +6,11 @@ pub mod port;
 
 pub use port::{
     Asset, AssetAlias, AssetAliasCollection, AssetCollection, AssetParams, AssetWatcher,
-    DagScheduleAssetReference, LastAssetEvent, ListParams, QueryError, QueuedEvent,
-    QueuedEventCollection, TaskInletAssetReference, TaskOutletAssetReference, alias, alias_by_id,
-    alias_list, aliases, asset, asset_by_id, asset_events_not_ported, asset_list, asset_not_found,
-    assets, parse_alias_params, parse_asset_params, parse_before, queued_events,
+    CreateEventError, CreatedAssetEvent, DagScheduleAssetReference, LastAssetEvent, ListParams,
+    QueryError, QueuedEvent, QueuedEventCollection, TaskInletAssetReference,
+    TaskOutletAssetReference, alias, alias_by_id, alias_list, aliases, asset, asset_by_id,
+    asset_events_not_ported, asset_list, asset_not_found, assets, create_asset_event,
+    parse_alias_params, parse_asset_params, parse_before, parse_ui_asset_params, queued_events,
 };
 pub mod state_store;
 pub mod upstream_events;
