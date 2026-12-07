@@ -21,6 +21,13 @@ use crate::data::operations::config_key;
 use crate::data::refresh::AutoRefresh;
 use crate::data::server_fns;
 
+/// One `dashboard_alert` entry (`core_api/common/types.py:UIAlert`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiAlert {
+    pub text: String,
+    pub category: String,
+}
+
 /// The `GET /ui/config` subset used by the data layer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiConfig {
@@ -32,6 +39,10 @@ pub struct UiConfig {
     pub require_confirmation_dag_change: bool,
     pub instance_name: String,
     pub multi_team: bool,
+    /// `DASHBOARD_UIALERTS` from `airflow_local_settings`; the shell/config unit owns the Python
+    /// settings reader, so the native config reports the `[api] dashboard_alert` JSON when set.
+    #[serde(default)]
+    pub dashboard_alert: Vec<UiAlert>,
 }
 
 impl UiConfig {
@@ -59,8 +70,18 @@ impl UiConfig {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| "Airflow".to_string()),
             multi_team: config_bool("core", "multi_team", false),
+            dashboard_alert: dashboard_alerts(),
         }
     }
+}
+
+/// `[api] dashboard_alert` as JSON; the reference reads `DASHBOARD_UIALERTS` built by
+/// `airflow_local_settings.py`, which the Rust config layer cannot execute yet.
+#[cfg(feature = "server")]
+fn dashboard_alerts() -> Vec<UiAlert> {
+    airflow_config::get("api", "dashboard_alert")
+        .and_then(|value| serde_json::from_str(&value).ok())
+        .unwrap_or_default()
 }
 
 /// `conf.getint`: a malformed value falls back rather than taking the UI down.
@@ -125,6 +146,7 @@ mod tests {
             require_confirmation_dag_change: false,
             instance_name: "Airflow".into(),
             multi_team: false,
+            dashboard_alert: Vec::new(),
         };
         let json = serde_json::to_value(&config).unwrap();
         for field in [
@@ -153,6 +175,7 @@ mod tests {
             require_confirmation_dag_change: false,
             instance_name: "Airflow".into(),
             multi_team: false,
+            dashboard_alert: Vec::new(),
         };
         assert_eq!(config.auto_refresh().base(), None);
         config.auto_refresh_interval = 7;

@@ -59,6 +59,10 @@ pub fn StateBadge(
     #[props(default)] state: Option<TaskState>,
     #[props(default)] palette: Option<Palette>,
     #[props(default)] size: BadgeSize,
+    /// `false` matches `state={undefined}` in the reference: the badge shows only its children.
+    /// `None` with the default `true` is `state={null}` and renders the dashed-circle icon.
+    #[props(default = true)]
+    show_icon: bool,
     #[props(default)] children: Option<Element>,
     #[props(extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
@@ -84,7 +88,9 @@ pub fn StateBadge(
             class,
             style: palette.css_vars(),
             ..attributes,
-            StateIcon { state }
+            if show_icon {
+                StateIcon { state }
+            }
             {children}
         }
     }

@@ -111,6 +111,27 @@ pub async fn require(action: &str, resource: &str) -> Result<Claims, ServerFnErr
     Ok(claims)
 }
 
+/// The caller's FAB permission set, for pages that need the readable-Dag scope.
+pub async fn permissions() -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
+    let claims = claims().await?;
+    let user_id = claims.sub.ok_or_else(unauthenticated)?;
+    airflow_fab::authorize::Permissions::load(&user_id)
+        .await
+        .map_err(|_| server_error(500, "Internal Server Error"))
+}
+
+/// `requires_access_dag(method="GET")`: the global `DAGs` read or any per-Dag read.
+pub async fn require_dag_read() -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
+    let permissions = permissions().await?;
+    let any_dag = permissions
+        .readable_dags()
+        .is_some_and(|scope| !scope.is_empty());
+    if !permissions.has("can_read", "DAGs") && !any_dag {
+        return Err(server_error(403, "Forbidden"));
+    }
+    Ok(permissions)
+}
+
 /// Rejects a mutating request that a browser marks as cross-origin.
 ///
 /// SameSite=Lax already keeps the cookie off cross-site POSTs; this is the explicit check from

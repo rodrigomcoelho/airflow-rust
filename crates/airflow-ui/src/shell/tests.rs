@@ -273,7 +273,7 @@ fn the_router_layout_wraps_every_page_in_the_shell() {
     let mut dom = VirtualDom::new_with_props(
         RoutedApp,
         RoutedAppProps {
-            path: "/home".to_string(),
+            path: "/variables".to_string(),
         },
     );
     dom.rebuild_in_place();
@@ -283,7 +283,7 @@ fn the_router_layout_wraps_every_page_in_the_shell() {
     assert!(html.contains(r#"data-testid="nav-sidebar""#));
     assert!(html.contains(r#"data-testid="main-content""#));
     assert!(
-        html.contains("Dashboard"),
+        html.contains("Variables"),
         "the placeholder page renders inside the outlet"
     );
 }

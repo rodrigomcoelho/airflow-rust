@@ -108,6 +108,22 @@ impl Permissions {
             action == "can_read" && resource.starts_with("DAG:")
         })
     }
+
+    /// The Dags a caller may read, as the `ReadableDagsFilterDep` scope: `None` for the global
+    /// `can_read` on `DAGs` (every Dag, including ones created later), `Some(ids)` for the
+    /// per-Dag grants.
+    pub fn readable_dags(&self) -> Option<HashSet<String>> {
+        if self.has("can_read", "DAGs") {
+            return None;
+        }
+        Some(
+            self.allowed
+                .iter()
+                .filter(|(action, _)| action == "can_read")
+                .filter_map(|(_, resource)| resource.strip_prefix("DAG:").map(str::to_string))
+                .collect(),
+        )
+    }
 }
 
 /// `is_authorized_dag` (`:456-514`).
@@ -193,5 +209,22 @@ mod tests {
         let reader = perms(&[("can_read", "DAGs"), ("can_read", "XComs")]);
         assert!(authorize_dag(&reader, "GET", Some("canary"), Entity::Xcom));
         assert!(!authorize_dag(&reader, "GET", Some("canary"), Entity::Warning));
+    }
+
+    #[test]
+    fn readable_dags_is_none_for_the_global_grant_and_the_grants_otherwise() {
+        let global = perms(&[("can_read", "DAGs")]);
+        assert!(global.readable_dags().is_none());
+
+        let limited = perms(&[
+            ("can_read", "DAG:canary"),
+            ("can_read", "DAG:etl"),
+            ("can_read", "DAG Runs"),
+            ("can_edit", "DAG:other"),
+        ]);
+        let scope = limited.readable_dags().expect("per-Dag scope");
+        assert_eq!(scope.len(), 2);
+        assert!(scope.contains("canary"));
+        assert!(scope.contains("etl"));
     }
 }

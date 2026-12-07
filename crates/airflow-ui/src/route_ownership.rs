@@ -3,12 +3,26 @@
 //! A route family is added here only when every navigable tab of the family is ported, because a
 //! Dioxus shell cannot host a React tab in the same panel; an unported tab would otherwise render
 //! an empty page instead of falling back. `/pools` is the first owned family (RT-26, ADR-123);
-//! every other URL keeps the React SPA.
+//! `/` and `/home` are owned exact routes (RT-01). Every other URL keeps the React SPA.
 //!
 //! Prefixes are segment-based: `/dags` owns `/dags` and `/dags/<anything>`, never `/dagsx`.
+//! Exact routes exist for the root family because `/` as a prefix would own every URL.
 
 /// URL prefixes owned by the Dioxus UI.
 pub const OWNED_PREFIXES: &[&str] = &["/pools"];
+
+/// Exact URLs owned by the Dioxus UI (`/` cannot be a prefix).
+pub const OWNED_EXACT: &[&str] = &["/", "/home"];
+
+/// Whether `path` is one of the exact owned URLs, ignoring one trailing slash.
+pub fn owned_exactly(path: &str) -> bool {
+    let path = if path == "/" {
+        "/"
+    } else {
+        path.trim_end_matches('/')
+    };
+    OWNED_EXACT.contains(&path)
+}
 
 /// Whether `path` belongs to one of `prefixes`, matching whole path segments only.
 ///
@@ -28,7 +42,7 @@ pub fn owned_by(prefixes: &[&str], path: &str) -> bool {
 
 /// Whether the current manifest owns `path`.
 pub fn owned(path: &str) -> bool {
-    owned_by(OWNED_PREFIXES, path)
+    owned_exactly(path) || owned_by(OWNED_PREFIXES, path)
 }
 
 #[cfg(test)]
@@ -36,14 +50,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_pools_is_owned() {
+    fn pools_and_the_dashboard_family_are_owned() {
         assert!(owned("/pools"));
         assert!(owned("/pools/"));
-        assert!(!owned("/"));
-        assert!(!owned("/home"));
+        assert!(owned("/"));
+        assert!(owned("/home"));
+        assert!(owned("/home/"));
+        assert!(!owned("/required_actions"));
         assert!(!owned("/dags/canary"));
         assert!(!owned("/variables"));
         assert!(!owned("/poolsx"));
+        assert!(!owned("/homepage"));
     }
 
     #[test]

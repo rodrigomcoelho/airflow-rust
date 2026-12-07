@@ -17,8 +17,10 @@ chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+airflow-assets = { workspace = true }
 airflow-config = { workspace = true }
 airflow-conn = { workspace = true }
 airflow-dags = { workspace = true }
 airflow-db = { workspace = true }
+airflow-ops = { workspace = true }
 airflow-ui-api = { path = "../airflow-ui-api" }

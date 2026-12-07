@@ -1,0 +1,885 @@
+/*
+ * Dashboard recipes. Values come from the 3.4.0 Chakra props in
+ * `pages/Dashboard/*`, the shared `StatsCard`, `PoolBar`, `TimeRangeSelector` and
+ * `DataTable` recipes, and the kit's `--chakra-*` tokens.
+ */
+
+/*
+ * TODO(FND-05): Chakra's preflight (and the React page) sets `font-feature-settings: "cv11"`,
+ * the global border reset and solid border style. The shell reset does not own them yet; the
+ * parity gate compares these computed values, so scope the same stand-ins the Pools page uses.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+/*
+ * `Dashboard.tsx:65-70`: the page Box is `overflow=auto` and `px={{base:2, md:4}}` inside the
+ * shell's 12 px main-content padding. `display:contents` is not used here because the Box is a
+ * real flex child that stretches to the main column height and scrolls its 1.4k px content.
+ */
+.dashboard-page {
+  overflow: auto;
+  padding-inline: var(--chakra-spacing-4);
+}
+
+.dashboard-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--chakra-spacing-6);
+}
+
+/* `Heading size="2xl"`: 24/32 semibold, block, no margin. */
+.dashboard-welcome {
+  margin: 0;
+  font-size: 24px;
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 32px;
+}
+
+/* The uppercase-ish 12 px section headings (`Heading size="xs"` inside a muted Flex). */
+.dashboard-section-heading {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  margin-block: var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg-muted);
+}
+
+.dashboard-section-title {
+  margin: 0;
+  margin-inline-start: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1rem;
+}
+
+/* ---------------------------------------------------------------- Stats */
+
+.dashboard-stats-cards {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-4);
+}
+
+.dashboard-stats-link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.dashboard-stats-link--button {
+  display: inline-block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.dashboard-stats-card {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-lg);
+  color: var(--chakra-colors-fg);
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.dashboard-stats-card .airflow-state-badge {
+  margin-inline-end: var(--chakra-spacing-2);
+}
+
+.dashboard-stats-label {
+  margin: 0;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-bold);
+  line-height: 1.3125rem;
+}
+
+.dashboard-stats-chevron {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--chakra-colors-fg);
+}
+
+.dashboard-stats-skeleton {
+  width: 175px;
+  height: 42px;
+  border-radius: var(--chakra-radii-lg);
+  background: var(--chakra-colors-bg-emphasized);
+}
+
+/* ------------------------------------------------------------- Favorites */
+
+.dashboard-favorites-empty {
+  margin: 0;
+  margin-inline-start: var(--chakra-spacing-1);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.3125rem;
+}
+
+.dashboard-favorite-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-2);
+  min-width: min-content;
+  padding-block-end: var(--chakra-spacing-2);
+}
+
+.dashboard-favorite-card {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  justify-content: center;
+  max-width: 200px;
+  min-width: 200px;
+  overflow: hidden;
+  padding: var(--chakra-spacing-3) var(--chakra-spacing-4);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+}
+
+.dashboard-favorite-no-runs {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.3125rem;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.dashboard-favorite-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.dashboard-favorite-link p {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.3125rem;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.dashboard-recent-runs {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-end;
+  gap: var(--chakra-spacing-1);
+  min-height: 65px;
+  padding-block-end: var(--chakra-spacing-1);
+}
+
+.dashboard-recent-run {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  width: 12px;
+  min-height: 12px;
+  border-radius: 4px;
+  color: var(--chakra-colors-white);
+  text-decoration: none;
+}
+
+.dashboard-recent-run .airflow-icon {
+  width: 1em;
+  height: 1em;
+  color: white;
+}
+
+/* ------------------------------------------------------- Health and pools */
+
+.dashboard-health-pool {
+  display: flex;
+  flex-direction: row;
+  gap: var(--chakra-spacing-8);
+}
+
+.dashboard-health {
+  flex: 0 0 auto;
+}
+
+.dashboard-health-heading {
+  display: flex;
+  flex-direction: row;
+  margin-block-end: var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg-muted);
+}
+
+.dashboard-health-badges {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+/*
+ * `HealthBadge size="lg"`: Chakra's badge `lg` is 14/20 with a 28 px minimum height, while the
+ * kit's StateBadge `lg` only overrides the font size. Restore the badge recipe here.
+ */
+.dashboard-health-badges .airflow-state-badge {
+  display: flex;
+  min-height: var(--chakra-sizes-7);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+}
+
+.dashboard-health-skeleton {
+  width: var(--chakra-sizes-24);
+  height: var(--chakra-sizes-8);
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-bg-emphasized);
+}
+
+.dashboard-pool {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.dashboard-pool-heading {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-block-end: var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg-muted);
+}
+
+.dashboard-pool-heading-label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+}
+
+.dashboard-pool-manage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--chakra-sizes-4);
+  color: var(--chakra-colors-fg-info);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1.125rem;
+  text-decoration: none;
+}
+
+.dashboard-pool-skeleton {
+  width: 100%;
+  height: var(--chakra-sizes-8);
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-bg-emphasized);
+}
+
+/* `PoolBar` uses flex ratios and content-sized segments (`PoolBar.tsx:70-125`). */
+.dashboard-pool .airflow-pool-bar__segment {
+  min-width: auto;
+}
+
+.dashboard-pool .airflow-pool-bar__slot {
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.dashboard-pool .airflow-pool-bar__info {
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-4);
+}
+
+.dashboard-pool .airflow-pool-bar__info-item {
+  gap: var(--chakra-spacing-1);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.125rem;
+}
+
+.dashboard-pool .airflow-pool-bar__info-item .airflow-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.dashboard-pool-deferred {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  width: fit-content;
+  margin-block-start: var(--chakra-spacing-1);
+}
+
+.dashboard-pool-deferred .airflow-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.dashboard-pool-deferred p {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.125rem;
+}
+
+/* ---------------------------------------------------------- Time range */
+
+.dashboard-time-range {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.dashboard-time-range p {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-md);
+  line-height: var(--chakra-line-heights-6);
+}
+
+.dashboard-time-select {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 200px;
+  height: var(--chakra-sizes-9);
+}
+
+.dashboard-select-trigger {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-1);
+  width: 100%;
+  height: var(--chakra-sizes-9);
+  padding-block: 0;
+  padding-inline: var(--chakra-spacing-2\.5);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background-color: transparent;
+  color: var(--chakra-colors-fg);
+  font-family: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dashboard-select-trigger:focus-visible {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 2px;
+}
+
+.dashboard-select-value {
+  display: flow-root;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dashboard-select-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+  color: var(--chakra-colors-fg-muted);
+}
+
+.dashboard-select-popup {
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(100% + var(--chakra-spacing-1));
+  z-index: var(--chakra-z-index-popover);
+  display: flex;
+  min-width: 100%;
+  flex-direction: column;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-panel);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.dashboard-select-option {
+  padding-block: var(--chakra-spacing-1);
+  padding-inline: var(--chakra-spacing-1\.5);
+  border: 0;
+  border-radius: var(--chakra-radii-l1);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-family: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dashboard-select-option:hover,
+.dashboard-select-option[aria-selected="true"] {
+  background: var(--chakra-colors-bg-emphasized);
+}
+
+/* -------------------------------------------------------------- History */
+
+.dashboard-history-grid {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: var(--chakra-spacing-2);
+}
+
+.dashboard-history-metrics {
+  grid-column: span 7;
+}
+
+.dashboard-history-assets {
+  grid-column: span 3;
+}
+
+.dashboard-metric-card {
+  padding: var(--chakra-spacing-4);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: 5px;
+}
+
+.dashboard-metric-card--tasks {
+  margin-block-start: var(--chakra-spacing-2);
+}
+
+.dashboard-metric-card-heading {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.dashboard-metric-card-title {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.5rem;
+}
+
+.dashboard-separator {
+  margin-block: var(--chakra-spacing-3);
+  margin-inline: 0;
+  border: 0;
+  border-block-start: 1px solid var(--chakra-colors-border);
+}
+
+.dashboard-metric-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-4);
+}
+
+.dashboard-metric {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1);
+}
+
+.dashboard-metric-row {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+}
+
+.dashboard-metric-label-group {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.dashboard-metric-badge-link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.dashboard-metric-label {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-md);
+  line-height: var(--chakra-line-heights-6);
+}
+
+.dashboard-metric-percent {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-md);
+  line-height: var(--chakra-line-heights-6);
+}
+
+.dashboard-metric-bar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
+  height: 8px;
+  margin-block-start: var(--chakra-spacing-2);
+}
+
+.dashboard-metric-bar-used {
+  height: 8px;
+  border-start-start-radius: 5px;
+  border-end-start-radius: 5px;
+}
+
+.dashboard-metric-bar-rest {
+  flex: 1;
+  height: 8px;
+  border-start-end-radius: 5px;
+  border-end-end-radius: 5px;
+  background: var(--chakra-colors-bg-emphasized);
+}
+
+.dashboard-metric-skeletons {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.dashboard-metric-skeleton {
+  width: 100%;
+  height: 200px;
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-emphasized);
+}
+
+/* --------------------------------------------------------- Asset events */
+
+.dashboard-asset-events {
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-4);
+  font-size: var(--chakra-font-sizes-md);
+  line-height: var(--chakra-line-heights-6);
+}
+
+/* The reference DataTable inherits the page's 16/24; the kit recipe is the `sm` table size. */
+.dashboard-asset-events .airflow-data-table {
+  font-size: var(--chakra-font-sizes-md);
+  line-height: var(--chakra-line-heights-6);
+}
+
+.dashboard-asset-heading-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.dashboard-asset-heading {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.5rem;
+}
+
+.dashboard-asset-sort {
+  position: relative;
+  width: 130px;
+}
+
+.dashboard-asset-sort .dashboard-select-trigger {
+  width: 130px;
+}
+
+.dashboard-asset-card {
+  padding-block-end: var(--chakra-spacing-2);
+  border-block-end: 1px solid var(--chakra-colors-border);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.dashboard-asset-time {
+  margin: 0;
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.dashboard-asset-name-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.dashboard-asset-icon {
+  display: block;
+}
+
+.dashboard-link {
+  color: var(--chakra-colors-fg-info);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-asset-source-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.dashboard-asset-runs {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.dashboard-asset-run-label {
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.dashboard-asset-run-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--chakra-colors-fg-info);
+  text-decoration: none;
+}
+
+.dashboard-asset-runs-button {
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.dashboard-asset-partition {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.dashboard-asset-skeleton {
+  display: block;
+  width: 100%;
+  height: 120px;
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-emphasized);
+}
+
+/* ------------------------------------------------------------- Deadlines */
+
+.dashboard-deadline-columns {
+  display: flex;
+  flex-direction: row;
+  gap: var(--chakra-spacing-4);
+}
+
+.dashboard-deadline-column {
+  flex: 1;
+  min-width: 0;
+}
+
+.dashboard-deadline-box {
+  overflow: hidden;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+}
+
+.dashboard-deadline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+}
+
+.dashboard-deadline-title {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1rem;
+}
+
+.dashboard-deadline-skeletons {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-3);
+}
+
+.dashboard-deadline-skeleton {
+  height: var(--chakra-sizes-4);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-emphasized);
+}
+
+.dashboard-deadline-skeleton--wide {
+  width: 85%;
+}
+
+.dashboard-deadline-skeleton--narrow {
+  width: 65%;
+}
+
+.dashboard-deadline-empty {
+  margin: 0;
+  padding: var(--chakra-spacing-3);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.3125rem;
+  text-align: center;
+}
+
+.dashboard-deadline-items {
+  display: flex;
+  flex-direction: column;
+}
+
+.dashboard-deadline-items + .dashboard-deadline-items {
+  border-block-start: 1px solid var(--chakra-colors-border);
+}
+
+.dashboard-deadline-item {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+}
+
+.dashboard-deadline-item + .dashboard-deadline-item {
+  border-block-start: 1px solid var(--chakra-colors-border);
+}
+
+.dashboard-deadline-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dashboard-deadline-dag {
+  color: var(--chakra-colors-fg-info);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.3125rem;
+  text-decoration: none;
+}
+
+.dashboard-deadline-run {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1.125rem;
+  text-decoration: none;
+}
+
+.dashboard-deadline-time {
+  flex-shrink: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  line-height: 1.125rem;
+}
+
+.dashboard-deadline-more {
+  display: flex;
+  justify-content: center;
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+}
+
+.dashboard-deadline-more a {
+  color: var(--chakra-colors-fg-info);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  text-decoration: none;
+}
+
+/* --------------------------------------------------------------- Alerts */
+
+.dashboard-alerts {
+  display: flex;
+  flex-direction: column;
+}
+
+.dashboard-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-3);
+  padding: var(--chakra-spacing-4);
+  border-radius: var(--chakra-radii-l3);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+}
+
+.dashboard-alert--info { background: var(--chakra-colors-blue-subtle); color: var(--chakra-colors-blue-fg); }
+.dashboard-alert--warning { background: var(--chakra-colors-amber-subtle); color: var(--chakra-colors-amber-fg); }
+.dashboard-alert--error { background: var(--chakra-colors-red-subtle); color: var(--chakra-colors-red-fg); }
+.dashboard-alert--success { background: var(--chakra-colors-green-subtle); color: var(--chakra-colors-green-fg); }
+
+.dashboard-alert + .dashboard-alert {
+  margin-block-start: var(--chakra-spacing-2);
+}
+
+.dashboard-alert-content {
+  width: 100%;
+}
+
+.dashboard-alert-content--clamped {
+  max-height: 120px;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black calc(100% - 1.5rem), transparent);
+}
+
+.dashboard-alert-see-more,
+.dashboard-alerts-more,
+.dashboard-alerts-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.dashboard-alert-see-more {
+  align-self: flex-start;
+  padding: 0;
+  margin-block-start: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.dashboard-alerts-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--chakra-spacing-2);
+  margin-block: var(--chakra-spacing-2);
+}
+
+/* The reference reserves an empty Box for the (absent) deadlines; the stack gap still
+ * separates the time range from History. */

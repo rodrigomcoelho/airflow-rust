@@ -32,10 +32,12 @@ dependencies = [
 name = "airflow-api-core"
 version = "0.1.1"
 dependencies = [
+ "airflow-assets",
  "airflow-config",
  "airflow-conn",
  "airflow-dags",
  "airflow-db",
+ "airflow-ops",
  "airflow-ui-api",
  "chrono",
  "serde",
@@ -366,6 +368,7 @@ dependencies = [
  "airflow-ui-api",
  "airflow-ui-i18n",
  "airflow-ui-kit",
+ "airflow-ui-widgets",
  "chrono",
  "chrono-tz",
  "dioxus",
