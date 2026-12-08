@@ -1,0 +1,138 @@
+/*
+ * Task and task-group page recipes (RT-20/RT-21). Values come from the 3.4.0 Chakra props in
+ * `pages/Task/*`, `pages/GroupTaskInstance/*` and `components/HeaderCard.tsx`; tokens are the
+ * kit's `--chakra-*` variables. Every selector here is scoped under the `tp-` prefix so the shared
+ * kit and the already-owned routes keep their styles; the Overview reuses the Dag page's
+ * `dag-overview`/`airflow-trend-count` recipes unchanged.
+ */
+
+/* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
+.tp-card {
+  flex-shrink: 0;
+  overflow: hidden;
+  padding: 0 var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-muted);
+}
+
+.tp-card__top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  margin: var(--chakra-spacing-2) 0;
+}
+
+.tp-card__identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-2);
+  min-width: 0;
+}
+
+.tp-card__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  background: var(--chakra-colors-brand-muted);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xl);
+}
+
+.tp-card__type {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1;
+}
+
+.tp-card__title {
+  margin: var(--chakra-spacing-1) 0 0;
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1;
+}
+
+.tp-card__subtitle {
+  font-size: var(--chakra-font-sizes-md);
+}
+
+.tp-card__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+/* HeaderCard.tsx: stats `HStack align=flex-start wrap gap=6 my={3}`. */
+.tp-card__stats {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-6);
+  margin: var(--chakra-spacing-3) 0;
+}
+
+.tp-stat__label {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.tp-stat__value {
+  margin-top: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* DisplayMarkdownButton: `variant=outline` icon button, size md. */
+.tp-card__icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+}
+
+.tp-card__icon-button:hover {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+/* Task/Overview: `Box borderRadius={4} borderWidth={1} flex="1 1 400px" p={2}`. */
+.tp-chart-panel {
+  flex: 1 1 400px;
+  box-sizing: border-box;
+  min-width: 320px;
+  max-width: 900px;
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+}
+
+/* LoopIterations.tsx: `Text color=fg.muted py={4}` when no pass exists. */
+.tp-iterations-empty {
+  margin: 0;
+  padding: var(--chakra-spacing-4) 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-md);
+}
+
+/* `Heading size=lg p={2}` for a missing task instance. */
+.tp-missing {
+  margin: 0;
+  padding: var(--chakra-spacing-2);
+  font-size: var(--chakra-font-sizes-2xl);
+  font-weight: var(--chakra-font-weights-semibold);
+}
