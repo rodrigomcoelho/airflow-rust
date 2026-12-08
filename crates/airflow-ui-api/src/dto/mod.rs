@@ -5,6 +5,7 @@ pub mod assets;
 pub mod browse;
 pub mod dags;
 pub mod dashboard;
+pub mod dependencies;
 pub mod grid;
 pub mod runs;
 pub mod structure;

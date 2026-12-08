@@ -1,0 +1,588 @@
+/*
+ * Asset detail page recipes (RT-23). Values come from the 3.4.0 Chakra props in
+ * `pages/Asset/{AssetLayout,AssetGraph,AssetPanelButtons,Header,CreateAssetEvent}.tsx`,
+ * `pages/Asset/AssetStateStore/*`, `components/HeaderCard.tsx`,
+ * `components/Assets/{AssetEvents,AssetEvent,TriggeredRuns,StoreValueCell}.tsx` and
+ * `layouts/Details/NavTabs.tsx`; tokens are the kit's `--chakra-*` variables.
+ */
+
+/* AssetLayout.tsx: the page is a flex column (main-content supplies the height). */
+.asset-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* AssetLayout.tsx: breadcrumb + create-event HStack `justify=space-between mb={3}`. */
+.asset-page__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  margin-block-end: var(--chakra-spacing-3);
+}
+
+.asset-page__create {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  height: 32px;
+  padding: 0 var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  cursor: pointer;
+}
+
+.asset-page__create:hover { background: var(--chakra-colors-bg-subtle); }
+.asset-page__create:disabled { opacity: 0.5; cursor: default; }
+
+/* ProgressBar size=xs: Chakra's track is 6px, muted, with the brand range clipped inside. */
+.asset-progress {
+  flex-shrink: 0;
+  height: 6px;
+  overflow: hidden;
+  background: var(--chakra-colors-bg-muted);
+}
+
+.asset-progress__range {
+  width: 50%;
+  height: 100%;
+  background: var(--chakra-colors-brand-solid);
+}
+
+/* AssetLayout.tsx: the Group is a flex row; the panels grow by 70/30 from a zero basis. */
+.asset-split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+
+.asset-split__main {
+  display: flex;
+  flex: 70 1 0%;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.asset-split__details {
+  display: flex;
+  flex: 30 1 0%;
+  flex-direction: column;
+  min-width: 20%;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* AssetLayout.tsx: the separator's inner bar is `w=1` (4px), `height=calc(100% - 12px)`, `mb=3`. */
+.asset-separator {
+  display: flex;
+  flex: 0 0 4px;
+  align-self: stretch;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.asset-separator__bar {
+  width: 4px;
+  height: calc(100% - 12px);
+  margin-block-end: var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-full);
+}
+
+.asset-separator:hover .asset-separator__bar,
+.asset-separator:focus-visible .asset-separator__bar {
+  background: var(--chakra-colors-info-solid);
+}
+
+.asset-separator:focus-visible { outline: none; }
+
+/* AssetLayout.tsx: the graph Box (`border 2px bg.muted`, radius md, height calc(100% - 12px)). */
+.asset-graph-panel {
+  position: relative;
+  flex: 1;
+  height: calc(100% - 12px);
+  margin-block-end: var(--chakra-spacing-3);
+  overflow: hidden;
+  border: 2px solid var(--chakra-colors-bg-muted);
+  border-radius: var(--chakra-radii-md);
+}
+
+.asset-graph-canvas { height: 100%; }
+
+/* AssetPanelButtons.tsx: `Box p={2} position=absolute right=0 top=0 zIndex=1`. */
+.asset-graph-toolbar {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--chakra-spacing-2);
+}
+
+/* ButtonGroup attached size=sm variant=outline. */
+.asset-graph-group {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.asset-graph-group__button {
+  height: 32px;
+  padding: 0 var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  background: var(--chakra-colors-bg-subtle);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  cursor: pointer;
+}
+
+.asset-graph-group__button:first-child {
+  border-start-start-radius: var(--chakra-radii-md);
+  border-end-start-radius: var(--chakra-radii-md);
+  margin-inline-end: -1px;
+}
+
+.asset-graph-group__button:last-child {
+  border-start-end-radius: var(--chakra-radii-md);
+  border-end-end-radius: var(--chakra-radii-md);
+}
+
+.asset-graph-group__button--active {
+  background: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-brand-contrast);
+}
+
+.asset-graph-options { position: relative; }
+
+.asset-graph-options__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+}
+
+.asset-graph-options__trigger:hover { background: var(--chakra-colors-bg-subtle); }
+
+.asset-graph-options__popover {
+  position: absolute;
+  inset-inline-end: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+  min-width: 200px;
+  margin-block-start: var(--chakra-spacing-1);
+  padding: var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.asset-graph-options__label {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.asset-graph-directions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-1);
+}
+
+.asset-graph-direction {
+  flex: 1;
+  padding: var(--chakra-spacing-1) var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-sm);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  cursor: pointer;
+}
+
+.asset-graph-direction--active {
+  background: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-brand-contrast);
+}
+
+.asset-graph-error {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline: 0;
+}
+
+/* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
+.asset-header-card {
+  flex-shrink: 0;
+  overflow: hidden;
+  padding: 0 var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-muted);
+}
+
+.asset-header-card__top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin: var(--chakra-spacing-2) 0;
+}
+
+.asset-header-card__identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-2);
+  min-width: 0;
+}
+
+.asset-header-card__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  background: var(--chakra-colors-brand-muted);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xl);
+}
+
+.asset-header-card__type {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1;
+}
+
+.asset-header-card__title {
+  margin: var(--chakra-spacing-1) 0 0;
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1;
+}
+
+.asset-header-card__stats {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-6);
+  margin: var(--chakra-spacing-3) 0;
+}
+
+.asset-header-stat__label {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.asset-header-stat__value {
+  margin-top: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* Chakra Popover.Root adds no box; the trigger and its content share this anchor. */
+.asset-popover {
+  position: relative;
+  display: inline-block;
+}
+
+.asset-popover-content {
+  position: absolute;
+  inset-inline-start: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  min-width: 160px;
+  margin-block-start: var(--chakra-spacing-1);
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-emphasized);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.asset-popover-row {
+  margin: 0;
+  padding-block: var(--chakra-spacing-2);
+}
+
+/* AssetLayout.tsx: `paddingInlineStart={2}` on the details Box; `gap={3}`. */
+.asset-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-3);
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  padding-inline-start: var(--chakra-spacing-2);
+}
+
+.asset-additional-data__title {
+  margin: 0 0 var(--chakra-spacing-2);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.asset-additional-data__code {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: var(--chakra-spacing-2);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-subtle);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  white-space: pre;
+  overflow: auto;
+}
+
+/* NavTabs.tsx: the strip and its anchors (icon 1em, label). */
+.asset-tabs {
+  display: flex;
+  align-items: center;
+  margin-block-end: var(--chakra-spacing-2);
+  border-block-end: 2px solid var(--chakra-colors-border-emphasized);
+}
+
+.asset-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  margin-block-end: -2px;
+  padding-inline: var(--chakra-spacing-4);
+  border-block-end: 2px solid transparent;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+}
+
+.asset-tab:hover { color: var(--chakra-colors-brand-solid); }
+
+.asset-tab--active {
+  border-block-end-color: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-fg);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.asset-tab--active:hover { color: var(--chakra-colors-fg); }
+
+.asset-tab__icon {
+  width: 1em;
+  height: 1em;
+  flex-shrink: 0;
+}
+
+.asset-tab__icon img { width: 1em; height: 1em; object-fit: contain; }
+
+/* AssetEvents.tsx: `Box h=100% overflow=auto pt=2` around `Box p=4 py=2`. */
+.asset-events-tab {
+  height: 100%;
+  overflow: auto;
+  padding-block-start: var(--chakra-spacing-2);
+}
+
+.asset-events-body {
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-4);
+}
+
+.asset-events-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.asset-events-count {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  padding: 2px var(--chakra-spacing-2);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-brand-contrast);
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.asset-events-title {
+  margin: 0;
+  margin-inline-end: auto;
+  font-family: var(--chakra-fonts-heading);
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.5rem;
+}
+
+.asset-events-sort { position: relative; }
+
+.asset-events-sort__menu {
+  position: absolute;
+  inset-inline-end: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 130px;
+  margin-block-start: var(--chakra-spacing-1);
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.asset-events-sort__menu button {
+  padding: var(--chakra-spacing-1) var(--chakra-spacing-2);
+  border: 0;
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.asset-events-sort__menu button:hover { background: var(--chakra-colors-bg-subtle); }
+
+/* AssetEvent.tsx: `borderBottomWidth=1 fontSize=13 pb=2`. */
+.asset-event {
+  padding-block-end: var(--chakra-spacing-2);
+  border-block-end: 1px solid var(--chakra-colors-border);
+  font-size: 13px;
+}
+
+.asset-event__time { font-weight: var(--chakra-font-weights-bold); }
+
+.asset-event__source { display: flex; flex-wrap: wrap; }
+
+.asset-event__runs { display: flex; flex-wrap: wrap; }
+
+.asset-event__json-pre {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-xs);
+  white-space: pre-wrap;
+}
+
+/* AssetStateStore.tsx: the tab is a `px=4` flex column that fills the panel. */
+.asset-store-tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding-inline: var(--chakra-spacing-4);
+}
+
+.asset-store-key { overflow-wrap: anywhere; }
+
+.asset-store-json {
+  max-height: 160px;
+  margin: 0;
+  overflow: auto;
+  font-size: var(--chakra-font-sizes-xs);
+  white-space: pre-wrap;
+}
+
+.asset-store-muted { margin: 0; color: var(--chakra-colors-fg-muted); }
+
+.asset-store-writer {
+  display: flex;
+  flex-direction: column;
+}
+
+.asset-store-writer__task { color: var(--chakra-colors-fg-info); }
+
+.asset-store-writer__dag {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.asset-store-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--chakra-spacing-1);
+}
+
+.asset-store-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--chakra-radii-md);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+}
+
+.asset-store-icon-button:hover { background: var(--chakra-colors-bg-subtle); }
+
+.asset-store-icon-button--danger { color: var(--chakra-colors-fg); }
+
+.asset-store-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-4);
+}
+
+.asset-store-field { width: 100%; }
+
+.asset-store-label {
+  margin: 0 0 var(--chakra-spacing-2);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.asset-store-readonly { margin: 0; }
+
+.asset-store-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-sm);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.asset-store-textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 160px;
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-sm);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-sm);
+  resize: vertical;
+}
