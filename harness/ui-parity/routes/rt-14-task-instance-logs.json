@@ -5,7 +5,7 @@
     "ready": "[data-testid=\"download-logs-button\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"],
-    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
-    "shortcut": "masked shared breadcrumb state badge; unmask when the shared crumb fix lands"
+    "mask": ["header", "nav", "div:has(> a[title])", "[data-testid=\"main-panel\"]", "[data-testid=\"header-card\"]"],
+    "shortcut": "masked shared shell (header, sidebar, grid, task header); unmask when the shell fixes land"
   }
 ]

@@ -55,6 +55,9 @@ pub fn FilterMenu(
     selected: Vec<String>,
     on_change: EventHandler<Vec<String>>,
     #[props(default)] fullscreen: bool,
+    /// Render the "all" label as a muted placeholder (the source select) instead of a value.
+    #[props(default)]
+    placeholder: bool,
 ) -> Element {
     let mut open = use_signal(|| false);
     let z_class = if fullscreen {
@@ -74,7 +77,11 @@ pub fn FilterMenu(
                 "aria-expanded": open(),
                 onclick: move |_| open.set(!open()),
                 if selected.is_empty() {
-                    span { class: "airflow-logs__select-placeholder", "{all_label}" }
+                    if placeholder {
+                        span { class: "airflow-logs__select-placeholder", "{all_label}" }
+                    } else {
+                        span { "{all_label}" }
+                    }
                 } else {
                     for value in selected.clone() {
                         {
