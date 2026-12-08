@@ -12,10 +12,11 @@
     ],
     "mask": [
       "[data-testid=\"dag-breadcrumb\"]",
-      "a[aria-current=\"page\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked shared breadcrumb, active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline and stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-12-run-details",
@@ -30,10 +31,11 @@
     ],
     "mask": [
       "[data-testid=\"dag-breadcrumb\"]",
-      "a[aria-current=\"page\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked shared breadcrumb, active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline and stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-12-run-asset-events",
@@ -48,10 +50,11 @@
     ],
     "mask": [
       "[data-testid=\"dag-breadcrumb\"]",
-      "a[aria-current=\"page\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked shared breadcrumb, active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline and stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-12-run-callbacks",
@@ -66,9 +69,10 @@
     ],
     "mask": [
       "[data-testid=\"dag-breadcrumb\"]",
-      "a[aria-current=\"page\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked shared breadcrumb, active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline and stat icons, unmask when the shared fix lands"
   }
 ]
