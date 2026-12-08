@@ -1,0 +1,238 @@
+/*
+ * Dag bundle pages (RT-28): `/dag_bundles` and `/dag_bundles/:bundleName`.
+ *
+ * Values come from the 3.4.0 Chakra props in `pages/DagBundles/DagBundles.tsx`,
+ * `pages/DagBundle/{DagBundle,Header,BundleFiles}.tsx`, `components/HeaderCard.tsx`,
+ * `components/DagBundleVersion.tsx` and the DataTable recipes; tokens are the kit's
+ * `--chakra-*` variables.
+ */
+
+/*
+ * TODO(FND-05): Chakra's preflight (and therefore the React page) sets
+ * `font-feature-settings: "cv11"` on the root, which changes Inter's `a` glyph. The shell reset
+ * copied the smoothing rules but not this one; scope the stand-in here until the shell owns it.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+/*
+ * TODO(FND-05): the shell reset is missing the Chakra preflight border defaults. Fill them here
+ * until the shell owns the complete preflight; the parity gate compares computed border values.
+ */
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+/*
+ * TODO(FND-05): the shell reset does not own Chakra's Button typography for the nav, so the
+ * stand-in every ported page carries is repeated here; the parity gate compares these values.
+ */
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
+/* Chakra `Link` / `RouterLink`: an inline-flex box with the info color. */
+.dag-bundle-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1\.5);
+  border-radius: var(--chakra-radii-l1);
+  color: var(--chakra-colors-fg-info);
+  text-decoration: none;
+  cursor: pointer;
+  outline: none;
+}
+
+/* `RouterLink fontWeight="bold"` on the bundle name. */
+.dag-bundle-link {
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.dag-bundle-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.dag-bundle-version-link {
+  font-weight: var(--chakra-font-weights-normal);
+  font-family: var(--chakra-fonts-mono);
+}
+
+/* `Text fontFamily="mono"` for a version without a link and for a file path. */
+.dag-bundle-version {
+  font-family: var(--chakra-fonts-mono);
+}
+
+/* Chakra `Text` renders a `<p>` (preflight zeroes its margin); the table's cell text is block. */
+.dag-bundle-text {
+  margin: 0;
+}
+
+/*
+ * The reference passes the `Text` itself as the tooltip trigger (`Tooltip.tsx` `asChild`); the
+ * kit wraps it in an inline-flex span. Block here keeps the cell height equal to the `<p>`'s line
+ * box instead of growing it by the flex baseline.
+ */
+.dag-bundle-header-card__stats .airflow-tooltip-root,
+.dag-bundle-header-card__stats .airflow-tooltip-trigger,
+.airflow-data-table .airflow-tooltip-root,
+.airflow-data-table .airflow-tooltip-trigger {
+  display: block;
+}
+
+/* `Text color="fg.muted"`. */
+.dag-bundle-muted {
+  color: var(--chakra-colors-fg-muted);
+}
+
+/* `BundleFiles.tsx`: `headingExtra` note, `Text color="fg.muted" fontSize="sm"`. */
+.dag-bundle-table-note {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* `HeaderCard.tsx`: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
+.dag-bundle-header-card {
+  flex-shrink: 0;
+  overflow: hidden;
+  padding: 0 var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-muted);
+}
+
+.dag-bundle-header-card__top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  margin: var(--chakra-spacing-2) 0;
+}
+
+.dag-bundle-header-card__identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-2);
+  min-width: 0;
+}
+
+.dag-bundle-header-card__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  background: var(--chakra-colors-brand-muted);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xl);
+}
+
+.dag-bundle-header-card__type {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1;
+}
+
+.dag-bundle-header-card__title {
+  margin: var(--chakra-spacing-1) 0 0;
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1;
+}
+
+/* HeaderCard.tsx: stats `HStack align=flex-start wrap gap=6 my={3}`. */
+.dag-bundle-header-card__stats {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-6);
+  margin: var(--chakra-spacing-3) 0;
+}
+
+.dag-bundle-stat__label {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.dag-bundle-stat__value {
+  margin-top: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/*
+ * `ProgressBar size="xs"` (`DagBundle.tsx`): the track is 6 px and stays in the flow even when
+ * hidden, so the header below is never shifted on the loading frame.
+ */
+.dag-bundle-progress {
+  position: relative;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+}
+
+.dag-bundle-progress-track {
+  height: var(--chakra-spacing-1\.5);
+  overflow: hidden;
+  position: relative;
+  border-radius: var(--chakra-radii-l1);
+  background: var(--chakra-colors-bg-muted);
+  box-shadow: var(--chakra-shadows-inset);
+}
+
+.dag-bundle-progress-range {
+  width: 50%;
+  height: 100%;
+  background: var(--chakra-colors-brand-solid);
+}
+
+/* `DagImportErrorDetails.tsx` (the dialog body). */
+.dag-bundle-import-error__file {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-2);
+  margin-bottom: var(--chakra-spacing-2);
+}
+
+.dag-bundle-import-error__timestamp {
+  margin-bottom: var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.dag-bundle-import-error__stacktrace {
+  margin: 0;
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
