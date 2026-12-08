@@ -61,7 +61,10 @@ pub use run::{
 };
 pub use run::{dag_run as dag_run_detail, dag_run_key as dag_run_detail_key};
 pub use shell::{GenerateTokenResponse, config, generate_token, shell};
-pub use task_pages::{TASK_HITL, TaskHitl, task_hitl, task_hitl_key};
+pub use task_pages::{
+    TASK_HITL, TASK_INSTANCES, TaskHitl, task_hitl, task_hitl_key,
+    task_instances as task_instances_scoped, task_instances_key as task_instances_scoped_key,
+};
 pub use variables::{
     BulkOnExistence, BulkOnNonExistence, VariableBody, VariableBulkAction, VariableBulkBody,
     VariableBulkError, VariableBulkResponse, VariableBulkResult, VariableUpdate, bulk_variables,
