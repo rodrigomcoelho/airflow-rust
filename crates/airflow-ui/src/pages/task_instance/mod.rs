@@ -358,7 +358,7 @@ mod server_tests {
                 "{path}: {content_type}"
             );
             assert!(
-                body.contains(r#"data-testid="details-layout""#),
+                body.contains(r#"data-testid="main-panel""#),
                 "{path}: {body}"
             );
             assert!(
@@ -366,7 +366,7 @@ mod server_tests {
                 "{path} tab strip: {body}"
             );
             assert!(
-                body.contains(r#"data-testid="detail-tabs""#),
+                body.contains(r#"data-testid="details-panel""#),
                 "{path} tabs: {body}"
             );
             // Without a token every data server function answers 401; the shell still renders.

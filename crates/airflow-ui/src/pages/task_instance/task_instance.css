@@ -227,16 +227,18 @@
   width: 100%;
   border-collapse: collapse;
   font-size: var(--chakra-font-sizes-sm);
+  line-height: 20px;
 }
 
-.ti-table tbody tr:nth-of-type(odd) {
+/* Chakra `striped` tints the odd rows' cells, not the row box. */
+.ti-table tbody tr:nth-of-type(odd) td {
   background: var(--chakra-colors-bg-subtle);
 }
 
 .ti-table td,
 .ti-table th {
-  padding: var(--chakra-spacing-2);
-  vertical-align: top;
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  vertical-align: middle;
   text-align: start;
 }
 
@@ -252,15 +254,20 @@
 .ti-cell-copy {
   display: flex;
   align-items: center;
-  gap: var(--chakra-spacing-1);
+  gap: var(--chakra-spacing-2);
 }
 
+/* Chakra IconButton size="xs" variant="ghost": 32 px square, no border. */
 .ti-copy {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  border: 0;
+  border-width: 0;
+  border-radius: var(--chakra-radii-md);
   background: transparent;
   color: var(--chakra-colors-fg-muted);
   cursor: pointer;
