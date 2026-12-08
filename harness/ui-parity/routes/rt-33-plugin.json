@@ -1,0 +1,9 @@
+[
+  {
+    "id": "RT-33",
+    "path": "/plugin/no-such-plugin",
+    "ready": "h2",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]
