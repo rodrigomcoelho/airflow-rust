@@ -109,12 +109,6 @@
   font-size: var(--chakra-font-sizes-sm);
 }
 
-.run-header-card .runs-version-inner {
-  display: flex;
-  align-items: center;
-  gap: var(--chakra-spacing-1);
-}
-
 .run-header-card .runs-version-separator {
   color: var(--chakra-colors-fg-muted);
 }
@@ -226,8 +220,8 @@
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
   border: 1px solid var(--chakra-colors-border);
   border-radius: var(--chakra-radii-md);
   background: var(--chakra-colors-bg);
@@ -239,8 +233,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
-  padding: 0 var(--chakra-spacing-2);
-  height: 24px;
+  padding: 0 10px;
+  height: 32px;
   border: 0;
   border-radius: var(--chakra-radii-md);
   background: transparent;
