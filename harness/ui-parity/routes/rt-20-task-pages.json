@@ -12,5 +12,25 @@
     "ready": "[data-testid=\"header-card\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"]
+  },
+  {
+    "id": "RT-21-task",
+    "path": "/dags/ui_parity_healthy/tasks/extract",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"details-panel\"]"],
+    "skipText": true,
+    "note": "The Overview chart is a Chart.js canvas upstream and the FND-15 widget paints an SVG with its own text, so the right panel cannot match pixel for pixel or in body text yet. Masking the panel follows the RT-23 asset-graph precedent; the shell, breadcrumb and grid stay compared and every test id keeps its computed styles."
+  },
+  {
+    "id": "RT-21-task-group",
+    "path": "/dags/ui_parity_states/tasks/group/group_a",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"details-panel\"]"],
+    "skipText": true,
+    "note": "Same Overview chart stand-in as RT-21-task."
   }
 ]
