@@ -52,6 +52,7 @@ units![
     plugin,
     pools,
     required_actions,
+    run,
     runs,
     settings,
     task_instance,
