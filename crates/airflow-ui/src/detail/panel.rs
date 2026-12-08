@@ -18,10 +18,10 @@ use std::rc::Rc;
 
 use airflow_ui_api::QueryKey;
 use airflow_ui_api::dto::grid::{GridNode, GridRun, GridTISummaries};
-use airflow_ui_kit::TaskState;
+use airflow_ui_kit::state::RunType;
 use airflow_ui_kit::{
     DateRangeValue, FilterBar, FilterBarLabels, FilterConfig, FilterOption, FilterValue,
-    FilterValues,
+    FilterValues, RunTypeIcon, TaskState, Tooltip, TooltipSide,
 };
 use airflow_ui_widgets::gantt::{
     GANTT_CSS, GanttData, GanttDataItem, GanttGridSummary, GanttScroll, GanttTask, GanttTimeline,
@@ -42,6 +42,7 @@ use crate::data::error::QueryError;
 use crate::data::grid;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::refresh::{AutoRefresh, RefetchInterval};
+use crate::shell::use_shell;
 
 use super::model::{DagView, effective_limit, width_based_config};
 use super::query::DetailFilters;
@@ -262,6 +263,9 @@ pub fn DetailMainPanel(
                     }
                 }
                 div { class: "detail-panel__right",
+                    if view != DagView::Graph {
+                        RunTypeLegend {}
+                    }
                     if !groups.is_empty() {
                         {
                             let groups = groups.clone();
@@ -1300,6 +1304,78 @@ fn encode(pairs: &[(String, String)]) -> String {
 
 // Small inline icons: react-icons FiGrid, LuChartGantt, MdOutlineAccountTree, MdSettings, FiFilter,
 // FiChevronsDown/Up.
+/// `Grid/RunTypeLegend.tsx`: the info button the details toolbar mounts before its filters.
+#[component]
+fn RunTypeLegend() -> Element {
+    let shell = use_shell();
+    let run_types = [
+        (None, "scheduled"),
+        (Some(RunType::Manual), "manual"),
+        (Some(RunType::Backfill), "backfill"),
+        (Some(RunType::AssetTriggered), "asset_triggered"),
+        (Some(RunType::AssetMaterialization), "asset_materialization"),
+    ];
+    rsx! {
+        Tooltip {
+            side: TooltipSide::Bottom,
+            content: rsx! {
+                div { class: "detail-legend-panel",
+                    p { class: "detail-legend-title",
+                        {shell.t("dag", "grid.runTypeLegend")}
+                    }
+                    for (run_type, key) in run_types {
+                        div { class: "detail-legend-row", key: "{key}",
+                            if run_type.is_some() {
+                                RunTypeIcon { run_type: run_type, size: Some(14) }
+                            } else {
+                                span { class: "detail-legend-spacer", "aria-hidden": "true" }
+                            }
+                            span { class: "detail-legend-label",
+                                {shell.t("common", run_type_key(key))}
+                            }
+                        }
+                    }
+                }
+            },
+            div { class: "detail-legend", "aria-label": shell.t("dag", "grid.runTypeLegend"),
+                {info_icon(14)}
+            }
+        }
+    }
+}
+
+/// `common:runTypes.<key>` needs a literal key, not a runtime-built one.
+fn run_type_key(key: &str) -> &'static str {
+    match key {
+        "manual" => "runTypes.manual",
+        "backfill" => "runTypes.backfill",
+        "asset_triggered" => "runTypes.asset_triggered",
+        "asset_materialization" => "runTypes.asset_materialization",
+        _ => "runTypes.scheduled",
+    }
+}
+
+fn info_icon(size: u32) -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            circle { cx: "12", cy: "12", r: "10" }
+            line { x1: "12", y1: "16", x2: "12", y2: "12" }
+            line { x1: "12", y1: "8", x2: "12.01", y2: "8" }
+        }
+    }
+}
+
 fn grid_icon() -> Element {
     icon("M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z")
 }

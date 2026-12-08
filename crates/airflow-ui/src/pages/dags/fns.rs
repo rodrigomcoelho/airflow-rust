@@ -5,7 +5,8 @@
 //! never reaches the Python fallback.
 //!
 //! Sources: `api_fastapi/core_api/routes/ui/dags.py` (list/folders/timetable types/counts),
-//! `routes/public/dags.py:305-560` (patch/favorite/delete) and
+//! `routes/public/dags.py:305-560` (patch/favorite/delete),
+//! `routes/public/dag_parsing.py:29-44` (reparse) and
 //! `routes/public/dag_run.py:768-880` (trigger).
 
 use dioxus::prelude::*;
@@ -194,6 +195,40 @@ pub async fn delete_dag(dag_id: String) -> Result<(), ServerFnError> {
                 format!("Task instances of dag with id: '{dag_id}' are still running"),
             ),
         })
+}
+
+/// `PUT /api/v2/parseDagFile/{file_token}` for the header's reparse action.
+#[post("/ui/api/dags/parse?dag_id&file_token")]
+pub async fn parse_dag(dag_id: String, file_token: String) -> Result<(), ServerFnError> {
+    auth::require_same_origin()?;
+    let claims = auth::require("can_edit", "DAGs").await?;
+    let Some(user_id) = claims.sub.as_deref() else {
+        return Err(server_error(401, "Not authenticated"));
+    };
+    let permissions = airflow_fab::authorize::Permissions::load(user_id)
+        .await
+        .map_err(|_| server_error(500, "Internal Server Error"))?;
+    if !airflow_fab::authorize::authorize_dag(
+        &permissions,
+        "PUT",
+        Some(&dag_id),
+        airflow_fab::authorize::Entity::None,
+    ) {
+        return Err(server_error(403, "Forbidden"));
+    }
+    let Some(secret) = airflow_config::secret("api", "secret_key") else {
+        return Err(server_error(500, "Internal Server Error"));
+    };
+    let Some(payload) = airflow_dags::parse::decode(&secret, &file_token) else {
+        return Err(server_error(404, "File not found"));
+    };
+    let Some(pool) = airflow_db::pool().await else {
+        return Err(server_error(500, "Internal Server Error"));
+    };
+    airflow_dags::parse::insert(pool, &payload)
+        .await
+        .map_err(|_| server_error(500, "Internal Server Error"))?;
+    Ok(())
 }
 
 #[cfg(feature = "server")]
