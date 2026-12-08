@@ -1,0 +1,79 @@
+- generic [active] [ref=f27e1]:
+  - generic [ref=f27e3]:
+    - generic [ref=f27e4]:
+      - generic [ref=f27e5]:
+        - link "Home" [ref=f27e6] [cursor=pointer]:
+          - /url: /
+        - link "Dashboard" [ref=f27e18] [cursor=pointer]:
+          - /url: /home
+        - button "Dags" [disabled] [ref=f27e25] [cursor=pointer]
+        - link "Assets" [ref=f27e31] [cursor=pointer]:
+          - /url: /assets
+      - generic [ref=f27e37]:
+        - button "Docs" [ref=f27e38] [cursor=pointer]
+        - button "-03:00" [ref=f27e43] [cursor=pointer]
+        - button "User" [ref=f27e48] [cursor=pointer]
+    - generic [ref=f27e54]:
+      - navigation "Breadcrumb" [ref=f27e57]:
+        - generic [ref=f27e58]:
+          - link "Dag ui_parity_healthy" [ref=f27e59] [cursor=pointer]:
+            - /url: /dags/ui_parity_healthy
+            - generic [ref=f27e60]: Dag
+            - generic [ref=f27e61]: ui_parity_healthy
+          - button "Switch Dag" [ref=f27e64] [cursor=pointer]
+        - generic [ref=f27e67]:
+          - link "Dag Run scheduled__2026-01-15T06:00:00+00:00" [ref=f27e68] [cursor=pointer]:
+            - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00
+            - generic [ref=f27e69]: Dag Run
+            - generic [ref=f27e70]: scheduled__2026-01-15T06:00:00+00:00
+          - button "Switch Dag Run" [ref=f27e73] [cursor=pointer]
+        - generic [ref=f27e76]:
+          - generic [ref=f27e77]: Task Instance
+          - generic [ref=f27e78]: extract
+      - generic [ref=f27e81]:
+        - generic [ref=f27e86]:
+          - generic [ref=f27e87]:
+            - generic [ref=f27e88]:
+              - button "panel.buttons.showGridShortcut" [ref=f27e89] [cursor=pointer]
+              - button "panel.buttons.showGantt" [ref=f27e95] [cursor=pointer]
+              - button "panel.buttons.showGraphShortcut" [ref=f27e98] [cursor=pointer]
+            - generic [ref=f27e102]:
+              - generic [ref=f27e103] [cursor=pointer]
+              - button [ref=f27e106] [cursor=pointer]
+              - button "panel.buttons.options" [ref=f27e110] [cursor=pointer]
+          - button "Add Filter" [ref=f27e116] [cursor=pointer]
+        - separator [ref=f27e133]:
+          - button "Collapse Details Panel" [ref=f27e135] [cursor=pointer]
+        - generic [ref=f27e140]:
+          - progressbar "loading..." [ref=f27e142]
+          - generic [ref=f27e144]:
+            - link "tabs.logs" [ref=f27e145] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract
+            - link "tabs.renderedTemplates" [ref=f27e147] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/rendered_templates
+            - link "tabs.xcom" [ref=f27e149] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/xcom
+            - link "tabs.taskStateStore" [ref=f27e151] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/task-state-store
+            - link "tabs.assetEvents" [ref=f27e153] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/asset_events
+            - link "tabs.auditLog" [ref=f27e155] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/events
+            - link "tabs.code" [ref=f27e157] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/code
+            - link "tabs.details" [ref=f27e159] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/details
+          - generic [ref=f27e162]:
+            - generic [ref=f27e164]:
+              - combobox [ref=f27e167]:
+                - generic [ref=f27e168]: logs.allLevels
+              - textbox "logs.search.placeholder" [ref=f27e171]
+              - generic [ref=f27e172]:
+                - button "logs.settings" [ref=f27e173] [cursor=pointer]
+                - button "Press f for fullscreen" [ref=f27e177] [cursor=pointer]
+                - button "Copy" [ref=f27e181] [cursor=pointer]
+                - button "Press d to download logs" [ref=f27e185] [cursor=pointer]
+            - generic [ref=f27e189]:
+              - progressbar "loading..." [ref=f27e191]
+              - code [ref=f27e194]
+  - region "Notifications, bottom-end (alt+T)"
