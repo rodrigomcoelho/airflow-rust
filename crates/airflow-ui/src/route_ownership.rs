@@ -7,7 +7,9 @@
 //!
 //! Prefixes are segment-based: `/pools` owns `/pools` and `/pools/<anything>`, never `/poolsx`.
 //! An exact route (`/dags`) owns that URL only, because its children are a different unit and must
-//! keep falling back to React.
+//! keep falling back to React. An exact route may also name a dynamic segment (`:param`), which
+//! matches exactly one path segment; that owns a parameterized route without taking its sibling
+//! tabs, so a partial detail family can hand only its ported tabs to Dioxus.
 
 use crate::pages::UNITS;
 
@@ -35,9 +37,51 @@ pub fn owned(path: &str) -> bool {
     } else {
         path.trim_end_matches('/')
     };
-    UNITS
-        .iter()
-        .any(|unit| unit.owned_routes.contains(&path) || owned_by(unit.owned_prefixes, path))
+    UNITS.iter().any(|unit| {
+        unit.owned_routes
+            .iter()
+            .any(|route| route_matches(route, path))
+            || owned_by(unit.owned_prefixes, path)
+    })
+}
+
+/// Whether `pattern` matches all of `path`: every segment is compared, a `:param` segment matches
+/// exactly one non-empty segment, and no extra or missing segment is accepted.
+fn route_matches(pattern: &str, path: &str) -> bool {
+    // Keep the root path as `/`, like `owned`: trimming it would turn it into the empty prefix.
+    let path = if path == "/" {
+        path
+    } else {
+        path.trim_end_matches('/')
+    };
+    let pattern = if pattern == "/" {
+        pattern
+    } else {
+        pattern.trim_end_matches('/')
+    };
+    if pattern == path {
+        return true;
+    }
+    if !pattern.contains(':') {
+        return false;
+    }
+    let mut pattern = pattern.split('/');
+    let mut path = path.split('/');
+    loop {
+        match (pattern.next(), path.next()) {
+            (None, None) => return true,
+            (Some(segment), Some(actual)) => {
+                if segment.starts_with(':') {
+                    if actual.is_empty() {
+                        return false;
+                    }
+                } else if segment != actual {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -56,9 +100,21 @@ mod tests {
                 assert!(owned(route), "{route}");
                 if *route != "/" {
                     assert!(owned(&format!("{route}/")), "{route}/");
-                    assert!(!owned(&format!("{route}/child")), "{route}/child");
+                    // A route owns no children either: only the exact shape is handed to Dioxus,
+                    // so an unported sibling tab keeps falling back to React. A child that another
+                    // unit names with its own pattern (a dynamic detail route under a list route)
+                    // is that unit's, not a capture by this one.
+                    let child = format!("{route}/child");
+                    let owned_by_sibling = UNITS.iter().any(|sibling| {
+                        sibling.owned_routes.iter().any(|pattern| {
+                            pattern != route && *pattern != "/" && route_matches(pattern, &child)
+                        })
+                    });
+                    assert!(owned_by_sibling || !owned(&child), "{child}");
                 }
-                assert!(!owned(&format!("{route}x")), "{route}x");
+                if !route.contains(':') {
+                    assert!(!owned(&format!("{route}x")), "{route}x");
+                }
             }
         }
     }
@@ -89,5 +145,42 @@ mod tests {
         assert!(owned_by(&["/"], "/dags"));
         assert!(owned_by(&[""], "/dags"));
         assert!(!owned_by(&[], "/"));
+    }
+
+    #[test]
+    fn parameterized_routes_match_exactly_one_segment_per_param() {
+        let pattern = "/dags/:dag_id/runs/:run_id/details";
+        assert!(route_matches(pattern, pattern));
+        assert!(route_matches(
+            pattern,
+            "/dags/canary/runs/manual__1/details"
+        ));
+        assert!(route_matches(pattern, "/dags/a/runs/b/details/"));
+        // Percent-encoded segments stay one segment.
+        assert!(route_matches(
+            pattern,
+            "/dags/canary/runs/scheduled__2026-01-15T06%3A00%3A00%2B00%3A00/details"
+        ));
+    }
+
+    #[test]
+    fn parameterized_routes_reject_other_shapes() {
+        let pattern = "/dags/:dag_id/runs/:run_id";
+        assert!(!route_matches(pattern, "/dags/canary/runs"));
+        assert!(!route_matches(
+            pattern,
+            "/dags/canary/runs/manual__1/events"
+        ));
+        assert!(!route_matches(pattern, "/dags/canary/runs/"));
+        assert!(!route_matches(pattern, "/dags/canary/runs//"));
+        assert!(!route_matches(pattern, "/other/canary/runs/manual__1"));
+        assert!(route_matches(pattern, "/dags/canary/runs/manual__1/"));
+    }
+
+    #[test]
+    fn literal_routes_stay_exact() {
+        assert!(route_matches("/dags", "/dags"));
+        assert!(!route_matches("/dags", "/dags/canary"));
+        assert!(!route_matches("/dags", "/dagsx"));
     }
 }

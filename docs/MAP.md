@@ -162,7 +162,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-20 | `/dags/:dagId/runs/:runId/tasks/group/:groupId` + `iterations` | FND-09, FND-06, FND-10 | M | open |
 | RT-21 | `/dags/:dagId/tasks/:taskId`, `/dags/:dagId/tasks/group/:groupId` | FND-09, FND-06, FND-08, FND-16 | M | open |
 | RT-22 | `/assets` (AssetsList) | FND-05, FND-06, FND-07, FND-08 | M | **done** (SSR + hydration; table, search+filters, sort/pagination, dependency/alias/watcher popovers, create event; `/assets` owned exactly, asset detail stays React; `harness/ui-parity` RT-22 owned) |
-| RT-23 | `/assets/:assetId`, `/assets/:assetId/asset-state-store` | FND-02, FND-04, FND-06, FND-07, FND-11, FND-17 | XL | open |
+| RT-23 | `/assets/:assetId`, `/assets/:assetId/asset-state-store` | FND-02, FND-04, FND-06, FND-07, FND-11, FND-17 | XL | **done** (2026-12-08; SSR + hydration; breadcrumb/create-event row, split graph/panel layout, header card, events card list with the date-range/dag/task filters and presets, asset state store table with add/edit/delete/clear-all; native `/ui/dependencies` scheduling + data graphs in `airflow-api-core`; `harness/ui-parity` RT-23 lists both routes with the graph panel masked and body text skipped; `:param` exact-segment ownership leaves the plugin route on React; stand-ins: graph download, the stored default graph direction, Monaco value editor) |
 | RT-24 | `/connections` | FND-05, FND-06, FND-07, FND-17 | L | **done** (SSR + hydration; table, search, add/edit/duplicate/delete, bulk delete, test; `hook_meta` via the metadata child; `harness/ui-parity` RT-24 owned) |
 | RT-25 | `/variables` | FND-05, FND-06, FND-07, FND-17 | L | **done** (SSR + hydration; table/search/add/edit/delete/bulk delete/JSON import; `harness/ui-parity` RT-25 owned) |
 | RT-26 | `/pools` | FND-05, FND-06, FND-07, FND-17 | M | **done** (SSR + hydration + JWT/refresh + CSRF; Docker `dx` build; `harness/ui-parity` RT-26 owned) |
@@ -172,7 +172,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-30 | `/xcoms` (XCom global) | RT-16 | L | open |
 | RT-31 | `/required_actions` (HITL) | FND-05, FND-06, FND-07, FND-17 | M | **done** (SSR + hydration; tabela, busca e filtros, drawer de review com o formulário de resposta (opções/params, approve/reject), leituras nativas em `airflow-api-core` e escrita que grava a resposta e reagenda a task; `harness/ui-parity` RT-31 owned) |
 | RT-32 | `/settings`, `/security/:page/*` | FND-02, FND-05 | M | **done** (SSR + hydration; browser-local preferences with the Chakra `sm` Select/Switch recipes and the reference segmented control; security iframe with the auth manager menus from the shell, the reference sandbox and the same-origin deep-link sync; `harness/ui-parity` RT-32 routes owned) |
-| RT-33 | `/plugin/:page/*` em todas as shells | FND-18 | L | open |
+| RT-33 | `/plugin/:page/*` em todas as shells | FND-18 | L | **partial** (topo `/plugin` owned: `ExternalViewPage` sobre `plugins::ExternalViewPage` — external view em iframe sandbox, React app pela ilha, `legacy-fab-views` e 404; barra de progresso até o catálogo chegar; as URLs de plugin tab dentro dos shells continuam com as units do shell, que montam `pages::plugin::PluginView`; `harness/ui-parity` RT-33 owned) |
 | RT-34 | `*` (Error) | FND-05 | S | **done** (catch-all inside `BaseLayout`; unknown children of owned prefixes only, unowned URLs stay on React; router error boundary renders the same page; `harness/ui-parity` RT-34 routes owned) |
 
 ### Ondas e lanes

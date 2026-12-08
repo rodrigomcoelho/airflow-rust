@@ -86,6 +86,11 @@ fn toaster() -> AssetsToaster {
     try_consume_context::<AssetsToaster>().unwrap_or_else(AssetsToaster::new)
 }
 
+/// Pushes a toast into the page queue; the asset detail page shares the same queue.
+pub(crate) fn push_toast(kind: ToastKind, title: String, description: String) {
+    toaster().push(kind, title, description);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EventType {
     Materialize,
@@ -117,7 +122,11 @@ pub(crate) fn CreateAssetEventButton(asset: AssetResponse) -> Element {
 }
 
 #[component]
-fn CreateAssetEventModal(asset: AssetResponse, open: bool, on_close: EventHandler<()>) -> Element {
+pub(crate) fn CreateAssetEventModal(
+    asset: AssetResponse,
+    open: bool,
+    on_close: EventHandler<()>,
+) -> Element {
     let shell = use_shell();
     let toaster = toaster();
     let mut event_type = use_signal(|| EventType::Manual);

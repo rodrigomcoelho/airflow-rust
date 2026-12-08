@@ -40,6 +40,7 @@ macro_rules! units {
 #[rustfmt::skip]
 units![
     admin_readonly,
+    asset,
     assets,
     browse,
     bundles,
@@ -48,6 +49,7 @@ units![
     dags,
     dashboard,
     error,
+    plugin,
     pools,
     required_actions,
     runs,
