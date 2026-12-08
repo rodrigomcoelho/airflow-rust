@@ -12,16 +12,12 @@
  * the smoothing rules but not `font-feature-settings`, and does not set the default border style;
  * scope the stand-ins here until the shell owns the complete preflight, like other owned pages.
  */
-html,
-body {
-  font-feature-settings: "cv11";
-}
-
 *,
 *::before,
 *::after {
   border-width: 0;
   border-style: solid;
+  font-feature-settings: "cv11";
 }
 
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
