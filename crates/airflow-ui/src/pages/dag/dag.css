@@ -136,14 +136,15 @@
   font-size: var(--chakra-font-sizes-sm);
 }
 
-.dag-header-stat__schedule,
+/* `Schedule.tsx` is an inline Text: the icon and summary flow on one line with a space. */
+.dag-header-stat__schedule {
+  display: inline;
+}
+
 .dag-header-stat__run {
   display: inline-flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
-}
-
-.dag-header-stat__run {
   text-decoration: none;
   color: inherit;
 }
@@ -152,11 +153,9 @@
   display: inline;
 }
 
+/* `LimitedItemsList` keeps the items in one inline box, so they flow as text. */
 .dag-header-list {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--chakra-spacing-1);
+  display: inline;
 }
 
 .dag-header-list a {
