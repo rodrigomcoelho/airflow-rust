@@ -5,6 +5,7 @@ pub mod assets;
 pub mod backfills;
 pub mod browse;
 pub mod bundles;
+pub mod calendar;
 pub mod dags;
 pub mod dashboard;
 pub mod dependencies;

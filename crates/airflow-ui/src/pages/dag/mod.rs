@@ -5,17 +5,16 @@
 //! `/dags/{dag_id}` (Overview, RT-06), `/dags/{dag_id}/tasks` (RT-07),
 //! `/dags/{dag_id}/details` (RT-11) and the shell/header they share (RT-05).
 //!
-//! The other tabs of the family (`runs`, `calendar`, `backfills`, `events`, `code`, `versions`)
-//! keep their placeholder pages and the unit owns no URL yet (`OWNED_PREFIXES`/`OWNED_ROUTES` are
-//! empty): the ownership manifest follows the whole family (`docs/MAP.md`, conflict rule). The tab
-//! strip uses native anchors, so a click on an unported tab does a full page load into whatever
-//! serves it.
+//! The other tabs of the family (`runs`, `backfills`, `events`, `code`, `versions`) keep their
+//! placeholder pages. `OWNED_ROUTES` names only the calendar route, so the front door hands just
+//! that tab to Dioxus and every unported sibling keeps falling back to React.
 //!
 //! Data comes from the shared detail reads (`data::detail`) and the Dag-page reads
 //! (`data::server_fns::dag`), which call `airflow-api-core` in process (ADR-118).
 
 mod backfill_create;
 mod backfills;
+mod calendar;
 mod details;
 mod header;
 mod overview;
@@ -44,12 +43,12 @@ use tasks::TasksTab;
 
 const DAG_CSS: &str = include_str!("dag.css");
 
-/// RT-05/06/07/09/11 render the five tabs; only the backfills shapes are handed to the front
-/// door, so the unported sibling tabs keep the React fallback.
+/// RT-08/09 own their tab shapes; the rest of the family still renders here for its own units.
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/backfills",
     "/dags/:dag_id/backfills/:backfill_id",
+    "/dags/:dag_id/calendar",
 ];
 
 pub(crate) fn page(route: &Route) -> Option<Element> {
@@ -59,6 +58,9 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         }),
         Route::DagTasks { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Tasks }
+        }),
+        Route::DagCalendar { dag_id } => Some(rsx! {
+            DagPage { dag_id: dag_id.clone(), tab: DagTab::Calendar }
         }),
         Route::DagDetails { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Details }
@@ -85,8 +87,9 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
 pub(crate) enum DagTab {
     Overview,
     Tasks,
-    Details,
+    Calendar,
     Backfills,
+    Details,
 }
 
 impl DagTab {
@@ -95,6 +98,7 @@ impl DagTab {
         match self {
             Self::Overview => format!("/dags/{dag_id}"),
             Self::Tasks => format!("/dags/{dag_id}/tasks"),
+            Self::Calendar => format!("/dags/{dag_id}/calendar"),
             Self::Details => format!("/dags/{dag_id}/details"),
             Self::Backfills => format!("/dags/{dag_id}/backfills"),
         }
@@ -178,6 +182,7 @@ pub(crate) fn DagPage(
                 match tab {
                     DagTab::Overview => rsx! { OverviewTab { dag_id: dag_id.clone() } },
                     DagTab::Tasks => rsx! { TasksTab { dag_id: dag_id.clone() } },
+                    DagTab::Calendar => rsx! { calendar::CalendarTab { dag_id: dag_id.clone() } },
                     DagTab::Details => rsx! {
                         if let Some(dag) = dag.clone() {
                             DagDetailsTable { dag }
@@ -253,6 +258,7 @@ mod tests {
     fn every_owned_tab_has_its_route() {
         assert_eq!(DagTab::Overview.path("etl"), "/dags/etl");
         assert_eq!(DagTab::Tasks.path("etl"), "/dags/etl/tasks");
+        assert_eq!(DagTab::Calendar.path("etl"), "/dags/etl/calendar");
         assert_eq!(DagTab::Details.path("etl"), "/dags/etl/details");
         assert_eq!(DagTab::Backfills.path("etl"), "/dags/etl/backfills");
     }
@@ -270,6 +276,7 @@ mod server_tests {
         for (path, marker) in [
             ("/dags/canary", r#"class="dag-overview""#),
             ("/dags/canary/tasks", r#"class="dag-tasks""#),
+            ("/dags/canary/calendar", "No data available"),
             ("/dags/canary/details", r#"class="detail-outlet""#),
             ("/dags/canary/backfills", r#"class="dag-backfills""#),
             ("/dags/canary/backfills/7", r#"class="dag-backfills""#),
@@ -294,7 +301,11 @@ mod server_tests {
             );
             assert!(body.contains(marker), "{path} outlet: {body}");
             // Without a token every data server function answers 401; the page still renders.
-            assert!(body.contains("401"), "{path}: {body}");
+            // The calendar tab is the one exception: its reference page shows "No data available"
+            // instead of the alert when the first read fails, so only the marker proves the tab.
+            if path != "/dags/canary/calendar" {
+                assert!(body.contains("401"), "{path}: {body}");
+            }
         }
     }
 
@@ -306,6 +317,8 @@ mod server_tests {
             "/ui/api/detail/dag/canary/runs",
             "/ui/api/detail/dag/canary/task_instances",
             "/ui/api/detail/dag/canary/tasks",
+            "/ui/api/calendar/canary",
+            "/ui/api/calendar/canary/deadlines",
             "/ui/api/grid/runs/canary",
         ] {
             assert!(is_server_fn(&Method::GET, path), "{path}");

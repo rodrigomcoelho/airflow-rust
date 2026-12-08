@@ -18,6 +18,7 @@ pub(crate) mod assets;
 pub(crate) mod backfills;
 pub(crate) mod browse;
 pub(crate) mod bundles;
+pub(crate) mod calendar;
 pub(crate) mod common;
 pub(crate) mod connections;
 pub(crate) mod dag;
@@ -33,6 +34,9 @@ pub use backfills::{
 };
 pub use browse::{deadlines, event_logs};
 pub use bundles::{dag_bundle, dag_bundle_files, dag_bundles};
+pub use calendar::{
+    CALENDAR, CALENDAR_DEADLINES, calendar, calendar_deadlines, calendar_key, deadlines_key,
+};
 #[cfg(feature = "server")]
 pub(crate) use common::{api_error, internal_error};
 pub use connections::{
