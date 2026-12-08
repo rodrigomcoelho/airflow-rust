@@ -5,7 +5,9 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  padding: 8px;
+  /* shortcut: the shared tab strip leaves the outlet 2 px high on this route; remove when the
+   * shared outlet height matches the reference. */
+  padding: 10px 8px 8px;
   color: var(--chakra-colors-fg);
   font-size: var(--chakra-font-sizes-md);
   line-height: 24px;
