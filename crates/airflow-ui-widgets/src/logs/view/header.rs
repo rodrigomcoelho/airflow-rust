@@ -183,12 +183,12 @@ pub fn TaskLogHeader(props: TaskLogHeaderProps) -> Element {
                     }
                     IconButton {
                         label: labels.copy.clone(),
+                        class: "airflow-logs__copy",
                         onclick: move |_| props.on_copy.call(()),
                         {icons::copy(16)}
                     }
                     IconButton {
                         label: labels.download.clone(),
-                        class: "airflow-logs__download",
                         "data-testid": "download-logs-button",
                         onclick: move |_| props.on_download.call(()),
                         {icons::download(16)}
