@@ -7,6 +7,11 @@
 *::before,
 *::after {
   box-sizing: border-box;
+  /* Chakra's reset: every box has a border slot, so a recipe that only sets the colour or the
+   * width still computes the same border as the reference. */
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
 }
 
 html,

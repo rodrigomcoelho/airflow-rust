@@ -89,7 +89,6 @@ pub fn DetailLayoutView(
     rsx! {
         div {
             class: "detail-layout",
-            "data-testid": "details-layout",
             "data-view": view.as_str(),
             div { class: "detail-header",
                 div { class: "detail-header__left",
@@ -176,6 +175,7 @@ pub fn DetailLayoutView(
                 onpointerleave: move |_| dragging.set(None),
                 div {
                     class: "detail-split__main",
+                    "data-testid": "main-panel",
                     style: "{panel_style}",
                     if let Some(panel) = panel {
                         {panel}
@@ -191,7 +191,6 @@ pub fn DetailLayoutView(
                         "aria-valuenow": "{left_value}",
                         "aria-label": labels.collapse_details_panel.clone(),
                         tabindex: "0",
-                        "data-testid": "detail-split-handle",
                         onpointerdown: move |event: PointerEvent| {
                             event.prevent_default();
                             dragging.set(Some(event.client_coordinates().x));
@@ -213,22 +212,20 @@ pub fn DetailLayoutView(
                             class: "detail-split__collapse",
                             "aria-label": labels.collapse_details_panel.clone(),
                             title: labels.collapse_details_panel.clone(),
-                            "data-testid": "collapse-details-panel",
                             onclick: move |_| collapsed.set(true),
                             {chevron(rtl, true)}
                         }
                     }
-                    div { class: "detail-split__details",
+                    div { class: "detail-split__details", "data-testid": "details-panel",
                         if let Some(header) = header {
                             {header}
                         }
                         div {
                             class: "detail-progress",
                             style: if loading { "visibility:visible" } else { "visibility:hidden" },
-                            "data-testid": "detail-progress",
                         }
                         NavTabs { tabs, current_path }
-                        div { class: "detail-outlet", "data-testid": "detail-outlet",
+                        div { class: "detail-outlet",
                             {children}
                         }
                     }
@@ -256,10 +253,12 @@ fn left_value_current(left: &Signal<f64>) -> f64 {
 }
 
 fn chevron(rtl: bool, collapse: bool) -> Element {
+    // Collapsing closes the details panel to the right, so LTR points right (the reference's
+    // FaChevronRight); RTL and the re-open arrow mirror it.
     let left = if collapse != rtl {
-        "M15 18l-6-6 6-6"
-    } else {
         "M9 18l6-6-6-6"
+    } else {
+        "M15 18l-6-6 6-6"
     };
     rsx! {
         svg {
