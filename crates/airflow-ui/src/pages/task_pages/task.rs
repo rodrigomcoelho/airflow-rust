@@ -153,7 +153,7 @@ pub(crate) fn TaskPage(
     rsx! {
         Title { "{display} - {instance_name}" }
         style { dangerous_inner_html: super::TASK_PAGES_CSS }
-        style { dangerous_inner_html: super::DAG_OVERVIEW_CSS }
+        style { dangerous_inner_html: super::TIME_RANGE_CSS }
         style { dangerous_inner_html: airflow_ui_widgets::markdown::MARKDOWN_CSS }
         super::super::runs::PageToasterProvider {
             DetailsLayout {

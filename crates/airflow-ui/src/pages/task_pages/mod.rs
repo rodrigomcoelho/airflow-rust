@@ -34,10 +34,10 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/tasks/group/:group_id",
 ];
 
-/// The page recipes; scoped under `tp-` plus the shared `dag-overview` selectors it reuses.
+/// The page recipes; every selector is scoped under `tp-`.
 pub(crate) const TASK_PAGES_CSS: &str = include_str!("task_pages.css");
-/// The Dag Overview recipes: the task Overview renders the same range selector and trend button.
-pub(crate) const DAG_OVERVIEW_CSS: &str = include_str!("../dag/dag.css");
+/// The dashboard's verified TimeRangeSelector recipes: the task Overview mounts the same control.
+pub(crate) const TIME_RANGE_CSS: &str = include_str!("../dashboard/dashboard.css");
 
 pub(crate) fn page(route: &Route) -> Option<Element> {
     match route {

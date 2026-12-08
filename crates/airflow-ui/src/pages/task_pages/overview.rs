@@ -137,7 +137,7 @@ pub(crate) fn TaskOverview(dag_id: String, task_id: Option<String>, group_id: Op
         ("1".to_string(), shell.t("common", "timeRange.lastHour")),
         ("12".to_string(), shell.t("common", "timeRange.last12Hours")),
         ("24".to_string(), shell.t("common", "timeRange.last24Hours")),
-        ("168".to_string(), shell.t("common", "timeRange.last7Days")),
+        ("168".to_string(), shell.t("common", "timeRange.pastWeek")),
     ];
     let time_label = time_options
         .iter()
@@ -150,73 +150,82 @@ pub(crate) fn TaskOverview(dag_id: String, task_id: Option<String>, group_id: Op
     let shell_for_click = shell;
 
     rsx! {
-        div { class: "dag-overview",
-            div { class: "dag-overview__range",
-                {calendar_icon()}
-                div { class: "dag-overview__select", "data-testid": "filter-duration",
-                    button {
-                        r#type: "button",
-                        role: "combobox",
-                        class: "dag-overview__select-trigger",
-                        aria_label: duration_label,
-                        aria_expanded: time_open(),
-                        onclick: move |_| time_open.toggle(),
-                        "{time_label}"
-                        {chevron_down()}
-                    }
-                    if time_open() {
-                        div { class: "dag-overview__select-menu", role: "listbox",
-                            for (value, label) in time_options {
-                                button {
-                                    r#type: "button",
-                                    role: "option",
-                                    class: "dag-overview__select-option",
-                                    aria_selected: value == hours().to_string(),
-                                    onclick: {
-                                        let shell = shell_for_click;
-                                        move |_| {
-                                            let next = value.parse::<i64>().unwrap_or(DEFAULT_HOURS);
-                                            let now = shell.data.read().now();
-                                            hours.set(next);
-                                            start_date.set(hours_ago(now, next));
-                                            end_date.set(iso(now));
-                                            time_open.set(false);
+        div { class: "tp-overview",
+            div { class: "tp-overview__range",
+                div { class: "dashboard-time-range",
+                    {calendar_icon("1em")}
+                    div { class: "dashboard-time-select", "data-testid": "filter-duration",
+                        div { class: "dashboard-select-anchor",
+                            button {
+                                r#type: "button",
+                                class: "dashboard-select-trigger dashboard-time-trigger",
+                                aria_label: duration_label,
+                                aria_haspopup: "listbox",
+                                aria_expanded: time_open(),
+                                onclick: move |_| time_open.toggle(),
+                                span { class: "dashboard-select-value", "{time_label}" }
+                                span { class: "dashboard-select-indicator", aria_hidden: "true",
+                                    {chevron_down()}
+                                }
+                            }
+                            if time_open() {
+                                div { class: "dashboard-select-popup", role: "listbox",
+                                    for (value, label) in time_options {
+                                        button {
+                                            r#type: "button",
+                                            role: "option",
+                                            class: "dashboard-select-option",
+                                            aria_selected: value == hours().to_string(),
+                                            onclick: {
+                                                let shell = shell_for_click;
+                                                move |_| {
+                                                    let next =
+                                                        value.parse::<i64>().unwrap_or(DEFAULT_HOURS);
+                                                    let now = shell.data.read().now();
+                                                    hours.set(next);
+                                                    start_date.set(hours_ago(now, next));
+                                                    end_date.set(iso(now));
+                                                    time_open.set(false);
+                                                }
+                                            },
+                                            "{label}"
                                         }
-                                    },
-                                    "{label}"
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                span { class: "dag-overview__range-dates",
-                    Time { datetime: Some(start_date()), timezone: timezone.clone() }
-                    " - "
-                    Time { datetime: Some(end_date()), timezone: timezone.clone() }
+                    p { class: "dashboard-time-range-values",
+                        Time { datetime: Some(start_date()), timezone: timezone.clone() }
+                        " - "
+                        Time { datetime: Some(end_date()), timezone: timezone.clone() }
+                    }
                 }
             }
-            div { class: "dag-overview__trends",
+            div { class: "tp-overview__trends",
                 a {
-                    class: if failed_count == 0 {
-                        "airflow-trend-count airflow-trend-count--green"
-                    } else {
-                        "airflow-trend-count airflow-trend-count--failed"
-                    },
                     href: format!("{base}/task_instances?state=failed"),
-                    "data-testid": "trend-count-button",
-                    span { class: "airflow-trend-count__badge", "{format_number(failed_count.max(0) as usize)}" }
-                    span { class: "airflow-trend-count__label", "{failed_label}" }
-                    TrendCountChart {
-                        events: failed_events,
-                        start_date: start_date(),
-                        end_date: end_date(),
+                    div {
+                        class: if failed_count == 0 {
+                            "tp-trend tp-trend--green"
+                        } else {
+                            "tp-trend tp-trend--failed"
+                        },
+                        "data-testid": "trend-count-button",
+                        span { class: "tp-trend__badge", "{format_number(failed_count.max(0) as usize)}" }
+                        span { class: "tp-trend__label", "{failed_label}" }
+                        TrendCountChart {
+                            events: failed_events,
+                            start_date: start_date(),
+                            end_date: end_date(),
+                        }
                     }
                 }
             }
             div { class: "tp-chart-row",
                 div { class: "tp-chart-panel",
                     if chart_query.is_loading() {
-                        div { class: "dag-overview__skeleton", style: "height:310px" }
+                        div { class: "tp-chart-skeleton", style: "height:310px" }
                     } else {
                         DurationChart {
                             entries,
@@ -277,12 +286,12 @@ fn encode(value: &str) -> String {
     percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
-fn calendar_icon() -> Element {
+fn calendar_icon(size: &str) -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
-            width: "16",
-            height: "16",
+            width: "{size}",
+            height: "{size}",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",

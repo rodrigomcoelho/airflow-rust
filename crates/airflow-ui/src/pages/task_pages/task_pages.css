@@ -2,8 +2,8 @@
  * Task and task-group page recipes (RT-20/RT-21). Values come from the 3.4.0 Chakra props in
  * `pages/Task/*`, `pages/GroupTaskInstance/*` and `components/HeaderCard.tsx`; tokens are the
  * kit's `--chakra-*` variables. Every selector here is scoped under the `tp-` prefix so the shared
- * kit and the already-owned routes keep their styles; the Overview reuses the Dag page's
- * `dag-overview`/`airflow-trend-count` recipes unchanged.
+ * kit and the already-owned routes keep their styles; the Overview's time-range selector reuses
+ * the dashboard's verified `dashboard-*` recipes.
  */
 
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
@@ -156,6 +156,84 @@
 .tp-dialog-text {
   margin: 0;
   font-size: var(--chakra-font-sizes-sm);
+}
+
+/* Task/Overview: `VStack alignItems=stretch gap={4} m={4}`. */
+.tp-overview {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--chakra-spacing-4);
+  margin: var(--chakra-spacing-4);
+}
+
+/* TimeRangeSelector's `Box my={2}` wrapper. */
+.tp-overview__range {
+  margin: var(--chakra-spacing-2) 0;
+}
+
+/* TimeRangeSelector's trend row (`HStack flexWrap=wrap`). */
+.tp-overview__trends {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+/* TrendCountButton: `HStack borderColor=border.emphasized borderRadius={4} borderWidth={1} p={3} width=350px`. */
+.tp-trend {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  box-sizing: border-box;
+  width: 350px;
+  padding: var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-radius: 4px;
+  transition: background-color 0.2s;
+}
+
+.tp-trend:hover {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+/* Badge, variant solid, borderRadius=md: 14/16 text with 4x8 padding. */
+.tp-trend__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--chakra-sizes-6);
+  padding: 4px 8px;
+  border-radius: var(--chakra-radii-md);
+  color: var(--chakra-colors-white);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1rem;
+}
+
+.tp-trend--green .tp-trend__badge {
+  background: var(--chakra-colors-green-solid);
+}
+
+.tp-trend--failed .tp-trend__badge {
+  background: var(--chakra-colors-red-solid);
+}
+
+.tp-trend__label {
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-bold);
+  line-height: 1.5;
+}
+
+/* Chakra Skeleton: bg.subtle with the md radius. */
+.tp-chart-skeleton {
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-subtle);
+  animation: tp-skeleton 1.5s ease-in-out infinite;
+}
+
+@keyframes tp-skeleton {
+  50% {
+    opacity: 0.5;
+  }
 }
 
 /* Task/Overview: the chart `HStack gap={5} my={5}`. */
