@@ -1,0 +1,15 @@
+/*
+ * Plugin page recipes. The plugin surface itself is hosted by FND-18 (`plugins::PLUGIN_HOST_CSS`:
+ * sandboxed frames, island slots, tabs, progress bar); this page only needs the shell preflight
+ * rule the reference reads from `<html>`.
+ */
+
+/*
+ * TODO(FND-05): Chakra's preflight (and therefore the React page) sets
+ * `font-feature-settings: "cv11"` on the root, which changes Inter's `a` glyph. The shell reset
+ * copied the smoothing rules but not this one; scope the stand-in here until the shell owns it.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
