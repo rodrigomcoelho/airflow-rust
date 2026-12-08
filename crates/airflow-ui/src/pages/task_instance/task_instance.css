@@ -239,6 +239,11 @@
   background: var(--chakra-colors-bg-subtle);
 }
 
+/* The reference label column settles around 21.4% of the table width. */
+.ti-table:not(.ti-table--nested) tbody tr td:first-child {
+  width: 21.4%;
+}
+
 .ti-table td,
 .ti-table th {
   padding: var(--chakra-spacing-2) var(--chakra-spacing-3);

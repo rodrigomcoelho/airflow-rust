@@ -184,7 +184,6 @@ pub fn DetailLayoutView(
                 if !collapsed() {
                     div {
                         class: "detail-split__handle",
-                        style: "inset-inline-start: calc({left_value}% - 0.8px);",
                         role: "separator",
                         "aria-orientation": "vertical",
                         "aria-valuemin": min_left_percent(view, has_run),

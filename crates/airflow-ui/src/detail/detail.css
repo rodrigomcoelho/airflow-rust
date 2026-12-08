@@ -105,6 +105,9 @@
 .detail-crumb--first .detail-crumb__naming { padding-inline-start: 12px; }
 .detail-crumb--last .detail-crumb__naming { padding-inline-end: 12px; }
 
+/* A switcher names its level in the left half and cuts to the divider with CUT_PADDING. */
+.detail-crumb__naming--switcher { padding-inline-end: 8px; }
+
 a.detail-crumb__naming:hover,
 .detail-crumb__segment:has(a.detail-crumb__naming:hover) { background: var(--chakra-colors-bg-subtle); }
 
@@ -371,10 +374,9 @@ a.detail-crumb__naming:hover,
 }
 
 .detail-split__handle {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 4px;
+  position: relative;
+  flex: 0 0 4px;
+  align-self: stretch;
   cursor: col-resize;
   touch-action: none;
 }
@@ -439,7 +441,6 @@ a.detail-crumb__naming:hover,
   flex-direction: row;
   min-width: 20%;
   min-height: 0;
-  margin-inline-start: 4px;
   border-style: none;
   border-color: var(--chakra-colors-fg);
 }
@@ -583,7 +584,7 @@ a.detail-crumb__naming:hover,
 .detail-toggle:disabled { opacity: 0.45; cursor: default; }
 .detail-toggle:focus-visible { outline: 2px solid var(--chakra-colors-brand-focus-ring); outline-offset: 1px; }
 
-.detail-panel__filters { padding: 0 var(--chakra-spacing-2); }
+.detail-panel__filters { padding: 0 var(--chakra-spacing-2) 3px; }
 
 .detail-panel__body { flex: 1; min-height: 0; overflow: hidden; }
 
