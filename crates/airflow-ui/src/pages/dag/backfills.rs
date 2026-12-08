@@ -15,7 +15,7 @@ use airflow_ui_api::dto::backfills::{
 use airflow_ui_api::{QueryKey, QueryParams, Sort, TableState};
 use airflow_ui_kit::filters::{FilterValue, FilterValues, apply_filter_values, read_filter_values};
 use airflow_ui_kit::{
-    ApiError, Badge, BadgeVariant, DataTable, DataTableColumn, DataTableRow, Dialog, DialogSize,
+    ApiError, Badge, BadgeVariant, DataTable, DataTableColumn, DataTableRow,
     DurationCell, FilterConfig, FilterIcon, FilterOption, Palette, StateBadge, TableLabels, Time,
     parse_datetime,
 };
@@ -70,9 +70,6 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
     let shell = use_shell();
     let config = use_config()?;
     let mut modal_open = use_signal(|| selected.is_some());
-    // The dialog mounts its content from an effect, so it must not exist in the SSR tree. Wait for
-    // the mount event (hydration finished) before adding it, or the hydrator sees extra nodes.
-    let mut hydrated = use_signal(|| false);
     let page_size = config
         .data
         .as_ref()
@@ -234,7 +231,7 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
         div {
             class: "dag-backfills",
             "data-testid": "dag-backfills",
-            onmounted: move |_| hydrated.set(true),
+
             // `Backfills.tsx` renders the filter bar above the table, not inside its header.
             BrowseFilterBar {
                 configs: filters.clone(),
@@ -260,7 +257,7 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
                 no_rows_message: rsx! { "{no_rows}" },
                 labels: TableLabels::default(),
             }
-            if let (true, true, Some(backfill_id)) = (hydrated(), modal_open(), selected) {
+            if let (true, Some(backfill_id)) = (modal_open(), selected) {
                 BackfillDagRunsModal {
                     backfill_id,
                     page_size,
@@ -383,20 +380,30 @@ fn BackfillDagRunsModal(
     let close_label = shell.t("components", "close");
 
     rsx! {
-        Dialog {
-            open: true,
-            title: title.clone(),
-            size: DialogSize::Cover,
-            close_label: close_label.clone(),
-            on_open_change: move |open: bool| {
-                if !open {
-                    on_close.call(());
+        // The same markup the kit `Dialog` renders, written here so SSR and hydration agree: the
+        // primitives dialog only mounts its content from an effect, which the hydrator cannot
+        // reconcile on a route that opens with the dialog.
+        div { class: "airflow-dialog-overlay", "data-state": "open",
+            div {
+                class: "airflow-dialog airflow-dialog--cover",
+                role: "dialog",
+                aria_modal: "true",
+                aria_label: title.clone(),
+                div { class: "airflow-dialog-header",
+                    h2 { class: "airflow-dialog-title", "{title}" }
+                    button {
+                        r#type: "button",
+                        class: "airflow-dialog-close",
+                        aria_label: close_label.clone(),
+                        onclick: move |_| on_close.call(()),
+                        {close_icon()}
+                    }
                 }
-            },
-            if let Some(error) = error {
-                airflow_ui_kit::ErrorAlert { error: Some(error) }
-            }
-            DataTable {
+                div { class: "airflow-dialog-body",
+                    if let Some(error) = error {
+                        airflow_ui_kit::ErrorAlert { error: Some(error) }
+                    }
+                    DataTable {
                 columns: modal_columns(&shell, is_partitioned),
                 rows,
                 model_name: shell.t_args(
@@ -409,8 +416,10 @@ fn BackfillDagRunsModal(
                 on_state_change: move |next| table.set(next),
                 total: (!is_loading).then_some(total),
                 is_loading,
-                no_rows_message: rsx! { "{no_rows}" },
-                labels: TableLabels::default(),
+                        no_rows_message: rsx! { "{no_rows}" },
+                        labels: TableLabels::default(),
+                    }
+                }
             }
         }
     }
@@ -755,6 +764,24 @@ fn order_by(table: &TableState) -> String {
     match table.sorting.first() {
         Some(Sort { id, desc }) => format!("{}{id}", if *desc { "-" } else { "" }),
         None => "id".to_string(),
+    }
+}
+
+fn close_icon() -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: "1em",
+            height: "1em",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            path { d: "M18 6 6 18M6 6l12 12" }
+        }
     }
 }
 
