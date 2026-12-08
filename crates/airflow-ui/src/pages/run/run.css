@@ -355,3 +355,10 @@
   font-size: var(--chakra-font-sizes-xs);
   white-space: pre-wrap;
 }
+
+/* Run/Header.tsx wraps the card and the note in `flex column gap={2}`. */
+.run-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}

@@ -51,7 +51,8 @@ pub(crate) fn RunHeader(run: DagRunResponse) -> Element {
     let dag_versions = run.dag_versions.clone();
 
     rsx! {
-        section { class: "run-header-card", "data-testid": "header-card",
+        div { class: "run-header",
+            section { class: "run-header-card", "data-testid": "header-card",
             div { class: "run-header-card__top",
                 div { class: "run-header-card__identity",
                     span { class: "run-header-card__icon", aria_hidden: "true", {run_icon()} }
@@ -127,8 +128,9 @@ pub(crate) fn RunHeader(run: DagRunResponse) -> Element {
                     }
                 }
             }
+            }
+            NotePreview { run: run.clone() }
         }
-        NotePreview { run: run.clone() }
     }
 }
 
