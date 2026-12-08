@@ -261,8 +261,8 @@ fn clipboard_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
-            width: "14",
-            height: "14",
+            width: "1em",
+            height: "1em",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
@@ -270,8 +270,8 @@ fn clipboard_icon() -> Element {
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
-            rect { x: "9", y: "9", width: "11", height: "11", rx: "2" }
-            path { d: "M5 15V5a2 2 0 0 1 2-2h10" }
+            rect { width: "8", height: "4", x: "8", y: "2", rx: "1", ry: "1" }
+            path { d: "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" }
         }
     }
 }

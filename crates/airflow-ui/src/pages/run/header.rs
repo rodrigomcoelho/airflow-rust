@@ -303,30 +303,30 @@ fn run_icon() -> Element {
     }
 }
 
+/// Phosphor `PiNoteBold`, the reference's filled note icon.
 fn note_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
-            width: "16",
-            height: "16",
-            view_box: "0 0 24 24",
-            fill: "none",
+            width: "1em",
+            height: "1em",
+            view_box: "0 0 256 256",
+            fill: "currentColor",
             stroke: "currentColor",
-            stroke_width: "2",
-            stroke_linecap: "round",
-            stroke_linejoin: "round",
+            stroke_width: "0",
             "aria-hidden": "true",
-            path { d: "M4 4h16v12H8l-4 4z" }
+            path { d: "M84,108A12,12,0,0,1,96,96h64a12,12,0,0,1,0,24H96A12,12,0,0,1,84,108Zm32,28H96a12,12,0,0,0,0,24h20a12,12,0,0,0,0-24ZM228,48V156.69a19.86,19.86,0,0,1-5.86,14.14l-51.31,51.31A19.86,19.86,0,0,1,156.69,228H48a20,20,0,0,1-20-20V48A20,20,0,0,1,48,28H208A20,20,0,0,1,228,48ZM52,204h92V156a12,12,0,0,1,12-12h48V52H52Zm139-36H168v23Z" }
         }
     }
 }
 
+/// Feather `FiEdit`.
 fn edit_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
-            width: "14",
-            height: "14",
+            width: "1em",
+            height: "1em",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
@@ -334,8 +334,8 @@ fn edit_icon() -> Element {
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
-            path { d: "M12 20h9" }
-            path { d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" }
+            path { d: "M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" }
+            path { d: "M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" }
         }
     }
 }
