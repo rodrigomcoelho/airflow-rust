@@ -172,7 +172,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-30 | `/xcoms` (XCom global) | RT-16 | L | open |
 | RT-31 | `/required_actions` (HITL) | FND-05, FND-06, FND-07, FND-17 | M | **done** (SSR + hydration; tabela, busca e filtros, drawer de review com o formulário de resposta (opções/params, approve/reject), leituras nativas em `airflow-api-core` e escrita que grava a resposta e reagenda a task; `harness/ui-parity` RT-31 owned) |
 | RT-32 | `/settings`, `/security/:page/*` | FND-02, FND-05 | M | **done** (SSR + hydration; browser-local preferences with the Chakra `sm` Select/Switch recipes and the reference segmented control; security iframe with the auth manager menus from the shell, the reference sandbox and the same-origin deep-link sync; `harness/ui-parity` RT-32 routes owned) |
-| RT-33 | `/plugin/:page/*` em todas as shells | FND-18 | L | open |
+| RT-33 | `/plugin/:page/*` em todas as shells | FND-18 | L | **partial** (topo `/plugin` owned: `ExternalViewPage` sobre `plugins::ExternalViewPage` — external view em iframe sandbox, React app pela ilha, `legacy-fab-views` e 404; barra de progresso até o catálogo chegar; as URLs de plugin tab dentro dos shells continuam com as units do shell, que montam `pages::plugin::PluginView`; `harness/ui-parity` RT-33 owned) |
 | RT-34 | `*` (Error) | FND-05 | S | **done** (catch-all inside `BaseLayout`; unknown children of owned prefixes only, unowned URLs stay on React; router error boundary renders the same page; `harness/ui-parity` RT-34 routes owned) |
 
 ### Ondas e lanes

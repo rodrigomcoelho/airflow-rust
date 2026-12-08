@@ -49,6 +49,7 @@ units![
     dags,
     dashboard,
     error,
+    plugin,
     pools,
     required_actions,
     runs,
