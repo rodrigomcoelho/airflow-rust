@@ -9,12 +9,11 @@
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  /* The reference outlet overflows by a hair (its cards round up), so Linux Chromium reserves a
-   * horizontal scrollbar and the editor ends 12 px higher; reproduce the same box.
-   * shortcut: 0.05 px page overflow stands in for the shared outlet's rounding, revisit when the
-   * shell's details scroll box stops overflowing. */
-  width: calc(100% + 0.05px);
-  height: 100%;
+  /* The reference outlet reserves its 12 px bottom padding below the page, so the editor box ends
+   * there; the port keeps the same box height.
+   * shortcut: 12 px reserved for the reference outlet's bottom strip, drop when the shell's
+   * details scroll box stops overflowing on Linux. */
+  height: calc(100% - 12px);
   overflow: hidden;
 }
 
