@@ -46,7 +46,7 @@ tower = { workspace = true, optional = true }
 # cookies the server read (ADR-119). `wasmbind` is required: without it `Utc::now()` panics on
 # wasm32-unknown-unknown and takes the hydrated shell down.
 chrono = { workspace = true, features = ["wasmbind"] }
-gloo-timers = { version = "0.3", features = ["futures"] }
+gloo-timers = { version = "0.4", features = ["futures"] }
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["console", "Document", "History", "HtmlDocument", "Location", "MediaQueryList", "Storage", "Navigator", "Window"] }
 

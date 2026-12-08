@@ -26,11 +26,12 @@ dioxus = { version = "=0.7.10", default-features = false, features = [
     "signals",
 ] }
 dioxus-ssr = "=0.7.10"
-elk-layout = "=0.12.4"
+elk-layout = "=0.12.5"
 form_urlencoded = { workspace = true }
 katex-rs = "=0.4.0"
-merman = { version = "=0.11.0", default-features = false, features = [
+merman = { version = "=0.12.2", default-features = false, features = [
     "all-diagrams",
+    "layout-dagre",
     "svg",
 ] }
 serde = { workspace = true }

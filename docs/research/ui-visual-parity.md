@@ -873,7 +873,7 @@ Also compare `getBoundingClientRect()` with a 0.5 px tolerance. For a table row,
 1. **Pin the visual contract.** Generate and commit `tokens.css` from `@chakra-ui/react@3.37.0` + Airflow `3.4.0` `theme.ts`; copy Chakra's preflight; keep `@layer reset,base,tokens,recipes`. Do not hand-maintain 860 CSS variables.
 2. **Build a small `airflow-ui-kit` in Rust** (roughly 20 components: Button, IconButton, Badge/StateBadge, Field, Input, Textarea, Select, Checkbox, Switch, RadioCard, Table, Dialog, Drawer, Menu, Popover, Tooltip, Tabs, Toast, Pagination, Skeleton/Spinner, FileUpload, Editable, NumberInput, TreeView, ActionBar). Use `dioxus-primitives` for behavior; write the Chakra recipes as CSS.
 3. **Do not build a Chakra prop engine.** Use semantic classes/data attributes; a `<Box p={4} bg="bg.muted">` emulation will be larger and less accurate than rewriting pages.
-4. **Stay on Dioxus 0.7.10 / `dx` 0.7.11.** Pin `dioxus-primitives` to a commit on the `v0.7` branch. Re-evaluate 0.8 when it is stable, not before.
+4. **Stay on Dioxus 0.7.10 / `dx` 0.7.10.** Pin `dioxus-primitives` to a commit on the `v0.7` branch. Re-evaluate 0.8 when it is stable, not before.
 5. **Ship icons from `react-icons@5.7.0` as an SVG sprite** generated once; no runtime JS. Add the icon-set licenses to `NOTICE`.
 6. **Keep a React plugin host island.** It is the only realistic way to preserve `react_apps`/plugin actions without rewriting the plugin ecosystem. Keep it out of pure-Rust routes and load it only when plugins exist.
 7. **Make visual regression a gate, not a demo.** Fixture API + component matrix + 6 core routes + computed-style diff. Use Chromium at a pinned viewport/DPR/fonts; compare light/dark and en/ar. Start at 0.2% full-page and burn down to 0.1%.
