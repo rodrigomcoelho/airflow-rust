@@ -14,6 +14,7 @@ use airflow_ui_kit::Stylesheet;
 
 use crate::Route;
 use crate::shell::context::use_shell;
+use crate::shell::error_page::{ErrorPage, RouteError};
 use crate::shell::nav::Nav;
 use crate::shell::preferences::apply_document_attributes;
 
@@ -64,7 +65,22 @@ pub fn BaseLayout() -> Element {
                 class: "airflow-main-content",
                 "data-testid": "main-content",
                 BasePluginSlot {}
-                Outlet::<Route> {}
+                // `router.tsx:312-315` renders the same error page as the router `errorElement`
+                // inside `BaseLayout`; the boundary keeps the nav and the plugin slot mounted.
+                ErrorBoundary {
+                    handle_error: move |errors: ErrorContext| {
+                        let message = errors.error().map(|error| error.to_string());
+                        rsx! {
+                            ErrorPage {
+                                error: match message {
+                                    Some(message) => RouteError::Message(message),
+                                    None => RouteError::NotFound,
+                                },
+                            }
+                        }
+                    },
+                    Outlet::<Route> {}
+                }
             }
         }
     }
@@ -121,13 +137,13 @@ pub fn DagsLayoutView(current_path: String, children: Element) -> Element {
     }
 }
 
-/// The `base` destination of `react_apps` renders above every page (`BaseLayout.tsx:46-55`).
-///
-/// TODO(FND-18): mount the React island for each base plugin. It is deliberately empty until the
-/// plugin host exists; the slot stays in the tree so pages and tests have the insertion point.
+/// The `base` destination of `react_apps` renders above every page (`BaseLayout.tsx:41-44,
+/// 121-123`); without a base plugin it renders nothing.
 #[component]
 pub fn BasePluginSlot() -> Element {
-    rsx! {}
+    rsx! {
+        crate::plugins::PluginSlot { destination: crate::plugins::BASE.to_string() }
+    }
 }
 
 fn same_path(target: &str, path: &str) -> bool {

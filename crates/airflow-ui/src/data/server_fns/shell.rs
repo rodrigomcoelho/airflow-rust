@@ -23,14 +23,57 @@ pub async fn config() -> Result<UiConfig, ServerFnError> {
 
 /// `/ui/auth/menus` + `/ui/auth/me` for the shell.
 ///
-/// TODO(FND-04/FND-05): the shell unit will own the full contract (plugins, custom logo, version,
-/// teams); this native subset is what the nav needs, filtered with the same FAB `menu_access`
-/// permissions as `fab_auth_manager.filter_authorized_menu_items`. A failed lookup falls back to
-/// the static admin menu so a transient DB error cannot blank the sidebar; page data still
+/// Plugin nav entries come from the client plugin catalog, like upstream. Not filled yet: the
+/// `[api] theme` logo and teams (multi-team deployments stay on React). The menus are filtered
+/// with the same FAB `menu_access` permissions as `fab_auth_manager.filter_authorized_menu_items`.
+/// A failed lookup falls back to the static admin menu so a transient DB error cannot blank the sidebar; page data still
 /// enforces its own permissions.
 #[get("/ui/api/shell")]
 pub async fn shell() -> Result<ShellData, ServerFnError> {
     Ok(load_shell().await)
+}
+
+/// `GenerateTokenResponse` (`core_api/datamodels/ui/auth.py`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GenerateTokenResponse {
+    pub access_token: String,
+    pub token_type: String,
+    pub expires_in_seconds: i64,
+}
+
+/// `POST /ui/auth/token` (`routes/ui/auth.py:75-101`): mint an API or CLI token for the caller,
+/// with `[api_auth] jwt_cli_expiration_time` or `jwt_expiration_time` as its lifetime.
+#[post("/ui/api/auth/token")]
+pub async fn generate_token(token_type: String) -> Result<GenerateTokenResponse, ServerFnError> {
+    auth::require_same_origin()?;
+    let claims = auth::authenticated().await?;
+    let sub = claims
+        .sub
+        .ok_or_else(|| auth::server_error(401, "Unauthorized"))?;
+    if !matches!(airflow_fab::username(&sub).await, Ok(Some(_))) {
+        return Err(auth::server_error(401, "Unauthorized"));
+    }
+    let (option, default) = match token_type.as_str() {
+        "api" => ("jwt_expiration_time", 86_400),
+        "cli" => ("jwt_cli_expiration_time", 3600),
+        _ => {
+            return Err(auth::server_error(422, "Input should be 'api' or 'cli'"));
+        }
+    };
+    let expires_in_seconds = airflow_config::get("api_auth", option)
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .unwrap_or(default);
+    let access_token = airflow_auth::login_token_with_ttl(
+        &sub,
+        chrono::Utc::now().timestamp(),
+        expires_in_seconds,
+    )
+    .map_err(|error| auth::server_error(500, error.message()))?;
+    Ok(GenerateTokenResponse {
+        access_token,
+        token_type,
+        expires_in_seconds,
+    })
 }
 
 /// `AIRFLOW__RUST_UI__FIXED_NOW`: pins the fixture clock (ADR-122) so SSR relative times match
@@ -46,6 +89,8 @@ fn fixture_clock() -> Option<chrono::DateTime<chrono::Utc>> {
 fn shell_base() -> ShellData {
     ShellData {
         clock: fixture_clock(),
+        // `useVersionServiceGetVersion` in `Nav.tsx:96`; `/api/v2/version` needs no login.
+        version: Some(airflow_version::version_info().version.to_string()),
         ..ShellData::default()
     }
 }
@@ -152,8 +197,30 @@ mod tests {
         assert!(shell.current_user.is_none());
     }
 
+    #[tokio::test]
+    async fn token_generation_requires_authentication() {
+        let error = request("/ui/api/auth/token")
+            .scope(unauthorized(generate_token("api".to_string())))
+            .await;
+        assert_unauthorized(error);
+    }
+
+    #[tokio::test]
+    async fn token_generation_rejects_cross_site_requests() {
+        use crate::data::server_fns::common::test_support::{assert_forbidden, cross_site_request};
+        let error = dioxus::fullstack::FullstackContext::new(cross_site_request("POST"))
+            .scope(generate_token("api".to_string()))
+            .await
+            .expect_err("cross-site");
+        assert_forbidden(error);
+    }
+
     #[test]
     fn the_shell_endpoints_are_registered() {
+        assert!(crate::server::is_server_fn(
+            &dioxus::server::axum::http::Method::POST,
+            "/ui/api/auth/token"
+        ));
         assert!(crate::server::is_server_fn(
             &dioxus::server::axum::http::Method::GET,
             "/ui/api/config"

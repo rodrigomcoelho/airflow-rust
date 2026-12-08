@@ -46,6 +46,7 @@ units![
     dag,
     dags,
     dashboard,
+    error,
     pools,
     required_actions,
     runs,

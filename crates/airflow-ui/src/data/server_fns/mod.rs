@@ -40,7 +40,7 @@ pub use dag::{
 };
 pub use pools::{PoolBody, PoolUpdate, create_pool, delete_pool, pools, update_pool};
 pub use required_actions::{required_actions, respond_required_action};
-pub use shell::{config, shell};
+pub use shell::{GenerateTokenResponse, config, generate_token, shell};
 pub use variables::{
     BulkOnExistence, BulkOnNonExistence, VariableBody, VariableBulkAction, VariableBulkBody,
     VariableBulkError, VariableBulkResponse, VariableBulkResult, VariableUpdate, bulk_variables,
