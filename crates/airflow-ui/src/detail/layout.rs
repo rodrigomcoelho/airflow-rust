@@ -84,7 +84,9 @@ pub fn DetailLayoutView(
     let panel_style = if collapsed() {
         "flex-basis:100%".to_string()
     } else {
-        format!("flex-basis:{left_value}%")
+        // Percentages are of the space left after the 4 px resize handle, like the reference
+        // panel group (`left%` of `100% - 4px`).
+        format!("flex-basis:calc({left_value}% - {}px)", left_value * 0.04)
     };
     rsx! {
         div {
@@ -182,7 +184,7 @@ pub fn DetailLayoutView(
                 if !collapsed() {
                     div {
                         class: "detail-split__handle",
-                        style: "inset-inline-start: calc({left_value}% - 2px);",
+                        style: "inset-inline-start: calc({left_value}% - {left_value * 0.04}px);",
                         role: "separator",
                         "aria-orientation": "vertical",
                         "aria-valuemin": min_left_percent(view, has_run),
