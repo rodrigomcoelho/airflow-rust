@@ -279,7 +279,6 @@ pub fn DetailMainPanel(
                                         class: "detail-toggle",
                                         title: labels.expand_all.clone(),
                                         "aria-label": labels.expand_all.clone(),
-                                        "data-testid": "expand-all-button",
                                         disabled: all_open,
                                         onclick: {
                                             let groups = groups.clone();
@@ -292,7 +291,6 @@ pub fn DetailMainPanel(
                                         class: "detail-toggle",
                                         title: labels.collapse_all.clone(),
                                         "aria-label": labels.collapse_all.clone(),
-                                        "data-testid": "collapse-all-button",
                                         disabled: none_open,
                                         onclick: move |_| on_open_groups_change.call(Vec::new()),
                                         {expand_icon(true)}
