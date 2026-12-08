@@ -142,11 +142,9 @@
   font-size: var(--chakra-font-sizes-sm);
 }
 
-.dag-header-stat__schedule,
-.dag-header-stat__run {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--chakra-spacing-1);
+.dag-header-stat__schedule {
+  display: block;
+  margin: 0;
 }
 
 .dag-header-stat__run {
@@ -154,15 +152,18 @@
   color: inherit;
 }
 
+.dag-header-stat__run-time {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
 .dag-header-stat__icon {
   display: inline;
 }
 
 .dag-header-list {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--chakra-spacing-1);
+  display: block;
 }
 
 .dag-header-list a {

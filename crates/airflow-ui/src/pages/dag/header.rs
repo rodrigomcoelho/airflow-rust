@@ -166,9 +166,9 @@ pub(crate) fn DagHeader(
                     Stat {
                         label: shell.t("common", "dagDetails.schedule"),
                         value: rsx! {
-                            span { class: "dag-header-stat__schedule", title: timetable_description.clone(),
+                            p { class: "dag-header-stat__schedule", title: timetable_description.clone(),
                                 {calendar_icon()}
-                                "{summary}"
+                                " {summary}"
                             }
                         },
                     }
@@ -180,14 +180,15 @@ pub(crate) fn DagHeader(
                             a {
                                 class: "dag-header-stat__run",
                                 href: format!("/dags/{}/runs/{}", latest.dag_id, latest.dag_run_id),
-                                Time { datetime: latest.run_after.clone(), timezone: timezone.clone() }
-                                StateBadge {
-                                    state: latest.state.as_deref().and_then(TaskState::from_api),
-                                    children: Some(rsx! {
-                                        {
-                                            latest.state.clone().map(|state| shell.t("common", &format!("states.{state}"))).unwrap_or_default()
-                                        }
-                                    }),
+                                div { class: "dag-header-stat__run-time",
+                                    Time { datetime: latest.run_after.clone(), timezone: timezone.clone() }
+                                    StateBadge {
+                                        state: latest.state.as_deref().and_then(TaskState::from_api),
+                                        attributes: vec![
+                                            Attribute::new("aria-label", latest.state.clone().unwrap_or_default(), None, false),
+                                            Attribute::new("data-testid", "state-badge", None, false),
+                                        ],
+                                    }
                                 }
                             }
                         },

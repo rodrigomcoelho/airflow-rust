@@ -70,6 +70,10 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
     let shell = use_shell();
     let config = use_config()?;
     let mut modal_open = use_signal(|| selected.is_some());
+    // The dialog mounts its content from an effect, so it must not exist in the SSR tree: the
+    // first client render matches the server (absent) and the effect opens it after hydration.
+    let mut hydrated = use_signal(|| false);
+    use_effect(move || hydrated.set(true));
     let page_size = config
         .data
         .as_ref()
@@ -175,11 +179,19 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
                             }
                         }
                     },
-                    rsx! { Time { datetime: Some(backfill.to_date.clone()), timezone: timezone.clone() } },
-                    rsx! { "{reprocess_label(&shell, &backfill.reprocess_behavior)}" },
-                    rsx! { Time { datetime: Some(backfill.created_at.clone()), timezone: timezone.clone() } },
+                    rsx! {
+                        p { class: "backfills-cell",
+                            Time { datetime: Some(backfill.to_date.clone()), timezone: timezone.clone() }
+                        }
+                    },
+                    rsx! { p { class: "backfills-cell", "{reprocess_label(&shell, &backfill.reprocess_behavior)}" } },
+                    rsx! {
+                        p { class: "backfills-cell",
+                            Time { datetime: Some(backfill.created_at.clone()), timezone: timezone.clone() }
+                        }
+                    },
                     completed_cell(shell, backfill),
-                    rsx! { DurationCell { duration: elapsed(backfill) } },
+                    rsx! { p { class: "backfills-cell", DurationCell { duration: elapsed(backfill) } } },
                     rsx! { "{backfill.max_active_runs}" },
                     rsx! {
                         RowActions { backfill: backfill.clone() }
@@ -221,6 +233,15 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
 
     rsx! {
         div { class: "dag-backfills", "data-testid": "dag-backfills",
+            // `Backfills.tsx` renders the filter bar above the table, not inside its header.
+            BrowseFilterBar {
+                configs: filters.clone(),
+                initial_values: values(),
+                current: url(),
+                path: path.clone(),
+                on_filters_change: move |values| change_filters.call(values),
+                on_apply: move |params| apply_filter_preset.call(params),
+            }
             if let Some(error) = error {
                 airflow_ui_kit::ErrorAlert { error: Some(error) }
             }
@@ -236,18 +257,8 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
                 is_loading,
                 no_rows_message: rsx! { "{no_rows}" },
                 labels: TableLabels::default(),
-                filter_actions: rsx! {
-                    BrowseFilterBar {
-                        configs: filters.clone(),
-                        initial_values: values(),
-                        current: url(),
-                        path: path.clone(),
-                        on_filters_change: move |values| change_filters.call(values),
-                        on_apply: move |params| apply_filter_preset.call(params),
-                    }
-                },
             }
-            if let (true, Some(backfill_id)) = (modal_open(), selected) {
+            if let (true, true, Some(backfill_id)) = (hydrated(), modal_open(), selected) {
                 BackfillDagRunsModal {
                     backfill_id,
                     page_size,
@@ -476,7 +487,11 @@ fn completed_cell(shell: crate::shell::ShellContext, backfill: &BackfillResponse
             Badge { palette: Palette::Info, variant: BadgeVariant::Subtle, "{label}" }
         };
     };
-    rsx! { Time { datetime: Some(completed_at), timezone: shell.timezone() } }
+    rsx! {
+        p { class: "backfills-cell",
+            Time { datetime: Some(completed_at), timezone: shell.timezone() }
+        }
+    }
 }
 
 fn logical_date_cell(
@@ -489,12 +504,16 @@ fn logical_date_cell(
         if key.is_empty() {
             return muted_dash();
         }
-        return rsx! { "{key}" };
+        return rsx! { p { class: "backfills-cell", "{key}" } };
     }
     let Some(logical_date) = row.logical_date.clone().filter(|value| !value.is_empty()) else {
         return muted_dash();
     };
-    rsx! { Time { datetime: Some(logical_date), timezone: timezone.to_string() } }
+    rsx! {
+        p { class: "backfills-cell",
+            Time { datetime: Some(logical_date), timezone: timezone.to_string() }
+        }
+    }
 }
 
 fn state_cell(shell: &crate::shell::ShellContext, row: &BackfillDagRunResponse) -> Element {
@@ -518,7 +537,7 @@ fn reason_cell(shell: &crate::shell::ShellContext, row: &BackfillDagRunResponse)
         "unknown" => shell.t("components", "backfill.exceptionReason.unknown"),
         other => other.to_string(),
     };
-    rsx! { "{label}" }
+    rsx! { p { class: "backfills-cell", "{label}" } }
 }
 
 fn run_cell(row: &BackfillDagRunResponse) -> Element {
@@ -531,7 +550,7 @@ fn run_cell(row: &BackfillDagRunResponse) -> Element {
 }
 
 fn muted_dash() -> Element {
-    rsx! { span { class: "backfills-muted", "—" } }
+    rsx! { p { class: "backfills-cell backfills-muted", "—" } }
 }
 
 fn elapsed(backfill: &BackfillResponse) -> Option<f64> {

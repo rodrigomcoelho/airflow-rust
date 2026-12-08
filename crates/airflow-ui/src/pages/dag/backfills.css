@@ -22,6 +22,10 @@
   text-underline-offset: 3px;
 }
 
+.dag-backfills .backfills-cell {
+  margin: 0;
+}
+
 .dag-backfills .backfills-muted {
   color: var(--chakra-colors-fg-muted);
 }
