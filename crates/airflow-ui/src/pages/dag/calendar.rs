@@ -1183,9 +1183,10 @@ fn calendar_cell(
         });
     }
     let color_style = match color {
+        CellColor::Empty => Some("background-color:var(--calendar-empty)".to_string()),
         CellColor::Transparent => Some("background-color:transparent".to_string()),
         CellColor::Solid(name) => Some(format!("background-color:var(--calendar-{name})")),
-        _ => None,
+        CellColor::Mixed(..) => None,
     };
     if let Some(color_style) = color_style {
         style.push(';');
