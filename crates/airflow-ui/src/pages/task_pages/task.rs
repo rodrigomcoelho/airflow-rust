@@ -155,7 +155,6 @@ pub(crate) fn TaskPage(
         style { dangerous_inner_html: super::TASK_PAGES_CSS }
         style { dangerous_inner_html: super::TIME_RANGE_CSS }
         style { dangerous_inner_html: airflow_ui_widgets::markdown::MARKDOWN_CSS }
-        div { class: "tp-page", style: "display: contents",
         DetailsLayout {
             dag_id: dag_id.clone(),
             task_id: task_id.clone(),
@@ -181,7 +180,6 @@ pub(crate) fn TaskPage(
                     group_id: group_id.clone(),
                 }
             }
-        }
         }
     }
 }

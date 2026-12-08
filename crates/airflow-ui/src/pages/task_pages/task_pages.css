@@ -6,47 +6,6 @@
  * the dashboard's verified `dashboard-*` recipes.
  */
 
-/*
- * shortcut: page-scoped corrections for shared detail-shell metrics still off in `detail.css`
- * (the current crumb is plain `CrumbStack` text, so it keeps the sm/19.6 line box; the toolbar
- * starts one 8 px padding too far right). Remove when the shared shell lands them; the wrapper
- * is `display: contents`, so no other route and no layout chain sees it.
- */
-.tp-page .detail-crumb--last span.detail-crumb__naming .detail-crumb__value-row {
-  font-size: var(--chakra-font-sizes-sm);
-  line-height: 19.6px;
-}
-
-.tp-page .detail-toggle:disabled {
-  opacity: 0.5;
-}
-
-/* The current crumb keeps the reference's `gap=1.5` next to its (hidden) state badge. */
-.tp-page .detail-crumb--last span.detail-crumb__naming .detail-crumb__value-row {
-  gap: 6px;
-}
-
-/* The hidden pending badge keeps the reference's solid-badge text colour. */
-.tp-page .detail-crumb__value-row .airflow-state-badge {
-  color: var(--chakra-colors-white);
-}
-
-/* The current crumb sits one pixel lower: its box keeps a 7 px top padding. */
-.tp-page .detail-crumb--last span.detail-crumb__naming {
-  padding-top: 7px;
-}
-
-/* The two standalone toolbar buttons are one size larger, as in the reference. */
-.tp-page .detail-panel__right > button.detail-toggle {
-  min-width: 40px;
-}
-
-/* The grid's task-group link is a block row in the reference, not an inline label. */
-.tp-page a[data-group-id] {
-  display: block;
-  height: 21px;
-}
-
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
 .tp-card {
   flex-shrink: 0;
