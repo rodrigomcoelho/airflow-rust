@@ -96,7 +96,8 @@ run; the differing row is below the viewport.
 
 For each route and variant the runner captures React, then Rust, and requires:
 
-- no uncaught page errors and no HTTP 4xx/5xx on either side;
+- no uncaught page errors and no HTTP 4xx/5xx on either side (except `GET /ui/dependencies` 404,
+  the empty graph the asset detail pages expect);
 - the same final path + query and `document.title`;
 - equal body text after whitespace/Unicode normalization (`skipText` opts out);
 - equal computed styles and geometry for every `data-testid` group and for `header`, `nav`, `main`,
