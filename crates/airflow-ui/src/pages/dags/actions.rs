@@ -51,11 +51,11 @@ impl DagsToaster {
         });
     }
 
-    fn toasts(&self) -> Vec<Toast> {
+    pub(crate) fn toasts(&self) -> Vec<Toast> {
         self.toasts.read().clone()
     }
 
-    fn close(&self, id: u64) {
+    pub(crate) fn close(&self, id: u64) {
         let mut toasts = self.toasts;
         toasts.write().retain(|toast| toast.id != id);
     }
@@ -72,7 +72,7 @@ async fn dismiss_after() {
 }
 
 /// Provides the page toast queue and renders the viewport.
-fn use_context_or_default() -> DagsToaster {
+pub(crate) fn use_context_or_default() -> DagsToaster {
     try_consume_context().unwrap_or_else(|| use_context_provider(DagsToaster::new))
 }
 

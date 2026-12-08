@@ -134,28 +134,45 @@
 .dag-header-stat__value {
   margin-top: var(--chakra-spacing-1);
   font-size: var(--chakra-font-sizes-sm);
+  /* HeaderCard.tsx values are Chakra Text: 14/21 (the third child of `DagRunInfo` is where the
+   * reference's latest-run stat gets its extra height). */
+  line-height: 21px;
 }
 
 /* `Schedule.tsx` is an inline Text: the icon and summary flow on one line with a space. */
+/* `Schedule.tsx` renders a Chakra Text (block `p`) with the calendar icon inline. */
 .dag-header-stat__schedule {
-  display: inline;
+  margin: 0;
 }
 
 .dag-header-stat__run {
   display: inline-flex;
   align-items: center;
-  gap: var(--chakra-spacing-1);
+  gap: var(--chakra-spacing-2);
   text-decoration: none;
   color: inherit;
+}
+
+/* `DagRunInfo` renders `<Time mr={2} showTooltip={false}>` for the next run. */
+.dag-header-stat__next-run {
+  display: inline-block;
+  margin-inline-end: var(--chakra-spacing-2);
 }
 
 .dag-header-stat__icon {
   display: inline;
 }
 
-/* `LimitedItemsList` keeps the items in one inline box, so they flow as text. */
+/* `LimitedItemsList`: `HStack align=center gap=1` with an optional icon and an inline `Box`. */
 .dag-header-list {
-  display: inline;
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.dag-header-list__items {
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 21px;
 }
 
 .dag-header-list a {
@@ -656,4 +673,11 @@
 .dag-task-card__title {
   font-weight: var(--chakra-font-weights-bold);
   color: var(--chakra-colors-fg-info);
+}
+
+/* Header.tsx passes `bg="bg" variant="outline"` to the three IconButtons: Chakra then paints
+ * the button on the page surface with the palette's muted ring (danger for delete). */
+.dag-header-card__action {
+  background-color: var(--chakra-colors-bg);
+  border-color: var(--cp-muted);
 }
