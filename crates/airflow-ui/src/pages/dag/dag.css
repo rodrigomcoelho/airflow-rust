@@ -6,6 +6,24 @@
  * variables.
  */
 
+
+/*
+ * TODO(FND-05): Chakra's preflight is global and the React page has it. The shell reset copies
+ * the smoothing rules but not `font-feature-settings`, and does not set the default border style;
+ * scope the stand-ins here until the shell owns the complete preflight, like other owned pages.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+}
+
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
 .dag-header-card {
   flex-shrink: 0;
@@ -598,12 +616,10 @@
   margin-bottom: 5px;
 }
 
-/* `SearchBar.tsx`: the task filter row sizes the search input at 202 px (size sm, 36 px group). */
+/* `SearchBar.tsx`: the InputGroup keeps its intrinsic (platform) width, capped by the kit. */
 .dag-tasks .airflow-search-bar {
   position: relative;
   display: block;
-  width: 202px;
-  max-width: 202px;
   height: auto;
   padding: 0;
   border: 0;
