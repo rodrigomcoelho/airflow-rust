@@ -19,7 +19,7 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
         return rsx! {};
     }
     rsx! {
-        nav { class: "detail-tabs",
+        div { class: "detail-tabs",
             for tab in tabs {
                 {
                     let active = tab_is_active(&current_path, &tab);
