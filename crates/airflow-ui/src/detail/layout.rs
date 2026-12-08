@@ -184,6 +184,7 @@ pub fn DetailLayoutView(
                 if !collapsed() {
                     div {
                         class: "detail-split__handle",
+                        style: "inset-inline-start: calc({left_value}% - 2px);",
                         role: "separator",
                         "aria-orientation": "vertical",
                         "aria-valuemin": min_left_percent(view, has_run),
@@ -217,16 +218,18 @@ pub fn DetailLayoutView(
                         }
                     }
                     div { class: "detail-split__details", "data-testid": "details-panel",
-                        if let Some(header) = header {
-                            {header}
-                        }
-                        div {
-                            class: "detail-progress",
-                            style: if loading { "visibility:visible" } else { "visibility:hidden" },
-                        }
-                        NavTabs { tabs, current_path }
-                        div { class: "detail-outlet",
-                            {children}
+                        div { class: "detail-split__details-inner",
+                            if let Some(header) = header {
+                                {header}
+                            }
+                            div {
+                                class: "detail-progress",
+                                style: if loading { "visibility:visible" } else { "visibility:hidden" },
+                            }
+                            NavTabs { tabs, current_path }
+                            div { class: "detail-outlet",
+                                {children}
+                            }
                         }
                     }
                 }

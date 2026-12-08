@@ -65,6 +65,7 @@
 }
 
 .airflow-gantt__tick-label {
+  margin: 0;
   position: absolute;
   bottom: 8px;
   color: var(--chakra-colors-border-emphasized);
