@@ -155,31 +155,29 @@ pub(crate) fn TaskPage(
         style { dangerous_inner_html: super::TASK_PAGES_CSS }
         style { dangerous_inner_html: super::TIME_RANGE_CSS }
         style { dangerous_inner_html: airflow_ui_widgets::markdown::MARKDOWN_CSS }
-        super::super::runs::PageToasterProvider {
-            DetailsLayout {
-                dag_id: dag_id.clone(),
-                task_id: task_id.clone(),
-                group_id: group_id.clone(),
-                tabs,
-                current_path,
-                plugin_destination: "task".to_string(),
-                header,
-                if missing {
-                    h1 { class: "tp-missing",
-                        {
-                            shell.t_args(
-                                "common",
-                                "noItemsFound",
-                                &TranslateArgs::new().var("modelName", model.as_str()),
-                            )
-                        }
+        DetailsLayout {
+            dag_id: dag_id.clone(),
+            task_id: task_id.clone(),
+            group_id: group_id.clone(),
+            tabs,
+            current_path,
+            plugin_destination: "task".to_string(),
+            header,
+            if missing {
+                h1 { class: "tp-missing",
+                    {
+                        shell.t_args(
+                            "common",
+                            "noItemsFound",
+                            &TranslateArgs::new().var("modelName", model.as_str()),
+                        )
                     }
-                } else {
-                    TaskOverview {
-                        dag_id: dag_id.clone(),
-                        task_id: task_id.clone(),
-                        group_id: group_id.clone(),
-                    }
+                }
+            } else {
+                TaskOverview {
+                    dag_id: dag_id.clone(),
+                    task_id: task_id.clone(),
+                    group_id: group_id.clone(),
                 }
             }
         }

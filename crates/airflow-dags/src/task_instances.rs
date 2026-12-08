@@ -377,8 +377,6 @@ async fn row_to_ti(
     } else {
         (Some(region_id), Some(map_index))
     };
-    let operator: Option<String> = row.try_get("operator")?;
-    let operator_name: Option<String> = row.try_get("operator_name")?;
     Ok(TaskInstance {
         id: row.try_get("id")?,
         task_id: row.try_get("task_id")?,
@@ -406,9 +404,8 @@ async fn row_to_ti(
         pool_slots: row.try_get("pool_slots")?,
         queue: row.try_get("queue")?,
         priority_weight: row.try_get("priority_weight")?,
-        // `TaskInstance.operator_name`: the custom operator name, else the operator class.
-        operator_name: operator_name.or_else(|| operator.clone()),
-        operator,
+        operator: row.try_get("operator")?,
+        operator_name: row.try_get("operator_name")?,
         queued_when: isoformat_z(row.try_get("queued_dttm")?),
         scheduled_when: isoformat_z(row.try_get("scheduled_dttm")?),
         pid: row.try_get("pid")?,
@@ -763,7 +760,7 @@ pub async fn task_instance(
 /// The task ids of a task group in the Dag's latest serialized version.
 ///
 /// `QueryTaskInstanceTaskGroupFilter.to_orm` expands a `task_group_id` the same way; the list
-/// reader takes the ids because the SQL lives in `airflow-api-core`.
+/// reader takes the ids because its SQL lives in `airflow-api-core`.
 pub async fn task_group_task_ids(
     dag_id: &str,
     group_id: &str,
