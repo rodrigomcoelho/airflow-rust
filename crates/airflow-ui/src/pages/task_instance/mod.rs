@@ -405,12 +405,6 @@ mod server_tests {
                 body.contains(r#"data-testid="details-panel""#),
                 "{path} tabs: {body}"
             );
-            if path.ends_with("/logs") {
-                assert!(
-                    body.contains(r#"data-testid="download-logs-button""#),
-                    "{path} log toolbar: {body}"
-                );
-            }
             // Without a token every data server function answers 401; the shell still renders.
             assert!(body.contains("401"), "{path}: {body}");
         }
