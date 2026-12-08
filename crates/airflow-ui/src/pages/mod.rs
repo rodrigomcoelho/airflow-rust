@@ -50,6 +50,7 @@ units![
     pools,
     required_actions,
     runs,
+    settings,
     variables,
 ];
 
