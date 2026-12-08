@@ -83,7 +83,7 @@
   min-width: 0;
   padding: 6px 8px 6px 12px;
   border: 1px solid transparent;
-  color: var(--chakra-colors-brand-800);
+  color: var(--chakra-colors-brand-fg);
   font-size: var(--chakra-font-sizes-sm);
   font-weight: var(--chakra-font-weights-medium);
   line-height: 20px;
@@ -142,10 +142,14 @@ a.detail-crumb__naming:hover,
 .detail-crumb--last span.detail-crumb__naming {
   padding: 6px 12px 6px 22px;
   border-width: 0;
+  /* The current level is plain `fg` text, not the link colour. */
+  color: var(--chakra-colors-fg);
 }
 
 .detail-crumb--last span.detail-crumb__naming .detail-crumb__value-row {
   gap: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 22.4px;
 }
 
 .detail-crumb__divider {
