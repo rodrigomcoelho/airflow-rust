@@ -1,0 +1,2 @@
+[     539ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:8080/api/v2/dagSources/ui_parity_healthy:1
+[     599ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:8080/api/v2/dagSources/ui_parity_healthy?version_number=1:1

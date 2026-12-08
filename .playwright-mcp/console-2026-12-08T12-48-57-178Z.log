@@ -1,0 +1,34 @@
+[     607ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://localhost:8080/ui/config:1
+[     799ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://localhost:8080/auth/login/?next=%2Flogin%2F:1
+[     803ms] [WARNING] jQuery.Deferred exception: Cannot read properties of undefined (reading 'tz') TypeError: Cannot read properties of undefined (reading 'tz')
+    at f (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:1933)
+    at HTMLDocument.<anonymous> (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:4651)
+    at e (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30038)
+    at t (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30340) undefined @ http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2
+[     804ms] TypeError: Cannot read properties of undefined (reading 'tz')
+    at f (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:1933)
+    at HTMLDocument.<anonymous> (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:4651)
+    at e (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30038)
+    at t (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30340)
+[   10709ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://localhost:8080/auth/login/?:1
+[   10710ms] [WARNING] jQuery.Deferred exception: Cannot read properties of undefined (reading 'tz') TypeError: Cannot read properties of undefined (reading 'tz')
+    at f (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:1933)
+    at HTMLDocument.<anonymous> (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:4651)
+    at e (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30038)
+    at t (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30340) undefined @ http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2
+[   10710ms] TypeError: Cannot read properties of undefined (reading 'tz')
+    at f (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:1933)
+    at HTMLDocument.<anonymous> (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:4651)
+    at e (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30038)
+    at t (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30340)
+[   14149ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://localhost:8080/auth/login/?:1
+[   14150ms] [WARNING] jQuery.Deferred exception: Cannot read properties of undefined (reading 'tz') TypeError: Cannot read properties of undefined (reading 'tz')
+    at f (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:1933)
+    at HTMLDocument.<anonymous> (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:4651)
+    at e (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30038)
+    at t (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30340) undefined @ http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2
+[   14149ms] TypeError: Cannot read properties of undefined (reading 'tz')
+    at f (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:1933)
+    at HTMLDocument.<anonymous> (http://localhost:8080/auth/static/dist/main.e08e0120753f277a087e.js:2:4651)
+    at e (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30038)
+    at t (http://localhost:8080/auth/static/appbuilder/js/jquery-latest.js:2:30340)

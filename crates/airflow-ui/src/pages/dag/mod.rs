@@ -283,7 +283,7 @@ mod server_tests {
         let (status, _, code) = get("/dags/canary/code").await;
         assert_eq!(status, StatusCode::OK);
         assert!(code.contains(r#"class="dag-code""#), "{code}");
-        assert!(code.contains(r#"data-testid="code-header""#), "{code}");
+        assert!(code.contains(r#"class="dag-code__header""#), "{code}");
         assert!(code.contains(r#"data-testid="dag-run-select""#), "{code}");
         // Without a token the source read answers 401; the viewer still renders its empty state,
         // highlighted token by token like every other source.
@@ -294,6 +294,8 @@ mod server_tests {
             get("/dags/canary/versions?base_version_number=1&target_version_number=1").await;
         assert_eq!(status, StatusCode::OK);
         assert!(versions.contains(r#"class="dag-versions""#), "{versions}");
+        // `DagVersionSelect` carries the reference test id; `VersionCompareSelect` does not.
+        assert!(!versions.contains("dag-run-select"), "{versions}");
         for label in ["Compare from", "Compare to", "Max changes"] {
             assert!(versions.contains(label), "{label}: {versions}");
         }

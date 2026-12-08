@@ -1,0 +1,35 @@
+- generic [ref=f1e1]:
+  - banner:
+    - navigation [ref=f1e2]:
+      - generic [ref=f1e3]:
+        - link [ref=f1e5] [cursor=pointer]:
+          - /url: /auth/
+        - generic [ref=f1e18]:
+          - list
+          - list:
+            - listitem
+            - listitem
+  - generic [ref=f1e23]:
+    - generic [ref=f1e24]: Sign In
+    - generic [ref=f1e27]:
+      - generic [ref=f1e28]: "Enter your login and password below:"
+      - generic [ref=f1e29]:
+        - generic [ref=f1e30]: "Username:"
+        - generic [ref=f1e31]:
+          - generic [ref=f1e32]:
+            - generic [ref=f1e33]: 
+            - textbox "Username:" [active] [ref=f1e35]
+          - generic [ref=f1e36]: "Password:"
+          - generic [ref=f1e37]:
+            - generic [ref=f1e38]: 
+            - textbox "Password:" [ref=f1e40]
+      - button "Sign In" [ref=f1e44] [cursor=pointer]
+  - contentinfo [ref=f1e45]:
+    - separator [ref=f1e49]
+  - log [ref=f1e53]
+  - log [ref=f1e54]
+  - log [ref=f1e55]
+  - log [ref=f1e56]
+  - log [ref=f1e57]
+  - log [ref=f1e58]
+  - log [ref=f1e59]

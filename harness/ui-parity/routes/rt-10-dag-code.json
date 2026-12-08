@@ -2,7 +2,7 @@
   {
     "id": "RT-10-code",
     "path": "/dags/ui_parity_healthy/code",
-    "ready": "[data-testid=\"detail-tabs\"]",
+    "ready": "[data-testid=\"dag-run-select\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"],
     "mask": [".monaco-editor", ".airflow-code"],
@@ -13,12 +13,6 @@
     "path": "/dags/ui_parity_healthy/versions?base_version_number=1&target_version_number=1",
     "ready": "[data-testid=\"data-table-header\"]",
     "themes": ["light", "dark"],
-    "locales": ["en-US"],
-    "mask": [
-      ".dag-code__select",
-      "[data-scope=\"select\"]",
-      ".dag-versions__max-changes",
-      "[data-scope=\"number-input\"]"
-    ]
+    "locales": ["en-US"]
   }
 ]

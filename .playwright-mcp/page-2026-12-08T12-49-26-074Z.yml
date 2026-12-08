@@ -1,0 +1,85 @@
+- generic [active] [ref=f5e1]:
+  - generic [ref=f5e3]:
+    - generic [ref=f5e4]:
+      - generic [ref=f5e5]:
+        - link "nav.home" [ref=f5e6] [cursor=pointer]:
+          - /url: /
+        - link "nav.dashboard" [ref=f5e18] [cursor=pointer]:
+          - /url: /home
+        - button "nav.dags" [disabled] [ref=f5e25] [cursor=pointer]
+        - link "nav.assets" [ref=f5e31] [cursor=pointer]:
+          - /url: /assets
+      - generic [ref=f5e37]:
+        - button "nav.docs" [ref=f5e38] [cursor=pointer]
+        - button "-03:00" [ref=f5e43] [cursor=pointer]
+        - button "user" [ref=f5e48] [cursor=pointer]
+    - generic [ref=f5e54]:
+      - navigation "breadcrumb" [ref=f5e57]:
+        - generic [ref=f5e58]:
+          - link "dag_one ui_parity_healthy" [ref=f5e59] [cursor=pointer]:
+            - /url: /dags/ui_parity_healthy
+            - generic [ref=f5e60]: dag_one
+            - generic [ref=f5e61]: ui_parity_healthy
+          - button "switchDag" [ref=f5e64] [cursor=pointer]
+        - generic [ref=f5e67]:
+          - link "dagRun_one allRuns" [ref=f5e68] [cursor=pointer]:
+            - /url: /dags/ui_parity_healthy/runs
+            - generic [ref=f5e69]: dagRun_one
+            - generic [ref=f5e70]: allRuns
+          - button "switchDagRun" [ref=f5e73] [cursor=pointer]
+      - generic [ref=f5e77]:
+        - generic [ref=f5e82]:
+          - generic [ref=f5e83]:
+            - generic [ref=f5e84]:
+              - button "panel.buttons.showGridShortcut" [ref=f5e85] [cursor=pointer]
+              - button "panel.buttons.showGraphShortcut" [ref=f5e91] [cursor=pointer]
+            - generic [ref=f5e95]:
+              - generic [ref=f5e96] [cursor=pointer]
+              - button [ref=f5e99] [cursor=pointer]
+              - button "panel.buttons.options" [ref=f5e103] [cursor=pointer]
+          - button "filters.addFilter" [ref=f5e109] [cursor=pointer]
+        - separator [ref=f5e126]:
+          - button "collapseDetailsPanel" [ref=f5e128] [cursor=pointer]
+        - generic [ref=f5e133]:
+          - generic [ref=f5e135]:
+            - generic [ref=f5e143]:
+              - generic [ref=f5e144]: dag_one
+              - heading "ui_parity_healthy" [level=2] [ref=f5e145]
+            - generic [ref=f5e146]:
+              - generic [ref=f5e147]: dagDetails.schedule
+              - generic [ref=f5e149]: dagDetails.latestRun
+              - generic [ref=f5e151]: dagDetails.nextRun
+              - generic [ref=f5e153]: dagDetails.activeRuns
+              - generic [ref=f5e155]: dagDetails.owner
+              - generic [ref=f5e157]: dagDetails.tags
+              - generic [ref=f5e159]: dagDetails.latestDagVersion
+          - progressbar "loading..." [ref=f5e162]
+          - generic [ref=f5e164]:
+            - link "tabs.overview" [ref=f5e165] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy
+            - link "tabs.runs" [ref=f5e169] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/runs
+            - link "tabs.tasks" [ref=f5e172] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/tasks
+            - link "tabs.calendar" [ref=f5e177] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/calendar
+            - link "tabs.backfills" [ref=f5e181] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/backfills
+            - link "tabs.auditLog" [ref=f5e185] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/events
+            - link "tabs.code" [ref=f5e190] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/code
+            - link "tabs.versions" [ref=f5e195] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/versions
+            - link "tabs.details" [ref=f5e199] [cursor=pointer]:
+              - /url: /dags/ui_parity_healthy/details
+          - generic [ref=f5e205]:
+            - generic [ref=f5e208]:
+              - combobox [disabled] [ref=f5e211]:
+                - generic [ref=f5e212]: versionSelect.allVersions
+              - generic [ref=f5e213]:
+                - button "wrap.wrap" [ref=f5e214] [cursor=pointer]
+                - button "fullscreen.tooltip" [ref=f5e218] [cursor=pointer]
+                - button "clipboard.copy" [ref=f5e222] [cursor=pointer]
+            - progressbar "loading..." [ref=f5e227]
+  - region "Notifications, bottom-end (alt+T)"

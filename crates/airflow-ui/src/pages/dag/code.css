@@ -1,8 +1,8 @@
 /*
- * Dag Code tab recipes (RT-10). Values come from the 3.4.0 Chakra props in
- * `pages/Dag/Code/{Code,FileLocation}.tsx`, `components/DagVersionSelect.tsx`,
- * `components/VersionCompareSelect.tsx` and `system-components/{IconButton,ProgressBar}.tsx`;
- * tokens are the kit's `--chakra-*` variables.
+ * Dag Code and Dag Versions recipes (RT-10). Values come from the 3.4.0 Chakra props and the
+ * measured Ark/Chakra recipes in `pages/Dag/Code/{Code,FileLocation}.tsx`,
+ * `pages/Dag/Versions/*.tsx`, `components/{DagVersionSelect,VersionCompareSelect}.tsx` and
+ * `system-components/{IconButton,ProgressBar}.tsx`; tokens are the kit's `--chakra-*` variables.
  */
 
 .dag-code {
@@ -10,8 +10,9 @@
   flex-direction: column;
   box-sizing: border-box;
   height: 100%;
-  min-height: 360px;
   overflow: hidden;
+  font-size: 14px;
+  line-height: 21px;
 }
 
 /* `Modal size="full"`: the same header and viewer over the whole viewport. */
@@ -37,13 +38,13 @@
   font-weight: var(--chakra-font-weights-semibold);
 }
 
-/* Code.tsx: `HStack justify=space-between mt={2}`. */
+/* Code.tsx: `HStack justifyContent="space-between" mt={2}` (gap 2, align center). */
 .dag-code__header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-shrink: 0;
-  gap: var(--chakra-spacing-4);
+  gap: var(--chakra-spacing-2);
   margin-top: var(--chakra-spacing-2);
 }
 
@@ -55,12 +56,13 @@
   gap: var(--chakra-spacing-5);
 }
 
-/* `Heading as="h4" fontSize="14px" size="md"`: one line each. */
+/* `Heading as="h4" fontSize="14px" size="md"`: 14/24 semibold, no margin. */
 .dag-code__heading {
   margin: 0;
+  font-family: var(--chakra-fonts-heading);
   font-size: 14px;
   font-weight: var(--chakra-font-weights-semibold);
-  line-height: 1.2;
+  line-height: 24px;
   word-break: break-word;
 }
 
@@ -73,81 +75,148 @@
   text-decoration: underline;
 }
 
+/* `VStack gap={2} position="relative"`. */
 .dag-code__controls {
   position: relative;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   gap: var(--chakra-spacing-2);
 }
 
-/* `HStack flexWrap="wrap" gap={2}`. */
+/* Outer `HStack gap={2}`: the selector, then the action buttons. */
 .dag-code__actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  justify-content: flex-end;
   gap: var(--chakra-spacing-2);
 }
 
-/* `DagVersionSelect`: Select size sm, `width=250px`. */
-.dag-code__select {
+/* `actionButtons` is `HStack gap={1}` (4 px). */
+.dag-code__buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-1);
+}
+
+/* Chakra select root: column, 6 px between label and control. */
+.dag-select {
   display: flex;
   flex-direction: column;
-  gap: var(--chakra-spacing-1);
+  gap: 6px;
   min-width: 0;
 }
 
-.dag-code__select-label {
+/* `Select.Label fontSize="xs"`: 12/20 medium. */
+.dag-select__label {
+  display: block;
   font-size: var(--chakra-font-sizes-xs);
   font-weight: var(--chakra-font-weights-medium);
+  line-height: 20px;
 }
 
-.dag-code__select-trigger {
+.dag-select__control {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--chakra-sizes-9);
+}
+
+/* Chakra select trigger (`size="sm"`): 36 px, 1 px border, 4 px radius, 0 10 px padding. */
+.dag-select__trigger {
   display: flex;
   align-items: center;
   justify-content: space-between;
   box-sizing: border-box;
-  gap: var(--chakra-spacing-2);
+  gap: var(--chakra-spacing-1);
   width: 100%;
-  height: var(--chakra-sizes-8);
-  padding-inline: var(--chakra-spacing-2\.5);
+  height: var(--chakra-sizes-9);
+  padding: 0 10px;
   border: 1px solid var(--chakra-colors-border);
-  border-radius: var(--chakra-radii-l2);
+  border-radius: 4px;
   background: transparent;
-  color: var(--chakra-colors-fg);
+  color: inherit;
   font-size: var(--chakra-font-sizes-sm);
-  line-height: 1.25rem;
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 20px;
   text-align: start;
   cursor: pointer;
 }
 
-.dag-code__select-trigger:disabled {
+.dag-select__trigger:disabled {
   color: var(--chakra-colors-fg-subtle);
   cursor: default;
 }
 
-.dag-code__select-trigger:hover:not(:disabled) {
-  border-color: var(--chakra-colors-border-emphasized);
+.dag-select__value {
+  display: flow-root;
+  min-width: 0;
 }
 
-.dag-code__select-code {
+.dag-select__value-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+}
+
+/* `DagVersionSelect` fixes the row to 175 px. */
+.dag-select--dag .dag-select__value-inner {
+  width: 175px;
+  gap: normal;
+}
+
+.dag-select__code {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 20px;
+}
+
+.dag-select__placeholder {
   overflow: hidden;
+  color: var(--chakra-colors-fg-subtle);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.dag-code__select-placeholder {
+/* The indicator group is absolute at the end of the control, 36 x 36 with 0 10 padding. */
+.dag-select__indicator {
+  position: absolute;
+  top: 0;
+  inset-inline-end: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 36px;
+  height: var(--chakra-sizes-9);
+  padding: 0 10px;
+  pointer-events: none;
+}
+
+.dag-select__indicator svg {
+  width: 16px;
+  height: 16px;
   color: var(--chakra-colors-fg-subtle);
 }
 
-.dag-code__select-menu {
+/* The closed positioner stays in the DOM (zero-sized) like the Ark select's. */
+.dag-select__positioner {
   position: absolute;
   z-index: 30;
   top: calc(100% + 4px);
+  inset-inline-start: 0;
+  width: 100%;
+}
+
+.dag-select__positioner--closed {
+  display: none;
+}
+
+.dag-select__content {
   display: flex;
   flex-direction: column;
-  width: 100%;
   max-height: 320px;
   overflow-y: auto;
   padding: var(--chakra-spacing-1);
@@ -155,29 +224,31 @@
   border-radius: var(--chakra-radii-md);
   background: var(--chakra-colors-bg);
   box-shadow: var(--chakra-shadows-md);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 20px;
 }
 
-.dag-code__select-option {
+.dag-select__option {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--chakra-spacing-2);
-  padding: var(--chakra-spacing-1) var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-1\\.5) var(--chakra-spacing-2);
   border: 0;
-  border-radius: var(--chakra-radii-sm);
+  border-radius: 4px;
   background: transparent;
-  color: var(--chakra-colors-fg);
+  color: inherit;
   font-size: var(--chakra-font-sizes-sm);
   text-align: start;
   cursor: pointer;
 }
 
-.dag-code__select-option:hover,
-.dag-code__select-option[aria-selected="true"] {
+.dag-select__option:hover,
+.dag-select__option[aria-selected="true"] {
   background: var(--chakra-colors-bg-subtle);
 }
 
-/* `IconButton`: 36 px square, ghost by default, solid when active. */
+/* `IconButton`: 36 px square; the clipboard control is size `md` (40 px). */
 .dag-code__icon-button {
   display: inline-flex;
   align-items: center;
@@ -186,15 +257,26 @@
   width: var(--chakra-sizes-9);
   height: var(--chakra-sizes-9);
   padding: 0;
-  border: 0;
-  border-radius: var(--chakra-radii-md);
+  border: 1px solid transparent;
+  border-radius: 4px;
   background: transparent;
-  color: var(--chakra-colors-fg);
+  color: var(--chakra-colors-fg-subtle);
   cursor: pointer;
+}
+
+.dag-code__icon-button--md {
+  width: var(--chakra-sizes-10);
+  height: var(--chakra-sizes-10);
+}
+
+.dag-code__icon-button--xs {
+  width: var(--chakra-sizes-6);
+  height: var(--chakra-sizes-6);
 }
 
 .dag-code__icon-button:hover {
   background: var(--chakra-colors-bg-subtle);
+  color: var(--chakra-colors-fg);
 }
 
 .dag-code__icon-button--active {
@@ -204,6 +286,7 @@
 
 .dag-code__icon-button--active:hover {
   background: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-brand-contrast);
 }
 
 /* `Button variant="solid"` (the diff-exit control). */
@@ -213,14 +296,14 @@
   justify-content: center;
   box-sizing: border-box;
   height: var(--chakra-sizes-9);
-  padding-inline: var(--chakra-spacing-3\.5);
+  padding-inline: var(--chakra-spacing-3\\.5);
   border: 1px solid var(--chakra-colors-border);
-  border-radius: var(--chakra-radii-md);
+  border-radius: 4px;
   background: transparent;
   color: var(--chakra-colors-fg);
   font-size: var(--chakra-font-sizes-sm);
   font-weight: var(--chakra-font-weights-medium);
-  line-height: 1.25rem;
+  line-height: 20px;
   cursor: pointer;
 }
 
@@ -230,7 +313,7 @@
   color: var(--chakra-colors-brand-contrast);
 }
 
-/* The compare dropdown: `Box position="absolute" insetInlineEnd={0} mt={4} p={2} zIndex={10}`. */
+/* `Box position="absolute" insetInlineEnd={0} mt={4} p={2} zIndex={10}`. */
 .dag-code__compare {
   position: absolute;
   z-index: 20;
@@ -243,22 +326,29 @@
   box-shadow: var(--chakra-shadows-sm);
 }
 
-/* `ProgressBar size="xs"`: a 2 px indeterminate track. */
+/* `ProgressBar size="xs"`: a 6 px track, still in the flow when hidden. */
 .dag-code__progress {
-  height: 2px;
-  margin-top: var(--chakra-spacing-1);
+  height: 6px;
+  border-radius: 2px;
+  background: var(--chakra-colors-bg-subtle);
   overflow: hidden;
-  background: var(--chakra-colors-brand-subtle);
+}
+
+.dag-code__progress-track {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
 }
 
 .dag-code__progress-range {
   width: 40%;
   height: 100%;
+  border-radius: 2px;
   background: var(--chakra-colors-brand-solid);
-  animation: dag-code-progress 1.2s ease-in-out infinite;
+  animation: dag-progress 1.2s ease-in-out infinite;
 }
 
-@keyframes dag-code-progress {
+@keyframes dag-progress {
   from {
     transform: translateX(-100%);
   }
@@ -278,26 +368,33 @@
 
 /* FileLocation.tsx: `bg=bg.subtle borderBottomWidth=1 borderTopRadius={8} px={3} py={1}`. */
 .dag-code__fileloc {
-  display: flex;
-  align-items: center;
   flex-shrink: 0;
-  gap: var(--chakra-spacing-2);
   padding: var(--chakra-spacing-1) var(--chakra-spacing-3);
   border-bottom: 1px solid var(--chakra-colors-border-emphasized);
+  background: var(--chakra-colors-bg-subtle);
   border-start-start-radius: var(--chakra-radii-lg);
   border-start-end-radius: var(--chakra-radii-lg);
-  background: var(--chakra-colors-bg-subtle);
 }
 
+.dag-code__fileloc-row {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+/* Chakra `Code` chip: `fontSize="13px"`, subtle surface, 0 6 padding, 4 px radius. */
 .dag-code__filename {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--chakra-colors-bg-muted);
   font-family: var(--chakra-fonts-mono);
   font-size: 13px;
+  line-height: 16px;
   word-break: break-word;
-}
-
-.dag-code__fileloc .dag-code__icon-button {
-  width: var(--chakra-sizes-6);
-  height: var(--chakra-sizes-6);
 }
 
 .dag-code__viewer {
@@ -316,6 +413,7 @@
 
 /* Versions tab. Versions.tsx: `Box p={2}` + `Flex alignItems="flex-end" gap={4} mb={4}`. */
 .dag-versions {
+  box-sizing: border-box;
   padding: var(--chakra-spacing-2);
 }
 
@@ -327,13 +425,15 @@
   margin-bottom: var(--chakra-spacing-4);
 }
 
-/* Versions.tsx: `<Text color="fg.muted">`. */
+/* Versions.tsx: `<Text color="fg.muted">` (md: 16/24). */
 .dag-versions__prompt {
   margin: 0;
   color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 24px;
 }
 
-/* MaxChangesField.tsx: `Stack direction="row" gap={1}` over the bound control. */
+/* MaxChangesField.tsx: `VStack alignItems="flex-start" gap={1}`. */
 .dag-versions__max-changes {
   display: flex;
   flex-direction: column;
@@ -345,23 +445,86 @@
   display: flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
+  height: 18px;
 }
 
 .dag-versions__max-changes-label {
   font-size: var(--chakra-font-sizes-xs);
-}
-
-.dag-versions__max-changes-input {
-  width: var(--chakra-sizes-28);
-}
-
-.dag-versions__max-changes-input--invalid {
-  border-color: var(--chakra-colors-border-error);
+  line-height: 18px;
 }
 
 .dag-versions__truncated {
   display: flex;
   color: var(--chakra-colors-warning-fg);
+}
+
+/* The Chakra NumberInput: a 112 x 36 field with its stepper control on the right. */
+.dag-versions__number {
+  position: relative;
+  box-sizing: border-box;
+  width: var(--chakra-sizes-28);
+  height: var(--chakra-sizes-9);
+}
+
+.dag-versions__number-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 0 10px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 20px;
+  outline: 0;
+  appearance: textfield;
+}
+
+.dag-versions__number-input:hover {
+  border-color: var(--chakra-colors-border-emphasized);
+}
+
+.dag-versions__number-input--invalid {
+  border-color: var(--chakra-colors-border-error);
+}
+
+.dag-versions__steppers {
+  position: absolute;
+  top: 1px;
+  inset-inline-end: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 20px;
+  height: calc(var(--chakra-sizes-9) - 2px);
+}
+
+.dag-versions__stepper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--chakra-colors-fg-subtle);
+  cursor: pointer;
+}
+
+.dag-versions__stepper--down {
+  border-top: 1px solid var(--chakra-colors-border);
+}
+
+.dag-versions__stepper:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dag-versions__stepper svg {
+  width: 12px;
+  height: 12px;
 }
 
 /* VersionDiff.tsx: Heading size md + a muted summary under it. */
@@ -375,13 +538,14 @@
   font-family: var(--chakra-fonts-heading);
   font-size: var(--chakra-font-sizes-md);
   font-weight: var(--chakra-font-weights-semibold);
-  line-height: 1.5rem;
+  line-height: 24px;
 }
 
 .dag-versions__summary {
   margin: 0;
   color: var(--chakra-colors-fg-muted);
   font-size: var(--chakra-font-sizes-sm);
+  line-height: 21px;
 }
 
 /* PathText.tsx: mono text broken at the separators, plus the occurrence badge. */
@@ -419,19 +583,20 @@
   white-space: pre-wrap;
 }
 
+/* The same 6 px indeterminate track as the code tab. */
 .dag-versions__progress {
-  height: 2px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--chakra-colors-bg-subtle);
   overflow: hidden;
-  background: var(--chakra-colors-brand-subtle);
 }
 
-.dag-versions__progress::after {
-  display: block;
+.dag-versions__progress-range {
   width: 40%;
   height: 100%;
+  border-radius: 2px;
   background: var(--chakra-colors-brand-solid);
-  animation: dag-code-progress 1.2s ease-in-out infinite;
-  content: "";
+  animation: dag-progress 1.2s ease-in-out infinite;
 }
 
 /* DiffUnavailableAlert.tsx: a Chakra `Alert status="info"`. */
@@ -444,7 +609,7 @@
   background: var(--chakra-colors-blue-subtle);
   color: var(--chakra-colors-blue-fg);
   font-size: var(--chakra-font-sizes-sm);
-  line-height: 1.25rem;
+  line-height: 20px;
 }
 
 .dag-versions__unavailable-title {

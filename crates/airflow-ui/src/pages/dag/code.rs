@@ -14,6 +14,10 @@
 //! - The `w`/`f` keyboard shortcuts are not bound; the buttons remain.
 //! - The compare dropdown is a plain menu instead of a Chakra popover.
 //! - Fullscreen is a fixed overlay instead of a Chakra modal, with the same header and viewer.
+//!
+//! `Bundle Version` keeps the reference's own bug: `Code.tsx` reads
+//! `translate("dagDetails.bundleVersion")` from the `dag` namespace, where the key does not exist,
+//! so the heading shows the raw key. The port renders the same text.
 
 use dioxus::prelude::*;
 
@@ -180,11 +184,18 @@ pub(crate) fn CodeTab(dag_id: String, dag: Option<DagDetails>) -> Element {
         "common",
         if wrap() { "wrap.unwrap" } else { "wrap.wrap" },
     );
-    let wrap_tooltip = shell.t_args("common", "wrap.tooltip", &TranslateArgs::new().var("hotkey", "w"));
+    let wrap_tooltip = shell.t_args(
+        "common",
+        "wrap.tooltip",
+        &TranslateArgs::new().var("hotkey", "w"),
+    );
     let diff_label = shell.t("common", "diff");
     let diff_exit_label = shell.t("common", "diffExit");
-    let fullscreen_label =
-        shell.t_args("common", "fullscreen.tooltip", &TranslateArgs::new().var("hotkey", "f"));
+    let fullscreen_label = shell.t_args(
+        "common",
+        "fullscreen.tooltip",
+        &TranslateArgs::new().var("hotkey", "f"),
+    );
     let copy_label = shell.t("components", "clipboard.copy");
     let compare_label = shell.t("common", "diffCompareWith");
     let compare_placeholder = shell.t("common", "diffSelectVersionToCompare");
@@ -192,7 +203,7 @@ pub(crate) fn CodeTab(dag_id: String, dag: Option<DagDetails>) -> Element {
     let select_dag_id = dag_id.clone();
 
     let header = rsx! {
-        div { class: "dag-code__header", "data-testid": "code-header",
+        div { class: "dag-code__header",
             div { class: "dag-code__meta",
                 if let Some(last_parsed_time) = last_parsed_time.clone() {
                     h4 { class: "dag-code__heading",
@@ -209,7 +220,8 @@ pub(crate) fn CodeTab(dag_id: String, dag: Option<DagDetails>) -> Element {
                 }
                 if let Some(bundle_version) = bundle_version.clone() {
                     h4 { class: "dag-code__heading",
-                        {shell.t("common", "dagDetails.bundleVersion")}
+                        // `Code.tsx` reads this key from the `dag` namespace, where it is missing.
+                        {shell.t("dag", "dagDetails.bundleVersion")}
                         ": "
                         if let Some(bundle_url) = bundle_url.clone() {
                             a {
@@ -234,46 +246,54 @@ pub(crate) fn CodeTab(dag_id: String, dag: Option<DagDetails>) -> Element {
                         label: None,
                         placeholder: shell.t("components", "versionSelect.allVersions"),
                         width: "250px",
+                        variant: SelectVariant::Dag,
+                        test_id: Some("dag-run-select".to_string()),
                         on_select: move |version: i32| {
                             selected.set(Some(version));
                             write_version(&select_dag_id, Some(version));
                         },
                     }
-                    IconButton {
-                        label: wrap_tooltip.clone(),
-                        aria_label: wrap_label.clone(),
-                        active: wrap(),
-                        onclick: move |_| wrap.toggle(),
-                        wrap_icon {}
-                    }
-                    if has_multiple_versions {
+                    div { class: "dag-code__buttons",
                         IconButton {
-                            label: diff_label.clone(),
-                            aria_label: diff_label.clone(),
-                            active: compare_open() || compare().is_some(),
-                            onclick: move |_| compare_open.toggle(),
-                            diff_icon {}
+                            label: wrap_tooltip.clone(),
+                            aria_label: wrap_label.clone(),
+                            active: wrap(),
+                            onclick: move |_| wrap.toggle(),
+                            {wrap_icon()}
                         }
-                    }
-                    if !fullscreen() {
-                        IconButton {
-                            label: fullscreen_label.clone(),
-                            aria_label: fullscreen_label.clone(),
-                            onclick: move |_| fullscreen.set(true),
-                            fullscreen_icon {}
+                        if has_multiple_versions {
+                            IconButton {
+                                label: diff_label.clone(),
+                                aria_label: diff_label.clone(),
+                                active: compare_open() || compare().is_some(),
+                                onclick: move |_| compare_open.toggle(),
+                                {diff_icon()}
+                            }
                         }
-                    }
-                    CopyButton { value: code.clone(), label: copy_label.clone() }
-                    if compare().is_some() {
-                        button {
-                            r#type: "button",
-                            class: "dag-code__button dag-code__button--solid",
-                            aria_label: diff_exit_label.clone(),
-                            onclick: move |_| {
-                                compare.set(None);
-                                compare_open.set(false);
-                            },
-                            "{diff_exit_label}"
+                        if !fullscreen() {
+                            IconButton {
+                                label: fullscreen_label.clone(),
+                                aria_label: fullscreen_label.clone(),
+                                onclick: move |_| fullscreen.set(true),
+                                {fullscreen_icon()}
+                            }
+                        }
+                        CopyButton {
+                            value: code.clone(),
+                            label: copy_label.clone(),
+                            large: true,
+                        }
+                        if compare().is_some() {
+                            button {
+                                r#type: "button",
+                                class: "dag-code__button dag-code__button--solid",
+                                aria_label: diff_exit_label.clone(),
+                                onclick: move |_| {
+                                    compare.set(None);
+                                    compare_open.set(false);
+                                },
+                                "{diff_exit_label}"
+                            }
                         }
                     }
                 }
@@ -285,6 +305,8 @@ pub(crate) fn CodeTab(dag_id: String, dag: Option<DagDetails>) -> Element {
                             label: Some(compare_label.clone()),
                             placeholder: compare_placeholder.clone(),
                             width: "240px",
+                            variant: SelectVariant::Compare,
+                            test_id: None,
                             on_select: move |version: i32| {
                                 compare.set(Some(version));
                                 compare_open.set(false);
@@ -300,7 +322,6 @@ pub(crate) fn CodeTab(dag_id: String, dag: Option<DagDetails>) -> Element {
         style { dangerous_inner_html: "{CODE_CSS}\n{CODE_CSS_DAG}" }
         div {
             class: if fullscreen() { "dag-code dag-code--fullscreen" } else { "dag-code" },
-            "data-testid": "dag-code",
             if fullscreen() {
                 div { class: "dag-code__fullscreen-bar", role: "dialog", aria_modal: "true",
                     h2 { class: "dag-code__fullscreen-title", "{dag_id}" }
@@ -341,7 +362,7 @@ fn extra_string(dag: Option<&DagDetails>, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The file-location bar plus the viewer; rendered once in the page and once in fullscreen.
+/// The file-location bar plus the viewer.
 #[component]
 fn CodeBody(
     fileloc: Option<String>,
@@ -380,7 +401,19 @@ fn CodeBody(
     }
 }
 
-/// `DagVersionSelect` / `VersionCompareSelect`: the version menu with the created time.
+/// Which Chakra select the instance reproduces: `DagVersionSelect` or `VersionCompareSelect`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectVariant {
+    /// `DagVersionSelect`: a fixed 175 px value row, no label in the code header.
+    Dag,
+    /// `VersionCompareSelect`: a labelled select whose value row is `gap=2`.
+    Compare,
+}
+
+/// `DagVersionSelect` / `VersionCompareSelect`, with the Ark/Chakra select geometry.
+///
+/// The closed content is rendered (hidden) because Chakra keeps the positioner in the DOM: the
+/// `Time` of each option is part of the page's `time-display` elements either way.
 #[component]
 pub(crate) fn VersionSelect(
     versions: Vec<DagVersionResponse>,
@@ -388,6 +421,8 @@ pub(crate) fn VersionSelect(
     #[props(default)] label: Option<String>,
     #[props(default)] placeholder: String,
     #[props(default = "240px".to_string())] width: String,
+    variant: SelectVariant,
+    #[props(default)] test_id: Option<String>,
     on_select: EventHandler<i32>,
 ) -> Element {
     let shell = use_shell();
@@ -398,28 +433,45 @@ pub(crate) fn VersionSelect(
         .find(|version| Some(version.version_number) == selected)
         .cloned();
     let disabled = versions.is_empty();
-    let trigger_label = current.as_ref().map(|version| version_code(&shell, version.version_number));
+    let trigger_label = current
+        .as_ref()
+        .map(|version| version_code(&shell, version.version_number));
+    let root_class = match variant {
+        SelectVariant::Dag => "dag-select dag-select--dag",
+        SelectVariant::Compare => "dag-select dag-select--compare",
+    };
     rsx! {
-        div { class: "dag-code__select", style: format!("width:{width}"),
+        div { class: root_class, style: format!("width:{width}"), "data-testid": test_id.clone(),
             if let Some(label) = label.clone() {
-                span { class: "dag-code__select-label", "{label}" }
+                label { class: "dag-select__label", "{label}" }
             }
-            button {
-                r#type: "button",
-                class: "dag-code__select-trigger",
-                "data-testid": "dag-run-select",
-                disabled,
-                aria_expanded: open(),
-                onclick: move |_| open.toggle(),
-                if let Some(version) = current.clone() {
-                    span { class: "dag-code__select-code", "{trigger_label.clone().unwrap_or_default()}" }
-                    Time { datetime: version.created_at.clone(), timezone: timezone.clone() }
-                } else {
-                    span { class: "dag-code__select-placeholder", "{placeholder}" }
+            div { class: "dag-select__control",
+                button {
+                    r#type: "button",
+                    class: "dag-select__trigger",
+                    role: "combobox",
+                    aria_haspopup: "listbox",
+                    aria_expanded: open(),
+                    disabled,
+                    onclick: move |_| open.toggle(),
+                    span { class: "dag-select__value",
+                        if let Some(version) = current.clone() {
+                            div { class: "dag-select__value-inner",
+                                p { class: "dag-select__code", "{trigger_label.clone().unwrap_or_default()}" }
+                                Time { datetime: version.created_at.clone(), timezone: timezone.clone() }
+                            }
+                        } else {
+                            span { class: "dag-select__placeholder", "{placeholder}" }
+                        }
+                    }
+                }
+                span { class: "dag-select__indicator", aria_hidden: "true",
+                    {chevron_icon()}
                 }
             }
-            if open() && !disabled {
-                div { class: "dag-code__select-menu", role: "listbox",
+            div {
+                class: if open() { "dag-select__positioner" } else { "dag-select__positioner dag-select__positioner--closed" },
+                div { class: "dag-select__content", role: "listbox",
                     for version in versions.clone() {
                         {
                             let number = version.version_number;
@@ -428,13 +480,13 @@ pub(crate) fn VersionSelect(
                                     key: "{number}",
                                     r#type: "button",
                                     role: "option",
-                                    class: "dag-code__select-option",
+                                    class: "dag-select__option",
                                     aria_selected: selected == Some(number),
                                     onclick: move |_| {
                                         open.set(false);
                                         on_select.call(number);
                                     },
-                                    span { class: "dag-code__select-code", "{version_code(&shell, number)}" }
+                                    p { class: "dag-select__code", "{version_code(&shell, number)}" }
                                     Time { datetime: version.created_at.clone(), timezone: timezone.clone() }
                                 }
                             }
@@ -455,7 +507,8 @@ pub(crate) fn version_code(shell: &crate::shell::ShellContext, number: i32) -> S
     )
 }
 
-/// `FileLocation.tsx`: the file name, its full path in the tooltip and a copy control.
+/// `FileLocation.tsx`: the file name in a `Code` chip, its full path in the tooltip and a copy
+/// control.
 #[component]
 fn FileLocation(fileloc: Option<String>, relative_fileloc: Option<String>) -> Element {
     let shell = use_shell();
@@ -476,27 +529,29 @@ fn FileLocation(fileloc: Option<String>, relative_fileloc: Option<String>) -> El
     let label = shell.t("components", "clipboard.copy");
     rsx! {
         div { class: "dag-code__fileloc",
-            code { class: "dag-code__filename", title: "{full_path}", "{display}" }
-            CopyButton { value: full_path.clone(), label }
+            div { class: "dag-code__fileloc-row",
+                code { class: "dag-code__filename", title: "{full_path}", "{display}" }
+                CopyButton { value: full_path.clone(), label, large: false }
+            }
         }
     }
 }
 
 /// `LazyClipboard`: copies after hydration; SSR renders the button without the browser call.
 #[component]
-fn CopyButton(value: String, label: String) -> Element {
+fn CopyButton(value: String, label: String, large: bool) -> Element {
     let mut copied = use_signal(|| false);
     rsx! {
         button {
             r#type: "button",
-            class: "dag-code__icon-button",
+            class: if large { "dag-code__icon-button dag-code__icon-button--md" } else { "dag-code__icon-button dag-code__icon-button--xs" },
             aria_label: label.clone(),
             title: label,
             onclick: move |_| {
                 copy_to_clipboard(&value);
                 copied.set(true);
             },
-            if copied() { "✓" } else { copy_icon {} }
+            if copied() { "✓" } else { {copy_icon()} }
         }
     }
 }
@@ -525,7 +580,7 @@ fn write_version(dag_id: &str, version: Option<i32>) {
     push_url(&format!("/dags/{dag_id}/code"), &params);
 }
 
-/// An icon button with the Chakra `ghost`/`solid` look the header actions use.
+/// A Chakra `IconButton` (`sm` ghost, `solid` when active).
 #[component]
 fn IconButton(
     label: String,
@@ -547,7 +602,7 @@ fn IconButton(
     }
 }
 
-/// The Chakra indeterminate `ProgressBar` (2 px); hidden unless a read is in flight.
+/// The Chakra indeterminate `ProgressBar` (`size="xs"` is a 6 px track); hidden unless loading.
 #[component]
 fn ProgressBar(visible: bool) -> Element {
     rsx! {
@@ -555,7 +610,17 @@ fn ProgressBar(visible: bool) -> Element {
             class: "dag-code__progress",
             role: "progressbar",
             style: if visible { "visibility:visible" } else { "visibility:hidden" },
-            div { class: "dag-code__progress-range" }
+            div { class: "dag-code__progress-track",
+                div { class: "dag-code__progress-range" }
+            }
+        }
+    }
+}
+
+fn chevron_icon() -> Element {
+    rsx! {
+        svg { view_box: "0 0 24 24", fill: "currentColor",
+            path { d: "m6 9 6 6 6-6" }
         }
     }
 }

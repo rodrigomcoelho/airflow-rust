@@ -181,6 +181,8 @@ pub(crate) fn VersionsTab(dag_id: String) -> Element {
                     label: Some(shell.t("dag", "versions.base")),
                     placeholder: shell.t("components", "versionSelect.placeholder"),
                     width: "240px",
+                    variant: super::code::SelectVariant::Compare,
+                    test_id: None,
                     on_select: move |version: i32| {
                         let mut next = state();
                         next.base = Some(version);
@@ -193,6 +195,8 @@ pub(crate) fn VersionsTab(dag_id: String) -> Element {
                     label: Some(shell.t("dag", "versions.target")),
                     placeholder: shell.t("components", "versionSelect.placeholder"),
                     width: "240px",
+                    variant: super::code::SelectVariant::Compare,
+                    test_id: None,
                     on_select: move |version: i32| {
                         let mut next = state();
                         next.target = Some(version);
@@ -213,8 +217,13 @@ pub(crate) fn VersionsTab(dag_id: String) -> Element {
                 p { class: "dag-versions__prompt", {shell.t("dag", "versions.selectPrompt")} }
             } else {
                 ErrorAlert { error: error.clone() }
-                if diff_query.is_loading() && diff.is_none() {
-                    div { class: "dag-versions__progress", role: "progressbar" }
+                // The reference keeps the progress bar in the flow (visibility toggled), so the
+                // table starts 6 px lower even when the comparison already loaded.
+                div {
+                    class: "dag-versions__progress",
+                    role: "progressbar",
+                    style: if diff_query.is_loading() { "visibility:visible" } else { "visibility:hidden" },
+                    div { class: "dag-versions__progress-range" }
                 }
                 if let Some(diff) = diff.clone() {
                     VersionDiffView { diff }
@@ -224,7 +233,7 @@ pub(crate) fn VersionsTab(dag_id: String) -> Element {
     }
 }
 
-/// `MaxChangesField`: a number input; the URL only ever holds a bound the endpoint accepts.
+/// `MaxChangesField`: the Chakra NumberInput (input plus its stepper control).
 #[component]
 fn MaxChangesField(
     max_changes: Option<i64>,
@@ -254,44 +263,99 @@ fn MaxChangesField(
     rsx! {
         div { class: "dag-versions__max-changes",
             div { class: "dag-versions__max-changes-row",
-                span { class: "dag-versions__max-changes-label", {shell.t("dag", "versions.maxChanges")} }
+                p { class: "dag-versions__max-changes-label", {shell.t("dag", "versions.maxChanges")} }
                 if truncated {
                     span {
                         class: "dag-versions__truncated",
                         role: "img",
                         aria_label: limit_title.clone(),
-                        title: format!("{limit_title}\\n{description}"),
+                        title: format!("{limit_title}\n{description}"),
                         "data-testid": "max-changes-truncated",
-                        warning_icon {}
+                        {warning_icon()}
                     }
                 }
             }
-            input {
-                r#type: "number",
-                class: if invalid { "airflow-input dag-versions__max-changes-input dag-versions__max-changes-input--invalid" } else { "airflow-input dag-versions__max-changes-input" },
-                min: "1",
-                max: MAX_CHANGES_LIMIT.to_string(),
-                value: draft(),
-                aria_label: shell.t("dag", "versions.maxChanges"),
-                placeholder: shell.t("dag", "versions.maxChangesDefault"),
-                oninput: move |event: FormEvent| {
-                    let value = event.value();
-                    draft.set(value.clone());
-                    let next_generation = *generation.peek() + 1;
-                    generation.set(next_generation);
-                    spawn(async move {
-                        debounce().await;
-                        if *generation.peek() != next_generation {
-                            return;
-                        }
-                        on_commit.call(
-                            positive_int(Some(value.as_str()))
-                                .map(|value| value.min(MAX_CHANGES_LIMIT)),
-                        );
-                    });
-                },
+            div { class: "dag-versions__number",
+                input {
+                    r#type: "text",
+                    inputmode: "decimal",
+                    role: "spinbutton",
+                    class: if invalid { "dag-versions__number-input dag-versions__number-input--invalid" } else { "dag-versions__number-input" },
+                    autocomplete: "off",
+                    aria_roledescription: "numberfield",
+                    aria_valuemin: "1",
+                    aria_valuemax: "{MAX_CHANGES_LIMIT}",
+                    aria_label: shell.t("dag", "versions.maxChanges"),
+                    placeholder: shell.t("dag", "versions.maxChangesDefault"),
+                    value: draft(),
+                    oninput: move |event: FormEvent| {
+                        let value = event.value();
+                        draft.set(value.clone());
+                        let next_generation = *generation.peek() + 1;
+                        generation.set(next_generation);
+                        spawn(async move {
+                            debounce().await;
+                            if *generation.peek() != next_generation {
+                                return;
+                            }
+                            on_commit.call(
+                                positive_int(Some(value.as_str()))
+                                    .map(|value| value.min(MAX_CHANGES_LIMIT)),
+                            );
+                        });
+                    },
+                }
+                span { class: "dag-versions__steppers",
+                    button {
+                        r#type: "button",
+                        tabindex: "-1",
+                        class: "dag-versions__stepper dag-versions__stepper--up",
+                        aria_label: "increment value",
+                        onclick: move |_| {
+                            let next = draft().parse::<i64>().unwrap_or(0) + 1;
+                            commit_draft(&mut draft, &mut generation, &on_commit, next);
+                        },
+                        {step_icon(true)}
+                    }
+                    button {
+                        r#type: "button",
+                        tabindex: "-1",
+                        class: "dag-versions__stepper dag-versions__stepper--down",
+                        aria_label: "decrease value",
+                        disabled: draft().parse::<i64>().map(|value| value <= 1).unwrap_or(true),
+                        onclick: move |_| {
+                            let next = (draft().parse::<i64>().unwrap_or(2) - 1).max(1);
+                            commit_draft(&mut draft, &mut generation, &on_commit, next);
+                        },
+                        {step_icon(false)}
+                    }
+                }
             }
         }
+    }
+}
+
+/// Writes a stepper value and commits it immediately.
+fn commit_draft(
+    draft: &mut Signal<String>,
+    generation: &mut Signal<u64>,
+    on_commit: &EventHandler<Option<i64>>,
+    value: i64,
+) {
+    let value = value.min(MAX_CHANGES_LIMIT);
+    draft.set(value.to_string());
+    *generation.write() += 1;
+    on_commit.call(Some(value));
+}
+
+fn step_icon(up: bool) -> Element {
+    if up {
+        return rsx! {
+            svg { view_box: "0 0 24 24", fill: "currentColor", path { d: "m6 15 6-6 6 6" } }
+        };
+    }
+    rsx! {
+        svg { view_box: "0 0 24 24", fill: "currentColor", path { d: "m6 9 6 6 6-6" } }
     }
 }
 
