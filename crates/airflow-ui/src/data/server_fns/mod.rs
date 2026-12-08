@@ -21,11 +21,13 @@ pub(crate) mod calendar;
 pub(crate) mod common;
 pub(crate) mod connections;
 pub(crate) mod dag;
+pub(crate) mod dag_code;
 pub(crate) mod pools;
 pub(crate) mod required_actions;
 pub(crate) mod run;
 pub(crate) mod shell;
 pub(crate) mod task_instance;
+pub(crate) mod task_pages;
 pub(crate) mod variables;
 
 pub use assets::{assets, create_asset_event, materialize_asset};
@@ -47,6 +49,11 @@ pub use dag::{
     TaskRow, asset_events, asset_events_key, dag_runs_key, task_instances, task_instances_key,
     tasks, tasks_key,
 };
+pub use dag_code::{
+    DAG_SOURCE, DAG_VERSION_DIFF, DAG_VERSIONS, DagSourceRow, DagVersionCollection, DagVersionDiff,
+    DagVersionDiffChange, SerializerVersions, dag_source, dag_source_key, dag_version_diff,
+    dag_version_diff_key, dag_versions, dag_versions_key,
+};
 pub use pools::{PoolBody, PoolUpdate, create_pool, delete_pool, pools, update_pool};
 pub use required_actions::{required_actions, respond_required_action};
 pub use run::{
@@ -57,11 +64,12 @@ pub use run::{dag_run as dag_run_detail, dag_run_key as dag_run_detail_key};
 pub use shell::{GenerateTokenResponse, config, generate_token, shell};
 pub use task_instance::{
     TASK_INSTANCE, TASK_INSTANCE_DEPENDENCIES, TASK_INSTANCE_HITL, TASK_INSTANCE_LINKS,
-    TASK_INSTANCE_TRIES, TASK_INSTANCE_TRY, TaskDependencies, TaskDependency, TaskHitl, TaskLinks,
-    TaskTry, TaskTryCollection, dependencies_key, hitl_key, links_key, task_instance,
+    TASK_INSTANCE_TRIES, TASK_INSTANCE_TRY, TaskDependencies, TaskDependency, TaskLinks, TaskTry,
+    TaskTryCollection, dependencies_key, hitl_key, links_key, task_instance,
     task_instance_dependencies, task_instance_hitl, task_instance_key, task_instance_links,
     task_instance_tries, task_instance_try, tries_key, try_key,
 };
+pub use task_pages::{TASK_HITL, TaskHitl, task_hitl, task_hitl_key};
 pub use variables::{
     BulkOnExistence, BulkOnNonExistence, VariableBody, VariableBulkAction, VariableBulkBody,
     VariableBulkError, VariableBulkResponse, VariableBulkResult, VariableUpdate, bulk_variables,

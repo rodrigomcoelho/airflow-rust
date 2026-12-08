@@ -1279,9 +1279,33 @@ pub async fn list_task_instances(
     pool: &PgPool,
     query: &str,
     readable_dags: Option<&std::collections::HashSet<String>>,
+    // `(dag_id, run_id)`: the reference's path scope; `~` skips that level.
+    scope: Option<(&str, &str)>,
+    // Extra task filter: a task group expanded to its member task ids.
+    task_ids: Option<&[String]>,
 ) -> Result<TaskInstanceCollection, ApiError> {
     let parsed = TaskInstanceQuery::parse(query)?;
     let mut clauses = parsed.clauses.clone();
+    if let Some((dag_id, run_id)) = scope {
+        if dag_id != "~" {
+            clauses.push(clause(
+                "ti.dag_id = ?",
+                vec![Bind::Text(dag_id.to_string())],
+            ));
+        }
+        if run_id != "~" {
+            clauses.push(clause(
+                "ti.run_id = ?",
+                vec![Bind::Text(run_id.to_string())],
+            ));
+        }
+    }
+    if let Some(task_ids) = task_ids {
+        clauses.push(clause(
+            "ti.task_id = any(?)",
+            vec![Bind::Texts(task_ids.to_vec())],
+        ));
+    }
     if let Some(readable) = readable_dags {
         clauses.push(clause(
             "ti.dag_id = any(?)",
