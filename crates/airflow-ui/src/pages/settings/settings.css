@@ -5,16 +5,7 @@
  * reference `SegmentedControl` (ghost `md` buttons in a muted group).
  */
 
-/* Chakra preflight for this subtree: zero margins, inherited fonts, transparent buttons and the
- * global 0 solid `border` color every compared element carries. */
-.settings-page,
-.settings-page *,
-.settings-page *::before,
-.settings-page *::after {
-  box-sizing: border-box;
-  border: 0 solid var(--chakra-colors-border);
-}
-
+/* The rest of Chakra's preflight for the page elements (`preflight.css` owns the global rules). */
 .settings-page :where(h2, p, button) {
   margin: 0;
   padding: 0;

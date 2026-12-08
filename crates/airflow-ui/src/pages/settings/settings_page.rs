@@ -17,7 +17,10 @@ use crate::shell::use_shell;
 
 use super::storage;
 
-const SETTINGS_CSS: &str = include_str!("settings.css");
+const SETTINGS_CSS: &str = concat!(
+    include_str!("preflight.css"),
+    include_str!("settings.css")
+);
 
 /// Applies one preference, stores it and re-renders.
 fn update<T: serde::Serialize>(

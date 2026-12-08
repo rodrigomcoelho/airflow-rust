@@ -12,7 +12,10 @@ use dioxus::prelude::*;
 
 use crate::shell::{ErrorPage, ExtraMenuItem, use_shell};
 
-const SECURITY_CSS: &str = include_str!("security.css");
+const SECURITY_CSS: &str = concat!(
+    include_str!("preflight.css"),
+    include_str!("security.css")
+);
 
 /// `SecurityButton.tsx`: the lowercased menu text with only the first space replaced.
 pub(super) fn security_key(text: &str) -> String {
