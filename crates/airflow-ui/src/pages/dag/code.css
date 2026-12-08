@@ -11,8 +11,6 @@
   box-sizing: border-box;
   height: 100%;
   overflow: hidden;
-  font-size: 14px;
-  line-height: 21px;
 }
 
 /* `Modal size="full"`: the same header and viewer over the whole viewport. */
@@ -151,12 +149,10 @@
 
 .dag-select__value {
   display: flow-root;
-  min-width: 0;
 }
 
 .dag-select__value-inner {
   display: flex;
-  align-items: center;
   justify-content: space-between;
   gap: var(--chakra-spacing-2);
 }
@@ -364,6 +360,8 @@
   flex: 1;
   flex-direction: column;
   min-height: 0;
+  font-size: 14px;
+  line-height: 21px;
 }
 
 /* FileLocation.tsx: `bg=bg.subtle borderBottomWidth=1 borderTopRadius={8} px={3} py={1}`. */
