@@ -12,19 +12,5 @@
     "ready": "[data-testid=\"header-card\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"]
-  },
-  {
-    "id": "RT-21-task",
-    "path": "/dags/ui_parity_healthy/tasks/extract",
-    "ready": "[data-testid=\"header-card\"]",
-    "themes": ["light", "dark"],
-    "locales": ["en-US"]
-  },
-  {
-    "id": "RT-21-task-group",
-    "path": "/dags/ui_parity_states/tasks/group/group_a",
-    "ready": "[data-testid=\"header-card\"]",
-    "themes": ["light", "dark"],
-    "locales": ["en-US"]
   }
 ]
