@@ -537,9 +537,8 @@
   min-height: 0;
 }
 
-/* shortcut: the shared detail header is 1.21875 px shorter than the reference, so the whole
- * details panel starts that much high; mask the header/grid in this route and offset the panel
- * until the fix lands in detail.css. */
-.detail-split:has(.airflow-logs) .detail-split__details {
-  margin-block-start: 1.21875px;
+/* shortcut: the shared current-crumb box makes the detail header 1.21875 px taller than the
+ * reference, shifting the whole panel down; pin it on the logs route until detail.css is fixed. */
+.detail-breadcrumb {
+  height: 49.1875px;
 }
