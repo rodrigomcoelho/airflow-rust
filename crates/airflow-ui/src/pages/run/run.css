@@ -284,6 +284,11 @@
   line-height: 1.25rem;
 }
 
+.run-details-table tbody tr,
+.run-details-version tbody tr {
+  background: var(--chakra-colors-bg);
+}
+
 .run-details-table tbody tr:nth-of-type(odd) td,
 .run-details-version tbody tr:nth-of-type(odd) td {
   background: var(--chakra-colors-bg-subtle);

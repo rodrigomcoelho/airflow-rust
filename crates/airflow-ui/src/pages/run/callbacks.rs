@@ -170,6 +170,7 @@ pub(crate) fn CallbacksTab(
             error_message: error.map(|error| rsx! { airflow_ui_kit::ErrorAlert { error } }),
             expandable: true,
             expander_header: Some(logs_label),
+            expander_test_id: Some("table-cell-logs".to_string()),
             labels: TableLabels::default(),
         }
     }

@@ -285,6 +285,9 @@ pub fn DataTable(
     /// Off by default, so pages that already pair with the reference keep their exact layout.
     #[props(default)]
     expander_header: Option<String>,
+    /// The trailing expander cell's `data-testid`, when the reference names the column cell.
+    #[props(default)]
+    expander_test_id: Option<String>,
     /// Rows open on first render; the open set then lives in the component.
     #[props(default)]
     initially_expanded: Vec<String>,
@@ -620,7 +623,7 @@ pub fn DataTable(
                 let row_id = row.id.clone();
                 let label = expander_header.clone().unwrap_or_default();
                 cells.push(rsx! {
-                    td { class: "airflow-table-expand airflow-table-expand--inline",
+                    td { class: "airflow-table-expand airflow-table-expand--inline", "data-testid": expander_test_id.clone(),
                         button {
                             r#type: "button",
                             class: "airflow-button airflow-button--ghost airflow-button--xs",

@@ -68,7 +68,7 @@ pub(crate) fn RunDetailsTable(
     };
 
     rsx! {
-        table { class: "run-details-table", "data-testid": "run-details-table",
+        table { class: "run-details-table",
             tbody {
                 Row { label: shell.t("common", "dagRun.conf"),
                     if let Some(conf) = conf {
