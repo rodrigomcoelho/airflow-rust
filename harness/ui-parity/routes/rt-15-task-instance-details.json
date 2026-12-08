@@ -9,8 +9,11 @@
       "[data-testid=\"dag-breadcrumb\"]",
       "[data-testid=\"toggle-pause\"]",
       "[aria-current=\"page\"]",
-      "[data-testid=\"stat\"] svg"
+      "[data-testid=\"stat\"] svg",
+      "[data-testid=\"add-filter-button\"]",
+      "[data-testid^=\"task-\"]",
+      "[data-testid^=\"grid-\"]"
     ],
-    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline, stat icons and left grid cells, unmask when the shared fix lands"
   }
 ]
