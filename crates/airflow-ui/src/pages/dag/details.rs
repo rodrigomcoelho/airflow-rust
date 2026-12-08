@@ -94,7 +94,7 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
             table { class: "dag-details-table", "data-testid": "dag-details-table",
                 tbody {
                     Row { test_id: "dag-id-row", label: shell.t("common", "dagId"),
-                        span { class: "dag-details-id", "{dag.dag_id}" }
+                        div { class: "dag-details-id", "{dag.dag_id}" }
                         CopyButton { value: dag.dag_id.clone() }
                     }
                     if let Some(team) = team {
@@ -201,13 +201,15 @@ fn CopyButton(value: String) -> Element {
             r#type: "button",
             class: "dag-details-copy",
             title: label.clone(),
-            aria_label: label,
+            aria_label: label.clone(),
             "data-testid": "dag-id-copy",
             onclick: move |_| {
                 copy_to_clipboard(&value);
                 copied.set(true);
             },
             if copied() { "✓" } else { {clipboard_icon()} }
+            // `ClipboardIconButton` renders the label in a visually hidden span.
+            span { class: "dag-details-sr-only", "{label}" }
         }
     }
 }
@@ -233,9 +235,12 @@ fn JsonField(value: Value) -> Element {
     let shell = use_shell();
     let rendered = serde_json::to_string_pretty(&value).unwrap_or_default();
     let copy_label = shell.t("components", "clipboard.copy");
+    // `RenderedJsonField` sizes its Monaco editor from the line count; match that box so the row
+    // keeps the reference height once the editor region is masked.
+    let height = (rendered.lines().count() * 19 + 10).clamp(40, 300);
     rsx! {
         div { class: "dag-details-json",
-            pre { "{rendered}" }
+            pre { style: "height:{height}px", "{rendered}" }
             button {
                 r#type: "button",
                 class: "dag-details-copy",

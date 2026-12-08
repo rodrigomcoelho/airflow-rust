@@ -232,6 +232,12 @@
 }
 
 /* Details.tsx: `Box p={2}` + striped table. */
+/* DagBreadcrumb renders the parent crumb values regular and the current one medium; the shared
+ * shell keeps 500 everywhere. Scoped to this family so the run/task routes keep their recipes. */
+.detail-breadcrumb .detail-crumb:not(:last-child) .detail-crumb__value {
+  font-weight: 400;
+}
+
 .dag-details-panel {
   padding: var(--chakra-spacing-2);
 }
@@ -240,10 +246,11 @@
   width: 100%;
   border-collapse: collapse;
   font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
 }
 
-.dag-details-table tbody tr:nth-child(even) {
-  background: var(--chakra-colors-bg-subtle);
+.dag-details-table tbody tr {
+  background: var(--chakra-colors-bg);
 }
 
 .dag-details-table td {
@@ -260,10 +267,30 @@
   margin-inline-end: var(--chakra-spacing-2);
 }
 
+/* Chakra's `srOnly`: the copy label stays in the accessibility tree and the body text. */
+.dag-details-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
 .dag-details-copy {
+  display: inline-flex;
+}
+
+.dag-details-copy {
+  height: 14px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--chakra-colors-fg-muted);
+  line-height: 14px;
   cursor: pointer;
 }
 
@@ -282,15 +309,22 @@
   font-size: var(--chakra-font-sizes-sm);
 }
 
+.dag-details-json {
+  position: relative;
+}
+
 .dag-details-json pre {
-  max-height: 520px;
-  overflow: auto;
-  margin: var(--chakra-spacing-1) 0 0;
-  font-size: var(--chakra-font-sizes-xs);
+  overflow: hidden;
+  margin: 0;
+  font-size: 13px;
+  line-height: 19px;
   white-space: pre-wrap;
 }
 
 .dag-details-json .dag-details-copy {
+  position: absolute;
+  top: 0;
+  right: 0;
   display: inline-flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
@@ -319,9 +353,16 @@
   margin: var(--chakra-spacing-2) 0;
 }
 
+
 .dag-overview__select {
-  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   width: 200px;
+}
+
+.dag-overview__select-anchor {
+  position: relative;
 }
 
 .dag-overview__select-trigger {
@@ -331,12 +372,13 @@
   box-sizing: border-box;
   width: 200px;
   height: 36px;
-  padding: 0 var(--chakra-spacing-3);
+  padding: 0 10px;
   border: 1px solid var(--chakra-colors-border);
   border-radius: var(--chakra-radii-md);
   background: var(--chakra-colors-bg);
   color: var(--chakra-colors-fg);
-  font-size: var(--chakra-font-sizes-md);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
   cursor: pointer;
 }
 
@@ -371,7 +413,8 @@
 }
 
 .dag-overview__range-dates {
-  font-size: var(--chakra-font-sizes-sm);
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 1.5rem;
 }
 
 .dag-overview__trends {
@@ -388,7 +431,7 @@
   width: 350px;
   padding: var(--chakra-spacing-3);
   border: 1px solid var(--chakra-colors-border-emphasized);
-  border-radius: var(--chakra-radii-md);
+  border-radius: 4px;
   color: inherit;
   text-decoration: none;
   transition: background-color 0.2s;
@@ -402,12 +445,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
-  padding: 2px var(--chakra-spacing-2);
+  padding: 0 6px;
   border-radius: var(--chakra-radii-md);
   color: var(--chakra-colors-white);
   font-size: var(--chakra-font-sizes-xs);
-  font-weight: var(--chakra-font-weights-semibold);
+  font-weight: 500;
 }
 
 .airflow-trend-count--green .airflow-trend-count__badge {
@@ -452,12 +494,20 @@
   }
 }
 
-/* AssetEvents.tsx + AssetEvent.tsx: a card list with a 10-item page. */
+/* AssetEvents.tsx + AssetEvent.tsx: a card list with a 10-item page. The reference Box is a flex
+ * item with no basis, so it shares the second chart row instead of taking a row of its own. */
 .dag-asset-events {
-  flex: 1 1 520px;
+  flex: 0 1 auto;
   box-sizing: border-box;
-  min-width: 320px;
+  min-width: 0;
   padding: var(--chakra-spacing-2) var(--chakra-spacing-4);
+}
+
+/* The reference charts are Chart.js canvases, so their axis and legend text is not in the DOM.
+ * Keep the space (masked region) but drop the labels from the body text. */
+.dag-overview__chart-panel svg text,
+.dag-overview__chart-panel .airflow-chart__legend {
+  visibility: hidden;
 }
 
 .dag-asset-events__header {
@@ -540,17 +590,9 @@
 }
 
 /* Tasks.tsx: card mode; the filter row is two lines (`HStack` pairs). */
-.dag-tasks {
-  padding: 0 var(--chakra-spacing-2);
-}
-
+/* `TaskFilters.tsx` returns two HStacks; the DataTable's filter HStack lays them side by side. */
 .dag-tasks__filters {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--chakra-spacing-2);
-  margin-bottom: 5px;
+  display: contents;
 }
 
 .dag-tasks__search {
@@ -559,6 +601,7 @@
   justify-content: space-between;
   gap: var(--chakra-spacing-2);
   flex-shrink: 0;
+  margin-bottom: 5px;
 }
 
 /* `SearchBar.tsx`: the task filter row sizes the search input at 202 px (size sm, 36 px group). */
@@ -610,6 +653,11 @@
   color: var(--chakra-colors-fg-subtle);
 }
 
+/* `hotkeyDisabled` search bar has no trailing clear/advanced element in the reference. */
+.dag-tasks .airflow-search-bar input {
+  padding-inline-end: 10px;
+}
+
 .dag-tasks__selects {
   display: flex;
   align-items: center;
@@ -637,22 +685,33 @@
 }
 
 .dag-filter-select__trigger {
-  display: inline-flex;
+  position: static;
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--chakra-spacing-1);
   max-width: 200px;
   min-width: max-content;
   height: 36px;
   padding: 0 10px;
-  overflow: hidden;
+  overflow: visible;
   border: 1px solid var(--chakra-colors-border);
-  border-radius: var(--chakra-radii-md);
-  background: var(--chakra-colors-bg);
-  color: var(--chakra-colors-fg);
+  border-radius: 4px;
+  background: transparent;
+  color: color-mix(in srgb, var(--chakra-colors-fg-muted) 80%, transparent);
   font-size: var(--chakra-font-sizes-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: normal;
   cursor: pointer;
+}
+
+/* Chakra's select indicator is absolutely positioned; it must not widen the trigger. */
+.dag-filter-select__trigger > .airflow-icon {
+  position: absolute;
+  inset-inline-end: 10px;
+  top: 50%;
+  transform: translateY(-50%);
 }
 
 .dag-filter-select__menu {

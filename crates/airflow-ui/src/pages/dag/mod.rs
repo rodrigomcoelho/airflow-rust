@@ -6,8 +6,9 @@
 //! `/dags/{dag_id}/details` (RT-11) and the shell/header they share (RT-05).
 //!
 //! The other tabs of the family (`runs`, `backfills`, `events`, `code`, `versions`) keep their
-//! placeholder pages. `OWNED_ROUTES` names only the calendar route, so the front door hands just
-//! that tab to Dioxus and every unported sibling keeps falling back to React.
+//! placeholder pages. `OWNED_ROUTES` names the four ported shapes exactly — including the
+//! calendar tab owned by RT-08 — so the front door hands only those to Dioxus and every unported
+//! sibling keeps falling back to React.
 //!
 //! Data comes from the shared detail reads (`data::detail`) and the Dag-page reads
 //! (`data::server_fns::dag`), which call `airflow-api-core` in process (ADR-118).
@@ -40,9 +41,14 @@ use tasks::TasksTab;
 
 const DAG_CSS: &str = include_str!("dag.css");
 
-/// RT-08 owns the calendar tab; the rest of the family still renders here for its own units.
+/// The shell/header plus the Overview, Tasks and Details tabs; RT-08 owns the calendar tab.
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
-pub(crate) const OWNED_ROUTES: &[&str] = &["/dags/:dag_id/calendar"];
+pub(crate) const OWNED_ROUTES: &[&str] = &[
+    "/dags/:dag_id",
+    "/dags/:dag_id/calendar",
+    "/dags/:dag_id/details",
+    "/dags/:dag_id/tasks",
+];
 
 pub(crate) fn page(route: &Route) -> Option<Element> {
     match route {

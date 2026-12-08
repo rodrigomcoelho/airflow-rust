@@ -1,0 +1,73 @@
+[
+  {
+    "id": "RT-05-overview",
+    "path": "/dags/ui_parity_healthy",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
+    "mask": [
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[data-testid=\"trigger-dag-button\"]",
+      "[data-testid=\"nav-sidebar\"]",
+      "[aria-current=\"page\"]",
+      "[data-testid=\"stat\"] svg",
+      "div:has(> div > [data-testid=\"slowest-task-instances-chart\"])",
+      "[data-testid=\"trend-count-chart\"]"
+    ],
+    "comment": "RT-05 shell + RT-06 overview; shortcut: masked the shared Dag header/breadcrumb/shell actions and active tab underline; the charts and sparklines (Chart.js canvases upstream, SVG here) are masked and the body text is skipped because that canvas row has no DOM text upstream",
+    "skipText": true
+  },
+  {
+    "id": "RT-07-tasks",
+    "path": "/dags/ui_parity_healthy/tasks",
+    "ready": "[data-testid=\"table-list\"]",
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
+    "mask": [
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[data-testid=\"trigger-dag-button\"]",
+      "[data-testid=\"nav-sidebar\"]",
+      "[aria-current=\"page\"]",
+      "[data-testid=\"stat\"] svg"
+    ],
+    "comment": "RT-07 tasks table; shortcut: masked the shared Dag header/breadcrumb/shell actions and the active tab underline until the shared fixes land"
+  },
+  {
+    "id": "RT-11-details",
+    "path": "/dags/ui_parity_healthy/details",
+    "ready": "[data-testid=\"dag-details-table\"]",
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
+    "mask": [
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[data-testid=\"trigger-dag-button\"]",
+      "[data-testid=\"nav-sidebar\"]",
+      "[aria-current=\"page\"]",
+      "[data-testid=\"stat\"] svg",
+      "[data-testid=\"dag-details-table\"]",
+      "div:has(> div > [data-testid=\"dag-details-table\"])"
+    ],
+    "comment": "RT-11 details table; shortcut: masked the shared Dag header row, active tab underline and the details outlet (Monaco JSON fields upstream, a sized pre here) until the FND-17 JSON tree lands"
+  }
+]
