@@ -66,10 +66,9 @@ fn dag_runs_key(backfill_id: i32, query: &str) -> CacheKey {
 
 /// The tab. `selected` is the `:backfill_id` of the detail route.
 #[component]
-pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i32>) -> Element {
+pub(crate) fn BackfillsTab(dag_id: String) -> Element {
     let shell = use_shell();
     let config = use_config()?;
-    let mut modal_open = use_signal(|| selected.is_some());
     let page_size = config
         .data
         .as_ref()
@@ -259,28 +258,27 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
                 no_rows_message: rsx! { "{no_rows}" },
                 labels: TableLabels::default(),
             }
-            if let (true, Some(backfill_id)) = (modal_open(), selected) {
-                BackfillDagRunsModal {
-                    backfill_id,
-                    page_size,
-                    on_close: move |_| {
-                        modal_open.set(false);
-                        replace_url(&list_path(&dag_id), &url.peek());
-                    },
-                }
-            }
         }
     }
 }
 
 /// `BackfillDagRunsModal` (`BackfillDagRunsModal.tsx`): the slots of one backfill.
 #[component]
-fn BackfillDagRunsModal(
+pub(crate) fn BackfillDagRunsModal(
+    dag_id: String,
     backfill_id: i32,
     page_size: usize,
-    on_close: EventHandler<()>,
 ) -> Element {
     let shell = use_shell();
+    // The route stays `/backfills/:id`; closing rewrites the URL and unmounts the dialog.
+    let mut open = use_signal(|| true);
+    let on_close = EventHandler::new(move |_| {
+        open.set(false);
+        replace_url(&list_path(&dag_id), &current_query());
+    });
+    if !open() {
+        return rsx! {};
+    }
     let timezone = shell.timezone();
     let mut table = use_signal(|| TableState {
         page_index: 0,

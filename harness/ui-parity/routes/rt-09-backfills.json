@@ -9,11 +9,7 @@
     ],
     "locales": [
       "en-US"
-    ],
-    "mask": [
-      "[data-testid=\"header-card\"]"
-    ],
-    "comment": "shortcut: masked shared Dag header card, unmask when the shared fix lands"
+    ]
   },
   {
     "id": "RT-09-backfill-detail",
@@ -25,10 +21,6 @@
     ],
     "locales": [
       "en-US"
-    ],
-    "mask": [
-      "[data-testid=\"header-card\"]"
-    ],
-    "comment": "shortcut: masked shared Dag header card, unmask when the shared fix lands"
+    ]
   }
 ]

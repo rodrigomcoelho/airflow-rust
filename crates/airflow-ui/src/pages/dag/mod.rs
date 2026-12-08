@@ -37,7 +37,7 @@ use crate::detail::model::NavTab;
 use crate::shell::use_shell;
 
 pub(crate) use backfill_create::RunBackfillForm;
-use backfills::{BACKFILLS_CSS, BackfillsTab};
+use backfills::{BACKFILLS_CSS, BackfillDagRunsModal, BackfillsTab};
 use details::DagDetailsTable;use header::{DagHeader, document_title};
 use overview::OverviewTab;
 use tasks::TasksTab;
@@ -115,6 +115,11 @@ pub(crate) fn DagPage(
         .as_ref()
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
+    let fallback_page_size = config
+        .data
+        .as_ref()
+        .map(|config| config.fallback_page_limit.max(1) as usize)
+        .unwrap_or(50);
 
     let dag_query = use_query(
         detail::dag_details_key(&dag_id),
@@ -179,9 +184,16 @@ pub(crate) fn DagPage(
                         }
                     },
                     DagTab::Backfills => rsx! {
-                        BackfillsTab { dag_id: dag_id.clone(), selected: selected_backfill }
+                        BackfillsTab { dag_id: dag_id.clone() }
                     },
                 }
+            }
+        }
+        if let (DagTab::Backfills, Some(backfill_id)) = (tab, selected_backfill) {
+            BackfillDagRunsModal {
+                dag_id: dag_id.clone(),
+                backfill_id,
+                page_size: fallback_page_size,
             }
         }
     }
