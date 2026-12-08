@@ -4,6 +4,15 @@
  * airflow-ui-kit/tokens.css; the shell loads TOKENS_CSS before this sheet.
  */
 
+/* The reference's Chakra reset makes every box border-box; the grid pins it locally because the
+ * row/cell heights and the run-bar padding depend on it. */
+.airflow-grid,
+.airflow-grid *,
+.airflow-grid *::before,
+.airflow-grid *::after {
+  box-sizing: border-box;
+}
+
 .airflow-grid {
   position: relative;
   display: flex;
@@ -77,18 +86,19 @@
 }
 
 .airflow-grid__tick {
-  margin: 0;
   position: absolute;
   right: 4px;
   white-space: nowrap;
   color: var(--chakra-colors-border-emphasized);
   font-size: var(--chakra-font-sizes-xs, 0.75rem);
-  line-height: 1;
+  line-height: 18px;
 }
 
 .airflow-grid__bar {
   position: relative;
   background: transparent;
+  /* The tooltip trigger is an inline-flex box; a zero strut keeps the bar exactly BAR_HEIGHT. */
+  line-height: 0;
   transition: background-color 0.2s;
 }
 
@@ -112,6 +122,7 @@
 
 .airflow-grid__bar-fill {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
@@ -267,8 +278,6 @@
 
 .airflow-grid__row-link {
   display: inline;
-  align-items: center;
-  gap: var(--chakra-spacing-1\.5);
   color: var(--chakra-colors-gray-800);
   font-size: var(--chakra-font-sizes-md);
   font-weight: 400;
@@ -284,10 +293,9 @@
 
 .airflow-grid__row-label {
   display: block;
-  width: 100%;
   overflow: hidden;
-  font-size: var(--chakra-font-sizes-md);
-  font-weight: var(--chakra-font-weights-bold);
+  color: inherit;
+  font-size: var(--chakra-font-sizes-sm);
   line-height: 21px;
   text-overflow: ellipsis;
   white-space: nowrap;
