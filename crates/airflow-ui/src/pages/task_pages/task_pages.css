@@ -6,6 +6,25 @@
  * the dashboard's verified `dashboard-*` recipes.
  */
 
+/*
+ * shortcut: page-scoped fixes for two shared bits still off after the shell fixes — the current
+ * crumb's hidden badge sits 1 px high and paints fg instead of the solid badge's white, and the
+ * grid's task-group link is a block row upstream. Remove when the shared shell/grid lands them;
+ * `display: contents` keeps the wrapper out of the layout chain.
+ */
+.tp-page .detail-crumb--last .detail-crumb__value-row {
+  padding-top: 1px;
+}
+
+.tp-page .detail-crumb__value-row .airflow-state-badge {
+  color: var(--chakra-colors-white);
+}
+
+.tp-page a[data-group-id] {
+  display: block;
+  height: 21px;
+}
+
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
 .tp-card {
   flex-shrink: 0;
