@@ -346,6 +346,8 @@ a.detail-crumb__naming:hover,
 .detail-split {
   display: flex;
   flex: 1;
+  /* The reference reserves one unit for the resize handle between the two panels. */
+  column-gap: 4px;
   min-height: 0;
   min-width: 0;
   position: relative;
@@ -359,9 +361,8 @@ a.detail-crumb__naming:hover,
   overflow: visible;
 }
 
-/* The reference grid panel is inset 12 px inside its panel. */
+/* The reference grid panel keeps 12 px of its height free at the bottom, not as a top inset. */
 .detail-split__main > .detail-panel {
-  margin-block: 6px;
   height: calc(100% - 12px);
 }
 
@@ -446,7 +447,8 @@ a.detail-crumb__naming:hover,
 }
 
 .detail-progress {
-  height: 2px;
+  /* Chakra `Progress size="xs"`: the 0.375 rem track keeps 6 px of layout while hidden. */
+  height: 6px;
   background: var(--chakra-colors-brand-solid);
   transition: visibility 0.2s ease;
 }
