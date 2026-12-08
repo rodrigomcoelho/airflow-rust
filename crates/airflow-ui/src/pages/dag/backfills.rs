@@ -411,6 +411,13 @@ fn BackfillDagRunsModal(
                     "slot",
                     &airflow_ui_i18n::TranslateArgs::new().count(0.0),
                 ),
+                model_name_for_count: Some(Callback::new(move |count: usize| {
+                    shell.t_args(
+                        "common",
+                        "slot",
+                        &airflow_ui_i18n::TranslateArgs::new().count(count as f64),
+                    )
+                })),
                 storage_model_name: Some("common:slot".to_string()),
                 state: Some(table()),
                 on_state_change: move |next| table.set(next),
