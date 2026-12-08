@@ -4,3 +4,6 @@ artifacts/
 test-results/
 playwright-report/
 html/
+# The deterministic task logs the RT-14 route reads are a fixture, not captured output.
+!fixtures/logs/
+!fixtures/logs/**
