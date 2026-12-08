@@ -5,26 +5,33 @@
  * reference `SegmentedControl` (ghost `md` buttons in a muted group).
  */
 
-/* Chakra preflight for this subtree: zero margins, inherited fonts, transparent buttons. */
+/* Chakra preflight for this subtree: zero margins, inherited fonts, transparent buttons and the
+ * global 0 solid `border` color every compared element carries. */
 .settings-page,
 .settings-page *,
 .settings-page *::before,
 .settings-page *::after {
   box-sizing: border-box;
+  border: 0 solid var(--chakra-colors-border);
 }
 
-.settings-page h2,
-.settings-page p {
+.settings-page :where(h2, p, button) {
+  margin: 0;
+  padding: 0;
+}
+
+/* `:where` keeps the reset at the class specificity so the recipes below can add margins. */
+.settings-page :where(h2, p) {
   margin: 0;
   padding: 0;
   overflow-wrap: break-word;
 }
 
-.settings-page button {
+.settings-page :where(button) {
   font: inherit;
   background: transparent;
   background-image: none;
-  border: 0;
+  border-color: transparent;
   color: inherit;
 }
 
@@ -116,6 +123,8 @@
  */
 .settings-segments {
   display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
   gap: var(--chakra-spacing-2);
   isolation: isolate;
   position: relative;
@@ -136,7 +145,7 @@
   height: var(--chakra-sizes-10);
   min-width: var(--chakra-sizes-10);
   padding-inline: var(--chakra-spacing-4);
-  border: 0;
+  border: 0 solid var(--chakra-colors-transparent);
   border-radius: var(--chakra-radii-l2);
   outline: 0;
   background: transparent;
@@ -201,12 +210,14 @@
   user-select: none;
 }
 
+/* Chakra's `lineClamp={1}` on `Select.ValueText`. */
 .settings-select-value {
-  display: block;
+  display: -webkit-box;
   overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
   max-width: 80%;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-wrap: wrap;
 }
 
 .settings-select-indicator-group {
@@ -315,8 +326,9 @@
   box-shadow: inset 0 0 0 1px var(--chakra-colors-gray-500);
 }
 
+/* The switch keeps Chakra's default `gray` color palette (Airflow's recipe sets no palette). */
 .settings-switch[data-state="checked"] .settings-switch-control {
-  background: var(--chakra-colors-brand-solid);
+  background: var(--chakra-colors-gray-solid);
 }
 
 .settings-switch-thumb {
@@ -335,6 +347,7 @@
 
 .settings-switch[data-state="checked"] .settings-switch-thumb {
   translate: var(--switch-x) 0;
+  background: var(--chakra-colors-gray-contrast);
 }
 
 .settings-switch:focus-within .settings-switch-control {
