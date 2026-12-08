@@ -1,0 +1,20 @@
+[
+  {
+    "id": "RT-23-asset-events",
+    "path": "/assets/920001",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"asset-graph\"]"],
+    "skipText": true
+  },
+  {
+    "id": "RT-23-asset-state-store",
+    "path": "/assets/920001/asset-state-store",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"asset-graph\"]"],
+    "skipText": true
+  }
+]

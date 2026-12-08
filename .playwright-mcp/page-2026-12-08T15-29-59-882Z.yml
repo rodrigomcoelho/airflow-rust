@@ -1,0 +1,32 @@
+- generic [ref=f20e4]:
+  - generic [ref=f20e5]:
+    - generic [ref=f20e7]:
+      - generic [ref=f20e8]: 48s
+      - generic [ref=f20e9]: 24s
+    - generic [ref=f20e11]:
+      - link [ref=f20e18] [cursor=pointer]:
+        - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00
+      - button "Run Type Legend" [ref=f20e20] [cursor=pointer]
+  - generic [ref=f20e23]:
+    - generic [ref=f20e24]:
+      - link "extract" [ref=f20e26] [cursor=pointer]:
+        - /url: /dags/ui_parity_healthy/tasks/extract
+      - link "transform_a" [ref=f20e29] [cursor=pointer]:
+        - /url: /dags/ui_parity_healthy/tasks/transform_a
+      - link "transform_b" [ref=f20e32] [cursor=pointer]:
+        - /url: /dags/ui_parity_healthy/tasks/transform_b
+      - link "load" [ref=f20e35] [cursor=pointer]:
+        - /url: /dags/ui_parity_healthy/tasks/load
+      - link "report" [ref=f20e38] [cursor=pointer]:
+        - /url: /dags/ui_parity_healthy/tasks/report
+    - generic [ref=f20e42]:
+      - link [ref=f20e46] [cursor=pointer]:
+        - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract
+      - link [ref=f20e54] [cursor=pointer]:
+        - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/transform_a
+      - link [ref=f20e62] [cursor=pointer]:
+        - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/transform_b
+      - link [ref=f20e70] [cursor=pointer]:
+        - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/load
+      - link [ref=f20e78] [cursor=pointer]:
+        - /url: /dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/report
