@@ -294,6 +294,7 @@
   padding: var(--chakra-spacing-2);
   border-bottom: 1px solid var(--chakra-colors-border);
   vertical-align: middle;
+  align-items: center;
   text-align: start;
 }
 
