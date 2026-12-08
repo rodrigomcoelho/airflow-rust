@@ -3,9 +3,11 @@
 pub mod admin;
 pub mod assets;
 pub mod browse;
+pub mod bundles;
 pub mod dags;
 pub mod dashboard;
 pub mod dependencies;
 pub mod grid;
+pub mod hitl;
 pub mod runs;
 pub mod structure;

@@ -1,0 +1,18 @@
+/*
+ * `/security/:page/*` recipes (RT-32). `Security.tsx` frames the auth manager page in a Chakra
+ * `Box flexGrow={1} m={-3}`: the negative margin cancels the shell's 12 px content padding so the
+ * auth page fills the panel. Chakra's preflight gives the iframe `display: block` and no border.
+ */
+
+.settings-security-embed {
+  flex-grow: 1;
+  margin: calc(-1 * var(--chakra-spacing-3));
+}
+
+.settings-security-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: none;
+  vertical-align: middle;
+}
