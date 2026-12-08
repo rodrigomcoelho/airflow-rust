@@ -133,6 +133,14 @@
   gap: var(--chakra-spacing-1);
 }
 
+/* The shared row actions are ghost icon buttons; the header's are bg/outline IconButtons. */
+.ti-header-card__actions .airflow-button {
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+}
+
 /* HeaderCard.tsx: stats `HStack align=flex-start wrap gap=6 my={3}`. */
 .ti-header-card__stats {
   display: flex;
