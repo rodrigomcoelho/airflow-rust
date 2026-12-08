@@ -10,6 +10,9 @@
 use crate::data::key::QueryKey;
 
 pub const ASSET_LIST: &str = "AssetServiceGetAssetsUi";
+pub const BUNDLE_DETAIL: &str = "DagBundleServiceGetDagBundle";
+pub const BUNDLE_FILES: &str = "DagBundleServiceGetDagBundleFiles";
+pub const BUNDLE_LIST: &str = "DagBundleServiceGetDagBundles";
 pub const CONFIG: &str = "ConfigServiceGetConfigs";
 pub const CONNECTION_HOOK_META: &str = "ConnectionServiceHookMetaData";
 pub const CONNECTION_LIST: &str = "ConnectionServiceGetConnections";

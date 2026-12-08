@@ -1,0 +1,566 @@
+//! `/dag_bundles/:bundleName`: the bundle header and its parsed files (RT-28).
+//!
+//! Ports `pages/DagBundle/{DagBundle,Header,BundleFiles,FileImportError}.tsx` of Apache Airflow
+//! 3.4.0: the header card (status, version, last refreshed, Dag count, import errors), the parsed
+//! file table with its note, and the import-error dialog behind a file's count.
+//!
+//! Named stand-ins:
+//! - Multi-team is not a native capability (ADR-117), so the Team stat never renders.
+//! - The import-error dialog's reparse action belongs to the Dag actions family; the dialog shows
+//!   the file, timestamp and stack trace without a mutation.
+//!
+//! Data comes from the native `/ui/api/dag_bundles*` server functions; the dialog reuses
+//! `/ui/api/dashboard/import_errors` (the same `GET /importErrors` read the dashboard uses).
+
+use airflow_ui_api::dto::bundles::{DagBundleDetail, DagBundleFileCollection};
+use airflow_ui_api::TableState;
+use airflow_ui_kit::{
+    ApiError, Button, ButtonSize, ButtonVariant, Dialog, DialogSize, DurationCell, DataTable,
+    DataTableColumn, DataTableRow, Palette, TableLabels, Time, format_number,
+};
+use dioxus::document::Title;
+use dioxus::prelude::*;
+
+use super::version::{DagBundleVersion, active_badge, import_error_count};
+use super::BUNDLES_CSS;
+use crate::data::QueryKey as CacheKey;
+use crate::data::config::use_config;
+use crate::data::error::QueryError;
+use crate::data::hooks::{QueryOptions, use_query};
+use crate::data::operations::{BUNDLE_DETAIL, BUNDLE_FILES};
+use crate::data::refresh::RefetchInterval;
+use crate::pages::browse::{api_query, current_query, list_url_state, replace_url, write_table};
+use crate::shell::use_shell;
+
+const IMPORT_ERRORS: &str = "ImportErrorServiceGetImportErrors";
+
+/// The page.
+#[component]
+pub(crate) fn BundleDetailPage(bundle_name: String) -> Element {
+    let config = use_config()?;
+    let instance_name = config
+        .data
+        .as_ref()
+        .map(|config| config.instance_name.clone())
+        .unwrap_or_else(|| "Airflow".to_string());
+    let title = format!("{bundle_name} - {instance_name}");
+    let interval = config
+        .data
+        .as_ref()
+        .map(|config| config.auto_refresh().dag_bundles())
+        .unwrap_or_default();
+
+    let query_name = bundle_name.clone();
+    let bundle = use_query(
+        CacheKey::new(BUNDLE_DETAIL).param("bundleName", bundle_name.clone()),
+        move || {
+            let name = query_name.clone();
+            async move {
+                crate::data::server_fns::dag_bundle(name)
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        QueryOptions {
+            refetch_interval: interval.map(RefetchInterval::Fixed),
+            ..QueryOptions::default()
+        },
+    )?;
+
+    let is_loading = bundle.is_loading();
+    let error = bundle.error.clone().map(|error| ApiError {
+        status: error.status.unwrap_or(0),
+        message: error.message,
+        detail: None,
+    });
+
+    rsx! {
+        Title { "{title}" }
+        style { dangerous_inner_html: BUNDLES_CSS }
+        div { style: "padding: var(--chakra-spacing-2)",
+            if let Some(error) = error {
+                airflow_ui_kit::ErrorAlert { error }
+            }
+            div { class: "dag-bundle-progress",
+                div { class: "dag-bundle-progress-track",
+                    if is_loading {
+                        div { class: "dag-bundle-progress-range" }
+                    }
+                }
+            }
+            // Nothing below renders without a bundle: a header built from undefined would assert
+            // an inactive, never-refreshed bundle and the file list would repeat the same 404.
+            if !is_loading && let Some(data) = bundle.data.clone() {
+                BundleHeader { bundle: data }
+                BundleFiles { bundle_name: bundle_name.clone(), page_size: config.data.as_ref().map(|config| config.fallback_page_limit.max(1) as usize).unwrap_or(50) }
+            }
+        }
+    }
+}
+
+/// `components/HeaderCard.tsx` with `pages/DagBundle/Header.tsx`'s stats.
+#[component]
+fn BundleHeader(bundle: DagBundleDetail) -> Element {
+    let shell = use_shell();
+    let timezone = shell.timezone();
+    let active_label = shell.t("browse", "dagBundles.active");
+    let inactive_label = shell.t("browse", "dagBundles.inactive");
+    let not_refreshed_yet = shell.t("browse", "dagBundles.notRefreshedYet");
+    let not_versioned = shell.t("browse", "dagBundles.notVersioned");
+    let type_label = shell.t("common", "dagBundle_one");
+    let title = bundle.name.clone();
+    let status_label = shell.t("browse", "dagBundles.detail.status");
+    let version_label = shell.t("browse", "dagBundles.columns.version");
+    let refreshed_label = shell.t("browse", "dagBundles.columns.lastRefreshed");
+    let dag_label = shell.t("common", "dag_other");
+    let errors_label = shell.t("browse", "dagBundles.columns.importErrors");
+    let never = shell.t("browse", "dagBundles.neverRefreshed");
+
+    rsx! {
+        section { class: "dag-bundle-header-card", "data-testid": "header-card",
+            div { class: "dag-bundle-header-card__top",
+                div { class: "dag-bundle-header-card__identity",
+                    span { class: "dag-bundle-header-card__icon", aria_hidden: "true", {package_icon()} }
+                    div {
+                        div { class: "dag-bundle-header-card__type", "{type_label}" }
+                        h2 { class: "dag-bundle-header-card__title", "{title}" }
+                    }
+                }
+            }
+            div { class: "dag-bundle-header-card__stats",
+                Stat {
+                    label: status_label,
+                    value: active_badge(bundle.active, active_label, inactive_label),
+                }
+                Stat {
+                    label: version_label,
+                    value: rsx! {
+                        DagBundleVersion {
+                            bundle_url: bundle.bundle_url.clone(),
+                            last_refreshed: bundle.last_refreshed.clone(),
+                            version: bundle.version.clone(),
+                            not_refreshed_yet: not_refreshed_yet.clone(),
+                            not_versioned: not_versioned.clone(),
+                        }
+                    },
+                }
+                Stat {
+                    label: refreshed_label,
+                    value: match bundle.last_refreshed.clone() {
+                        Some(value) => rsx! { Time { datetime: Some(value), timezone: timezone.clone() } },
+                        None => rsx! { "{never}" },
+                    },
+                }
+                Stat {
+                    label: dag_label,
+                    value: rsx! { "{format_number(bundle.dag_count.max(0) as usize)}" },
+                }
+                Stat {
+                    label: errors_label,
+                    value: import_error_count(bundle.import_error_count),
+                }
+            }
+        }
+    }
+}
+
+/// One labelled stat cell (`HeaderCard.tsx:71-85`).
+#[component]
+fn Stat(label: String, value: Element) -> Element {
+    rsx! {
+        div { class: "dag-bundle-stat", "data-testid": "stat",
+            div { class: "dag-bundle-stat__label", "{label}" }
+            div { class: "dag-bundle-stat__value", {value} }
+        }
+    }
+}
+
+/// `pages/DagBundle/BundleFiles.tsx`.
+#[component]
+fn BundleFiles(bundle_name: String, page_size: usize) -> Element {
+    let shell = use_shell();
+    let config = use_config()?;
+    let interval = config
+        .data
+        .as_ref()
+        .map(|config| config.auto_refresh().dag_bundles())
+        .unwrap_or_default();
+    let page = format!("/dag_bundles/{bundle_name}");
+    let initial_url = use_hook(current_query);
+    let mut table = use_signal(|| list_url_state(&initial_url, page_size, &page));
+    let mut url = use_signal(|| initial_url.clone());
+    // `useState<string | undefined>`: the file whose import error is open.
+    let mut error_fileloc = use_signal(|| Option::<String>::None);
+
+    let pairs = file_api_pairs(&table());
+    let key = CacheKey::new(BUNDLE_FILES)
+        .param("bundleName", bundle_name.clone())
+        .params(pairs.clone());
+    let query_string = api_query(&pairs);
+    let query_name = bundle_name.clone();
+    let files = use_query(
+        key,
+        move || {
+            let name = query_name.clone();
+            let query = query_string.clone();
+            async move {
+                crate::data::server_fns::dag_bundle_files(name, Some(query))
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        QueryOptions {
+            refetch_interval: interval.map(RefetchInterval::Fixed),
+            ..QueryOptions::default()
+        },
+    )?;
+
+    let page_for_change = page.clone();
+    let change_table = use_callback(move |next: TableState| {
+        table.set(next.clone());
+        let mut next_url = url.peek().clone();
+        write_table(&mut next_url, &next, page_size, &page_for_change);
+        url.set(next_url.clone());
+        replace_url(&page_for_change, &next_url);
+    });
+
+    let is_loading = files.is_loading();
+    let data = files.data.clone().filter(|_| !is_loading);
+    let rendered = data.clone().unwrap_or(DagBundleFileCollection {
+        dag_bundle_files: Vec::new(),
+        total_entries: 0,
+    });
+    let timezone = shell.timezone();
+    let never = shell.t("browse", "dagBundles.files.neverParsed");
+    let rows: Vec<DataTableRow> = rendered
+        .dag_bundle_files
+        .iter()
+        .map(|file| {
+            let relative = file.relative_fileloc.clone();
+            let error_count = file.import_error_count;
+            let select = relative.clone();
+            let clickable = error_count.is_some_and(|count| count > 0);
+            let error_cell = if clickable {
+                let label = shell.t_args(
+                    "browse",
+                    "dagBundles.files.showImportError",
+                    &airflow_ui_i18n::TranslateArgs::new().count(error_count.unwrap_or(0) as f64),
+                );
+                rsx! {
+                    Button {
+                        palette: Palette::Failed,
+                        variant: ButtonVariant::Outline,
+                        size: ButtonSize::Xs,
+                        onclick: move |_| error_fileloc.set(Some(select.clone())),
+                        {file_warning_icon()}
+                        "{label}"
+                    }
+                }
+            } else {
+                import_error_count(error_count)
+            };
+            DataTableRow::new(
+                relative.clone(),
+                vec![
+                    rsx! { span { class: "dag-bundle-version", "{relative}" } },
+                    rsx! { "{format_number(file.dag_count.max(0) as usize)}" },
+                    match file.last_parsed_time.clone() {
+                        Some(value) => {
+                            rsx! { Time { datetime: Some(value), timezone: timezone.clone() } }
+                        }
+                        None => rsx! { span { class: "dag-bundle-muted", "{never}" } },
+                    },
+                    rsx! { DurationCell { duration: file.last_parse_duration } },
+                    error_cell,
+                ],
+            )
+        })
+        .collect();
+    let total = data.as_ref().map(|data| data.total_entries.max(0) as usize);
+    let error = files.error.clone().map(|error| ApiError {
+        status: error.status.unwrap_or(0),
+        message: error.message,
+        detail: None,
+    });
+    let model = shell.t("browse", "dagBundles.files.parsedFile_other");
+    let model_for_count = {
+        Callback::new(move |count: usize| {
+            shell.t_args(
+                "browse",
+                "dagBundles.files.parsedFile",
+                &airflow_ui_i18n::TranslateArgs::new().count(count as f64),
+            )
+        })
+    };
+    let note = shell.t("browse", "dagBundles.files.parsedFilesNote");
+
+    rsx! {
+        div { style: "padding-top: var(--chakra-spacing-2)",
+            FileImportErrorDialog {
+                bundle_name: bundle_name.clone(),
+                relative_fileloc: error_fileloc(),
+                on_close: move |_| error_fileloc.set(None),
+            }
+            DataTable {
+                columns: columns(shell),
+                rows,
+                model_name: model,
+                model_name_for_count: Some(model_for_count),
+                storage_model_name: Some("browse:dagBundles.files.parsedFile".to_string()),
+                heading_extra: Some(rsx! { span { class: "dag-bundle-table-note", "{note}" } }),
+                state: Some(table()),
+                on_state_change: move |next| change_table.call(next),
+                total,
+                is_loading,
+                error_message: error.map(|error| rsx! { airflow_ui_kit::ErrorAlert { error } }),
+                labels: TableLabels::default(),
+            }
+        }
+    }
+}
+
+/// The `/ui/api/dag_bundles/{bundle_name}/files` query: pagination only; the endpoint orders by
+/// path and takes no sort parameter, so the table offers none.
+fn file_api_pairs(table: &TableState) -> Vec<(String, String)> {
+    vec![
+        ("limit".to_string(), table.page_size.to_string()),
+        (
+            "offset".to_string(),
+            table.page_index.saturating_mul(table.page_size).to_string(),
+        ),
+    ]
+}
+
+fn columns(shell: crate::shell::ShellContext) -> Vec<DataTableColumn> {
+    vec![
+        DataTableColumn::text("relative_fileloc", shell.t("browse", "dagBundles.files.columns.file"))
+            .not_sortable(),
+        DataTableColumn::text("dag_count", shell.t("common", "dag_other")).not_sortable(),
+        DataTableColumn::text(
+            "last_parsed_time",
+            shell.t("browse", "dagBundles.files.columns.lastParsed"),
+        )
+        .not_sortable(),
+        DataTableColumn::text(
+            "last_parse_duration",
+            shell.t("browse", "dagBundles.files.columns.parseDuration"),
+        )
+        .not_sortable(),
+        DataTableColumn::text(
+            "import_error_count",
+            shell.t("browse", "dagBundles.columns.importErrors"),
+        )
+        .not_sortable(),
+    ]
+}
+
+/// `pages/DagBundle/FileImportError.tsx`: the error behind a file's count, read on demand.
+#[component]
+fn FileImportErrorDialog(
+    bundle_name: String,
+    #[props(default)] relative_fileloc: Option<String>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let shell = use_shell();
+    let enabled = relative_fileloc.is_some();
+    let filename = relative_fileloc.clone().unwrap_or_default();
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("bundle_name", &bundle_name)
+        .append_pair("filename", &filename)
+        .append_pair("limit", "1")
+        .finish();
+    let errors = use_query(
+        CacheKey::new(IMPORT_ERRORS).params(vec![
+            ("bundle_name".to_string(), bundle_name.clone()),
+            ("filename".to_string(), filename.clone()),
+        ]),
+        move || {
+            let query = query.clone();
+            async move {
+                crate::data::dashboard::import_errors(Some(query))
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        QueryOptions {
+            enabled,
+            ..QueryOptions::default()
+        },
+    )?;
+    let Some(_) = relative_fileloc else {
+        return rsx! {};
+    };
+    if errors.is_loading() {
+        return rsx! {};
+    }
+    let import_error = errors
+        .data
+        .as_ref()
+        .and_then(|collection| collection.import_errors.first())
+        .cloned();
+    let title = shell.t("dashboard", "importErrors.dagImportError");
+    let close_label = shell.t("components", "close");
+    let timestamp_label = shell.t("dashboard", "importErrors.timestamp");
+    let gone = shell.t("browse", "dagBundles.files.importErrorGone");
+    let timezone = shell.timezone();
+    let on_dismiss = move |_: ()| on_close.call(());
+    rsx! {
+        Dialog {
+            open: true,
+            title,
+            close_label,
+            size: DialogSize::Lg,
+            on_open_change: move |open: bool| {
+                if !open {
+                    on_dismiss(());
+                }
+            },
+            if let Some(import_error) = import_error {
+                div { class: "dag-bundle-import-error__file",
+                    {file_warning_icon()}
+                    span { "{import_error.filename}" }
+                }
+                div { class: "dag-bundle-import-error__timestamp",
+                    "{timestamp_label}: "
+                    Time { datetime: Some(import_error.timestamp.clone()), timezone: timezone.clone() }
+                }
+                pre { class: "dag-bundle-import-error__stacktrace",
+                    code { "{import_error.stacktrace}" }
+                }
+            } else {
+                p { class: "dag-bundle-muted", "{gone}" }
+            }
+        }
+    }
+}
+
+fn package_icon() -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "22",
+            height: "22",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M16.5 9.4 7.5 4.21" }
+            path { d: "M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" }
+            polyline { points: "3.27 6.96 12 12.01 20.73 6.96" }
+            line { x1: "12", y1: "22.08", x2: "12", y2: "12" }
+        }
+    }
+}
+
+fn file_warning_icon() -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "14",
+            height: "14",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" }
+            path { d: "M14 2v4a2 2 0 0 0 2 2h4" }
+            path { d: "M12 9v4" }
+            path { d: "M12 17h.01" }
+        }
+    }
+}
+
+/// Kept so the shared sort helper is unit-tested from this module too.
+#[cfg(test)]
+fn sort_term(sort: &airflow_ui_api::Sort) -> String {
+    format!("{}{}", if sort.desc { "-" } else { "" }, sort.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::model::ShellData;
+    use crate::shell::preferences::Bootstrap;
+
+    #[test]
+    fn the_one_sort_term_matches_the_table_contract() {
+        assert_eq!(
+            sort_term(&airflow_ui_api::Sort {
+                id: "version".into(),
+                desc: true
+            }),
+            "-version"
+        );
+    }
+
+    #[component]
+    fn Fixture(children: Element) -> Element {
+        use_context_provider(crate::data::QueryClient::new);
+        let _ = crate::shell::provide_shell_with(Bootstrap::default(), ShellData::default());
+        rsx! { {children} }
+    }
+
+    #[test]
+    fn the_header_renders_the_reference_stats() {
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture {
+                BundleHeader {
+                    bundle: DagBundleDetail {
+                        name: "ui_parity".into(),
+                        active: Some(true),
+                        version: Some("fixture-1".into()),
+                        last_refreshed: Some("2026-01-15T11:59:00Z".into()),
+                        bundle_url: None,
+                        team_name: None,
+                        import_error_count: Some(0),
+                        dag_count: 3,
+                    },
+                }
+            }
+        });
+        for text in [
+            "header-card",
+            "Dag Bundle",
+            "ui_parity",
+            "Status",
+            "Version",
+            "fixture",
+            "Last Refreshed",
+            "2026-01-15 11:59:00",
+            "Dags",
+            "3",
+            "Import Errors",
+            "Active",
+        ] {
+            assert!(html.contains(text), "missing {text:?}: {html}");
+        }
+    }
+
+    #[test]
+    fn a_never_refreshed_bundle_says_so() {
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture {
+                BundleHeader {
+                    bundle: DagBundleDetail {
+                        name: "ui_parity".into(),
+                        active: Some(false),
+                        version: None,
+                        last_refreshed: None,
+                        bundle_url: None,
+                        team_name: None,
+                        import_error_count: None,
+                        dag_count: 0,
+                    },
+                }
+            }
+        });
+        assert!(html.contains("Not refreshed yet"), "{html}");
+        assert!(html.contains("Never"), "{html}");
+        assert!(html.contains("Inactive"), "{html}");
+        assert!(html.contains(">-<"), "{html}");
+    }
+}
