@@ -192,6 +192,7 @@
 }
 
 .dag-select__indicator svg {
+  display: block;
   width: 16px;
   height: 16px;
   color: var(--chakra-colors-fg-subtle);
@@ -260,14 +261,30 @@
   cursor: pointer;
 }
 
+.dag-code__icon-button svg {
+  display: block;
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+}
+
 .dag-code__icon-button--md {
   width: var(--chakra-sizes-10);
   height: var(--chakra-sizes-10);
 }
 
+.dag-code__icon-button--md svg {
+  width: 20px;
+  height: 20px;
+}
+
 .dag-code__icon-button--xs {
   width: var(--chakra-sizes-6);
   height: var(--chakra-sizes-6);
+}
+
+.dag-code__icon-button--xs svg {
+  width: 14px;
+  height: 14px;
 }
 
 .dag-code__icon-button:hover {

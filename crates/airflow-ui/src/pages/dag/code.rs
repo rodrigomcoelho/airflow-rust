@@ -626,45 +626,71 @@ fn chevron_icon() -> Element {
 }
 
 fn wrap_icon() -> Element {
+    // `MdWrapText` of `react-icons/md` (Material `wrap_text`).
     rsx! {
-        svg { class: "airflow-icon", width: "16", height: "16", view_box: "0 0 24 24",
-            fill: "none", stroke: "currentColor", stroke_width: "2", stroke_linecap: "round",
-            stroke_linejoin: "round",
-            path { d: "M3 6h18M3 12h15a3 3 0 1 1 0 6h-4" }
-            path { d: "m16 16-2 2 2 2" }
-            path { d: "M3 18h7" }
+        svg {
+            stroke: "currentColor",
+            fill: "currentColor",
+            stroke_width: "0",
+            view_box: "0 0 24 24",
+            height: "1em",
+            width: "1em",
+            xmlns: "http://www.w3.org/2000/svg",
+            path { fill: "none", d: "M0 0h24v24H0z" }
+            path { d: "M4 19h6v-2H4zM20 5H4v2h16zm-3 6H4v2h13.25c1.1 0 2 .9 2 2s-.9 2-2 2H15v-2l-3 3 3 3v-2h2c2.21 0 4-1.79 4-4s-1.79-4-4-4" }
         }
     }
 }
 
 fn diff_icon() -> Element {
+    // `MdOutlineDifference` of `react-icons/md`.
     rsx! {
-        svg { class: "airflow-icon", width: "16", height: "16", view_box: "0 0 24 24",
-            fill: "none", stroke: "currentColor", stroke_width: "2", stroke_linecap: "round",
-            stroke_linejoin: "round",
-            path { d: "M12 3v18M5 8H2m3 0L3 6m2 2L3 10" }
-            path { d: "M19 16h3m-3 0 2-2m-2 2 2 2" }
+        svg {
+            stroke: "currentColor",
+            fill: "currentColor",
+            stroke_width: "0",
+            view_box: "0 0 24 24",
+            height: "1em",
+            width: "1em",
+            xmlns: "http://www.w3.org/2000/svg",
+            path { fill: "none", d: "M0 0h24v24H0z" }
+            path { d: "M18 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 14H6V6h12v12zM8 9h8v2H8zm0 4h8v2H8z" }
         }
     }
 }
 
 fn fullscreen_icon() -> Element {
+    // `MdOutlineOpenInFull` of `react-icons/md`.
     rsx! {
-        svg { class: "airflow-icon", width: "16", height: "16", view_box: "0 0 24 24",
-            fill: "none", stroke: "currentColor", stroke_width: "2", stroke_linecap: "round",
-            stroke_linejoin: "round",
-            path { d: "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" }
+        svg {
+            stroke: "currentColor",
+            fill: "currentColor",
+            stroke_width: "0",
+            view_box: "0 0 24 24",
+            height: "1em",
+            width: "1em",
+            xmlns: "http://www.w3.org/2000/svg",
+            path { fill: "none", d: "M0 0h24v24H0z" }
+            path { d: "M21 11V3h-8l3.29 3.29-10 10L3 13v8h8l-3.29-3.29 10-10z" }
         }
     }
 }
 
 fn copy_icon() -> Element {
+    // `LuClipboard` of `react-icons/lu`, the icon of `ClipboardIconButton` / `LazyClipboard`.
     rsx! {
-        svg { class: "airflow-icon", width: "14", height: "14", view_box: "0 0 24 24",
-            fill: "none", stroke: "currentColor", stroke_width: "2", stroke_linecap: "round",
+        svg {
+            stroke: "currentColor",
+            fill: "none",
+            stroke_width: "2",
+            view_box: "0 0 24 24",
+            stroke_linecap: "round",
             stroke_linejoin: "round",
-            rect { x: "9", y: "9", width: "13", height: "13", rx: "2" }
-            path { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" }
+            height: "1em",
+            width: "1em",
+            xmlns: "http://www.w3.org/2000/svg",
+            rect { width: "8", height: "4", x: "8", y: "2", rx: "1", ry: "1" }
+            path { d: "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" }
         }
     }
 }
