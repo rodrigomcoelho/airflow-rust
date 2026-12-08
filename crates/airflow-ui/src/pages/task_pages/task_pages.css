@@ -26,16 +26,19 @@
   gap: 6px;
 }
 
-/* The hidden pending badge keeps the reference's solid-badge text colour and centring. */
+/* The hidden pending badge keeps the reference's solid-badge text colour. */
 .tp-page .detail-crumb__value-row .airflow-state-badge {
   color: var(--chakra-colors-white);
-  position: relative;
-  top: -1px;
 }
 
-/* The right-hand group of toolbar toggles ends 8 px later in the reference. */
-.tp-page .detail-panel__right .detail-toggle-group {
-  margin-inline-end: 8px;
+/* The current crumb sits one pixel lower: its box keeps a 7 px top padding. */
+.tp-page .detail-crumb--last span.detail-crumb__naming {
+  padding-top: 7px;
+}
+
+/* The two standalone toolbar buttons are one size larger, as in the reference. */
+.tp-page .detail-panel__right > button.detail-toggle {
+  min-width: 40px;
 }
 
 /* The grid's task-group link is a block row in the reference, not an inline label. */
