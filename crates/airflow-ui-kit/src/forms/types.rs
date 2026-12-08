@@ -169,6 +169,38 @@ impl ParamsSpec {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &ParamSpec)> {
         self.0.iter().map(|(name, param)| (name.as_str(), param))
     }
+
+    /// Merges the values of a JSON object into this schema.
+    ///
+    /// The schema order is kept, a stored value overrides the parameter's
+    /// default, and keys outside the schema are appended with an empty schema
+    /// (`useParamStore.setConf`). This is how a connection's `extra` and a
+    /// trigger run's `conf` turn back into form fields.
+    pub fn with_values(&self, values: &Value) -> ParamsSpec {
+        let mut merged = ParamsSpec::new();
+        for (name, param) in self.iter() {
+            let mut param = param.clone();
+            if let Some(value) = values.get(name) {
+                param.value = value.clone();
+            }
+            merged.insert(name.to_string(), param);
+        }
+        if let Value::Object(map) = values {
+            for (name, value) in map {
+                if merged.get(name).is_none() {
+                    merged.insert(
+                        name.clone(),
+                        ParamSpec {
+                            description: None,
+                            schema: ParamSchema::default(),
+                            value: value.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        merged
+    }
 }
 
 impl FromIterator<(String, ParamSpec)> for ParamsSpec {
@@ -524,6 +556,22 @@ mod tests {
         assert!(!is_hidden(&spec(json!({"const": null}), json!(null))));
         assert_eq!(hidden_input_value(&json!("a")), "\"a\"");
         assert_eq!(hidden_input_value(&Value::Null), "\"\"");
+    }
+
+    #[test]
+    fn values_merge_into_the_schema_in_order() {
+        let schema: ParamsSpec = serde_json::from_value(json!({
+            "timeout": {"description": null, "schema": {"type": "integer"}, "value": 30},
+            "mode": {"description": null, "schema": {"type": "string"}, "value": "a"}
+        }))
+        .unwrap();
+        let merged = schema.with_values(&json!({"mode": "b", "custom": "x"}));
+        let names: Vec<&str> = merged.iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["timeout", "mode", "custom"]);
+        assert_eq!(merged.get("timeout").unwrap().value, json!(30));
+        assert_eq!(merged.get("mode").unwrap().value, json!("b"));
+        assert_eq!(merged.get("custom").unwrap().value, json!("x"));
+        assert_eq!(merged.get("custom").unwrap().schema, ParamSchema::default());
     }
 
     #[test]

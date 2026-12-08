@@ -153,20 +153,6 @@ impl ShellData {
     pub fn now(&self) -> DateTime<Utc> {
         self.clock.unwrap_or_else(Utc::now)
     }
-
-    /// Plugin items for one nav category, compared case-insensitively like
-    /// `categorizeNavItems` in `Nav.tsx:33-78`.
-    pub fn nav_items_in(&self, category: &str) -> Vec<NavItem> {
-        self.nav_items
-            .iter()
-            .filter(|item| {
-                item.category
-                    .as_deref()
-                    .is_some_and(|value| value.eq_ignore_ascii_case(category))
-            })
-            .cloned()
-            .collect()
-    }
 }
 
 /// A plain nav destination with its already-translated label.
@@ -299,6 +285,53 @@ pub fn docs_links(
     links
 }
 
+/// `existingCategories` (`Nav.tsx:51`): categories with their own nav button.
+pub const EXISTING_CATEGORIES: &[&str] = &["user", "docs", "admin", "browse"];
+
+/// The lowercased category, as `categorizeNavItems` compares it.
+pub fn item_category(item: &NavItem) -> Option<String> {
+    item.category.as_deref().map(str::to_lowercase)
+}
+
+/// `Nav.tsx:103-107`: every external view and react app whose destination is `nav`, per plugin
+/// in list order, external views first.
+pub fn plugin_nav_items(plugins: &[crate::plugins::PluginResponse]) -> Vec<NavItem> {
+    let mut items = Vec::new();
+    for plugin in plugins {
+        items.extend(
+            plugin
+                .external_views
+                .iter()
+                .filter(|view| view.destination_str() == Some("nav"))
+                .map(|view| NavItem {
+                    name: view.name.clone(),
+                    href: Some(view.href.clone()),
+                    url_route: view.url_route.clone(),
+                    icon: view.icon.clone(),
+                    icon_dark_mode: view.icon_dark_mode.clone(),
+                    category: view.category.clone(),
+                    nav_top_level: view.nav_top_level.unwrap_or(false),
+                }),
+        );
+        items.extend(
+            plugin
+                .react_apps
+                .iter()
+                .filter(|app| app.destination_str() == Some("nav"))
+                .map(|app| NavItem {
+                    name: app.name.clone(),
+                    href: None,
+                    url_route: app.url_route.clone(),
+                    icon: app.icon.clone(),
+                    icon_dark_mode: app.icon_dark_mode.clone(),
+                    category: app.category.clone(),
+                    nav_top_level: app.nav_top_level.unwrap_or(false),
+                }),
+        );
+    }
+    items
+}
+
 /// How `PluginMenus.tsx:28-88` splits plugin nav items.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PluginGroups {
@@ -391,6 +424,46 @@ pub const MAX_VISIBLE_TEAMS: usize = 5;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_nav_items_keep_only_the_nav_destination_in_upstream_order() {
+        use crate::plugins::{
+            ExternalView, ExternalViewDestination, PluginResponse, ReactApp, ReactAppDestination,
+        };
+        let plugins = vec![PluginResponse {
+            name: "fixture".into(),
+            react_apps: vec![
+                ReactApp {
+                    name: "App".into(),
+                    url_route: Some("app".into()),
+                    destination: Some(ReactAppDestination::Nav),
+                    ..Default::default()
+                },
+                ReactApp {
+                    name: "Board".into(),
+                    destination: Some(ReactAppDestination::Dashboard),
+                    ..Default::default()
+                },
+            ],
+            external_views: vec![ExternalView {
+                name: "Docs site".into(),
+                href: "https://example.com".into(),
+                category: Some("Browse".into()),
+                nav_top_level: Some(true),
+                destination: Some(ExternalViewDestination::Nav),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        let items = plugin_nav_items(&plugins);
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["Docs site", "App"]);
+        assert_eq!(items[0].href.as_deref(), Some("https://example.com"));
+        assert!(items[0].nav_top_level);
+        assert_eq!(item_category(&items[0]).as_deref(), Some("browse"));
+        assert_eq!(items[1].route().as_deref(), Some("/plugin/app"));
+        assert!(items[1].href.is_none());
+    }
 
     fn i18n() -> I18n {
         I18n::new("en")

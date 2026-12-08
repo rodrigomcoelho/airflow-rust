@@ -1,9 +1,9 @@
 //! SSR and behavior tests for the flexible-form unit.
 
 use airflow_ui_kit::forms::{
-    ConnectionField, ConnectionHookMetaData, ConnectionStandardFields, ConnectionStandardValues,
-    ConnectionTypes, FieldInput, FlexibleForm, FormField, FormFieldState, FormModalPreview,
-    FormState, ParamSpec, ParamsSpec, StandardFieldChange, StandardFieldSpec,
+    ConfigForm, ConnectionField, ConnectionHookMetaData, ConnectionStandardFields,
+    ConnectionStandardValues, ConnectionTypes, FieldInput, FlexibleForm, FormField, FormFieldState,
+    FormModalPreview, FormState, ParamSpec, ParamsSpec, StandardFieldChange, StandardFieldSpec,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -27,6 +27,21 @@ fn FlexibleCase(fields: Vec<FormFieldState>) -> Element {
         FlexibleForm {
             fields,
             on_input: move |(_name, _input): (String, FieldInput)| {},
+        }
+    }
+}
+
+#[component]
+fn ConfigCase(fields: Vec<FormFieldState>, conf: String, error: Option<String>) -> Element {
+    rsx! {
+        ConfigForm {
+            fields,
+            conf,
+            conf_error: error,
+            conf_helper: Some("Redacted values are hidden".to_string()),
+            on_input: move |(_name, _input): (String, FieldInput)| {},
+            on_conf_input: move |_text: String| {},
+            on_conf_blur: move |_| {},
         }
     }
 }
@@ -227,6 +242,48 @@ fn flexible_form_groups_sections_and_flags_required_errors() {
     assert!(html.contains(r#"data-section="Two""#));
     assert!(html.contains("airflow-form-section-title--error"));
     assert!(html.contains("M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10"));
+}
+
+#[test]
+fn config_form_pairs_the_fields_with_a_json_accordion() {
+    let form = FormState::new([(
+        "timeout".to_string(),
+        param(json!({"type": "integer"}), json!(30)),
+    )]);
+    let mut dom = VirtualDom::new_with_props(
+        ConfigCase,
+        ConfigCaseProps {
+            fields: form.fields().to_vec(),
+            conf: "{\n  \"timeout\": 30\n}".to_string(),
+            error: None,
+        },
+    );
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains(r#"data-testid="form-field""#), "{html}");
+    assert!(html.contains(r#"data-field="timeout""#));
+    assert!(html.contains("airflow-json-accordion"));
+    assert!(html.contains("Configuration JSON"));
+    assert!(html.contains("airflow-json-editor"));
+    assert!(html.contains("Redacted values are hidden"));
+    assert!(!html.contains("aria-invalid=true"));
+}
+
+#[test]
+fn config_form_shows_the_json_error() {
+    let mut dom = VirtualDom::new_with_props(
+        ConfigCase,
+        ConfigCaseProps {
+            fields: Vec::new(),
+            conf: "{".to_string(),
+            error: Some("Invalid JSON format: EOF".to_string()),
+        },
+    );
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("aria-invalid=true"), "{html}");
+    assert!(html.contains(r#"role="alert""#));
+    assert!(html.contains("Invalid JSON format: EOF"));
 }
 
 #[test]

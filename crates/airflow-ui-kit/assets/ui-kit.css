@@ -1442,6 +1442,26 @@
   border-block-start: 1px solid var(--chakra-colors-border-muted);
 }
 
+.airflow-json-accordion {
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+}
+
+.airflow-json-accordion-trigger {
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-4);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+}
+
+.airflow-json-accordion .airflow-textarea,
+.airflow-json-accordion .airflow-field-error,
+.airflow-json-accordion .airflow-field-helper {
+  margin: var(--chakra-spacing-4);
+  width: calc(100% - 2 * var(--chakra-spacing-4));
+}
+
 .airflow-visually-hidden {
   position: absolute;
   width: 1px;

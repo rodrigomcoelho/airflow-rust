@@ -34,8 +34,9 @@ and the flexible form. Plain Rust + plain CSS, no Node or Tailwind.
   localStorage key.
 - `forms` (FND-17) — the AIP-68 flexible form: `ParamSpec`/`ParamsSpec`,
   `FormState` (values, validation messages, sections, dirty tracking),
-  `FormField` for every schema field, `FlexibleForm`, `FormModal`, and the
-  connection `hook_meta` types plus `ConnectionStandardFields`.
+  `FormField` for every schema field, `FlexibleForm`, `ConfigForm` (fields plus
+  the editable JSON accordion), `FormModal`, and the connection `hook_meta`
+  types plus `ConnectionStandardFields`.
 - `examples/gallery.rs` — static SSR gallery (light, dark, RTL, filters, table,
   forms) used by the visual-parity suite.
 

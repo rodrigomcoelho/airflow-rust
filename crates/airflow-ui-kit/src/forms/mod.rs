@@ -10,6 +10,8 @@
 //!   bool, select, multi-select, date/date-time/time, duration, JSON object,
 //!   JSON array, string array and multi-type.
 //! - [`FlexibleForm`] groups fields by `schema.section`.
+//! - [`ConfigForm`] pairs the fields with the collapsible JSON textarea used by
+//!   the connection `extra` and the trigger `conf` (`ConfigForm.tsx`).
 //! - [`FormModal`] is the create/edit dialog shell with the upstream
 //!   `!dirty || invalid || pending` save rule.
 //! - [`ConnectionTypes`]/[`ConnectionStandardFields`] format the
@@ -19,6 +21,7 @@
 //!
 //! Editable JSON is a textarea plus validation, per ADR-111.
 
+mod config;
 mod connection;
 mod field;
 mod flexible;
@@ -27,6 +30,7 @@ mod state;
 mod types;
 mod validation;
 
+pub use config::ConfigForm;
 pub use connection::{
     ConnectionField, ConnectionHookFieldBehavior, ConnectionHookMetaData, ConnectionStandardFields,
     ConnectionStandardValues, ConnectionTypeMeta, ConnectionTypes, StandardFieldChange,

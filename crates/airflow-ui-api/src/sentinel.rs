@@ -33,4 +33,14 @@ mod tests {
         assert!(!is_all("-1"));
         assert_eq!(NO_MAP_INDEX, -1);
     }
+
+    #[test]
+    fn the_sentinel_survives_the_url_like_url_search_params() {
+        use crate::query::{QueryParams, encode};
+        // `URLSearchParams` serializes `~` as `%7E` and decodes it back to the literal tilde.
+        assert_eq!(encode(ALL), "%7E");
+        let params = QueryParams::parse("dag_id=%7E&dag_id=~");
+        assert_eq!(params.get_all_raw("dag_id"), vec![ALL, ALL]);
+        assert!(params.get_all_raw("dag_id").into_iter().all(is_all));
+    }
 }
