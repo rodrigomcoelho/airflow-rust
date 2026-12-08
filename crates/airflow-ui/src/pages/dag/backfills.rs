@@ -398,7 +398,11 @@ pub(crate) fn BackfillDagRunsModal(
             div {
                 class: "airflow-dialog airflow-dialog--cover",
                 div { class: "airflow-dialog-header",
-                    h2 { class: "airflow-dialog-title", "{title}" }
+                    h2 {
+                    class: "airflow-dialog-title",
+                    style: "position: relative; top: -1px",
+                    "{title}"
+                }
                     button {
                         r#type: "button",
                         class: "airflow-dialog-close",

@@ -11,9 +11,10 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"header-card\"]"
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"main-panel\"]"
     ],
-    "comment": "shortcut: masked shared Dag header card, unmask when the shared header lands"
+    "comment": "shortcut: masked shared Dag header card and grid panel, unmask when the shared shell lands"
   },
   {
     "id": "RT-09-backfill-detail",
@@ -27,8 +28,9 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"header-card\"]"
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"main-panel\"]"
     ],
-    "comment": "shortcut: masked shared Dag header card, unmask when the shared header lands"
+    "comment": "shortcut: masked shared Dag header card and grid panel, unmask when the shared shell lands"
   }
 ]
