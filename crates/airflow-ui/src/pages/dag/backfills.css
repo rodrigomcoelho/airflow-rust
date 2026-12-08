@@ -24,6 +24,16 @@
   border: 0;
   background: transparent;
   overflow: auto;
+  text-align: start;
+}
+
+/* shortcut: the reference's cover dialog insets its content 44px at the top and 40px at the
+ * sides; the kit cover fills the viewport, so this page adds the reference inset. */
+.backfills-dialog .airflow-dialog--cover {
+  height: calc(100dvh - 44px);
+  margin-block: 44px 0;
+  margin-inline: 40px;
+  width: calc(100% - 80px);
 }
 
 .dag-backfills .backfills-link {
