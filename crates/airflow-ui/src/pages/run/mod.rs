@@ -289,11 +289,11 @@ mod server_tests {
             assert_eq!(status, StatusCode::OK, "{path}");
             assert!(content_type.starts_with("text/html"), "{path}: {content_type}");
             assert!(
-                body.contains(r#"data-testid="detail-tabs""#),
+                body.contains(r#"class="detail-tabs""#),
                 "{path} tabs: {body}"
             );
             assert!(
-                body.contains(r#"data-testid="detail-outlet""#),
+                body.contains(r#"class="detail-outlet""#),
                 "{path} outlet: {body}"
             );
             assert!(
