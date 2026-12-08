@@ -626,7 +626,6 @@ pub fn DataTable(
                             class: "airflow-button airflow-button--ghost airflow-button--xs",
                             aria_label: label.clone(),
                             aria_expanded: if is_expanded { "true" } else { "false" },
-                            "data-testid": format!("expand-{}", row.id),
                             onclick: move |_| {
                                 let mut next = (*expanded.read()).clone();
                                 if !next.remove(&row_id) {

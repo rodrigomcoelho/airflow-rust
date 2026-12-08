@@ -311,6 +311,12 @@
   gap: var(--chakra-spacing-2);
 }
 
+.run-details-stats {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1);
+}
+
 .run-details-stats p {
   margin: 0;
 }
@@ -432,9 +438,12 @@
   display: inline-flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
-  padding: 0 var(--chakra-spacing-2);
+  height: 32px;
+  padding: 0 10px;
   border: 0;
+  border-radius: var(--chakra-radii-sm);
   background: transparent;
   color: var(--chakra-colors-fg-info);
+  font-size: var(--chakra-font-sizes-sm);
   cursor: pointer;
 }
