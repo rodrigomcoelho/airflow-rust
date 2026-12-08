@@ -232,14 +232,17 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
             class: "dag-backfills",
             "data-testid": "dag-backfills",
 
-            // `Backfills.tsx` renders the filter bar above the table, not inside its header.
-            BrowseFilterBar {
+            // `Backfills.tsx` renders the filter bar above the table inside a `VStack` with
+            // `paddingY=4px`, not inside the table header.
+            div { class: "dag-backfills__filters",
+                BrowseFilterBar {
                 configs: filters.clone(),
                 initial_values: values(),
                 current: url(),
                 path: path.clone(),
-                on_filters_change: move |values| change_filters.call(values),
-                on_apply: move |params| apply_filter_preset.call(params),
+                    on_filters_change: move |values| change_filters.call(values),
+                    on_apply: move |params| apply_filter_preset.call(params),
+                }
             }
             if let Some(error) = error {
                 airflow_ui_kit::ErrorAlert { error: Some(error) }
