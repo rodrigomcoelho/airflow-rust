@@ -283,26 +283,28 @@ pub fn LogSearchInput(
                 onkeydown: handle_key,
             }
             if has_query {
-                span { class: "airflow-logs__search-count", "{counter}" }
-                IconButton {
-                    label: labels.search_previous,
-                    disabled: total_matches == 0,
-                    class: "airflow-logs__icon-button--xs",
-                    onclick: move |_| on_previous.call(()),
-                    {icons::chevron_up(14)}
-                }
-                IconButton {
-                    label: labels.search_next,
-                    disabled: total_matches == 0,
-                    class: "airflow-logs__icon-button--xs",
-                    onclick: move |_| on_next.call(()),
-                    {icons::chevron_down(14)}
-                }
-                IconButton {
-                    label: "Close".to_string(),
-                    class: "airflow-logs__icon-button--xs",
-                    onclick: move |_| on_change.call(String::new()),
-                    {icons::close(14)}
+                span { class: "airflow-logs__search-actions",
+                    span { class: "airflow-logs__search-count", "{counter}" }
+                    IconButton {
+                        label: labels.search_previous,
+                        disabled: total_matches == 0,
+                        class: "airflow-logs__icon-button--xs",
+                        onclick: move |_| on_previous.call(()),
+                        {icons::chevron_up(14)}
+                    }
+                    IconButton {
+                        label: labels.search_next,
+                        disabled: total_matches == 0,
+                        class: "airflow-logs__icon-button--xs",
+                        onclick: move |_| on_next.call(()),
+                        {icons::chevron_down(14)}
+                    }
+                    IconButton {
+                        label: "Close".to_string(),
+                        class: "airflow-logs__icon-button--xs",
+                        onclick: move |_| on_change.call(String::new()),
+                        {icons::close(14)}
+                    }
                 }
             }
         }
