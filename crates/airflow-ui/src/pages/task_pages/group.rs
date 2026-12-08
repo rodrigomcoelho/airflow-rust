@@ -27,6 +27,7 @@ use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
 use crate::shell::{ShellContext, use_shell};
 
+use super::actions::GroupActions;
 use super::card::{DocButton, Stat, card, group_icon};
 
 /// Which tab of the in-run group page a route renders.
@@ -153,9 +154,15 @@ pub(crate) fn GroupTaskInstancePage(
 
     let current_path = tab.path(&dag_id, &run_id, &group_id);
     let tabs = group_tabs(&shell, &dag_id, &run_id, &group_id, is_loop);
-    let header = summary
-        .as_ref()
-        .map(|summary| group_header(&shell, summary, group_node, &state_order));
+    let header = summary.as_ref().map(|summary| {
+        group_header(
+            &shell,
+            summary,
+            group_node,
+            &state_order,
+            (&dag_id, &run_id, &group_id),
+        )
+    });
     let display = summary
         .as_ref()
         .map(|summary| summary.task_display_name.clone())
@@ -235,7 +242,9 @@ fn group_header(
     summary: &GridTaskInstanceSummary,
     node: Option<&GridNode>,
     state_order: &[String],
+    coordinates: (&str, &str, &str),
 ) -> Element {
+    let (dag_id, run_id, group_id) = coordinates;
     let mut stats = Vec::new();
     if let Some(child_states) = &summary.child_states {
         for state in state_order {
@@ -267,15 +276,21 @@ fn group_header(
             value: rsx! { {elapsed(summary.min_start_date.as_deref(), summary.max_end_date.as_deref())} },
         });
     }
-    let actions = node.and_then(|node| node.doc_md.as_ref()).map(|doc| {
-        rsx! {
+    let doc = node.and_then(|node| node.doc_md.clone());
+    let actions = rsx! {
+        if let Some(doc) = doc {
             DocButton {
                 label: shell.t("common", "docs.documentation"),
                 title: shell.t("common", "taskGroup.documentation"),
-                source: doc.clone(),
+                source: doc,
             }
         }
-    });
+        GroupActions {
+            dag_id: dag_id.to_string(),
+            run_id: run_id.to_string(),
+            group_id: group_id.to_string(),
+        }
+    };
     card(
         group_icon(),
         "taskGroup",
@@ -285,7 +300,7 @@ fn group_header(
         }),
         summary.state.as_deref(),
         stats,
-        actions,
+        Some(actions),
     )
 }
 

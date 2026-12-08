@@ -13,6 +13,7 @@
 //! Named stand-ins are listed on each page module; the loop family (iterations, outcome stats,
 //! loop history) has no native read yet.
 
+mod actions;
 mod card;
 mod group;
 mod overview;

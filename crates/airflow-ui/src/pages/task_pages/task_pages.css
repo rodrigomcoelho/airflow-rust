@@ -110,6 +110,54 @@
   background: var(--chakra-colors-bg-subtle);
 }
 
+/* Mark as: the button shows `✓ / ✕`; its menu is positioned under the button. */
+.tp-actions__menu {
+  position: relative;
+}
+
+.tp-mark-glyph {
+  display: inline-flex;
+  align-items: center;
+}
+
+.tp-mark-sep {
+  margin: 0 var(--chakra-spacing-1);
+}
+
+.tp-menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  inset-inline-end: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 140px;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.tp-menu__item {
+  display: flex;
+  align-items: center;
+  padding: var(--chakra-spacing-1) var(--chakra-spacing-2);
+  border: 0;
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  cursor: pointer;
+}
+
+.tp-menu__item:hover {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+.tp-dialog-text {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-sm);
+}
+
 /* Task/Overview: `Box borderRadius={4} borderWidth={1} flex="1 1 400px" p={2}`. */
 .tp-chart-panel {
   flex: 1 1 400px;
