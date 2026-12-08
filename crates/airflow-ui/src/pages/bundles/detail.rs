@@ -438,8 +438,8 @@ fn package_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
-            width: "22",
-            height: "22",
+            width: "20",
+            height: "20",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
@@ -458,8 +458,8 @@ fn file_warning_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
-            width: "14",
-            height: "14",
+            width: "12",
+            height: "12",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
