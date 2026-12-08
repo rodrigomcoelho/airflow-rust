@@ -536,9 +536,3 @@
   flex: 1;
   min-height: 0;
 }
-
-/* shortcut: the shared current-crumb box makes the detail header 1.21875 px taller than the
- * reference, shifting the whole panel down; pin it on the logs route until detail.css is fixed. */
-.detail-breadcrumb {
-  height: 49.1875px;
-}
