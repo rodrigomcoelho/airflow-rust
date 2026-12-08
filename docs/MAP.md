@@ -173,7 +173,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-31 | `/required_actions` (HITL) | FND-05, FND-06, FND-07, FND-17 | M | open |
 | RT-32 | `/settings`, `/security/:page/*` | FND-02, FND-05 | M | open |
 | RT-33 | `/plugin/:page/*` em todas as shells | FND-18 | L | open |
-| RT-34 | `*` (Error) | FND-05 | S | open |
+| RT-34 | `*` (Error) | FND-05 | S | **done** (catch-all inside `BaseLayout`; unknown children of owned prefixes only, unowned URLs stay on React; router error boundary renders the same page; `harness/ui-parity` RT-34 routes owned) |
 
 ### Ondas e lanes
 
