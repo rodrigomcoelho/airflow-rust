@@ -181,6 +181,7 @@ pub(crate) fn DagHeader(
                     Stat {
                         label: shell.t("common", "dagDetails.nextRun"),
                         value: rsx! {
+                            span { class: "dag-header-stat__next-run",
                             if draining {
                                 span {
                                     class: "dag-header-card__badge",
@@ -190,6 +191,7 @@ pub(crate) fn DagHeader(
                                 }
                             } else if let Some(next) = next_run.clone() {
                                 Time { datetime: next, timezone: timezone.clone() }
+                            }
                             }
                         },
                     }
@@ -443,21 +445,26 @@ fn LimitedList(items: Vec<String>, kind: String) -> Element {
         }
     };
     rsx! {
-        span { class: "dag-header-list", "data-testid": "limited-items-list",
-            for (index, item) in shown.iter().enumerate() {
-                a { href: href(item), "{item}" }
-                if index + 1 < shown.len() || (!rest.is_empty() && index + 1 == shown.len()) {
-                    span { class: "dag-header-list__separator", ", " }
-                }
+        div { class: "dag-header-list", "data-testid": "limited-items-list",
+            if kind == "tag" {
+                {tag_icon()}
             }
-            if rest.len() == 1 {
-                a { href: href(&rest[0]), "{rest[0]}" }
-            } else if !rest.is_empty() {
-                details { class: "dag-header-list__more",
-                    summary { "+{rest.len()}" }
-                    div { class: "dag-header-list__popup",
-                        for item in rest {
-                            a { href: href(&item), "{item}" }
+            div { class: "dag-header-list__items",
+                for (index, item) in shown.iter().enumerate() {
+                    a { href: href(item), "{item}" }
+                    if index + 1 < shown.len() || (!rest.is_empty() && index + 1 == shown.len()) {
+                        span { class: "dag-header-list__separator", ", " }
+                    }
+                }
+                if rest.len() == 1 {
+                    a { href: href(&rest[0]), "{rest[0]}" }
+                } else if !rest.is_empty() {
+                    details { class: "dag-header-list__more",
+                        summary { "+{rest.len()}" }
+                        div { class: "dag-header-list__popup",
+                            for item in rest {
+                                a { href: href(&item), "{item}" }
+                            }
                         }
                     }
                 }
@@ -469,6 +476,25 @@ fn LimitedList(items: Vec<String>, kind: String) -> Element {
 struct HeaderVersion {
     version_number: i32,
     created_at: Option<String>,
+}
+
+fn tag_icon() -> Element {
+    rsx! {
+        svg {
+            stroke: "currentColor",
+            fill: "none",
+            stroke_width: "2",
+            view_box: "0 0 24 24",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            height: "1em",
+            width: "1em",
+            xmlns: "http://www.w3.org/2000/svg",
+            "data-testid": "dag-tag",
+            path { d: "M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" }
+            line { x1: "7", y1: "7", x2: "7.01", y2: "7" }
+        }
+    }
 }
 
 fn latest_version(dag: Option<&DagDetails>) -> Option<HeaderVersion> {
