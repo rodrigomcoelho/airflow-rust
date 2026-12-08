@@ -757,6 +757,29 @@ pub async fn task_instance(
     row_to_ti(pool, &row).await.map(Some)
 }
 
+/// The task ids of a task group in the Dag's latest serialized version.
+///
+/// `QueryTaskInstanceTaskGroupFilter.to_orm` expands a `task_group_id` the same way; the list
+/// reader takes the ids because its SQL lives in `airflow-api-core`.
+pub async fn task_group_task_ids(
+    dag_id: &str,
+    group_id: &str,
+) -> Result<Option<Vec<String>>, ApiError> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
+    let Some(serialized) = crate::task_instance_patch::latest_dag(pool, dag_id)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))?
+    else {
+        return Err(ApiError::NotFound(format!("Dag {dag_id} not found")));
+    };
+    Ok(crate::task_instance_patch::group_task_ids(
+        &serialized,
+        group_id,
+    ))
+}
+
 pub async fn task_instances_for(
     dag_id: &str,
     run_id: &str,
