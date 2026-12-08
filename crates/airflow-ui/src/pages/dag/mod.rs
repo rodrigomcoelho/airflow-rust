@@ -115,6 +115,7 @@ pub(crate) fn DagPage(
         .as_ref()
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
+    let mut show_backfill_modal = use_signal(|| false);
     let fallback_page_size = config
         .data
         .as_ref()
@@ -190,10 +191,17 @@ pub(crate) fn DagPage(
             }
         }
         if let (DagTab::Backfills, Some(backfill_id)) = (tab, selected_backfill) {
-            BackfillDagRunsModal {
-                dag_id: dag_id.clone(),
-                backfill_id,
-                page_size: fallback_page_size,
+            // The placeholder keeps the SSR tree empty and matches hydration; the dialog mounts
+            // after the mount event, so its portal content never has to be hydrated.
+            div {
+                onmounted: move |_| show_backfill_modal.set(true),
+                if show_backfill_modal() {
+                    BackfillDagRunsModal {
+                        dag_id: dag_id.clone(),
+                        backfill_id,
+                        page_size: fallback_page_size,
+                    }
+                }
             }
         }
     }

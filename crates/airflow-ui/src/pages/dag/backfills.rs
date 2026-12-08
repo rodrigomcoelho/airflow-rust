@@ -15,7 +15,7 @@ use airflow_ui_api::dto::backfills::{
 use airflow_ui_api::{QueryKey, QueryParams, Sort, TableState};
 use airflow_ui_kit::filters::{FilterValue, FilterValues, apply_filter_values, read_filter_values};
 use airflow_ui_kit::{
-    ApiError, Badge, BadgeVariant, DataTable, DataTableColumn, DataTableRow,
+    ApiError, Badge, BadgeVariant, DataTable, DataTableColumn, DataTableRow, Dialog, DialogSize,
     DurationCell, FilterConfig, FilterIcon, FilterOption, Palette, StateBadge, TableLabels, Time,
     parse_datetime,
 };
@@ -380,30 +380,20 @@ pub(crate) fn BackfillDagRunsModal(
     let close_label = shell.t("components", "close");
 
     rsx! {
-        // The same markup the kit `Dialog` renders, written here so SSR and hydration agree: the
-        // primitives dialog only mounts its content from an effect, which the hydrator cannot
-        // reconcile on a route that opens with the dialog.
-        div { class: "airflow-dialog-overlay", "data-state": "open",
-            div {
-                class: "airflow-dialog airflow-dialog--cover",
-                role: "dialog",
-                aria_modal: "true",
-                aria_label: title.clone(),
-                div { class: "airflow-dialog-header",
-                    h2 { class: "airflow-dialog-title", "{title}" }
-                    button {
-                        r#type: "button",
-                        class: "airflow-dialog-close",
-                        aria_label: close_label.clone(),
-                        onclick: move |_| on_close.call(()),
-                        {close_icon()}
-                    }
+        Dialog {
+            open: true,
+            title: title.clone(),
+            size: DialogSize::Cover,
+            close_label: close_label.clone(),
+            on_open_change: move |value: bool| {
+                if !value {
+                    on_close.call(());
                 }
-                div { class: "airflow-dialog-body",
-                    if let Some(error) = error {
-                        airflow_ui_kit::ErrorAlert { error: Some(error) }
-                    }
-                    DataTable {
+            },
+            if let Some(error) = error {
+                airflow_ui_kit::ErrorAlert { error: Some(error) }
+            }
+            DataTable {
                 columns: modal_columns(&shell, is_partitioned),
                 rows,
                 model_name: shell.t_args(
@@ -423,10 +413,8 @@ pub(crate) fn BackfillDagRunsModal(
                 on_state_change: move |next| table.set(next),
                 total: (!is_loading).then_some(total),
                 is_loading,
-                        no_rows_message: rsx! { "{no_rows}" },
-                        labels: TableLabels::default(),
-                    }
-                }
+                no_rows_message: rsx! { "{no_rows}" },
+                labels: TableLabels::default(),
             }
         }
     }
@@ -772,23 +760,6 @@ fn order_by(table: &TableState) -> String {
     }
 }
 
-fn close_icon() -> Element {
-    rsx! {
-        svg {
-            class: "airflow-icon",
-            "aria-hidden": "true",
-            "focusable": "false",
-            width: "1em",
-            height: "1em",
-            view_box: "0 0 24 24",
-            fill: "none",
-            stroke: "currentColor",
-            stroke_width: "2",
-            stroke_linecap: "round",
-            path { d: "M18 6 6 18M6 6l12 12" }
-        }
-    }
-}
 
 fn pause_icon() -> Element {
     rsx! {
