@@ -53,6 +53,7 @@ units![
     run,
     runs,
     settings,
+    task_instance,
     variables,
 ];
 

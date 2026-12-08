@@ -126,6 +126,7 @@ async fn history_from_row(
         queue: row.try_get("queue")?,
         priority_weight: row.try_get("priority_weight")?,
         operator: row.try_get("operator")?,
+        // The history datamodel exposes the custom name only, with no operator fallback.
         operator_name: row.try_get("operator_name")?,
         queued_when: isoformat_z(row.try_get("queued_dttm")?),
         scheduled_when: isoformat_z(row.try_get("scheduled_dttm")?),

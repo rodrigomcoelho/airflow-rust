@@ -1,0 +1,420 @@
+//! RT-13/RT-15: the task-instance page family.
+//!
+//! Ports `pages/TaskInstance/{TaskInstance,Header,Details}.tsx` (Apache Airflow 3.4.0): the
+//! `DetailsLayout` shell with the task-instance header card and the tab strip (RT-13), plus the
+//! Details tab (RT-15).
+//!
+//! The other tabs of the family (`logs` RT-14, `xcom` RT-16, `task-state-store` RT-17,
+//! `rendered_templates`/`asset_events`/`required_actions` RT-18, `events`, `code`,
+//! `task_instances`) keep the React SPA: ownership names only the exact shell shapes below, so an
+//! unported tab still falls back on a full page load. The tab strip uses native anchors for the
+//! same reason, exactly like the Dag shell.
+//!
+//! Named stand-ins, owned by later units:
+//! - the default route renders the shell and header; its Logs content arrives with RT-14;
+//! - `?try_number` is read and written here but the URL contract (FND-19) still owns the full
+//!   query-key set, and `region_id`/`region_index` (mapped/loop coordinates) are not modelled;
+//! - loop iterations, team and plugin actions are not surfaced (no native capability yet).
+
+mod details;
+mod header;
+
+use dioxus::document::Title;
+use dioxus::prelude::*;
+
+use airflow_ui_i18n::TranslateArgs;
+
+use crate::Route;
+use crate::data::config::use_config;
+use crate::data::error::QueryError;
+use crate::data::hooks::{QueryOptions, use_query};
+use crate::data::server_fns::task_instance as server;
+use crate::detail::DetailsLayout;
+use crate::detail::model::NavTab;
+use crate::shell::use_shell;
+
+use details::TaskInstanceDetailsTab;
+use header::TaskInstanceHeader;
+
+const TASK_INSTANCE_CSS: &str = include_str!("task_instance.css");
+
+/// The shell and the Details tab are the ported shapes; every other tab of the family keeps
+/// falling back to React. The index route is the shell, whose Logs content arrives with RT-14.
+pub(crate) const OWNED_PREFIXES: &[&str] = &[];
+pub(crate) const OWNED_ROUTES: &[&str] = &[
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/details",
+];
+
+pub(crate) fn page(route: &Route) -> Option<Element> {
+    match route {
+        Route::TaskInstanceDefault {
+            dag_id,
+            run_id,
+            task_id,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                tab: TaskInstanceTab::Default,
+            }
+        }),
+        Route::TaskInstanceDetails {
+            dag_id,
+            run_id,
+            task_id,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                tab: TaskInstanceTab::Details,
+            }
+        }),
+        _ => None,
+    }
+}
+
+/// Which tab of the family a route renders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TaskInstanceTab {
+    /// The index route, whose content is the Logs tab (RT-14).
+    Default,
+    Details,
+}
+
+impl TaskInstanceTab {
+    /// The tab's URL, which is also the path the tab strip marks active.
+    pub(crate) fn path(self, dag_id: &str, run_id: &str, task_id: &str) -> String {
+        let base = task_instance_path(dag_id, run_id, task_id);
+        match self {
+            Self::Default => base,
+            Self::Details => format!("{base}/details"),
+        }
+    }
+}
+
+fn task_instance_path(dag_id: &str, run_id: &str, task_id: &str) -> String {
+    format!("/dags/{dag_id}/runs/{run_id}/tasks/{task_id}")
+}
+
+/// The task-instance page: header, tabs and the selected tab's content.
+#[component]
+fn TaskInstancePage(dag_id: String, run_id: String, task_id: String, tab: TaskInstanceTab) -> Element {
+    let shell = use_shell();
+    let config = use_config()?;
+    let instance_name = config
+        .data
+        .as_ref()
+        .map(|config| config.instance_name.clone())
+        .unwrap_or_else(|| "Airflow".to_string());
+    let map_index = -1i64;
+
+    let instance_query = use_query(
+        server::task_instance_key(&dag_id, &run_id, &task_id, map_index),
+        {
+            let dag_id = dag_id.clone();
+            let run_id = run_id.clone();
+            let task_id = task_id.clone();
+            move || {
+                let dag_id = dag_id.clone();
+                let run_id = run_id.clone();
+                let task_id = task_id.clone();
+                async move {
+                    server::task_instance(dag_id, run_id, task_id, map_index)
+                        .await
+                        .map_err(QueryError::from_server_fn)
+                }
+            }
+        },
+        QueryOptions::default(),
+    )?;
+    let task_instance = instance_query.data.clone();
+
+    let hitl_query = use_query(
+        server::hitl_key(&dag_id, &run_id, &task_id),
+        {
+            let dag_id = dag_id.clone();
+            let run_id = run_id.clone();
+            let task_id = task_id.clone();
+            move || {
+                let dag_id = dag_id.clone();
+                let run_id = run_id.clone();
+                let task_id = task_id.clone();
+                async move {
+                    server::task_instance_hitl(dag_id, run_id, task_id)
+                        .await
+                        .map_err(QueryError::from_server_fn)
+                }
+            }
+        },
+        QueryOptions::default(),
+    )?;
+
+    let title = format!("{task_id} - {instance_name}");
+    let tabs = visible_tabs(
+        &shell,
+        task_instance_tabs(&shell, &dag_id, &run_id, &task_id),
+        hitl_query.data.as_ref(),
+    );
+    let current_path = tab.path(&dag_id, &run_id, &task_id);
+    let header = match (&task_instance, instance_query.is_loading()) {
+        (Some(instance), _) => Some(rsx! { TaskInstanceHeader { task_instance: instance.clone() } }),
+        (None, true) => None,
+        (None, false) => {
+            let model = shell.t("common", "taskInstance_one");
+            Some(rsx! {
+                h1 { class: "ti-missing",
+                    {
+                        shell.t_args(
+                            "common",
+                            "noItemsFound",
+                            &TranslateArgs::new().var("modelName", model.as_str()),
+                        )
+                    }
+                }
+            })
+        }
+    };
+    let content = match (tab, &task_instance) {
+        (TaskInstanceTab::Default, _) => rsx! {},
+        (TaskInstanceTab::Details, Some(instance)) => rsx! {
+            TaskInstanceDetailsTab {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index,
+                path: current_path.clone(),
+                task_instance: instance.clone(),
+            }
+        },
+        (TaskInstanceTab::Details, None) => rsx! {},
+    };
+
+    rsx! {
+        Title { "{title}" }
+        style { dangerous_inner_html: TASK_INSTANCE_CSS }
+        super::runs::PageToasterProvider {
+            DetailsLayout {
+                dag_id: dag_id.clone(),
+                run_id: Some(run_id.clone()),
+                task_id: Some(task_id.clone()),
+                map_index: map_index.to_string(),
+                tabs,
+                current_path,
+                plugin_destination: "task_instance".to_string(),
+                header,
+                {content}
+            }
+        }
+    }
+}
+
+/// `(label key, segment)` pairs of every standard tab, in upstream order (`TaskInstance.tsx:70-80`).
+const TAB_SEGMENTS: [(&str, &str); 9] = [
+    ("tabs.logs", ""),
+    ("tabs.requiredActions", "required_actions"),
+    ("tabs.renderedTemplates", "rendered_templates"),
+    ("tabs.xcom", "xcom"),
+    ("tabs.taskStateStore", "task-state-store"),
+    ("tabs.assetEvents", "asset_events"),
+    ("tabs.auditLog", "events"),
+    ("tabs.code", "code"),
+    ("tabs.details", "details"),
+];
+
+/// The tab list of `TaskInstance.tsx:70-80`: every standard tab in upstream order. The mapped
+/// instance tab is inserted by RT-19.
+fn task_instance_tabs(
+    shell: &crate::shell::ShellContext,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+) -> Vec<NavTab> {
+    let base = task_instance_path(dag_id, run_id, task_id);
+    TAB_SEGMENTS
+        .iter()
+        .map(|(key, segment)| {
+            let href = if segment.is_empty() {
+                base.clone()
+            } else {
+                format!("{base}/{segment}")
+            };
+            let tab = NavTab::new(shell.t("dag", key), href);
+            // The Logs tab points at the index route; it stays reachable at `/logs` too because a
+            // later user-setting can make another tab the default.
+            if segment.is_empty() {
+                tab.matching(["logs"])
+            } else {
+                tab
+            }
+        })
+        .collect()
+}
+
+/// `useRequiredActionTabs`: the Required Actions tab only exists when the instance has a HITL
+/// detail, and its label carries the pending count.
+fn visible_tabs(
+    shell: &crate::shell::ShellContext,
+    mut tabs: Vec<NavTab>,
+    hitl: Option<&server::TaskHitl>,
+) -> Vec<NavTab> {
+    let has_data = hitl.is_some_and(|hitl| hitl.total_entries > 0);
+    if !has_data {
+        tabs.retain(|tab| !tab.href.ends_with("/required_actions"));
+        return tabs;
+    }
+    let pending = hitl.map(|hitl| hitl.pending_actions).unwrap_or(0);
+    if pending > 0
+        && let Some(tab) = tabs
+            .iter_mut()
+            .find(|tab| tab.href.ends_with("/required_actions"))
+    {
+        tab.label = shell.t_args(
+            "hitl",
+            "requiredActionCount",
+            &TranslateArgs::new().count(pending as f64),
+        );
+    }
+    tabs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_owned_tab_has_its_route() {
+        assert_eq!(
+            TaskInstanceTab::Default.path("etl", "run", "extract"),
+            "/dags/etl/runs/run/tasks/extract"
+        );
+        assert_eq!(
+            TaskInstanceTab::Details.path("etl", "run", "extract"),
+            "/dags/etl/runs/run/tasks/extract/details"
+        );
+    }
+
+    #[test]
+    fn only_the_shell_and_details_shapes_are_owned() {
+        for path in [
+            "/dags/etl/runs/run/tasks/extract",
+            "/dags/etl/runs/run/tasks/extract/details",
+        ] {
+            assert!(crate::route_ownership::owned(path), "{path}");
+        }
+        for path in [
+            "/dags/etl/runs/run/tasks/extract/logs",
+            "/dags/etl/runs/run/tasks/extract/xcom",
+            "/dags/etl/runs/run/tasks/extract/task-state-store",
+            "/dags/etl/runs/run/tasks/extract/required_actions",
+            "/dags/etl/runs/run/tasks/extract/rendered_templates",
+            "/dags/etl/runs/run/tasks/extract/asset_events",
+            "/dags/etl/runs/run/tasks/extract/events",
+            "/dags/etl/runs/run/tasks/extract/code",
+        ] {
+            assert!(!crate::route_ownership::owned(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_tab_strip_follows_the_upstream_order() {
+        let segments: Vec<&str> = TAB_SEGMENTS.iter().map(|(_, segment)| *segment).collect();
+        assert_eq!(
+            segments,
+            [
+                "",
+                "required_actions",
+                "rendered_templates",
+                "xcom",
+                "task-state-store",
+                "asset_events",
+                "events",
+                "code",
+                "details",
+            ]
+        );
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use crate::server::{router, test_ssr::get};
+    use dioxus::server::axum::body::Body;
+    use dioxus::server::axum::http::{Method, Request, StatusCode};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn ssr_renders_the_task_instance_shell_with_the_tab_strip() {
+        for path in [
+            "/dags/canary/runs/scheduled__1/tasks/extract",
+            "/dags/canary/runs/scheduled__1/tasks/extract/details",
+        ] {
+            let (status, content_type, body) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(
+                content_type.starts_with("text/html"),
+                "{path}: {content_type}"
+            );
+            assert!(
+                body.contains(r#"data-testid="main-panel""#),
+                "{path}: {body}"
+            );
+            assert!(
+                body.contains(r#"href="/dags/canary/runs/scheduled__1/tasks/extract/details""#),
+                "{path} tab strip: {body}"
+            );
+            assert!(
+                body.contains(r#"data-testid="details-panel""#),
+                "{path} tabs: {body}"
+            );
+            // Without a token every data server function answers 401; the shell still renders.
+            assert!(body.contains("401"), "{path}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_details_route_reaches_its_server_functions() {
+        // A path-parameter server function must reach the handler (401 without a token), never
+        // fail path extraction: the front door's `is_server_fn` matcher and the macro's extractor
+        // have to agree on the route shape.
+        for uri in [
+            "/ui/api/task_instance/canary/scheduled__1/extract?map_index=-1",
+            "/ui/api/task_instance/canary/scheduled__1/extract/tries?map_index=-1",
+            "/ui/api/task_instance/canary/scheduled__1/extract/try/1?map_index=-1",
+            "/ui/api/task_instance/canary/scheduled__1/extract/dependencies?map_index=-1",
+            "/ui/api/task_instance/canary/scheduled__1/extract/links?try_number=1&map_index=-1",
+        ] {
+            let response = router()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .expect("server function");
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+            let bytes = dioxus::server::axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .expect("body");
+            let body = String::from_utf8_lossy(&bytes);
+            assert!(!body.contains("Wrong number of path arguments"), "{uri}: {body}");
+            assert!(!body.contains("cannot deserialize primitive"), "{uri}: {body}");
+        }
+    }
+
+    #[test]
+    fn the_task_instance_reads_are_registered() {
+        for path in [
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/tries",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/try/{try_number}",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/dependencies",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/links",
+        ] {
+            assert!(crate::server::is_server_fn(&Method::GET, path), "{path}");
+        }
+    }
+}

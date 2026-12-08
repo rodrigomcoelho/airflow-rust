@@ -20,6 +20,7 @@ mod task_instances;
 
 use dioxus::prelude::*;
 
+pub(crate) use actions::{ClearTaskInstanceButton, MarkTaskInstanceButton, PageToasterProvider};
 pub(crate) use dag_runs::DagRunsPage;
 pub(crate) use task_instances::{TaskInstancesPage, TaskInstancesTable};
 
