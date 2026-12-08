@@ -225,23 +225,22 @@ fn CrumbStack(
     }
 }
 
-/// `BsChevronExpand` (react-icons 5.7.0): two opposing chevrons.
+/// `BsChevronExpand` (react-icons/bs): two opposing filled chevrons.
 fn chevron_expand() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
             "aria-hidden": "true",
             "focusable": "false",
-            width: "12",
-            height: "12",
+            width: "16",
+            height: "16",
             view_box: "0 0 16 16",
-            fill: "none",
-            stroke: "currentColor",
-            stroke_width: "1.5",
-            stroke_linecap: "round",
-            stroke_linejoin: "round",
-            path { d: "M4 6l4-4 4 4" }
-            path { d: "M4 10l4 4 4-4" }
+            fill: "currentColor",
+            stroke_width: "0",
+            path {
+                fill_rule: "evenodd",
+                d: "M3.646 9.146a.5.5 0 0 1 .708 0L8 12.793l3.646-3.647a.5.5 0 0 1 .708.708l-4 4a.5.5 0 0 1-.708 0l-4-4a.5.5 0 0 1 0-.708m0-2.292a.5.5 0 0 0 .708 0L8 3.207l3.646 3.647a.5.5 0 0 0 .708-.708l-4-4a.5.5 0 0 0-.708 0l-4 4a.5.5 0 0 0 0 .708"
+            }
         }
     }
 }
