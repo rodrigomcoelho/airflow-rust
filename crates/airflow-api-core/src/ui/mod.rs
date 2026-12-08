@@ -9,5 +9,6 @@ pub mod deadlines;
 pub mod detail;
 pub mod events;
 pub mod grid;
+pub mod run;
 pub mod runs;
 pub mod structure;

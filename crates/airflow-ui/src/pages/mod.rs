@@ -47,6 +47,7 @@ units![
     dags,
     dashboard,
     pools,
+    run,
     runs,
     variables,
 ];
