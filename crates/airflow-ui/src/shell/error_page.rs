@@ -48,7 +48,7 @@ pub fn ErrorPage(#[props(default)] error: RouteError) -> Element {
             div { class: "airflow-error-card",
                 {airflow_pin(50)}
                 div { class: "airflow-error-copy",
-                    h1 { class: "airflow-error-title", "{heading}" }
+                    h2 { class: "airflow-error-title", "{heading}" }
                     p { class: "airflow-error-message", "{message}" }
                 }
                 div { class: "airflow-error-actions",

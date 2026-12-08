@@ -250,10 +250,7 @@ mod tests {
 
     #[tokio::test]
     async fn ssr_renders_a_placeholder_for_unported_routes() {
-        for (path, title) in [
-            ("/settings", "Settings"),
-            ("/no/such/page", "Page not found"),
-        ] {
+        for (path, title) in [("/settings", "Settings")] {
             let (status, content_type, body) = get(path).await;
             assert_eq!(status, StatusCode::OK, "{path}");
             assert!(

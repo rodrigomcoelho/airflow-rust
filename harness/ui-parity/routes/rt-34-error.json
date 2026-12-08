@@ -1,0 +1,16 @@
+[
+  {
+    "id": "RT-34-pools-unknown",
+    "path": "/pools/no-such-page",
+    "ready": "h2",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-34-configs-unknown",
+    "path": "/configs/no-such-page",
+    "ready": "h2",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]
