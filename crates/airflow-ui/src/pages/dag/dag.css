@@ -52,12 +52,6 @@
   line-height: 1;
 }
 
-.dag-header-card__status {
-  display: inline-flex;
-  align-items: center;
-  text-decoration: none;
-}
-
 .dag-header-card__title {
   margin: var(--chakra-spacing-1) 0 0;
   font-size: var(--chakra-font-sizes-md);
@@ -142,28 +136,26 @@
   font-size: var(--chakra-font-sizes-sm);
 }
 
+/* `Schedule.tsx` is an inline Text: the icon and summary flow on one line with a space. */
 .dag-header-stat__schedule {
-  display: block;
-  margin: 0;
+  display: inline;
 }
 
 .dag-header-stat__run {
-  text-decoration: none;
-  color: inherit;
-}
-
-.dag-header-stat__run-time {
   display: inline-flex;
   align-items: center;
-  gap: var(--chakra-spacing-2);
+  gap: var(--chakra-spacing-1);
+  text-decoration: none;
+  color: inherit;
 }
 
 .dag-header-stat__icon {
   display: inline;
 }
 
+/* `LimitedItemsList` keeps the items in one inline box, so they flow as text. */
 .dag-header-list {
-  display: block;
+  display: inline;
 }
 
 .dag-header-list a {
