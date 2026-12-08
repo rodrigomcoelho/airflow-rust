@@ -58,6 +58,11 @@
   text-align: start;
 }
 
+/* The reference Time inherits `start`; our detail panel centres a couple of them. */
+[data-testid="time-display"] {
+  text-align: start;
+}
+
 .dag-backfills .backfills-muted {
   color: var(--chakra-colors-fg-muted);
 }
