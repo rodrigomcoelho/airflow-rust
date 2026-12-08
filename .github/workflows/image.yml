@@ -126,13 +126,15 @@ jobs:
     env:
       CARGO_TARGET_DIR: target/ci-ui
       DX_HOME: /home/runner/.dx
-      DX_VERSION: "0.7.11"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install the Rust toolchain and dx
         run: |
           set -euo pipefail
+          # The Dockerfile's `ui` stage pins the dx CLI; read it there so the two never drift.
+          DX_VERSION=$(sed -n 's/^ARG DX_VERSION=//p' Dockerfile)
+          [ -n "$DX_VERSION" ] || { echo "::error::cannot read DX_VERSION from the Dockerfile"; exit 1; }
           rustup toolchain install 1.99.0 --profile minimal --target wasm32-unknown-unknown
           rustup default 1.99.0
           base="https://github.com/DioxusLabs/dioxus/releases/download/v${DX_VERSION}/dx-x86_64-unknown-linux-gnu"
@@ -188,6 +190,10 @@ jobs:
     # The Dockerfile's `chef` image: rust 1.99 on bookworm, like the runtime image's glibc.
     container: lukemathwalker/cargo-chef:0.1.78-rust-1.99-bookworm@sha256:022ee6109960abe8e3e34588f5ce1ba03d5005b03a489f7534dba9bc0c1fae76
     timeout-minutes: 60
+    # The container's default shell is dash, which has no `pipefail`.
+    defaults:
+      run:
+        shell: bash
     env:
       CARGO_TARGET_DIR: target/ci-server
     steps:
