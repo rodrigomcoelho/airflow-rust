@@ -40,6 +40,7 @@ macro_rules! units {
 #[rustfmt::skip]
 units![
     admin_readonly,
+    asset,
     assets,
     browse,
     bundles,

@@ -89,8 +89,8 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   border: 1px solid var(--chakra-colors-border);
   border-radius: var(--chakra-radii-md);
   background: var(--chakra-colors-bg);
@@ -148,19 +148,24 @@
 .dag-header-stat__run {
   display: inline-flex;
   align-items: center;
-  gap: var(--chakra-spacing-2);
   text-decoration: none;
   color: inherit;
 }
 
-/* `DagRunInfo` renders `<Time mr={2} showTooltip={false}>` for the next run. */
-.dag-header-stat__next-run {
-  display: inline-block;
-  margin-inline-end: var(--chakra-spacing-2);
+/* `DagRunInfo.tsx` is a block Box: the time and badge keep their inline baselines. */
+.dag-header-stat__run-info {
+  display: block;
 }
 
+.dag-header-stat__time {
+  margin-right: var(--chakra-spacing-2);
+}
+
+/* `Schedule.tsx` renders an FiCalendar at 1em of the 14 px value text. */
 .dag-header-stat__icon {
   display: inline;
+  width: 14px;
+  height: 14px;
 }
 
 /* `LimitedItemsList`: `HStack align=center gap=1` with an optional icon and an inline `Box`. */
@@ -679,5 +684,4 @@
  * the button on the page surface with the palette's muted ring (danger for delete). */
 .dag-header-card__action {
   background-color: var(--chakra-colors-bg);
-  border-color: var(--cp-muted);
 }

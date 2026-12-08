@@ -7,6 +7,7 @@ pub mod bundles;
 pub mod dags;
 pub mod dashboard;
 pub mod deadlines;
+pub mod dependencies;
 pub mod detail;
 pub mod events;
 pub mod grid;

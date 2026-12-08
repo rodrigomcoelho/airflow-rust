@@ -342,6 +342,8 @@ a.detail-crumb__naming:hover,
 .detail-split {
   display: flex;
   flex: 1;
+  /* The reference reserves one unit for the resize handle between the two panels. */
+  column-gap: 4px;
   min-height: 0;
   min-width: 0;
   position: relative;
@@ -355,15 +357,8 @@ a.detail-crumb__naming:hover,
   overflow: visible;
 }
 
-/* DetailsPanel.tsx: the panel card lives in a scroll box and leaves 12 px at the bottom. */
-.detail-split__main-scroll {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-}
-
-.detail-split__main-scroll > .detail-panel {
+/* The reference grid panel keeps 12 px of its height free at the bottom, not as a top inset. */
+.detail-split__main > .detail-panel {
   height: calc(100% - 12px);
 }
 
@@ -458,10 +453,9 @@ a.detail-crumb__naming:hover,
 
 /* DetailsLayout.tsx: `ProgressBar size="xs"` is a 6 px track with a half-width range. */
 .detail-progress {
+  /* Chakra `Progress size="xs"`: the 0.375 rem track keeps 6 px of layout while hidden. */
   height: 6px;
-  border-radius: 2px;
-  background: var(--chakra-colors-bg-subtle);
-  overflow: hidden;
+  background: var(--chakra-colors-brand-solid);
   transition: visibility 0.2s ease;
 }
 
