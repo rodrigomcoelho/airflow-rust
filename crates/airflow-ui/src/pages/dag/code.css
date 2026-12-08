@@ -646,10 +646,3 @@
   font-family: var(--chakra-fonts-mono);
   font-size: var(--chakra-font-sizes-sm);
 }
-
-/* The reference details column fills the scroll box, so its tab outlet flexes inside it; the port's
- * shared inner is content-sized, which leaves the code editor to lay out by its own line count.
- * shortcut: shared detail-shell fix, drop when .detail-split__details-inner gets height: 100%. */
-.detail-split__details-inner {
-  height: 100%;
-}
