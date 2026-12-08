@@ -17,6 +17,7 @@ use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::Tooltip;
 
 use crate::data::{MutationOptions, QueryError, server_fns, use_mutation};
+use crate::plugins::PluginCatalog;
 use crate::shell::context::use_shell;
 use crate::shell::icons::{
     airflow_pin, dag_icon, fi_book_open, fi_check, fi_chevron_left, fi_chevron_right, fi_clock,
@@ -27,8 +28,9 @@ use crate::shell::modals::{
     GeneratedToken, LanguageModal, LogoutModal, TimezoneModal, TokenGenerationModal, TokenKind,
 };
 use crate::shell::model::{
-    MAX_VISIBLE_TEAMS, NavItem, NavLink, PluginGroups, SecurityItem, THEME_OPTIONS, admin_links,
-    browse_links, docs_links, group_plugin_items, is_active, security_items,
+    EXISTING_CATEGORIES, MAX_VISIBLE_TEAMS, NavItem, NavLink, PluginGroups, SecurityItem,
+    THEME_OPTIONS, admin_links, browse_links, docs_links, group_plugin_items, is_active,
+    item_category, plugin_nav_items, security_items,
 };
 use crate::shell::preferences::{ColorMode, ThemePreference, timezone_offset, timezone_tooltip};
 
@@ -53,8 +55,36 @@ pub fn Nav(current_path: String) -> Element {
         i18n.inner(),
     );
 
-    let mut plugin_items = data.nav_items.clone();
-    if data.has_legacy_views {
+    // `Nav.tsx:103-140`: the plugin list arrives on the client, like upstream's query.
+    let catalog = try_consume_context::<PluginCatalog>()
+        .map(|catalog| catalog.plugins())
+        .unwrap_or_default();
+    let mut nav_items = data.nav_items.clone();
+    nav_items.extend(plugin_nav_items(&catalog));
+    let has_legacy_views = data.has_legacy_views
+        || catalog
+            .iter()
+            .any(|plugin| plugin.has_named_appbuilder_view());
+    let in_category = |category: &str| -> Vec<NavItem> {
+        nav_items
+            .iter()
+            .filter(|item| item_category(item).as_deref() == Some(category))
+            .cloned()
+            .collect()
+    };
+    let browse_plugins = in_category("browse");
+    let admin_plugins = in_category("admin");
+    let docs_plugins = in_category("docs");
+    let user_plugins = in_category("user");
+    let mut plugin_items: Vec<NavItem> = nav_items
+        .iter()
+        .filter(|item| {
+            !item_category(item)
+                .is_some_and(|category| EXISTING_CATEGORIES.contains(&category.as_str()))
+        })
+        .cloned()
+        .collect();
+    if has_legacy_views {
         plugin_items.push(NavItem {
             name: shell.t("common", "nav.legacyFabViews"),
             href: Some("/pluginsv2".to_string()),
@@ -63,10 +93,6 @@ pub fn Nav(current_path: String) -> Element {
         });
     }
     let plugins = group_plugin_items(&plugin_items);
-    let browse_plugins = data.nav_items_in("browse");
-    let admin_plugins = data.nav_items_in("admin");
-    let docs_plugins = data.nav_items_in("docs");
-    let user_plugins = data.nav_items_in("user");
 
     let dark = shell.color_mode() == ColorMode::Dark;
     let timezone = shell.timezone();

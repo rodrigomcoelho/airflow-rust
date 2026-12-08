@@ -89,6 +89,8 @@ fn fixture_clock() -> Option<chrono::DateTime<chrono::Utc>> {
 fn shell_base() -> ShellData {
     ShellData {
         clock: fixture_clock(),
+        // `useVersionServiceGetVersion` in `Nav.tsx:96`; `/api/v2/version` needs no login.
+        version: Some(airflow_version::version_info().version.to_string()),
         ..ShellData::default()
     }
 }
