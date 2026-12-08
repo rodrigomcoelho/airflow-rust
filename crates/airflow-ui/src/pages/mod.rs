@@ -42,6 +42,7 @@ units![
     admin_readonly,
     assets,
     browse,
+    bundles,
     connections,
     dag,
     dags,
@@ -51,6 +52,7 @@ units![
     required_actions,
     run,
     runs,
+    settings,
     variables,
 ];
 
