@@ -1,0 +1,114 @@
+/*
+ * RT-31 page recipes: the global required-actions list and its review drawer.
+ *
+ * TODO(FND-05): the shell reset does not own Chakra's full preflight yet. These are the same
+ * stand-ins the Pools and read-only admin pages carry until it does.
+ */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
+/* `HStack justifyContent="space-between"` on the state cell. */
+.required-actions-page .required-actions-state-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+}
+
+/* Chakra `Link` (plain variant): an inline-flex box, which is what gives `TruncatedText` its
+ * 200 px minimum instead of stretching over the cell. */
+.required-actions-page a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1\.5);
+  color: var(--chakra-colors-fg-info);
+  text-decoration: none;
+  cursor: pointer;
+  outline: none;
+}
+
+.required-actions-page a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.required-actions-page .required-actions-strong-link {
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+/* `HITLReviewDetailSummary`: a two-column table with a 30% label column. */
+.required-actions-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-4);
+}
+
+.required-actions-summary {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.required-actions-summary td {
+  padding-block: var(--chakra-spacing-2);
+  padding-inline-end: var(--chakra-spacing-4);
+  vertical-align: top;
+}
+
+.required-actions-summary-label {
+  width: 30%;
+}
+
+.required-actions-received {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.required-actions-form {
+  margin-block: var(--chakra-spacing-4);
+  overflow: visible;
+}
+
+.required-actions-response-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--chakra-spacing-2);
+  margin-top: var(--chakra-spacing-4);
+}
+
+.required-actions-spacer {
+  flex: 1 1 auto;
+}

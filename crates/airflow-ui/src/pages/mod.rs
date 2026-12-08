@@ -47,6 +47,7 @@ units![
     dags,
     dashboard,
     pools,
+    required_actions,
     runs,
     variables,
 ];
