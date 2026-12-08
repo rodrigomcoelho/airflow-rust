@@ -1,0 +1,18 @@
+[
+  {
+    "id": "RT-10-code",
+    "path": "/dags/ui_parity_healthy/code",
+    "ready": "[data-testid=\"dag-run-select\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": [".airflow-code", ".monaco-editor"],
+    "skipText": true
+  },
+  {
+    "id": "RT-10-versions",
+    "path": "/dags/ui_parity_healthy/versions?base_version_number=1&target_version_number=1",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]
