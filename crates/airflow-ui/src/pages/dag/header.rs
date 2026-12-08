@@ -166,7 +166,7 @@ pub(crate) fn DagHeader(
                                     Time {
                                         datetime: latest.run_after.clone(),
                                         timezone: timezone.clone(),
-                                        attributes: vec![Attribute::new("class", "dag-header-stat__time", None, false)],
+                                        attributes: vec![Attribute::new("style", "margin-inline-end: 8px", None, false)],
                                     }
                                     StateBadge {
                                         state: latest.state.as_deref().and_then(TaskState::from_api),
