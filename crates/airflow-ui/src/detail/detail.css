@@ -137,6 +137,17 @@ a.detail-crumb__naming:hover,
 .detail-crumb__value--current { font-weight: inherit; }
 .detail-crumb__state--pending { visibility: hidden; }
 
+/* The current (last, non-link) level is the plain group box: `padding: 6 12 6 22` with no
+ * border, and its value row tightens to `gap: 1`. */
+.detail-crumb--last span.detail-crumb__naming {
+  padding: 6px 12px 6px 22px;
+  border-width: 0;
+}
+
+.detail-crumb--last span.detail-crumb__naming .detail-crumb__value-row {
+  gap: var(--chakra-spacing-1);
+}
+
 .detail-crumb__divider {
   align-self: stretch;
   width: 1px;
