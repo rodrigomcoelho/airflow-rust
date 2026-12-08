@@ -54,8 +54,7 @@
   align-items: stretch;
   gap: 0;
   width: fit-content;
-  /* The reference bar fills the space the header leaves it; the last crumb clips at the bar. */
-  max-width: calc(100% + 12px);
+  max-width: 100%;
   overflow: hidden;
   border-radius: var(--chakra-radii-md);
 }
@@ -181,11 +180,6 @@ a.detail-crumb__naming:hover,
   position: relative;
   inset: 0;
   cursor: pointer;
-}
-
-.detail-crumb--last .detail-crumb__naming {
-  padding-inline-start: 21px;
-  padding-inline-end: 15px;
 }
 
 .detail-crumb--last .detail-crumb__chevron {
