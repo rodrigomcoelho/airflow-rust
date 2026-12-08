@@ -137,8 +137,9 @@
 }
 
 /* `Schedule.tsx` is an inline Text: the icon and summary flow on one line with a space. */
+/* `Schedule.tsx` renders a Chakra Text (block `p`) with the calendar icon inline. */
 .dag-header-stat__schedule {
-  display: inline;
+  margin: 0;
 }
 
 .dag-header-stat__run {
@@ -656,4 +657,11 @@
 .dag-task-card__title {
   font-weight: var(--chakra-font-weights-bold);
   color: var(--chakra-colors-fg-info);
+}
+
+/* Header.tsx passes `bg="bg" variant="outline"` to the three IconButtons: Chakra then paints
+ * the button on the page surface with the palette's muted ring (danger for delete). */
+.dag-header-card__action {
+  background-color: var(--chakra-colors-bg);
+  border-color: var(--cp-muted);
 }
