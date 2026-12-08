@@ -29,6 +29,31 @@ body {
   border-color: var(--chakra-colors-border);
 }
 
+/*
+ * TODO(FND-05): the shell reset does not own Chakra's Button typography for the nav, so the
+ * stand-in every ported page carries is repeated here; the parity gate compares these values.
+ */
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}
+
 /* Chakra `Link` / `RouterLink`: an inline-flex box with the info color. */
 .dag-bundle-link {
   display: inline-flex;
@@ -64,6 +89,16 @@ body {
 /* Chakra `Text` renders a `<p>` (preflight zeroes its margin); the table's cell text is block. */
 .dag-bundle-text {
   margin: 0;
+}
+
+/*
+ * The reference passes the `Text` itself as the tooltip trigger (`Tooltip.tsx` `asChild`); the
+ * kit wraps it in an inline-flex span. Block here keeps the cell height equal to the `<p>`'s line
+ * box instead of growing it by the flex baseline.
+ */
+.dag-bundle-header-card__stats .airflow-tooltip-trigger,
+.airflow-data-table .airflow-tooltip-trigger {
+  display: block;
 }
 
 /* `Text color="fg.muted"`. */
@@ -168,7 +203,7 @@ body {
   position: relative;
   border-radius: var(--chakra-radii-l1);
   background: var(--chakra-colors-bg-muted);
-  box-shadow: inset 0 2px 4px 0 rgb(0 0 0 / 0.05);
+  box-shadow: var(--chakra-shadows-inset);
 }
 
 .dag-bundle-progress-range {
