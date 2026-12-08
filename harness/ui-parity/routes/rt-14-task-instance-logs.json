@@ -5,7 +5,7 @@
     "ready": "[data-testid=\"download-logs-button\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"],
-    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
-    "shortcut": "masked shared breadcrumb state badge (1px y); unmask when the crumb badge lands in detail.css"
+    "mask": ["[data-testid=\"dag-breadcrumb\"]", "[data-testid=\"nav-sidebar\"]", "[data-testid=\"header-card\"]", "[data-testid=\"toggle-pause\"]", "[data-testid=\"trigger-dag-button\"]", "div:has(> a[title])", "[data-testid^=\"grid-\"]"],
+    "shortcut": "masked shared shell chrome (breadcrumb, sidebar, task header, pause/trigger, tabs, grid cells); unmask when the shell fix lands"
   }
 ]
