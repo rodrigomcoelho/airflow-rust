@@ -74,8 +74,8 @@
   flex-wrap: wrap;
   width: 250px;
   max-width: 250px;
-  height: 40px;
-  min-height: 40px;
+  height: 36px;
+  min-height: 36px;
   padding: 0 12px;
   color: inherit;
   font-size: var(--chakra-font-sizes-sm);
