@@ -181,9 +181,9 @@ pub(crate) fn EditAssetStateStoreButton(
     let mut open = use_signal(|| false);
     let label = shell.t("assets", "assetStateStore.edit");
     rsx! {
-        button {
-            r#type: "button",
-            class: "asset-store-icon-button",
+        Button {
+            variant: ButtonVariant::Ghost,
+            class: "airflow-icon-button",
             aria_label: label.clone(),
             title: label,
             onclick: move |_| open.set(true),
@@ -251,9 +251,10 @@ pub(crate) fn DeleteAssetStateStoreButton(
         });
     };
     rsx! {
-        button {
-            r#type: "button",
-            class: "asset-store-icon-button asset-store-icon-button--danger",
+        Button {
+            variant: ButtonVariant::Ghost,
+            palette: Palette::Danger,
+            class: "airflow-icon-button",
             aria_label: label.clone(),
             title: label.clone(),
             onclick: move |_| open.set(true),

@@ -95,28 +95,26 @@ pub(crate) fn AssetGraphPanel(asset_id: String) -> Element {
         style { dangerous_inner_html: GRAPH_CSS }
         div { class: "asset-graph-panel", "data-testid": "asset-graph",
             div { class: "asset-graph-toolbar",
-                div { class: "asset-graph-group", role: "group",
-                    button {
-                        r#type: "button",
-                        class: if active == DependencyKind::Scheduling { "asset-graph-group__button asset-graph-group__button--active" } else { "asset-graph-group__button" },
+                div { class: "airflow-button-group",
+                    airflow_ui_kit::Button {
+                        variant: if active == DependencyKind::Scheduling { airflow_ui_kit::ButtonVariant::Solid } else { airflow_ui_kit::ButtonVariant::Outline },
                         onclick: move |_| dependency_type.set(DependencyKind::Scheduling),
                         "{scheduling_label}"
                     }
-                    button {
-                        r#type: "button",
-                        class: if active == DependencyKind::Data { "asset-graph-group__button asset-graph-group__button--active" } else { "asset-graph-group__button" },
+                    airflow_ui_kit::Button {
+                        variant: if active == DependencyKind::Data { airflow_ui_kit::ButtonVariant::Solid } else { airflow_ui_kit::ButtonVariant::Outline },
                         onclick: move |_| dependency_type.set(DependencyKind::Data),
                         "{dependencies_label}"
                     }
                 }
                 div { class: "asset-graph-options",
-                    button {
-                        r#type: "button",
-                        class: "asset-graph-options__trigger",
-                        title: options_label.clone(),
+                    airflow_ui_kit::Button {
+                        variant: airflow_ui_kit::ButtonVariant::Outline,
+                        class: "airflow-icon-button",
                         aria_label: options_label.clone(),
-                        aria_haspopup: "dialog",
-                        aria_expanded: options_open(),
+                        title: options_label.clone(),
+                        "aria-haspopup": "dialog",
+                        "aria-expanded": if options_open() { "true" } else { "false" },
                         onclick: move |_| options_open.toggle(),
                         {settings_icon()}
                     }

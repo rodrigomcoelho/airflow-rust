@@ -220,39 +220,60 @@ fn SortMenu(sort: String, on_change: EventHandler<String>) -> Element {
         oldest.clone()
     };
     rsx! {
-        div { class: "asset-events-sort",
-            button {
-                r#type: "button",
-                class: "airflow-button airflow-button--outline airflow-button--sm",
-                "data-testid": "asset-sort-duration",
-                aria_label: placeholder,
-                aria_haspopup: "listbox",
-                aria_expanded: open(),
-                onclick: move |_| open.toggle(),
-                "{current}"
-            }
-            if open() {
-                div { class: "asset-events-sort__menu", role: "listbox",
-                    button {
-                        r#type: "button",
-                        role: "option",
-                        onclick: move |_| {
-                            on_change.call("-timestamp".to_string());
-                            open.set(false);
-                        },
-                        "{newest}"
-                    }
-                    button {
-                        r#type: "button",
-                        role: "option",
-                        onclick: move |_| {
-                            on_change.call("timestamp".to_string());
-                            open.set(false);
-                        },
-                        "{oldest}"
+        div { class: "asset-events-sort", "data-testid": "asset-sort-duration",
+            div { class: "asset-events-sort__inner",
+                button {
+                    r#type: "button",
+                    class: "asset-events-sort__trigger",
+                    aria_label: placeholder,
+                    aria_haspopup: "listbox",
+                    aria_expanded: open(),
+                    onclick: move |_| open.toggle(),
+                    span { class: "asset-events-sort__value", "{current}" }
+                    span { class: "asset-events-sort__indicator", aria_hidden: "true", {chevron_down()} }
+                }
+                if open() {
+                    div { class: "asset-events-sort__menu", role: "listbox",
+                        button {
+                            r#type: "button",
+                            role: "option",
+                            class: "asset-events-sort__option",
+                            onclick: move |_| {
+                                on_change.call("-timestamp".to_string());
+                                open.set(false);
+                            },
+                            "{newest}"
+                        }
+                        button {
+                            r#type: "button",
+                            role: "option",
+                            class: "asset-events-sort__option",
+                            onclick: move |_| {
+                                on_change.call("timestamp".to_string());
+                                open.set(false);
+                            },
+                            "{oldest}"
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+fn chevron_down() -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "16",
+            height: "16",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "m6 9 6 6 6-6" }
         }
     }
 }

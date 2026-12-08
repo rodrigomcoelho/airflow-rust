@@ -268,9 +268,8 @@ fn CreateAssetEventButton(#[props(default)] asset: Option<AssetResponse>) -> Ele
     let trigger_asset = asset.clone();
     let disabled = asset.is_none();
     rsx! {
-        button {
-            r#type: "button",
-            class: "asset-page__create",
+        airflow_ui_kit::Button {
+            variant: airflow_ui_kit::ButtonVariant::Outline,
             disabled,
             onclick: move |_| open.set(true),
             {play_icon()}
@@ -456,7 +455,7 @@ fn PopoverList(items: Vec<Dependency>, kind: DependencyKind) -> Element {
         div { class: "asset-popover",
             button {
                 r#type: "button",
-                class: "airflow-button airflow-button--outline",
+                class: "airflow-button airflow-button--outline airflow-button--sm",
                 disabled,
                 aria_haspopup: "dialog",
                 aria_expanded: open(),
@@ -487,7 +486,7 @@ fn AliasesPopover(aliases: Vec<airflow_ui_api::dto::assets::AssetAliasResponse>)
         div { class: "asset-popover",
             button {
                 r#type: "button",
-                class: "airflow-button airflow-button--outline",
+                class: "airflow-button airflow-button--outline airflow-button--sm",
                 aria_haspopup: "dialog",
                 aria_expanded: open(),
                 onclick: move |_| open.toggle(),
@@ -522,7 +521,7 @@ fn WatchersPopover(
         div { class: "asset-popover",
             button {
                 r#type: "button",
-                class: "airflow-button airflow-button--outline",
+                class: "airflow-button airflow-button--outline airflow-button--sm",
                 aria_haspopup: "dialog",
                 aria_expanded: open(),
                 onclick: move |_| open.toggle(),

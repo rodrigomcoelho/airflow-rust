@@ -23,24 +23,6 @@
   margin-block-end: var(--chakra-spacing-3);
 }
 
-.asset-page__create {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--chakra-spacing-2);
-  height: 32px;
-  padding: 0 var(--chakra-spacing-3);
-  border: 1px solid var(--chakra-colors-border);
-  border-radius: var(--chakra-radii-md);
-  background: var(--chakra-colors-bg);
-  color: var(--chakra-colors-fg);
-  font-size: var(--chakra-font-sizes-sm);
-  font-weight: var(--chakra-font-weights-medium);
-  cursor: pointer;
-}
-
-.asset-page__create:hover { background: var(--chakra-colors-bg-subtle); }
-.asset-page__create:disabled { opacity: 0.5; cursor: default; }
-
 /* ProgressBar size=xs: Chakra's track is 6px, muted, with the brand range clipped inside. */
 .asset-progress {
   flex-shrink: 0;
@@ -130,56 +112,7 @@
   padding: var(--chakra-spacing-2);
 }
 
-/* ButtonGroup attached size=sm variant=outline. */
-.asset-graph-group {
-  display: inline-flex;
-  align-items: stretch;
-}
-
-.asset-graph-group__button {
-  height: 32px;
-  padding: 0 var(--chakra-spacing-3);
-  border: 1px solid var(--chakra-colors-border);
-  background: var(--chakra-colors-bg-subtle);
-  color: var(--chakra-colors-fg);
-  font-size: var(--chakra-font-sizes-sm);
-  font-weight: var(--chakra-font-weights-medium);
-  cursor: pointer;
-}
-
-.asset-graph-group__button:first-child {
-  border-start-start-radius: var(--chakra-radii-md);
-  border-end-start-radius: var(--chakra-radii-md);
-  margin-inline-end: -1px;
-}
-
-.asset-graph-group__button:last-child {
-  border-start-end-radius: var(--chakra-radii-md);
-  border-end-end-radius: var(--chakra-radii-md);
-}
-
-.asset-graph-group__button--active {
-  background: var(--chakra-colors-brand-solid);
-  color: var(--chakra-colors-brand-contrast);
-}
-
 .asset-graph-options { position: relative; }
-
-.asset-graph-options__trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--chakra-colors-border);
-  border-radius: var(--chakra-radii-md);
-  background: var(--chakra-colors-bg);
-  color: var(--chakra-colors-fg);
-  cursor: pointer;
-}
-
-.asset-graph-options__trigger:hover { background: var(--chakra-colors-bg-subtle); }
 
 .asset-graph-options__popover {
   position: absolute;
@@ -440,34 +373,78 @@
   line-height: 1.5rem;
 }
 
-.asset-events-sort { position: relative; }
+.asset-events-sort {
+  width: 130px;
+}
+
+.asset-events-sort__inner {
+  position: relative;
+  width: 100%;
+}
+
+.asset-events-sort__trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-1);
+  width: 100%;
+  height: var(--chakra-sizes-9);
+  padding-inline: var(--chakra-spacing-2\.5);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  text-align: start;
+}
+
+.asset-events-sort__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset-events-sort__indicator {
+  display: inline-flex;
+  flex-shrink: 0;
+}
 
 .asset-events-sort__menu {
   position: absolute;
-  inset-inline-end: 0;
-  z-index: 20;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-start: 0;
+  z-index: var(--chakra-z-index-dropdown);
   display: flex;
   flex-direction: column;
-  min-width: 130px;
-  margin-block-start: var(--chakra-spacing-1);
+  width: 100%;
   padding: var(--chakra-spacing-1);
   border: 1px solid var(--chakra-colors-border);
-  border-radius: var(--chakra-radii-md);
+  border-radius: var(--chakra-radii-l2);
   background: var(--chakra-colors-bg);
   box-shadow: var(--chakra-shadows-md);
 }
 
-.asset-events-sort__menu button {
-  padding: var(--chakra-spacing-1) var(--chakra-spacing-2);
+.asset-events-sort__option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: var(--chakra-sizes-8);
+  padding-inline: var(--chakra-spacing-2);
   border: 0;
+  border-radius: var(--chakra-radii-l1);
   background: transparent;
   color: var(--chakra-colors-fg);
+  cursor: pointer;
   font-size: var(--chakra-font-sizes-sm);
   text-align: start;
-  cursor: pointer;
 }
 
-.asset-events-sort__menu button:hover { background: var(--chakra-colors-bg-subtle); }
+.asset-events-sort__option:hover,
+.asset-events-sort__option[aria-selected="true"] {
+  background: var(--chakra-colors-bg-subtle);
+}
 
 /* AssetEvent.tsx: `borderBottomWidth=1 fontSize=13 pb=2`. */
 .asset-event {
@@ -478,9 +455,25 @@
 
 .asset-event__time { font-weight: var(--chakra-font-weights-bold); }
 
-.asset-event__source { display: flex; flex-wrap: wrap; }
+.asset-event__source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
 
-.asset-event__runs { display: flex; flex-wrap: wrap; }
+.asset-event__runs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1);
+}
+
+.asset-event__run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
 
 .asset-event__json-pre {
   margin: 0;
@@ -527,24 +520,6 @@
   justify-content: flex-end;
   gap: var(--chakra-spacing-1);
 }
-
-.asset-store-icon-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  width: 32px;
-  height: 32px;
-  border: 0;
-  border-radius: var(--chakra-radii-md);
-  background: transparent;
-  color: var(--chakra-colors-fg);
-  cursor: pointer;
-}
-
-.asset-store-icon-button:hover { background: var(--chakra-colors-bg-subtle); }
-
-.asset-store-icon-button--danger { color: var(--chakra-colors-fg); }
 
 .asset-store-form {
   display: flex;

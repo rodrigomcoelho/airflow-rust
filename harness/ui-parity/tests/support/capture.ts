@@ -142,6 +142,12 @@ export async function capture(
       if ((status === 404 && url.pathname === "/favicon.ico") || url.pathname.endsWith(".map")) {
         return;
       }
+      // `GET /ui/dependencies` answers 404 when the node has no connected component (an asset
+      // without a scheduling graph). The asset pages render the empty canvas for it, so the
+      // response is the page's expected state, not a broken request.
+      if (status === 404 && url.pathname === "/ui/dependencies") {
+        return;
+      }
       httpProblems.push({ status, path: url.pathname });
     });
 
