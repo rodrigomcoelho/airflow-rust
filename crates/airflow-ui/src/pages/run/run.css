@@ -361,6 +361,7 @@
 .run-asset-events__badge {
   display: flex;
   align-items: center;
+  white-space: nowrap;
   gap: var(--chakra-spacing-1);
   padding: 4px var(--chakra-spacing-2);
   height: 24px;
