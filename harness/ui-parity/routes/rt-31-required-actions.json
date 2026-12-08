@@ -1,0 +1,9 @@
+[
+  {
+    "id": "RT-31",
+    "path": "/required_actions",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]

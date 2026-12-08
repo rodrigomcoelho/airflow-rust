@@ -167,11 +167,11 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-25 | `/variables` | FND-05, FND-06, FND-07, FND-17 | L | **done** (SSR + hydration; table/search/add/edit/delete/bulk delete/JSON import; `harness/ui-parity` RT-25 owned) |
 | RT-26 | `/pools` | FND-05, FND-06, FND-07, FND-17 | M | **done** (SSR + hydration + JWT/refresh + CSRF; Docker `dx` build; `harness/ui-parity` RT-26 owned) |
 | RT-27 | `/configs`, `/plugins`, `/providers`, `/jobs` | FND-05, FND-06, FND-07 | M | **done** (SSR + hydration; plugin/provider/config metadata via the metadata child; native jobs SQL; `harness/ui-parity` RT-27 routes owned) |
-| RT-28 | `/dag_bundles`, `/dag_bundles/:bundleName` | FND-05, FND-06, FND-08 | M | open |
+| RT-28 | `/dag_bundles`, `/dag_bundles/:bundleName` | FND-05, FND-06, FND-08 | M | **done** (SSR + hydration; native list/detail/file reads with the reference bundle visibility and import-error scoping; version/last-refreshed/import-error/active cells, header card, parsed-file table and import-error dialog; `harness/ui-parity` RT-28 routes owned) |
 | RT-29 | `/deadlines`, `/events` | FND-05, FND-06, FND-07, FND-08 | M | **done** (SSR + hydration; native reads in `airflow-api-core`; `harness/ui-parity` RT-29 routes owned) |
 | RT-30 | `/xcoms` (XCom global) | RT-16 | L | open |
-| RT-31 | `/required_actions` (HITL) | FND-05, FND-06, FND-07, FND-17 | M | open |
-| RT-32 | `/settings`, `/security/:page/*` | FND-02, FND-05 | M | open |
+| RT-31 | `/required_actions` (HITL) | FND-05, FND-06, FND-07, FND-17 | M | **done** (SSR + hydration; tabela, busca e filtros, drawer de review com o formulário de resposta (opções/params, approve/reject), leituras nativas em `airflow-api-core` e escrita que grava a resposta e reagenda a task; `harness/ui-parity` RT-31 owned) |
+| RT-32 | `/settings`, `/security/:page/*` | FND-02, FND-05 | M | **done** (SSR + hydration; browser-local preferences with the Chakra `sm` Select/Switch recipes and the reference segmented control; security iframe with the auth manager menus from the shell, the reference sandbox and the same-origin deep-link sync; `harness/ui-parity` RT-32 routes owned) |
 | RT-33 | `/plugin/:page/*` em todas as shells | FND-18 | L | open |
 | RT-34 | `*` (Error) | FND-05 | S | **done** (catch-all inside `BaseLayout`; unknown children of owned prefixes only, unowned URLs stay on React; router error boundary renders the same page; `harness/ui-parity` RT-34 routes owned) |
 
