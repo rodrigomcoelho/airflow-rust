@@ -358,7 +358,7 @@
   margin-bottom: var(--chakra-spacing-4);
 }
 
-.calendar-legend__intensity--vertical {
+.calendar-legend__vertical {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -419,11 +419,12 @@
   box-shadow: var(--chakra-shadows-sm);
 }
 
-.calendar-legend__icon--backfill {
-  display: block;
-  width: 14px;
-  height: 14px;
-  font-size: 14px;
+/* Icon glyphs in the legend are not colour squares: no ring or shadow. */
+.calendar-legend__glyph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--chakra-font-sizes-sm);
   line-height: 1;
 }
 

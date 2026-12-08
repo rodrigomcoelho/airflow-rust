@@ -1383,29 +1383,30 @@ fn calendar_legend(
     };
     rsx! {
         div { class: "calendar-legend",
-            div {
-                class: if vertical { "calendar-legend__intensity calendar-legend__intensity--vertical" } else { "calendar-legend__intensity" },
+            div { class: "calendar-legend__intensity",
                 p { class: "calendar-text calendar-legend__title", "{title}" }
                 if matches!(scale, Scale::Empty) {
                     p { class: "calendar-text calendar-legend__none",
                         "{shell.t(\"dag\", \"calendar.noRuns\")}"
                     }
                 } else if vertical {
-                    p { class: "calendar-text calendar-legend__hint",
-                        "{shell.t(\"dag\", \"calendar.legend.more\")}"
-                    }
-                    div { class: "calendar-legend__icons calendar-legend__icons--vertical",
-                        for (index, (color, label)) in items.iter().rev().enumerate() {
-                            Tooltip {
-                                key: "{index}",
-                                content: rsx! { "{label} {view_word}" },
-                                side: TooltipSide::Right,
-                                {legend_icon(*color)}
+                    div { class: "calendar-legend__vertical",
+                        p { class: "calendar-text calendar-legend__hint",
+                            "{shell.t(\"dag\", \"calendar.legend.more\")}"
+                        }
+                        div { class: "calendar-legend__icons calendar-legend__icons--vertical",
+                            for (index, (color, label)) in items.iter().rev().enumerate() {
+                                Tooltip {
+                                    key: "{index}",
+                                    content: rsx! { "{label} {view_word}" },
+                                    side: TooltipSide::Right,
+                                    {legend_icon(*color)}
+                                }
                             }
                         }
-                    }
-                    p { class: "calendar-text calendar-legend__hint",
-                        "{shell.t(\"dag\", \"calendar.legend.less\")}"
+                        p { class: "calendar-text calendar-legend__hint",
+                            "{shell.t(\"dag\", \"calendar.legend.less\")}"
+                        }
                     }
                 } else {
                     div { class: "calendar-legend__row",
@@ -1456,7 +1457,7 @@ fn calendar_legend(
                     }
                 }
                 div { class: "calendar-legend__item",
-                    span { class: "calendar-legend__icon calendar-legend__icon--backfill",
+                    span { class: "calendar-legend__glyph",
                         RunTypeIcon { run_type: Some(RunType::Backfill), size: Some(14) }
                     }
                     p { class: "calendar-text calendar-legend__text",
@@ -1471,13 +1472,13 @@ fn calendar_legend(
                     }
                     div { class: "calendar-legend__states",
                         div { class: "calendar-legend__item",
-                            span { class: "calendar-legend__icon", {fi_clock(14)} }
+                            span { class: "calendar-legend__glyph", {fi_clock(14)} }
                             p { class: "calendar-text calendar-legend__text",
                                 "{shell.t(\"dag\", \"deadlineStatus.upcoming\")}"
                             }
                         }
                         div { class: "calendar-legend__item",
-                            span { class: "calendar-legend__icon", {fi_alert_triangle(14)} }
+                            span { class: "calendar-legend__glyph", {fi_alert_triangle(14)} }
                             p { class: "calendar-text calendar-legend__text",
                                 "{shell.t(\"dag\", \"deadlineStatus.missed\")}"
                             }
