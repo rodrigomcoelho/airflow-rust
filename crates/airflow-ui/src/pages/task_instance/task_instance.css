@@ -13,6 +13,11 @@
 }
 
 /* NotePreview.tsx: info-tinted row with a single-line markdown preview. */
+/* The empty-note Button is an inline control, not a full-width stretched row. */
+.ti-header > .airflow-button {
+  align-self: flex-start;
+}
+
 .ti-note {
   display: flex;
   align-items: center;
