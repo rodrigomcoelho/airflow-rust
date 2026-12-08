@@ -12,7 +12,9 @@
 //! the serialized collection into the DTO both UI builds share.
 
 use airflow_assets::{CreateEventError, QueryError};
-use airflow_ui_api::dto::assets::{AssetCollection, AssetEventResponse, AssetResponse, CreateAssetEventBody};
+use airflow_ui_api::dto::assets::{
+    AssetCollection, AssetEventResponse, AssetResponse, CreateAssetEventBody,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -206,9 +208,7 @@ pub async fn asset_state_store(query: &str) -> Result<String, ApiError> {
 
     let asset_id = state_store_asset_id(query)?;
     let (limit, offset) = state_store::page(query).map_err(state_store_error)?;
-    let pool = state_store::db()
-        .await
-        .map_err(|_| db_unavailable())?;
+    let pool = state_store::db().await.map_err(|_| db_unavailable())?;
     if !state_store::asset_exists(pool, asset_id)
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))?
@@ -225,18 +225,13 @@ pub async fn asset_state_store(query: &str) -> Result<String, ApiError> {
 }
 
 /// `PUT /assets/{asset_id}/state-store/{key}`: create or overwrite one entry.
-pub async fn set_asset_state_store(
-    query: &str,
-    bytes: &[u8],
-) -> Result<(), ApiError> {
+pub async fn set_asset_state_store(query: &str, bytes: &[u8]) -> Result<(), ApiError> {
     use airflow_assets::state_store;
 
     let asset_id = state_store_asset_id(query)?;
     let key = state_store_key(query)?;
     let value = state_store::put_body(bytes).map_err(state_store_error)?;
-    let pool = state_store::db()
-        .await
-        .map_err(|_| db_unavailable())?;
+    let pool = state_store::db().await.map_err(|_| db_unavailable())?;
     require_asset(pool, asset_id).await?;
     state_store::put(pool, asset_id, &key, &value)
         .await
@@ -249,9 +244,7 @@ pub async fn delete_asset_state_store(query: &str) -> Result<(), ApiError> {
 
     let asset_id = state_store_asset_id(query)?;
     let key = state_store_key(query)?;
-    let pool = state_store::db()
-        .await
-        .map_err(|_| db_unavailable())?;
+    let pool = state_store::db().await.map_err(|_| db_unavailable())?;
     require_asset(pool, asset_id).await?;
     state_store::delete_key(pool, asset_id, &key)
         .await
@@ -263,9 +256,7 @@ pub async fn clear_asset_state_store(query: &str) -> Result<(), ApiError> {
     use airflow_assets::state_store;
 
     let asset_id = state_store_asset_id(query)?;
-    let pool = state_store::db()
-        .await
-        .map_err(|_| db_unavailable())?;
+    let pool = state_store::db().await.map_err(|_| db_unavailable())?;
     require_asset(pool, asset_id).await?;
     state_store::clear(pool, asset_id)
         .await
@@ -294,9 +285,8 @@ fn state_store_asset_id(query: &str) -> Result<i32, ApiError> {
 }
 
 fn state_store_key(query: &str) -> Result<String, ApiError> {
-    last_query_value(query, "key").ok_or_else(|| {
-        ApiError::BadRequest("the asset state store key is required".to_string())
-    })
+    last_query_value(query, "key")
+        .ok_or_else(|| ApiError::BadRequest("the asset state store key is required".to_string()))
 }
 
 fn last_query_value(query: &str, name: &str) -> Option<String> {

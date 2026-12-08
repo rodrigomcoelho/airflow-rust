@@ -73,7 +73,6 @@ pub(crate) fn AssetEventsTab(asset_id: String, path: String) -> Element {
     });
 
     let change_table = {
-        let apply = apply;
         use_callback(move |table: airflow_ui_api::TableState| {
             let mut next = state();
             next.page_index = table.page_index;
@@ -90,12 +89,10 @@ pub(crate) fn AssetEventsTab(asset_id: String, path: String) -> Element {
     let configs = filters.clone();
     let mut filter_generation = use_signal(|| 0u64);
     let change_filters = {
-        let apply = apply;
         use_callback(move |values: airflow_ui_kit::FilterValues| {
             let next_generation = *filter_generation.peek() + 1;
             filter_generation.set(next_generation);
             let configs = configs.clone();
-            let apply = apply;
             let path = path.clone();
             spawn(async move {
                 debounce().await;
@@ -123,7 +120,6 @@ pub(crate) fn AssetEventsTab(asset_id: String, path: String) -> Element {
         })
         .unwrap_or_else(|| "-timestamp".to_string());
     let set_order = {
-        let apply = apply;
         use_callback(move |order: String| {
             let desc = order.starts_with('-');
             let mut next = state();

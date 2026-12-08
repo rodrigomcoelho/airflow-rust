@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn the_events_query_defaults_to_newest_first() {
         let state = AssetEventsUrlState::read(&QueryParams::new(), 50, "/assets/1");
-        let (key, query) = state.api_query("920001");
+        let (_key, query) = state.api_query("920001");
         assert_eq!(
             query,
             "asset_id=920001&limit=50&offset=0&order_by=-timestamp"

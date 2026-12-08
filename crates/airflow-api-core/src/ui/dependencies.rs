@@ -176,7 +176,9 @@ async fn active_assets(pool: &PgPool) -> Result<AssetIndex, ApiError> {
         let id: i32 = row.try_get("id").map_err(internal)?;
         let name: String = row.try_get("name").map_err(internal)?;
         let uri: String = row.try_get("uri").map_err(internal)?;
-        index.active_by_name.insert(name.clone(), (id, name.clone()));
+        index
+            .active_by_name
+            .insert(name.clone(), (id, name.clone()));
         index.active_by_uri.insert(uri, (id, name));
     }
     Ok(index)
@@ -274,7 +276,10 @@ async fn dag_asset_expressions(
     if deps_by_dag.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let dag_ids: Vec<String> = deps_by_dag.iter().map(|(dag_id, _)| dag_id.clone()).collect();
+    let dag_ids: Vec<String> = deps_by_dag
+        .iter()
+        .map(|(dag_id, _)| dag_id.clone())
+        .collect();
     let rows = sqlx::query("select dag_id, asset_expression from dag where dag_id = any($1)")
         .bind(&dag_ids)
         .fetch_all(pool)
@@ -637,7 +642,8 @@ fn upstream_assets(
     level: usize,
     index: &AssetIndex,
 ) -> (NodeMap, BTreeSet<(String, String)>) {
-    let (gate_kind, entries) = if let Some(items) = expression.get("any").and_then(Value::as_array) {
+    let (gate_kind, entries) = if let Some(items) = expression.get("any").and_then(Value::as_array)
+    {
         ("or-gate", items)
     } else if let Some(items) = expression.get("all").and_then(Value::as_array) {
         ("and-gate", items)
@@ -684,10 +690,7 @@ fn upstream_assets(
                         )
                     }
                 } else {
-                    (
-                        key.as_str(),
-                        value.as_str().unwrap_or_default().to_string(),
-                    )
+                    (key.as_str(), value.as_str().unwrap_or_default().to_string())
                 };
                 let resolved = match kind {
                     "asset-name-ref" => index.active_by_name.get(&raw),
@@ -956,7 +959,10 @@ fn entry_task_id(dag: &Value) -> Option<String> {
         return None;
     }
     let roots: BTreeSet<String> = task_ids.difference(&downstream).cloned().collect();
-    roots.into_iter().next().or_else(|| task_ids.into_iter().next())
+    roots
+        .into_iter()
+        .next()
+        .or_else(|| task_ids.into_iter().next())
 }
 
 fn task_node(dag_id: &str, task_id: &str) -> DependencyNode {
@@ -980,9 +986,9 @@ async fn data_graph(pool: &PgPool, node_id: Option<&str>) -> Result<DependencyGr
             "Data dependencies require an asset node_id (e.g., 'asset:123')".to_string(),
         ));
     };
-    let asset_id: i32 = raw_id.parse().map_err(|_| {
-        ApiError::BadRequest(format!("Invalid asset node_id: {node_id}"))
-    })?;
+    let asset_id: i32 = raw_id
+        .parse()
+        .map_err(|_| ApiError::BadRequest(format!("Invalid asset node_id: {node_id}")))?;
 
     let all_ids = all_asset_ids(pool).await?;
     let index = dependency_index(pool).await?;
@@ -1090,7 +1096,11 @@ async fn data_graph(pool: &PgPool, node_id: Option<&str>) -> Result<DependencyGr
 
         if !pending_inlets.is_empty() {
             let inlets = task_asset_refs(pool, &pending_inlets, "inlet").await?;
-            next.extend(inlets.into_iter().filter(|id| !processed_assets.contains(id)));
+            next.extend(
+                inlets
+                    .into_iter()
+                    .filter(|id| !processed_assets.contains(id)),
+            );
         }
         if !pending_outlets.is_empty() {
             let outlets = task_asset_refs(pool, &pending_outlets, "outlet").await?;
@@ -1163,7 +1173,9 @@ mod tests {
         index
             .by_key
             .insert(("curated".to_string(), "s3://b/curated".to_string()), 2);
-        index.active_by_name.insert("raw".to_string(), (1, "raw".to_string()));
+        index
+            .active_by_name
+            .insert("raw".to_string(), (1, "raw".to_string()));
         index
             .active_by_uri
             .insert("s3://b/curated".to_string(), (2, "curated".to_string()));
@@ -1196,11 +1208,8 @@ mod tests {
         };
         let resolved = resolve_dependencies(&[dep], &index());
         assert_eq!(resolved[0].node_id(), "asset:1");
-        let graph = build_scheduling_graph(
-            &[("d".to_string(), resolved)],
-            &BTreeMap::new(),
-            &index(),
-        );
+        let graph =
+            build_scheduling_graph(&[("d".to_string(), resolved)], &BTreeMap::new(), &index());
         let ids: Vec<&str> = graph.nodes.iter().map(|node| node.id.as_str()).collect();
         assert_eq!(ids, ["dag:d", "asset:1"]);
         assert_eq!(graph.edges.len(), 1);
@@ -1216,12 +1225,7 @@ mod tests {
                 {"asset": {"id": 2, "name": "curated", "uri": "s3://b/curated"}}
             ]
         });
-        let (nodes, edges) = upstream_assets(
-            &expression,
-            "dag:d",
-            0,
-            &index(),
-        );
+        let (nodes, edges) = upstream_assets(&expression, "dag:d", 0, &index());
         let gate = nodes
             .iter()
             .find(|node| node.node_type == NodeType::AssetCondition)

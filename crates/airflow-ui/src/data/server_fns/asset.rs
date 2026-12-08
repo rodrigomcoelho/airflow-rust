@@ -100,7 +100,9 @@ pub struct AssetStateStoreBody {
 
 /// `GET /api/v2/assets/{asset_id}` (`routes/public/assets.py:610-616`).
 #[get("/ui/api/assets/detail?asset_id")]
-pub async fn asset(asset_id: i32) -> Result<airflow_ui_api::dto::assets::AssetResponse, ServerFnError> {
+pub async fn asset(
+    asset_id: i32,
+) -> Result<airflow_ui_api::dto::assets::AssetResponse, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::data::{auth, server_fns};
@@ -162,9 +164,7 @@ pub async fn dependencies(
 
 /// `GET /api/v2/assets/{asset_id}/state-store`.
 #[get("/ui/api/assets/state-store?query")]
-pub async fn asset_state_store(
-    query: String,
-) -> Result<AssetStateStoreCollection, ServerFnError> {
+pub async fn asset_state_store(query: String) -> Result<AssetStateStoreCollection, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::data::{auth, server_fns};

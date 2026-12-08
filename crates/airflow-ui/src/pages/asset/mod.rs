@@ -640,8 +640,10 @@ fn plugin_tabs_for(
     let plugins = try_consume_context::<PluginCatalog>()
         .map(|catalog| catalog.plugins())
         .unwrap_or_default();
-    let mut context = AppliesToContext::default();
-    context.asset = asset.and_then(|asset| serde_json::to_value(asset).ok());
+    let context = AppliesToContext {
+        asset: asset.and_then(|asset| serde_json::to_value(asset).ok()),
+        ..AppliesToContext::default()
+    };
     plugin_tabs(&plugins, "asset", &context, shell.color_mode() == ColorMode::Dark)
 }
 
