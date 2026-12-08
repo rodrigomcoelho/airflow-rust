@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod assets;
 pub mod browse;
+pub mod calendar;
 pub mod dags;
 pub mod dashboard;
 pub mod grid;
