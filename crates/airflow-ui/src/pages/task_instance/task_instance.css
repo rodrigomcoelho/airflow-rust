@@ -5,6 +5,62 @@
  * kit and the already-owned routes keep their styles.
  */
 
+/* Header.tsx: `Box display=flex direction=column gap=3` around the card and the note. */
+.ti-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-3);
+}
+
+/* NotePreview.tsx: info-tinted row with a single-line markdown preview. */
+.ti-note {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-info);
+  cursor: pointer;
+}
+
+.ti-note__icon {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--chakra-colors-brand-solid);
+  font-size: var(--chakra-font-sizes-md);
+}
+
+.ti-note__preview {
+  flex: 1;
+  overflow: hidden;
+  font-size: var(--chakra-font-sizes-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ti-note__edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+.ti-note__input {
+  width: 100%;
+  min-height: 120px;
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-family: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+}
+
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
 .ti-header-card {
   flex-shrink: 0;

@@ -13,12 +13,19 @@
 use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
 
-use airflow_ui_api::dto::runs::{DagVersionResponse, TaskInstanceResponse};
+use airflow_ui_api::dto::runs::{
+    DagVersionResponse, TaskInstancePatchRequest, TaskInstanceResponse,
+};
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::{
-    StateBadge, TaskState, Time, format_datetime, parse_datetime, render_duration,
+    Button, ButtonSize, ButtonVariant, Dialog, DialogSize, StateBadge, TaskState, Time,
+    format_datetime, parse_datetime, render_duration,
 };
 
+use crate::data::error::QueryError;
+use crate::data::hooks::{MutationOptions, use_mutation};
+use crate::data::runs_server as server;
+use crate::data::server_fns::TASK_INSTANCE;
 use crate::shell::use_shell;
 
 const MAX_REASON_LENGTH: usize = 64;
@@ -62,7 +69,53 @@ pub(crate) fn TaskInstanceHeader(task_instance: TaskInstanceResponse) -> Element
     let duration = duration_text(&task_instance, shell.data.read().now());
     let dag_version = task_instance.dag_version.clone();
 
+    let note = task_instance.note.clone().unwrap_or_default();
+    let has_note = !note.trim().is_empty();
+    let preview = note_preview(&note);
+    let mut note_open = use_signal(|| false);
+    let mut draft = use_signal(|| note.clone());
+    let mut close_after_save = note_open;
+    let note_request = NoteRequest {
+        dag_id: task_instance.dag_id.clone(),
+        dag_run_id: task_instance.dag_run_id.clone(),
+        task_id: task_instance.task_id.clone(),
+        map_index: (task_instance.map_index >= 0).then_some(task_instance.map_index),
+        region_id: task_instance.region_id.clone(),
+        region_index: task_instance.region_index,
+    };
+    let save_note = use_mutation(
+        move |next: String| {
+            let request = TaskInstancePatchRequest {
+                dag_id: note_request.dag_id.clone(),
+                dag_run_id: note_request.dag_run_id.clone(),
+                task_id: note_request.task_id.clone(),
+                map_index: note_request.map_index,
+                region_id: note_request.region_id.clone(),
+                region_index: note_request.region_index,
+                state: None,
+                note: Some(next),
+                include_upstream: false,
+                include_downstream: false,
+            };
+            async move {
+                server::task_instance_patch(request)
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        MutationOptions {
+            invalidate: vec![TASK_INSTANCE],
+            on_success: Some(EventHandler::new(move |_| close_after_save.set(false))),
+            ..MutationOptions::default()
+        },
+    );
+    let note_title = shell.t("common", "note.taskInstance");
+    let note_placeholder = shell.t("common", "note.placeholder");
+    let cancel_label = shell.t("common", "modal.cancel");
+    let confirm_label = shell.t("common", "modal.confirm");
+
     rsx! {
+        div { class: "ti-header",
         section { class: "ti-header-card", "data-testid": "header-card",
             div { class: "ti-header-card__top",
                 div { class: "ti-header-card__identity",
@@ -127,6 +180,83 @@ pub(crate) fn TaskInstanceHeader(task_instance: TaskInstanceResponse) -> Element
                 }
             }
         }
+        if has_note {
+            div {
+                class: "ti-note",
+                onclick: move |_| note_open.set(true),
+                span { class: "ti-note__icon", aria_hidden: "true", {note_icon()} }
+                div { class: "ti-note__preview", "{preview}" }
+                button {
+                    r#type: "button",
+                    class: "ti-note__edit",
+                    title: shell.t("common", "note.edit"),
+                    aria_label: shell.t("common", "note.edit"),
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        note_open.set(true);
+                    },
+                    {edit_icon()}
+                }
+            }
+        } else {
+            Button {
+                variant: ButtonVariant::Ghost,
+                size: ButtonSize::Xs,
+                onclick: move |_| note_open.set(true),
+                {edit_icon()}
+                "{note_placeholder}"
+            }
+        }
+        Dialog {
+            open: note_open(),
+            title: note_title,
+            size: DialogSize::Lg,
+            on_open_change: move |open| note_open.set(open),
+            footer: rsx! {
+                Button {
+                    variant: ButtonVariant::Outline,
+                    onclick: move |_| note_open.set(false),
+                    "{cancel_label}"
+                }
+                Button {
+                    disabled: save_note.is_pending(),
+                    onclick: move |_| save_note.mutate().call(draft()),
+                    "{confirm_label}"
+                }
+            },
+            textarea {
+                class: "ti-note__input",
+                placeholder: note_placeholder,
+                value: "{draft}",
+                oninput: move |event| draft.set(event.value()),
+            }
+        }
+        }
+    }
+}
+
+/// Fields of the note patch, kept outside the mutation closure so it stays `Clone`.
+#[derive(Clone)]
+struct NoteRequest {
+    dag_id: String,
+    dag_run_id: String,
+    task_id: String,
+    map_index: Option<i32>,
+    region_id: Option<String>,
+    region_index: Option<i32>,
+}
+
+/// `NotePreview`: the first non-empty line, with an ellipsis when more content is hidden.
+fn note_preview(note: &str) -> String {
+    let lines: Vec<&str> = note
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let first = lines.first().copied().unwrap_or_default();
+    if lines.len() > 1 {
+        format!("{first} …")
+    } else {
+        first.to_string()
     }
 }
 
@@ -204,6 +334,41 @@ fn Stat(label: String, value: Element) -> Element {
         div { class: "ti-header-stat", "data-testid": "stat",
             div { class: "ti-header-stat__label", "{label}" }
             div { class: "ti-header-stat__value", {value} }
+        }
+    }
+}
+
+fn note_icon() -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "16",
+            height: "16",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" }
+            path { d: "M14 2v6h6M16 13H8M16 17H8M10 9H8" }
+        }
+    }
+}
+
+fn edit_icon() -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "14",
+            height: "14",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z" }
         }
     }
 }
@@ -333,6 +498,7 @@ mod tests {
             "Duration",
             "Dag Version",
             "v4",
+            "Add a note...",
         ] {
             assert!(html.contains(text), "missing {text:?}: {html}");
         }
