@@ -5,11 +5,11 @@
 //! per-row pause/trigger/favorite/delete actions. Data comes from `/ui/api/dags*` server
 //! functions (ADR-118), which run the native BFF in process.
 
-mod actions;
+pub(crate) mod actions;
 mod card;
 mod columns;
 mod filters;
-mod fns;
+pub(crate) mod fns;
 mod query;
 
 use std::collections::BTreeMap;
