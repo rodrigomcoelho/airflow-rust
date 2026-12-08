@@ -1,0 +1,23 @@
+[
+  {
+    "id": "RT-08-hourly",
+    "path": "/dags/ui_parity_healthy/calendar",
+    "ready": "[data-testid=\"dag-calendar-root\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-08-daily",
+    "path": "/dags/ui_parity_healthy/calendar?calendar-granularity=daily&calendar-date=2026-01-15",
+    "ready": "[data-testid=\"dag-calendar-root\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-08-failed",
+    "path": "/dags/ui_parity_failed/calendar?calendar-view-mode=failed",
+    "ready": "[data-testid=\"dag-calendar-root\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]
