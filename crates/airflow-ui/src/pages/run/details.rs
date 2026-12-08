@@ -79,10 +79,8 @@ pub(crate) fn RunDetailsTable(
                     cell_test_id: "dag-run-state",
                     label: shell.t("common", "state"),
                     div { class: "run-details-state",
-                        StateBadge {
-                            state: run.state.as_deref().and_then(TaskState::from_api),
-                            "{state_label}"
-                        }
+                        // Details.tsx renders the badge icon-only and the label beside it.
+                        StateBadge { state: run.state.as_deref().and_then(TaskState::from_api) }
                         "{state_label}"
                     }
                 }
