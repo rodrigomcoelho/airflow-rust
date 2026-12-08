@@ -135,7 +135,9 @@ pub fn GanttTimeline(props: GanttTimelineProps) -> Element {
                         "aria-hidden": "true",
                         style: "left:{tick.left_pct}%",
                     }
-                    div {
+                    // The reference label is a Chakra `Text` (`<p>`); its block boxes are what
+                    // `innerText` reads as the blank line between labels.
+                    p {
                         class: "airflow-gantt__tick-label",
                         style: "left:{tick.left_pct}%;text-align:{text_align};transform:{transform}",
                         "{tick.label}"
