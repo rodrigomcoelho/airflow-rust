@@ -7,6 +7,11 @@
 *::before,
 *::after {
   box-sizing: border-box;
+  /* Chakra's reset: every box has a border slot, so a recipe that only sets the colour or the
+   * width still computes the same border as the reference. */
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
 }
 
 html,
@@ -367,21 +372,38 @@ select {
   font-weight: var(--chakra-font-weights-bold);
 }
 
-/* Error page: `pt=36`, maxW=lg, centered (Error.tsx:44-92). */
+/* Error page: the centered Box (`pt=36`, `px=4`) around the `maxW=lg` Container (Error.tsx:44-92). */
 .airflow-error-page {
   display: flex;
+  align-items: center;
   justify-content: center;
   padding-block-start: var(--chakra-spacing-36);
   padding-inline: var(--chakra-spacing-4);
 }
 
+/* Chakra Container: `w=100%`, `mx=auto` and `px` 4/6/8 at base/md/lg. */
 .airflow-error-card {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--chakra-spacing-8);
+  width: 100%;
   max-width: var(--chakra-sizes-lg);
+  margin-inline: auto;
+  padding-inline: var(--chakra-spacing-4);
   text-align: center;
+}
+
+@media (min-width: 48em) {
+  .airflow-error-card {
+    padding-inline: var(--chakra-spacing-6);
+  }
+}
+
+@media (min-width: 62em) {
+  .airflow-error-card {
+    padding-inline: var(--chakra-spacing-8);
+  }
 }
 
 .airflow-error-card > .airflow-icon {
@@ -392,13 +414,16 @@ select {
 .airflow-error-copy {
   display: flex;
   flex-direction: column;
-  gap: var(--chakra-spacing-2);
+  align-items: center;
+  gap: var(--chakra-spacing-4);
 }
 
+/* Chakra `Heading` default: h2, size xl, semibold, 1.875rem line. */
 .airflow-error-title {
   margin: 0;
-  font-size: var(--chakra-font-sizes-4xl);
-  font-weight: var(--chakra-font-weights-bold);
+  font-size: var(--chakra-font-sizes-xl);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.875rem;
 }
 
 .airflow-error-message {
@@ -408,6 +433,7 @@ select {
 
 .airflow-error-actions {
   display: flex;
+  align-items: center;
   gap: var(--chakra-spacing-4);
 }
 

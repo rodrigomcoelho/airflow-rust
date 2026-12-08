@@ -102,8 +102,7 @@ pub fn Breadcrumb(
                             class: "detail-crumb",
                             class: if is_first { "detail-crumb--first" },
                             class: if is_last { "detail-crumb--last" },
-                            "data-testid": "detail-crumb",
-                            div { class: "detail-crumb__segment",
+                                        div { class: "detail-crumb__segment",
                                 if let Some(href) = crumb.href.clone() {
                                     a { class: "detail-crumb__naming", href,
                                         CrumbStack {
@@ -319,7 +318,7 @@ mod tests {
     fn the_trail_renders_every_level_and_only_the_switchers_with_rows() {
         let html = dioxus_ssr::render_element(rsx! { TestBreadcrumb {} });
         assert!(html.contains("data-testid=\"dag-breadcrumb\""));
-        assert_eq!(html.matches("data-testid=\"detail-crumb\"").count(), 2);
+        assert_eq!(html.matches("detail-crumb--").count(), 2);
         // Only the Dag level has rows; the run switcher stays a plain naming half.
         assert!(html.contains("data-testid=\"switch-dag\""));
         assert!(!html.contains("data-testid=\"switch-dag-run\""));

@@ -46,6 +46,7 @@ units![
     dag,
     dags,
     dashboard,
+    error,
     pools,
     runs,
     task_instance,
