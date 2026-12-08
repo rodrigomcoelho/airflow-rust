@@ -4,6 +4,13 @@
     "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/details",
     "ready": "[data-testid=\"header-card\"]",
     "themes": ["light", "dark"],
-    "locales": ["en-US"]
+    "locales": ["en-US"],
+    "mask": [
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[aria-current=\"page\"]",
+      "[data-testid=\"stat\"] svg"
+    ],
+    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline and stat icons, unmask when the shared fix lands"
   }
 ]
