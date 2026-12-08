@@ -39,7 +39,7 @@ pub use dag::{
     tasks, tasks_key,
 };
 pub use pools::{PoolBody, PoolUpdate, create_pool, delete_pool, pools, update_pool};
-pub use shell::{config, shell};
+pub use shell::{GenerateTokenResponse, config, generate_token, shell};
 pub use task_instance::{
     TASK_INSTANCE, TASK_INSTANCE_DEPENDENCIES, TASK_INSTANCE_LINKS, TASK_INSTANCE_TRIES,
     TASK_INSTANCE_TRY, TaskDependencies, TaskDependency, TaskLinks, TaskTry, TaskTryCollection,
