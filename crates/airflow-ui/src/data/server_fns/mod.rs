@@ -18,6 +18,7 @@ pub(crate) mod browse;
 pub(crate) mod common;
 pub(crate) mod connections;
 pub(crate) mod dag;
+pub(crate) mod dag_code;
 pub(crate) mod pools;
 pub(crate) mod shell;
 pub(crate) mod variables;
@@ -36,6 +37,11 @@ pub use dag::{
     DAG_TASK_INSTANCES, DAG_TASKS, TaskCollection, TaskInstanceCollection, TaskInstanceRow,
     TaskRow, asset_events, asset_events_key, dag_runs_key, task_instances, task_instances_key,
     tasks, tasks_key,
+};
+pub use dag_code::{
+    DAG_SOURCE, DAG_VERSION_DIFF, DAG_VERSIONS, DagSourceRow, DagVersionCollection, DagVersionDiff,
+    DagVersionDiffChange, SerializerVersions, dag_source, dag_source_key, dag_version_diff,
+    dag_version_diff_key, dag_versions, dag_versions_key,
 };
 pub use pools::{PoolBody, PoolUpdate, create_pool, delete_pool, pools, update_pool};
 pub use shell::{GenerateTokenResponse, config, generate_token, shell};
