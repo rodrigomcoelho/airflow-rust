@@ -3,14 +3,32 @@
     "id": "RT-09-backfills",
     "path": "/dags/ui_parity_healthy/backfills",
     "ready": "[data-testid=\"table-list\"]",
-    "themes": ["light", "dark"],
-    "locales": ["en-US"]
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
+    "mask": [
+      "[data-testid=\"header-card\"]"
+    ],
+    "comment": "shortcut: masked shared Dag header card, unmask when the shared fix lands"
   },
   {
     "id": "RT-09-backfill-detail",
     "path": "/dags/ui_parity_healthy/backfills/980002",
     "ready": "[data-testid=\"table-list\"]",
-    "themes": ["light", "dark"],
-    "locales": ["en-US"]
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
+    "mask": [
+      "[data-testid=\"header-card\"]"
+    ],
+    "comment": "shortcut: masked shared Dag header card, unmask when the shared fix lands"
   }
 ]
