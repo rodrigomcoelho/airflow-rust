@@ -91,7 +91,10 @@
   box-sizing: border-box;
   width: var(--chakra-sizes-9);
   height: var(--chakra-sizes-9);
+  padding: 0;
   border: 1px solid var(--chakra-colors-border);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 20px;
   border-radius: var(--chakra-radii-md);
   background: var(--chakra-colors-bg);
   color: var(--chakra-colors-fg);
