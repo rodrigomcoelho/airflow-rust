@@ -89,8 +89,8 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   border: 1px solid var(--chakra-colors-border);
   border-radius: var(--chakra-radii-md);
   background: var(--chakra-colors-bg);
@@ -134,9 +134,6 @@
 .dag-header-stat__value {
   margin-top: var(--chakra-spacing-1);
   font-size: var(--chakra-font-sizes-sm);
-  /* HeaderCard.tsx values are Chakra Text: 14/21 (the third child of `DagRunInfo` is where the
-   * reference's latest-run stat gets its extra height). */
-  line-height: 21px;
 }
 
 /* `Schedule.tsx` is an inline Text: the icon and summary flow on one line with a space. */
@@ -148,31 +145,29 @@
 .dag-header-stat__run {
   display: inline-flex;
   align-items: center;
-  gap: var(--chakra-spacing-2);
   text-decoration: none;
   color: inherit;
 }
 
-/* `DagRunInfo` renders `<Time mr={2} showTooltip={false}>` for the next run. */
-.dag-header-stat__next-run {
-  display: inline-block;
-  margin-inline-end: var(--chakra-spacing-2);
+/* `DagRunInfo.tsx` is a block Box: the time and badge keep their inline baselines. */
+.dag-header-stat__run-info {
+  display: block;
 }
 
+.dag-header-stat__time {
+  margin-right: var(--chakra-spacing-2);
+}
+
+/* `Schedule.tsx` renders an FiCalendar at 1em of the 14 px value text. */
 .dag-header-stat__icon {
   display: inline;
+  width: 14px;
+  height: 14px;
 }
 
-/* `LimitedItemsList`: `HStack align=center gap=1` with an optional icon and an inline `Box`. */
+/* `LimitedItemsList` keeps the items in one inline box, so they flow as text. */
 .dag-header-list {
-  display: flex;
-  align-items: center;
-  gap: var(--chakra-spacing-1);
-}
-
-.dag-header-list__items {
-  font-size: var(--chakra-font-sizes-sm);
-  line-height: 21px;
+  display: inline;
 }
 
 .dag-header-list a {
@@ -679,5 +674,4 @@
  * the button on the page surface with the palette's muted ring (danger for delete). */
 .dag-header-card__action {
   background-color: var(--chakra-colors-bg);
-  border-color: var(--cp-muted);
 }
