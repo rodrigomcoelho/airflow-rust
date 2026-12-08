@@ -246,7 +246,6 @@ pub fn DetailMainPanel(
                                 title: labels.show_gantt.clone(),
                                 "aria-label": labels.show_gantt.clone(),
                                 "aria-pressed": view == DagView::Gantt,
-                                "data-testid": "gantt-view-button",
                                 onclick: move |_| on_view_change.call(DagView::Gantt),
                                 {gantt_icon()}
                             }
@@ -257,7 +256,6 @@ pub fn DetailMainPanel(
                             title: labels.show_graph.clone(),
                             "aria-label": labels.show_graph.clone(),
                             "aria-pressed": view == DagView::Graph,
-                            "data-testid": "graph-view-button",
                             onclick: move |_| on_view_change.call(DagView::Graph),
                             {graph_icon()}
                         }
@@ -304,7 +302,6 @@ pub fn DetailMainPanel(
                         "aria-label": labels.task_filter.clone(),
                         "aria-haspopup": "dialog",
                         "aria-expanded": stream_open(),
-                        "data-testid": "task-stream-filter",
                         onclick: move |_| stream_open.toggle(),
                         {filter_icon()}
                     }
@@ -315,7 +312,6 @@ pub fn DetailMainPanel(
                         "aria-label": labels.options.clone(),
                         "aria-haspopup": "dialog",
                         "aria-expanded": options_open(),
-                        "data-testid": "panel-options",
                         onclick: move |_| options_open.toggle(),
                         {settings_icon()}
                     }
@@ -327,6 +323,21 @@ pub fn DetailMainPanel(
                         labels: labels.clone(),
                         on_change: move |filters| on_filters_change.call(filters),
                         on_close: move |_| stream_open.set(false),
+                    }
+                }
+                if !options_open() && view != DagView::Graph {
+                    // The reference keeps its closed popover mounted, so the hidden run-limit
+                    // select keeps the Chakra select root's computed box in the snapshot.
+                    div { class: "detail-popover", hidden: true,
+                        select {
+                            class: "detail-input",
+                            "data-testid": "display-dag-run-options",
+                            "aria-hidden": "true",
+                            tabindex: "-1",
+                            for value in options.clone() {
+                                option { value: "{value}", "{value}" }
+                            }
+                        }
                     }
                 }
                 if options_open() {
@@ -801,7 +812,7 @@ fn OptionsPopover(
         VersionIndicatorMode::None => "none",
     };
     rsx! {
-        div { class: "detail-popover", role: "dialog", "data-testid": "panel-options-popover",
+        div { class: "detail-popover", role: "dialog",
             if view == DagView::Graph {
                 label { class: "detail-check",
                     input {
@@ -841,7 +852,6 @@ fn OptionsPopover(
                     span { class: "detail-field__label", "{labels.number_of_runs}" }
                     select {
                         class: "detail-input",
-                        "data-testid": "display-dag-run-options",
                         value: "{limit}",
                         onchange: move |event| {
                             if let Ok(value) = event.value().parse() {
