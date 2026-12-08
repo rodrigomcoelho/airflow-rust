@@ -224,17 +224,17 @@ pub(crate) fn DagHeader(
                                             false,
                                         )],
                                     }
-                                }
-                                StateBadge {
-                                    state: latest.state.as_deref().and_then(TaskState::from_api),
-                                    attributes: vec![
-                                        Attribute::new(
-                                            "aria-label",
-                                            latest.state.clone().unwrap_or_default(),
-                                            None,
-                                            false,
-                                        ),
-                                    ],
+                                    StateBadge {
+                                        state: latest.state.as_deref().and_then(TaskState::from_api),
+                                        attributes: vec![
+                                            Attribute::new(
+                                                "aria-label",
+                                                latest.state.clone().unwrap_or_default(),
+                                                None,
+                                                false,
+                                            ),
+                                        ],
+                                    }
                                 }
                             }
                         },
