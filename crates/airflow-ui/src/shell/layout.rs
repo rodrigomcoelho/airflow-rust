@@ -14,6 +14,7 @@ use airflow_ui_kit::Stylesheet;
 
 use crate::Route;
 use crate::shell::context::use_shell;
+use crate::shell::error_page::{ErrorPage, RouteError};
 use crate::shell::nav::Nav;
 use crate::shell::preferences::apply_document_attributes;
 
@@ -64,7 +65,22 @@ pub fn BaseLayout() -> Element {
                 class: "airflow-main-content",
                 "data-testid": "main-content",
                 BasePluginSlot {}
-                Outlet::<Route> {}
+                // `router.tsx:312-315` renders the same error page as the router `errorElement`
+                // inside `BaseLayout`; the boundary keeps the nav and the plugin slot mounted.
+                ErrorBoundary {
+                    handle_error: move |errors: ErrorContext| {
+                        let message = errors.error().map(|error| error.to_string());
+                        rsx! {
+                            ErrorPage {
+                                error: match message {
+                                    Some(message) => RouteError::Message(message),
+                                    None => RouteError::NotFound,
+                                },
+                            }
+                        }
+                    },
+                    Outlet::<Route> {}
+                }
             }
         }
     }
