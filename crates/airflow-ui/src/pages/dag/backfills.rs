@@ -145,17 +145,23 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
             total_entries: 0,
         });
     let timezone = shell.timezone();
+    let detail_query = url().to_query_string();
     let rows: Vec<DataTableRow> = data
         .backfills
         .iter()
         .map(|backfill| {
+            let detail_href = if detail_query.is_empty() {
+                detail_path(&dag_id, backfill.id)
+            } else {
+                format!("{}?{detail_query}", detail_path(&dag_id, backfill.id))
+            };
             DataTableRow::new(
                 backfill.id.to_string(),
                 vec![
                     rsx! {
                         a {
                             class: "airflow-button airflow-button--plain airflow-button--sm backfills-link",
-                            href: detail_path(&dag_id, backfill.id),
+                            href: detail_href,
                             style: Palette::Brand.css_vars(),
                             aria_label: shell
                                 .t_args(
