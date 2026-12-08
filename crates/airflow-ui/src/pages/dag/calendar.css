@@ -1,0 +1,597 @@
+/*
+ * Dag calendar recipes (RT-08). Values come from the 3.4.0 Chakra props in
+ * `pages/Dag/Calendar/*.tsx`; colours are the `calendarUtils.ts` palettes resolved onto the kit's
+ * `--chakra-*` variables. Every Text is a `<p class="calendar-text">`: Chakra's preflight zeroes
+ * paragraph margins and this page keeps that explicit.
+ */
+
+.calendar-root {
+  --calendar-empty: var(--chakra-colors-gray-100);
+  --calendar-green-1: var(--chakra-colors-green-200);
+  --calendar-green-2: var(--chakra-colors-green-400);
+  --calendar-green-3: var(--chakra-colors-green-600);
+  --calendar-green-4: var(--chakra-colors-green-800);
+  --calendar-red-1: var(--chakra-colors-red-200);
+  --calendar-red-2: var(--chakra-colors-red-400);
+  --calendar-red-3: var(--chakra-colors-red-600);
+  --calendar-red-4: var(--chakra-colors-red-800);
+  --calendar-planned: var(--chakra-colors-stone-500);
+  --calendar-running: var(--chakra-colors-cyan-400);
+  --calendar-spinner-track: var(--chakra-colors-brand-100);
+  padding: var(--chakra-spacing-6);
+}
+
+.dark .calendar-root {
+  --calendar-empty: var(--chakra-colors-gray-700);
+  --calendar-green-1: var(--chakra-colors-green-900);
+  --calendar-green-2: var(--chakra-colors-green-700);
+  --calendar-green-3: var(--chakra-colors-green-500);
+  --calendar-green-4: var(--chakra-colors-green-300);
+  --calendar-red-1: var(--chakra-colors-red-900);
+  --calendar-red-2: var(--chakra-colors-red-700);
+  --calendar-red-3: var(--chakra-colors-red-500);
+  --calendar-red-4: var(--chakra-colors-red-300);
+  --calendar-planned: var(--chakra-colors-stone-600);
+  --calendar-running: var(--chakra-colors-cyan-700);
+  --calendar-spinner-track: currentColor;
+}
+
+.calendar-empty {
+  padding: var(--chakra-spacing-4);
+}
+
+.calendar-text {
+  margin: 0;
+}
+
+/* Calendar.tsx: `HStack justify=space-between mb={6}` around `HStack gap={4} mb={4}`. */
+.calendar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  margin-bottom: var(--chakra-spacing-6);
+}
+
+.calendar-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-4);
+  margin-bottom: var(--chakra-spacing-4);
+}
+
+.calendar-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+/* Period `Text`: fontSize xl, fontWeight bold, minWidth 120px, textAlign center. */
+.calendar-period {
+  font-size: var(--chakra-font-sizes-xl);
+  font-weight: var(--chakra-font-weights-bold);
+  min-width: 120px;
+  text-align: center;
+}
+
+.calendar-period--current {
+  color: var(--chakra-colors-fg-info);
+  cursor: default;
+}
+
+.calendar-period--other {
+  color: inherit;
+  cursor: pointer;
+}
+
+.calendar-period--other:hover {
+  text-decoration: underline;
+}
+
+.calendar-body {
+  position: relative;
+}
+
+/* `Box` `bg="bg/80"`, `backdropFilter="blur(2px)"`, `borderRadius="md"`. */
+.calendar-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--chakra-radii-md);
+  background: color-mix(in srgb, var(--chakra-colors-bg) 80%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.calendar-loading__spinner {
+  width: 24px;
+  height: 24px;
+  border: 3px solid var(--calendar-spinner-track);
+  border-top-color: var(--chakra-colors-brand-500);
+  border-radius: 50%;
+  animation: calendar-spin 1s linear infinite;
+}
+
+@keyframes calendar-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ----- cells ----- */
+
+.calendar-cell__layer {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+}
+
+.calendar-cell__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  border-radius: var(--chakra-radii-l1);
+  color: var(--chakra-colors-fg-info);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.calendar-cell__overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.calendar-cell__overlay svg {
+  display: block;
+}
+
+.calendar-cell__overlay--backfill {
+  color: white;
+  font-size: 9px;
+  filter: drop-shadow(0 0 1px rgb(0 0 0 / 70%));
+}
+
+/* ----- daily view ----- */
+
+.calendar-daily {
+  margin-bottom: var(--chakra-spacing-4);
+}
+
+.calendar-months {
+  display: flex;
+  margin-bottom: var(--chakra-spacing-2);
+}
+
+.calendar-months__spacer {
+  width: 30px;
+}
+
+.calendar-months__weeks {
+  display: flex;
+  gap: 2px;
+}
+
+.calendar-months__cell {
+  position: relative;
+  width: 14px;
+}
+
+.calendar-months__label {
+  position: absolute;
+  top: -20px;
+  left: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-2xs);
+}
+
+.calendar-grid {
+  display: flex;
+  gap: var(--chakra-spacing-2);
+}
+
+.calendar-weekdays {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.calendar-weekday {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 20px;
+  height: 14px;
+  padding-right: var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-2xs);
+}
+
+.calendar-weeks {
+  display: flex;
+  gap: 2px;
+}
+
+.calendar-week {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ----- hourly view ----- */
+
+.calendar-hourly {
+  margin-bottom: var(--chakra-spacing-4);
+}
+
+.calendar-hourly__header {
+  margin-bottom: var(--chakra-spacing-4);
+}
+
+.calendar-hourly__week-row {
+  display: flex;
+  margin-bottom: var(--chakra-spacing-2);
+}
+
+.calendar-hourly__day-row {
+  display: flex;
+  margin-bottom: var(--chakra-spacing-1);
+}
+
+.calendar-hourly__gutter-wide {
+  width: 40px;
+}
+
+.calendar-hourly__day-cells {
+  display: flex;
+  gap: 2px;
+}
+
+.calendar-hourly__week-cell {
+  position: relative;
+  width: 14px;
+}
+
+.calendar-hourly__week-label {
+  position: absolute;
+  top: -25px;
+  left: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-bold);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.calendar-hourly__day-cell {
+  width: 14px;
+}
+
+.calendar-hourly__date {
+  color: var(--chakra-colors-gray-600);
+  font-size: var(--chakra-font-sizes-2xs);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1;
+  text-align: center;
+}
+
+.calendar-hourly__date--weekend {
+  color: var(--chakra-colors-red-400);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.calendar-hourly__name {
+  margin-top: 1px;
+  color: var(--chakra-colors-gray-500);
+  font-size: var(--chakra-font-sizes-2xs);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1;
+  text-align: center;
+}
+
+.calendar-hourly__name--weekend {
+  color: var(--chakra-colors-red-400);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.calendar-hourly__grid {
+  display: flex;
+  gap: var(--chakra-spacing-2);
+}
+
+.calendar-hourly__hours {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.calendar-hourly__hour {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 30px;
+  height: 14px;
+  padding-right: var(--chakra-spacing-2);
+  color: var(--chakra-colors-gray-500);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.calendar-hourly__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.calendar-hourly__row {
+  display: flex;
+  gap: 2px;
+}
+
+.calendar-hourly-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-2);
+}
+
+.calendar-legend-side {
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  padding-top: var(--chakra-spacing-16);
+}
+
+/* ----- legend ----- */
+
+.calendar-legend__intensity {
+  margin-bottom: var(--chakra-spacing-4);
+}
+
+.calendar-legend__vertical {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.calendar-legend__title {
+  margin-bottom: var(--chakra-spacing-3);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  text-align: center;
+}
+
+.calendar-legend__none {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  text-align: center;
+}
+
+.calendar-legend__hint {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.calendar-legend__row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.calendar-legend__icons {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.calendar-legend__icons--vertical {
+  flex-direction: column;
+}
+
+.calendar-legend__icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  box-shadow: var(--chakra-shadows-sm);
+}
+
+.calendar-legend__icon--split,
+.calendar-legend__icon-split {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 2px;
+  box-shadow: var(--chakra-shadows-sm);
+}
+
+/* Icon glyphs in the legend are not colour squares: no ring or shadow. */
+.calendar-legend__glyph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1;
+}
+
+.calendar-legend__states {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-4);
+}
+
+.calendar-legend__item {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.calendar-legend__text {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.calendar-legend__deadlines {
+  margin-top: var(--chakra-spacing-4);
+}
+
+/* ----- tooltip content ----- */
+
+.calendar-tooltip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-2);
+}
+
+.calendar-tooltip__date {
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+.calendar-tooltip__group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-1\.5);
+}
+
+.calendar-tooltip__row {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-3);
+}
+
+.calendar-tooltip__swatch {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-radius: 2px;
+}
+
+.calendar-tooltip__icon {
+  display: flex;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.calendar-tooltip__text {
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.calendar-tooltip__section {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+/* ----- colour slots ----- */
+
+.cal-bg-empty,
+.legend-bg-empty {
+  background-color: var(--calendar-empty);
+}
+
+.cal-bg-green-1,
+.legend-bg-green-1 {
+  background-color: var(--calendar-green-1);
+}
+
+.cal-bg-green-2,
+.legend-bg-green-2 {
+  background-color: var(--calendar-green-2);
+}
+
+.cal-bg-green-3,
+.legend-bg-green-3 {
+  background-color: var(--calendar-green-3);
+}
+
+.cal-bg-green-4,
+.legend-bg-green-4 {
+  background-color: var(--calendar-green-4);
+}
+
+.cal-bg-red-1,
+.legend-bg-red-1 {
+  background-color: var(--calendar-red-1);
+}
+
+.cal-bg-red-2,
+.legend-bg-red-2 {
+  background-color: var(--calendar-red-2);
+}
+
+.cal-bg-red-3,
+.legend-bg-red-3 {
+  background-color: var(--calendar-red-3);
+}
+
+.cal-bg-red-4,
+.legend-bg-red-4 {
+  background-color: var(--calendar-red-4);
+}
+
+.cal-bg-planned,
+.legend-bg-planned {
+  background-color: var(--calendar-planned);
+}
+
+.cal-bg-running,
+.legend-bg-running {
+  background-color: var(--calendar-running);
+}
+
+.calendar-swatch--failed {
+  background: var(--chakra-colors-failed-solid);
+}
+
+.calendar-swatch--stone {
+  background: var(--chakra-colors-stone-solid);
+}
+
+.calendar-swatch--queued {
+  background: var(--chakra-colors-queued-solid);
+}
+
+.calendar-swatch--running {
+  background: var(--chakra-colors-running-solid);
+}
+
+.calendar-swatch--success {
+  background: var(--chakra-colors-success-solid);
+}
+
+/* The shell icons carry a 16 px class size; the reference draws these at the surrounding text
+ * size (10 px in the cells, 14 px in the legend). */
+.calendar-cell__overlay .airflow-icon {
+  width: 10px;
+  height: 10px;
+}
+
+.calendar-cell__overlay--backfill .airflow-icon {
+  width: 9px;
+  height: 9px;
+}
+
+.calendar-legend__glyph .airflow-icon {
+  width: 14px;
+  height: 14px;
+}

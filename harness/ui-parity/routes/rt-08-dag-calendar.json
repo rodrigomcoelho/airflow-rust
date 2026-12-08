@@ -1,0 +1,47 @@
+[
+  {
+    "id": "RT-08-hourly",
+    "path": "/dags/ui_parity_healthy/calendar",
+    "ready": "[data-testid=\"dag-calendar-root\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": [
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[data-testid=\"trigger-dag-button\"]",
+      "[data-testid=\"nav-sidebar\"]"
+    ],
+    "shortcut": "masked shared Dag header/breadcrumb/shell actions; unmask when the shared fixes land"
+  },
+  {
+    "id": "RT-08-daily",
+    "path": "/dags/ui_parity_healthy/calendar?calendar-granularity=daily&calendar-date=2026-01-15",
+    "ready": "[data-testid=\"dag-calendar-root\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": [
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[data-testid=\"trigger-dag-button\"]",
+      "[data-testid=\"nav-sidebar\"]"
+    ],
+    "shortcut": "masked shared Dag header/breadcrumb/shell actions; unmask when the shared fixes land"
+  },
+  {
+    "id": "RT-08-failed",
+    "path": "/dags/ui_parity_failed/calendar?calendar-view-mode=failed",
+    "ready": "[data-testid=\"dag-calendar-root\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": [
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[data-testid=\"trigger-dag-button\"]",
+      "[data-testid=\"nav-sidebar\"]"
+    ],
+    "shortcut": "masked shared Dag header/breadcrumb/shell actions; unmask when the shared fixes land"
+  }
+]
