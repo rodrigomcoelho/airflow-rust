@@ -173,7 +173,7 @@ pub(crate) fn GroupActions(dag_id: String, run_id: String, group_id: String) -> 
         Button {
             variant: ButtonVariant::Outline,
             size: ButtonSize::Sm,
-            class: "airflow-icon-button",
+            class: "airflow-icon-button tp-action-button",
             aria_label: clear_label.clone(),
             title: clear_label,
             onclick: move |_| clear_open.set(true),
@@ -183,7 +183,7 @@ pub(crate) fn GroupActions(dag_id: String, run_id: String, group_id: String) -> 
             Button {
                 variant: ButtonVariant::Outline,
                 size: ButtonSize::Sm,
-                class: "airflow-icon-button",
+                class: "airflow-icon-button tp-action-button",
                 aria_label: mark_label.clone(),
                 title: mark_label,
                 onclick: move |_| menu_open.toggle(),

@@ -110,6 +110,11 @@
   background: var(--chakra-colors-bg-subtle);
 }
 
+/* Group header actions: `variant="outline" bg="bg"` over the muted card. */
+.tp-card .tp-action-button {
+  background: var(--chakra-colors-bg);
+}
+
 /* Mark as: the button shows `✓ / ✕`; its menu is positioned under the button. */
 .tp-actions__menu {
   position: relative;
