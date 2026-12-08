@@ -417,7 +417,7 @@ pub(crate) fn TaskInstancesTable(
             on_advanced_search_change: move |change| advanced_change.call(change),
             timezone: shell.timezone(),
             labels: labels.clone(),
-            preset_filters: Some(rsx! {
+            preset_filters: (!embedded).then(|| rsx! {
                 RunsPresetMenu {
                     path: page_path.clone(),
                     current: preset_url.clone(),

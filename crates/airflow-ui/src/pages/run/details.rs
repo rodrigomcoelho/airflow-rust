@@ -78,7 +78,7 @@ pub(crate) fn RunDetailsTable(
                 Row {
                     cell_test_id: "dag-run-state",
                     label: shell.t("common", "state"),
-                    span { class: "run-details-state",
+                    div { class: "run-details-state",
                         StateBadge {
                             state: run.state.as_deref().and_then(TaskState::from_api),
                             "{state_label}"
@@ -87,15 +87,15 @@ pub(crate) fn RunDetailsTable(
                     }
                 }
                 Row { label: shell.t("common", "runId"),
-                    span { class: "run-details-id",
+                    div { class: "run-details-id",
                         "{run.dag_run_id}"
                         CopyButton { value: run.dag_run_id.clone() }
                     }
                 }
                 Row { label: shell.t("common", "dagRun.runType"),
-                    span { class: "run-details-run-type",
+                    div { class: "run-details-run-type",
                         RunTypeIcon { run_type: parsed_type }
-                        "{run_type}"
+                        p { "{run_type}" }
                     }
                 }
                 Row { label: shell.t("common", "duration"),
@@ -207,13 +207,16 @@ fn CopyButton(value: String) -> Element {
     let shell = use_shell();
     let label = shell.t("components", "clipboard.copy");
     rsx! {
-        button {
-            r#type: "button",
-            class: "run-details-copy",
-            title: label.clone(),
-            aria_label: label,
-            onclick: move |_| copy_to_clipboard(&value),
-            {clipboard_icon()}
+        div { class: "run-details-copy-root",
+            button {
+                r#type: "button",
+                class: "run-details-copy",
+                title: label.clone(),
+                aria_label: label.clone(),
+                onclick: move |_| copy_to_clipboard(&value),
+                {clipboard_icon()}
+                span { class: "run-details-copy__label", "{label}" }
+            }
         }
     }
 }

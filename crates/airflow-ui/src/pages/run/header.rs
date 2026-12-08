@@ -84,9 +84,9 @@ pub(crate) fn RunHeader(run: DagRunResponse) -> Element {
                 Stat {
                     label: shell.t("common", "dagRun.runType"),
                     value: rsx! {
-                        span { class: "run-header-card__run-type",
+                        div { class: "run-header-card__run-type",
                             RunTypeIcon { run_type: parsed_type }
-                            span { "{run_type}" }
+                            p { "{run_type}" }
                         }
                     },
                 }
@@ -224,7 +224,9 @@ fn NotePreview(run: DagRunResponse) -> Element {
             },
             if has_note {
                 span { class: "run-note__icon", aria_hidden: "true", {note_icon()} }
-                span { class: "run-note__preview", "{preview}" }
+                div { class: "run-note__preview",
+                    p { "{preview}" }
+                }
                 button {
                     r#type: "button",
                     class: "run-note__edit",

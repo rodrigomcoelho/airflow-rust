@@ -362,3 +362,24 @@
   flex-direction: column;
   gap: var(--chakra-spacing-2);
 }
+
+.run-header-card__run-type p,
+.run-details-run-type p,
+.run-note__preview p {
+  margin: 0;
+}
+
+.run-details-copy-root {
+  display: inline-flex;
+}
+
+.run-details-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  padding: 0 var(--chakra-spacing-2);
+  border: 0;
+  background: transparent;
+  color: var(--chakra-colors-fg-info);
+  cursor: pointer;
+}

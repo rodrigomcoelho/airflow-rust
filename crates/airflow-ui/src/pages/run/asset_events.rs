@@ -72,7 +72,13 @@ pub(crate) fn AssetEventsTab(
         "sourceAssetEvent",
         &TranslateArgs::new().count(total as f64),
     );
-    let count = airflow_ui_kit::format_number(total);
+    // The reference badge stays blank while the upstream-events query is disabled (a run that is
+    // not asset-triggered); the heading still uses the zero count.
+    let count = if enabled {
+        airflow_ui_kit::format_number(total)
+    } else {
+        String::new()
+    };
     let model_name = shell.t_args(
         "common",
         "assetEvent",
