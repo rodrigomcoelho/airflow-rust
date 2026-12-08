@@ -1,0 +1,16 @@
+[
+  {
+    "id": "RT-32-settings",
+    "path": "/settings",
+    "ready": "[data-testid=\"default-landing-page\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-32-security",
+    "path": "/security/users",
+    "ready": "iframe",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]

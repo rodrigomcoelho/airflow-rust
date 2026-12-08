@@ -1,0 +1,347 @@
+/*
+ * `/settings` recipes (RT-32). Every value is a 3.4.0 token; the upstream sources are named next
+ * to each block. `pages/Settings/Settings.tsx` builds the page from Chakra `Box`, `Heading`,
+ * `Text`, `Flex`, `Stack` (`divideY`), `Select` (size `sm`), `Switch` (size `sm`) and the
+ * reference `SegmentedControl` (ghost `md` buttons in a muted group).
+ */
+
+/* The rest of Chakra's preflight for the page elements (`preflight.css` owns the global rules). */
+.settings-page :where(h2, p, button) {
+  margin: 0;
+  padding: 0;
+}
+
+/* `:where` keeps the reset at the class specificity so the recipes below can add margins. */
+.settings-page :where(h2, p) {
+  margin: 0;
+  padding: 0;
+  overflow-wrap: break-word;
+}
+
+.settings-page :where(button) {
+  font: inherit;
+  background: transparent;
+  background-image: none;
+  border-color: transparent;
+  color: inherit;
+}
+
+.settings-page {
+  max-width: 720px;
+}
+
+/* Heading size="lg" with mb={1}. */
+.settings-title {
+  margin-block-end: var(--chakra-spacing-1);
+  font-family: var(--chakra-fonts-heading);
+  font-size: var(--chakra-font-sizes-lg);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.75rem;
+}
+
+/* Text color="fg.muted" mb={6}. */
+.settings-description {
+  margin-block-end: var(--chakra-spacing-6);
+  color: var(--chakra-colors-fg-muted);
+}
+
+/* Stack gap={8}. */
+.settings-sections {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-8);
+}
+
+/*
+ * Section Heading: fontSize="sm" only overrides the font size, so the `xl` size line height
+ * stays (1.875rem), with mb={1}, pb={2}, a bottom border and the muted uppercase style.
+ */
+.settings-section-title {
+  margin-block-end: var(--chakra-spacing-1);
+  padding-block-end: var(--chakra-spacing-2);
+  border-bottom: 1px solid var(--chakra-colors-border);
+  color: var(--chakra-colors-fg-muted);
+  font-family: var(--chakra-fonts-heading);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-bold);
+  letter-spacing: var(--chakra-letter-spacings-wider);
+  line-height: 1.875rem;
+  text-transform: uppercase;
+}
+
+/* Stack divideY="1px" gap={0}: every row after the first carries the divider. */
+.settings-section-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.settings-section-rows > * + * {
+  border-top: 1px solid var(--chakra-colors-border);
+}
+
+/* Flex align="center" gap={6} justifyContent="space-between" py={3}. */
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-6);
+  padding-block: var(--chakra-spacing-3);
+}
+
+.settings-row-label {
+  font-weight: var(--chakra-font-weights-medium);
+}
+
+/* Text color="fg.muted" fontSize="sm". */
+.settings-row-helper {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* ToggleSetting Box py={3}; its helper has mb={2}. */
+.settings-toggle {
+  padding-block: var(--chakra-spacing-3);
+}
+
+.settings-toggle-helper {
+  margin-block-end: var(--chakra-spacing-2);
+}
+
+/*
+ * SegmentedControl: Group backgroundColor="bg.muted" borderColor="border.emphasized"
+ * borderRadius={8} borderWidth={1} mb={3} p={1}, ghost md buttons.
+ */
+.settings-segments {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--chakra-spacing-2);
+  isolation: isolate;
+  position: relative;
+  margin-block-end: var(--chakra-spacing-3);
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-radius: 8px;
+  background: var(--chakra-colors-bg-muted);
+}
+
+.settings-segment {
+  display: inline-flex;
+  appearance: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  position: relative;
+  height: var(--chakra-sizes-10);
+  min-width: var(--chakra-sizes-10);
+  padding-inline: var(--chakra-spacing-4);
+  border: 0 solid var(--chakra-colors-transparent);
+  border-radius: var(--chakra-radii-l2);
+  outline: 0;
+  background: transparent;
+  color: var(--chakra-colors-brand-fg);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  gap: var(--chakra-spacing-2);
+  isolation: isolate;
+  line-height: 1.25rem;
+  text-align: center;
+  user-select: none;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.settings-segment:hover {
+  background: var(--chakra-colors-brand-subtle);
+}
+
+.settings-segment:focus-visible {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 2px;
+}
+
+.settings-segment[aria-pressed="true"] {
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  background: var(--chakra-colors-bg-panel);
+}
+
+/*
+ * Select size="sm" (`slotRecipes.select` pins sm: 36 px trigger, 10 px inline padding) with
+ * width="220px" on the root, like `Settings.tsx`.
+ */
+.settings-select {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1\.5);
+  width: 220px;
+}
+
+.settings-select-control {
+  position: relative;
+}
+
+.settings-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: var(--chakra-sizes-9);
+  padding-inline: var(--chakra-spacing-2\.5);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  gap: var(--chakra-spacing-1);
+  line-height: 1.25rem;
+  text-align: start;
+  user-select: none;
+}
+
+/* Chakra's `lineClamp={1}` on `Select.ValueText`. */
+.settings-select-value {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  max-width: 80%;
+  text-wrap: wrap;
+}
+
+.settings-select-indicator-group {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  position: absolute;
+  inset-inline-end: 0;
+  top: 0;
+  bottom: 0;
+  padding-inline: var(--chakra-spacing-2\.5);
+  pointer-events: none;
+}
+
+.settings-select-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--chakra-colors-fg-muted);
+}
+
+.settings-select-chevron {
+  display: block;
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+}
+
+/* Select.Content, only mounted while open. */
+.settings-select-content {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  top: calc(100% + var(--chakra-spacing-1));
+  inset-inline-start: 0;
+  z-index: var(--chakra-z-index-dropdown);
+  min-width: 100%;
+  max-height: 24rem;
+  overflow-y: auto;
+  padding: var(--chakra-spacing-1);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-panel);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.settings-select-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  padding-block: var(--chakra-spacing-1);
+  padding-inline: var(--chakra-spacing-1\.5);
+  border-radius: var(--chakra-radii-l1);
+  cursor: pointer;
+  font-size: var(--chakra-font-sizes-sm);
+  text-align: start;
+}
+
+.settings-select-item:hover,
+.settings-select-item[aria-selected="true"] {
+  background: var(--chakra-colors-bg-emphasized);
+}
+
+/*
+ * Switch size="sm" variant="solid" with Airflow's inset ring:
+ * 32×16 px track, 16 px thumb scaled to 80 %, checked translates by the 16 px difference.
+ */
+.settings-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2\.5);
+  position: relative;
+  vertical-align: middle;
+  --switch-width: var(--chakra-sizes-8);
+  --switch-height: var(--chakra-sizes-4);
+  --switch-x: calc(var(--switch-width) - var(--switch-height));
+}
+
+.settings-switch-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.settings-switch-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-shrink: 0;
+  position: relative;
+  width: var(--switch-width);
+  height: var(--switch-height);
+  border-radius: 9999px;
+  background: var(--chakra-colors-bg-emphasized);
+  box-shadow: inset 0 0 0 1px var(--chakra-colors-gray-400);
+  cursor: pointer;
+  transition: background-color var(--chakra-durations-fast) ease;
+}
+
+.dark .settings-switch-control {
+  box-shadow: inset 0 0 0 1px var(--chakra-colors-gray-500);
+}
+
+/* The switch keeps Chakra's default `gray` color palette (Airflow's recipe sets no palette). */
+.settings-switch[data-state="checked"] .settings-switch-control {
+  background: var(--chakra-colors-gray-solid);
+}
+
+.settings-switch-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--switch-height);
+  height: var(--switch-height);
+  border-radius: inherit;
+  background: white;
+  box-shadow: var(--chakra-shadows-sm);
+  scale: 0.8;
+  transition: translate var(--chakra-durations-fast) ease;
+}
+
+.settings-switch[data-state="checked"] .settings-switch-thumb {
+  translate: var(--switch-x) 0;
+  background: var(--chakra-colors-gray-contrast);
+}
+
+.settings-switch:focus-within .settings-switch-control {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 2px;
+}
