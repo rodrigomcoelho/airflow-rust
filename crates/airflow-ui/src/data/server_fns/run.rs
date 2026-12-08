@@ -17,8 +17,10 @@ use serde::{Deserialize, Serialize};
 use crate::data::key::QueryKey;
 use crate::data::server_fns::dag::AssetEventCollection;
 
-/// Generated operation names, used for cache identity and invalidation.
-pub const DAG_RUN: &str = "DagRunServiceGetDagRun";
+/// Generated operation names, used for cache identity and invalidation. The run page caches the
+/// full `DagRunResponse` under its own key: the shell caches the `DagRunSummary` subset under the
+/// generated `DagRunServiceGetDagRun` name, and one cache key cannot hold both types.
+pub const DAG_RUN: &str = "DagRunServiceGetDagRunDetail";
 pub const DAG_RUN_STATS: &str = "DagRunServiceGetDagRunStats";
 pub const UPSTREAM_ASSET_EVENTS: &str = "DagRunServiceGetUpstreamAssetEvents";
 pub const CALLBACK_LOGS: &str = "DeadlineServiceGetCallbackLogs";

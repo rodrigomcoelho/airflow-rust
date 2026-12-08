@@ -22,6 +22,7 @@ use airflow_ui_kit::{Dialog, RunTypeIcon, StateBadge, TaskState, Time, render_du
 use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, use_mutation};
 use crate::data::runs_server as server;
+use crate::data::server_fns::run as run_api;
 use crate::pages::runs::{
     ClearDagRunButton, DAG_RUN_LIST, DeleteDagRunButton, MarkDagRunButton, TASK_INSTANCE_LIST,
     dag_versions_cell,
@@ -206,7 +207,7 @@ fn NotePreview(run: DagRunResponse) -> Element {
             }
         },
         MutationOptions {
-            invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST],
+            invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST, run_api::DAG_RUN],
             on_success: Some(EventHandler::new(move |_| close_on_success.set(false))),
             on_error: None,
         },
