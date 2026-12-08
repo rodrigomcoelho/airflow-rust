@@ -30,8 +30,12 @@
 /* shortcut: the reference's cover dialog insets its content 44px at the top and 40px at the
  * sides; the kit cover fills the viewport, so this page adds the reference inset. The title and
  * body paddings are nudged 2px so the heading and the table land on the reference rows. */
-.backfills-dialog .airflow-dialog-title {
-  margin-top: -3px;
+.backfills-dialog .airflow-dialog-header {
+  padding-block-start: 11px;
+}
+
+.backfills-dialog .airflow-dialog-body {
+  padding-top: 17px;
 }
 
 .backfills-dialog .airflow-dialog-body {
