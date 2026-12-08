@@ -48,6 +48,7 @@ units![
     dashboard,
     error,
     pools,
+    required_actions,
     runs,
     settings,
     variables,
