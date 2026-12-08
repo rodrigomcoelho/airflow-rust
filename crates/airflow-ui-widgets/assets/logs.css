@@ -16,6 +16,8 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  /* The reference HStack spans the log content box; the details wrapper is 4 px wider here. */
+  margin-inline-end: 4px;
 }
 
 .airflow-logs__tries {
@@ -74,8 +76,8 @@
   flex-wrap: wrap;
   width: 250px;
   max-width: 250px;
-  height: 36px;
-  min-height: 36px;
+  height: 40px;
+  min-height: 40px;
   padding: 0 8px;
   color: inherit;
   font-size: var(--chakra-font-sizes-sm);
