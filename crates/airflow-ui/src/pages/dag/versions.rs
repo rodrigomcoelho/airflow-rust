@@ -349,13 +349,16 @@ fn commit_draft(
 }
 
 fn step_icon(up: bool) -> Element {
-    if up {
-        return rsx! {
-            svg { view_box: "0 0 24 24", fill: "currentColor", path { d: "m6 15 6-6 6 6" } }
-        };
-    }
+    // Chakra's NumberInput steppers: the 12 px chevrons are stroked, not filled.
+    let path = if up { "m18 15-6-6-6 6" } else { "m6 9 6 6 6-6" };
     rsx! {
-        svg { view_box: "0 0 24 24", fill: "currentColor", path { d: "m6 9 6 6 6-6" } }
+        svg {
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            path { d: path }
+        }
     }
 }
 

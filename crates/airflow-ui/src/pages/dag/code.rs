@@ -618,8 +618,13 @@ fn ProgressBar(visible: bool) -> Element {
 }
 
 fn chevron_icon() -> Element {
+    // Chakra's select indicator: the 16 px chevron is stroked, not filled.
     rsx! {
-        svg { view_box: "0 0 24 24", fill: "currentColor",
+        svg {
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
             path { d: "m6 9 6 6 6-6" }
         }
     }

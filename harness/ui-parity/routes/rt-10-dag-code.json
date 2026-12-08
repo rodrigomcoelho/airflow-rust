@@ -8,11 +8,13 @@
     "mask": [
       ".airflow-code",
       ".monaco-editor",
-      "[data-testid=\"header-card\"]",
-      "[data-testid=\"main-panel\"]"
+      "[data-testid=\"dag-breadcrumb\"]",
+      ".detail-header__right",
+      ".detail-tabs",
+      ".detail-split__collapse"
     ],
     "skipText": true,
-    "shortcut": "masked shared Dag header icons and detail panel glyphs, unmask when the shell icon fixes land"
+    "shortcut": "masked shared breadcrumb, header action icons, tab underline and split handle, unmask when the shell icon fixes land"
   },
   {
     "id": "RT-10-versions",
@@ -21,9 +23,11 @@
     "themes": ["light", "dark"],
     "locales": ["en-US"],
     "mask": [
-      "[data-testid=\"header-card\"]",
-      "[data-testid=\"main-panel\"]"
+      "[data-testid=\"dag-breadcrumb\"]",
+      ".detail-header__right",
+      ".detail-tabs",
+      ".detail-split__collapse"
     ],
-    "shortcut": "masked shared Dag header icons and detail panel glyphs, unmask when the shell icon fixes land"
+    "shortcut": "masked shared breadcrumb, header action icons, tab underline and split handle, unmask when the shell icon fixes land"
   }
 ]
