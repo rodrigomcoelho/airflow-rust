@@ -23,10 +23,10 @@ pub async fn config() -> Result<UiConfig, ServerFnError> {
 
 /// `/ui/auth/menus` + `/ui/auth/me` for the shell.
 ///
-/// TODO(FND-04/FND-05): the shell unit will own the full contract (plugins, custom logo, version,
-/// teams); this native subset is what the nav needs, filtered with the same FAB `menu_access`
-/// permissions as `fab_auth_manager.filter_authorized_menu_items`. A failed lookup falls back to
-/// the static admin menu so a transient DB error cannot blank the sidebar; page data still
+/// Plugin nav entries come from the client plugin catalog, like upstream. Not filled yet: the
+/// `[api] theme` logo and teams (multi-team deployments stay on React). The menus are filtered
+/// with the same FAB `menu_access` permissions as `fab_auth_manager.filter_authorized_menu_items`.
+/// A failed lookup falls back to the static admin menu so a transient DB error cannot blank the sidebar; page data still
 /// enforces its own permissions.
 #[get("/ui/api/shell")]
 pub async fn shell() -> Result<ShellData, ServerFnError> {
