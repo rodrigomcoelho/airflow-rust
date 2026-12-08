@@ -329,7 +329,6 @@ pub fn Grid(props: GridProps) -> Element {
         div {
             class: "airflow-grid",
             class: if props.show_gantt { "airflow-grid--gantt" },
-            "data-testid": "grid",
             tabindex: "0",
             onkeydown: handle_key,
             onpointerleave: clear_hover,
@@ -491,18 +490,26 @@ pub fn Grid(props: GridProps) -> Element {
 fn GridTooltip(
     id: String,
     #[props(default = true)] below: bool,
+    /// The reference mounts the tooltip content only while it is open; a hidden but mounted node
+    /// would add its text and test ids to the parity snapshot.
+    #[props(default = false)]
+    open: bool,
     content: Element,
     children: Element,
 ) -> Element {
     rsx! {
-        span { class: "airflow-grid__tip-root", "aria-describedby": "{id}",
+        span {
+            class: "airflow-grid__tip-root",
+            "aria-describedby": open.then(|| id.clone()),
             {children}
-            span {
-                class: "airflow-grid__tip-content",
-                id: "{id}",
-                role: "tooltip",
-                "data-side": if below { "bottom" } else { "top" },
-                {content}
+            if open {
+                span {
+                    class: "airflow-grid__tip-content",
+                    id: "{id}",
+                    role: "tooltip",
+                    "data-side": if below { "bottom" } else { "top" },
+                    {content}
+                }
             }
         }
     }
@@ -589,6 +596,7 @@ fn RunBar(
             }
             GridTooltip {
                 id: "grid-run-tip-{run.run_id}",
+                open: hovered,
                 content: tooltip,
                 a {
                     class: "airflow-grid__bar-button",
@@ -673,10 +681,12 @@ fn PaginationButtons(
 #[component]
 fn RunTypeLegend(strings: Rc<GridStrings>) -> Element {
     let legend = strings.legend();
+    let mut open = use_signal(|| false);
     rsx! {
         GridTooltip {
             id: "grid-run-type-legend",
             below: false,
+            open: open(),
             content: rsx! {
                 div { class: "airflow-grid__legend-panel",
                     div { class: "airflow-grid__legend-title", "{strings.run_type_legend}" }
@@ -696,6 +706,10 @@ fn RunTypeLegend(strings: Rc<GridStrings>) -> Element {
                 class: "airflow-grid__legend",
                 r#type: "button",
                 "aria-label": "{strings.run_type_legend}",
+                onpointerenter: move |_| open.set(true),
+                onpointerleave: move |_| open.set(false),
+                onfocus: move |_| open.set(true),
+                onblur: move |_| open.set(false),
                 {super::icons::info(Some(14))}
             }
         }
@@ -1078,6 +1092,7 @@ fn TaskCell(
             div { class: "airflow-grid__cell-inner",
                 GridTooltip {
                     id: "grid-tip-{run_id}-{task_id}",
+                    open: hovered_run && hovered_task,
                     content: tooltip,
                     a {
                         class: "airflow-grid__cell-link",
@@ -1090,6 +1105,7 @@ fn TaskCell(
                             class: if stacked { "airflow-grid__badge-frame--stacked" },
                             div {
                                 class: "airflow-grid__badge",
+                                "data-testid": "task-state-badge",
                                 "data-selected": "{instance_selected}",
                                 "data-note": "{note.is_some()}",
                                 style: format!(

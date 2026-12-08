@@ -468,26 +468,26 @@ pub(crate) fn VersionSelect(
                 span { class: "dag-select__indicator", aria_hidden: "true",
                     {chevron_icon()}
                 }
-            }
-            div {
-                class: if open() { "dag-select__positioner" } else { "dag-select__positioner dag-select__positioner--closed" },
-                div { class: "dag-select__content", role: "listbox",
-                    for version in versions.clone() {
-                        {
-                            let number = version.version_number;
-                            rsx! {
-                                button {
-                                    key: "{number}",
-                                    r#type: "button",
-                                    role: "option",
-                                    class: "dag-select__option",
-                                    aria_selected: selected == Some(number),
-                                    onclick: move |_| {
-                                        open.set(false);
-                                        on_select.call(number);
-                                    },
-                                    p { class: "dag-select__code", "{version_code(&shell, number)}" }
-                                    Time { datetime: version.created_at.clone(), timezone: timezone.clone() }
+                div {
+                    class: if open() { "dag-select__positioner" } else { "dag-select__positioner dag-select__positioner--closed" },
+                    div { class: "dag-select__content", role: "listbox",
+                        for version in versions.clone() {
+                            {
+                                let number = version.version_number;
+                                rsx! {
+                                    button {
+                                        key: "{number}",
+                                        r#type: "button",
+                                        role: "option",
+                                        class: "dag-select__option",
+                                        aria_selected: selected == Some(number),
+                                        onclick: move |_| {
+                                            open.set(false);
+                                            on_select.call(number);
+                                        },
+                                        p { class: "dag-select__code", "{version_code(&shell, number)}" }
+                                        Time { datetime: version.created_at.clone(), timezone: timezone.clone() }
+                                    }
                                 }
                             }
                         }

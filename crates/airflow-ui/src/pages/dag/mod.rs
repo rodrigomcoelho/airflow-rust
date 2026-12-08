@@ -252,7 +252,7 @@ mod server_tests {
             ("/dags/canary/tasks", r#"class="dag-tasks""#),
             ("/dags/canary/code", r#"class="dag-code""#),
             ("/dags/canary/versions", r#"class="dag-versions""#),
-            ("/dags/canary/details", r#"data-testid="detail-outlet""#),
+            ("/dags/canary/details", r#"class="detail-outlet""#),
         ] {
             let (status, content_type, body) = get(path).await;
             assert_eq!(status, StatusCode::OK, "{path}");
@@ -269,7 +269,7 @@ mod server_tests {
                 "{path} tab strip: {body}"
             );
             assert!(
-                body.contains(r#"data-testid="detail-tabs""#),
+                body.contains(r#"data-testid="details-panel""#),
                 "{path} tabs: {body}"
             );
             assert!(body.contains(marker), "{path} outlet: {body}");

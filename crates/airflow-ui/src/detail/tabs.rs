@@ -19,7 +19,7 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
         return rsx! {};
     }
     rsx! {
-        nav { class: "detail-tabs", "data-testid": "detail-tabs",
+        nav { class: "detail-tabs",
             for tab in tabs {
                 {
                     let active = tab_is_active(&current_path, &tab);
@@ -32,7 +32,6 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
                             href: tab.href.clone(),
                             title: label.clone(),
                             "aria-current": if active { "page" },
-                            "data-testid": "detail-tab",
                             if let Some(icon) = icon {
                                 img {
                                     class: "detail-tab__icon",
@@ -64,7 +63,7 @@ mod tests {
         let html = dioxus_ssr::render_element(rsx! {
             NavTabs { tabs, current_path: "/dags/canary/details".to_string() }
         });
-        assert!(html.contains("data-testid=\"detail-tabs\""));
+        assert!(html.contains("class=\"detail-tabs\""));
         assert_eq!(html.matches("aria-current=\"page\"").count(), 1);
         assert!(html.contains("Details"));
     }
