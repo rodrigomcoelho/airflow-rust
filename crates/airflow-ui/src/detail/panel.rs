@@ -1378,37 +1378,7 @@ fn info_icon(size: u32) -> Element {
 }
 
 fn grid_icon() -> Element {
-    icon("M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z")
-}
-
-fn gantt_icon() -> Element {
-    icon("M3 3v18h18M7 8h8M7 12h5M7 16h10")
-}
-
-fn graph_icon() -> Element {
-    icon("M4 4h6v6H4zM14 14h6v6h-6zM10 7h4M14 17h-3a2 2 0 0 1-2-2v-4")
-}
-
-fn settings_icon() -> Element {
-    icon(
-        "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
-    )
-}
-
-fn filter_icon() -> Element {
-    icon("M22 3H2l8 9.5V19l4 2v-8.5z")
-}
-
-fn expand_icon(collapse: bool) -> Element {
-    if collapse {
-        icon("m7 15 5 5 5-5M7 9l5-5 5 5")
-    } else {
-        icon("m7 20 5-5 5 5M7 4l5 5 5-5")
-    }
-}
-
-fn icon(path: &str) -> Element {
-    let path = path.to_string();
+    // `LuLayoutGrid` (lucide-react): four 7 px squares, 3 px inset.
     rsx! {
         svg {
             class: "airflow-icon",
@@ -1421,6 +1391,92 @@ fn icon(path: &str) -> Element {
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
+            rect { x: "3", y: "3", width: "7", height: "7" }
+            rect { x: "14", y: "3", width: "7", height: "7" }
+            rect { x: "14", y: "14", width: "7", height: "7" }
+            rect { x: "3", y: "14", width: "7", height: "7" }
+        }
+    }
+}
+
+fn gantt_icon() -> Element {
+    // `LuGanttChart` (lucide-react).
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "16",
+            height: "16",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            path { d: "M10 6h8" }
+            path { d: "M12 16h6" }
+            path { d: "M3 3v16a2 2 0 0 0 2 2h16" }
+            path { d: "M8 11h7" }
+        }
+    }
+}
+
+fn graph_icon() -> Element {
+    // `MdAccountTree` (react-icons/md): filled, no stroke.
+    filled_icon(
+        "M22 11V3h-7v3H9V3H2v8h7V8h2v10h4v3h7v-8h-7v3h-2V8h2v3zM7 9H4V5h3zm10 6h3v4h-3zm0-10h3v4h-3z",
+    )
+}
+
+fn settings_icon() -> Element {
+    // `MdSettings` (react-icons/md).
+    filled_icon(
+        "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6",
+    )
+}
+
+fn filter_icon() -> Element {
+    // `LuFilter` (lucide-react).
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "16",
+            height: "16",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            polygon { points: "22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" }
+        }
+    }
+}
+
+fn expand_icon(collapse: bool) -> Element {
+    // `MdExpandAll` / `MdUnfoldLess` (react-icons/md).
+    if collapse {
+        filled_icon("M8 19h3v3h2v-3h3l-4-4zm8-15h-3V1h-2v3H8l4 4zM4 9v2h16V9zM4 12h16v2H4z")
+    } else {
+        filled_icon("M4 20h16v2H4zM4 2h16v2H4zm9 7h3l-4-4-4 4h3v6H8l4 4 4-4h-3z")
+    }
+}
+
+/// A filled react-icons glyph: no stroke, the 24 box painted by the path itself.
+fn filled_icon(path: &str) -> Element {
+    let path = path.to_string();
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "16",
+            height: "16",
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            stroke_width: "0",
+            stroke: "currentColor",
+            "aria-hidden": "true",
+            path { fill: "none", d: "M0 0h24v24H0z" }
             path { d: path }
         }
     }
