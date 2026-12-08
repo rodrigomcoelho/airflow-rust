@@ -119,7 +119,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | FND-02 `theme` | tokens Chakra → CSS vars (oklch, 16 estados, dark/light, RTL, tipografia, spacing, radii) | — | XL | open |
 | FND-03 `i18n` | 21 locales × 10 namespaces, plurais, `$t`, RTL, detecção | — | L | open |
 | FND-04 `data` | cache de query, polling, invalidação, bootstrap SSR, 401/403 | FND-01 | L | open |
-| FND-05 `shell` | BaseLayout, Nav, DagsLayout, Error; idioma/timezone/token/logout; slot base de plugin | FND-02, FND-03, FND-04, FND-18 | L | open |
+| FND-05 `shell` | BaseLayout, Nav, DagsLayout, Error; idioma/timezone/token/logout; slot base de plugin | FND-02, FND-03, FND-04, FND-18 | L | **done** (`airflow-ui::shell`: BaseLayout, Nav, DagsLayout, ErrorPage, modais de idioma/timezone/token/logout; token nativo em `/ui/api/auth/token` (`data/server_fns/shell.rs`); slot `base` via `plugins::PluginSlot`; entradas de plugin no nav (`destination: nav`, categorias, legacy FAB) a partir do catálogo e versão no menu Docs; stand-in: o erro do token aparece no modal, não em toast, até existir um toaster global) |
 | FND-06 `table` | DataTable: tabela/cards, paginação, multi-sort, colunas por `modelName`, seleção, expandir | FND-02, FND-08 | L | open |
 | FND-07 `filters` | FilterBar/SearchBar/advanced search, presets, padrões texto/prefixo, sync de URL | FND-02, FND-04, FND-08 | XL | open |
 | FND-08 `cells` | StateBadge/StateIcon, Time, DurationCell, ActionBar, Toaster, ErrorAlert, modal de confirmação | FND-02 | M | open |
@@ -133,8 +133,8 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | FND-16 `markdown` | GFM, code fences, KaTeX, Mermaid (`merman`), docs de Dag/task | FND-02 | M | **done** (2026-12-05) |
 | FND-17 `forms` | campos padrão/dinâmicos, validação, dirty, modal, `hook_meta` de connection | FND-02, FND-08 | L | **done** (`airflow-ui-kit::forms`: `FormField`/`FlexibleForm`/`ConfigForm` para esquema + JSON, `FormState` com validação/dirty, `FormModal`, `ConnectionTypes`/`ConnectionStandardFields` do `hook_meta`; `/connections` migrado ao `ConfigForm`; pools/variables mantêm os campos simples locais) |
 | FND-18 `plugin-host` | ilha React/Chakra/Emotion, iframe, actions, `applies_to`, tabs de plugin | FND-02, FND-04 | L | done |
-| FND-19 `url-contract` | 129 query keys, repetidas, 22 localStorage, aliases/redirects, sentinela `"~"` | — | M | open |
-| FND-20 `fullstack` | dispatcher, SSR/hydration, manifesto de ownership, fallback React, assets, auth/cookies, streaming | FND-01, FND-05, FND-18 | L | open |
+| FND-19 `url-contract` | 129 query keys, repetidas, 22 localStorage, aliases/redirects, sentinela `"~"` | — | M | **done** (`airflow-ui-api`: `QueryKey` + `QueryParams` (chaves repetidas, ordem, `%7E`), `StorageKey` + `UserSettings`, `aliases` e `sentinel`; landing `/`→`/dags` em `pages::dashboard`; os aliases `required_actions` e a tab default de TI renderizam no cliente e são chamados pela unit que possuir a rota (RT-05/RT-12/RT-13), sem redirect no servidor) |
+| FND-20 `fullstack` | dispatcher, SSR/hydration, manifesto de ownership, fallback React, assets, auth/cookies, streaming | FND-01, FND-05, FND-18 | L | **done** (`airflow-api-server::units::airflow_ui`: `[rust_ui] mode`, gate de capability, fallback React, `/ui/api/*`, `/static/rust-ui/*`; `airflow-ui::route_ownership` (manifesto por unit), `server` (SSR + hydration, `refresh_jwt`/cookies); streaming = NDJSON `/ui/api/grid/ti_summaries`; SSR out-of-order não é necessário, o gate mede o DOM final) |
 
 ### Unidades de rota
 
