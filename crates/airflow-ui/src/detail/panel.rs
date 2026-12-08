@@ -333,6 +333,9 @@ pub fn DetailMainPanel(
                     // The reference keeps its closed popover mounted, so the hidden run-limit
                     // select keeps the Chakra select root's computed box in the snapshot.
                     div { class: "detail-popover", hidden: true,
+                        // A native select keeps the UA `line-height: normal` / `overflow: clip`; the
+                        // reference's closed Chakra select root is a plain flex column, so the
+                        // stand-in is a div that carries the same computed box.
                         div {
                             class: "detail-input",
                             "data-testid": "display-dag-run-options",

@@ -86,6 +86,7 @@
 }
 
 .airflow-grid__tick {
+  margin: 0;
   position: absolute;
   right: 4px;
   white-space: nowrap;
@@ -279,8 +280,9 @@
 .airflow-grid__row-link {
   display: inline;
   align-items: center;
-  gap: var(--chakra-spacing-1\.5);
-  color: var(--chakra-colors-gray-800);
+  gap: 6px;
+  /* Chakra `Link`: `colorPalette.fg`, i.e. gray-800 in light and gray-200 in dark. */
+  color: var(--chakra-colors-gray-fg);
   font-size: var(--chakra-font-sizes-md);
   font-weight: 400;
   line-height: 24px;
