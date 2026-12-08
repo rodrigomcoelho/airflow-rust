@@ -68,35 +68,25 @@
 
 .detail-crumb--first { margin-inline-start: 0; }
 
+/* `DagBreadcrumb.tsx`: each level is a flat button group on `bg.muted`. */
 .detail-crumb__segment {
   display: flex;
   align-items: stretch;
   background: var(--chakra-colors-bg-muted);
-  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%, 10px 50%);
 }
-
-.detail-crumb--first .detail-crumb__segment {
-  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%);
-}
-
-.detail-crumb--last .detail-crumb__segment {
-  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 10px 50%);
-}
-
-.detail-crumb--first.detail-crumb--last .detail-crumb__segment { clip-path: none; }
 
 .detail-crumb__naming {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  justify-content: center;
   gap: 0;
   min-width: 0;
-  /* `getWedgePadding`: notch 10+12, point 10+4, cut 12; py 1.5. */
-  padding-block: var(--chakra-spacing-1\.5);
-  padding-inline-start: 22px;
-  padding-inline-end: 14px;
-  color: inherit;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid transparent;
+  color: var(--chakra-colors-brand-800);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 20px;
   text-decoration: none;
 }
 
@@ -116,14 +106,14 @@ a.detail-crumb__naming:hover,
 .detail-crumb__value-row {
   display: flex;
   align-items: center;
-  gap: var(--chakra-spacing-1\.5);
-  line-height: 21.6px;
+  gap: 6px;
+  line-height: 19.6px;
   min-width: 0;
 }
 
 .detail-crumb__value {
   overflow: hidden;
-  color: var(--chakra-colors-fg);
+  color: inherit;
   font-size: var(--chakra-font-sizes-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -145,7 +135,7 @@ a.detail-crumb__naming:hover,
   height: 10px;
 }
 
-.detail-crumb__value--current { font-weight: var(--chakra-font-weights-medium); }
+.detail-crumb__value--current { font-weight: inherit; }
 .detail-crumb__state--pending { visibility: hidden; }
 
 .detail-crumb__divider {
@@ -180,6 +170,12 @@ a.detail-crumb__naming:hover,
   position: relative;
   inset: 0;
   cursor: pointer;
+}
+
+.detail-crumb--last .detail-crumb__chevron {
+  width: 38px;
+  min-width: 38px;
+  padding-inline-end: 12px;
 }
 
 .detail-crumb__chevron:hover { background: var(--chakra-colors-bg-subtle); color: var(--chakra-colors-fg); }
@@ -353,22 +349,27 @@ a.detail-crumb__naming:hover,
 
 .detail-split__main {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   min-width: 0;
   min-height: 0;
   overflow: visible;
 }
 
-/* The reference grid panel is inset 12 px inside its panel. */
-.detail-split__main > .detail-panel {
-  margin-block: 6px;
+/* DetailsPanel.tsx: the panel card lives in a scroll box and leaves 12 px at the bottom. */
+.detail-split__main-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.detail-split__main-scroll > .detail-panel {
   height: calc(100% - 12px);
 }
 
 .detail-split__handle {
-  position: absolute;
-  top: 0;
-  bottom: 0;
+  position: relative;
+  flex: 0 0 4px;
   width: 4px;
   cursor: col-resize;
   touch-action: none;
@@ -434,6 +435,16 @@ a.detail-crumb__naming:hover,
   flex-direction: row;
   min-width: 20%;
   min-height: 0;
+  /* The reference's details container has no border of its own (the Chakra reset only sets the
+   * border slot on the elements that style one). */
+  border-style: none;
+}
+
+.detail-split__details-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
 }
 
 .detail-split__details-inner {
@@ -445,10 +456,21 @@ a.detail-crumb__naming:hover,
   position: relative;
 }
 
+/* DetailsLayout.tsx: `ProgressBar size="xs"` is a 6 px track with a half-width range. */
 .detail-progress {
-  height: 2px;
-  background: var(--chakra-colors-brand-solid);
+  height: 6px;
+  border-radius: 2px;
+  background: var(--chakra-colors-bg-subtle);
+  overflow: hidden;
   transition: visibility 0.2s ease;
+}
+
+.detail-progress::after {
+  content: "";
+  display: block;
+  width: 50%;
+  height: 100%;
+  background: var(--chakra-colors-brand-solid);
 }
 
 .detail-outlet {
@@ -576,6 +598,12 @@ a.detail-crumb__naming:hover,
 .detail-toggle:focus-visible { outline: 2px solid var(--chakra-colors-brand-focus-ring); outline-offset: 1px; }
 
 .detail-panel__filters { padding: 0 var(--chakra-spacing-2) var(--chakra-spacing-2); }
+
+/* PanelButtons/Toolbar: the reference's filter bar is a block-level Flex; the kit keeps it
+ * `inline-flex` for the list toolbars, where the parent is already a flex row. */
+.detail-panel__filters .airflow-filter-bar {
+  display: flex;
+}
 
 .detail-panel__body { flex: 1; min-height: 0; overflow: hidden; }
 
