@@ -29,7 +29,7 @@ use crate::data::server_fns::run as run_api;
 use crate::data::QueryKey as CacheKey;
 use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
-use crate::pages::runs::PageToasterProvider;
+use crate::pages::runs::{PageToasterProvider, RUNS_CSS, TaskInstancesTable};
 use crate::shell::use_shell;
 
 use asset_events::AssetEventsTab;
@@ -157,19 +157,25 @@ pub(crate) fn RunPage(dag_id: String, run_id: String, tab: RunTab) -> Element {
 
     rsx! {
         Title { "{run_id} - {instance_name}" }
-        style { dangerous_inner_html: "{RUN_CSS}" }
+        style { dangerous_inner_html: "{RUN_CSS}\n{RUNS_CSS}" }
         PageToasterProvider {
             DetailsLayout {
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),
                 tabs,
-                current_path,
+                current_path: current_path.clone(),
                 plugin_destination: "dag_run".to_string(),
                 header,
                 div { class: "run-detail-page",
                     {
                         match tab {
-                            RunTab::TaskInstances => rsx! {},
+                            RunTab::TaskInstances => rsx! {
+                                TaskInstancesTable {
+                                    dag_id: Some(dag_id.clone()),
+                                    run_id: Some(run_id.clone()),
+                                    path: current_path.clone(),
+                                }
+                            },
                             RunTab::Details => rsx! {
                                 RunDetailsTable { dag_id: dag_id.clone(), run_id: run_id.clone(), run: run.clone() }
                             },

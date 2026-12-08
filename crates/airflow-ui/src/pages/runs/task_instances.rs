@@ -53,14 +53,53 @@ fn initial_visibility() -> BTreeMap<String, bool> {
     .collect()
 }
 
-fn columns(shell: &ShellContext, has_loop_iteration: bool) -> Vec<DataTableColumn> {
-    let mut columns = vec![
-        DataTableColumn::text("dag_display_name", shell.t("common", "dagId")).not_sortable(),
-        DataTableColumn::text("run_after", shell.t("common", "dagRun_one")),
+/// The standalone page keeps the `DagsLayout` sub-nav; the run tab mounts the table directly.
+#[component]
+fn PageChrome(embedded: bool, children: Element) -> Element {
+    if embedded {
+        rsx! { {children} }
+    } else {
+        rsx! { DagsLayout { {children} } }
+    }
+}
+
+/// Appends the route's exact Dag/run scope to the list query (`dagId`/`dagRunId` upstream).
+fn scope_query(query: String, dag_id: Option<&str>, run_id: Option<&str>) -> String {
+    if dag_id.is_none() && run_id.is_none() {
+        return query;
+    }
+    let mut pairs: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes())
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    if let Some(dag_id) = dag_id {
+        pairs.push(("dag_id".to_string(), dag_id.to_string()));
+    }
+    if let Some(run_id) = run_id {
+        pairs.push(("run_id".to_string(), run_id.to_string()));
+    }
+    form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs)
+        .finish()
+}
+
+fn columns(
+    shell: &ShellContext,
+    has_loop_iteration: bool,
+    embedded: bool,
+) -> Vec<DataTableColumn> {
+    // `TaskInstances.tsx:121-160`: inside a Dag or run route the Dag/run columns disappear.
+    let mut columns = Vec::new();
+    if !embedded {
+        columns.push(
+            DataTableColumn::text("dag_display_name", shell.t("common", "dagId")).not_sortable(),
+        );
+        columns.push(DataTableColumn::text("run_after", shell.t("common", "dagRun_one")));
+    }
+    columns.extend([
         DataTableColumn::text("dag_run_id", shell.t("common", "dagRunId")).not_sortable(),
         DataTableColumn::text("task_display_name", shell.t("common", "taskId")).not_sortable(),
         DataTableColumn::text("rendered_map_index", shell.t("common", "mapIndex")),
-    ];
+    ]);
     if has_loop_iteration {
         columns
             .push(DataTableColumn::text("loop", shell.t("common", "filters.loop")).not_sortable());
@@ -103,14 +142,18 @@ fn cells_for(
     shell: &ShellContext,
     ti: &TaskInstanceResponse,
     has_loop_iteration: bool,
+    embedded: bool,
 ) -> Vec<Element> {
     let timezone = shell.timezone();
     let dag_href = format!("/dags/{}", ti.dag_id);
     let run_href = format!("/dags/{}/runs/{}", ti.dag_id, ti.dag_run_id);
     let task_href = cells::task_instance_href(ti);
-    let mut cells = vec![
-        rsx! { a { href: dag_href, {truncated(ti.dag_display_name.clone())} } },
-        rsx! { Time { datetime: ti.run_after.clone(), timezone: timezone.clone() } },
+    let mut cells = Vec::new();
+    if !embedded {
+        cells.push(rsx! { a { href: dag_href, {truncated(ti.dag_display_name.clone())} } });
+        cells.push(rsx! { Time { datetime: ti.run_after.clone(), timezone: timezone.clone() } });
+    }
+    cells.extend([
         rsx! { a { href: run_href, {truncated(ti.dag_run_id.clone())} } },
         rsx! { a { class: "runs-strong-link", href: task_href.clone(), {truncated(ti.task_display_name.clone())} } },
         if ti.map_index >= 0 {
@@ -124,7 +167,7 @@ fn cells_for(
         } else {
             rsx! { "{ti.rendered_map_index.clone().unwrap_or_default()}" }
         },
-    ];
+    ]);
     if has_loop_iteration {
         let loop_id = ti
             .loop_iteration
@@ -169,9 +212,25 @@ fn cells_for(
     cells
 }
 
-/// RT-04.
+/// RT-04: the standalone `/task_instances` page.
 #[component]
 pub(crate) fn TaskInstancesPage() -> Element {
+    rsx! { TaskInstancesTable {} }
+}
+
+/// The task-instance table, also mounted inside a Dag run's default tab
+/// (`pages/TaskInstances/TaskInstances.tsx` reads the route's Dag/run from `useParams`).
+#[component]
+pub(crate) fn TaskInstancesTable(
+    /// The run route's Dag: hides the Dag column and scopes the query.
+    #[props(default)] dag_id: Option<String>,
+    /// The run route's run: hides the run column and scopes the query.
+    #[props(default)] run_id: Option<String>,
+    /// The URL the table's state is written to; defaults to the standalone page.
+    #[props(default)] path: Option<String>,
+) -> Element {
+    let embedded = dag_id.is_some() || run_id.is_some();
+    let page_path = path.unwrap_or_else(|| TASK_INSTANCES_PATH.to_string());
     let shell = use_shell();
     let config = use_config()?;
     let fallback_page_size = config
@@ -194,7 +253,7 @@ pub(crate) fn TaskInstancesPage() -> Element {
     let initial_state = RunsUrlState::read(
         &initial_url,
         &configs,
-        TASK_INSTANCES_PATH,
+        &page_path,
         fallback_page_size,
     );
     let mut state = use_signal(|| initial_state.clone());
@@ -202,6 +261,17 @@ pub(crate) fn TaskInstancesPage() -> Element {
     let mut selected = use_signal(Vec::<String>::new);
 
     let (key, query_string) = api_query(&state(), ListKind::TaskInstances);
+    let query_string = scope_query(query_string, dag_id.as_deref(), run_id.as_deref());
+    let key = {
+        let mut key = key;
+        if let Some(dag_id) = dag_id.as_deref() {
+            key = key.param("dag_id", dag_id);
+        }
+        if let Some(run_id) = run_id.as_deref() {
+            key = key.param("run_id", run_id);
+        }
+        key
+    };
     let auto_refresh = crate::data::config::use_auto_refresh()?;
     let interval = auto_refresh.base().map(|base| {
         RefetchInterval::dynamic(move |data: Option<&TaskInstanceCollection>| {
@@ -240,20 +310,16 @@ pub(crate) fn TaskInstancesPage() -> Element {
         },
     )?;
 
+    let apply_path = page_path.clone();
     let apply = use_callback(move |(next, push): (RunsUrlState, bool)| {
         let configs = task_instance_configs(&shell);
-        let next_url = next.url(
-            &url.peek(),
-            &configs,
-            TASK_INSTANCES_PATH,
-            fallback_page_size,
-        );
+        let next_url = next.url(&url.peek(), &configs, &apply_path, fallback_page_size);
         url.set(next_url.clone());
         state.set(next.clone());
         if push {
-            push_url(TASK_INSTANCES_PATH, &next_url);
+            push_url(&apply_path, &next_url);
         } else {
-            replace_url(TASK_INSTANCES_PATH, &next_url);
+            replace_url(&apply_path, &next_url);
         }
     });
     let filters_change = use_callback(move |values: FilterValues| {
@@ -279,11 +345,12 @@ pub(crate) fn TaskInstancesPage() -> Element {
         }
         apply.call((next, false));
     });
+    let preset_path = page_path.clone();
     let apply_preset = use_callback(move |preset: airflow_ui_kit::PresetFilter| {
         let next = state_from_preset(
             &preset,
             &task_instance_configs(&shell),
-            TASK_INSTANCES_PATH,
+            &preset_path,
             fallback_page_size,
         );
         apply.call((next, true));
@@ -308,7 +375,7 @@ pub(crate) fn TaskInstancesPage() -> Element {
         .map(|ti| {
             DataTableRow::new(
                 task_instance_key(ti),
-                cells_for(&shell, ti, has_loop_iteration),
+                cells_for(&shell, ti, has_loop_iteration, embedded),
             )
         })
         .collect();
@@ -339,7 +406,7 @@ pub(crate) fn TaskInstancesPage() -> Element {
         .map(|config| (config.key, current.advanced_enabled(config.key)))
         .collect::<Vec<_>>();
     let labels = filter_bar_labels(&shell);
-    let preset_url = current.url(&url(), &configs, TASK_INSTANCES_PATH, fallback_page_size);
+    let preset_url = current.url(&url(), &configs, &page_path, fallback_page_size);
     let is_loading = query.is_loading();
     let filter_bar = rsx! {
         FilterBar {
@@ -352,7 +419,7 @@ pub(crate) fn TaskInstancesPage() -> Element {
             labels: labels.clone(),
             preset_filters: Some(rsx! {
                 RunsPresetMenu {
-                    path: TASK_INSTANCES_PATH.to_string(),
+                    path: page_path.clone(),
                     current: preset_url.clone(),
                     on_apply: move |preset| apply_preset.call(preset),
                 }
@@ -361,17 +428,19 @@ pub(crate) fn TaskInstancesPage() -> Element {
     };
 
     rsx! {
-        Title { "{title}" }
+        if !embedded {
+            Title { "{title}" }
+        }
         style { dangerous_inner_html: super::RUNS_CSS }
         style { dangerous_inner_html: crate::plugins::PLUGIN_HOST_CSS }
-        DagsLayout {
+        PageChrome { embedded,
             div { class: "runs-page", style: "display:contents",
                 PageToasterProvider {
                     if let Some(error) = error {
                         airflow_ui_kit::ErrorAlert { error }
                     }
                     DataTable {
-                        columns: columns(&shell, has_loop_iteration),
+                        columns: columns(&shell, has_loop_iteration, embedded),
                         rows,
                         model_name: model,
                         storage_model_name: Some("common:taskInstance".to_string()),
@@ -473,7 +542,7 @@ mod tests {
     #[component]
     fn ColumnsProbe(has_loop: bool) -> Element {
         let shell = use_shell();
-        let ids = columns(&shell, has_loop)
+        let ids = columns(&shell, has_loop, false)
             .iter()
             .map(|column| column.id.clone())
             .collect::<Vec<_>>()
@@ -485,7 +554,7 @@ mod tests {
     fn RowProbe(ti: TaskInstanceResponse) -> Element {
         let shell = use_shell();
         rsx! {
-            table { tbody { tr { {cells_for(&shell, &ti, false).into_iter()} } } }
+            table { tbody { tr { {cells_for(&shell, &ti, false, false).into_iter()} } } }
         }
     }
 
