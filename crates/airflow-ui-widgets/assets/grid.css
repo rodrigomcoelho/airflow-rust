@@ -77,6 +77,7 @@
 }
 
 .airflow-grid__tick {
+  margin: 0;
   position: absolute;
   right: 4px;
   white-space: nowrap;

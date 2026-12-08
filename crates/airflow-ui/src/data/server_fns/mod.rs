@@ -41,10 +41,11 @@ pub use dag::{
 pub use pools::{PoolBody, PoolUpdate, create_pool, delete_pool, pools, update_pool};
 pub use shell::{GenerateTokenResponse, config, generate_token, shell};
 pub use task_instance::{
-    TASK_INSTANCE, TASK_INSTANCE_DEPENDENCIES, TASK_INSTANCE_LINKS, TASK_INSTANCE_TRIES,
-    TASK_INSTANCE_TRY, TaskDependencies, TaskDependency, TaskLinks, TaskTry, TaskTryCollection,
-    dependencies_key, links_key, task_instance, task_instance_dependencies, task_instance_key,
-    task_instance_links, task_instance_tries, task_instance_try, tries_key, try_key,
+    TASK_INSTANCE, TASK_INSTANCE_DEPENDENCIES, TASK_INSTANCE_HITL, TASK_INSTANCE_LINKS,
+    TASK_INSTANCE_TRIES, TASK_INSTANCE_TRY, TaskDependencies, TaskDependency, TaskHitl, TaskLinks,
+    TaskTry, TaskTryCollection, dependencies_key, hitl_key, links_key, task_instance,
+    task_instance_dependencies, task_instance_hitl, task_instance_key, task_instance_links,
+    task_instance_tries, task_instance_try, tries_key, try_key,
 };
 pub use variables::{
     BulkOnExistence, BulkOnNonExistence, VariableBody, VariableBulkAction, VariableBulkBody,

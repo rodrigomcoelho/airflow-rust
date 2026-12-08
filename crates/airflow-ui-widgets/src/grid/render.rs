@@ -518,8 +518,10 @@ fn DurationAxis(top: f64) -> Element {
 #[component]
 fn DurationTick(duration: f64, bottom: f64) -> Element {
     let text = render_duration(Some(duration)).unwrap_or_default();
+    // The reference tick is a Chakra `Text` (`<p>`): its block boxes are what `innerText` reads
+    // as the blank line around each tick (route parity compares body text).
     rsx! {
-        span { class: "airflow-grid__tick", style: "bottom: {bottom}px;", "{text}" }
+        p { class: "airflow-grid__tick", style: "bottom: {bottom}px;", "{text}" }
     }
 }
 

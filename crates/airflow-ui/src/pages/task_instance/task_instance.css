@@ -250,7 +250,7 @@
 }
 
 .ti-cell-copy {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
 }

@@ -23,6 +23,7 @@ pub const TASK_INSTANCE_TRIES: &str = "TaskInstanceServiceGetMappedTaskInstanceT
 pub const TASK_INSTANCE_TRY: &str = "TaskInstanceServiceGetTaskInstanceTryDetails";
 pub const TASK_INSTANCE_DEPENDENCIES: &str = "TaskInstanceServiceGetTaskInstanceDependencies";
 pub const TASK_INSTANCE_LINKS: &str = "TaskInstanceServiceGetExtraLinks";
+pub const TASK_INSTANCE_HITL: &str = "TaskInstanceServiceGetHitlDetails";
 
 /// `TaskInstanceHistoryResponse` fields the details tab renders (`datamodels/task_instance_history.py`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,6 +82,13 @@ pub struct TaskTryCollection {
     pub total_entries: i64,
 }
 
+/// The two counts the tab strip needs from `useRequiredActionTabs.ts`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskHitl {
+    pub total_entries: i64,
+    pub pending_actions: i64,
+}
+
 /// `TaskDependencyCollectionResponse` (`datamodels/task_instance.py`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskDependency {
@@ -136,6 +144,13 @@ pub fn dependencies_key(dag_id: &str, run_id: &str, task_id: &str, map_index: i6
         .param("dag_run_id", run_id)
         .param("task_id", task_id)
         .param("map_index", map_index)
+}
+
+pub fn hitl_key(dag_id: &str, run_id: &str, task_id: &str) -> QueryKey {
+    QueryKey::new(TASK_INSTANCE_HITL)
+        .param("dag_id", dag_id)
+        .param("dag_run_id", run_id)
+        .param("task_id", task_id)
 }
 
 pub fn links_key(
@@ -283,6 +298,64 @@ pub async fn task_instance_dependencies(
     }
 }
 
+/// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails?task_id=…`.
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl")]
+pub async fn task_instance_hitl(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+) -> Result<TaskHitl, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require("can_read", "DAGs").await?;
+        let body = airflow_api_core::ui::detail::task_instance_hitl(&dag_id, &run_id, &task_id)
+            .await
+            .map_err(server_fns::api_error)?;
+
+        #[derive(Deserialize)]
+        struct Collection {
+            total_entries: i64,
+            #[serde(default)]
+            hitl_details: Vec<Detail>,
+        }
+        #[derive(Deserialize)]
+        struct Detail {
+            #[serde(default)]
+            response_received: bool,
+            task_instance: Instance,
+        }
+        #[derive(Deserialize)]
+        struct Instance {
+            #[serde(default)]
+            state: Option<String>,
+        }
+
+        let collection: Collection = serde_json::from_str(&body)
+            .map_err(|_| auth::server_error(500, "Internal Server Error"))?;
+        let pending_actions = collection
+            .hitl_details
+            .iter()
+            .filter(|detail| {
+                !detail.response_received
+                    && matches!(
+                        detail.task_instance.state.as_deref(),
+                        Some("deferred") | Some("awaiting_input")
+                    )
+            })
+            .count() as i64;
+        Ok(TaskHitl {
+            total_entries: collection.total_entries,
+            pending_actions,
+        })
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
 /// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/links`.
 #[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/links?try_number&map_index")]
 pub async fn task_instance_links(
@@ -344,6 +417,7 @@ mod tests {
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/tries",
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/try/{try_number}",
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/dependencies",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl",
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/links",
         ] {
             assert!(paths.contains(&path), "{path} is not registered");

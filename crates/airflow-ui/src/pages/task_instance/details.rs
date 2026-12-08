@@ -244,14 +244,14 @@ pub(crate) fn TaskInstanceDetailsTab(
                         Row { label: shell.t("common", "taskInstance.stateReason"), {reason} }
                     }
                     Row { label: shell.t("common", "taskId"),
-                        span { class: "ti-cell-copy",
-                            {try_text.map(|instance| instance.task_id.clone()).unwrap_or_default()}
+                        div { class: "ti-cell-copy",
+                            span { {try_text.map(|instance| instance.task_id.clone()).unwrap_or_default()} }
                             CopyButton { value: try_text.map(|instance| instance.task_id.clone()).unwrap_or_default() }
                         }
                     }
                     Row { label: shell.t("common", "runId"),
-                        span { class: "ti-cell-copy",
-                            {try_text.map(|instance| instance.dag_run_id.clone()).unwrap_or_default()}
+                        div { class: "ti-cell-copy",
+                            span { {try_text.map(|instance| instance.dag_run_id.clone()).unwrap_or_default()} }
                             CopyButton { value: try_text.map(|instance| instance.dag_run_id.clone()).unwrap_or_default() }
                         }
                     }
@@ -299,16 +299,16 @@ pub(crate) fn TaskInstanceDetailsTab(
                         }
                     }
                     Row { label: shell.t("common", "taskInstance.pid"),
-                        span { class: "ti-cell-copy",
-                            {try_text.and_then(|instance| instance.pid).map(|pid| pid.to_string()).unwrap_or_default()}
+                        div { class: "ti-cell-copy",
+                            span { {try_text.and_then(|instance| instance.pid).map(|pid| pid.to_string()).unwrap_or_default()} }
                             CopyButton {
                                 value: try_text.and_then(|instance| instance.pid).map(|pid| pid.to_string()).unwrap_or_default()
                             }
                         }
                     }
                     Row { label: shell.t("common", "taskInstance.hostname"),
-                        span { class: "ti-cell-copy",
-                            {try_text.and_then(|instance| instance.hostname.clone()).unwrap_or_default()}
+                        div { class: "ti-cell-copy",
+                            span { {try_text.and_then(|instance| instance.hostname.clone()).unwrap_or_default()} }
                             CopyButton {
                                 value: try_text.and_then(|instance| instance.hostname.clone()).unwrap_or_default()
                             }
@@ -327,7 +327,7 @@ pub(crate) fn TaskInstanceDetailsTab(
                         {try_text.and_then(|instance| instance.priority_weight).map(|weight| weight.to_string()).unwrap_or_default()}
                     }
                     Row { label: shell.t("common", "taskInstance.executor"),
-                        {try_text.and_then(|instance| instance.executor_config.clone()).unwrap_or_else(|| "None".to_string())}
+                        {try_text.and_then(|instance| instance.executor_config.clone()).unwrap_or_default()}
                     }
                 }
             }
@@ -441,12 +441,14 @@ fn CopyButton(value: String) -> Element {
             r#type: "button",
             class: "ti-copy",
             title: label.clone(),
-            aria_label: label,
+            aria_label: label.clone(),
             onclick: move |_| {
                 copy_to_clipboard(&value);
                 copied.set(true);
             },
             if copied() { "✓" } else { {clipboard_icon()} }
+            // Chakra's `srOnly` copy text: visually hidden, but `innerText` reads it.
+            span { class: "airflow-visually-hidden", "{label}" }
         }
     }
 }

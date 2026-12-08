@@ -119,6 +119,28 @@ pub async fn patch_dag(
         .map_err(write_error)
 }
 
+/// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails?task_id=…` for the tab strip.
+///
+/// The list is the same question `useRequiredActionTabs.ts` asks: does this task instance have a
+/// HITL detail, and how many of them still wait for an answer? Only the counts are rendered here;
+/// the RT-18 tab owns the answers.
+pub async fn task_instance_hitl(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+) -> Result<String, ApiError> {
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("task_id", task_id)
+        .append_pair("limit", "100")
+        .finish();
+    let params = airflow_dags::hitl::parse_params(&query)
+        .map_err(|error| ApiError::BadRequest(error.body()))?;
+    airflow_dags::hitl::hitl_details(dag_id, run_id, &params)
+        .await
+        .map(|collection| collection.to_json())
+        .map_err(ApiError::Internal)
+}
+
 /// `POST /api/v2/dags/{dag_id}/dagRuns` from the UI (`dag_run.py:782-880`).
 ///
 /// `TriggeredBy::Ui` is what the REST front door infers from the `Referer` header; a server

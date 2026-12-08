@@ -132,8 +132,32 @@ fn TaskInstancePage(dag_id: String, run_id: String, task_id: String, tab: TaskIn
     )?;
     let task_instance = instance_query.data.clone();
 
+    let hitl_query = use_query(
+        server::hitl_key(&dag_id, &run_id, &task_id),
+        {
+            let dag_id = dag_id.clone();
+            let run_id = run_id.clone();
+            let task_id = task_id.clone();
+            move || {
+                let dag_id = dag_id.clone();
+                let run_id = run_id.clone();
+                let task_id = task_id.clone();
+                async move {
+                    server::task_instance_hitl(dag_id, run_id, task_id)
+                        .await
+                        .map_err(QueryError::from_server_fn)
+                }
+            }
+        },
+        QueryOptions::default(),
+    )?;
+
     let title = format!("{task_id} - {instance_name}");
-    let tabs = task_instance_tabs(&shell, &dag_id, &run_id, &task_id);
+    let tabs = visible_tabs(
+        &shell,
+        task_instance_tabs(&shell, &dag_id, &run_id, &task_id),
+        hitl_query.data.as_ref(),
+    );
     let current_path = tab.path(&dag_id, &run_id, &task_id);
     let header = match (&task_instance, instance_query.is_loading()) {
         (Some(instance), _) => Some(rsx! { TaskInstanceHeader { task_instance: instance.clone() } }),
@@ -227,6 +251,33 @@ fn task_instance_tabs(
             }
         })
         .collect()
+}
+
+/// `useRequiredActionTabs`: the Required Actions tab only exists when the instance has a HITL
+/// detail, and its label carries the pending count.
+fn visible_tabs(
+    shell: &crate::shell::ShellContext,
+    mut tabs: Vec<NavTab>,
+    hitl: Option<&server::TaskHitl>,
+) -> Vec<NavTab> {
+    let has_data = hitl.is_some_and(|hitl| hitl.total_entries > 0);
+    if !has_data {
+        tabs.retain(|tab| !tab.href.ends_with("/required_actions"));
+        return tabs;
+    }
+    let pending = hitl.map(|hitl| hitl.pending_actions).unwrap_or(0);
+    if pending > 0
+        && let Some(tab) = tabs
+            .iter_mut()
+            .find(|tab| tab.href.ends_with("/required_actions"))
+    {
+        tab.label = shell.t_args(
+            "hitl",
+            "requiredActionCount",
+            &TranslateArgs::new().count(pending as f64),
+        );
+    }
+    tabs
 }
 
 #[cfg(test)]

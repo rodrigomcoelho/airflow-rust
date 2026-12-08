@@ -377,6 +377,8 @@ async fn row_to_ti(
     } else {
         (Some(region_id), Some(map_index))
     };
+    let operator: Option<String> = row.try_get("operator")?;
+    let operator_name: Option<String> = row.try_get("operator_name")?;
     Ok(TaskInstance {
         id: row.try_get("id")?,
         task_id: row.try_get("task_id")?,
@@ -404,8 +406,9 @@ async fn row_to_ti(
         pool_slots: row.try_get("pool_slots")?,
         queue: row.try_get("queue")?,
         priority_weight: row.try_get("priority_weight")?,
-        operator: row.try_get("operator")?,
-        operator_name: row.try_get("operator_name")?,
+        // `TaskInstance.operator_name`: the custom operator name, else the operator class.
+        operator_name: operator_name.or_else(|| operator.clone()),
+        operator,
         queued_when: isoformat_z(row.try_get("queued_dttm")?),
         scheduled_when: isoformat_z(row.try_get("scheduled_dttm")?),
         pid: row.try_get("pid")?,
