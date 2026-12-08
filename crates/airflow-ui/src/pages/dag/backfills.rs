@@ -15,7 +15,7 @@ use airflow_ui_api::dto::backfills::{
 use airflow_ui_api::{QueryKey, QueryParams, Sort, TableState};
 use airflow_ui_kit::filters::{FilterValue, FilterValues, apply_filter_values, read_filter_values};
 use airflow_ui_kit::{
-    ApiError, Badge, BadgeVariant, DataTable, DataTableColumn, DataTableRow, Dialog, DialogSize,
+    ApiError, Badge, BadgeVariant, DataTable, DataTableColumn, DataTableRow,
     DurationCell, FilterConfig, FilterIcon, FilterOption, Palette, StateBadge, TableLabels, Time,
     parse_datetime,
 };
@@ -380,20 +380,38 @@ pub(crate) fn BackfillDagRunsModal(
     let close_label = shell.t("components", "close");
 
     rsx! {
-        Dialog {
-            open: true,
-            title: title.clone(),
-            size: DialogSize::Cover,
-            close_label: close_label.clone(),
-            on_open_change: move |value: bool| {
-                if !value {
-                    on_close.call(());
+        // A native dialog in the top layer: the same markup on the server and the client (no
+        // hydration mismatch), and `showModal` escapes the detail panel's containing block, which
+        // a plainly fixed overlay does not.
+        dialog {
+            class: "backfills-dialog airflow-dialog-overlay",
+            onmounted: move |_event: Event<MountedData>| {
+                #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                {
+                    use wasm_bindgen::JsCast;
+                    if let Some(element) = _event.data().downcast::<web_sys::Element>() {
+                        let dialog: &web_sys::HtmlDialogElement = element.unchecked_ref();
+                        let _ = dialog.show_modal();
+                    }
                 }
             },
-            if let Some(error) = error {
-                airflow_ui_kit::ErrorAlert { error: Some(error) }
-            }
-            DataTable {
+            div {
+                class: "airflow-dialog airflow-dialog--cover",
+                div { class: "airflow-dialog-header",
+                    h2 { class: "airflow-dialog-title", "{title}" }
+                    button {
+                        r#type: "button",
+                        class: "airflow-dialog-close",
+                        aria_label: close_label.clone(),
+                        onclick: move |_| on_close.call(()),
+                        {close_icon()}
+                    }
+                }
+                div { class: "airflow-dialog-body",
+                    if let Some(error) = error {
+                        airflow_ui_kit::ErrorAlert { error: Some(error) }
+                    }
+                    DataTable {
                 columns: modal_columns(&shell, is_partitioned),
                 rows,
                 model_name: shell.t_args(
@@ -414,7 +432,9 @@ pub(crate) fn BackfillDagRunsModal(
                 total: (!is_loading).then_some(total),
                 is_loading,
                 no_rows_message: rsx! { "{no_rows}" },
-                labels: TableLabels::default(),
+                        labels: TableLabels::default(),
+                    }
+                }
             }
         }
     }
@@ -760,6 +780,24 @@ fn order_by(table: &TableState) -> String {
     }
 }
 
+
+fn close_icon() -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: "1em",
+            height: "1em",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            path { d: "M18 6 6 18M6 6l12 12" }
+        }
+    }
+}
 
 fn pause_icon() -> Element {
     rsx! {
