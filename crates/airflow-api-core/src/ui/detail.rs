@@ -140,6 +140,94 @@ pub async fn trigger_dag(
     .map_err(write_error)
 }
 
+/// One task instance, for the RT-13 header and the RT-15 details tab.
+///
+/// The route behind the reference `getMappedTaskInstance` (`routes/public/task_instances.py:162`):
+/// one row of the working set addressed by `task_id` and `map_index`.
+pub async fn task_instance_record(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i32,
+) -> Result<Option<String>, ApiError> {
+    airflow_dags::task_instances::dag_task_instance(dag_id, run_id, task_id, Some(map_index))
+        .await
+        .map(|record| record.map(|instance| instance.to_json()))
+        .map_err(ApiError::Internal)
+}
+
+/// `GET …/taskInstances/{task_id}/tries` (`routes/public/task_instances.py:433`).
+pub async fn task_instance_tries(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i32,
+) -> Result<String, ApiError> {
+    airflow_dags::task_instance_tries(dag_id, run_id, task_id, map_index)
+        .await
+        .map(|collection| collection.to_json())
+        .map_err(ApiError::Internal)
+}
+
+/// `GET …/taskInstances/{task_id}/tries/{task_try_number}` (`routes/public/task_instances.py:962`).
+pub async fn task_instance_try(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    try_number: i32,
+    map_index: i32,
+) -> Result<Option<String>, ApiError> {
+    airflow_dags::task_instance_try(dag_id, run_id, task_id, try_number, map_index)
+        .await
+        .map(|record| record.map(|instance| instance.to_json()))
+        .map_err(ApiError::Internal)
+}
+
+/// `GET …/taskInstances/{task_id}/dependencies` (`routes/public/task_instances.py`, the blocking
+/// dependencies of a scheduled try).
+pub async fn task_instance_dependencies(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i32,
+) -> Result<Option<String>, ApiError> {
+    airflow_dags::dependencies::read(dag_id, run_id, task_id, map_index)
+        .await
+        .map(|collection| {
+            collection.map(|collection| {
+                serde_json::to_string(&collection)
+                    .expect("TaskDependencyCollection always serialises")
+            })
+        })
+        .map_err(ApiError::Internal)
+}
+
+/// `GET …/taskInstances/{task_id}/links`: the operator's extra links.
+///
+/// The links are Python operator code, so this read needs the configured child
+/// (`RUST_API_CHILD`); without it the reference yields an empty set and the details tab renders
+/// no heading.
+pub async fn task_instance_extra_links(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    try_number: i32,
+    map_index: i32,
+) -> Result<Option<String>, ApiError> {
+    if !airflow_dags::extra_links::native() {
+        return Ok(None);
+    }
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("try_number", &try_number.to_string())
+        .append_pair("map_index", &map_index.to_string())
+        .finish();
+    let params = airflow_dags::parse_extra_links_query(&query).map_err(write_error)?;
+    airflow_dags::extra_links(dag_id, run_id, task_id, &params)
+        .await
+        .map(Some)
+        .map_err(write_error)
+}
+
 /// `GET /api/v2/dags/{dag_id}/tasks` (`routes/public/tasks.py`).
 pub async fn dag_tasks(dag_id: &str) -> Result<String, ApiError> {
     airflow_dags::dag_tasks(dag_id)

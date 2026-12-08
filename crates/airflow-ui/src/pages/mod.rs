@@ -48,6 +48,7 @@ units![
     dashboard,
     pools,
     runs,
+    task_instance,
     variables,
 ];
 
