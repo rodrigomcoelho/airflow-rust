@@ -34,7 +34,6 @@ use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns::asset as asset_api;
-use crate::detail::DETAIL_CSS;
 use crate::pages::assets::{AssetsToasterProvider, CreateAssetEventModal};
 use crate::plugins::applies_to::AppliesToContext;
 use crate::plugins::catalog::PluginCatalog;
@@ -139,22 +138,20 @@ pub(crate) fn AssetPage(asset_id: String, tab: AssetTab) -> Element {
     rsx! {
         Title { "{title}" }
         style { dangerous_inner_html: ASSET_CSS }
-        style { dangerous_inner_html: DETAIL_CSS }
         div { class: "asset-page",
             AssetsToasterProvider {
                 div { class: "asset-page__top",
                     nav {
-                        class: "detail-breadcrumb",
+                        class: "asset-crumb-row",
                         "data-testid": "asset-breadcrumb",
                         "aria-label": shell.t("common", "breadcrumb"),
-                        div { class: "detail-crumb detail-crumb--first detail-crumb--last",
-                            div { class: "detail-crumb__segment",
-                                span { class: "detail-crumb__naming", "aria-current": "page",
-                                    span { class: "detail-crumb__caption", "{shell.t(\"common\", \"asset_one\")}" }
-                                    span { class: "detail-crumb__value-row",
-                                        span { class: "detail-crumb__value detail-crumb__value--current",
-                                            "{asset.as_ref().map(|asset| asset.name.clone()).unwrap_or_else(|| asset_id.clone())}"
-                                        }
+                        div {
+                            class: "asset-crumb-segment",
+                            span { class: "asset-crumb-naming", "aria-current": "page",
+                                span { class: "asset-crumb-caption", "{shell.t(\"common\", \"asset_one\")}" }
+                                span { class: "asset-crumb-value-row",
+                                    span { class: "asset-crumb-value",
+                                        "{asset.as_ref().map(|asset| asset.name.clone()).unwrap_or_else(|| asset_id.clone())}"
                                     }
                                 }
                             }
@@ -188,8 +185,13 @@ pub(crate) fn AssetPage(asset_id: String, tab: AssetTab) -> Element {
                     },
                     onpointerup: move |_| dragging.set(None),
                     onpointerleave: move |_| dragging.set(None),
-                    div { class: "asset-split__main", style: "{main_style}",
-                        AssetGraphPanel { asset_id: asset_id.clone() }
+                    div {
+                        class: "asset-split__main",
+                        style: "{main_style}",
+                        "data-testid": "asset-graph",
+                        div { class: "asset-panel-content",
+                            AssetGraphPanel { asset_id: asset_id.clone() }
+                        }
                     }
                     div {
                         class: "asset-separator",
@@ -218,7 +220,11 @@ pub(crate) fn AssetPage(asset_id: String, tab: AssetTab) -> Element {
                         },
                         div { class: "asset-separator__bar" }
                     }
-                    div { class: "asset-split__details", style: "{details_style}",
+                    div {
+                        class: "asset-split__details",
+                        style: "{details_style}",
+                        "data-testid": "asset-details",
+                        div { class: "asset-panel-content",
                         div { class: "asset-details",
                             if let Some(error) = page_error.clone() {
                                 airflow_ui_kit::ErrorAlert { error: Some(error) }
@@ -251,6 +257,7 @@ pub(crate) fn AssetPage(asset_id: String, tab: AssetTab) -> Element {
                                     },
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -554,8 +561,24 @@ fn AssetTabStrip(
     let current_path = current_path.trim_end_matches('/').to_string();
     let events = AssetTab::Events;
     let store = AssetTab::StateStore;
+    let mut container = use_signal(|| 0.0f64);
+    let show_label = move |has_icon: bool| !has_icon || container() > 600.0;
     rsx! {
-        nav { class: "asset-tabs", "data-testid": "asset-tabs",
+        div {
+            class: "asset-tabs",
+            onmounted: move |event: Event<MountedData>| {
+                let mounted = event.data();
+                spawn(async move {
+                    if let Ok(rect) = mounted.get_client_rect().await {
+                        container.set(rect.size.width);
+                    }
+                });
+            },
+            onresize: move |event: Event<ResizeData>| {
+                if let Ok(size) = event.data().get_border_box_size() {
+                    container.set(size.width);
+                }
+            },
             for (tab, icon) in [(events, TabIcon::Timeline), (store, TabIcon::Storage)] {
                 a {
                     key: "{tab.path(&asset_id)}",
@@ -564,7 +587,9 @@ fn AssetTabStrip(
                     title: tab.label(&shell),
                     "aria-current": if current == tab { "page" },
                     span { class: "asset-tab__icon", aria_hidden: "true", {tab_icon(icon)} }
-                    span { class: "asset-tab__label", "{tab.label(&shell)}" }
+                    if show_label(true) {
+                        span { class: "asset-tab__label", "{tab.label(&shell)}" }
+                    }
                 }
             }
             for plugin in plugins {
@@ -584,7 +609,9 @@ fn AssetTabStrip(
                             {crate::plugins::icons::plug_icon()}
                         }
                     }
-                    span { class: "asset-tab__label", "{plugin.name}" }
+                    if show_label(plugin_icon(&plugin, dark).is_some()) {
+                        span { class: "asset-tab__label", "{plugin.name}" }
+                    }
                 }
             }
         }
@@ -733,7 +760,7 @@ mod server_tests {
             "{body}"
         );
         assert!(body.contains(r#"data-testid="header-card""#), "{body}");
-        assert!(body.contains(r#"data-testid="asset-tabs""#), "{body}");
+        assert!(body.contains(r#"data-testid="asset-details""#), "{body}");
         assert!(body.contains("Asset State Store"), "{body}");
         assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
         // Without a token every server function answers 401; the page still renders its shell.
@@ -744,7 +771,7 @@ mod server_tests {
     async fn ssr_renders_the_state_store_tab_shell() {
         let (status, _, body) = get("/assets/920001/asset-state-store").await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains(r#"data-testid="asset-tabs""#), "{body}");
+        assert!(body.contains(r#"data-testid="asset-details""#), "{body}");
         assert!(body.contains(r#"class="asset-store-tab""#), "{body}");
     }
 

@@ -93,7 +93,7 @@ pub(crate) fn AssetGraphPanel(asset_id: String) -> Element {
     ];
     rsx! {
         style { dangerous_inner_html: GRAPH_CSS }
-        div { class: "asset-graph-panel", "data-testid": "asset-graph",
+        div { class: "asset-graph-panel",
             div { class: "asset-graph-toolbar",
                 div { class: "airflow-button-group",
                     airflow_ui_kit::Button {

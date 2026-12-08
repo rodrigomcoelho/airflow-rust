@@ -9,9 +9,13 @@
 use airflow_ui_api::QueryKey;
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::filters::{apply_filter_values, read_filter_values};
+use airflow_ui_kit::filters::presets::{
+    delete_preset, has_preset_to_save, save_preset, toggle_default,
+};
 use airflow_ui_kit::{
-    ApiError, DataTable, DataTableColumn, DataTableRow, ErrorAlert, FilterBar, FilterConfig,
-    TableDisplay, TableLabels, Time, format_number,
+    ApiError, BadgeSize, DataTable, DataTableColumn, DataTableRow, ErrorAlert, FilterBar,
+    FilterConfig, Palette, PresetFilter, PresetFiltersMenu, StateBadge, TableDisplay, TableLabels,
+    Time,
 };
 use dioxus::prelude::*;
 
@@ -89,6 +93,7 @@ pub(crate) fn AssetEventsTab(asset_id: String, path: String) -> Element {
     let configs = filters.clone();
     let mut filter_generation = use_signal(|| 0u64);
     let change_filters = {
+        let path = path.clone();
         use_callback(move |values: airflow_ui_kit::FilterValues| {
             let next_generation = *filter_generation.peek() + 1;
             filter_generation.set(next_generation);
@@ -162,6 +167,54 @@ pub(crate) fn AssetEventsTab(asset_id: String, path: String) -> Element {
         &TranslateArgs::new().count(data.total_entries as f64),
     );
 
+    // Preset filters: the menu is part of the reference filter bar. The store is in-memory until
+    // the storage owner (FND-19) wires localStorage.
+    // shortcut: session-only presets, wire them to localStorage with FND-19.
+    let mut presets = use_signal(Vec::<PresetFilter>::new);
+    let default_preset = use_signal(|| None::<String>);
+    let preset_current = url();
+    let save = move |preset: PresetFilter| {
+        let current = url.peek().clone();
+        let mut next = presets();
+        save_preset(&mut next, &preset.name, &current);
+        presets.set(next);
+    };
+    let apply_preset = {
+        let path = path.clone();
+        move |preset: PresetFilter| {
+            let next_url = preset.params();
+            let next = AssetEventsUrlState::read(&next_url, fallback_page_size, &path);
+            apply.call((next, true));
+        }
+    };
+    let remove_preset = {
+        let mut presets = presets;
+        let mut default_preset = default_preset;
+        move |name: String| {
+            let mut next = presets();
+            let next_default = delete_preset(&mut next, default_preset.peek().as_deref(), &name);
+            presets.set(next);
+            default_preset.set(next_default);
+        }
+    };
+    let pin_preset = {
+        let mut default_preset = default_preset;
+        let path = path.clone();
+        move |name: String| {
+            let next = toggle_default(default_preset.peek().as_deref(), &name);
+            default_preset.set(next.clone());
+            if let Some(preset) = next
+                .as_deref()
+                .and_then(|name| presets().into_iter().find(|preset| preset.name == name))
+                && !has_preset_to_save(&url.peek())
+            {
+                let next_url = preset.params();
+                let next_state = AssetEventsUrlState::read(&next_url, fallback_page_size, &path);
+                apply.call((next_state, true));
+            }
+        }
+    };
+
     rsx! {
         div { class: "asset-events-tab",
             div { class: "asset-events-body",
@@ -181,9 +234,14 @@ pub(crate) fn AssetEventsTab(asset_id: String, path: String) -> Element {
                     no_rows_message: Some(rsx! { "{no_rows}" }),
                     heading_extra: rsx! {
                         div { class: "asset-events-heading",
-                            span { class: "asset-events-count",
-                                {database_icon()}
-                                "{format_number(total)}"
+                            StateBadge {
+                                palette: Some(Palette::Brand),
+                                size: BadgeSize::Md,
+                                show_icon: false,
+                                children: rsx! {
+                                    {database_icon()}
+                                    "{airflow_ui_kit::format_number(total)}"
+                                },
                             }
                             h2 { class: "asset-events-title", "{count_label}" }
                         }
@@ -197,6 +255,17 @@ pub(crate) fn AssetEventsTab(asset_id: String, path: String) -> Element {
                             initial_values: filter_values.clone(),
                             labels: airflow_ui_kit::FilterBarLabels::default(),
                             on_filters_change: move |values| change_filters.call(values),
+                            preset_filters: rsx! {
+                                PresetFiltersMenu {
+                                    presets: presets(),
+                                    default_preset: default_preset(),
+                                    current: preset_current.clone(),
+                                    on_save: save,
+                                    on_apply: apply_preset,
+                                    on_delete: remove_preset,
+                                    on_toggle_default: pin_preset,
+                                }
+                            },
                         }
                     },
                     labels: TableLabels::default(),
@@ -309,7 +378,7 @@ fn AssetEventCard(row: AssetEventRow, timezone: String) -> Element {
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<serde_json::Map<String, serde_json::Value>>();
     rsx! {
-        div { class: "asset-event", "data-testid": "asset-event",
+        div { class: "asset-event",
             div { class: "asset-event__time",
                 Time { datetime: Some(row.timestamp.clone()), timezone: timezone.clone() }
             }
@@ -442,8 +511,8 @@ fn database_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
-            width: "14",
-            height: "14",
+            width: "16",
+            height: "16",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
