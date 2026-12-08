@@ -55,6 +55,7 @@ fn Fixture(language: String, timezone: String, data: ShellData, children: Elemen
         timezone,
         ..Default::default()
     };
+    use_context_provider(crate::data::QueryClient::new);
     let _ = provide_shell_with(bootstrap, data);
     rsx! { {children} }
 }
