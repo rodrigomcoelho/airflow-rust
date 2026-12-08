@@ -56,6 +56,7 @@ units![
     runs,
     settings,
     task_instance,
+    task_pages,
     variables,
 ];
 
