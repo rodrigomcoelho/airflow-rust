@@ -731,3 +731,39 @@ a.detail-crumb__naming:hover,
 
 /* The Gantt slot keeps the grid at the reference's 20-80 split until FND-12 lands. */
 .detail-panel__gantt-row > .airflow-grid { flex: 0 1 auto; }
+
+/* PanelButtons.tsx: the RunTypeLegend info button before the filters (`p={2}`, fg.muted). */
+.detail-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--chakra-spacing-2);
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+.detail-legend-panel {
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+.detail-legend-title {
+  margin: 0 0 var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.detail-legend-row {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.detail-legend-spacer {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 1em;
+}
+
+.detail-legend-label {
+  font-size: var(--chakra-font-sizes-xs);
+}
