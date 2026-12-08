@@ -231,6 +231,10 @@
 }
 
 /* Chakra `striped` tints the odd rows' cells, not the row box. */
+.ti-table tbody tr {
+  background: var(--chakra-colors-bg);
+}
+
 .ti-table tbody tr:nth-of-type(odd) td {
   background: var(--chakra-colors-bg-subtle);
 }
@@ -238,6 +242,7 @@
 .ti-table td,
 .ti-table th {
   padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  border-bottom: 1px solid var(--chakra-colors-border);
   vertical-align: middle;
   text-align: start;
 }
