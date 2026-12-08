@@ -949,16 +949,16 @@ fn collect_summaries(
                 GridTaskInstanceSummary {
                     task_id: node.id.clone(),
                     task_display_name: node.id.clone(),
-                    state: children_summary.state(),
-                    child_states: Some(children_summary.child_states.clone()),
-                    min_start_date: isoformat_z(children_summary.min_start_date),
-                    max_end_date: isoformat_z(children_summary.max_end_date),
-                    dag_version_number: children_summary.dag_version_number,
-                    has_note: children_summary.has_note,
+                    state: child_summary.state(),
+                    child_states: Some(child_summary.child_states.clone()),
+                    min_start_date: isoformat_z(child_summary.min_start_date),
+                    max_end_date: isoformat_z(child_summary.max_end_date),
+                    dag_version_number: child_summary.dag_version_number,
+                    has_note: child_summary.has_note,
                     loop_iterations_count: None,
                     latest_region_id: None,
                     latest_region_index: None,
-                    retry_at: isoformat_z(children_summary.retry_at),
+                    retry_at: isoformat_z(child_summary.retry_at),
                 },
             ));
             continue;
@@ -1255,6 +1255,56 @@ pub(crate) fn group_label(group: &Value, id: &str) -> String {
         )
 }
 
+/// The reference's projected sweep; `None` when the projection is cyclic.
+fn topological_sweep(
+    nodes: &[GridNode],
+    dependencies: &BTreeMap<String, Vec<String>>,
+) -> Option<Vec<String>> {
+    let count = nodes.len();
+    let subtrees: Vec<BTreeSet<&str>> = nodes.iter().map(|node| subtree(task_ids(node))).collect();
+    let mut projected: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (index, node) in nodes.iter().enumerate() {
+        for upstream in dependencies.get(&node.id).into_iter().flatten() {
+            // A dependency outside this group is projected onto the sibling that contains it.
+            if let Some(sibling) = (0..count).find(|candidate| {
+                *candidate != index && subtrees[*candidate].contains(upstream.as_str())
+            }) && !projected[index].contains(&sibling)
+            {
+                projected[index].push(sibling);
+            }
+        }
+    }
+    let mut emitted = vec![false; count];
+    let mut ordered = Vec::with_capacity(count);
+    let mut pending: Vec<usize> = Vec::new();
+    for index in 0..count {
+        if projected[index].iter().all(|dep| emitted[*dep]) {
+            emitted[index] = true;
+            ordered.push(nodes[index].id.clone());
+        } else {
+            pending.push(index);
+        }
+    }
+    while !pending.is_empty() {
+        let before = pending.len();
+        let mut next = Vec::new();
+        for index in pending {
+            if projected[index].iter().all(|dep| emitted[*dep]) {
+                emitted[index] = true;
+                ordered.push(nodes[index].id.clone());
+            } else {
+                next.push(index);
+            }
+        }
+        if next.len() == before {
+            // No progress: the reference resolves a cycle with its own fallback order.
+            return None;
+        }
+        pending = next;
+    }
+    Some(ordered)
+}
+
 fn sort_nodes(nodes: &mut [GridNode], dependencies: &BTreeMap<String, Vec<String>>, order: &str) {
     if order != "topological" {
         nodes.sort_by(|left, right| {
@@ -1262,6 +1312,25 @@ fn sort_nodes(nodes: &mut [GridNode], dependencies: &BTreeMap<String, Vec<String
                 .to_lowercase()
                 .cmp(&right.label.to_lowercase())
                 .then_with(|| left.id.cmp(&right.id))
+        });
+        return;
+    }
+    // `SerializedTaskGroup.topological_sort` (`serialization/definitions/taskgroup.py:233-323`):
+    // sweep the declared order, emitting every child whose projected sibling dependencies are
+    // already emitted, and rescan the blocked ones on the next pass. Python deserializes the
+    // children map from `sorted(children.items())`, so the declared order is the id order.
+    nodes.sort_by(|left, right| left.id.cmp(&right.id));
+    if let Some(ordered) = topological_sweep(nodes, dependencies) {
+        let positions: BTreeMap<&str, usize> = ordered
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.as_str(), index))
+            .collect();
+        nodes.sort_by_key(|node| {
+            positions
+                .get(node.id.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
         });
         return;
     }
@@ -1718,5 +1787,119 @@ mod tests {
         let body = ndjson_body(&summaries);
         assert_eq!(body.lines().count(), 2);
         assert!(body.ends_with('\n'));
+    }
+
+    fn node(id: &str, children: Option<Vec<GridNode>>) -> GridNode {
+        GridNode {
+            id: id.to_string(),
+            label: id.to_string(),
+            children,
+            is_mapped: None,
+            is_loop: None,
+            loop_max_iterations: None,
+            loop_exit_task_id: None,
+            loop_exit_criteria_doc: None,
+            setup_teardown_type: None,
+            doc_md: None,
+        }
+    }
+
+    fn instant(value: &str) -> Option<chrono::DateTime<Utc>> {
+        chrono::DateTime::parse_from_rfc3339(value)
+            .ok()
+            .map(|value| value.with_timezone(&Utc))
+    }
+
+    #[test]
+    fn the_topological_sweep_emits_ready_siblings_before_rescanning() {
+        // Declared (sorted) order: awaiting_input, deferred, group, success, up_for_retry.
+        let mut nodes = vec![
+            node("state_awaiting_input", None),
+            node("state_deferred", None),
+            node("group_a", Some(vec![node("group_a.first", None)])),
+            node("state_success", None),
+            node("state_up_for_retry", None),
+        ];
+        let mut dependencies: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for id in [
+            "state_awaiting_input",
+            "state_deferred",
+            "group_a",
+            "state_up_for_retry",
+        ] {
+            dependencies.insert(id.to_string(), vec!["state_success".to_string()]);
+        }
+        sort_nodes(&mut nodes, &dependencies, "topological");
+        let ids: Vec<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "state_success",
+                "state_up_for_retry",
+                "group_a",
+                "state_awaiting_input",
+                "state_deferred",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_group_summary_counts_only_its_own_children() {
+        let tree = vec![
+            node("state_success", None),
+            node(
+                "group_a",
+                Some(vec![
+                    node("group_a.group_first", None),
+                    node("group_a.group_second", None),
+                ]),
+            ),
+        ];
+        let mut aggs: BTreeMap<String, GroupAgg> = BTreeMap::new();
+        aggs.entry("state_success".to_string()).or_default().add(
+            Some("success"),
+            instant("2026-01-15T11:55:05Z"),
+            instant("2026-01-15T11:55:15Z"),
+            Some(1),
+            false,
+            None,
+        );
+        aggs.entry("group_a.group_first".to_string())
+            .or_default()
+            .add(
+                Some("success"),
+                instant("2026-01-15T11:56:30Z"),
+                instant("2026-01-15T11:56:40Z"),
+                Some(1),
+                false,
+                None,
+            );
+        aggs.entry("group_a.group_second".to_string())
+            .or_default()
+            .add(Some("scheduled"), None, None, Some(1), false, None);
+        let metas = BTreeMap::new();
+        let mut collected = Vec::new();
+        let mut groups = HashSet::new();
+        let mut yielded = HashSet::new();
+        collect_summaries(
+            &tree,
+            &aggs,
+            &metas,
+            &mut collected,
+            &mut groups,
+            &mut yielded,
+        );
+        let group = collected
+            .iter()
+            .find(|(is_group, summary)| *is_group && summary.task_id == "group_a")
+            .map(|(_, summary)| summary)
+            .expect("group summary");
+        let counts = group.child_states.clone().unwrap_or_default();
+        assert_eq!(counts.get("success"), Some(&1));
+        assert_eq!(counts.get("scheduled"), Some(&1));
+        assert_eq!(
+            group.min_start_date.as_deref(),
+            Some("2026-01-15T11:56:30Z")
+        );
     }
 }

@@ -17,3 +17,4 @@ pub mod hitl;
 pub mod run;
 pub mod runs;
 pub mod structure;
+pub mod task_pages;

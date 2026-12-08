@@ -26,6 +26,7 @@ pub(crate) mod pools;
 pub(crate) mod required_actions;
 pub(crate) mod run;
 pub(crate) mod shell;
+pub(crate) mod task_pages;
 pub(crate) mod variables;
 
 pub use assets::{assets, create_asset_event, materialize_asset};
@@ -60,6 +61,7 @@ pub use run::{
 };
 pub use run::{dag_run as dag_run_detail, dag_run_key as dag_run_detail_key};
 pub use shell::{GenerateTokenResponse, config, generate_token, shell};
+pub use task_pages::{TASK_HITL, TaskHitl, task_hitl, task_hitl_key};
 pub use variables::{
     BulkOnExistence, BulkOnNonExistence, VariableBody, VariableBulkAction, VariableBulkBody,
     VariableBulkError, VariableBulkResponse, VariableBulkResult, VariableUpdate, bulk_variables,
