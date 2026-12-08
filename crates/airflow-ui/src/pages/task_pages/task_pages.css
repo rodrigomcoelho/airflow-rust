@@ -7,24 +7,22 @@
  */
 
 /*
- * shortcut: page-scoped corrections for shared detail-shell metrics still fractional in
- * `detail.css` (crumb caption/value line-heights) and for the panel toolbar offsets; remove when
- * the shared shell lands them. Scoped under `tp-page`, so no other route sees them.
+ * shortcut: page-scoped corrections for shared detail-shell metrics still off in `detail.css`
+ * (the current crumb is plain `CrumbStack` text, so it keeps the sm/19.6 line box; the toolbar
+ * starts one 8 px padding too far right). Remove when the shared shell lands them; the wrapper
+ * is `display: contents`, so no other route and no layout chain sees it.
  */
-.tp-page .detail-crumb__caption {
-  line-height: 16px;
+.tp-page .detail-crumb--last span.detail-crumb__naming .detail-crumb__value-row {
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 19.6px;
 }
 
-.tp-page .detail-crumb__value-row {
-  line-height: 20px;
-}
-
-.tp-page .detail-toggle-group {
-  margin-inline-start: 8px;
+.tp-page .detail-panel__buttons {
+  padding-inline-start: 0;
 }
 
 .tp-page .detail-toggle:disabled {
-  opacity: 0.45;
+  opacity: 0.5;
 }
 
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
