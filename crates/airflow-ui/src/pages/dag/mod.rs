@@ -194,7 +194,15 @@ pub(crate) fn DagPage(
             // The placeholder keeps the SSR tree empty and matches hydration; the dialog mounts
             // after the mount event, so its portal content never has to be hydrated.
             div {
-                onmounted: move |_| show_backfill_modal.set(true),
+                onmounted: move |_| {
+                    // A macrotask after the mount event: the hydrator has finished walking the
+                    // tree, so the portal may add nodes without a mismatch.
+                    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                    spawn(async move {
+                        gloo_timers::future::TimeoutFuture::new(0).await;
+                        show_backfill_modal.set(true);
+                    });
+                },
                 if show_backfill_modal() {
                     BackfillDagRunsModal {
                         dag_id: dag_id.clone(),
