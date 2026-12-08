@@ -196,6 +196,10 @@
   height: 24px;
 }
 
+.airflow-logs__download {
+  inset-inline-start: 4px;
+}
+
 .airflow-logs__search {
   position: relative;
   display: flex;
