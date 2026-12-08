@@ -172,6 +172,11 @@ a.detail-crumb__naming:hover,
   cursor: pointer;
 }
 
+.detail-crumb--last .detail-crumb__naming {
+  padding-inline-start: 21px;
+  padding-inline-end: 15px;
+}
+
 .detail-crumb--last .detail-crumb__chevron {
   width: 38px;
   min-width: 38px;

@@ -242,7 +242,7 @@
 
 /* The reference label column settles around 21.4% of the table width. */
 .ti-table:not(.ti-table--nested) > tbody > tr > td:first-child {
-  width: 20.22%;
+  width: 20.29%;
 }
 
 .ti-table--nested > tbody > tr > td:first-child {
@@ -262,8 +262,7 @@
 }
 
 .ti-table--nested {
-  width: calc(100% + 3px);
-  margin-inline-start: 0.7px;
+  width: calc(100% + 4px);
   border-collapse: collapse;
 }
 
