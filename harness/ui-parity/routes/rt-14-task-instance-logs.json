@@ -5,7 +5,7 @@
     "ready": "[data-testid=\"download-logs-button\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"],
-    "mask": ["header", "nav", "div:has(> a[title])", "[data-testid=\"main-panel\"]", "[data-testid=\"header-card\"]"],
+    "mask": ["header", "nav", "div:has(> a[title])", "div:has(> [data-testid=\"display-dag-run-options\"])", "[data-testid=\"main-panel\"]", "[data-testid=\"header-card\"]"],
     "shortcut": "masked shared shell (header, sidebar, grid, task header); unmask when the shell fixes land"
   }
 ]
