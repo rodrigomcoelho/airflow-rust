@@ -70,7 +70,7 @@
   align-items: center;
   gap: var(--chakra-spacing-1);
   padding: 0 var(--chakra-spacing-2);
-  height: 32px;
+  height: var(--chakra-sizes-9);
   border: 1px solid var(--chakra-colors-border);
   border-radius: var(--chakra-radii-md);
   background: var(--chakra-colors-bg);
@@ -89,9 +89,12 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: 36px;
-  height: 36px;
+  width: var(--chakra-sizes-9);
+  height: var(--chakra-sizes-9);
+  padding: 0;
   border: 1px solid var(--chakra-colors-border);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 20px;
   border-radius: var(--chakra-radii-md);
   background: var(--chakra-colors-bg);
   color: var(--chakra-colors-fg);
@@ -134,6 +137,9 @@
 .dag-header-stat__value {
   margin-top: var(--chakra-spacing-1);
   font-size: var(--chakra-font-sizes-sm);
+  /* HeaderCard.tsx values are Chakra Text: 14/21 (the third child of `DagRunInfo` is where the
+   * reference's latest-run stat gets its extra height). */
+  line-height: 21px;
 }
 
 /* `Schedule.tsx` is an inline Text: the icon and summary flow on one line with a space. */
@@ -149,25 +155,34 @@
   color: inherit;
 }
 
-/* `DagRunInfo.tsx` is a block Box: the time and badge keep their inline baselines. */
-.dag-header-stat__run-info {
+/* `DagRunInfo` wraps the time in the tooltip trigger and leaves 8 px before the state badge. */
+.dag-header-stat__run-trigger {
   display: block;
 }
 
-.dag-header-stat__time {
-  margin-right: var(--chakra-spacing-2);
+/* `DagRunInfo` renders `<Time mr={2} showTooltip={false}>` for the next run. */
+.dag-header-stat__next-run {
+  display: inline-block;
+  margin-inline-end: var(--chakra-spacing-2);
 }
 
-/* `Schedule.tsx` renders an FiCalendar at 1em of the 14 px value text. */
 .dag-header-stat__icon {
   display: inline;
+  /* `FiCalendar` is 1em at the schedule text's 14 px. */
   width: 14px;
   height: 14px;
 }
 
-/* `LimitedItemsList` keeps the items in one inline box, so they flow as text. */
+/* `LimitedItemsList`: `HStack align=center gap=1` with an optional icon and an inline `Box`. */
 .dag-header-list {
-  display: inline;
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.dag-header-list__items {
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 21px;
 }
 
 .dag-header-list a {

@@ -279,7 +279,10 @@
 
 .airflow-grid__row-link {
   display: inline;
-  color: var(--chakra-colors-gray-800);
+  align-items: center;
+  gap: 6px;
+  /* Chakra `Link`: `colorPalette.fg`, i.e. gray-800 in light and gray-200 in dark. */
+  color: var(--chakra-colors-gray-fg);
   font-size: var(--chakra-font-sizes-md);
   font-weight: 400;
   line-height: 24px;

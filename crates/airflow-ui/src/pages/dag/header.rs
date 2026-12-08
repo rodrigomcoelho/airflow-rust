@@ -213,24 +213,28 @@ pub(crate) fn DagHeader(
                             a {
                                 class: "dag-header-stat__run",
                                 href: format!("/dags/{}/runs/{}", latest.dag_id, latest.dag_run_id),
-                                div {
-                                    class: "dag-header-stat__run-info",
+                                div { class: "dag-header-stat__run-trigger",
                                     Time {
                                         datetime: latest.run_after.clone(),
                                         timezone: timezone.clone(),
-                                        attributes: vec![Attribute::new("class", "dag-header-stat__time", None, false)],
+                                        attributes: vec![Attribute::new(
+                                            "style",
+                                            "margin-inline-end: 8px",
+                                            None,
+                                            false,
+                                        )],
                                     }
-                                    StateBadge {
-                                        state: latest.state.as_deref().and_then(TaskState::from_api),
-                                        attributes: vec![
-                                            Attribute::new(
-                                                "aria-label",
-                                                latest.state.clone().unwrap_or_default(),
-                                                None,
-                                                false,
-                                            ),
-                                        ],
-                                    }
+                                }
+                                StateBadge {
+                                    state: latest.state.as_deref().and_then(TaskState::from_api),
+                                    attributes: vec![
+                                        Attribute::new(
+                                            "aria-label",
+                                            latest.state.clone().unwrap_or_default(),
+                                            None,
+                                            false,
+                                        ),
+                                    ],
                                 }
                             }
                         },
@@ -502,25 +506,49 @@ fn LimitedList(items: Vec<String>, kind: String) -> Element {
         }
     };
     rsx! {
-        span { class: "dag-header-list", "data-testid": "limited-items-list",
-            for (index, item) in shown.iter().enumerate() {
-                a { href: href(item), "{item}" }
-                if index + 1 < shown.len() || (!rest.is_empty() && index + 1 == shown.len()) {
-                    span { class: "dag-header-list__separator", ", " }
-                }
+        div { class: "dag-header-list", "data-testid": "limited-items-list",
+            if kind == "tag" {
+                {tag_icon()}
             }
-            if rest.len() == 1 {
-                a { href: href(&rest[0]), "{rest[0]}" }
-            } else if !rest.is_empty() {
-                details { class: "dag-header-list__more",
-                    summary { "+{rest.len()}" }
-                    div { class: "dag-header-list__popup",
-                        for item in rest {
-                            a { href: href(&item), "{item}" }
+            div { class: "dag-header-list__items",
+                for (index, item) in shown.iter().enumerate() {
+                    a { href: href(item), "{item}" }
+                    if index + 1 < shown.len() || (!rest.is_empty() && index + 1 == shown.len()) {
+                        span { class: "dag-header-list__separator", ", " }
+                    }
+                }
+                if rest.len() == 1 {
+                    a { href: href(&rest[0]), "{rest[0]}" }
+                } else if !rest.is_empty() {
+                    details { class: "dag-header-list__more",
+                        summary { "+{rest.len()}" }
+                        div { class: "dag-header-list__popup",
+                            for item in rest {
+                                a { href: href(&item), "{item}" }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+fn tag_icon() -> Element {
+    rsx! {
+        svg {
+            stroke: "currentColor",
+            fill: "none",
+            stroke_width: "2",
+            view_box: "0 0 24 24",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            height: "1em",
+            width: "1em",
+            xmlns: "http://www.w3.org/2000/svg",
+            "data-testid": "dag-tag",
+            path { d: "M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" }
+            line { x1: "7", y1: "7", x2: "7.01", y2: "7" }
         }
     }
 }
@@ -703,6 +731,7 @@ fn backfill_icon() -> Element {
         }
     }
 }
+
 
 fn book_icon() -> Element {
     rsx! {
