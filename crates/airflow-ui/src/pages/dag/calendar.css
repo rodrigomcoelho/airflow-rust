@@ -578,3 +578,20 @@
 .calendar-swatch--success {
   background: var(--chakra-colors-success-solid);
 }
+
+/* The shell icons carry a 16 px class size; the reference draws these at the surrounding text
+ * size (10 px in the cells, 14 px in the legend). */
+.calendar-cell__overlay .airflow-icon {
+  width: 10px;
+  height: 10px;
+}
+
+.calendar-cell__overlay--backfill .airflow-icon {
+  width: 9px;
+  height: 9px;
+}
+
+.calendar-legend__glyph .airflow-icon {
+  width: 14px;
+  height: 14px;
+}
