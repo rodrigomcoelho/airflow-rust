@@ -74,6 +74,55 @@
   background: var(--chakra-colors-bg-subtle);
 }
 
+/* The header reuses the Dag Runs action buttons outside `.runs-page`; carry the scoped
+ * icon-stack rules the mark menu needs. */
+.run-header-card .runs-mark-menu {
+  position: relative;
+  display: block;
+}
+
+.run-header-card .runs-mark-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  margin-inline: var(--chakra-spacing-1);
+}
+
+.run-header-card .runs-mark-popup {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + var(--chakra-spacing-1));
+  right: 0;
+  min-width: 220px;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.run-header-card .runs-version-list {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.run-header-card .runs-version-inner {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.run-header-card .runs-version-separator {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.run-header-card .runs-dag-version {
+  cursor: default;
+}
+
 /* HeaderCard.tsx: stats `HStack align=flex-start wrap gap=6 my={3}`. */
 .run-header-card__stats {
   display: flex;
@@ -98,7 +147,7 @@
 
 .run-header-card__run-type,
 .run-header-card__link {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--chakra-spacing-2);
 }
@@ -254,10 +303,15 @@
   text-align: start;
 }
 
-.run-details-state,
+.run-details-state {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
 .run-details-id,
 .run-details-run-type {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--chakra-spacing-2);
 }
