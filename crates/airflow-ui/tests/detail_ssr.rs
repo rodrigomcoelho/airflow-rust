@@ -99,6 +99,7 @@ fn fixture() -> DetailDag {
         timetable_summary: Some("@daily".into()),
         timetable_partitioned: false,
         is_backfillable: true,
+        max_active_runs: Some(16),
         start_date: None,
         end_date: None,
         params: serde_json::json!({}),

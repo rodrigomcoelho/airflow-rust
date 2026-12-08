@@ -14,6 +14,8 @@
 //! Data comes from the shared detail reads (`data::detail`) and the Dag-page reads
 //! (`data::server_fns::dag`), which call `airflow-api-core` in process (ADR-118).
 
+mod backfill_create;
+mod backfills;
 mod details;
 mod header;
 mod overview;
@@ -34,16 +36,21 @@ use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
 use crate::shell::use_shell;
 
-use details::DagDetailsTable;
-use header::{DagHeader, document_title};
+pub(crate) use backfill_create::RunBackfillForm;
+use backfills::{BACKFILLS_CSS, BackfillsTab};
+use details::DagDetailsTable;use header::{DagHeader, document_title};
 use overview::OverviewTab;
 use tasks::TasksTab;
 
 const DAG_CSS: &str = include_str!("dag.css");
 
-/// RT-05/06/07/11 render the four tabs but do not hand the family to the front door yet.
+/// RT-05/06/07/09/11 render the five tabs; only the backfills shapes are handed to the front
+/// door, so the unported sibling tabs keep the React fallback.
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
-pub(crate) const OWNED_ROUTES: &[&str] = &[];
+pub(crate) const OWNED_ROUTES: &[&str] = &[
+    "/dags/:dag_id/backfills",
+    "/dags/:dag_id/backfills/:backfill_id",
+];
 
 pub(crate) fn page(route: &Route) -> Option<Element> {
     match route {
@@ -56,6 +63,19 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         Route::DagDetails { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Details }
         }),
+        Route::DagBackfills { dag_id } => Some(rsx! {
+            DagPage { dag_id: dag_id.clone(), tab: DagTab::Backfills, selected_backfill: None }
+        }),
+        Route::DagBackfill {
+            dag_id,
+            backfill_id,
+        } => Some(rsx! {
+            DagPage {
+                dag_id: dag_id.clone(),
+                tab: DagTab::Backfills,
+                selected_backfill: backfill_id.parse::<i32>().ok().filter(|id| *id > 0),
+            }
+        }),
         _ => None,
     }
 }
@@ -66,6 +86,7 @@ pub(crate) enum DagTab {
     Overview,
     Tasks,
     Details,
+    Backfills,
 }
 
 impl DagTab {
@@ -75,13 +96,18 @@ impl DagTab {
             Self::Overview => format!("/dags/{dag_id}"),
             Self::Tasks => format!("/dags/{dag_id}/tasks"),
             Self::Details => format!("/dags/{dag_id}/details"),
+            Self::Backfills => format!("/dags/{dag_id}/backfills"),
         }
     }
 }
 
 /// The Dag page: header, tabs and the selected tab's content.
 #[component]
-pub(crate) fn DagPage(dag_id: String, tab: DagTab) -> Element {
+pub(crate) fn DagPage(
+    dag_id: String,
+    tab: DagTab,
+    #[props(default)] selected_backfill: Option<i32>,
+) -> Element {
     let shell = use_shell();
     let config = use_config()?;
     let instance_name = config
@@ -136,7 +162,7 @@ pub(crate) fn DagPage(dag_id: String, tab: DagTab) -> Element {
 
     rsx! {
         Title { "{title} - {instance_name}" }
-        style { dangerous_inner_html: "{DAG_CSS}\n{CHARTS_CSS}" }
+        style { dangerous_inner_html: "{DAG_CSS}\n{CHARTS_CSS}\n{BACKFILLS_CSS}" }
         DetailsLayout {
             dag_id: dag_id.clone(),
             tabs,
@@ -151,6 +177,9 @@ pub(crate) fn DagPage(dag_id: String, tab: DagTab) -> Element {
                         if let Some(dag) = dag.clone() {
                             DagDetailsTable { dag }
                         }
+                    },
+                    DagTab::Backfills => rsx! {
+                        BackfillsTab { dag_id: dag_id.clone(), selected: selected_backfill }
                     },
                 }
             }
@@ -213,6 +242,7 @@ mod tests {
         assert_eq!(DagTab::Overview.path("etl"), "/dags/etl");
         assert_eq!(DagTab::Tasks.path("etl"), "/dags/etl/tasks");
         assert_eq!(DagTab::Details.path("etl"), "/dags/etl/details");
+        assert_eq!(DagTab::Backfills.path("etl"), "/dags/etl/backfills");
     }
 }
 
@@ -229,6 +259,8 @@ mod server_tests {
             ("/dags/canary", r#"class="dag-overview""#),
             ("/dags/canary/tasks", r#"class="dag-tasks""#),
             ("/dags/canary/details", r#"data-testid="detail-outlet""#),
+            ("/dags/canary/backfills", r#"data-testid="dag-backfills""#),
+            ("/dags/canary/backfills/7", r#"data-testid="dag-backfills""#),
         ] {
             let (status, content_type, body) = get(path).await;
             assert_eq!(status, StatusCode::OK, "{path}");

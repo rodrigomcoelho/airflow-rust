@@ -1,0 +1,33 @@
+/*
+ * RT-09 page recipes: the Dag backfills tab and its slot modal.
+ *
+ * The detail shell and the kit already carry the table recipes; this file only scopes the two
+ * additions the tab makes (the plain "view slots" link and the row action cluster) so no other
+ * owned route inherits them.
+ */
+.dag-backfills .backfills-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1\.5);
+  border-radius: var(--chakra-radii-l1);
+  color: var(--cp-fg, var(--chakra-colors-brand-fg));
+  font-weight: var(--chakra-font-weights-bold);
+  text-decoration: none;
+  cursor: pointer;
+  outline: none;
+}
+
+.dag-backfills .backfills-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.dag-backfills .backfills-muted {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.dag-backfills .backfills-row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}

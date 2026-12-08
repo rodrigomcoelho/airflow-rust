@@ -17,11 +17,16 @@ use serde_json::Value;
 
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::state::TaskState;
-use airflow_ui_kit::{Dialog, StateBadge, Time, format_number};
+use airflow_ui_kit::{Badge, BadgeVariant, Dialog, Palette, StateBadge, Time, format_number};
 use airflow_ui_widgets::markdown::{MARKDOWN_CSS, Markdown};
 
 use crate::data::detail::{DagDetails, DagRunSummary};
+use crate::data::hooks::{QueryOptions, use_query};
+use crate::data::key::QueryKey;
+use crate::data::server_fns;
 use crate::shell::use_shell;
+
+use super::backfills::BACKFILL_LIST;
 
 const MAX_ITEMS: usize = 3;
 
@@ -71,6 +76,40 @@ pub(crate) fn DagHeader(
         .unwrap_or_default()
         .to_string();
 
+    let dag_id = dag
+        .as_ref()
+        .map(|dag| dag.dag_id.clone())
+        .unwrap_or_default();
+    let active_query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("dag_id", &dag_id)
+        .append_pair("active", "true")
+        .append_pair("limit", "1")
+        .finish();
+    let active_backfills = use_query(
+        QueryKey::new(BACKFILL_LIST)
+            .param("dag_id", &dag_id)
+            .param("query", &active_query),
+        {
+            let active_query = active_query.clone();
+            move || {
+                let active_query = active_query.clone();
+                async move {
+                    server_fns::backfills(Some(active_query))
+                        .await
+                        .map_err(crate::data::error::QueryError::from_server_fn)
+                }
+            }
+        },
+        QueryOptions {
+            enabled: !dag_id.is_empty(),
+            ..QueryOptions::default()
+        },
+    )?;
+    let backfill_running = active_backfills
+        .data
+        .as_ref()
+        .is_some_and(|data| data.backfills.iter().any(|row| row.completed_at.is_none()));
+
     let mut docs_open = use_signal(|| false);
     let close_label = shell.t("components", "close");
     let docs_title = shell.t("common", "dagDetails.documentation");
@@ -86,6 +125,18 @@ pub(crate) fn DagHeader(
                     div { class: "dag-header-card__name",
                         div { class: "dag-header-card__type", "{type_label}" }
                         h2 { class: "dag-header-card__title", "{title}" }
+                    }
+                    if backfill_running {
+                        a {
+                            class: "dag-header-card__status",
+                            href: format!("/dags/{dag_id}/backfills"),
+                            Badge {
+                                palette: Palette::Info,
+                                variant: BadgeVariant::Subtle,
+                                {backfill_icon()}
+                                {shell.t("components", "banner.backfillInProgress")}
+                            }
+                        }
                     }
                 }
                 div { class: "dag-header-card__actions",
@@ -359,8 +410,21 @@ fn calendar_icon() -> Element {
     }
 }
 
-fn book_icon() -> Element {
+fn backfill_icon() -> Element {
     rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "12",
+            height: "12",
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            "aria-hidden": "true",
+            path { d: "M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" }
+        }
+    }
+}
+
+fn book_icon() -> Element {    rsx! {
         svg {
             class: "airflow-icon",
             width: "14",
@@ -460,6 +524,7 @@ mod tests {
         use crate::shell::preferences::Bootstrap;
 
         let _ = provide_shell_with(Bootstrap::default(), ShellData::default());
+        use_context_provider(crate::data::QueryClient::new);
         rsx! { {children} }
     }
 
