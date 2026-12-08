@@ -42,6 +42,7 @@ units![
     admin_readonly,
     assets,
     browse,
+    bundles,
     connections,
     dag,
     dags,
