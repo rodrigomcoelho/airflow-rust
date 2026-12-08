@@ -48,6 +48,7 @@ units![
     dashboard,
     pools,
     runs,
+    settings,
     variables,
 ];
 
