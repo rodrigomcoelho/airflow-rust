@@ -357,7 +357,16 @@
   -webkit-user-select: none;
 }
 
+.airflow-logs__structured {
+  display: flex;
+  align-items: flex-start;
+  line-height: inherit;
+}
+
 .airflow-logs__line {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
   white-space: inherit;
 }
 

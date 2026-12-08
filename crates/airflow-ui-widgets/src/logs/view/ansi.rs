@@ -130,41 +130,43 @@ pub fn StructuredRow(
     let fields = visible_fields(&line, display.show_source);
     let timestamp = line.timestamp.clone();
     rsx! {
-        if let (Some(number), Some(href)) = (line_number, href) {
-            a {
-                class: "airflow-logs__line-number",
-                "data-copy-exclude": "true",
-                id: "{number}",
-                href,
-                "{number}"
-            }
-        }
-        span { class: "airflow-logs__line",
-            if display.show_timestamp {
-                if let Some(timestamp) = timestamp {
-                    span { "[", Time { datetime: timestamp, timezone: timezone.clone() }, "] " }
+        div { class: "airflow-logs__structured",
+            if let (Some(number), Some(href)) = (line_number, href) {
+                a {
+                    class: "airflow-logs__line-number",
+                    "data-copy-exclude": "true",
+                    id: "{number}",
+                    href,
+                    "{number}"
                 }
             }
-            if display.show_level {
-                if let Some(level) = &line.level {
-                    LevelCode { level: level.clone() }
-                    " - "
+            span { class: "airflow-logs__line",
+                if display.show_timestamp {
+                    if let Some(timestamp) = timestamp {
+                        span { "[", Time { datetime: timestamp, timezone: timezone.clone() }, "] " }
+                    }
                 }
-            }
-            span { class: "airflow-logs__event",
-                AnsiLine { text: line.event.clone(), linkify: true }
-            }
-            for (index, (key, value)) in fields.into_iter().enumerate() {
-                span { key: "field-{index}", class: "airflow-logs__field",
-                    " "
-                    span { class: "airflow-logs__key", "{key}" }
-                    "={value}"
+                if display.show_level {
+                    if let Some(level) = &line.level {
+                        LevelCode { level: level.clone() }
+                        " - "
+                    }
                 }
-            }
-            if !line.details.is_empty() {
-                span { class: "airflow-logs__details",
-                    for error in line.details.clone() {
-                        ErrorDetails { error, labels: labels.clone() }
+                span { class: "airflow-logs__event",
+                    AnsiLine { text: line.event.clone(), linkify: true }
+                }
+                for (index, (key, value)) in fields.into_iter().enumerate() {
+                    span { key: "field-{index}", class: "airflow-logs__field",
+                        " "
+                        span { class: "airflow-logs__key", "{key}" }
+                        "={value}"
+                    }
+                }
+                if !line.details.is_empty() {
+                    span { class: "airflow-logs__details",
+                        for error in line.details.clone() {
+                            ErrorDetails { error, labels: labels.clone() }
+                        }
                     }
                 }
             }
