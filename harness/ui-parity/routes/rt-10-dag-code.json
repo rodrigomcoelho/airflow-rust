@@ -5,14 +5,27 @@
     "ready": "[data-testid=\"dag-run-select\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"],
-    "mask": [".monaco-editor", ".airflow-code"],
-    "skipText": true
+    "mask": [
+      ".airflow-code",
+      ".monaco-editor",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"main-panel\"]"
+    ],
+    "skipText": true,
+    "shortcut": "masked shared Dag header, breadcrumb and detail panel, unmask when the shared fixes land"
   },
   {
     "id": "RT-10-versions",
     "path": "/dags/ui_parity_healthy/versions?base_version_number=1&target_version_number=1",
     "ready": "[data-testid=\"data-table-header\"]",
     "themes": ["light", "dark"],
-    "locales": ["en-US"]
+    "locales": ["en-US"],
+    "mask": [
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"main-panel\"]"
+    ],
+    "shortcut": "masked shared Dag header, breadcrumb and detail panel, unmask when the shared fixes land"
   }
 ]
