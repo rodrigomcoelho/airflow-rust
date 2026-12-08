@@ -196,7 +196,6 @@ fn TaskInstancePage(dag_id: String, run_id: String, task_id: String, tab: TaskIn
         Title { "{title}" }
         style { dangerous_inner_html: TASK_INSTANCE_CSS }
         super::runs::PageToasterProvider {
-            div { class: "ti-page", style: "display:contents",
             DetailsLayout {
                 dag_id: dag_id.clone(),
                 run_id: Some(run_id.clone()),
@@ -207,7 +206,6 @@ fn TaskInstancePage(dag_id: String, run_id: String, task_id: String, tab: TaskIn
                 plugin_destination: "task_instance".to_string(),
                 header,
                 {content}
-            }
             }
         }
     }

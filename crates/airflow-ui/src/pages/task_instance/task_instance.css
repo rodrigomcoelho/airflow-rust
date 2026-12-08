@@ -13,14 +13,6 @@
 }
 
 /* NotePreview.tsx: info-tinted row with a single-line markdown preview. */
-/* Scoped to this route: the reference's last crumb keeps the sm value line (shared shell
- * polish sizes it for another surface). */
-.ti-page .detail-crumb--last span.detail-crumb__naming .detail-crumb__value-row {
-  gap: var(--chakra-spacing-1\.5);
-  font-size: var(--chakra-font-sizes-sm);
-  line-height: 21.6px;
-}
-
 /* The empty-note Button is an inline control, not a full-width stretched row. */
 .ti-header > .airflow-button {
   align-self: flex-start;
