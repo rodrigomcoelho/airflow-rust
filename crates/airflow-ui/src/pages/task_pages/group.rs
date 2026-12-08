@@ -111,13 +111,11 @@ pub(crate) fn GroupTaskInstancePage(
     let is_loop = group_node.is_some_and(|node| node.is_loop == Some(true));
 
     // `_build_ti_summaries` counts states in task-id order, so the header keeps that order; the
-    // summary map itself is sorted, hence the extra ordered read.
-    // shortcut: the first 100 tasks order the stats, a group whose later tasks introduce a new
+    // summary map itself is sorted, hence the extra ordered read. The list sorts by id, which
+    // follows task creation order.
+    // shortcut: the first 100 rows order the stats; a group whose later rows introduce a new
     // state first would order that tail differently. Raise the limit with the loop family.
-    let order_params = format!(
-        "task_group_id={}&order_by=task_id&limit=100",
-        encode(&group_id)
-    );
+    let order_params = format!("task_group_id={}&order_by=id&limit=100", encode(&group_id));
     let order_query = use_query(
         crate::data::server_fns::task_instances_scoped_key(&dag_id, &run_id, &order_params),
         {
