@@ -297,8 +297,3 @@
   align-items: center;
   gap: var(--chakra-spacing-1);
 }
-
-/* The reference breadcrumb line boxes are 16/20 px; the shared shell still uses the 15.6/19.6
- * sub-pixel heights, which leaves the whole task-instance page 0.8 px high. */
-.detail-breadcrumb .detail-crumb__caption { line-height: 16px; }
-.detail-breadcrumb .detail-crumb__value-row { line-height: 20px; }
