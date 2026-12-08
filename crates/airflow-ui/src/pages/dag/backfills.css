@@ -36,19 +36,16 @@
   width: calc(100% - 80px);
 }
 
-.dag-backfills .backfills-link {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--chakra-spacing-1\.5);
-  border-radius: var(--chakra-radii-l1);
+.backfills-link {
   color: var(--cp-fg, var(--chakra-colors-brand-fg));
   font-weight: var(--chakra-font-weights-bold);
+  text-align: center;
   text-decoration: none;
   cursor: pointer;
   outline: none;
 }
 
-.dag-backfills .backfills-link:hover {
+.backfills-link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -58,12 +55,7 @@
   text-align: start;
 }
 
-/* The reference Time inherits `start`; our detail panel centres a couple of them. */
-[data-testid="time-display"] {
-  text-align: start;
-}
-
-.dag-backfills .backfills-muted {
+.backfills-muted {
   color: var(--chakra-colors-fg-muted);
 }
 
