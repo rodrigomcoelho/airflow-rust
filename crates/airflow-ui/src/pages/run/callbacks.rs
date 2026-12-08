@@ -51,7 +51,8 @@ pub(crate) fn CallbacksTab(
         .first()
         .map(|sort| format!("{}{}", if sort.desc { "-" } else { "" }, sort.id))
         .unwrap_or_default();
-    let query = form_urlencoded::Serializer::new(String::new())
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    query
         .append_pair("dag_id", &dag_id)
         .append_pair("dag_run_id", &run_id)
         .append_pair("limit", &table().page_size.to_string())
@@ -61,9 +62,11 @@ pub(crate) fn CallbacksTab(
                 .page_index
                 .saturating_mul(table().page_size)
                 .to_string(),
-        )
-        .append_pair("order_by", &order_by)
-        .finish();
+        );
+    if !order_by.is_empty() {
+        query.append_pair("order_by", &order_by);
+    }
+    let query = query.finish();
     let callbacks = use_query(
         CacheKey::new(DEADLINE_LIST)
             .param("dag_id", &dag_id)
