@@ -47,7 +47,7 @@ pub(crate) fn TaskOverview(dag_id: String, task_id: Option<String>, group_id: Op
     let range_end = end_date();
 
     let scope = task_scope(task_id.as_deref(), group_id.as_deref());
-    let chart_params = format!("limit={CHART_LIMIT}&order_by=-run_after{scope}");
+    let chart_params = format!("limit={CHART_LIMIT}&sort=-run_after{scope}");
     let chart_query = use_query(
         task_instances_key(&dag_id, &chart_params),
         {
