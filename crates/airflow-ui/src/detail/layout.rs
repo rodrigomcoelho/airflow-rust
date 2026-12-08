@@ -261,26 +261,23 @@ fn left_value_current(left: &Signal<f64>) -> f64 {
 }
 
 fn chevron(rtl: bool, collapse: bool) -> Element {
-    // Collapsing closes the details panel to the right, so LTR points right (the reference's
-    // FaChevronRight); RTL and the re-open arrow mirror it.
-    let left = if collapse != rtl {
-        "M9 18l6-6-6-6"
+    // `FaChevronRight` (react-icons/fa) of the reference's collapse trigger; RTL and the
+    // re-open arrow mirror it.
+    let transform = if collapse != rtl {
+        "none"
     } else {
-        "M15 18l-6-6 6-6"
+        "scaleX(-1)"
     };
     rsx! {
         svg {
             class: "airflow-icon",
             width: "12",
             height: "12",
-            view_box: "0 0 24 24",
-            fill: "none",
-            stroke: "currentColor",
-            stroke_width: "2",
-            stroke_linecap: "round",
-            stroke_linejoin: "round",
+            view_box: "0 0 320 512",
+            fill: "currentColor",
+            style: "transform: {transform};",
             "aria-hidden": "true",
-            path { d: left }
+            path { d: "M285.476 272.971L91.132 467.314c-9.373 9.373-24.569 9.373-33.941 0l-22.667-22.667c-9.357-9.357-9.375-24.522-.04-33.901L188.505 256 34.484 101.255c-9.335-9.379-9.317-24.544.04-33.901l22.667-22.667c9.373-9.373 24.569-9.373 33.941 0L285.475 239.03c9.373 9.372 9.373 24.568.001 33.941z" }
         }
     }
 }
