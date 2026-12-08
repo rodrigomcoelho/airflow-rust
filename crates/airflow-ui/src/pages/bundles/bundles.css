@@ -96,7 +96,9 @@ body {
  * kit wraps it in an inline-flex span. Block here keeps the cell height equal to the `<p>`'s line
  * box instead of growing it by the flex baseline.
  */
+.dag-bundle-header-card__stats .airflow-tooltip-root,
 .dag-bundle-header-card__stats .airflow-tooltip-trigger,
+.airflow-data-table .airflow-tooltip-root,
 .airflow-data-table .airflow-tooltip-trigger {
   display: block;
 }
