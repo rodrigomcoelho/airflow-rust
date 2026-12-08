@@ -267,7 +267,9 @@
 
 .airflow-grid__row-link {
   display: inline;
-  color: var(--chakra-colors-fg-info);
+  align-items: center;
+  gap: var(--chakra-spacing-1\.5);
+  color: var(--chakra-colors-fg);
   font-size: var(--chakra-font-sizes-md);
   font-weight: 400;
   line-height: 24px;
@@ -281,7 +283,12 @@
 }
 
 .airflow-grid__row-label {
+  display: block;
+  width: 100%;
   overflow: hidden;
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-bold);
+  line-height: 21px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

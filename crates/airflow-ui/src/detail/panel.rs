@@ -329,14 +329,10 @@ pub fn DetailMainPanel(
                     // The reference keeps its closed popover mounted, so the hidden run-limit
                     // select keeps the Chakra select root's computed box in the snapshot.
                     div { class: "detail-popover", hidden: true,
-                        select {
+                        div {
                             class: "detail-input",
                             "data-testid": "display-dag-run-options",
                             "aria-hidden": "true",
-                            tabindex: "-1",
-                            for value in options.clone() {
-                                option { value: "{value}", "{value}" }
-                            }
                         }
                     }
                 }

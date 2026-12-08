@@ -86,6 +86,8 @@
 .detail-crumb--first.detail-crumb--last .detail-crumb__segment { clip-path: none; }
 
 .detail-crumb__naming {
+  /* The reference naming half is a Chakra Button, whose recipe keeps tabular digits. */
+  font-variant-numeric: tabular-nums;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -353,15 +355,18 @@ a.detail-crumb__naming:hover,
 
 .detail-split__main {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   min-width: 0;
   min-height: 0;
   overflow: visible;
+  border-style: none;
+  border-color: var(--chakra-colors-fg);
 }
 
 /* The reference grid panel is inset 12 px inside its panel. */
 .detail-split__main > .detail-panel {
-  margin-block: 6px;
+  flex: 1;
+  min-width: 0;
   height: calc(100% - 12px);
 }
 
@@ -434,6 +439,9 @@ a.detail-crumb__naming:hover,
   flex-direction: row;
   min-width: 20%;
   min-height: 0;
+  margin-inline-start: 4px;
+  border-style: none;
+  border-color: var(--chakra-colors-fg);
 }
 
 .detail-split__details-inner {
@@ -575,7 +583,7 @@ a.detail-crumb__naming:hover,
 .detail-toggle:disabled { opacity: 0.45; cursor: default; }
 .detail-toggle:focus-visible { outline: 2px solid var(--chakra-colors-brand-focus-ring); outline-offset: 1px; }
 
-.detail-panel__filters { padding: 0 var(--chakra-spacing-2) var(--chakra-spacing-2); }
+.detail-panel__filters { padding: 0 var(--chakra-spacing-2); }
 
 .detail-panel__body { flex: 1; min-height: 0; overflow: hidden; }
 

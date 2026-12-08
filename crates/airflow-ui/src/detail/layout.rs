@@ -81,10 +81,12 @@ pub fn DetailLayoutView(
         .as_ref()
         .is_some_and(|types| !types.iter().any(|kind| kind == "manual"));
     let crumbs = super::model::build_crumbs(&breadcrumb, &labels.breadcrumb.crumb);
+    // react-resizable-panels sizes the panels as shares of the group minus the 4 px separator,
+    // so the main panel takes its percentage of that reduced width.
     let panel_style = if collapsed() {
         "flex-basis:100%".to_string()
     } else {
-        format!("flex-basis:{left_value}%")
+        format!("flex-basis:calc({left_value}% - {}px)", left_value * 0.04)
     };
     rsx! {
         div {
@@ -182,7 +184,7 @@ pub fn DetailLayoutView(
                 if !collapsed() {
                     div {
                         class: "detail-split__handle",
-                        style: "inset-inline-start: calc({left_value}% - 2px);",
+                        style: "inset-inline-start: calc({left_value}% - 0.8px);",
                         role: "separator",
                         "aria-orientation": "vertical",
                         "aria-valuemin": min_left_percent(view, has_run),
