@@ -84,6 +84,13 @@
   background: var(--chakra-colors-bg-subtle);
 }
 
+/* The reference keeps the icon button inside an inline wrapper, whose `inline-flex` display the
+ * button keeps; a line-height of 0 keeps the wrapper at the button's 36 px. */
+.dag-header-card__icon-wrap {
+  display: block;
+  line-height: 0;
+}
+
 .dag-header-card__icon-button {
   position: relative;
   display: inline-flex;
@@ -155,8 +162,9 @@
 .dag-header-stat__run {
   display: inline-flex;
   align-items: center;
+  /* Chakra `Link`: the default `fg.info` colour. */
+  color: var(--chakra-colors-fg-info);
   text-decoration: none;
-  color: inherit;
 }
 
 /* `DagRunInfo` wraps the time in the tooltip trigger and leaves 8 px before the state badge. */
