@@ -53,8 +53,9 @@
   text-underline-offset: 3px;
 }
 
-.dag-backfills .backfills-cell {
+.backfills-cell {
   margin: 0;
+  text-align: start;
 }
 
 .dag-backfills .backfills-muted {
