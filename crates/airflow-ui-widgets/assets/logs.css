@@ -16,8 +16,6 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  /* The reference HStack spans the log content box; the details wrapper is 4 px wider here. */
-  margin-inline-end: 4px;
 }
 
 .airflow-logs__tries {
@@ -538,3 +536,8 @@
   flex: 1;
   min-height: 0;
 }
+
+/* The reference breadcrumb line boxes are 16/20 px; the shared shell's 15.6/19.6 leaves the
+ * whole task-instance page 0.8 px high. */
+.detail-breadcrumb .detail-crumb__caption { line-height: 16px; }
+.detail-breadcrumb .detail-crumb__value-row { line-height: 20px; }
