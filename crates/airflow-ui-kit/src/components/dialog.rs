@@ -18,8 +18,6 @@ pub enum DialogSize {
     /// max-width 896 px; Airflow's default.
     #[default]
     Xl,
-    /// Chakra's `cover`: the full viewport, no radius or margin.
-    Cover,
 }
 
 impl DialogSize {
@@ -30,7 +28,6 @@ impl DialogSize {
             Self::Md => "md",
             Self::Lg => "lg",
             Self::Xl => "xl",
-            Self::Cover => "cover",
         }
     }
 }

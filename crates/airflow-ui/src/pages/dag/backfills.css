@@ -38,11 +38,13 @@
 .backfills-dialog .airflow-dialog-body {
 }
 
-.backfills-dialog .airflow-dialog--cover {
+.backfills-dialog__panel {
   height: calc(100dvh - 44px);
+  max-width: none;
   margin-block: 44px 0;
   margin-inline: 40px;
   width: calc(100% - 80px);
+  border-radius: 0;
 }
 
 .backfills-link {

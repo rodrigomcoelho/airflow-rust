@@ -18,24 +18,18 @@ use serde_json::Value;
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::state::TaskState;
 use airflow_ui_kit::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, ConfirmationModal, Dialog, Palette,
-    StateBadge, Time, ToastKind, Toaster, format_number,
+    Button, ButtonSize, ButtonVariant, ConfirmationModal, Dialog, Palette, StateBadge, Time,
+    ToastKind, Toaster, format_number,
 };
 use airflow_ui_widgets::markdown::{MARKDOWN_CSS, Markdown};
 
 use crate::data::detail::{self, DagDetails, DagRunSummary};
 use crate::data::error::QueryError;
-use crate::data::hooks::{
-    MutationOptions, MutationState, QueryOptions, use_mutation, use_query,
-};
-use crate::data::key::QueryKey;
+use crate::data::hooks::{MutationOptions, MutationState, use_mutation};
 use crate::data::operations::{DAG_LIST, DAG_RECENT_TASK_STATE_COUNTS, DAG_RUN_STATE_COUNTS};
-use crate::data::server_fns;
 use crate::pages::dags::actions::use_context_or_default;
 use crate::pages::dags::fns;
 use crate::shell::use_shell;
-
-use super::backfills::BACKFILL_LIST;
 
 const MAX_ITEMS: usize = 3;
 
@@ -100,41 +94,6 @@ pub(crate) fn DagHeader(
         .unwrap_or_default()
         .to_string();
 
-    let dag_id = dag
-        .as_ref()
-        .map(|dag| dag.dag_id.clone())
-        .unwrap_or_default();
-    let active_query = form_urlencoded::Serializer::new(String::new())
-        .append_pair("dag_id", &dag_id)
-        .append_pair("active", "true")
-        .append_pair("limit", "1")
-        .finish();
-    let active_backfills = use_query(
-        QueryKey::new(BACKFILL_LIST)
-            .param("dag_id", &dag_id)
-            .param("query", &active_query),
-        {
-            let active_query = active_query.clone();
-            move || {
-                let active_query = active_query.clone();
-                async move {
-                    server_fns::backfills(Some(active_query))
-                        .await
-                        .map_err(QueryError::from_server_fn)
-                }
-            }
-        },
-        QueryOptions {
-            enabled: !dag_id.is_empty(),
-            ..QueryOptions::default()
-        },
-    )?;
-    // `BackfillInProgressBadge`: an active backfill on this Dag, linked to its tab.
-    let backfill_running = active_backfills
-        .data
-        .as_ref()
-        .is_some_and(|data| data.backfills.iter().any(|row| row.completed_at.is_none()));
-
     let mut docs_open = use_signal(|| false);
     let close_label = shell.t("components", "close");
     let docs_title = shell.t("common", "dagDetails.documentation");
@@ -150,17 +109,6 @@ pub(crate) fn DagHeader(
                     div { class: "dag-header-card__name",
                         div { class: "dag-header-card__type", "{type_label}" }
                         h2 { class: "dag-header-card__title", "{title}" }
-                    }
-                    if backfill_running {
-                        a {
-                            href: format!("/dags/{dag_id}/backfills"),
-                            Badge {
-                                palette: Palette::Info,
-                                variant: BadgeVariant::Subtle,
-                                {backfill_icon()}
-                                {shell.t("components", "banner.backfillInProgress")}
-                            }
-                        }
                     }
                 }
                 div { class: "dag-header-card__actions",
@@ -540,6 +488,11 @@ fn LimitedList(items: Vec<String>, kind: String) -> Element {
     }
 }
 
+struct HeaderVersion {
+    version_number: i32,
+    created_at: Option<String>,
+}
+
 fn tag_icon() -> Element {
     rsx! {
         svg {
@@ -557,11 +510,6 @@ fn tag_icon() -> Element {
             line { x1: "7", y1: "7", x2: "7.01", y2: "7" }
         }
     }
-}
-
-struct HeaderVersion {
-    version_number: i32,
-    created_at: Option<String>,
 }
 
 fn latest_version(dag: Option<&DagDetails>) -> Option<HeaderVersion> {
@@ -723,21 +671,6 @@ fn trash_icon(size: u32) -> Element {
         }
     }
 }
-
-fn backfill_icon() -> Element {
-    rsx! {
-        svg {
-            class: "airflow-icon",
-            width: "12",
-            height: "12",
-            view_box: "0 0 24 24",
-            fill: "currentColor",
-            "aria-hidden": "true",
-            path { d: "M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" }
-        }
-    }
-}
-
 
 fn book_icon() -> Element {
     rsx! {

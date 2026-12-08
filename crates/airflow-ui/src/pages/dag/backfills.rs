@@ -396,7 +396,7 @@ pub(crate) fn BackfillDagRunsModal(
                 }
             },
             div {
-                class: "airflow-dialog airflow-dialog--cover",
+                class: "airflow-dialog backfills-dialog__panel",
                 div { class: "airflow-dialog-header",
                     h2 {
                     class: "airflow-dialog-title",
