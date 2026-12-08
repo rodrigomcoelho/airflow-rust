@@ -231,25 +231,27 @@
   gap: var(--chakra-spacing-2);
 }
 
-/* Run/Details.tsx: `Table.Root striped`. */
-.run-details-table {
+/* Run/Details.tsx: `Table.Root striped`. Chakra stripes the odd rows' cells and draws a
+ * one-pixel line under every cell; the label column is auto-sized. */
+.run-details-table,
+.run-details-version {
   width: 100%;
   border-collapse: collapse;
   font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
 }
 
-.run-details-table tbody tr:nth-child(even) {
+.run-details-table tbody tr:nth-of-type(odd) td,
+.run-details-version tbody tr:nth-of-type(odd) td {
   background: var(--chakra-colors-bg-subtle);
 }
 
-.run-details-table td {
+.run-details-table td,
+.run-details-version td {
   padding: var(--chakra-spacing-2);
-  vertical-align: top;
+  border-bottom: 1px solid var(--chakra-colors-border);
+  vertical-align: middle;
   text-align: start;
-}
-
-.run-details-label {
-  width: 40%;
 }
 
 .run-details-state,
@@ -297,21 +299,25 @@
 }
 
 .run-asset-events__badge {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
-  padding: 0 var(--chakra-spacing-2);
+  padding: 4px var(--chakra-spacing-2);
   height: 24px;
-  border-radius: var(--chakra-radii-md);
+  border-radius: 9999px;
   background: var(--chakra-colors-brand-solid);
   color: var(--chakra-colors-brand-contrast);
   font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1rem;
 }
 
 .run-asset-events__title {
   margin: 0;
+  margin-inline-end: auto;
   font-size: var(--chakra-font-sizes-md);
-  font-weight: var(--chakra-font-weights-medium);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.5rem;
 }
 
 /* components/Assets/AssetEvent.tsx. */
