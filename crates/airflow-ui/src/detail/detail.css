@@ -91,7 +91,6 @@
 }
 
 .detail-crumb--first .detail-crumb__naming { padding-inline-start: 12px; }
-.detail-crumb--last .detail-crumb__naming { padding-inline-end: 12px; }
 
 a.detail-crumb__naming:hover,
 .detail-crumb__segment:has(a.detail-crumb__naming:hover) { background: var(--chakra-colors-bg-subtle); }
@@ -353,6 +352,9 @@ a.detail-crumb__naming:hover,
   min-width: 0;
   min-height: 0;
   overflow: visible;
+  /* The reference containers carry no border of their own. */
+  border-style: none;
+  border-color: currentcolor;
 }
 
 /* DetailsPanel.tsx: the panel card lives in a scroll box and leaves 12 px at the bottom. */
@@ -438,6 +440,7 @@ a.detail-crumb__naming:hover,
   /* The reference's details container has no border of its own (the Chakra reset only sets the
    * border slot on the elements that style one). */
   border-style: none;
+  border-color: currentcolor;
 }
 
 .detail-split__details-scroll {

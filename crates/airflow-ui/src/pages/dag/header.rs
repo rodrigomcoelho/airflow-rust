@@ -161,7 +161,18 @@ pub(crate) fn DagHeader(
                             a {
                                 class: "dag-header-stat__run",
                                 href: format!("/dags/{}/runs/{}", latest.dag_id, latest.dag_run_id),
-                                Time { datetime: latest.run_after.clone(), timezone: timezone.clone() }
+                                div { class: "dag-header-stat__run-trigger",
+                                    Time {
+                                        datetime: latest.run_after.clone(),
+                                        timezone: timezone.clone(),
+                                        attributes: vec![Attribute::new(
+                                            "style",
+                                            "margin-inline-end: 8px",
+                                            None,
+                                            false,
+                                        )],
+                                    }
+                                }
                                 StateBadge {
                                     state: latest.state.as_deref().and_then(TaskState::from_api),
                                     attributes: vec![
