@@ -25,7 +25,7 @@ pub(crate) fn DagBundleVersion(
         } else {
             not_versioned
         };
-        return rsx! { span { class: "dag-bundle-muted", "{label}" } };
+        return rsx! { p { class: "dag-bundle-text dag-bundle-muted", "{label}" } };
     };
     let short: String = version.chars().take(7).collect();
     rsx! {
@@ -39,7 +39,7 @@ pub(crate) fn DagBundleVersion(
                     "{short}"
                 }
             } else {
-                span { class: "dag-bundle-version", "{short}" }
+                p { class: "dag-bundle-text dag-bundle-version", "{short}" }
             }
         }
     }
@@ -50,8 +50,8 @@ pub(crate) fn DagBundleVersion(
 /// Null is not zero: it means the caller may not read import errors, so it renders as unknown.
 pub(crate) fn import_error_count(count: Option<i64>) -> Element {
     match count {
-        None => rsx! { span { class: "dag-bundle-muted", "-" } },
-        Some(0) => rsx! { span { class: "dag-bundle-muted", "0" } },
+        None => rsx! { p { class: "dag-bundle-text dag-bundle-muted", "-" } },
+        Some(0) => rsx! { p { class: "dag-bundle-text dag-bundle-muted", "0" } },
         Some(count) => rsx! {
             Badge { palette: Palette::Failed, variant: BadgeVariant::Solid, "{format_number(count.max(0) as usize)}" }
         },

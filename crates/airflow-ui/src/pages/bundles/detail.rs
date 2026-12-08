@@ -262,13 +262,13 @@ fn BundleFiles(bundle_name: String, page_size: usize) -> Element {
             DataTableRow::new(
                 relative.clone(),
                 vec![
-                    rsx! { span { class: "dag-bundle-version", "{relative}" } },
+                    rsx! { p { class: "dag-bundle-text dag-bundle-version", "{relative}" } },
                     rsx! { "{format_number(file.dag_count.max(0) as usize)}" },
                     match file.last_parsed_time.clone() {
                         Some(value) => {
                             rsx! { Time { datetime: Some(value), timezone: timezone.clone() } }
                         }
-                        None => rsx! { span { class: "dag-bundle-muted", "{never}" } },
+                        None => rsx! { p { class: "dag-bundle-text dag-bundle-muted", "{never}" } },
                     },
                     rsx! { DurationCell { duration: file.last_parse_duration } },
                     error_cell,
@@ -307,7 +307,7 @@ fn BundleFiles(bundle_name: String, page_size: usize) -> Element {
                 model_name: model,
                 model_name_for_count: Some(model_for_count),
                 storage_model_name: Some("browse:dagBundles.files.parsedFile".to_string()),
-                heading_extra: Some(rsx! { span { class: "dag-bundle-table-note", "{note}" } }),
+                heading_extra: Some(rsx! { p { class: "dag-bundle-text dag-bundle-table-note", "{note}" } }),
                 state: Some(table()),
                 on_state_change: move |next| change_table.call(next),
                 total,

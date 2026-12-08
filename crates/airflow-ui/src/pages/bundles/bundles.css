@@ -61,6 +61,11 @@ body {
   font-family: var(--chakra-fonts-mono);
 }
 
+/* Chakra `Text` renders a `<p>` (preflight zeroes its margin); the table's cell text is block. */
+.dag-bundle-text {
+  margin: 0;
+}
+
 /* `Text color="fg.muted"`. */
 .dag-bundle-muted {
   color: var(--chakra-colors-fg-muted);

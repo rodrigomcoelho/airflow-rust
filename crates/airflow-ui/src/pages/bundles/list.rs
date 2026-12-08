@@ -118,7 +118,7 @@ pub(crate) fn BundlesPage() -> Element {
                                 show_tooltip: false,
                             }
                         },
-                        span { "{relative}" }
+                        p { class: "dag-bundle-text", "{relative}" }
                     }
                 })
             });
@@ -138,7 +138,7 @@ pub(crate) fn BundlesPage() -> Element {
                         }
                     },
                     refreshed.unwrap_or_else(|| rsx! {
-                        span { class: "dag-bundle-muted", "{never_refreshed}" }
+                        p { class: "dag-bundle-text dag-bundle-muted", "{never_refreshed}" }
                     }),
                     import_error_count(bundle.import_error_count),
                     active_badge(
