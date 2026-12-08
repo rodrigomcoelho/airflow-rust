@@ -213,7 +213,7 @@ pub(crate) fn TaskOverview(dag_id: String, task_id: Option<String>, group_id: Op
                     }
                 }
             }
-            div { class: "dag-overview__charts",
+            div { class: "tp-chart-row",
                 div { class: "tp-chart-panel",
                     if chart_query.is_loading() {
                         div { class: "dag-overview__skeleton", style: "height:310px" }

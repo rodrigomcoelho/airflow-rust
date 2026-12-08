@@ -158,6 +158,15 @@
   font-size: var(--chakra-font-sizes-sm);
 }
 
+/* Task/Overview: the chart `HStack gap={5} my={5}`. */
+.tp-chart-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-5);
+  margin: var(--chakra-spacing-5) 0;
+}
+
 /* Task/Overview: `Box borderRadius={4} borderWidth={1} flex="1 1 400px" p={2}`. */
 .tp-chart-panel {
   flex: 1 1 400px;
@@ -166,7 +175,7 @@
   max-width: 900px;
   padding: var(--chakra-spacing-2);
   border: 1px solid var(--chakra-colors-border);
-  border-radius: var(--chakra-radii-md);
+  border-radius: 4px;
 }
 
 /* LoopIterations.tsx: `Text color=fg.muted py={4}` when no pass exists. */
