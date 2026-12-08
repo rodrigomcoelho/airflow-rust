@@ -6,6 +6,27 @@
  * the dashboard's verified `dashboard-*` recipes.
  */
 
+/*
+ * shortcut: page-scoped corrections for shared detail-shell metrics still fractional in
+ * `detail.css` (crumb caption/value line-heights) and for the panel toolbar offsets; remove when
+ * the shared shell lands them. Scoped under `tp-page`, so no other route sees them.
+ */
+.tp-page .detail-crumb__caption {
+  line-height: 16px;
+}
+
+.tp-page .detail-crumb__value-row {
+  line-height: 20px;
+}
+
+.tp-page .detail-toggle-group {
+  margin-inline-start: 8px;
+}
+
+.tp-page .detail-toggle:disabled {
+  opacity: 0.45;
+}
+
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
 .tp-card {
   flex-shrink: 0;
