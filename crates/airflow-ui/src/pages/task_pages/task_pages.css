@@ -26,6 +26,14 @@
 }
 
 /*
+ * shortcut: Chakra's base sets `font-feature-settings: "cv11"` (and the border reset); add the
+ * feature here page-scoped until the shared base styles own it.
+ */
+.tp-page {
+  font-feature-settings: "cv11";
+}
+
+/*
  * shortcut: the shell hands the breadcrumb a null group state, so its 16 px badge paints the
  * `none` grey instead of the group's solid state palette; the reference shows the scheduled
  * grey. Replace when the shell passes the group state through.
