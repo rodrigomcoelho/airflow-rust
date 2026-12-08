@@ -96,10 +96,7 @@ pub(crate) fn AssetEventsTab(
                 model_name,
                 display_mode: TableDisplay::Card,
                 heading_extra: rsx! {
-                    airflow_ui_kit::StateBadge {
-                        palette: Some(airflow_ui_kit::Palette::Brand),
-                        show_icon: false,
-                        style: "font-size: var(--chakra-font-sizes-md)",
+                    span { class: "run-asset-events__badge", "data-testid": "state-badge",
                         {database_icon()}
                         "{count}"
                     }

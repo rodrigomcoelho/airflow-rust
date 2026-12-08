@@ -452,3 +452,13 @@
   font-size: var(--chakra-font-sizes-sm);
   cursor: pointer;
 }
+
+/* The reference clipboard shows only its icon; the Copy label is screen-reader clipped. */
+.run-details-copy__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}

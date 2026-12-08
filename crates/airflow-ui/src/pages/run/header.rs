@@ -296,10 +296,9 @@ fn run_icon() -> Element {
             stroke_width: "2",
             stroke_linecap: "round",
             "aria-hidden": "true",
-            path { d: "M3 20h18" }
-            rect { x: "5", y: "11", width: "3", height: "6", rx: "1" }
-            rect { x: "11", y: "7", width: "3", height: "10", rx: "1" }
-            rect { x: "17", y: "13", width: "3", height: "4", rx: "1" }
+            line { x1: "6", y1: "20", x2: "6", y2: "16" }
+            line { x1: "12", y1: "20", x2: "12", y2: "10" }
+            line { x1: "18", y1: "20", x2: "18", y2: "4" }
         }
     }
 }
