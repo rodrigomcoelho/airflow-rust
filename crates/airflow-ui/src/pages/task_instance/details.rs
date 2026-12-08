@@ -160,13 +160,12 @@ pub(crate) fn TaskInstanceDetailsTab(
         .and_then(|instance| instance.state.as_deref())
         .and_then(TaskState::from_api);
     let try_state_label = try_text
-        .and_then(|instance| instance.state.as_deref())
-        .map(|state| shell.t("common", &format!("states.{state}")))
+        .and_then(|instance| instance.state.clone())
         .unwrap_or_else(|| shell.t("common", "states.no_status"));
     let try_state_reason = try_text
         .and_then(|instance| {
             state_reason_key(instance.state.as_deref())
-                .and_then(|_| instance.state_reason.as_deref())
+                .and(instance.state_reason.as_deref())
                 .filter(|reason| !reason.is_empty())
         })
         .map(str::to_string);
@@ -328,7 +327,7 @@ pub(crate) fn TaskInstanceDetailsTab(
                         {try_text.and_then(|instance| instance.priority_weight).map(|weight| weight.to_string()).unwrap_or_default()}
                     }
                     Row { label: shell.t("common", "taskInstance.executor"),
-                        {try_text.and_then(|instance| instance.executor_config.clone()).unwrap_or_default()}
+                        {try_text.and_then(|instance| instance.executor_config.clone()).unwrap_or_else(|| "None".to_string())}
                     }
                 }
             }

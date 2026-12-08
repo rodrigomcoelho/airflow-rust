@@ -6,11 +6,9 @@
 //!
 //! The other tabs of the family (`logs` RT-14, `xcom` RT-16, `task-state-store` RT-17,
 //! `rendered_templates`/`asset_events`/`required_actions` RT-18, `events`, `code`,
-//! `task_instances`) keep their placeholder pages and the unit owns no URL yet
-//! (`OWNED_PREFIXES`/`OWNED_ROUTES` are empty): the ownership manifest follows the whole family
-//! (`docs/MAP.md`, conflict rule), and a Dioxus shell cannot host a React tab in the same panel.
-//! The tab strip uses native anchors, so a click on an unported tab does a full page load into
-//! whatever serves it, exactly like the Dag shell.
+//! `task_instances`) keep the React SPA: ownership names only the exact shell shapes below, so an
+//! unported tab still falls back on a full page load. The tab strip uses native anchors for the
+//! same reason, exactly like the Dag shell.
 //!
 //! Named stand-ins, owned by later units:
 //! - the default route renders the shell and header; its Logs content arrives with RT-14;
@@ -40,10 +38,13 @@ use header::TaskInstanceHeader;
 
 const TASK_INSTANCE_CSS: &str = include_str!("task_instance.css");
 
-/// RT-13 renders the shell but does not hand the family to the front door yet: the unported tabs
-/// keep falling back to React (see the module docs).
+/// The shell and the Details tab are the ported shapes; every other tab of the family keeps
+/// falling back to React. The index route is the shell, whose Logs content arrives with RT-14.
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
-pub(crate) const OWNED_ROUTES: &[&str] = &[];
+pub(crate) const OWNED_ROUTES: &[&str] = &[
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/details",
+];
 
 pub(crate) fn page(route: &Route) -> Option<Element> {
     match route {
@@ -242,6 +243,28 @@ mod tests {
             TaskInstanceTab::Details.path("etl", "run", "extract"),
             "/dags/etl/runs/run/tasks/extract/details"
         );
+    }
+
+    #[test]
+    fn only_the_shell_and_details_shapes_are_owned() {
+        for path in [
+            "/dags/etl/runs/run/tasks/extract",
+            "/dags/etl/runs/run/tasks/extract/details",
+        ] {
+            assert!(crate::route_ownership::owned(path), "{path}");
+        }
+        for path in [
+            "/dags/etl/runs/run/tasks/extract/logs",
+            "/dags/etl/runs/run/tasks/extract/xcom",
+            "/dags/etl/runs/run/tasks/extract/task-state-store",
+            "/dags/etl/runs/run/tasks/extract/required_actions",
+            "/dags/etl/runs/run/tasks/extract/rendered_templates",
+            "/dags/etl/runs/run/tasks/extract/asset_events",
+            "/dags/etl/runs/run/tasks/extract/events",
+            "/dags/etl/runs/run/tasks/extract/code",
+        ] {
+            assert!(!crate::route_ownership::owned(path), "{path}");
+        }
     }
 
     #[test]

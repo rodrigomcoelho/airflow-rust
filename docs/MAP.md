@@ -152,9 +152,9 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-10 | `/dags/:dagId/code`, `/dags/:dagId/versions` | RT-05, FND-14 | L | open |
 | RT-11 | `/dags/:dagId/details` | RT-05, FND-08 | S | **partial** (details table with the reference rows/testids; JSON fields render expanded with a copy button; SSR + tests) |
 | RT-12 | `/dags/:dagId/runs/:runId` + `details`, `asset_events`, `callbacks` | FND-09, FND-06, FND-08 | L | open |
-| RT-13 | `/dags/:dagId/runs/:runId/tasks/:taskId` (shell/header) | FND-09, FND-08, FND-18 | M | open |
+| RT-13 | `/dags/:dagId/runs/:runId/tasks/:taskId` (shell/header) | FND-09, FND-08, FND-18 | M | **partial** (`airflow-ui::pages::task_instance`: header card (state + reason, operator, map index, try number, dates, duration, dag version), clear/mark-as actions, tab strip and the shared `DetailsLayout`; SSR + tests; the index route's Logs content is RT-14; the unit owns only the shell and details shapes via `:param` routes, so the other tabs keep the React fallback) |
 | RT-14 | `.../tasks/:taskId/logs` | RT-13, FND-13 | XL | open |
-| RT-15 | `.../tasks/:taskId/details` | RT-13, FND-08 | M | open |
+| RT-15 | `.../tasks/:taskId/details` | RT-13, FND-08 | M | **partial** (`airflow-ui::pages::task_instance`: try selector, extra links, blocking dependencies, main attribute table and additional attributes; native reads in `airflow-api-core` + `/ui/api/task_instance/*`; SSR + tests; parity harness route added, gate pending) |
 | RT-16 | `.../tasks/:taskId/xcom` | RT-13, FND-06, FND-07, FND-17 | L | open |
 | RT-17 | `.../tasks/:taskId/task-state-store` | RT-13, FND-06, FND-17 | M | open |
 | RT-18 | `.../rendered_templates`, `.../asset_events`, `.../required_actions` | RT-13, FND-16, FND-17 | M | open |

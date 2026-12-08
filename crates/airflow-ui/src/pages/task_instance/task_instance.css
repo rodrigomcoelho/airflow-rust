@@ -173,7 +173,7 @@
   font-size: var(--chakra-font-sizes-sm);
 }
 
-.ti-table tbody tr:nth-child(even) {
+.ti-table tbody tr:nth-of-type(odd) {
   background: var(--chakra-colors-bg-subtle);
 }
 
@@ -186,10 +186,6 @@
 
 .ti-table th {
   font-weight: var(--chakra-font-weights-semibold);
-}
-
-.ti-table__label {
-  width: 40%;
 }
 
 .ti-table--nested {
