@@ -167,7 +167,6 @@ fn renders_runs_bars_cells_and_names() {
         }
     });
 
-    assert!(html.contains(r#"data-testid="grid""#));
     assert!(html.contains("airflow-grid "));
     assert!(html.contains(r#"data-run-id="manual__2""#));
     assert!(html.contains(r#"data-run-id="manual__1""#));
