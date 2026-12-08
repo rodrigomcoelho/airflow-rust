@@ -1,7 +1,7 @@
 [
   {
     "id": "RT-09-backfills",
-    "path": "/dags/ui_parity_healthy/backfills",
+    "path": "/dags/ui_parity_failed/backfills",
     "ready": "[data-testid=\"table-list\"]",
     "themes": [
       "light",
@@ -9,16 +9,11 @@
     ],
     "locales": [
       "en-US"
-    ],
-    "mask": [
-      "[data-testid=\"header-card\"]",
-      "[data-testid=\"main-panel\"]"
-    ],
-    "comment": "shortcut: masked shared Dag header card and grid panel, unmask when the shared shell lands"
+    ]
   },
   {
     "id": "RT-09-backfill-detail",
-    "path": "/dags/ui_parity_healthy/backfills/980002",
+    "path": "/dags/ui_parity_failed/backfills/980002",
     "ready": "[data-testid=\"table-list\"]",
     "themes": [
       "light",
@@ -26,11 +21,6 @@
     ],
     "locales": [
       "en-US"
-    ],
-    "mask": [
-      "[data-testid=\"header-card\"]",
-      "[data-testid=\"main-panel\"]"
-    ],
-    "comment": "shortcut: masked shared Dag header card and grid panel, unmask when the shared shell lands"
+    ]
   }
 ]
