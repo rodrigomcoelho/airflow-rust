@@ -100,14 +100,17 @@ mod tests {
                 assert!(owned(route), "{route}");
                 if *route != "/" {
                     assert!(owned(&format!("{route}/")), "{route}/");
-                    // A dynamic pattern owns no children either: only the exact shape is handed
-                    // to Dioxus, so an unported sibling tab keeps falling back to React. Two
-                    // segments deep, so a longer sibling pattern (a `:param` tail) cannot match
-                    // this probe when one owned route is a prefix of another.
-                    assert!(
-                        !owned(&format!("{route}/child/grandchild")),
-                        "{route}/child/grandchild"
-                    );
+                    // A route owns no children either: only the exact shape is handed to Dioxus,
+                    // so an unported sibling tab keeps falling back to React. A child that another
+                    // unit names with its own pattern (a dynamic detail route under a list route)
+                    // is that unit's, not a capture by this one.
+                    let child = format!("{route}/child");
+                    let owned_by_sibling = UNITS.iter().any(|sibling| {
+                        sibling.owned_routes.iter().any(|pattern| {
+                            pattern != route && *pattern != "/" && route_matches(pattern, &child)
+                        })
+                    });
+                    assert!(owned_by_sibling || !owned(&child), "{child}");
                 }
                 if !route.contains(':') {
                     assert!(!owned(&format!("{route}x")), "{route}x");

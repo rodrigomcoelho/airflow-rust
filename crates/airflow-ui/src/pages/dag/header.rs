@@ -25,7 +25,9 @@ use airflow_ui_widgets::markdown::{MARKDOWN_CSS, Markdown};
 
 use crate::data::detail::{self, DagDetails, DagRunSummary};
 use crate::data::error::QueryError;
-use crate::data::hooks::{MutationOptions, MutationState, QueryOptions, use_mutation, use_query};
+use crate::data::hooks::{
+    MutationOptions, MutationState, QueryOptions, use_mutation, use_query,
+};
 use crate::data::key::QueryKey;
 use crate::data::operations::{DAG_LIST, DAG_RECENT_TASK_STATE_COUNTS, DAG_RUN_STATE_COUNTS};
 use crate::data::server_fns;
@@ -118,7 +120,7 @@ pub(crate) fn DagHeader(
                 async move {
                     server_fns::backfills(Some(active_query))
                         .await
-                        .map_err(crate::data::error::QueryError::from_server_fn)
+                        .map_err(QueryError::from_server_fn)
                 }
             }
         },
@@ -211,17 +213,24 @@ pub(crate) fn DagHeader(
                             a {
                                 class: "dag-header-stat__run",
                                 href: format!("/dags/{}/runs/{}", latest.dag_id, latest.dag_run_id),
-                                Time { datetime: latest.run_after.clone(), timezone: timezone.clone() }
-                                StateBadge {
-                                    state: latest.state.as_deref().and_then(TaskState::from_api),
-                                    attributes: vec![
-                                        Attribute::new(
-                                            "aria-label",
-                                            latest.state.clone().unwrap_or_default(),
-                                            None,
-                                            false,
-                                        ),
-                                    ],
+                                div {
+                                    class: "dag-header-stat__run-info",
+                                    Time {
+                                        datetime: latest.run_after.clone(),
+                                        timezone: timezone.clone(),
+                                        attributes: vec![Attribute::new("class", "dag-header-stat__time", None, false)],
+                                    }
+                                    StateBadge {
+                                        state: latest.state.as_deref().and_then(TaskState::from_api),
+                                        attributes: vec![
+                                            Attribute::new(
+                                                "aria-label",
+                                                latest.state.clone().unwrap_or_default(),
+                                                None,
+                                                false,
+                                            ),
+                                        ],
+                                    }
                                 }
                             }
                         },
@@ -231,7 +240,6 @@ pub(crate) fn DagHeader(
                     Stat {
                         label: shell.t("common", "dagDetails.nextRun"),
                         value: rsx! {
-                            span { class: "dag-header-stat__next-run",
                             if draining {
                                 span {
                                     class: "dag-header-card__badge",
@@ -241,7 +249,6 @@ pub(crate) fn DagHeader(
                                 }
                             } else if let Some(next) = next_run.clone() {
                                 Time { datetime: next, timezone: timezone.clone() }
-                            }
                             }
                         },
                     }
@@ -495,26 +502,21 @@ fn LimitedList(items: Vec<String>, kind: String) -> Element {
         }
     };
     rsx! {
-        div { class: "dag-header-list", "data-testid": "limited-items-list",
-            if kind == "tag" {
-                {tag_icon()}
-            }
-            div { class: "dag-header-list__items",
-                for (index, item) in shown.iter().enumerate() {
-                    a { href: href(item), "{item}" }
-                    if index + 1 < shown.len() || (!rest.is_empty() && index + 1 == shown.len()) {
-                        span { class: "dag-header-list__separator", ", " }
-                    }
+        span { class: "dag-header-list", "data-testid": "limited-items-list",
+            for (index, item) in shown.iter().enumerate() {
+                a { href: href(item), "{item}" }
+                if index + 1 < shown.len() || (!rest.is_empty() && index + 1 == shown.len()) {
+                    span { class: "dag-header-list__separator", ", " }
                 }
-                if rest.len() == 1 {
-                    a { href: href(&rest[0]), "{rest[0]}" }
-                } else if !rest.is_empty() {
-                    details { class: "dag-header-list__more",
-                        summary { "+{rest.len()}" }
-                        div { class: "dag-header-list__popup",
-                            for item in rest {
-                                a { href: href(&item), "{item}" }
-                            }
+            }
+            if rest.len() == 1 {
+                a { href: href(&rest[0]), "{rest[0]}" }
+            } else if !rest.is_empty() {
+                details { class: "dag-header-list__more",
+                    summary { "+{rest.len()}" }
+                    div { class: "dag-header-list__popup",
+                        for item in rest {
+                            a { href: href(&item), "{item}" }
                         }
                     }
                 }
@@ -526,25 +528,6 @@ fn LimitedList(items: Vec<String>, kind: String) -> Element {
 struct HeaderVersion {
     version_number: i32,
     created_at: Option<String>,
-}
-
-fn tag_icon() -> Element {
-    rsx! {
-        svg {
-            stroke: "currentColor",
-            fill: "none",
-            stroke_width: "2",
-            view_box: "0 0 24 24",
-            stroke_linecap: "round",
-            stroke_linejoin: "round",
-            height: "1em",
-            width: "1em",
-            xmlns: "http://www.w3.org/2000/svg",
-            "data-testid": "dag-tag",
-            path { d: "M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" }
-            line { x1: "7", y1: "7", x2: "7.01", y2: "7" }
-        }
-    }
 }
 
 fn latest_version(dag: Option<&DagDetails>) -> Option<HeaderVersion> {
@@ -647,20 +630,6 @@ fn calendar_icon() -> Element {
     }
 }
 
-fn backfill_icon() -> Element {
-    rsx! {
-        svg {
-            class: "airflow-icon",
-            width: "12",
-            height: "12",
-            view_box: "0 0 24 24",
-            fill: "currentColor",
-            "aria-hidden": "true",
-            path { d: "M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" }
-        }
-    }
-}
-
 fn star_icon(size: u32, filled: bool) -> Element {
     let path = if filled {
         "M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"
@@ -717,6 +686,20 @@ fn trash_icon(size: u32) -> Element {
             path { d: "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" }
             line { x1: "10", y1: "11", x2: "10", y2: "17" }
             line { x1: "14", y1: "11", x2: "14", y2: "17" }
+        }
+    }
+}
+
+fn backfill_icon() -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "12",
+            height: "12",
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            "aria-hidden": "true",
+            path { d: "M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" }
         }
     }
 }

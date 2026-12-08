@@ -259,8 +259,8 @@ mod server_tests {
             ("/dags/canary", r#"class="dag-overview""#),
             ("/dags/canary/tasks", r#"class="dag-tasks""#),
             ("/dags/canary/details", r#"class="detail-outlet""#),
-            ("/dags/canary/backfills", r#"data-testid="dag-backfills""#),
-            ("/dags/canary/backfills/7", r#"data-testid="dag-backfills""#),
+            ("/dags/canary/backfills", r#"class="dag-backfills""#),
+            ("/dags/canary/backfills/7", r#"class="dag-backfills""#),
         ] {
             let (status, content_type, body) = get(path).await;
             assert_eq!(status, StatusCode::OK, "{path}");

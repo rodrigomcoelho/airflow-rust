@@ -230,7 +230,6 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
     rsx! {
         div {
             class: "dag-backfills",
-            "data-testid": "dag-backfills",
 
             // `Backfills.tsx` renders the filter bar above the table inside a `VStack` with
             // `paddingY=4px`, not inside the table header.
@@ -620,7 +619,6 @@ fn RowActions(backfill: BackfillResponse) -> Element {
             button {
                 r#type: "button",
                 class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button",
-                "data-testid": "backfill-pause-button",
                 aria_label: pause_label.clone(),
                 title: pause_label,
                 disabled: pending,
@@ -630,7 +628,6 @@ fn RowActions(backfill: BackfillResponse) -> Element {
             button {
                 r#type: "button",
                 class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button",
-                "data-testid": "backfill-cancel-button",
                 aria_label: cancel_label.clone(),
                 title: cancel_label,
                 disabled: pending,

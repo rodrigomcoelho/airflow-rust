@@ -12,11 +12,34 @@
 //! the serialized collection into the DTO both UI builds share.
 
 use airflow_assets::{CreateEventError, QueryError};
-use airflow_ui_api::dto::assets::{AssetCollection, AssetEventResponse, CreateAssetEventBody};
+use airflow_ui_api::dto::assets::{
+    AssetCollection, AssetEventResponse, AssetResponse, CreateAssetEventBody,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::error::ApiError;
+
+/// `GET /api/v2/assets/{asset_id}` (`routes/public/assets.py:610-616`).
+pub async fn asset(asset_id: i32) -> Result<AssetResponse, ApiError> {
+    let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
+    let found = airflow_assets::asset(pool, asset_id)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    match found {
+        Some(asset) => convert(asset),
+        None => Err(ApiError::Response {
+            status: 404,
+            message: format!("The Asset with ID: `{asset_id}` was not found"),
+        }),
+    }
+}
+
+/// `GET /api/v2/assets/events?asset_id=…` (`routes/public/assets.py:294-388`): the asset detail's
+/// events tab reuses the Dag panel's read, which already ports this route's filters.
+pub async fn asset_events(query: &str) -> Result<String, ApiError> {
+    super::detail::dag_asset_events(query).await
+}
 
 /// `GET /ui/assets` with the reference filters and ordering.
 pub async fn assets(query: &str) -> Result<AssetCollection, ApiError> {
@@ -177,6 +200,110 @@ fn detail_message(body: &str) -> String {
 
 fn db_unavailable() -> ApiError {
     ApiError::Internal("database unavailable".to_string())
+}
+
+/// `GET /assets/{asset_id}/state-store`: the tab's page of entries.
+pub async fn asset_state_store(query: &str) -> Result<String, ApiError> {
+    use airflow_assets::state_store;
+
+    let asset_id = state_store_asset_id(query)?;
+    let (limit, offset) = state_store::page(query).map_err(state_store_error)?;
+    let pool = state_store::db().await.map_err(|_| db_unavailable())?;
+    if !state_store::asset_exists(pool, asset_id)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))?
+    {
+        return Err(ApiError::Response {
+            status: 404,
+            message: format!("Asset with id {asset_id} not found"),
+        });
+    }
+    state_store::list(pool, asset_id, limit, offset)
+        .await
+        .map(|collection| collection.to_json())
+        .map_err(|error| ApiError::Internal(error.to_string()))
+}
+
+/// `PUT /assets/{asset_id}/state-store/{key}`: create or overwrite one entry.
+pub async fn set_asset_state_store(query: &str, bytes: &[u8]) -> Result<(), ApiError> {
+    use airflow_assets::state_store;
+
+    let asset_id = state_store_asset_id(query)?;
+    let key = state_store_key(query)?;
+    let value = state_store::put_body(bytes).map_err(state_store_error)?;
+    let pool = state_store::db().await.map_err(|_| db_unavailable())?;
+    require_asset(pool, asset_id).await?;
+    state_store::put(pool, asset_id, &key, &value)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))
+}
+
+/// `DELETE /assets/{asset_id}/state-store/{key}`: one entry, no-op when it does not exist.
+pub async fn delete_asset_state_store(query: &str) -> Result<(), ApiError> {
+    use airflow_assets::state_store;
+
+    let asset_id = state_store_asset_id(query)?;
+    let key = state_store_key(query)?;
+    let pool = state_store::db().await.map_err(|_| db_unavailable())?;
+    require_asset(pool, asset_id).await?;
+    state_store::delete_key(pool, asset_id, &key)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))
+}
+
+/// `DELETE /assets/{asset_id}/state-store`: every entry of the asset.
+pub async fn clear_asset_state_store(query: &str) -> Result<(), ApiError> {
+    use airflow_assets::state_store;
+
+    let asset_id = state_store_asset_id(query)?;
+    let pool = state_store::db().await.map_err(|_| db_unavailable())?;
+    require_asset(pool, asset_id).await?;
+    state_store::clear(pool, asset_id)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))
+}
+
+async fn require_asset(pool: &sqlx::PgPool, asset_id: i32) -> Result<(), ApiError> {
+    if airflow_assets::state_store::asset_exists(pool, asset_id)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))?
+    {
+        return Ok(());
+    }
+    Err(ApiError::Response {
+        status: 404,
+        message: format!("Asset with id {asset_id} not found"),
+    })
+}
+
+/// The BFF namespace carries the path parameters as query keys, so the native read parses them
+/// with the same pydantic bodies the REST route answers for a non-integer path segment.
+fn state_store_asset_id(query: &str) -> Result<i32, ApiError> {
+    let raw = last_query_value(query, "asset_id").unwrap_or_default();
+    raw.parse::<i32>()
+        .map_err(|_| state_store_error(airflow_assets::state_store::Error::path_int(&raw)))
+}
+
+fn state_store_key(query: &str) -> Result<String, ApiError> {
+    last_query_value(query, "key")
+        .ok_or_else(|| ApiError::BadRequest("the asset state store key is required".to_string()))
+}
+
+fn last_query_value(query: &str, name: &str) -> Option<String> {
+    let mut found = None;
+    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+        if key.as_ref() == name {
+            found = Some(value.into_owned());
+        }
+    }
+    found
+}
+
+fn state_store_error(error: airflow_assets::state_store::Error) -> ApiError {
+    ApiError::Response {
+        status: error.status(),
+        message: detail_message(&error.body()),
+    }
 }
 
 fn convert<T, U>(value: U) -> Result<T, ApiError>

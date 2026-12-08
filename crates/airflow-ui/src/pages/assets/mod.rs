@@ -35,7 +35,9 @@ use airflow_ui_kit::{
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
-use modal::{AssetsToasterProvider, CreateAssetEventButton};
+pub(crate) use modal::{
+    AssetsToasterProvider, CreateAssetEventButton, CreateAssetEventModal, push_toast,
+};
 use query::{AssetsUrlState, current_query, page_url, push_url, replace_url};
 
 use crate::Route;

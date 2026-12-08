@@ -84,9 +84,9 @@ pub fn DetailLayoutView(
     let panel_style = if collapsed() {
         "flex-basis:100%".to_string()
     } else {
-        // `react-resizable-panels`: the handle is outside the resizable space, so 20% is 20% of
-        // the group minus the 4 px handle.
-        format!("flex-basis:calc((100% - 4px) * {left_value} / 100)")
+        // Percentages are of the space left after the 4 px resize handle, like the reference
+        // panel group (`left%` of `100% - 4px`).
+        format!("flex-basis:calc({left_value}% - {}px)", left_value * 0.04)
     };
     rsx! {
         div {
@@ -179,15 +179,14 @@ pub fn DetailLayoutView(
                     class: "detail-split__main",
                     "data-testid": "main-panel",
                     style: "{panel_style}",
-                    div { class: "detail-split__main-scroll",
-                        if let Some(panel) = panel {
-                            {panel}
-                        }
+                    if let Some(panel) = panel {
+                        {panel}
                     }
                 }
                 if !collapsed() {
                     div {
                         class: "detail-split__handle",
+                        style: "inset-inline-start: calc({left_value}% - {left_value * 0.04}px);",
                         role: "separator",
                         "aria-orientation": "vertical",
                         "aria-valuemin": min_left_percent(view, has_run),
@@ -221,7 +220,6 @@ pub fn DetailLayoutView(
                         }
                     }
                     div { class: "detail-split__details", "data-testid": "details-panel",
-                        div { class: "detail-split__details-scroll",
                         div { class: "detail-split__details-inner",
                             if let Some(header) = header {
                                 {header}
@@ -234,7 +232,6 @@ pub fn DetailLayoutView(
                             div { class: "detail-outlet",
                                 {children}
                             }
-                        }
                         }
                     }
                 }
