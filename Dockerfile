@@ -25,7 +25,7 @@ FROM --platform=$BUILDPLATFORM rust:1.99-trixie AS ui
 WORKDIR /build
 ENV CARGO_TARGET_DIR=/build/target
 ENV DX_HOME=/root/.dx
-ARG DX_VERSION=0.7.11
+ARG DX_VERSION=0.7.10
 RUN set -eux; \
     rustup target add wasm32-unknown-unknown; \
     arch="$(uname -m)"; \

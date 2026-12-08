@@ -1944,7 +1944,8 @@ server function quando há `base_path` (issue #5032), base path fixo em compile-
 `public/` ausente derruba o processo e `use_resource` em SSR causa mismatch de hydration
 (`docs/research/ui-dioxus-fullstack.md`).
 Decision: a UI nova é um app Dioxus fullstack (SSR + hydration + server functions) na linha 0.7.x
-estável, com as libs em `=0.7.10` e o CLI em `=0.7.11`. O código Dioxus fica isolado em
+estável, com as libs e o CLI em `=0.7.10` (o `dx` 0.7.11 é patch só do CLI e o guard de versão do
+`dx` exige igualdade com as libs). O código Dioxus fica isolado em
 `crates/airflow-ui` para conter a migração futura. Não se usa `base_path` do Dioxus; o app é
 montado na raiz (ADR-116).
 Consequences: sem 0.8 até existir estável; SSR e client compartilham os mesmos crates de

@@ -505,7 +505,7 @@ ENV DX_HOME=/root/.dx
 RUN rustup target add wasm32-unknown-unknown
 # Pin dx; binstall is much faster than compiling the CLI.
 RUN curl -LsSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | sh
-RUN cargo binstall -y dioxus-cli@0.7.11
+RUN cargo binstall -y dioxus-cli@0.7.10
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY scripts ./scripts
@@ -650,7 +650,7 @@ The React UI has the same localStorage sources, but it is client-rendered, so it
 | T6 | `[api] base_url` path prefixes must work without a rebuild | [Web Stack docs](https://airflow.apache.org/docs/apache-airflow/stable/administration-and-deployment/web-stack.html) | Rust UI under `/prefix` breaks absolute asset/router URLs | Capability fallback to React when `base_url` has a path |
 | T7 | `public` missing → static router panic; missing `index.html` → SSR-only, no JS | [`server.rs:386-409`](https://github.com/DioxusLabs/dioxus/blob/v0.7.10/packages/fullstack-server/src/server.rs#L386-L409); [`config.rs:55-75`](https://github.com/DioxusLabs/dioxus/blob/v0.7.10/packages/fullstack-server/src/config.rs#L55-L75) | Server crash or non-interactive page | Copy `public`; set `DIOXUS_PUBLIC_PATH`; fail fast at startup |
 | T8 | `dx build` still builds a server binary when `fullstack` is on | [`cli/build.rs:110-143`](https://github.com/DioxusLabs/dioxus/blob/v0.7.10/packages/cli/src/cli/build.rs#L110-L143) | Docker client build fails without a server bin | Add a small server bin or `@server --bin`; discard it |
-| T9 | CLI 0.7.11 vs libs 0.7.10; `dioxus-server` 0.7.10 docs.rs build failed | [0.7.11 release](https://github.com/DioxusLabs/dioxus/releases/tag/v0.7.11); [docs.rs](https://docs.rs/dioxus-server/0.7.10/dioxus_server/) | Version drift; missing API docs; surprises | Pin `=0.7.10` libs and `=0.7.11` CLI; read source |
+| T9 | CLI 0.7.11 vs libs 0.7.10; `dioxus-server` 0.7.10 docs.rs build failed | [0.7.11 release](https://github.com/DioxusLabs/dioxus/releases/tag/v0.7.11); [docs.rs](https://docs.rs/dioxus-server/0.7.10/dioxus_server/) | Version drift; missing API docs; surprises | Pin both libs and CLI to `=0.7.10` (0.7.11 is CLI-only and trips the dx version guard); read source |
 | T10 | `pre_compress` docs say default true; code default false | [`config/web.rs:24,34`](https://github.com/DioxusLabs/dioxus/blob/v0.7.10/packages/cli/src/config/web.rs#L24-L34) | Larger downloads | Set `[web] pre_compress = true` |
 | T11 | Binaryen constant 129 but URL downloads 127; tools download at build time | [`wasm_opt.rs:10,141-151`](https://github.com/DioxusLabs/dioxus/blob/v0.7.10/packages/cli/src/wasm_opt.rs#L10-L151) | Non-hermetic, version confusion | Pin/install tools; cache `DX_HOME` |
 | T12 | SSR renderer pool starts at 4; per-request VirtualDom | [`server.rs:257`](https://github.com/DioxusLabs/dioxus/blob/v0.7.10/packages/fullstack-server/src/server.rs#L257) | CPU/latency under load | SSR the shell; benchmark; keep tables client-side |
@@ -680,7 +680,7 @@ The React UI has the same localStorage sources, but it is client-rendered, so it
 6. **Start with `/pools` or `/variables`, not `/dags`.** They use already-native `/api/v2` endpoints and exercise SSR, hydration, auth, CSRF, build, Docker and Playwright. Then port `/ui/dags` and the Dags page.
 7. **Auth/CSRF:** verify `_token` once in the dispatcher, insert a `CurrentUser` extension, read it in server fns, redirect to `/api/v2/auth/login?next=…` on 401, and enforce `Origin`/`Sec-Fetch-Site` on mutating server fns. Plan to port JWT refresh.
 8. **i18n:** keep the upstream JSON, write an i18next-compatible loader (nested keys, `$t`, plural suffixes, `{{count, number}}`), do not adopt Fluent. SSR locale from a cookie + `Accept-Language`; initialize the client with the same locale before hydration.
-9. **Build/ship:** `dx build --release --platform web` on `$BUILDPLATFORM`, native server per arch, copy `public` and set `DIOXUS_PUBLIC_PATH`; no Node; pin `dx` 0.7.11 and libs 0.7.10; cache `DX_HOME`/target/registry; set `pre_compress = true` and a size profile.
+9. **Build/ship:** `dx build --release --platform web` on `$BUILDPLATFORM`, native server per arch, copy `public` and set `DIOXUS_PUBLIC_PATH`; no Node; pin `dx` 0.7.10 and libs 0.7.10; cache `DX_HOME`/target/registry; set `pre_compress = true` and a size profile.
 10. **Testing:** reuse the upstream Playwright suite (roles + `data-testid` parity) against the mixed deployment, add `oneshot` SSR tests, REST-vs-server-fn contract tests, and hydration-console checks. This is the acceptance bar that keeps “functional parity” real.
 11. **Plugins:** external views (iframe) and link actions native; `react_apps`/React actions stay React (capability fallback) or get a dedicated React island later. Do not claim plugin parity before that.
 12. **Pin and isolate.** Dioxus 0.8 is an alpha; 0.7.10 has open fullstack issues and a docs.rs build failure. Keep Dioxus-specific code inside `airflow-ui` so a future migration is contained.
