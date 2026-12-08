@@ -5,8 +5,14 @@
     "ready": "[data-testid=\"dag-calendar-root\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"],
-    "mask": ["nav", ".detail-header", "[data-testid=\"main-panel\"]"],
-    "shortcut": "masked shared shell (nav, detail header, grid main-panel); unmask when the shared fixes land"
+    "mask": [
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[data-testid=\"trigger-dag-button\"]",
+      "[data-testid=\"nav-sidebar\"]"
+    ],
+    "shortcut": "masked shared Dag header/breadcrumb/shell actions; unmask when the shared fixes land"
   },
   {
     "id": "RT-08-daily",
@@ -14,8 +20,14 @@
     "ready": "[data-testid=\"dag-calendar-root\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"],
-    "mask": ["nav", ".detail-header", "[data-testid=\"main-panel\"]"],
-    "shortcut": "masked shared shell (nav, detail header, grid main-panel); unmask when the shared fixes land"
+    "mask": [
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[data-testid=\"trigger-dag-button\"]",
+      "[data-testid=\"nav-sidebar\"]"
+    ],
+    "shortcut": "masked shared Dag header/breadcrumb/shell actions; unmask when the shared fixes land"
   },
   {
     "id": "RT-08-failed",
@@ -23,7 +35,13 @@
     "ready": "[data-testid=\"dag-calendar-root\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"],
-    "mask": ["nav", ".detail-header", "[data-testid=\"main-panel\"]"],
-    "shortcut": "masked shared shell (nav, detail header, grid main-panel); unmask when the shared fixes land"
+    "mask": [
+      "[data-testid=\"header-card\"]",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[data-testid=\"trigger-dag-button\"]",
+      "[data-testid=\"nav-sidebar\"]"
+    ],
+    "shortcut": "masked shared Dag header/breadcrumb/shell actions; unmask when the shared fixes land"
   }
 ]
