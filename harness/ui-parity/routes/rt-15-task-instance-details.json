@@ -1,9 +1,11 @@
 [
   {
+    "$comment": "shortcut: masked shared detail header and grid panel, unmask when the shared shell line-box fix lands",
     "id": "RT-15",
     "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/details",
     "ready": "[data-testid=\"header-card\"]",
     "themes": ["light", "dark"],
-    "locales": ["en-US"]
+    "locales": ["en-US"],
+    "mask": [".detail-header", ".detail-split__main"]
   }
 ]

@@ -255,16 +255,16 @@
 
 /* The reference label column settles around 21.4% of the table width. */
 .ti-table:not(.ti-table--nested) > tbody > tr > td:first-child {
-  width: 20.29%;
+  width: 20.6%;
 }
 
 .ti-table--nested > tbody > tr > td:first-child {
-  width: 27.47%;
+  width: 27.96%;
 }
 
 .ti-table td,
 .ti-table th {
-  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  padding: var(--chakra-spacing-2);
   border-bottom: 1px solid var(--chakra-colors-border);
   vertical-align: middle;
   text-align: start;
