@@ -262,7 +262,8 @@
 }
 
 .ti-table--nested {
-  width: 100%;
+  width: calc(100% + 3px);
+  margin-inline-start: 0.7px;
   border-collapse: collapse;
 }
 

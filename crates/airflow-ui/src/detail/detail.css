@@ -54,7 +54,8 @@
   align-items: stretch;
   gap: 0;
   width: fit-content;
-  max-width: 100%;
+  /* The reference bar fills the space the header leaves it; the last crumb clips at the bar. */
+  max-width: calc(100% + 12px);
   overflow: hidden;
   border-radius: var(--chakra-radii-md);
 }
