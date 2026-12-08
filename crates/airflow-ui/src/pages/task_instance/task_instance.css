@@ -5,6 +5,13 @@
  * kit and the already-owned routes keep their styles.
  */
 
+/* shortcut: cv11 belongs in the shared base styles; page-scoped here so this route matches the
+ * reference glyphs until the base reset carries it. */
+.ti-page {
+  display: contents;
+  font-feature-settings: "cv11";
+}
+
 /* Header.tsx: `Box display=flex direction=column gap=3` around the card and the note. */
 .ti-header {
   display: flex;
