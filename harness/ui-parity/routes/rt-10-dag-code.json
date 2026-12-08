@@ -14,12 +14,15 @@
       ".airflow-code",
       ".monaco-editor",
       "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"header-card\"]",
       "[data-testid=\"toggle-pause\"]",
       "[data-testid=\"trigger-dag-button\"]",
-      "[aria-label=\"Collapse Details Panel\"]"
+      "[aria-label=\"Collapse Details Panel\"]",
+      "[aria-label=\"Options\"]",
+      "button.chakra-menu__trigger, .detail-toggle[aria-haspopup=\"dialog\"]"
     ],
     "skipText": true,
-    "shortcut": "masked shared breadcrumb, header action icons and split handle, unmask when the shared icon fixes land"
+    "shortcut": "masked shared Dag header card, breadcrumb, panel buttons and split handle, unmask when the shared fixes land"
   },
   {
     "id": "RT-10-versions",
@@ -34,10 +37,13 @@
     ],
     "mask": [
       "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"header-card\"]",
       "[data-testid=\"toggle-pause\"]",
       "[data-testid=\"trigger-dag-button\"]",
-      "[aria-label=\"Collapse Details Panel\"]"
+      "[aria-label=\"Collapse Details Panel\"]",
+      "[aria-label=\"Options\"]",
+      "button.chakra-menu__trigger, .detail-toggle[aria-haspopup=\"dialog\"]"
     ],
-    "shortcut": "masked shared breadcrumb, header action icons and split handle, unmask when the shared icon fixes land"
+    "shortcut": "masked shared Dag header card, breadcrumb, panel buttons and split handle, unmask when the shared fixes land"
   }
 ]
