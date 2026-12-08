@@ -239,15 +239,11 @@
   position: absolute;
   left: 0;
   right: 0;
-  display: flex;
-  align-items: center;
+  display: block;
   height: 20px;
   border-bottom: 1px solid var(--chakra-colors-border);
   cursor: pointer;
   transition: background-color 0.2s;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .airflow-grid__row[data-first="true"] {
@@ -270,13 +266,12 @@
 }
 
 .airflow-grid__row-link {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  color: inherit;
-  font-size: var(--chakra-font-sizes-sm, 0.875rem);
+  display: inline;
+  color: var(--chakra-colors-fg-info);
+  font-size: var(--chakra-font-sizes-md);
   font-weight: 400;
-  line-height: 1;
+  line-height: 24px;
+  border-radius: 2px;
   text-decoration: none;
   outline: none;
 }
@@ -369,9 +364,7 @@
 }
 
 .airflow-grid__cell-link {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   text-decoration: none;
 }
 
@@ -388,12 +381,18 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: var(--chakra-spacing-1);
+  box-sizing: border-box;
   width: 14px;
   height: 14px;
   min-height: 0;
   padding: 0;
   border-radius: 4px;
   color: white;
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 16px;
+  white-space: nowrap;
 }
 
 

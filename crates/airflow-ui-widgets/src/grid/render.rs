@@ -784,7 +784,10 @@ fn TaskNameRow(
         div {
             class: "airflow-grid__row",
             class: if hovered { "grid-hover-row" },
-            style: format!("top: {}px;", index as f64 * ROW_HEIGHT),
+            style: format!(
+                "top: 0; transform: translateY({}px);",
+                index as f64 * ROW_HEIGHT
+            ),
             "data-node-id": "{task_id}",
             "data-task-id": "{task_id}",
             "data-selected": "{selected}",
@@ -1078,7 +1081,10 @@ fn TaskCell(
             class: "airflow-grid__cell",
             class: if hovered_run { "grid-hover-col" },
             class: if hovered_task { "grid-hover-row" },
-            style: format!("top: {}px;", index as f64 * ROW_HEIGHT),
+            style: format!(
+                "top: 0; transform: translateY({}px);",
+                index as f64 * ROW_HEIGHT
+            ),
             "data-first": "{index == 0}",
             "data-run-id": "{run_id}",
             "data-task-id": "{task_id}",
