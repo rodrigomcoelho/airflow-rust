@@ -161,17 +161,24 @@ pub(crate) fn DagHeader(
                             a {
                                 class: "dag-header-stat__run",
                                 href: format!("/dags/{}/runs/{}", latest.dag_id, latest.dag_run_id),
-                                Time { datetime: latest.run_after.clone(), timezone: timezone.clone() }
-                                StateBadge {
-                                    state: latest.state.as_deref().and_then(TaskState::from_api),
-                                    attributes: vec![
-                                        Attribute::new(
-                                            "aria-label",
-                                            latest.state.clone().unwrap_or_default(),
-                                            None,
-                                            false,
-                                        ),
-                                    ],
+                                div {
+                                    class: "dag-header-stat__run-info",
+                                    Time {
+                                        datetime: latest.run_after.clone(),
+                                        timezone: timezone.clone(),
+                                        attributes: vec![Attribute::new("class", "dag-header-stat__time", None, false)],
+                                    }
+                                    StateBadge {
+                                        state: latest.state.as_deref().and_then(TaskState::from_api),
+                                        attributes: vec![
+                                            Attribute::new(
+                                                "aria-label",
+                                                latest.state.clone().unwrap_or_default(),
+                                                None,
+                                                false,
+                                            ),
+                                        ],
+                                    }
                                 }
                             }
                         },
