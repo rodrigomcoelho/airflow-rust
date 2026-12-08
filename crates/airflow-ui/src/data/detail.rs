@@ -114,6 +114,12 @@ pub struct TaskSummary {
     pub task_display_name: Option<String>,
     #[serde(default)]
     pub is_mapped: bool,
+    #[serde(default)]
+    pub operator_name: Option<String>,
+    #[serde(default)]
+    pub trigger_rule: Option<String>,
+    #[serde(default)]
+    pub doc_md: Option<String>,
 }
 
 /// `TaskInstanceResponse` fields the breadcrumb renders.

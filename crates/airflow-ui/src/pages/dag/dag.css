@@ -232,12 +232,6 @@
 }
 
 /* Details.tsx: `Box p={2}` + striped table. */
-/* DagBreadcrumb renders the parent crumb values regular and the current one medium; the shared
- * shell keeps 500 everywhere. Scoped to this family so the run/task routes keep their recipes. */
-.detail-breadcrumb .detail-crumb:not(:last-child) .detail-crumb__value {
-  font-weight: 400;
-}
-
 .dag-details-panel {
   padding: var(--chakra-spacing-2);
 }

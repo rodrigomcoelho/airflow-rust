@@ -1,24 +1,28 @@
-//! RT-05/06/07/11: the Dag page family.
+//! RT-05/06/07/10/11: the Dag page family.
 //!
 //! Ports `pages/Dag/Dag.tsx` (Apache Airflow 3.4.0): the `DetailsLayout` shell with the Dag header
-//! card and the tab strip, plus the four tabs this unit owns —
+//! card and the tab strip, plus the tabs this family owns —
 //! `/dags/{dag_id}` (Overview, RT-06), `/dags/{dag_id}/tasks` (RT-07),
+//! `/dags/{dag_id}/code` and `/dags/{dag_id}/versions` (RT-10),
 //! `/dags/{dag_id}/details` (RT-11) and the shell/header they share (RT-05).
 //!
-//! The other tabs of the family (`runs`, `backfills`, `events`, `code`, `versions`) keep their
-//! placeholder pages. `OWNED_ROUTES` names the four ported shapes exactly — including the
-//! calendar tab owned by RT-08 — so the front door hands only those to Dioxus and every unported
-//! sibling keeps falling back to React.
+//! The other tabs of the family (`runs`, `backfills`, `events`, plugin) keep their placeholder
+//! pages, so the family owns no prefix: only the exact tab routes are handed to Dioxus and every
+//! unported tab keeps falling back to React (`docs/MAP.md`, conflict rule). The tab strip uses
+//! native anchors, so a click on an unported tab does a full page load into whatever serves it.
 //!
 //! Data comes from the shared detail reads (`data::detail`) and the Dag-page reads
-//! (`data::server_fns::dag`), which call `airflow-api-core` in process (ADR-118).
+//! (`data::server_fns::dag` for the Overview/Tasks tabs, `data::server_fns::dag_code` for Code and
+//! Versions), which call `airflow-api-core` in process (ADR-118).
 
 mod calendar;
+mod code;
 mod details;
 mod header;
 mod overview;
 mod query;
 mod tasks;
+mod versions;
 
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -34,20 +38,24 @@ use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
 use crate::shell::use_shell;
 
+use code::CodeTab;
 use details::DagDetailsTable;
 use header::{DagHeader, document_title};
 use overview::OverviewTab;
 use tasks::TasksTab;
+use versions::VersionsTab;
 
 const DAG_CSS: &str = include_str!("dag.css");
 
-/// The shell/header plus the Overview, Tasks and Details tabs; RT-08 owns the calendar tab.
+/// Only the ported tabs are handed to Dioxus; the family prefix would capture the unported tabs.
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id",
     "/dags/:dag_id/calendar",
+    "/dags/:dag_id/code",
     "/dags/:dag_id/details",
     "/dags/:dag_id/tasks",
+    "/dags/:dag_id/versions",
 ];
 
 pub(crate) fn page(route: &Route) -> Option<Element> {
@@ -60,6 +68,12 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         }),
         Route::DagCalendar { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Calendar }
+        }),
+        Route::DagCode { dag_id } => Some(rsx! {
+            DagPage { dag_id: dag_id.clone(), tab: DagTab::Code }
+        }),
+        Route::DagVersions { dag_id } => Some(rsx! {
+            DagPage { dag_id: dag_id.clone(), tab: DagTab::Versions }
         }),
         Route::DagDetails { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Details }
@@ -74,6 +88,8 @@ pub(crate) enum DagTab {
     Overview,
     Tasks,
     Calendar,
+    Code,
+    Versions,
     Details,
 }
 
@@ -84,6 +100,8 @@ impl DagTab {
             Self::Overview => format!("/dags/{dag_id}"),
             Self::Tasks => format!("/dags/{dag_id}/tasks"),
             Self::Calendar => format!("/dags/{dag_id}/calendar"),
+            Self::Code => format!("/dags/{dag_id}/code"),
+            Self::Versions => format!("/dags/{dag_id}/versions"),
             Self::Details => format!("/dags/{dag_id}/details"),
         }
     }
@@ -158,6 +176,8 @@ pub(crate) fn DagPage(dag_id: String, tab: DagTab) -> Element {
                     DagTab::Overview => rsx! { OverviewTab { dag_id: dag_id.clone() } },
                     DagTab::Tasks => rsx! { TasksTab { dag_id: dag_id.clone() } },
                     DagTab::Calendar => rsx! { calendar::CalendarTab { dag_id: dag_id.clone() } },
+                    DagTab::Code => rsx! { CodeTab { dag_id: dag_id.clone(), dag: dag.clone() } },
+                    DagTab::Versions => rsx! { VersionsTab { dag_id: dag_id.clone() } },
                     DagTab::Details => rsx! {
                         if let Some(dag) = dag.clone() {
                             DagDetailsTable { dag }
@@ -224,6 +244,8 @@ mod tests {
         assert_eq!(DagTab::Overview.path("etl"), "/dags/etl");
         assert_eq!(DagTab::Tasks.path("etl"), "/dags/etl/tasks");
         assert_eq!(DagTab::Calendar.path("etl"), "/dags/etl/calendar");
+        assert_eq!(DagTab::Code.path("etl"), "/dags/etl/code");
+        assert_eq!(DagTab::Versions.path("etl"), "/dags/etl/versions");
         assert_eq!(DagTab::Details.path("etl"), "/dags/etl/details");
     }
 }
@@ -241,6 +263,8 @@ mod server_tests {
             ("/dags/canary", r#"class="dag-overview""#),
             ("/dags/canary/tasks", r#"class="dag-tasks""#),
             ("/dags/canary/calendar", "No data available"),
+            ("/dags/canary/code", r#"class="dag-code""#),
+            ("/dags/canary/versions", r#"class="dag-versions""#),
             ("/dags/canary/details", r#"class="detail-outlet""#),
         ] {
             let (status, content_type, body) = get(path).await;
@@ -271,6 +295,31 @@ mod server_tests {
         }
     }
 
+    #[tokio::test]
+    async fn ssr_renders_the_code_and_versions_tabs() {
+        let (status, _, code) = get("/dags/canary/code").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(code.contains(r#"class="dag-code""#), "{code}");
+        assert!(code.contains(r#"class="dag-code__header""#), "{code}");
+        assert!(code.contains(r#"data-testid="dag-run-select""#), "{code}");
+        // Without a token the source read answers 401; the viewer still renders its empty state,
+        // highlighted token by token like every other source.
+        assert!(code.contains(r#"class="airflow-code""#), "{code}");
+        assert!(code.contains(r#"data-language="python""#), "{code}");
+
+        let (status, _, versions) =
+            get("/dags/canary/versions?base_version_number=1&target_version_number=1").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(versions.contains(r#"class="dag-versions""#), "{versions}");
+        // `DagVersionSelect` carries the reference test id; `VersionCompareSelect` does not.
+        assert!(!versions.contains("dag-run-select"), "{versions}");
+        for label in ["Compare from", "Compare to", "Max changes"] {
+            assert!(versions.contains(label), "{label}: {versions}");
+        }
+        // Both bounds are set, so the tab asks for the diff instead of the prompt.
+        assert!(!versions.contains("Select two versions"), "{versions}");
+    }
+
     #[test]
     fn the_dag_endpoints_are_registered() {
         for path in [
@@ -281,6 +330,9 @@ mod server_tests {
             "/ui/api/detail/dag/canary/tasks",
             "/ui/api/calendar/canary",
             "/ui/api/calendar/canary/deadlines",
+            "/ui/api/dag_code/canary/versions",
+            "/ui/api/dag_code/canary/source",
+            "/ui/api/dag_code/canary/versions/diff",
             "/ui/api/grid/runs/canary",
         ] {
             assert!(is_server_fn(&Method::GET, path), "{path}");

@@ -366,7 +366,7 @@ fn is_teardown(task: Option<&Value>) -> bool {
 }
 
 /// The latest version of the Dag, the one `get_latest_version_of_dag` answers with.
-async fn latest_dag(pool: &PgPool, dag_id: &str) -> Result<Option<Value>, sqlx::Error> {
+pub(crate) async fn latest_dag(pool: &PgPool, dag_id: &str) -> Result<Option<Value>, sqlx::Error> {
     sqlx::query_scalar(
         r#"
         select s.data->'dag'
@@ -942,7 +942,7 @@ fn collect_group_tasks(group: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn group_task_ids(serialized: &Value, group_id: &str) -> Option<Vec<String>> {
+pub(crate) fn group_task_ids(serialized: &Value, group_id: &str) -> Option<Vec<String>> {
     let root = serialized.get("task_group")?;
     let root_id = root.get("_group_id").and_then(Value::as_str);
     let group = find_group(root, root_id.map(str::to_string), group_id)?;

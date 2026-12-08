@@ -61,9 +61,31 @@ for index in "${!DAGS[@]}"; do
     printf "\$ui_parity_data\$, null, '%s', '%s', '%s', '%s');\n" \
       "$FIXED_AT" "$FIXED_AT" "$hash" "${VERSIONS[$index]}"
   } >> "$work/serialized.sql"
+
+  # The Dag Code tab reads `/dagSources/{dag_id}`: without a `dag_code` row the reference 404s and
+  # the parity runner counts that response as an HTTP problem. Store the fixture file itself.
+  code="$(cat "$HERE/fixtures/dags/$dag.py")"
+  case "$code" in
+    *\$dag_code\$*)
+      echo "seed: $dag source contains the dollar-quote tag" >&2
+      exit 1
+      ;;
+  esac
+  if command -v shasum >/dev/null 2>&1; then
+    code_hash="$(printf '%s' "$code" | shasum -a 256 | cut -c1-32)"
+  else
+    code_hash="$(printf '%s' "$code" | sha256sum | cut -c1-32)"
+  fi
+  {
+    printf "insert into dag_code (id, dag_id, fileloc, created_at, last_updated, source_code, source_code_hash, language, dag_version_id) values ('%s', '%s', '/opt/airflow/dags/%s.py', '%s', '%s', \$dag_code\$" \
+      "30000000-0000-4000-8000-00000000000$((index + 1))" "$dag" "$dag" "$FIXED_AT" "$FIXED_AT"
+    printf '%s' "$code"
+    printf "\$dag_code\$, '%s', 'python', '%s');\n" "$code_hash" "${VERSIONS[$index]}"
+  } >> "$work/code.sql"
 done
 
 ui_parity_psql -f - < "$work/serialized.sql" >/dev/null
+ui_parity_psql -f - < "$work/code.sql" >/dev/null
 
 read -r dags runs instances logs < <(ui_parity_psql -A -t -F ' ' -c "
   select (select count(*) from dag where dag_id like 'ui_parity_%'),
