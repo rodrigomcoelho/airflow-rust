@@ -85,19 +85,26 @@ pub fn TogglePause(
     };
     let choice_title = format!("{} {dag_display_name}?", labels.pause);
     rsx! {
-        button {
-            r#type: "button",
+        // The reference renders a Chakra Switch: a label, the hidden input and the track/thumb.
+        label {
             class: "detail-switch",
             class: if draining { "detail-switch--draining" },
-            role: "switch",
-            "aria-checked": checked,
-            "aria-label": label.clone(),
             title: label.clone(),
             "data-testid": "toggle-pause",
-            disabled: disabled || is_pending,
-            onclick: move |_| handle_click(),
-            span { class: "detail-switch__thumb", aria_hidden: "true",
-                if draining { {hourglass()} }
+            "data-disabled": disabled || is_pending,
+            span { class: "detail-switch__control", aria_hidden: "true",
+                span { class: "detail-switch__thumb",
+                    if draining { {hourglass()} }
+                }
+            }
+            input {
+                r#type: "checkbox",
+                class: "airflow-visually-hidden",
+                role: "switch",
+                "aria-label": label.clone(),
+                checked,
+                disabled: disabled || is_pending,
+                onchange: move |_| handle_click(),
             }
         }
         ConfirmationModal {
@@ -208,11 +215,11 @@ mod tests {
     fn the_control_renders_the_scheduling_state() {
         let active = dioxus_ssr::render_element(rsx! { Active {} });
         assert!(active.contains(r#"role="switch""#));
-        assert!(active.contains("aria-checked=true"), "{active}");
+        assert!(active.contains("checked"), "{active}");
         assert!(active.contains("Pause Canary"));
 
         let paused = dioxus_ssr::render_element(rsx! { Paused {} });
-        assert!(paused.contains("aria-checked=false"));
+        assert!(!paused.contains("checked"), "{paused}");
         assert!(paused.contains("Unpause Canary"));
     }
 }
