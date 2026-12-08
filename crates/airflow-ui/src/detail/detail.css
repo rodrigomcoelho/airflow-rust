@@ -145,7 +145,8 @@ a.detail-crumb__naming:hover,
 }
 
 .detail-crumb--last span.detail-crumb__naming .detail-crumb__value-row {
-  gap: var(--chakra-spacing-1);
+  gap: var(--chakra-spacing-1\.5);
+  line-height: 21.6px;
 }
 
 .detail-crumb__divider {
