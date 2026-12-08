@@ -98,11 +98,26 @@ pub(crate) fn RunBackfillForm(
         dry_run.data.clone().filter(|_| !dry_run.is_loading());
     let dry_run_error = dry_run.error.clone();
 
+    let dag_id_for_call = dag_id.clone();
     let create = use_mutation(
-        move |body: BackfillPostBody| async move {
-            server::create_backfill(body)
-                .await
-                .map_err(QueryError::from_server_fn)
+        move |body: BackfillPostBody| {
+            let dag_id = dag_id_for_call.clone();
+            let unpause = is_paused && paused_action() == "unpause";
+            async move {
+                // `useTogglePause`: the reference unpauses a paused Dag before creating the
+                // backfill when the user picked "Unpause".
+                if unpause {
+                    crate::data::detail::patch_dag(
+                        dag_id,
+                        serde_json::json!({ "is_paused": false }),
+                    )
+                    .await
+                    .map_err(QueryError::from_server_fn)?;
+                }
+                server::create_backfill(body)
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
         },
         MutationOptions {
             invalidate: vec![BACKFILL_LIST, "DagServiceGetDagDetails", "DagServiceGetDagsUi"],
