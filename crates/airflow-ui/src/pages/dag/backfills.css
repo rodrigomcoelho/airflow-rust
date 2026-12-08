@@ -5,12 +5,6 @@
  * additions the tab makes (the plain "view slots" link and the row action cluster) so no other
  * owned route inherits them.
  */
-/* shortcut: the shared tab strip sits 2px shallower than the reference; this page adds the
- * difference back until the shell owns it. */
-.dag-backfills {
-  padding-top: var(--chakra-spacing-0\.5);
-}
-
 /* `VStack paddingY=4px` around `BackfillsFilters`. */
 .dag-backfills__filters {
   padding-block: var(--chakra-spacing-1);

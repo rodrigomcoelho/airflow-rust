@@ -618,7 +618,7 @@ fn RowActions(backfill: BackfillResponse) -> Element {
         div { class: "backfills-row-actions",
             button {
                 r#type: "button",
-                class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button",
+                class: "airflow-button airflow-button--outline airflow-button--xs airflow-icon-button",
                 aria_label: pause_label.clone(),
                 title: pause_label,
                 disabled: pending,
@@ -627,7 +627,7 @@ fn RowActions(backfill: BackfillResponse) -> Element {
             }
             button {
                 r#type: "button",
-                class: "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button",
+                class: "airflow-button airflow-button--outline airflow-button--xs airflow-icon-button",
                 aria_label: cancel_label.clone(),
                 title: cancel_label,
                 disabled: pending,
