@@ -52,11 +52,10 @@
       "[aria-current=\"page\"]",
       "[data-testid=\"dag-details-table\"]",
       "div:has(> div > [data-testid=\"dag-details-table\"])",
-      "[data-testid=\"main-panel\"]",
       "div:has(> a[aria-current=\"page\"])",
       "[data-testid=\"switch-dag\"]",
       "[data-testid=\"switch-dag-run\"]"
     ],
-    "comment": "RT-11 details table; shortcut: masked the Dag header card, the shared top breadcrumb/switchers, tab strip and main grid panel, and the details outlet (Monaco JSON fields upstream, a sized pre here) until those shared regions and the FND-17 JSON tree land"
+    "comment": "RT-11 details table; shortcut: masked the Dag header card, the shared top breadcrumb/switchers, the tab strip and the details outlet (Monaco JSON fields upstream, a sized pre here) until those shared regions and the FND-17 JSON tree land"
   }
 ]
