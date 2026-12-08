@@ -1,0 +1,465 @@
+/*
+ * RT-12 page recipes. Values come from the 3.4.0 Chakra props on `pages/Run/*` and the
+ * `HeaderCard`/`NotePreview` components; tokens are the kit's `--chakra-*` variables.
+ */
+
+/* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
+.run-header-card {
+  flex-shrink: 0;
+  overflow: hidden;
+  padding: 0 var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-muted);
+}
+
+.run-header-card__top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  margin: var(--chakra-spacing-2) 0;
+}
+
+.run-header-card__identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-2);
+  min-width: 0;
+}
+
+.run-header-card__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  background: var(--chakra-colors-brand-muted);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xl);
+}
+
+.run-header-card__type {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 1;
+}
+
+.run-header-card__title {
+  margin: var(--chakra-spacing-1) 0 0;
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1;
+}
+
+.run-header-card__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+/* The reference passes `variant="outline" bg="bg"` to the three icon buttons. */
+.run-header-card .runs-row-action {
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+  background: var(--chakra-colors-bg);
+}
+
+.run-header-card .runs-row-action:hover {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+/* The header reuses the Dag Runs action buttons outside `.runs-page`; carry the scoped
+ * icon-stack rules the mark menu needs. */
+.run-header-card .runs-mark-menu {
+  position: relative;
+  display: block;
+}
+
+.run-header-card .runs-mark-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  margin-inline: var(--chakra-spacing-1);
+}
+
+.run-header-card .runs-mark-popup {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + var(--chakra-spacing-1));
+  right: 0;
+  min-width: 220px;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.run-header-card .runs-version-list {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.run-header-card .runs-version-separator {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.run-header-card .runs-dag-version {
+  cursor: default;
+}
+
+/* HeaderCard.tsx: stats `HStack align=flex-start wrap gap=6 my={3}`. */
+.run-header-card__stats {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-6);
+  margin: var(--chakra-spacing-3) 0;
+}
+
+.run-header-card__stat-label {
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.run-header-card__stat-value {
+  margin-top: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.run-header-card__run-type,
+.run-header-card__link {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.run-header-card__link {
+  color: var(--chakra-colors-fg-info);
+  text-decoration: none;
+}
+
+.run-header-card__link:hover {
+  text-decoration: underline;
+}
+
+.run-header-card__conf {
+  display: inline-block;
+  max-width: 320px;
+  overflow: hidden;
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-header-card__button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  padding: 0 var(--chakra-spacing-2);
+  height: 32px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  cursor: pointer;
+}
+
+.run-header-card__button:hover {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+/* NotePreview.tsx: an info row when the run has a note, a ghost add button otherwise. */
+.run-note {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.run-note--filled {
+  padding: var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-info);
+  cursor: pointer;
+}
+
+.run-note__icon {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--chakra-colors-brand-solid);
+  font-size: var(--chakra-font-sizes-md);
+}
+
+.run-note__preview {
+  flex: 1;
+  overflow: hidden;
+  display: -webkit-box;
+  font-size: var(--chakra-font-sizes-sm);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  white-space: normal;
+}
+
+.run-note__edit {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  cursor: pointer;
+}
+
+.run-note__add {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  padding: 0 10px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--chakra-radii-md);
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-xs);
+  cursor: pointer;
+}
+
+.run-note__add:hover {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+.run-note__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.run-note__textarea {
+  width: 100%;
+  padding: var(--chakra-spacing-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  font-family: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.run-note__error {
+  margin: 0;
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.run-note__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--chakra-spacing-2);
+}
+
+/* Run/Details.tsx: `Table.Root striped`. Chakra stripes the odd rows' cells and draws a
+ * one-pixel line under every cell; the label column is auto-sized. */
+.run-details-table,
+.run-details-version {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+}
+
+.run-details-table tbody tr,
+.run-details-version tbody tr {
+  background: var(--chakra-colors-bg);
+}
+
+.run-details-table tbody tr:nth-of-type(odd) td,
+.run-details-version tbody tr:nth-of-type(odd) td {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+.run-details-table td,
+.run-details-version td {
+  padding: var(--chakra-spacing-2);
+  border-bottom: 1px solid var(--chakra-colors-border);
+  vertical-align: middle;
+  align-items: center;
+  text-align: start;
+}
+
+.run-details-state {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.run-details-id,
+.run-details-run-type {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.run-details-stats {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1);
+}
+
+.run-details-stats p {
+  margin: 0;
+}
+
+.run-details-versions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.run-details-version {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.run-details-copy {
+  display: inline-flex;
+  border: 0;
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+.run-details-json pre {
+  max-height: 520px;
+  overflow: auto;
+  margin: 0;
+  font-size: var(--chakra-font-sizes-xs);
+  white-space: pre-wrap;
+}
+
+/* components/Assets/AssetEvents.tsx: `Box p={4} py={2}` around the card DataTable. */
+.run-asset-events {
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-4);
+}
+
+.run-asset-events__badge {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  gap: var(--chakra-spacing-1);
+  padding: 4px var(--chakra-spacing-2);
+  height: 24px;
+  border-radius: 9999px;
+  background: var(--chakra-colors-brand-solid);
+  color: var(--chakra-colors-brand-contrast);
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1rem;
+}
+
+.run-asset-events__title {
+  margin: 0;
+  margin-inline-end: auto;
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.5rem;
+}
+
+/* components/Assets/AssetEvent.tsx. */
+.run-asset-event {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1);
+  padding-bottom: var(--chakra-spacing-2);
+  border-bottom: 1px solid var(--chakra-colors-border);
+  font-size: 13px;
+}
+
+.run-asset-event__time {
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.run-asset-event__asset,
+.run-asset-event__source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.run-asset-event a {
+  color: var(--chakra-colors-fg-info);
+  overflow-wrap: anywhere;
+}
+
+.run-callback-logs {
+  display: flex;
+  flex-direction: column;
+  max-height: 60vh;
+  padding: var(--chakra-spacing-2);
+}
+
+.run-callback-logs__content {
+  margin: 0;
+  overflow: auto;
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-xs);
+  white-space: pre-wrap;
+}
+
+/* Run/Header.tsx wraps the card and the note in `flex column gap={2}`. */
+.run-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.run-header-card__run-type p,
+.run-details-run-type p,
+.run-note__preview p {
+  margin: 0;
+}
+
+.run-details-copy-root {
+  display: inline-flex;
+}
+
+.run-details-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  color: var(--chakra-colors-fg-info);
+  font-size: var(--chakra-font-sizes-sm);
+  cursor: pointer;
+}
+
+/* The reference clipboard shows only its icon; the Copy label is screen-reader clipped. */
+.run-details-copy__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}

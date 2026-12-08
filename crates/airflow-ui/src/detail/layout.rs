@@ -271,8 +271,8 @@ fn chevron(rtl: bool, collapse: bool) -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
-            width: "12",
-            height: "12",
+            width: "24",
+            height: "24",
             view_box: "0 0 320 512",
             fill: "currentColor",
             style: "transform: {transform};",

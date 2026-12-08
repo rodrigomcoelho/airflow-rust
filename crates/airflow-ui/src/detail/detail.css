@@ -98,7 +98,8 @@ a.detail-crumb__naming:hover,
 .detail-crumb__caption {
   color: var(--chakra-colors-fg-muted);
   font-size: var(--chakra-font-sizes-xs);
-  line-height: 15.6px;
+  /* Unitless like the reference, so nested text keeps its own 1.3 line box. */
+  line-height: 1.3;
   white-space: nowrap;
 }
 
@@ -106,7 +107,8 @@ a.detail-crumb__naming:hover,
   display: flex;
   align-items: center;
   gap: 6px;
-  line-height: 19.6px;
+  /* Unitless: the 14 px value multiplies to 19.6 px, the 16 px current value to 22.4 px. */
+  line-height: 1.4;
   min-width: 0;
 }
 
@@ -114,6 +116,7 @@ a.detail-crumb__naming:hover,
   overflow: hidden;
   color: inherit;
   font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -134,7 +137,7 @@ a.detail-crumb__naming:hover,
   height: 10px;
 }
 
-.detail-crumb__value--current { font-weight: inherit; }
+.detail-crumb__value--current { font-weight: var(--chakra-font-weights-medium); }
 .detail-crumb__state--pending { visibility: hidden; }
 
 /* The current (last, non-link) level is the plain group box: `padding: 6 12 6 22` with no
@@ -142,14 +145,17 @@ a.detail-crumb__naming:hover,
 .detail-crumb--last span.detail-crumb__naming {
   padding: 6px 12px 6px 22px;
   border-width: 0;
-  /* The current level is plain `fg` text, not the link colour. */
+  /* The current level is plain `fg` text, not the link colour, and keeps the normal weight
+   * for its caption; only the value itself is medium. */
   color: var(--chakra-colors-fg);
+  font-weight: var(--chakra-font-weights-normal);
 }
 
 .detail-crumb--last span.detail-crumb__naming .detail-crumb__value-row {
-  gap: var(--chakra-spacing-1);
+  gap: var(--chakra-spacing-1\.5);
   font-size: var(--chakra-font-sizes-md);
-  line-height: 22.4px;
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.4;
 }
 
 .detail-crumb__divider {
@@ -269,7 +275,7 @@ a.detail-crumb__naming:hover,
   display: inline-flex;
   align-items: center;
   width: 40px;
-  height: 24px;
+  height: 20px;
   border-radius: var(--chakra-radii-full);
   background: var(--chakra-colors-bg-emphasized);
   transition: background-color 0.2s ease;
@@ -286,15 +292,15 @@ a.detail-crumb__naming:hover,
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   border-radius: var(--chakra-radii-full);
   background: white;
   color: var(--chakra-colors-orange-solid);
   transition: inset-inline-start 0.2s ease;
 }
 
-.detail-switch:has(input:checked) .detail-switch__thumb { inset-inline-start: 18px; }
+.detail-switch:has(input:checked) .detail-switch__thumb { inset-inline-start: 22px; }
 
 /* TriggerDag: outline "Trigger" button; the caret keeps the shared edge single. */
 .detail-trigger { position: relative; display: inline-flex; align-items: stretch; }
@@ -469,6 +475,7 @@ a.detail-crumb__naming:hover,
   display: flex;
   flex: 1;
   flex-direction: column;
+  height: 100%;
   min-height: 0;
   padding-inline-start: var(--chakra-spacing-2);
   position: relative;
@@ -557,7 +564,6 @@ a.detail-crumb__naming:hover,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--chakra-spacing-2);
   padding: var(--chakra-spacing-2);
 }
 
@@ -612,7 +618,7 @@ a.detail-crumb__naming:hover,
 .detail-toggle:hover:not(:disabled) { background: var(--chakra-colors-bg-subtle); color: var(--chakra-colors-fg); }
 .detail-toggle--active { border-color: transparent; background: var(--chakra-colors-brand-solid); color: white; }
 .detail-toggle--active:hover:not(:disabled) { background: var(--chakra-colors-brand-solid); color: white; }
-.detail-toggle:disabled { opacity: 0.45; cursor: default; }
+.detail-toggle:disabled { opacity: 0.5; cursor: default; }
 .detail-toggle:focus-visible { outline: 2px solid var(--chakra-colors-brand-focus-ring); outline-offset: 1px; }
 
 .detail-panel__filters { padding: 0 var(--chakra-spacing-2) var(--chakra-spacing-2); }
@@ -703,7 +709,7 @@ a.detail-crumb__naming:hover,
 }
 .detail-direction__choice:hover:not(:disabled) { background: var(--chakra-colors-bg-subtle); }
 .detail-direction__choice--active { background: var(--chakra-colors-brand-solid); color: white; }
-.detail-direction__choice:disabled { opacity: 0.45; cursor: default; }
+.detail-direction__choice:disabled { opacity: 0.5; cursor: default; }
 
 .detail-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .detail-field__label { color: var(--chakra-colors-fg); font-size: var(--chakra-font-sizes-sm); font-weight: var(--chakra-font-weights-medium); }
