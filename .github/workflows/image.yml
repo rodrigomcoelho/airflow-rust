@@ -149,7 +149,7 @@ jobs:
           workspaces: ". -> target/ci-ui"
           cache-directories: /home/runner/.dx
           # Restored everywhere, written by main only, to keep the 10 GB cache budget.
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/split-build' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # wasm-opt -Oz takes ~2 minutes and only shrinks the bundle; pull requests skip it, main and
       # releases keep it.
@@ -196,7 +196,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> target/ci-server"
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/split-build' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build the binaries
         run: |
