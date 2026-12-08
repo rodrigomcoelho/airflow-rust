@@ -17,12 +17,25 @@
   line-height: 19.6px;
 }
 
-.tp-page .detail-panel__buttons {
-  padding-inline-start: 0;
-}
-
 .tp-page .detail-toggle:disabled {
   opacity: 0.5;
+}
+
+/* The current crumb's wedge starts 2 px earlier in the reference. */
+.tp-page .detail-crumb--last span.detail-crumb__naming {
+  padding-inline-start: 20px;
+}
+
+/* The hidden pending badge keeps the reference's solid-badge text colour. */
+.tp-page .detail-crumb__value-row .airflow-state-badge {
+  color: var(--chakra-colors-white);
+}
+
+/* The grid's task-group link is a block row in the reference, not an inline label. */
+.tp-page a[data-group-id] {
+  display: flex;
+  align-items: center;
+  height: 21px;
 }
 
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
