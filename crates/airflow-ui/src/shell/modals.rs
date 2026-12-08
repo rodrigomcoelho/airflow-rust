@@ -26,7 +26,7 @@ pub enum TokenKind {
 }
 
 impl TokenKind {
-    const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Api => "api",
             Self::Cli => "cli",
@@ -283,10 +283,8 @@ pub fn timezone_options(selected: &str, intl: &[String]) -> Vec<String> {
     options
 }
 
-/// The token dialog.
-///
-/// TODO(FND-04): wire `on_generate` to the `/ui/auth/token` mutation; the modal now renders the
-/// full upstream body and a disabled button while no generator is provided.
+/// The token dialog. The nav's user menu wires `on_generate` to the `generate_token` server
+/// function; without a generator (galleries, tests) the button stays disabled.
 #[component]
 pub fn TokenGenerationModal(
     open: bool,

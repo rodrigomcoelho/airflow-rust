@@ -121,13 +121,13 @@ pub fn DagsLayoutView(current_path: String, children: Element) -> Element {
     }
 }
 
-/// The `base` destination of `react_apps` renders above every page (`BaseLayout.tsx:46-55`).
-///
-/// TODO(FND-18): mount the React island for each base plugin. It is deliberately empty until the
-/// plugin host exists; the slot stays in the tree so pages and tests have the insertion point.
+/// The `base` destination of `react_apps` renders above every page (`BaseLayout.tsx:41-44,
+/// 121-123`); without a base plugin it renders nothing.
 #[component]
 pub fn BasePluginSlot() -> Element {
-    rsx! {}
+    rsx! {
+        crate::plugins::PluginSlot { destination: crate::plugins::BASE.to_string() }
+    }
 }
 
 fn same_path(target: &str, path: &str) -> bool {

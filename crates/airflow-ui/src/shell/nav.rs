@@ -16,13 +16,16 @@ use dioxus::prelude::*;
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::Tooltip;
 
+use crate::data::{MutationOptions, QueryError, server_fns, use_mutation};
 use crate::shell::context::use_shell;
 use crate::shell::icons::{
     airflow_pin, dag_icon, fi_book_open, fi_check, fi_chevron_left, fi_chevron_right, fi_clock,
     fi_database, fi_external_link, fi_eye, fi_globe, fi_grid, fi_key, fi_lock, fi_log_out,
     fi_monitor, fi_moon, fi_settings, fi_sun, fi_user, lu_plug,
 };
-use crate::shell::modals::{LanguageModal, LogoutModal, TimezoneModal, TokenGenerationModal};
+use crate::shell::modals::{
+    GeneratedToken, LanguageModal, LogoutModal, TimezoneModal, TokenGenerationModal, TokenKind,
+};
 use crate::shell::model::{
     MAX_VISIBLE_TEAMS, NavItem, NavLink, PluginGroups, SecurityItem, THEME_OPTIONS, admin_links,
     browse_links, docs_links, group_plugin_items, is_active, security_items,
@@ -532,6 +535,27 @@ fn UserMenu(#[props(default)] plugins: Vec<NavItem>) -> Element {
     let mut language_open = use_signal(|| false);
     let mut logout_open = use_signal(|| false);
     let mut token_open = use_signal(|| false);
+    // `useAuthLinksServiceGenerateToken` (`TokenGenerationModal.tsx:55-68`); the error shows in the
+    // modal because the shell has no global toaster yet.
+    let token = use_mutation(
+        |kind: TokenKind| async move {
+            server_fns::generate_token(kind.as_str().to_string())
+                .await
+                .map_err(QueryError::from_server_fn)
+        },
+        MutationOptions::default(),
+    );
+    let generated = token.data().map(|response| GeneratedToken {
+        access_token: response.access_token,
+        expires_in_seconds: Some(response.expires_in_seconds),
+    });
+    let token_error = token.error().map(|error| {
+        if error.message.is_empty() {
+            shell.t("common", "tokenGeneration.errorDescription")
+        } else {
+            error.message
+        }
+    });
 
     rsx! {
         NavMenu {
@@ -554,7 +578,14 @@ fn UserMenu(#[props(default)] plugins: Vec<NavItem>) -> Element {
         }
         TokenGenerationModal {
             open: token_open(),
-            on_close: move |_| token_open.set(false),
+            on_close: move |_| {
+                token.reset();
+                token_open.set(false);
+            },
+            on_generate: Some(EventHandler::new(move |kind| token.mutate().call(kind))),
+            generated,
+            pending: token.is_pending(),
+            error: token_error,
         }
     }
 }
@@ -723,7 +754,6 @@ fn ThemeOption(preference: ThemePreference, label: String, selected: bool) -> El
     }
 }
 
-/// The token state placeholder used by the menu until FND-04 wires the mutation.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -754,6 +784,7 @@ mod tests {
             }),
             ..Default::default()
         };
+        use_context_provider(crate::data::QueryClient::new);
         let _ = provide_shell_with(Bootstrap::default(), data);
         rsx! { {children} }
     }
