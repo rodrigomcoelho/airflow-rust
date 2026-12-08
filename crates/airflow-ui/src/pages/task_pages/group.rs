@@ -163,13 +163,10 @@ pub(crate) fn GroupTaskInstancePage(
             (&dag_id, &run_id, &group_id),
         )
     });
-    let display = summary
-        .as_ref()
-        .map(|summary| summary.task_display_name.clone())
-        .unwrap_or_else(|| group_id.clone());
+    let title = format!("{group_id} - {instance_name}");
 
     rsx! {
-        Title { "{display} - {instance_name}" }
+        Title { "{title}" }
         style { dangerous_inner_html: super::TASK_PAGES_CSS }
         style { dangerous_inner_html: airflow_ui_widgets::markdown::MARKDOWN_CSS }
         super::super::runs::PageToasterProvider {
