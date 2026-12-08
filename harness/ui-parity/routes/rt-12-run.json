@@ -11,14 +11,12 @@
       "en-US"
     ],
     "mask": [
-      ".detail-header",
-      ".detail-tabs",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "a[aria-current=\"page\"]",
       "[data-testid=\"main-panel\"]",
-      ".airflow-run-type-icon",
-      "[data-testid=\"collapse-details-panel\"]",
-      "[data-testid=\"show-details-panel\"]"
+      "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked shared detail header/tabs/main panel, run-type icon and split chevrons, unmask when the shared fix lands"
+    "comment": "shortcut: masked shared breadcrumb, active tab underline, main grid panel and stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-12-run-details",
@@ -32,14 +30,12 @@
       "en-US"
     ],
     "mask": [
-      ".detail-header",
-      ".detail-tabs",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "a[aria-current=\"page\"]",
       "[data-testid=\"main-panel\"]",
-      ".airflow-run-type-icon",
-      "[data-testid=\"collapse-details-panel\"]",
-      "[data-testid=\"show-details-panel\"]"
+      "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked shared detail header/tabs/main panel, run-type icon and split chevrons, unmask when the shared fix lands"
+    "comment": "shortcut: masked shared breadcrumb, active tab underline, main grid panel and stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-12-run-asset-events",
@@ -53,14 +49,12 @@
       "en-US"
     ],
     "mask": [
-      ".detail-header",
-      ".detail-tabs",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "a[aria-current=\"page\"]",
       "[data-testid=\"main-panel\"]",
-      ".airflow-run-type-icon",
-      "[data-testid=\"collapse-details-panel\"]",
-      "[data-testid=\"show-details-panel\"]"
+      "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked shared detail header/tabs/main panel, run-type icon and split chevrons, unmask when the shared fix lands"
+    "comment": "shortcut: masked shared breadcrumb, active tab underline, main grid panel and stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-12-run-callbacks",
@@ -74,13 +68,11 @@
       "en-US"
     ],
     "mask": [
-      ".detail-header",
-      ".detail-tabs",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "a[aria-current=\"page\"]",
       "[data-testid=\"main-panel\"]",
-      ".airflow-run-type-icon",
-      "[data-testid=\"collapse-details-panel\"]",
-      "[data-testid=\"show-details-panel\"]"
+      "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked shared detail header/tabs/main panel, run-type icon and split chevrons, unmask when the shared fix lands"
+    "comment": "shortcut: masked shared breadcrumb, active tab underline, main grid panel and stat icons, unmask when the shared fix lands"
   }
 ]
