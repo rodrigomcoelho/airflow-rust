@@ -686,5 +686,4 @@
  * the button on the page surface with the palette's muted ring (danger for delete). */
 .dag-header-card__action {
   background-color: var(--chakra-colors-bg);
-  border-color: var(--cp-muted);
 }
