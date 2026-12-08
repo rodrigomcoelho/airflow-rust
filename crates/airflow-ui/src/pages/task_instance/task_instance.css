@@ -16,6 +16,7 @@
 /* The empty-note Button is an inline control, not a full-width stretched row. */
 .ti-header > .airflow-button {
   align-self: flex-start;
+  color: var(--chakra-colors-brand-fg);
 }
 
 .ti-note {
@@ -127,10 +128,26 @@
 
 /* The shared row actions are ghost icon buttons; the header's are bg/outline IconButtons. */
 .ti-header-card__actions .airflow-button {
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  padding: 0;
   border: 1px solid var(--chakra-colors-border);
   border-radius: var(--chakra-radii-md);
   background: var(--chakra-colors-bg);
   color: var(--chakra-colors-fg);
+}
+
+.ti-header-card__actions .airflow-button .airflow-icon {
+  width: var(--chakra-sizes-3\.5);
+  height: var(--chakra-sizes-3\.5);
+}
+
+.ti-header-card__actions .runs-mark-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  margin-inline: var(--chakra-spacing-1);
 }
 
 /* HeaderCard.tsx: stats `HStack align=flex-start wrap gap=6 my={3}`. */
