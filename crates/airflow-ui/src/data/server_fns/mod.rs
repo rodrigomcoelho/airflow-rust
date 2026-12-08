@@ -19,6 +19,7 @@ pub(crate) mod common;
 pub(crate) mod connections;
 pub(crate) mod dag;
 pub(crate) mod pools;
+pub(crate) mod required_actions;
 pub(crate) mod shell;
 pub(crate) mod variables;
 
@@ -38,6 +39,7 @@ pub use dag::{
     tasks, tasks_key,
 };
 pub use pools::{PoolBody, PoolUpdate, create_pool, delete_pool, pools, update_pool};
+pub use required_actions::{required_actions, respond_required_action};
 pub use shell::{GenerateTokenResponse, config, generate_token, shell};
 pub use variables::{
     BulkOnExistence, BulkOnNonExistence, VariableBody, VariableBulkAction, VariableBulkBody,

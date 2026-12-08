@@ -6,5 +6,6 @@ pub mod browse;
 pub mod dags;
 pub mod dashboard;
 pub mod grid;
+pub mod hitl;
 pub mod runs;
 pub mod structure;
