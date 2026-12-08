@@ -1,0 +1,42 @@
+/*
+ * Chakra preflight stand-ins shared by the RT-32 pages.
+ *
+ * TODO(FND-05): the shell reset does not own Chakra's full preflight yet. These are the same
+ * stand-ins every ported page carries until it does: the root font feature setting, the global
+ * 0/ solid `border` color every compared element has, and the nav button typography/positioning
+ * (the label keeps its own 10/20 style). The parity gate compares these computed values.
+ */
+
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
+*,
+*::before,
+*::after {
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--chakra-colors-border);
+}
+
+.airflow-nav {
+  gap: var(--chakra-spacing-2);
+}
+
+.airflow-nav-button {
+  position: relative;
+  inset: 0;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
+.airflow-nav-button-label {
+  font-size: var(--chakra-font-sizes-2xs);
+  line-height: 1.25rem;
+}

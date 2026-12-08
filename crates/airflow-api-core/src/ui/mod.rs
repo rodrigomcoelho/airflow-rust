@@ -4,11 +4,13 @@
 
 pub mod assets;
 pub mod backfills;
+pub mod bundles;
 pub mod dags;
 pub mod dashboard;
 pub mod deadlines;
 pub mod detail;
 pub mod events;
 pub mod grid;
+pub mod hitl;
 pub mod runs;
 pub mod structure;

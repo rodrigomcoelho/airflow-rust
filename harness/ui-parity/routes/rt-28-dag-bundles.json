@@ -1,0 +1,16 @@
+[
+  {
+    "id": "RT-28-list",
+    "path": "/dag_bundles",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-28-detail",
+    "path": "/dag_bundles/ui_parity",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]

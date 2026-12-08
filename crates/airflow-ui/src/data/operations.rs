@@ -10,6 +10,9 @@
 use crate::data::key::QueryKey;
 
 pub const ASSET_LIST: &str = "AssetServiceGetAssetsUi";
+pub const BUNDLE_DETAIL: &str = "DagBundleServiceGetDagBundle";
+pub const BUNDLE_FILES: &str = "DagBundleServiceGetDagBundleFiles";
+pub const BUNDLE_LIST: &str = "DagBundleServiceGetDagBundles";
 pub const CONFIG: &str = "ConfigServiceGetConfigs";
 pub const CONNECTION_HOOK_META: &str = "ConnectionServiceHookMetaData";
 pub const CONNECTION_LIST: &str = "ConnectionServiceGetConnections";
@@ -19,6 +22,7 @@ pub const DAG_RECENT_TASK_STATE_COUNTS: &str = "DagServiceGetRecentTaskInstanceS
 pub const DAG_RUN_STATE_COUNTS: &str = "DagServiceGetDagRunStateCountsUi";
 pub const DEADLINE_LIST: &str = "DeadlineServiceGetDeadlines";
 pub const EVENT_LOG_LIST: &str = "EventLogServiceGetEventLogs";
+pub const HITL_DETAIL_LIST: &str = "TaskInstanceServiceGetHitlDetails";
 pub const POOL_LIST: &str = "PoolServiceGetPools";
 pub const VARIABLE_LIST: &str = "VariableServiceGetVariables";
 
