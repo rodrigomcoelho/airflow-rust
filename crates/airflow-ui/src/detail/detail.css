@@ -52,6 +52,7 @@
 .detail-breadcrumb {
   display: flex;
   align-items: stretch;
+  gap: 0;
   width: fit-content;
   max-width: 100%;
   overflow: hidden;
@@ -62,7 +63,7 @@
   position: relative;
   display: flex;
   align-items: stretch;
-  margin-inline-start: -10px;
+  margin-inline-start: -8px;
 }
 
 .detail-crumb--first { margin-inline-start: 0; }
@@ -91,13 +92,16 @@
   justify-content: center;
   gap: 0;
   min-width: 0;
-  padding: var(--chakra-spacing-1\.5) var(--chakra-spacing-4) var(--chakra-spacing-1\.5) var(--chakra-spacing-5);
+  /* `getWedgePadding`: notch 10+12, point 10+4, cut 12; py 1.5. */
+  padding-block: var(--chakra-spacing-1\.5);
+  padding-inline-start: 22px;
+  padding-inline-end: 14px;
   color: inherit;
   text-decoration: none;
 }
 
-.detail-crumb--first .detail-crumb__naming { padding-inline-start: var(--chakra-spacing-3); }
-.detail-crumb--last .detail-crumb__naming { padding-inline-end: var(--chakra-spacing-3); }
+.detail-crumb--first .detail-crumb__naming { padding-inline-start: 12px; }
+.detail-crumb--last .detail-crumb__naming { padding-inline-end: 12px; }
 
 a.detail-crumb__naming:hover,
 .detail-crumb__segment:has(a.detail-crumb__naming:hover) { background: var(--chakra-colors-bg-subtle); }
@@ -105,7 +109,7 @@ a.detail-crumb__naming:hover,
 .detail-crumb__caption {
   color: var(--chakra-colors-fg-muted);
   font-size: var(--chakra-font-sizes-xs);
-  line-height: 1.3;
+  line-height: 15.6px;
   white-space: nowrap;
 }
 
@@ -113,7 +117,7 @@ a.detail-crumb__naming:hover,
   display: flex;
   align-items: center;
   gap: var(--chakra-spacing-1\.5);
-  line-height: 1.4;
+  line-height: 21.6px;
   min-width: 0;
 }
 
@@ -123,7 +127,21 @@ a.detail-crumb__naming:hover,
   font-size: var(--chakra-font-sizes-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 22ch;
+}
+
+.detail-crumb__value-row .airflow-state-badge {
+  box-sizing: border-box;
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  justify-content: center;
+}
+
+.detail-crumb__value-row .airflow-state-badge .airflow-icon {
+  width: 10px;
+  height: 10px;
 }
 
 .detail-crumb__value--current { font-weight: var(--chakra-font-weights-medium); }
@@ -137,12 +155,24 @@ a.detail-crumb__naming:hover,
 
 .detail-crumb__chevron {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
   justify-content: center;
-  padding-inline: var(--chakra-spacing-2);
-  border: 0;
+  gap: 0;
+  box-sizing: border-box;
+  align-self: stretch;
+  width: 40px;
+  min-width: 40px;
+  padding-block: var(--chakra-spacing-1\.5);
+  padding-inline-start: var(--chakra-spacing-2);
+  padding-inline-end: 14px;
+  border-width: 0;
+  border-radius: 0;
   background: transparent;
-  color: var(--chakra-colors-fg-muted);
+  color: var(--chakra-colors-brand-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
+  line-height: 20px;
   cursor: pointer;
 }
 
@@ -201,23 +231,37 @@ a.detail-crumb__naming:hover,
 .detail-switcher__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .detail-switcher__empty { margin: var(--chakra-spacing-2); color: var(--chakra-colors-fg-muted); font-size: var(--chakra-font-sizes-sm); }
 
-/* TogglePause.tsx: the Chakra switch recipe (sm), brand when active and orange when draining. */
+/* TogglePause.tsx: the Chakra switch (md): a 40x36 root around a 40x24 track. */
 .detail-switch {
   position: relative;
-  width: 34px;
-  height: 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 40px;
+  height: 36px;
   padding: 0;
-  border: 0;
+  border-width: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-md);
+  cursor: pointer;
+}
+
+.detail-switch__control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 40px;
+  height: 24px;
   border-radius: var(--chakra-radii-full);
   background: var(--chakra-colors-bg-emphasized);
-  cursor: pointer;
   transition: background-color 0.2s ease;
 }
 
-.detail-switch[aria-checked="true"] { background: var(--chakra-colors-brand-solid); }
-.detail-switch--draining { background: var(--chakra-colors-orange-solid); }
-.detail-switch:disabled { opacity: 0.5; cursor: default; }
-.detail-switch:focus-visible { outline: 2px solid var(--chakra-colors-brand-focus-ring); outline-offset: 2px; }
+.detail-switch:has(input:checked) .detail-switch__control { background: var(--chakra-colors-brand-solid); }
+.detail-switch--draining .detail-switch__control { background: var(--chakra-colors-orange-solid); }
+.detail-switch[data-disabled="true"] { opacity: 0.5; cursor: default; }
 
 .detail-switch__thumb {
   position: absolute;
@@ -226,15 +270,15 @@ a.detail-crumb__naming:hover,
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 20px;
+  height: 20px;
   border-radius: var(--chakra-radii-full);
   background: white;
   color: var(--chakra-colors-orange-solid);
   transition: inset-inline-start 0.2s ease;
 }
 
-.detail-switch[aria-checked="true"] .detail-switch__thumb { inset-inline-start: 18px; }
+.detail-switch:has(input:checked) .detail-switch__thumb { inset-inline-start: 18px; }
 
 /* TriggerDag: outline "Trigger" button; the caret keeps the shared edge single. */
 .detail-trigger { position: relative; display: inline-flex; align-items: stretch; }
@@ -462,28 +506,44 @@ a.detail-crumb__naming:hover,
 .detail-toggle-group {
   display: inline-flex;
   align-items: stretch;
-  padding: 2px;
+  padding: 0;
   border-radius: var(--chakra-radii-md);
   background: var(--chakra-colors-bg);
-  box-shadow: var(--chakra-shadows-xs);
 }
 
 .detail-toggle {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 28px;
-  height: 26px;
-  padding: 0 var(--chakra-spacing-1);
-  border: 0;
-  border-radius: var(--chakra-radii-sm);
+  gap: var(--chakra-spacing-2);
+  box-sizing: border-box;
+  min-width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: 0;
   background: transparent;
-  color: var(--chakra-colors-fg-muted);
+  color: var(--chakra-colors-brand-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-medium);
   cursor: pointer;
 }
 
+.detail-toggle:first-child {
+  border-start-start-radius: var(--chakra-radii-md);
+  border-end-start-radius: var(--chakra-radii-md);
+}
+
+.detail-toggle:last-child {
+  border-start-end-radius: var(--chakra-radii-md);
+  border-end-end-radius: var(--chakra-radii-md);
+}
+
+.detail-toggle + .detail-toggle { margin-inline-start: -1px; }
+
 .detail-toggle:hover:not(:disabled) { background: var(--chakra-colors-bg-subtle); color: var(--chakra-colors-fg); }
-.detail-toggle--active { background: var(--chakra-colors-brand-solid); color: white; }
+.detail-toggle--active { border-color: transparent; background: var(--chakra-colors-brand-solid); color: white; }
 .detail-toggle--active:hover:not(:disabled) { background: var(--chakra-colors-brand-solid); color: white; }
 .detail-toggle:disabled { opacity: 0.45; cursor: default; }
 .detail-toggle:focus-visible { outline: 2px solid var(--chakra-colors-brand-focus-ring); outline-offset: 1px; }
@@ -502,6 +562,31 @@ a.detail-crumb__naming:hover,
 .detail-panel__gantt-row { display: flex; align-items: flex-start; gap: 0; max-width: 100%; min-height: 100%; overflow: clip; }
 .detail-gantt { flex: 1; min-width: 240px; height: 100%; }
 .detail-gantt > .airflow-gantt { height: 100%; }
+
+/* The reference keeps its closed popover mounted, so the hidden run-limit select keeps the
+ * Chakra select root's computed box (display flex, 100% width). */
+.detail-popover [data-testid="display-dag-run-options"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-1\.5);
+  width: 100%;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border-width: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-normal);
+  line-height: 20px;
+}
+
+/* The author display rule would otherwise beat the UA `[hidden]` rule and leak the closed
+ * popover's text (the select options) into the page. */
+.detail-popover[hidden] {
+  display: none;
+}
 
 .detail-popover {
   position: absolute;

@@ -161,18 +161,18 @@ fn ShellFixture() -> Element {
 #[test]
 fn the_shell_renders_the_header_breadcrumb_tabs_and_split() {
     let html = render();
-    assert!(html.contains(r#"data-testid="details-layout""#), "{html}");
+    assert!(html.contains(r#"data-testid="main-panel""#), "{html}");
     assert!(html.contains(r#"data-testid="dag-breadcrumb""#));
     assert!(html.contains("Canary"));
     assert!(html.contains("scheduled__2026-01-02"));
     assert_eq!(html.matches(r#"aria-current="page""#).count(), 1);
     assert!(html.contains("data-testid=\"toggle-pause\""));
     assert!(html.contains("data-testid=\"trigger-dag-button\""));
-    assert!(html.contains("data-testid=\"detail-split-handle\""));
+    assert!(html.contains("class=\"detail-split__handle\""));
     assert!(html.contains("fixture header"));
     assert!(html.contains("fixture panel"));
     assert!(html.contains("fixture outlet"));
-    assert!(html.contains("data-testid=\"detail-progress\""));
+    assert!(html.contains("class=\"detail-progress\""));
     assert!(html.contains("visibility:visible"));
     assert!(html.contains("/static/rust-ui/plugin.svg"));
     assert!(html.contains("data-testid=\"switch-dag\""));
