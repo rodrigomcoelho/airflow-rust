@@ -250,12 +250,12 @@
 }
 
 .ti-table tbody tr:nth-of-type(odd) td {
-  background: var(--chakra-colors-bg-subtle);
+  background: var(--chakra-colors-bg-muted);
 }
 
 /* The reference label column settles around 21.4% of the table width. */
 .ti-table:not(.ti-table--nested) > tbody > tr > td:first-child {
-  width: 20.6%;
+  width: 20.66%;
 }
 
 .ti-table--nested > tbody > tr > td:first-child {
@@ -275,7 +275,7 @@
 }
 
 .ti-table--nested {
-  width: calc(100% + 4px);
+  width: 100%;
   border-collapse: collapse;
 }
 
