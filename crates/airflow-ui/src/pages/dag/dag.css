@@ -137,8 +137,9 @@
 }
 
 /* `Schedule.tsx` is an inline Text: the icon and summary flow on one line with a space. */
+/* `Schedule.tsx` renders a Chakra Text (block `p`) with the calendar icon inline. */
 .dag-header-stat__schedule {
-  display: inline;
+  margin: 0;
 }
 
 .dag-header-stat__run {
