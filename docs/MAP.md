@@ -148,7 +148,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-06 | `/dags/:dagId` (Overview) | RT-05, FND-10, FND-15 | L | **partial** (time range, failed-task/failed-run trend buttons, run duration + slowest-task charts, created asset events; `DagDeadlines` and `FailedLogs` stand in as named omissions; SSR + tests) |
 | RT-07 | `/dags/:dagId/tasks` | RT-05, FND-06, FND-07 | M | **partial** (task table with the reference columns + URL-backed search/operator/trigger-rule/retries/mapped filters; SSR + filter tests) |
 | RT-08 | `/dags/:dagId/calendar` | RT-05 | XL | open |
-| RT-09 | `/dags/:dagId/backfills`, `.../backfills/:backfillId` | RT-05, FND-06, FND-07 | M | open |
+| RT-09 | `/dags/:dagId/backfills`, `.../backfills/:backfillId` | RT-05, FND-06, FND-07 | M | **partial** (`airflow-ui::pages::dag::backfills`: reference columns, URL-backed filters/paging, pause/unpause/cancel row actions, the slot modal, the header in-progress badge and the trigger dialog's backfill mode/create form; native reads/writes in `airflow-api-core`; `:param` ownership of the two shapes, so the sibling tabs keep the React fallback; SSR + tests; parity routes added, gate pending) |
 | RT-10 | `/dags/:dagId/code`, `/dags/:dagId/versions` | RT-05, FND-14 | L | open |
 | RT-11 | `/dags/:dagId/details` | RT-05, FND-08 | S | **partial** (details table with the reference rows/testids; JSON fields render expanded with a copy button; SSR + tests) |
 | RT-12 | `/dags/:dagId/runs/:runId` + `details`, `asset_events`, `callbacks` | FND-09, FND-06, FND-08 | L | open |
