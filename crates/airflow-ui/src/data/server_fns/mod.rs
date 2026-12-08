@@ -21,6 +21,7 @@ pub(crate) mod connections;
 pub(crate) mod dag;
 pub(crate) mod pools;
 pub(crate) mod required_actions;
+pub(crate) mod run;
 pub(crate) mod shell;
 pub(crate) mod variables;
 
@@ -42,6 +43,11 @@ pub use dag::{
 };
 pub use pools::{PoolBody, PoolUpdate, create_pool, delete_pool, pools, update_pool};
 pub use required_actions::{required_actions, respond_required_action};
+pub use run::{
+    CallbackLogs, DagRunStats, DurationStats, callback_logs, callback_logs_key, dag_run_stats,
+    dag_run_stats_key, upstream_asset_events, upstream_asset_events_key,
+};
+pub use run::{dag_run as dag_run_detail, dag_run_key as dag_run_detail_key};
 pub use shell::{GenerateTokenResponse, config, generate_token, shell};
 pub use variables::{
     BulkOnExistence, BulkOnNonExistence, VariableBody, VariableBulkAction, VariableBulkBody,

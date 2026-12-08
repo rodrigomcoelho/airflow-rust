@@ -151,7 +151,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-09 | `/dags/:dagId/backfills`, `.../backfills/:backfillId` | RT-05, FND-06, FND-07 | M | open |
 | RT-10 | `/dags/:dagId/code`, `/dags/:dagId/versions` | RT-05, FND-14 | L | open |
 | RT-11 | `/dags/:dagId/details` | RT-05, FND-08 | S | **partial** (details table with the reference rows/testids; JSON fields render expanded with a copy button; SSR + tests) |
-| RT-12 | `/dags/:dagId/runs/:runId` + `details`, `asset_events`, `callbacks` | FND-09, FND-06, FND-08 | L | open |
+| RT-12 | `/dags/:dagId/runs/:runId` + `details`, `asset_events`, `callbacks` | FND-09, FND-06, FND-08 | L | **partial** (`airflow-ui::pages::run`: detail shell + run header (state/run type/dates/duration/versions/conf + clear/mark/delete + note), Details table with duration stats, upstream asset events, deadline callbacks with per-callback logs; `:param` ownership in `route_ownership` hands only these four shapes to Dioxus, so the unported `events`/`code`/`required_actions`/plugin tabs keep falling back to React; `harness/ui-parity` RT-12 routes listed) |
 | RT-13 | `/dags/:dagId/runs/:runId/tasks/:taskId` (shell/header) | FND-09, FND-08, FND-18 | M | open |
 | RT-14 | `.../tasks/:taskId/logs` | RT-13, FND-13 | XL | open |
 | RT-15 | `.../tasks/:taskId/details` | RT-13, FND-08 | M | open |
