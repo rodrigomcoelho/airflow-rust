@@ -1102,17 +1102,15 @@ fn TaskCell(
                     id: "grid-tip-{run_id}-{task_id}",
                     open: hovered_run && hovered_task,
                     content: tooltip,
-                    // The reference puts the 2.5 px stack padding on the frame *outside* the link,
-                    // so the link measures the 13 px badge (a group) or the 14 px badge (a task).
-                    span {
-                        class: "airflow-grid__badge-frame",
-                        class: if stacked { "airflow-grid__badge-frame--stacked" },
-                        a {
-                            class: "airflow-grid__cell-link",
-                            href: "{href}",
-                            id: grid_cell_id(&run_id, &task_id),
-                            "data-testid": "grid-{run_id}-{task_id}",
-                            onclick: click,
+                    a {
+                        class: "airflow-grid__cell-link",
+                        href: "{href}",
+                        id: grid_cell_id(&run_id, &task_id),
+                        "data-testid": "grid-{run_id}-{task_id}",
+                        onclick: click,
+                        span {
+                            class: "airflow-grid__badge-frame",
+                            class: if stacked { "airflow-grid__badge-frame--stacked" },
                             div {
                                 class: "airflow-grid__badge",
                                 "data-testid": "task-state-badge",

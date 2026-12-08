@@ -113,18 +113,16 @@ pub(crate) fn DagHeader(
                 }
                 div { class: "dag-header-card__actions",
                     if let Some(doc_md) = doc_md.clone() {
-                        // `DisplayMarkdownButton` wraps the IconButton in a plain div, so the
-                        // button keeps its `inline-flex` display inside the action row.
-                        div {
-                            button {
-                                r#type: "button",
-                                class: "dag-header-card__icon-button",
-                                "data-testid": "markdown-button",
-                                title: docs_button.clone(),
-                                aria_label: docs_button.clone(),
-                                onclick: move |_| docs_open.set(true),
-                                {book_icon()}
-                            }
+                        span { class: "dag-header-card__icon-wrap",
+                        button {
+                            r#type: "button",
+                            class: "dag-header-card__icon-button",
+                            "data-testid": "markdown-button",
+                            title: docs_button.clone(),
+                            aria_label: docs_button.clone(),
+                            onclick: move |_| docs_open.set(true),
+                            {book_icon()}
+                        }
                         }
                         Dialog {
                             open: docs_open(),
