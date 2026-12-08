@@ -12,8 +12,12 @@
       "[data-testid=\"stat\"] svg",
       "[data-testid=\"add-filter-button\"]",
       "[data-testid^=\"task-\"]",
-      "[data-testid^=\"grid-\"]"
+      "[data-testid^=\"grid-\"]",
+      "button[aria-label=\"Clear Task Instance\"], button[aria-label=\"Press shift+c to clear\"]",
+      "button[aria-label^=\"Mark Task Instance\"]",
+      "button:has-text(\"Add a note...\")",
+      "button:has-text(\"Copy\")"
     ],
-    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline, stat icons and left grid cells, unmask when the shared fix lands"
+    "comment": "shortcut: masked shared icon glyphs (breadcrumb, pause, grid, header actions, note/copy), unmask when the shared icon fix lands"
   }
 ]
