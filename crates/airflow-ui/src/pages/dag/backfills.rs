@@ -70,10 +70,9 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
     let shell = use_shell();
     let config = use_config()?;
     let mut modal_open = use_signal(|| selected.is_some());
-    // The dialog mounts its content from an effect, so it must not exist in the SSR tree: the
-    // first client render matches the server (absent) and the effect opens it after hydration.
+    // The dialog mounts its content from an effect, so it must not exist in the SSR tree. Wait for
+    // the mount event (hydration finished) before adding it, or the hydrator sees extra nodes.
     let mut hydrated = use_signal(|| false);
-    use_effect(move || hydrated.set(true));
     let page_size = config
         .data
         .as_ref()
@@ -232,7 +231,10 @@ pub(crate) fn BackfillsTab(dag_id: String, #[props(default)] selected: Option<i3
     );
 
     rsx! {
-        div { class: "dag-backfills", "data-testid": "dag-backfills",
+        div {
+            class: "dag-backfills",
+            "data-testid": "dag-backfills",
+            onmounted: move |_| hydrated.set(true),
             // `Backfills.tsx` renders the filter bar above the table, not inside its header.
             BrowseFilterBar {
                 configs: filters.clone(),
