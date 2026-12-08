@@ -146,7 +146,7 @@ pub(crate) fn DagHeader(
                     Stat {
                         label: shell.t("common", "dagDetails.schedule"),
                         value: rsx! {
-                            span { class: "dag-header-stat__schedule", title: timetable_description.clone(),
+                            p { class: "dag-header-stat__schedule", title: timetable_description.clone(),
                                 {calendar_icon()}
                                 // The reference has a literal space between the icon and the summary.
                                 " {summary}"
