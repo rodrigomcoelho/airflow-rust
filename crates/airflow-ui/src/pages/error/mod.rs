@@ -16,9 +16,14 @@ use crate::Route;
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
 pub(crate) const OWNED_ROUTES: &[&str] = &[];
 
+const ERROR_CSS: &str = include_str!("error.css");
+
 pub(crate) fn page(route: &Route) -> Option<Element> {
     match route {
-        Route::ErrorPage { .. } => Some(rsx! { ErrorPage {} }),
+        Route::ErrorPage { .. } => Some(rsx! {
+            style { dangerous_inner_html: ERROR_CSS }
+            ErrorPage {}
+        }),
         _ => None,
     }
 }
