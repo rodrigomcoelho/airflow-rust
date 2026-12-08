@@ -2,16 +2,15 @@
 //!
 //! Ports `pages/Connections/{AddConnectionButton,EditConnectionButton,DuplicateConnectionButton,
 //! DeleteConnectionButton,DeleteConnectionsButton,TestConnectionButton,ConnectionForm}.tsx` of
-//! Apache Airflow 3.4.0. The standard fields come from the hook metadata and the dynamic fields
-//! are the kit's `FlexibleForm` over `extra_fields`; the JSON accordion is a textarea with
-//! validation (ADR-111).
+//! Apache Airflow 3.4.0. The standard fields come from the hook metadata; the dynamic fields and
+//! the `extra` JSON accordion are the kit's `ConfigForm` over `extra_fields` (editable JSON is a
+//! textarea with validation, ADR-111).
 
 use airflow_ui_api::dto::admin::{ConnectionResponse, ConnectionTestResponse};
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::forms::{
-    ConnectionField, ConnectionStandardFields, ConnectionStandardValues, ConnectionTypeMeta,
-    ConnectionTypes, FlexibleForm, FormLabels, FormState, ParamSpec, ParamsSpec,
-    StandardFieldChange, StandardFieldSpec,
+    ConfigForm, ConnectionField, ConnectionStandardFields, ConnectionStandardValues,
+    ConnectionTypes, FormLabels, FormState, ParamsSpec, StandardFieldChange, StandardFieldSpec,
 };
 use airflow_ui_kit::{
     ApiError, Button, ButtonSize, ButtonVariant, Dialog, ErrorAlert, Palette, Toast, ToastKind,
@@ -240,37 +239,11 @@ fn pretty_extra(extra: &str) -> String {
         .unwrap_or_else(|| extra.to_string())
 }
 
-/// `useParamStore.setConf`: the type's schema keeps its order, the stored values win, and extra
-/// keys outside the schema are appended with a placeholder schema.
-fn params_for(meta: &ConnectionTypeMeta, extra: &Value) -> ParamsSpec {
-    let mut params = ParamsSpec::new();
-    for (name, param) in meta.extra_fields.iter() {
-        let mut param = param.clone();
-        if let Some(value) = extra.get(name) {
-            param.value = value.clone();
-        }
-        params.insert(name.to_string(), param);
-    }
-    if let Value::Object(map) = extra {
-        for (name, value) in map {
-            if params.get(name).is_none() {
-                params.insert(
-                    name.clone(),
-                    ParamSpec {
-                        description: None,
-                        schema: Default::default(),
-                        value: value.clone(),
-                    },
-                );
-            }
-        }
-    }
-    params
-}
-
+/// `useParamStore.setConf` over the type's `extra_fields`: the schema keeps its order, the stored
+/// values win, and extra keys outside the schema are appended with a placeholder schema.
 fn fields_for(types: &ConnectionTypes, conn_type: &str, extra: &Value) -> FormState {
     match types.get(conn_type) {
-        Some(meta) => FormState::from_params(&params_for(meta, extra)),
+        Some(meta) => FormState::from_params(&meta.extra_fields.with_values(extra)),
         None => FormState::from_params(&ParamsSpec::new()),
     }
 }
@@ -937,7 +910,7 @@ fn ConnectionForm(
             .set(serde_json::to_string_pretty(&values_json).unwrap_or_else(|_| "{}".to_string()));
         fields.set(next);
     };
-    let mut on_extra_input = move |text: String| {
+    let on_extra_input = move |text: String| {
         extra_text.set(text);
     };
     let mut fields_for_blur = fields;
@@ -1031,29 +1004,18 @@ fn ConnectionForm(
                         labels,
                         on_change: on_standard_change,
                     }
-                    FlexibleForm {
+                    ConfigForm {
                         fields: fields_state.fields().to_vec(),
                         default_section,
                         sub_header: is_edit.then(|| helper_redacted.clone()),
                         labels: form_labels(&shell),
+                        conf: extra_text(),
+                        conf_error: extra_error(),
+                        conf_helper: is_edit.then(|| helper_redacted.clone()),
+                        conf_label: extra_json,
                         on_input: on_field_input,
-                    }
-                    details { class: "connections-json",
-                        summary { class: "connections-json-trigger", "{extra_json}" }
-                        textarea {
-                            class: "airflow-textarea airflow-json-editor",
-                            rows: 10,
-                            value: extra_text(),
-                            aria_invalid: extra_error().is_some(),
-                            oninput: move |event| on_extra_input(event.value()),
-                            onblur: validate_extra,
-                        }
-                        if let Some(error) = extra_error() {
-                            div { class: "airflow-field-error", role: "alert", "{error}" }
-                        }
-                        if is_edit {
-                            div { class: "airflow-field-helper", "{helper_redacted}" }
-                        }
+                        on_conf_input: on_extra_input,
+                        on_conf_blur: validate_extra,
                     }
                 }
             }
@@ -1293,7 +1255,9 @@ mod tests {
             serde_json::from_value(wire).unwrap();
         let types = ConnectionTypes::from_hook_meta(items);
         let meta = types.get("http").unwrap();
-        let params = params_for(meta, &serde_json::json!({"timeout": 5, "custom": "x"}));
+        let params = meta
+            .extra_fields
+            .with_values(&serde_json::json!({"timeout": 5, "custom": "x"}));
         assert_eq!(params.get("timeout").unwrap().value, serde_json::json!(5));
         assert_eq!(params.get("custom").unwrap().value, serde_json::json!("x"));
     }
