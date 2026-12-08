@@ -113,6 +113,7 @@ pub(crate) fn DagHeader(
                 }
                 div { class: "dag-header-card__actions",
                     if let Some(doc_md) = doc_md.clone() {
+                        span { class: "dag-header-card__icon-wrap",
                         button {
                             r#type: "button",
                             class: "dag-header-card__icon-button",
@@ -121,6 +122,7 @@ pub(crate) fn DagHeader(
                             aria_label: docs_button.clone(),
                             onclick: move |_| docs_open.set(true),
                             {book_icon()}
+                        }
                         }
                         Dialog {
                             open: docs_open(),
