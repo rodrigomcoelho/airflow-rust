@@ -24,6 +24,7 @@ pub(crate) mod required_actions;
 pub(crate) mod run;
 pub(crate) mod shell;
 pub(crate) mod task_instance;
+pub(crate) mod task_pages;
 pub(crate) mod variables;
 
 pub use assets::{assets, create_asset_event, materialize_asset};
@@ -56,6 +57,10 @@ pub use task_instance::{
     TaskTry, TaskTryCollection, dependencies_key, hitl_key, links_key, task_instance,
     task_instance_dependencies, task_instance_hitl, task_instance_key, task_instance_links,
     task_instance_tries, task_instance_try, tries_key, try_key,
+};
+pub use task_pages::{
+    TASK_HITL, TASK_INSTANCES, task_hitl, task_hitl_key, task_instances as task_instances_scoped,
+    task_instances_key as task_instances_scoped_key,
 };
 pub use variables::{
     BulkOnExistence, BulkOnNonExistence, VariableBody, VariableBulkAction, VariableBulkBody,

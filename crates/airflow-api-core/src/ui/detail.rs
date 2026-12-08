@@ -263,11 +263,11 @@ pub async fn dag_tasks(dag_id: &str) -> Result<String, ApiError> {
 /// The Overview reads every run's task instances through the wildcard run id (`~`), exactly like
 /// the generated `useTaskInstanceServiceGetTaskInstances({ dagRunId: "~" })` call.
 pub async fn dag_task_instances(dag_id: &str, query: &str) -> Result<String, ApiError> {
-    let params = airflow_dags::parse_ti_list_params(query).map_err(list_error)?;
-    airflow_dags::task_instances_for(dag_id, "~", &params)
+    // The scoped reader also expands `task_group_id`, which the task and group pages filter by.
+    airflow_dags::task_instances::task_instances_scoped(dag_id, "~", query)
         .await
         .map(|collection| collection.to_json())
-        .map_err(ApiError::Internal)
+        .map_err(ApiError::from)
 }
 
 /// `GET /api/v2/assets/events` (`routes/public/assets.py:293`).

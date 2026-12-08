@@ -55,6 +55,7 @@ pub(crate) const APPLIED_KEYS: &[&str] = &[
     "order_by",
     "state",
     "task_id",
+    "task_group_id",
     "map_index",
     "run_after_gte",
     "run_after_gt",
@@ -760,6 +761,51 @@ pub async fn task_instance(
     row_to_ti(pool, &row).await.map(Some)
 }
 
+/// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances` with the UI's full filter set.
+///
+/// The route path carries the run, and `task_group_id` expands to the group's member tasks the
+/// way `QueryTaskInstanceTaskGroupFilter.to_orm` does: the DAG's latest serialized tree decides
+/// membership, and an unknown group is the reference's 404.
+pub async fn task_instances_scoped(
+    dag_id: &str,
+    run_id: &str,
+    query: &str,
+) -> Result<TaskInstanceCollection, ApiError> {
+    let mut params =
+        parse_ti_list_params(query).map_err(|error| ApiError::BadRequest(error.body()))?;
+    let group_id = params
+        .list
+        .filters
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "task_group_id")
+        .map(|(_, value)| value.clone())
+        .filter(|value| !value.is_empty());
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
+    if let Some(group_id) = group_id {
+        let Some(serialized) = crate::task_instance_patch::latest_dag(pool, dag_id)
+            .await
+            .map_err(|error| ApiError::Internal(error.to_string()))?
+        else {
+            return Err(ApiError::NotFound(format!("Dag {dag_id} not found")));
+        };
+        let Some(task_ids) = crate::task_instance_patch::group_task_ids(&serialized, &group_id)
+        else {
+            return Err(ApiError::NotFound(format!(
+                "Task group {group_id} not found"
+            )));
+        };
+        params
+            .clauses
+            .push(clause("ti.task_id = any(?)", vec![Bind::Texts(task_ids)]));
+    }
+    task_instances(pool, dag_id, run_id, &params)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))
+}
+
 pub async fn task_instances_for(
     dag_id: &str,
     run_id: &str,
@@ -932,7 +978,9 @@ mod tests {
             ("queue", "default"),
             ("executor", "LocalExecutor"),
         ];
-        assert_eq!(samples.len(), APPLIED_KEYS.len() - 3);
+        // `limit`/`offset`/`order_by` are the list options; `task_group_id` is expanded by the
+        // scoped reader before the query, not by `filter_clauses`.
+        assert_eq!(samples.len(), APPLIED_KEYS.len() - 4);
         for (key, value) in samples {
             let params = parse_ti_list_params(&format!("{key}={value}")).expect("valid");
             assert_eq!(
@@ -944,10 +992,20 @@ mod tests {
     }
 
     #[test]
+    fn the_group_filter_is_kept_for_the_scoped_reader() {
+        let params = parse_ti_list_params("task_group_id=group_a").expect("accepted");
+        assert_eq!(
+            params.list.filters,
+            [("task_group_id".to_string(), "group_a".to_string())]
+        );
+        // The expansion happens in `task_instances_scoped`, so the plain parser adds no clause.
+        assert!(params.clauses.is_empty());
+    }
+
+    #[test]
     fn filters_the_native_list_does_not_apply_are_unsupported() {
         for key in [
             "task_display_name_pattern",
-            "task_group_id",
             "try_number",
             "operator",
             "version_number",
