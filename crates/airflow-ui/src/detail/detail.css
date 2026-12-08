@@ -582,6 +582,12 @@ a.detail-crumb__naming:hover,
   line-height: 20px;
 }
 
+/* The author display rule would otherwise beat the UA `[hidden]` rule and leak the closed
+ * popover's text (the select options) into the page. */
+.detail-popover[hidden] {
+  display: none;
+}
+
 .detail-popover {
   position: absolute;
   top: calc(100% - var(--chakra-spacing-1));
