@@ -21,20 +21,26 @@
   opacity: 0.5;
 }
 
-/* The current crumb's wedge starts 2 px earlier in the reference. */
-.tp-page .detail-crumb--last span.detail-crumb__naming {
-  padding-inline-start: 20px;
+/* The current crumb keeps the reference's `gap=1.5` next to its (hidden) state badge. */
+.tp-page .detail-crumb--last span.detail-crumb__naming .detail-crumb__value-row {
+  gap: 6px;
 }
 
-/* The hidden pending badge keeps the reference's solid-badge text colour. */
+/* The hidden pending badge keeps the reference's solid-badge text colour and centring. */
 .tp-page .detail-crumb__value-row .airflow-state-badge {
   color: var(--chakra-colors-white);
+  position: relative;
+  top: -1px;
+}
+
+/* The right-hand group of toolbar toggles ends 8 px later in the reference. */
+.tp-page .detail-panel__right .detail-toggle-group {
+  margin-inline-end: 8px;
 }
 
 /* The grid's task-group link is a block row in the reference, not an inline label. */
 .tp-page a[data-group-id] {
-  display: flex;
-  align-items: center;
+  display: block;
   height: 21px;
 }
 
