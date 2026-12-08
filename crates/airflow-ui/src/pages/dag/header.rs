@@ -126,7 +126,6 @@ pub(crate) fn DagHeader(
                                 {book_icon()}
                             }
                         }
-                        }
                         Dialog {
                             open: docs_open(),
                             title: docs_title.clone(),
