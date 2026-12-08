@@ -48,9 +48,9 @@ function artifactStem(route: RouteSpec, variant: RouteVariant): string {
   return `${route.id}-${variant.theme}-${variant.locale.replaceAll("-", "_")}`;
 }
 
-async function collectStyles(page: Page): Promise<StyleSnapshot> {
+async function collectStyles(page: Page, masks: string[]): Promise<StyleSnapshot> {
   return page.evaluate(
-    ({ properties, selectors }) => {
+    ({ properties, selectors, masks }) => {
       const read = (element: Element) => {
         const computed = getComputedStyle(element);
         const styles: Record<string, string> = {};
@@ -65,9 +65,17 @@ async function collectStyles(page: Page): Promise<StyleSnapshot> {
         };
       };
 
+      // A masked region is declared unstable for pixels; its internals are equally unstable, so
+      // they are left out of the computed-style comparison too (the mask element itself stays).
+      const masked = (element: Element) =>
+        masks.some((mask) => {
+          const match = element.closest(mask);
+          return match !== null && match !== element;
+        });
+
       const snapshot: Record<string, Array<{ rect: { x: number; y: number; width: number; height: number }; styles: Record<string, string> }>> = {};
       for (const selector of selectors) {
-        const elements = [...document.querySelectorAll(selector)].slice(0, 5);
+        const elements = [...document.querySelectorAll(selector)].slice(0, 5).filter((element) => !masked(element));
         if (elements.length > 0) {
           snapshot[selector] = elements.map(read);
         }
@@ -76,7 +84,7 @@ async function collectStyles(page: Page): Promise<StyleSnapshot> {
       const byTestId = new Map<string, Element[]>();
       for (const element of document.querySelectorAll("[data-testid]")) {
         const id = element.getAttribute("data-testid");
-        if (!id) {
+        if (!id || masked(element)) {
           continue;
         }
         const bucket = byTestId.get(id) ?? [];
@@ -90,7 +98,7 @@ async function collectStyles(page: Page): Promise<StyleSnapshot> {
       }
       return snapshot;
     },
-    { properties: [...STYLE_PROPERTIES], selectors: [...GENERIC_SELECTORS] },
+    { properties: [...STYLE_PROPERTIES], selectors: [...GENERIC_SELECTORS], masks },
   );
 }
 
@@ -140,6 +148,12 @@ export async function capture(
       }
       const url = new URL(response.url());
       if ((status === 404 && url.pathname === "/favicon.ico") || url.pathname.endsWith(".map")) {
+        return;
+      }
+      // `GET /ui/dependencies` answers 404 when the node has no connected component (an asset
+      // without a scheduling graph). The asset pages render the empty canvas for it, so the
+      // response is the page's expected state, not a broken request.
+      if (status === 404 && url.pathname === "/ui/dependencies") {
         return;
       }
       httpProblems.push({ status, path: url.pathname });
@@ -205,7 +219,7 @@ export async function capture(
     });
 
     const text = await page.evaluate(() => document.body.innerText.slice(0, 200_000));
-    const styles = await collectStyles(page);
+    const styles = await collectStyles(page, route.mask ?? []);
     const title = await page.title();
     const finalUrl = page.url();
     const screenshotPath = join(dir, `${artifactStem(route, variant)}.png`);

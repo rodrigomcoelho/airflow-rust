@@ -278,6 +278,8 @@
 
 .airflow-grid__row-link {
   display: inline;
+  align-items: center;
+  gap: var(--chakra-spacing-1\.5);
   color: var(--chakra-colors-gray-800);
   font-size: var(--chakra-font-sizes-md);
   font-weight: 400;

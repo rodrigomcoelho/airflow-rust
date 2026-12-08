@@ -13,6 +13,7 @@
 //! functions and body types here. The facade keeps `crate::data::server_fns::<fn>` call sites
 //! unchanged, so a new unit never edits another unit's registrations.
 
+pub(crate) mod asset;
 pub(crate) mod assets;
 pub(crate) mod browse;
 pub(crate) mod bundles;
