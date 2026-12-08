@@ -14,6 +14,7 @@
 //! unchanged, so a new unit never edits another unit's registrations.
 
 pub(crate) mod assets;
+pub(crate) mod backfills;
 pub(crate) mod browse;
 pub(crate) mod common;
 pub(crate) mod connections;
@@ -23,6 +24,10 @@ pub(crate) mod shell;
 pub(crate) mod variables;
 
 pub use assets::{assets, create_asset_event, materialize_asset};
+pub use backfills::{
+    backfill, backfill_dag_runs, backfills, cancel_backfill, create_backfill, dry_run_backfill,
+    pause_backfill, unpause_backfill,
+};
 pub use browse::{deadlines, event_logs};
 #[cfg(feature = "server")]
 pub(crate) use common::{api_error, internal_error};

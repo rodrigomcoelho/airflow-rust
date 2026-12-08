@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod assets;
+pub mod backfills;
 pub mod browse;
 pub mod dags;
 pub mod dashboard;
