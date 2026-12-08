@@ -657,3 +657,10 @@
   font-weight: var(--chakra-font-weights-bold);
   color: var(--chakra-colors-fg-info);
 }
+
+/* Header.tsx passes `bg="bg" variant="outline"` to the three IconButtons: Chakra then paints
+ * the button on the page surface with the palette's muted ring (danger for delete). */
+.dag-header-card__action {
+  background-color: var(--chakra-colors-bg);
+  border-color: var(--cp-muted);
+}
