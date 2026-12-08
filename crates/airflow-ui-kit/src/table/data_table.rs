@@ -281,6 +281,13 @@ pub fn DataTable(
     /// Render the leading row expander column.
     #[props(default)]
     expandable: bool,
+    /// Render the expander as the last column under this header instead of a leading blank one.
+    /// Off by default, so pages that already pair with the reference keep their exact layout.
+    #[props(default)]
+    expander_header: Option<String>,
+    /// The trailing expander cell's `data-testid`, when the reference names the column cell.
+    #[props(default)]
+    expander_test_id: Option<String>,
     /// Rows open on first render; the open set then lives in the component.
     #[props(default)]
     initially_expanded: Vec<String>,
@@ -344,6 +351,8 @@ pub fn DataTable(
         .collect();
     let visible_flat_count =
         visible_columns.len() + usize::from(selectable) + usize::from(expandable);
+    let inline_expander = expandable && expander_header.is_some();
+    let leading_expander = expandable && !inline_expander;
     let render_card = display_mode == TableDisplay::Card
         && (rows.is_empty() || rows.iter().all(|row| row.card.is_some()));
     let render_columns_menu = !render_card
@@ -415,7 +424,7 @@ pub fn DataTable(
             }
         });
     }
-    if expandable {
+    if leading_expander {
         header_cells.push(rsx! {
             th { class: "airflow-table-expand", scope: "col",
                 span { class: "airflow-visually-hidden", "{labels.expand_row}" }
@@ -498,6 +507,12 @@ pub fn DataTable(
             }
         });
     }
+    if inline_expander {
+        let header = expander_header.clone().unwrap_or_default();
+        header_cells.push(rsx! {
+            th { class: "airflow-table-expand airflow-table-expand--inline", scope: "col", "{header}" }
+        });
+    }
 
     let visible_colspan = visible_columns.len() + usize::from(selectable) + usize::from(expandable);
     let mut body_rows: Vec<Element> = Vec::new();
@@ -511,7 +526,7 @@ pub fn DataTable(
                     }
                 });
             }
-            if expandable {
+            if leading_expander {
                 cells.push(rsx! {
                     td { class: "airflow-table-expand",
                         span { class: "airflow-skeleton", "data-testid": "skeleton", style: "height:16px;width:10px" }
@@ -522,6 +537,13 @@ pub fn DataTable(
                 cells.push(rsx! {
                     td { "data-testid": format!("table-cell-{}", column.id),
                         {cell_skeleton(column)}
+                    }
+                });
+            }
+            if inline_expander {
+                cells.push(rsx! {
+                    td { class: "airflow-table-expand airflow-table-expand--inline",
+                        span { class: "airflow-skeleton", "data-testid": "skeleton", style: "height:16px;width:10px" }
                     }
                 });
             }
@@ -559,7 +581,7 @@ pub fn DataTable(
                     }
                 });
             }
-            if expandable {
+            if leading_expander {
                 let row_id = row.id.clone();
                 let aria_label = if is_expanded {
                     labels.collapse_row.clone()
@@ -595,6 +617,33 @@ pub fn DataTable(
                 let content = row.cells.get(*index).cloned().unwrap_or_else(|| rsx! {});
                 cells.push(rsx! {
                     td { "data-testid": format!("table-cell-{}", column.id), {content} }
+                });
+            }
+            if inline_expander {
+                let row_id = row.id.clone();
+                let label = expander_header.clone().unwrap_or_default();
+                cells.push(rsx! {
+                    td { class: "airflow-table-expand airflow-table-expand--inline", "data-testid": expander_test_id.clone(),
+                        button {
+                            r#type: "button",
+                            class: "airflow-button airflow-button--ghost airflow-button--xs",
+                            aria_label: label.clone(),
+                            aria_expanded: if is_expanded { "true" } else { "false" },
+                            onclick: move |_| {
+                                let mut next = (*expanded.read()).clone();
+                                if !next.remove(&row_id) {
+                                    next.insert(row_id.clone());
+                                }
+                                expanded.set(next);
+                            },
+                            {if is_expanded {
+                                fi_chevron_down(Some(14))
+                            } else {
+                                fi_chevron_right(Some(14))
+                            }}
+                            span { "{label}" }
+                        }
+                    }
                 });
             }
             body_rows.push(rsx! {
