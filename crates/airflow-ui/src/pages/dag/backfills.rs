@@ -571,7 +571,7 @@ fn run_cell(row: &BackfillDagRunResponse) -> Element {
         return muted_dash();
     };
     rsx! {
-        a { class: "backfills-link", href: format!("/dags/{}/runs/{run_id}", row.dag_id), "{run_id}" }
+        a { class: "backfills-run-link", href: format!("/dags/{}/runs/{run_id}", row.dag_id), "{run_id}" }
     }
 }
 

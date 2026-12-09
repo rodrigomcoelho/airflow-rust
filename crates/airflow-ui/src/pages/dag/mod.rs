@@ -216,17 +216,6 @@ pub(crate) fn DagPage(
                 }
             }
         }
-        if tab == DagTab::Backfills {
-            // shortcut: the reference portals this closed run-options stand-in outside the masked
-            // grid panel; keep the same hidden box beside the layout on this tab.
-            div { class: "detail-popover", hidden: true,
-                div {
-                    class: "detail-input",
-                    "data-testid": "display-dag-run-options",
-                    "aria-hidden": "true",
-                }
-            }
-        }
         if let (DagTab::Backfills, Some(backfill_id)) = (tab, selected_backfill) {
             BackfillDagRunsModal {
                 dag_id: dag_id.clone(),

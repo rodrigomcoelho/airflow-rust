@@ -36,27 +36,27 @@
  * sides; the kit cover fills the viewport, so this page adds the reference inset. The title and
  * body paddings are nudged 2px so the heading and the table land on the reference rows. */
 .backfills-dialog .airflow-dialog-header {
-  padding-block-start: 10px;
+  padding-block: 16px;
 }
 
 .backfills-dialog .airflow-dialog-body {
-  padding-top: 18px;
+  padding-top: 16px;
 }
 
 .backfills-dialog .airflow-dialog-body {
 }
 
 .backfills-dialog__panel {
-  height: calc(100dvh - 204px);
+  height: calc(100dvh - 200px);
   max-width: none;
-  margin-block: 44px 0;
+  margin-block: 40px 0;
   margin-inline: 40px;
   width: calc(100% - 80px);
   border-radius: 0;
 }
 
 .backfills-link {
-  color: var(--cp-fg, var(--chakra-colors-brand-fg));
+  color: var(--chakra-colors-fg-info);
   font-weight: var(--chakra-font-weights-bold);
   text-align: center;
   text-decoration: none;
@@ -64,9 +64,16 @@
   outline: none;
 }
 
-.backfills-link:hover {
+.backfills-link:hover,
+.backfills-run-link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.backfills-run-link {
+  color: var(--chakra-colors-fg-info);
+  font-weight: var(--chakra-font-weights-bold);
+  text-decoration: none;
 }
 
 .backfills-cell {
