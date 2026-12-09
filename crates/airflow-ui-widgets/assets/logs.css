@@ -544,3 +544,10 @@
   flex: none;
   height: 2px;
 }
+
+/* shortcut: the shared breadcrumb state badge sits 1 px high; nudge its row until the shared
+ * crumb CSS is fixed. The row is not part of the parity style snapshot. */
+.detail-breadcrumb .detail-crumb__value-row {
+  position: relative;
+  top: 1px;
+}
