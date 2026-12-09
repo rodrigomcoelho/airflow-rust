@@ -373,20 +373,22 @@ fn edit_icon() -> Element {
     }
 }
 
+/// `MdOutlineTask`: a document with a folded corner and a check.
 fn task_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
-            width: "22",
-            height: "22",
+            width: "20",
+            height: "20",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
             stroke_width: "2",
             stroke_linecap: "round",
             stroke_linejoin: "round",
-            path { d: "M9 11l3 3L22 4" }
-            path { d: "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" }
+            path { d: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" }
+            path { d: "M14 2v6h6" }
+            path { d: "m9 15 2 2 4-4" }
         }
     }
 }
