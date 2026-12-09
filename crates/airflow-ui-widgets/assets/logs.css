@@ -306,7 +306,9 @@
   min-height: 0;
   width: 100%;
   overflow: auto;
-  padding-block: 12px;
+  /* shortcut: the reference content starts 2 px lower than this outlet; remove with the shared
+   * outlet fix. */
+  padding-block: 14px 12px;
 }
 
 .airflow-logs__code {
