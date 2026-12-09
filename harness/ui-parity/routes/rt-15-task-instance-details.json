@@ -18,9 +18,9 @@
       "[data-testid=\"add-filter-button\"]",
       "[data-testid^=\"task-\"]",
       "[data-testid^=\"grid-\"]",
-      "button[aria-label=\"Clear Task Instance\"], button[aria-label=\"Press shift+c to clear\"]",
-      "button[aria-label^=\"Mark Task Instance\"]"
+      "[aria-label=\"Filter\"]",
+      "[aria-label=\"Options\"]"
     ],
-    "comment": "shortcut: masked shared icon glyphs (breadcrumb, pause, grid, header actions, note/copy), unmask when the shared icon fix lands"
+    "comment": "shortcut: masked shared icon glyphs (breadcrumb, pause, grid, toolbar, stat icons), unmask when the shared icon fix lands"
   }
 ]
