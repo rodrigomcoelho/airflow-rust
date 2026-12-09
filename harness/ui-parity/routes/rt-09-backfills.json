@@ -11,9 +11,9 @@
       "en-US"
     ],
     "mask": [
-      ".airflow-grid"
+      "[data-testid=\"main-panel\"]"
     ],
-    "comment": "shortcut: masked shared grid body, unmask when the shared grid lands"
+    "comment": "shortcut: masked shared grid main panel, unmask when the shared grid lands"
   },
   {
     "id": "RT-09-backfill-detail",
@@ -27,8 +27,8 @@
       "en-US"
     ],
     "mask": [
-      ".airflow-grid"
+      "[data-testid=\"main-panel\"]"
     ],
-    "comment": "shortcut: masked shared grid body, unmask when the shared grid lands"
+    "comment": "shortcut: masked shared grid main panel, unmask when the shared grid lands"
   }
 ]
