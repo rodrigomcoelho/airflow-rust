@@ -12,6 +12,11 @@
   gap: var(--chakra-spacing-3);
 }
 
+/* Header.tsx: the empty note action hugs the card's start edge, not the column width. */
+.ti-header > .airflow-button {
+  align-self: flex-start;
+}
+
 /* NotePreview.tsx: info-tinted row with a single-line markdown preview. */
 .ti-note {
   display: flex;
