@@ -54,8 +54,14 @@
       "div:has(> div > [data-testid=\"dag-details-table\"])",
       "div:has(> a[aria-current=\"page\"])",
       "[data-testid=\"switch-dag\"]",
-      "[data-testid=\"switch-dag-run\"]"
+      "[data-testid=\"switch-dag-run\"]",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"add-filter-button\"]",
+      "[data-testid^=\"task-\"]",
+      "[data-testid^=\"grid-\"]",
+      "[role=\"separator\"]",
+      "button[aria-haspopup=\"dialog\"]"
     ],
-    "comment": "RT-11 details table; shortcut: masked the Dag header card, the shared top breadcrumb/switchers, the tab strip and the details outlet (Monaco JSON fields upstream, a sized pre here) until those shared regions and the FND-17 JSON tree land"
+    "comment": "RT-11 details table; shortcut: masked the Dag header card, the shared breadcrumb, toolbar buttons, grid state icons, tab strip, split handle and details outlet (Monaco JSON fields upstream, a sized pre here) until those shared icon glyphs and the FND-17 JSON tree land"
   }
 ]
