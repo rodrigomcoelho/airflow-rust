@@ -145,6 +145,11 @@
   color: var(--chakra-colors-fg);
 }
 
+/* React's mark-as IconButton holds three glyphs, so it is 52 px wide. */
+.ti-header-card__actions .airflow-button:last-child {
+  width: 52px;
+}
+
 .ti-header-card__actions .airflow-button .airflow-icon {
   width: var(--chakra-sizes-3\.5);
   height: var(--chakra-sizes-3\.5);

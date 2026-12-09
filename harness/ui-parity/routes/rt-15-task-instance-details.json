@@ -9,9 +9,11 @@
       "[data-testid=\"dag-breadcrumb\"]",
       "[data-testid=\"toggle-pause\"]",
       "[aria-current=\"page\"]",
-      "[data-testid=\"main-panel\"] svg",
-      "[data-testid=\"details-panel\"] svg"
+      "[data-testid=\"stat\"] svg",
+      "[data-testid=\"add-filter-button\"]",
+      "[data-testid^=\"task-\"]",
+      "[data-testid^=\"grid-\"]"
     ],
-    "comment": "shortcut: masked shared icon glyphs (crumb, pause, grid and panel icons), unmask when the shared icon fix lands"
+    "comment": "shortcut: masked shared icon glyphs (crumb, pause, tab underline, grid), unmask when the shared icon fix lands"
   }
 ]
