@@ -24,6 +24,23 @@
   font-feature-settings: "cv11";
 }
 
+/* shortcut: the shared toolbar recipe leaves these transparent; the reference uses bg boxes,
+ * belongs in the shared panel styles. */
+.ti-page .detail-panel__right > .detail-toggle {
+  background: var(--chakra-colors-bg);
+}
+
+/* shortcut: the shared collapse chevron is heavier than the reference; belongs in the shell. */
+.ti-page .detail-split__collapse {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.ti-page .detail-split__collapse .airflow-icon {
+  width: 10px;
+  height: 10px;
+  stroke-width: 1.5;
+}
+
 /* shortcut: cv11 belongs in the shared Chakra preflight; page-scope it until the base reset
  * carries the reference glyph variants. */
 .ti-page {
