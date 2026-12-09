@@ -105,7 +105,7 @@ fn LevelCode(level: String) -> Element {
         .map(|palette: Palette| {
             format!(
                 "color: var(--chakra-colors-{}-fg); background: var(--chakra-colors-{}-subtle); \
-                 border-radius: 3px; padding-inline: 2px;",
+                 border-radius: 3px;",
                 palette.as_str(),
                 palette.as_str()
             )
