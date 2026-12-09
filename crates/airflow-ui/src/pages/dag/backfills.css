@@ -47,7 +47,7 @@
 }
 
 .backfills-dialog__panel {
-  height: auto;
+  height: calc(100dvh - 204px);
   max-width: none;
   margin-block: 44px 0;
   margin-inline: 40px;
