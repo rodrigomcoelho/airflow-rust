@@ -1339,7 +1339,7 @@ fn RunTypeLegend() -> Element {
                 }
             },
             div { class: "detail-legend", "aria-label": shell.t("dag", "grid.runTypeLegend"),
-                {info_icon(14)}
+                {info_icon(16)}
             }
         }
     }
