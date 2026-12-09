@@ -45,12 +45,6 @@
   stroke-width: 2;
 }
 
-/* shortcut: tabular figures belong in the shared table/breadcrumb recipes. */
-.ti-page .ti-table,
-.ti-page .detail-crumb__value-row {
-  font-variant-numeric: tabular-nums;
-}
-
 /* shortcut: cv11 belongs in the shared Chakra preflight; page-scope it until the base reset
  * carries the reference glyph variants. */
 .ti-page {

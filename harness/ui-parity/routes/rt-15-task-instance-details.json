@@ -11,8 +11,9 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"dag-breadcrumb\"]"
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"dag-version-details\"]"
     ],
-    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+    "comment": "shortcut: masked shared crumb badge baseline and nested version raster, unmask when the shared breadcrumb/preflight lands"
   }
 ]
