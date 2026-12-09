@@ -283,7 +283,7 @@
 
 /* The reference label column is 22.6% of the table; long labels wrap there. */
 .dag-details-table > tbody > tr > td:first-child {
-  width: 22.5527%;
+  width: 22.28%;
   white-space: normal;
 }
 
@@ -293,12 +293,12 @@
 }
 
 .dag-details-table tr[data-testid="file-location-row"] td {
-  padding-block: 8.5px;
+  padding-block: 7.8px;
 }
 
 .dag-details-label-text {
   display: inline-block;
-  max-width: 218px;
+  max-width: 200px;
 }
 
 .dag-details-id {
