@@ -279,7 +279,7 @@ pub fn LogSearchInput(
     };
     rsx! {
         div { class: "airflow-logs__search",
-            span { class: "airflow-logs__search-icon", {icons::search(14)} }
+            span { class: "airflow-logs__search-icon", {icons::search(12)} }
             input {
                 r#type: "text",
                 class: "airflow-logs__search-input",
