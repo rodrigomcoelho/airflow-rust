@@ -733,7 +733,7 @@ fn backfill_icon() -> Element {
             view_box: "0 0 24 24",
             fill: "currentColor",
             "aria-hidden": "true",
-            path { d: "M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" }
+            path { d: "M8 7V11L2 6L8 1V5H13C17.4183 5 21 8.58172 21 13C21 17.4183 17.4183 21 13 21H4V19H13C16.3137 19 19 16.3137 19 13C19 9.68629 16.3137 7 13 7H8Z" }
         }
     }
 }

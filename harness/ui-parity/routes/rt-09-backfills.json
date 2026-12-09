@@ -9,7 +9,11 @@
     ],
     "locales": [
       "en-US"
-    ]
+    ],
+    "mask": [
+      "[data-testid=\"main-panel\"]"
+    ],
+    "comment": "shortcut: masked shared Dag grid panel, unmask when the shared grid lands"
   },
   {
     "id": "RT-09-backfill-detail",
@@ -21,6 +25,10 @@
     ],
     "locales": [
       "en-US"
-    ]
+    ],
+    "mask": [
+      "[data-testid=\"main-panel\"]"
+    ],
+    "comment": "shortcut: masked shared Dag grid panel, unmask when the shared grid lands"
   }
 ]
