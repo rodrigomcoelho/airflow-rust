@@ -1,8 +1,8 @@
-//! RT-13/RT-15/RT-19: the task-instance page family.
+//! RT-13/RT-15: the task-instance page family.
 //!
 //! Ports `pages/TaskInstance/{TaskInstance,Header,Details}.tsx` (Apache Airflow 3.4.0): the
-//! `DetailsLayout` shell with the task-instance header card and the tab strip (RT-13), the
-//! Details tab (RT-15), and the mapped-index shape with its Mapped Task Instances tab (RT-19).
+//! `DetailsLayout` shell with the task-instance header card and the tab strip (RT-13), plus the
+//! Details tab (RT-15).
 //!
 //! The other tabs of the family (`logs` RT-14, `xcom` RT-16, `task-state-store` RT-17,
 //! `rendered_templates`/`asset_events`/`required_actions` RT-18, `events`, `code`,
@@ -10,16 +10,21 @@
 //! unported tab still falls back on a full page load. The tab strip uses native anchors for the
 //! same reason, exactly like the Dag shell.
 //!
+//! RT-14 adds the Logs tab: the index route renders it (the reference default tab), and the
+//! explicit `/logs` shape is owned too so a user whose default tab is another one can still reach
+//! it.
+//!
 //! Named stand-ins, owned by later units:
-//! - the default route renders the shell and header; its Logs content arrives with RT-14;
 //! - `?try_number` is read and written here but the URL contract (FND-19) still owns the full
 //!   query-key set, and `region_id`/`region_index` (loop coordinates) are not modelled;
-//! - the mapped tab's count comes from the run's `ti_summaries`; the aggregate `/mapped` page and
-//!   its map-index switcher stay on React until a unit owns them;
+//! - the mapped tab's count comes from the run's `ti_summaries`, its switcher options from
+//!   `listMapped`; the aggregate `/mapped` page stays on React until a unit owns it;
+//! - the log display toggles are not persisted in `localStorage` yet (FND-19 owns the write side);
 //! - loop iterations, team and plugin actions are not surfaced (no native capability yet).
 
 mod details;
 mod header;
+mod logs;
 
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -37,15 +42,17 @@ use crate::shell::use_shell;
 
 use details::TaskInstanceDetailsTab;
 use header::TaskInstanceHeader;
+use logs::TaskInstanceLogsTab;
 
 const TASK_INSTANCE_CSS: &str = include_str!("task_instance.css");
 
-/// The shell and the Details tab are the ported shapes; every other tab of the family keeps
-/// falling back to React. The index route is the shell, whose Logs content arrives with RT-14.
+/// The shell, the Logs tab and the Details tab are the ported shapes; every other tab of the
+/// family keeps falling back to React.
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/:task_id",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/details",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/logs",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/details",
 ];
@@ -76,6 +83,19 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
                 task_id: task_id.clone(),
                 map_index: -1,
                 tab: TaskInstanceTab::Details,
+            }
+        }),
+        Route::TaskInstanceLogs {
+            dag_id,
+            run_id,
+            task_id,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: -1,
+                tab: TaskInstanceTab::Logs,
             }
         }),
         Route::MappedTaskInstanceDefault {
@@ -113,8 +133,9 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
 /// Which tab of the family a route renders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TaskInstanceTab {
-    /// The index route, whose content is the Logs tab (RT-14).
+    /// The index route, whose content is the Logs tab (the reference default tab).
     Default,
+    Logs,
     Details,
 }
 
@@ -130,6 +151,7 @@ impl TaskInstanceTab {
         let base = task_instance_path(dag_id, run_id, task_id, map_index);
         match self {
             Self::Default => base,
+            Self::Logs => format!("{base}/logs"),
             Self::Details => format!("{base}/details"),
         }
     }
@@ -203,7 +225,7 @@ fn TaskInstancePage(
     )?;
 
     // `TaskInstance.tsx:113-121`: the mapped tab counts every instance behind the task, read from
-    // the run's summary' `child_states`. An unmapped route skips the read.
+    // the run summary' `child_states`. An unmapped route skips the read.
     let summaries_query = use_query(
         crate::data::detail::grid_summaries_key(&dag_id, &run_id),
         {
@@ -259,7 +281,17 @@ fn TaskInstancePage(
         }
     };
     let content = match (tab, &task_instance) {
-        (TaskInstanceTab::Default, _) => rsx! {},
+        (TaskInstanceTab::Default | TaskInstanceTab::Logs, Some(instance)) => rsx! {
+            TaskInstanceLogsTab {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index,
+                path: current_path.clone(),
+                task_instance: instance.clone(),
+            }
+        },
+        (TaskInstanceTab::Default | TaskInstanceTab::Logs, None) => rsx! {},
         (TaskInstanceTab::Details, Some(instance)) => rsx! {
             TaskInstanceDetailsTab {
                 dag_id: dag_id.clone(),
@@ -277,6 +309,7 @@ fn TaskInstancePage(
         Title { "{title}" }
         style { dangerous_inner_html: TASK_INSTANCE_CSS }
         super::runs::PageToasterProvider {
+            div { class: "ti-page", style: "display:contents",
             DetailsLayout {
                 dag_id: dag_id.clone(),
                 run_id: Some(run_id.clone()),
@@ -288,6 +321,7 @@ fn TaskInstancePage(
                 plugin_destination: "task_instance".to_string(),
                 header,
                 {content}
+            }
             }
         }
     }
@@ -390,6 +424,10 @@ mod tests {
             "/dags/etl/runs/run/tasks/extract"
         );
         assert_eq!(
+            TaskInstanceTab::Logs.path("etl", "run", "extract", -1),
+            "/dags/etl/runs/run/tasks/extract/logs"
+        );
+        assert_eq!(
             TaskInstanceTab::Details.path("etl", "run", "extract", -1),
             "/dags/etl/runs/run/tasks/extract/details"
         );
@@ -404,17 +442,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_shell_and_details_shapes_are_owned() {
+    fn only_the_shell_logs_and_details_shapes_are_owned() {
         for path in [
             "/dags/etl/runs/run/tasks/extract",
+            "/dags/etl/runs/run/tasks/extract/logs",
             "/dags/etl/runs/run/tasks/extract/details",
-            "/dags/etl/runs/run/tasks/extract/mapped/0",
-            "/dags/etl/runs/run/tasks/extract/mapped/0/details",
         ] {
             assert!(crate::route_ownership::owned(path), "{path}");
         }
         for path in [
-            "/dags/etl/runs/run/tasks/extract/logs",
             "/dags/etl/runs/run/tasks/extract/xcom",
             "/dags/etl/runs/run/tasks/extract/task-state-store",
             "/dags/etl/runs/run/tasks/extract/required_actions",
@@ -459,23 +495,12 @@ mod server_tests {
 
     #[tokio::test]
     async fn ssr_renders_the_task_instance_shell_with_the_tab_strip() {
-        for (path, details_href) in [
-            (
-                "/dags/canary/runs/scheduled__1/tasks/extract",
-                r#"href="/dags/canary/runs/scheduled__1/tasks/extract/details""#,
-            ),
-            (
-                "/dags/canary/runs/scheduled__1/tasks/extract/details",
-                r#"href="/dags/canary/runs/scheduled__1/tasks/extract/details""#,
-            ),
-            (
-                "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0",
-                r#"href="/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/details""#,
-            ),
-            (
-                "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/details",
-                r#"href="/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/details""#,
-            ),
+        for path in [
+            "/dags/canary/runs/scheduled__1/tasks/extract",
+            "/dags/canary/runs/scheduled__1/tasks/extract/logs",
+            "/dags/canary/runs/scheduled__1/tasks/extract/details",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/details",
         ] {
             let (status, content_type, body) = get(path).await;
             assert_eq!(status, StatusCode::OK, "{path}");
@@ -487,8 +512,14 @@ mod server_tests {
                 body.contains(r#"data-testid="main-panel""#),
                 "{path}: {body}"
             );
+            let details_href = if path.contains("/mapped/") {
+                let base = path.strip_suffix("/details").unwrap_or(path);
+                format!(r#"href="{base}/details""#)
+            } else {
+                r#"href="/dags/canary/runs/scheduled__1/tasks/extract/details""#.to_string()
+            };
             assert!(
-                body.contains(details_href),
+                body.contains(&details_href),
                 "{path} tab strip: {body}"
             );
             assert!(
@@ -511,6 +542,7 @@ mod server_tests {
             "/ui/api/task_instance/canary/scheduled__1/extract/try/1?map_index=-1",
             "/ui/api/task_instance/canary/scheduled__1/extract/dependencies?map_index=-1",
             "/ui/api/task_instance/canary/scheduled__1/extract/links?try_number=1&map_index=-1",
+            "/ui/api/task_instance/canary/scheduled__1/extract/logs/1?map_index=-1",
         ] {
             let response = router()
                 .oneshot(
@@ -539,6 +571,7 @@ mod server_tests {
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/try/{try_number}",
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/dependencies",
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/links",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/logs/{try_number}",
         ] {
             assert!(crate::server::is_server_fn(&Method::GET, path), "{path}");
         }

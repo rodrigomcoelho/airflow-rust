@@ -102,7 +102,14 @@ pub fn HighlightedText(text: String, query: String) -> Element {
 fn LevelCode(level: String) -> Element {
     let palette = LogLevel::from_api(&level).map(LogLevel::palette);
     let style = palette
-        .map(|palette: Palette| format!("color: var(--chakra-colors-{}-fg);", palette.as_str()))
+        .map(|palette: Palette| {
+            format!(
+                "color: var(--chakra-colors-{}-fg); background: var(--chakra-colors-{}-subtle); \
+                 border-radius: 2px; padding-block: 2px;",
+                palette.as_str(),
+                palette.as_str()
+            )
+        })
         .unwrap_or_default();
     rsx! {
         code { class: "airflow-logs__level", style, "{level.to_uppercase()}" }
@@ -130,41 +137,43 @@ pub fn StructuredRow(
     let fields = visible_fields(&line, display.show_source);
     let timestamp = line.timestamp.clone();
     rsx! {
-        if let (Some(number), Some(href)) = (line_number, href) {
-            a {
-                class: "airflow-logs__line-number",
-                "data-copy-exclude": "true",
-                id: "{number}",
-                href,
-                "{number}"
-            }
-        }
-        span { class: "airflow-logs__line",
-            if display.show_timestamp {
-                if let Some(timestamp) = timestamp {
-                    span { "[", Time { datetime: timestamp, timezone: timezone.clone() }, "] " }
+        div { class: "airflow-logs__structured",
+            if let (Some(number), Some(href)) = (line_number, href) {
+                a {
+                    class: "airflow-logs__line-number",
+                    "data-copy-exclude": "true",
+                    id: "{number}",
+                    href,
+                    "{number}"
                 }
             }
-            if display.show_level {
-                if let Some(level) = &line.level {
-                    LevelCode { level: level.clone() }
-                    " - "
+            span { class: "airflow-logs__line",
+                if display.show_timestamp {
+                    if let Some(timestamp) = timestamp {
+                        span { "[", Time { datetime: timestamp, timezone: timezone.clone() }, "] " }
+                    }
                 }
-            }
-            span { class: "airflow-logs__event",
-                AnsiLine { text: line.event.clone(), linkify: true }
-            }
-            for (index, (key, value)) in fields.into_iter().enumerate() {
-                span { key: "field-{index}", class: "airflow-logs__field",
-                    " "
-                    span { class: "airflow-logs__key", "{key}" }
-                    "={value}"
+                if display.show_level {
+                    if let Some(level) = &line.level {
+                        LevelCode { level: level.clone() }
+                        " - "
+                    }
                 }
-            }
-            if !line.details.is_empty() {
-                span { class: "airflow-logs__details",
-                    for error in line.details.clone() {
-                        ErrorDetails { error, labels: labels.clone() }
+                span { class: "airflow-logs__event",
+                    AnsiLine { text: line.event.clone(), linkify: true }
+                }
+                for (index, (key, value)) in fields.into_iter().enumerate() {
+                    span { key: "field-{index}", class: "airflow-logs__field",
+                        " "
+                        span { class: "airflow-logs__key", "{key}" }
+                        "={value}"
+                    }
+                }
+                if !line.details.is_empty() {
+                    span { class: "airflow-logs__details",
+                        for error in line.details.clone() {
+                            ErrorDetails { error, labels: labels.clone() }
+                        }
                     }
                 }
             }

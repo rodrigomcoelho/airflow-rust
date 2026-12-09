@@ -1,0 +1,9 @@
+[
+  {
+    "id": "RT-14",
+    "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/logs",
+    "ready": "[data-testid=\"download-logs-button\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]
