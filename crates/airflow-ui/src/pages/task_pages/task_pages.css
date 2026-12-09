@@ -25,6 +25,15 @@
   height: 21px;
 }
 
+/*
+ * shortcut: the shell hands the breadcrumb a null group state, so its 16 px badge paints the
+ * `none` grey instead of the group's solid state palette; the reference shows the scheduled
+ * grey. Replace when the shell passes the group state through.
+ */
+.tp-group-page .detail-crumb--last .airflow-state-badge {
+  background-color: var(--chakra-colors-scheduled-solid);
+}
+
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
 .tp-card {
   flex-shrink: 0;
