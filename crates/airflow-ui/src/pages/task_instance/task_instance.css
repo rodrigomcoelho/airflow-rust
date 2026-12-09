@@ -32,13 +32,17 @@
 
 /* shortcut: the shared collapse chevron is heavier than the reference; belongs in the shell. */
 .ti-page .detail-split__collapse {
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--chakra-radii-full);
   color: var(--chakra-colors-fg-muted);
 }
 
 .ti-page .detail-split__collapse .airflow-icon {
   width: 10px;
   height: 10px;
-  stroke-width: 1.5;
+  stroke-width: 2;
 }
 
 /* shortcut: cv11 belongs in the shared Chakra preflight; page-scope it until the base reset
