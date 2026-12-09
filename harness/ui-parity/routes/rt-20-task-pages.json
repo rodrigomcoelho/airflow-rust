@@ -3,46 +3,14 @@
     "id": "RT-20",
     "path": "/dags/ui_parity_states/runs/scheduled__2026-01-15T11:00:00+00:00/tasks/group/group_a",
     "ready": "[data-testid=\"header-card\"]",
-    "themes": [
-      "light",
-      "dark"
-    ],
-    "locales": [
-      "en-US"
-    ],
-    "mask": [
-      "header",
-      "[data-testid=\"dag-breadcrumb\"]",
-      "[data-testid=\"header-card\"]",
-      "[data-testid^=\"grid-\"]",
-      "[data-testid=\"group_a\"]",
-      "[data-testid=\"state-badge\"]",
-      "[data-testid=\"table-list\"] tbody td:last-child",
-      "[data-testid=\"toggle-pause\"]"
-    ],
-    "note": "shortcut: mask the shared shell/grid icon glyph regions (header bar, breadcrumb, header card action icons, grid state icons and group chevron, pause switch, table row actions); unmask when the shared icon fix lands. Text and computed styles stay compared."
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
   },
   {
     "id": "RT-20-iterations",
     "path": "/dags/ui_parity_states/runs/scheduled__2026-01-15T11:00:00+00:00/tasks/group/group_a/iterations",
     "ready": "[data-testid=\"header-card\"]",
-    "themes": [
-      "light",
-      "dark"
-    ],
-    "locales": [
-      "en-US"
-    ],
-    "mask": [
-      "header",
-      "[data-testid=\"dag-breadcrumb\"]",
-      "[data-testid=\"header-card\"]",
-      "[data-testid^=\"grid-\"]",
-      "[data-testid=\"group_a\"]",
-      "[data-testid=\"state-badge\"]",
-      "[data-testid=\"table-list\"] tbody td:last-child",
-      "[data-testid=\"toggle-pause\"]"
-    ],
-    "note": "shortcut: mask the shared shell/grid icon glyph regions (header bar, breadcrumb, header card action icons, grid state icons and group chevron, pause switch, table row actions); unmask when the shared icon fix lands. Text and computed styles stay compared."
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
   }
 ]
