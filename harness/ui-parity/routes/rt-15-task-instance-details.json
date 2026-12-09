@@ -9,13 +9,6 @@
     ],
     "locales": [
       "en-US"
-    ],
-    "mask": [
-      "[data-testid=\"dag-breadcrumb\"]",
-      "[data-testid=\"toggle-pause\"]",
-      "[aria-current=\"page\"]",
-      "[data-testid=\"dag-version-details\"]"
-    ],
-    "comment": "shortcut: masked shared crumb/tab glyphs and the nested version table raster, unmask when the shared preflight lands"
+    ]
   }
 ]
