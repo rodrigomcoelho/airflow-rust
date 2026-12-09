@@ -60,8 +60,12 @@
       "[data-testid^=\"task-\"]",
       "[data-testid^=\"grid-\"]",
       "[role=\"separator\"]",
-      "button[aria-haspopup=\"dialog\"]"
+      "button[aria-haspopup=\"dialog\"]",
+      "button[aria-label=\"Filter\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[data-testid=\"trigger-dag-button\"]",
+      "button[aria-label=\"Collapse Details Panel\"]"
     ],
-    "comment": "RT-11 details table; shortcut: masked the Dag header card, the shared breadcrumb, toolbar buttons, grid state icons, tab strip, split handle and details outlet (Monaco JSON fields upstream, a sized pre here) until those shared icon glyphs and the FND-17 JSON tree land"
+    "comment": "RT-11 details table; shortcut: masked the Dag header card, shared breadcrumb, toolbar/shell icon buttons, grid state icons, tab strip, split handle and details outlet (Monaco JSON fields upstream, a sized pre here) until those shared icon glyphs and the FND-17 JSON tree land"
   }
 ]
