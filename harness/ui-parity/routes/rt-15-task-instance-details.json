@@ -3,8 +3,13 @@
     "id": "RT-15",
     "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/details",
     "ready": "[data-testid=\"header-card\"]",
-    "themes": ["light", "dark"],
-    "locales": ["en-US"],
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
     "mask": [
       "[data-testid=\"dag-breadcrumb\"]",
       "[data-testid=\"toggle-pause\"]",
@@ -14,9 +19,7 @@
       "[data-testid^=\"task-\"]",
       "[data-testid^=\"grid-\"]",
       "button[aria-label=\"Clear Task Instance\"], button[aria-label=\"Press shift+c to clear\"]",
-      "button[aria-label^=\"Mark Task Instance\"]",
-      "button:has-text(\"Add a note...\")",
-      "button:has-text(\"Copy\")"
+      "button[aria-label^=\"Mark Task Instance\"]"
     ],
     "comment": "shortcut: masked shared icon glyphs (breadcrumb, pause, grid, header actions, note/copy), unmask when the shared icon fix lands"
   }
