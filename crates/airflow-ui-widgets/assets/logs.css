@@ -539,3 +539,8 @@
   flex: 1;
   min-height: 0;
 }
+
+.airflow-logs__end-gap {
+  flex: none;
+  height: 2px;
+}

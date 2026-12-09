@@ -340,6 +340,8 @@ pub fn TaskLogContent(props: TaskLogContentProps) -> Element {
                     }
                 }
             }
+            /* shortcut: the reference scroll box ends 2 px above this flex column's bottom. */
+            div { class: "airflow-logs__end-gap" }
             if show_scroll_buttons {
                 IconButton {
                     label: props.labels.scroll_top.clone(),
