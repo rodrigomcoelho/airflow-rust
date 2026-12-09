@@ -49,10 +49,8 @@
 .airflow-icon {
   display: inline-block;
   flex-shrink: 0;
-  /* Chakra's recipes size their icons: 16 px by default, 20 px in large buttons, and the table
-   * sort icon opts out at 12 px (see `.airflow-table-sort .airflow-icon`). */
-  width: var(--chakra-sizes-4);
-  height: var(--chakra-sizes-4);
+  /* Icons carry their own width/height (`icons_gen` writes the reference size); Chakra's button
+   * recipe still resizes its children below, and `.airflow-table-sort` opts out at 12 px. */
   line-height: 1;
   vertical-align: middle;
 }
@@ -145,7 +143,13 @@
   gap: var(--chakra-spacing-3);
 }
 
-/* Large buttons render their icons at 20 px (`size=lg`); the sort icon opts out further down. */
+/* Chakra's button recipe sizes its svg children at 16 px; the sort icon opts out further down. */
+.airflow-button .airflow-icon {
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+}
+
+/* Large buttons render their icons at 20 px (`size=lg`). */
 .airflow-button--lg .airflow-icon {
   width: var(--chakra-sizes-5);
   height: var(--chakra-sizes-5);
