@@ -121,17 +121,17 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
                         if let Some(version) = version {
                             table { class: "dag-details-version", "data-testid": "dag-version-details",
                                 tbody {
-                                    Row { test_id: "version-id-row", label: shell.t("components", "versionDetails.versionId"), "{version.id}" }
-                                    Row { test_id: "version-bundle-name-row", label: shell.t("components", "versionDetails.bundleName"), {version.bundle_name.clone().unwrap_or_default()} }
+                                    VersionRow { label: shell.t("components", "versionDetails.versionId"), "{version.id}" }
+                                    VersionRow { label: shell.t("components", "versionDetails.bundleName"), {version.bundle_name.clone().unwrap_or_default()} }
                                     if let Some(bundle_version) = version.bundle_version {
-                                        Row { test_id: "version-bundle-version-row", label: shell.t("components", "versionDetails.bundleVersion"), "{bundle_version}" }
+                                        VersionRow { label: shell.t("components", "versionDetails.bundleVersion"), "{bundle_version}" }
                                     }
                                     if let Some(bundle_url) = version.bundle_url {
-                                        Row { test_id: "version-bundle-link-row", label: shell.t("components", "versionDetails.bundleLink"),
+                                        VersionRow { label: shell.t("components", "versionDetails.bundleLink"),
                                             a { href: bundle_url.clone(), "{bundle_url}" }
                                         }
                                     }
-                                    Row { test_id: "version-created-at-row", label: shell.t("components", "versionDetails.createdAt"),
+                                    VersionRow { label: shell.t("components", "versionDetails.createdAt"),
                                         {time(version.created_at)}
                                     }
                                 }
@@ -181,6 +181,17 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
     }
 }
 
+/// `DagVersionDetails` rows have no test id in the reference.
+#[component]
+fn VersionRow(label: String, children: Element) -> Element {
+    rsx! {
+        tr {
+            td { class: "dag-details-label", "{label}" }
+            td { {children} }
+        }
+    }
+}
+
 #[component]
 fn Row(test_id: String, label: String, children: Element) -> Element {
     rsx! {
@@ -202,7 +213,6 @@ fn CopyButton(value: String) -> Element {
             class: "dag-details-copy",
             title: label.clone(),
             aria_label: label.clone(),
-            "data-testid": "dag-id-copy",
             onclick: move |_| {
                 copy_to_clipboard(&value);
                 copied.set(true);
@@ -235,9 +245,9 @@ fn JsonField(value: Value) -> Element {
     let shell = use_shell();
     let rendered = serde_json::to_string_pretty(&value).unwrap_or_default();
     let copy_label = shell.t("components", "clipboard.copy");
-    // `RenderedJsonField` sizes its Monaco editor from the line count; match that box so the row
-    // keeps the reference height once the editor region is masked.
-    let height = (rendered.lines().count() * 19 + 10).clamp(40, 300);
+    // `RenderedJsonField` sizes its Monaco editor from the line count; the reference capture
+    // settles at 18 px per row, so match that box while the editor region is masked.
+    let height = (rendered.lines().count() * 18).clamp(40, 300);
     rsx! {
         div { class: "dag-details-json",
             pre { style: "height:{height}px", "{rendered}" }

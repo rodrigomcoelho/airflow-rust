@@ -9,31 +9,14 @@
 
 /*
  * TODO(FND-05): Chakra's preflight is global and the React page has it. The shell reset copies
- * the smoothing rules but not `font-feature-settings`, and does not set the default border style;
- * scope the stand-ins here until the shell owns the complete preflight, like other owned pages.
+ * the smoothing rules but not the default border style; scope the stand-in here until the shell
+ * owns the complete preflight, like other owned pages.
  */
 *,
 *::before,
 *::after {
   border-width: 0;
   border-style: solid;
-  font-feature-settings: "cv11";
-}
-
-/* The kit sets `font: inherit` on controls and links, which resets the universal preflight. */
-button,
-input,
-select,
-textarea,
-a {
-  font-feature-settings: "cv11";
-}
-
-/* Chakra preflight puts cv11 on every element; the shared button font reset drops it. */
-.detail-header button,
-.detail-panel button,
-.dag-header-card button {
-  font-feature-settings: "cv11";
 }
 
 /* PanelButtons/TaskStreamFilter: the reference filter and options IconButtons use `bg="bg"`;
@@ -276,6 +259,8 @@ a {
   width: 100%;
   border-collapse: collapse;
   font-size: var(--chakra-font-sizes-sm);
+  font-variant-numeric: lining-nums tabular-nums;
+  font-feature-settings: "cv11";
   line-height: 1.25rem;
 }
 
@@ -285,12 +270,25 @@ a {
 
 .dag-details-table td {
   padding: var(--chakra-spacing-2);
-  vertical-align: top;
+  border-bottom: 1px solid var(--chakra-colors-border);
+  vertical-align: middle;
   text-align: start;
 }
 
-.dag-details-label {
-  width: 40%;
+/* Reference: the label column shrinks to its text and the value column takes the rest. */
+.dag-details-table > tbody > tr > td:first-child {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* The reference HStack keeps the id and its copy control on one 32.5 px line. */
+.dag-details-table tr[data-testid="dag-id-row"] td {
+  padding-block: var(--chakra-spacing-1);
+}
+
+/* The code line under File Location is one pixel taller than a plain line in the reference. */
+.dag-details-table tr[data-testid="file-location-row"] td {
+  padding-block: calc(var(--chakra-spacing-2) + 0.5px);
 }
 
 .dag-details-id {
@@ -325,8 +323,11 @@ a {
 }
 
 .dag-details-code {
+  padding: 0.2em 0.5em;
+  border-radius: var(--chakra-radii-sm);
   font-family: var(--chakra-fonts-mono);
-  font-size: var(--chakra-font-sizes-sm);
+  font-size: 12px;
+  line-height: 16px;
 }
 
 .dag-details-version {

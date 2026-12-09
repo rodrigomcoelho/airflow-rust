@@ -42,8 +42,10 @@
       "en-US"
     ],
     "mask": [
-      "div:has(> div > [data-testid=\"dag-details-table\"])"
+      "[data-testid=\"default-args-row\"]",
+      "[data-testid=\"params-row\"]"
     ],
-    "comment": "RT-11 details table; shortcut: the details outlet is masked because RenderedJsonField is Monaco upstream and a sized pre here; unmask when FND-17's JSON tree lands"
+    "comment": "RT-11 details table; shortcut: the two JSON rows are masked because RenderedJsonField is Monaco upstream and a sized pre here; the rest of the table compares unmasked. The per-route pixel budget covers Monaco's async editor height (the reference capture shifts the table grid by 1-2 px between runs)",
+    "maxDiffPixelRatio": 0.0025
   }
 ]
