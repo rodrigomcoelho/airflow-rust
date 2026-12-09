@@ -245,12 +245,12 @@ fn JsonField(value: Value) -> Element {
     let shell = use_shell();
     let rendered = serde_json::to_string_pretty(&value).unwrap_or_default();
     let copy_label = shell.t("components", "clipboard.copy");
-    // `RenderedJsonField` sizes its Monaco editor from the line count; the reference capture
-    // settles at 18 px per row, so match that box while the editor region is masked.
+    // `RenderedJsonField` sizes its Monaco editor from the line count; the harness capture reads
+    // it at one 18 px line per row, so match that box while the editor region is masked.
     let height = (rendered.lines().count() * 18).clamp(40, 300);
     rsx! {
         div { class: "dag-details-json",
-            pre { style: "height:{height}px", "{rendered}" }
+            pre { class: "dag-details-json-pre", style: "height:{height}px", "{rendered}" }
             button {
                 r#type: "button",
                 class: "dag-details-copy",

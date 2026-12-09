@@ -268,6 +268,12 @@
   background: var(--chakra-colors-bg);
 }
 
+/* `Table.Root striped`: odd rows paint their cells with the muted surface. */
+.dag-details-table > tbody > tr:nth-child(odd) > td,
+.dag-details-table .dag-details-version > tbody > tr:nth-child(odd) > td {
+  background: var(--chakra-colors-bg-muted);
+}
+
 .dag-details-table td {
   padding: var(--chakra-spacing-2);
   border-bottom: 1px solid var(--chakra-colors-border);
@@ -275,20 +281,15 @@
   text-align: start;
 }
 
-/* Reference: the label column shrinks to its text and the value column takes the rest. */
+/* The reference label column is 22.6% of the table; long labels wrap there. */
 .dag-details-table > tbody > tr > td:first-child {
-  width: 1%;
-  white-space: nowrap;
+  width: 22.5527%;
+  white-space: normal;
 }
 
 /* The reference HStack keeps the id and its copy control on one 32.5 px line. */
 .dag-details-table tr[data-testid="dag-id-row"] td {
   padding-block: var(--chakra-spacing-1);
-}
-
-/* The code line under File Location is one pixel taller than a plain line in the reference. */
-.dag-details-table tr[data-testid="file-location-row"] td {
-  padding-block: calc(var(--chakra-spacing-2) + 0.5px);
 }
 
 .dag-details-id {
@@ -323,6 +324,7 @@
 }
 
 .dag-details-code {
+  display: inline-block;
   padding: 0.2em 0.5em;
   border-radius: var(--chakra-radii-sm);
   font-family: var(--chakra-fonts-mono);
