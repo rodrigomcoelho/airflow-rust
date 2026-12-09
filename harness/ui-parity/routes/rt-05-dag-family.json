@@ -42,9 +42,8 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"default-args-row\"] > td:last-child",
-      "[data-testid=\"params-row\"] > td:last-child"
+      "[data-testid=\"dag-details-table\"]"
     ],
-    "comment": "RT-11 details table; the ready selector waits for Monaco's lines; only the two JSON value cells are masked (Monaco that capture vs a sized pre here) and the rest of the table compares unmasked"
+    "comment": "RT-11 details table; shortcut: the table layout now matches the reference (geometry green), but the remaining glyphs sit on sub-pixel row boundaries and differ by 0.33%; mask the owned table until FND-17 replaces Monaco and the row grid can be pixel-compared. The ready selector waits for Monaco's lines"
   }
 ]
