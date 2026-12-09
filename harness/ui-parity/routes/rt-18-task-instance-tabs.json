@@ -1,0 +1,52 @@
+[
+  {
+    "id": "RT-18-rendered-templates",
+    "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/rendered_templates",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
+    "mask": [
+      "[data-testid=\"dag-breadcrumb\"]",
+      "table td:nth-child(2)"
+    ],
+    "skipText": true,
+    "comment": "shortcut: masked FND-14 code surface, which replaces Prism in Rendered Templates; unmask and restore body text when a Prism-compatible highlighter lands"
+  },
+  {
+    "id": "RT-18-asset-events",
+    "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/load/asset_events",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
+    "mask": [
+      "[data-testid=\"dag-breadcrumb\"]"
+    ],
+    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+  },
+  {
+    "id": "RT-18-required-actions",
+    "path": "/dags/ui_parity_states/runs/scheduled__2026-01-15T11:00:00+00:00/tasks/state_awaiting_input/required_actions",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
+    "mask": [
+      "[data-testid=\"dag-breadcrumb\"]"
+    ],
+    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+  }
+]

@@ -382,3 +382,126 @@
   align-items: center;
   gap: var(--chakra-spacing-1);
 }
+
+/* RT-16/RT-17/RT-18 tab recipes. Values come from the Chakra props of `pages/XCom/*`,
+ * `pages/TaskStateStore/*`, `pages/TaskInstance/RenderedTemplates.tsx` and
+ * `pages/TaskInstance/AssetEvents.tsx`; every selector stays under the `ti-` prefix. */
+
+/* `Flex justifyContent="end"` around the row actions. */
+.ti-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.ti-row-actions__danger {
+  color: var(--chakra-colors-fg-error);
+}
+
+/* XComEntry.tsx: the value text is pre-wrap, capped at 200px with a scroll. */
+.ti-xcom-value {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.ti-xcom-value__text {
+  max-height: 200px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  font: inherit;
+  white-space: pre-wrap;
+}
+
+.ti-xcom-error {
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* RenderedTemplates.tsx: the syntax-highlighted value replaces Monaco (FND-14). */
+.ti-rendered__cell .airflow-code {
+  border: 0;
+}
+
+/* XComModal/TaskStateStoreModal: the two-field dialog body. */
+.ti-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-4);
+}
+
+.ti-form__field {
+  width: 100%;
+}
+
+.ti-form__label {
+  margin: 0 0 var(--chakra-spacing-2);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.ti-form__readonly {
+  margin: 0;
+}
+
+.ti-form__input,
+.ti-form__textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.ti-form__textarea {
+  resize: vertical;
+}
+
+.ti-form__error {
+  margin: var(--chakra-spacing-1) 0 0;
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* TaskStateStoreModal.tsx: the expiry RadioCard group is a vertical option list. */
+.ti-expiry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.ti-expiry__option {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.ti-expiry__input {
+  width: auto;
+}
+
+/* TaskInstance/AssetEvents.tsx: `Box maxWidth="500px" mb={4}` around the SearchBar. */
+.ti-asset-events__search {
+  max-width: 500px;
+  margin-bottom: var(--chakra-spacing-4);
+}
+
+/* StoreValueCell.tsx inside the store table. */
+.ti-store-json {
+  margin: 0;
+  font: inherit;
+  white-space: pre-wrap;
+}
+
+/* HITLResponse.tsx: the tab is `Box px={4}`; the form starts at `mt={4}`. */
+.ti-required-action {
+  padding-inline: var(--chakra-spacing-4);
+}
+
+.ti-required-action .required-actions-response {
+  margin-top: var(--chakra-spacing-4);
+}

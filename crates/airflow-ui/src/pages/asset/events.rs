@@ -277,7 +277,7 @@ pub(crate) fn AssetEventsTab(asset_id: String, path: String) -> Element {
 
 /// `AssetEvents.tsx:60-79`: the sort select in the table header.
 #[component]
-fn SortMenu(sort: String, on_change: EventHandler<String>) -> Element {
+pub(crate) fn SortMenu(sort: String, on_change: EventHandler<String>) -> Element {
     let shell = use_shell();
     let mut open = use_signal(|| false);
     let newest = shell.t("dashboard", "sortBy.newestFirst");
@@ -349,7 +349,7 @@ fn chevron_down() -> Element {
 
 /// `components/Assets/AssetEvent.tsx` with the parent asset known: no asset link block.
 #[component]
-fn AssetEventCard(row: AssetEventRow, timezone: String) -> Element {
+pub(crate) fn AssetEventCard(row: AssetEventRow, timezone: String) -> Element {
     let shell = use_shell();
     let extra = row
         .extra
@@ -507,7 +507,7 @@ fn filter_configs(shell: &crate::shell::ShellContext) -> Vec<FilterConfig> {
     ]
 }
 
-fn database_icon() -> Element {
+pub(crate) fn database_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",

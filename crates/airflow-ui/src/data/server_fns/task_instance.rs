@@ -11,6 +11,7 @@
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 use airflow_ui_api::dto::runs::{DagVersionResponse, TaskInstanceResponse};
@@ -402,6 +403,570 @@ pub async fn task_instance_links(
     }
 }
 
+// --- RT-16/RT-17/RT-18: the task-instance tabs ---------------------------------------------
+
+pub const TASK_INSTANCE_XCOM: &str = "XcomServiceGetXcomEntries";
+pub const TASK_INSTANCE_XCOM_ENTRY: &str = "XcomServiceGetXcomEntry";
+pub const TASK_INSTANCE_ASSET_EVENTS: &str = "AssetServiceGetAssetEvents";
+pub const TASK_INSTANCE_HITL_TRY: &str = "TaskInstanceServiceGetHitlDetailTryDetail";
+pub const TASK_STATE_STORE: &str = "TaskStateStoreServiceListTaskStateStore";
+pub const TASK_STATE_STORE_ENTRY: &str = "TaskStateStoreServiceGetTaskStateStore";
+
+/// `XComResponse` (`datamodels/xcom.py:22-38`), the list row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskXComEntry {
+    pub key: String,
+    #[serde(default)]
+    pub timestamp: Option<String>,
+    #[serde(default)]
+    pub logical_date: Option<String>,
+    #[serde(default)]
+    pub map_index: i32,
+    pub task_id: String,
+    pub dag_id: String,
+    pub run_id: String,
+    pub dag_display_name: String,
+    pub task_display_name: String,
+    #[serde(default)]
+    pub run_after: Option<String>,
+    #[serde(default)]
+    pub team_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskXComCollection {
+    pub xcom_entries: Vec<TaskXComEntry>,
+    pub total_entries: i64,
+}
+
+/// `XComResponseNative`: the list row plus the stored value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskXComDetail {
+    #[serde(flatten)]
+    pub entry: TaskXComEntry,
+    #[serde(default)]
+    pub value: Value,
+}
+
+/// `XComCreateBody`/`XComUpdateBody` flattened with the task-instance coordinates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskXComCreate {
+    pub dag_id: String,
+    pub dag_run_id: String,
+    pub task_id: String,
+    #[serde(default = "default_map_index")]
+    pub map_index: i32,
+    pub key: String,
+    #[serde(default)]
+    pub value: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskXComUpdate {
+    pub dag_id: String,
+    pub dag_run_id: String,
+    pub task_id: String,
+    #[serde(default = "default_map_index")]
+    pub map_index: i32,
+    pub key: String,
+    #[serde(default)]
+    pub value: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskXComDelete {
+    pub dag_id: String,
+    pub dag_run_id: String,
+    pub task_id: String,
+    #[serde(default = "default_map_index")]
+    pub map_index: i32,
+    pub key: String,
+}
+
+fn default_map_index() -> i32 {
+    -1
+}
+
+/// `TaskStateStoreResponse` (`datamodels/task_state_store.py:34-45`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskStateStoreEntry {
+    pub key: String,
+    pub value: Value,
+    pub updated_at: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskStateStoreCollection {
+    pub task_state_store: Vec<TaskStateStoreEntry>,
+    pub total_entries: i64,
+}
+
+/// `TaskStateStoreBody`: the value and the expiry union (`null` = never, `"default"` = retention).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskStateStoreSet {
+    pub dag_id: String,
+    pub dag_run_id: String,
+    pub task_id: String,
+    #[serde(default = "default_map_index")]
+    pub map_index: i32,
+    pub key: String,
+    pub value: Value,
+    #[serde(default)]
+    pub expires_at: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskStateStoreDelete {
+    pub dag_id: String,
+    pub dag_run_id: String,
+    pub task_id: String,
+    #[serde(default = "default_map_index")]
+    pub map_index: i32,
+    /// `None` clears the whole store (`DELETE …/state-store`).
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// `HITLDetailHistory` with the historical Task Instance fields the form reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskHitlTryInstance {
+    pub id: String,
+    pub task_id: String,
+    pub dag_id: String,
+    pub dag_run_id: String,
+    #[serde(default)]
+    pub map_index: i32,
+    #[serde(default)]
+    pub region_id: Option<String>,
+    #[serde(default)]
+    pub region_index: Option<i32>,
+    #[serde(default)]
+    pub state: Option<String>,
+    pub try_number: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskHitlTry {
+    pub options: Vec<String>,
+    pub subject: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub defaults: Option<Vec<String>>,
+    #[serde(default)]
+    pub multiple: bool,
+    #[serde(default)]
+    pub params: Value,
+    #[serde(default)]
+    pub assigned_users: Vec<airflow_ui_api::dto::hitl::HitlUser>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub responded_by_user: Option<airflow_ui_api::dto::hitl::HitlUser>,
+    #[serde(default)]
+    pub responded_at: Option<String>,
+    #[serde(default)]
+    pub chosen_options: Option<Vec<String>>,
+    #[serde(default)]
+    pub params_input: Value,
+    #[serde(default)]
+    pub response_received: bool,
+    pub task_instance: TaskHitlTryInstance,
+}
+
+pub fn xcom_entries_key(dag_id: &str, run_id: &str, task_id: &str, query: &str) -> QueryKey {
+    QueryKey::new(TASK_INSTANCE_XCOM)
+        .param("dag_id", dag_id)
+        .param("dag_run_id", run_id)
+        .param("task_id", task_id)
+        .param("query", query)
+}
+
+pub fn xcom_entry_key(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    key: &str,
+    map_index: i32,
+) -> QueryKey {
+    QueryKey::new(TASK_INSTANCE_XCOM_ENTRY)
+        .param("dag_id", dag_id)
+        .param("dag_run_id", run_id)
+        .param("task_id", task_id)
+        .param("key", key)
+        .param("map_index", map_index)
+}
+
+pub fn task_state_store_key(dag_id: &str, run_id: &str, task_id: &str, query: &str) -> QueryKey {
+    QueryKey::new(TASK_STATE_STORE)
+        .param("dag_id", dag_id)
+        .param("dag_run_id", run_id)
+        .param("task_id", task_id)
+        .param("query", query)
+}
+
+pub fn hitl_try_key(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i32,
+    try_number: i32,
+) -> QueryKey {
+    QueryKey::new(TASK_INSTANCE_HITL_TRY)
+        .param("dag_id", dag_id)
+        .param("dag_run_id", run_id)
+        .param("task_id", task_id)
+        .param("map_index", map_index)
+        .param("try_number", try_number)
+}
+
+pub fn asset_events_key(dag_id: &str, run_id: &str, task_id: &str, query: &str) -> QueryKey {
+    QueryKey::new(TASK_INSTANCE_ASSET_EVENTS)
+        .param("dag_id", dag_id)
+        .param("dag_run_id", run_id)
+        .param("task_id", task_id)
+        .param("query", query)
+}
+
+/// `GET …/taskInstances/{task_id}/xcomEntries`.
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/xcom_entries?query")]
+pub async fn task_instance_xcom_entries(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    query: String,
+) -> Result<TaskXComCollection, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require("can_read", "DAGs").await?;
+        let body =
+            airflow_api_core::ui::task_instance::xcom_entries(&dag_id, &run_id, &task_id, &query)
+                .await
+                .map_err(server_fns::api_error)?;
+        serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
+/// `GET …/xcomEntries/{xcom_key}`.
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/xcom_entry?key&map_index")]
+pub async fn task_instance_xcom_entry(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    key: String,
+    map_index: i32,
+) -> Result<TaskXComDetail, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require("can_read", "DAGs").await?;
+        let body = airflow_api_core::ui::task_instance::xcom_entry(
+            &dag_id, &run_id, &task_id, &key, map_index,
+        )
+        .await
+        .map_err(server_fns::api_error)?
+        .ok_or_else(|| {
+            auth::server_error(404, format!("XCom entry with key: `{key}` not found"))
+        })?;
+        serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
+/// `POST …/xcomEntries`.
+#[post("/ui/api/task_instance/xcom/create")]
+pub async fn create_task_instance_xcom(
+    request: TaskXComCreate,
+) -> Result<TaskXComDetail, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require_same_origin()?;
+        let permissions = auth::permissions().await?;
+        if !airflow_fab::authorize::authorize_dag(
+            &permissions,
+            "POST",
+            Some(&request.dag_id),
+            airflow_fab::authorize::Entity::Xcom,
+        ) {
+            return Err(auth::server_error(403, "Forbidden"));
+        }
+        let body = serde_json::to_vec(&serde_json::json!({
+            "key": request.key,
+            "value": request.value,
+            "map_index": request.map_index,
+        }))
+        .map_err(|_| auth::server_error(500, "Internal Server Error"))?;
+        let body = airflow_api_core::ui::task_instance::xcom_create(
+            &request.dag_id,
+            &request.dag_run_id,
+            &request.task_id,
+            &body,
+        )
+        .await
+        .map_err(server_fns::api_error)?;
+        serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
+/// `PATCH …/xcomEntries/{xcom_key}`.
+#[post("/ui/api/task_instance/xcom/update")]
+pub async fn update_task_instance_xcom(
+    request: TaskXComUpdate,
+) -> Result<TaskXComDetail, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require_same_origin()?;
+        let permissions = auth::permissions().await?;
+        if !airflow_fab::authorize::authorize_dag(
+            &permissions,
+            "PUT",
+            Some(&request.dag_id),
+            airflow_fab::authorize::Entity::Xcom,
+        ) {
+            return Err(auth::server_error(403, "Forbidden"));
+        }
+        let body = serde_json::to_vec(&serde_json::json!({
+            "value": request.value,
+            "map_index": request.map_index,
+        }))
+        .map_err(|_| auth::server_error(500, "Internal Server Error"))?;
+        let body = airflow_api_core::ui::task_instance::xcom_update(
+            &request.dag_id,
+            &request.dag_run_id,
+            &request.task_id,
+            &request.key,
+            &body,
+        )
+        .await
+        .map_err(server_fns::api_error)?;
+        serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
+/// `DELETE …/xcomEntries/{xcom_key}`.
+#[post("/ui/api/task_instance/xcom/delete")]
+pub async fn delete_task_instance_xcom(request: TaskXComDelete) -> Result<(), ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require_same_origin()?;
+        let permissions = auth::permissions().await?;
+        if !airflow_fab::authorize::authorize_dag(
+            &permissions,
+            "DELETE",
+            Some(&request.dag_id),
+            airflow_fab::authorize::Entity::Xcom,
+        ) {
+            return Err(auth::server_error(403, "Forbidden"));
+        }
+        airflow_api_core::ui::task_instance::xcom_delete(
+            &request.dag_id,
+            &request.dag_run_id,
+            &request.task_id,
+            &request.key,
+            request.map_index,
+        )
+        .await
+        .map_err(server_fns::api_error)
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
+/// `GET …/taskInstances/{task_id}/state-store`.
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/state_store?query")]
+pub async fn task_instance_state_store(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    query: String,
+) -> Result<TaskStateStoreCollection, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require("can_read", "DAGs").await?;
+        let body = airflow_api_core::ui::task_instance::task_state_store_list(
+            &dag_id, &run_id, &task_id, &query,
+        )
+        .await
+        .map_err(server_fns::api_error)?;
+        serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
+/// `PUT …/state-store/{key}`.
+#[post("/ui/api/task_instance/state_store/set")]
+pub async fn set_task_instance_state_store(
+    request: TaskStateStoreSet,
+) -> Result<(), ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require_same_origin()?;
+        let permissions = auth::permissions().await?;
+        if !airflow_fab::authorize::authorize_dag(
+            &permissions,
+            "PUT",
+            Some(&request.dag_id),
+            airflow_fab::authorize::Entity::TaskInstance,
+        ) {
+            return Err(auth::server_error(403, "Forbidden"));
+        }
+        let body = serde_json::to_vec(&serde_json::json!({
+            "value": request.value,
+            "expires_at": request.expires_at.unwrap_or(Value::Null),
+        }))
+        .map_err(|_| auth::server_error(500, "Internal Server Error"))?;
+        let query = format!("map_index={}", request.map_index);
+        airflow_api_core::ui::task_instance::task_state_store_put(
+            &request.dag_id,
+            &request.dag_run_id,
+            &request.task_id,
+            &request.key,
+            &query,
+            &body,
+        )
+        .await
+        .map_err(server_fns::api_error)
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
+/// `DELETE …/state-store/{key}`, or the clear-all variant without a key.
+#[post("/ui/api/task_instance/state_store/delete")]
+pub async fn delete_task_instance_state_store(
+    request: TaskStateStoreDelete,
+) -> Result<(), ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require_same_origin()?;
+        let permissions = auth::permissions().await?;
+        if !airflow_fab::authorize::authorize_dag(
+            &permissions,
+            "DELETE",
+            Some(&request.dag_id),
+            airflow_fab::authorize::Entity::TaskInstance,
+        ) {
+            return Err(auth::server_error(403, "Forbidden"));
+        }
+        let query = format!("map_index={}", request.map_index);
+        match &request.key {
+            Some(key) => airflow_api_core::ui::task_instance::task_state_store_delete(
+                &request.dag_id,
+                &request.dag_run_id,
+                &request.task_id,
+                key,
+                &query,
+            )
+            .await
+            .map_err(server_fns::api_error),
+            None => airflow_api_core::ui::task_instance::task_state_store_clear(
+                &request.dag_id,
+                &request.dag_run_id,
+                &request.task_id,
+                &query,
+            )
+            .await
+            .map_err(server_fns::api_error),
+        }
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
+/// `GET …/{map_index}/hitlDetails/tries/{try_number}`.
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl_try?map_index&try_number")]
+pub async fn task_instance_hitl_try(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    map_index: i32,
+    try_number: i32,
+) -> Result<TaskHitlTry, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require("can_read", "DAGs").await?;
+        auth::require("can_read", "HITL Detail").await?;
+        let body = airflow_api_core::ui::task_instance::task_instance_hitl_try(
+            &dag_id, &run_id, &task_id, map_index, try_number,
+        )
+        .await
+        .map_err(server_fns::api_error)?;
+        serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
+/// `GET /api/v2/assets/events` narrowed to the task instance's produced events.
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/asset_events?query")]
+pub async fn task_instance_asset_events(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    query: String,
+) -> Result<crate::data::server_fns::dag::AssetEventCollection, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require("can_read", "Assets").await?;
+        let _ = (&dag_id, &run_id, &task_id);
+        let body = airflow_api_core::ui::detail::dag_asset_events(&query)
+            .await
+            .map_err(server_fns::api_error)?;
+        serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use dioxus::server::ServerFunction;
@@ -419,6 +984,11 @@ mod tests {
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/dependencies",
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl",
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/links",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/xcom_entries",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/xcom_entry",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/state_store",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl_try",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/asset_events",
         ] {
             assert!(paths.contains(&path), "{path} is not registered");
         }

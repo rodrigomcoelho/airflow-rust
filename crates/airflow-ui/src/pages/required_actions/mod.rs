@@ -15,7 +15,7 @@
 //! yet, so the same content opens in its `Dialog`. A refused response is shown inline in the
 //! drawer instead of a toast because the shell does not own a toast queue (FND-05).
 
-mod form;
+pub(crate) mod form;
 
 use airflow_ui_api::dto::hitl::{HitlDetail, HitlDetailCollection};
 use airflow_ui_api::{QueryKey, QueryParams, Sort, TableState};
@@ -54,7 +54,8 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
     }
 }
 
-const REQUIRED_ACTIONS_CSS: &str = include_str!("required_actions.css");
+/// Shared with the task-instance Required Actions tab (RT-18), which mounts the same form.
+pub(crate) const REQUIRED_ACTIONS_CSS: &str = include_str!("required_actions.css");
 const PAGE_NAME: &str = "/required_actions";
 
 /// The page.

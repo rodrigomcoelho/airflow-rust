@@ -20,6 +20,10 @@ begin;
 delete from xcom_v2 where task_instance_id in (
     select id from task_instance where dag_id like 'ui_parity_%'
 );
+delete from task_state_store where dag_id like 'ui_parity_%';
+delete from rtif_v2 where task_instance_id in (
+    select id from task_instance where dag_id like 'ui_parity_%'
+);
 delete from task_instance_note where ti_id in (
     select id from task_instance where dag_id like 'ui_parity_%'
 );
@@ -365,6 +369,22 @@ insert into xcom_v2 (id, task_instance_id, key, value, timestamp, dag_result, ma
      'records', '["a", "b", "c"]', '2026-01-15 06:00:19+00', false, null),
     ('30000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000010',
      'return_value', '{"ok": true}', '2026-01-15 11:55:15+00', false, null);
+
+-- RT-17 fixture: two entries on transform_a, one expiring and one kept forever.
+insert into task_state_store (id, dag_run_id, task_id, region_index, region_id, key, dag_id, run_id,
+                              value, updated_at, expires_at) values
+    (990001, 910001, 'transform_a', -1, '00000000-0000-0000-0000-000000000000',
+     'analysis_cache', 'ui_parity_healthy', 'scheduled__2026-01-15T06:00:00+00:00',
+     '{"records": 3, "source": "orders"}', '2026-01-15 06:00:15+00', '2026-01-22 06:00:15+00'),
+    (990002, 910001, 'transform_a', -1, '00000000-0000-0000-0000-000000000000',
+     'last_offset', 'ui_parity_healthy', 'scheduled__2026-01-15T06:00:00+00:00',
+     '"42"', '2026-01-15 06:00:18+00', null);
+
+-- RT-18 fixture: the rendered templates of extract.
+insert into rtif_v2 (id, task_instance_id, rendered_fields, k8s_pod_yaml) values
+    ('30000000-0000-4000-8000-000000000010', '20000000-0000-4000-8000-000000000001',
+     '{"params": "{\"start_date\": \"2026-01-15\"}", "sql": "SELECT id FROM orders", "note": "plain text"}',
+     null);
 
 insert into asset_event (id, asset_id, extra, source_task_id, source_dag_id, source_run_id,
                          source_task_instance_id, source_map_index, "timestamp", partition_key) values

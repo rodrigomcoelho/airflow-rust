@@ -26,7 +26,7 @@ const PRELOAD_KEY: &str = "_options";
 
 /// `getPreloadHITLFormData` (`utils/hitl.ts:45-74`): the `_options` URL entry, decoded, parsed and
 /// filtered to the options this task actually offers.
-pub(super) fn preloaded_options(params: &QueryParams, options: &[String]) -> Vec<String> {
+pub(crate) fn preloaded_options(params: &QueryParams, options: &[String]) -> Vec<String> {
     let Some(raw) = params.get_raw(PRELOAD_KEY) else {
         return Vec::new();
     };
