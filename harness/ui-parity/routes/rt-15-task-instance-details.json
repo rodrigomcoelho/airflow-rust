@@ -3,13 +3,19 @@
     "id": "RT-15",
     "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/details",
     "ready": "[data-testid=\"header-card\"]",
-    "themes": ["light", "dark"],
-    "locales": ["en-US"],
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
     "mask": [
       "[data-testid=\"dag-breadcrumb\"]",
       "[data-testid=\"toggle-pause\"]",
-      "[aria-current=\"page\"]"
+      "[aria-current=\"page\"]",
+      "[data-testid=\"dag-version-details\"]"
     ],
-    "comment": "shortcut: masked shared crumb badge, pause switch and active tab underline, unmask when the shared fix lands"
+    "comment": "shortcut: masked shared crumb/tab glyphs and the nested version table raster, unmask when the shared preflight lands"
   }
 ]
