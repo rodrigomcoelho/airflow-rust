@@ -27,6 +27,11 @@
   text-align: start;
 }
 
+/* The overlay recipe paints the reference scrim; the UA backdrop would darken it again. */
+.backfills-dialog::backdrop {
+  background: transparent;
+}
+
 /* shortcut: the reference's cover dialog insets its content 44px at the top and 40px at the
  * sides; the kit cover fills the viewport, so this page adds the reference inset. The title and
  * body paddings are nudged 2px so the heading and the table land on the reference rows. */
