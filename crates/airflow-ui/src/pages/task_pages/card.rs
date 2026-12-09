@@ -96,43 +96,48 @@ pub(crate) fn DocButton(label: String, title: String, source: String) -> Element
     }
 }
 
-/// The task icon (`MdOutlineTask`) outside the tile.
+/// The task icon (`pages/Task/Header.tsx`, a bespoke commit-node glyph).
 pub(crate) fn task_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
             width: "20",
             height: "20",
-            view_box: "0 0 24 24",
-            fill: "none",
+            view_box: "0 0 16 16",
             stroke: "currentColor",
             stroke_width: "2",
             stroke_linecap: "round",
             stroke_linejoin: "round",
-            path { d: "M3 5h18v4H3z" }
-            path { d: "M5 9v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9" }
-            path { d: "M9 4h6" }
+            g {
+                path { d: "m7.99967 10.6666c1.47276 0 2.66663-1.19392 2.66663-2.66668s-1.19387-2.66667-2.66663-2.66667c-1.47275 0-2.66666 1.19391-2.66666 2.66667s1.19391 2.66668 2.66666 2.66668z" }
+                path { d: "m.700195 8h3.966665" }
+                path { d: "m11.3398 8h3.9667" }
+            }
         }
     }
 }
 
-/// The task-group icon (`AiOutlineGroup`).
+/// The task-group icon (`pages/TaskGroup/Header.tsx`, viewBox 1024).
 pub(crate) fn group_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
             width: "20",
             height: "20",
-            view_box: "0 0 24 24",
-            fill: "none",
+            view_box: "0 0 1024 1024",
+            fill: "currentColor",
             stroke: "currentColor",
-            stroke_width: "2",
-            stroke_linecap: "round",
-            stroke_linejoin: "round",
-            rect { x: "3", y: "3", width: "7", height: "7", rx: "1" }
-            rect { x: "14", y: "3", width: "7", height: "7", rx: "1" }
-            rect { x: "3", y: "14", width: "7", height: "7", rx: "1" }
-            rect { x: "14", y: "14", width: "7", height: "7", rx: "1" }
+            stroke_width: "0",
+            path {
+                d: "M912 820.1V203.9c28-9.9 48-36.6 48-67.9 0-39.8-32.2-72-72-72-31.3 0-58 20-67.9 48H203.9C194 84 167.3 64 136 64c-39.8 0-72 32.2-72 72 0 31.3 20 58 48 67.9v616.2C84 830 64 856.7 64 888c0 39.8 32.2 72 72 72 31.3 0 58-20 67.9-48h616.2c9.9 28 36.6 48 67.9 48 39.8 0 72-32.2 72-72 0-31.3-20-58-48-67.9zM888 112c13.3 0 24 10.7 24 24s-10.7 24-24 24-24-10.7-24-24 10.7-24 24-24zM136 912c-13.3 0-24-10.7-24-24s10.7-24 24-24 24 10.7 24 24-10.7 24-24 24z m0-752c-13.3 0-24-10.7-24-24s10.7-24 24-24 24 10.7 24 24-10.7 24-24 24z m704 680H184V184h656v656z m48 72c-13.3 0-24-10.7-24-24s10.7-24 24-24 24 10.7 24 24-10.7 24-24 24z",
+            }
+            path {
+                d: "M288 474h448c8.8 0 16-7.2 16-16V282c0-8.8-7.2-16-16-16H288c-8.8 0-16 7.2-16 16v176c0 8.8 7.2 16 16 16z m56-136h336v64H344v-64zM288 758h448c8.8 0 16-7.2 16-16V566c0-8.8-7.2-16-16-16H288c-8.8 0-16 7.2-16 16v176c0 8.8 7.2 16 16 16z m56-136h336v64H344v-64z",
+            }
         }
     }
 }
@@ -141,8 +146,8 @@ fn book_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
-            width: "14",
-            height: "14",
+            width: "16",
+            height: "16",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
@@ -152,5 +157,20 @@ fn book_icon() -> Element {
             path { d: "M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" }
             path { d: "M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_and_group_icons_use_the_reference_glyphs() {
+        let task = dioxus_ssr::render_element(rsx! { {task_icon()} });
+        assert!(task.contains("viewBox=\"0 0 16 16\""));
+        assert!(task.contains("m7.99967 10.6666"));
+        let group = dioxus_ssr::render_element(rsx! { {group_icon()} });
+        assert!(group.contains("viewBox=\"0 0 1024 1024\""));
+        assert!(group.contains("M912 820.1V203.9"));
     }
 }

@@ -4,16 +4,6 @@
     "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/details",
     "ready": "[data-testid=\"header-card\"]",
     "themes": ["light", "dark"],
-    "locales": ["en-US"],
-    "mask": [
-      "[data-testid=\"dag-breadcrumb\"]",
-      "[data-testid=\"toggle-pause\"]",
-      "[aria-current=\"page\"]",
-      "[data-testid=\"stat\"] svg",
-      "[data-testid=\"add-filter-button\"]",
-      "[data-testid^=\"task-\"]",
-      "[data-testid^=\"grid-\"]"
-    ],
-    "comment": "shortcut: masked shared icon glyphs (crumb, pause, tab underline, grid), unmask when the shared icon fix lands"
+    "locales": ["en-US"]
   }
 ]
