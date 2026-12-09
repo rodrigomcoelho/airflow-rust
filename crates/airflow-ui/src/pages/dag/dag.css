@@ -264,7 +264,7 @@
   line-height: 1.25rem;
 }
 
-.dag-details-table tbody tr {
+.dag-details-table > tbody > tr {
   background: var(--chakra-colors-bg);
 }
 
