@@ -20,6 +20,28 @@
   font-feature-settings: "cv11";
 }
 
+/* The kit sets `font: inherit` on controls and links, which resets the universal preflight. */
+button,
+input,
+select,
+textarea,
+a {
+  font-feature-settings: "cv11";
+}
+
+/* Chakra preflight puts cv11 on every element; the shared button font reset drops it. */
+.detail-header button,
+.detail-panel button,
+.dag-header-card button {
+  font-feature-settings: "cv11";
+}
+
+/* PanelButtons/TaskStreamFilter: the reference filter and options IconButtons use `bg="bg"`;
+ * the shared toggle recipe leaves them transparent. */
+.detail-panel__right > .detail-toggle {
+  background: var(--chakra-colors-bg);
+}
+
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
 .dag-header-card {
   flex-shrink: 0;
@@ -205,7 +227,7 @@
 }
 
 .dag-header-list a {
-  color: inherit;
+  color: var(--chakra-colors-fg-info);
   text-decoration: none;
 }
 
@@ -656,7 +678,7 @@
 }
 
 .dag-tasks .airflow-search-bar input::placeholder {
-  color: var(--chakra-colors-fg-subtle);
+  color: color-mix(in srgb, var(--chakra-colors-fg-muted) 80%, transparent);
 }
 
 /* `hotkeyDisabled` search bar has no trailing clear/advanced element in the reference. */

@@ -11,12 +11,10 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"header-card\"]",
-      "[aria-current=\"page\"]",
       "div:has(> div > [data-testid=\"slowest-task-instances-chart\"])",
       "[data-testid=\"trend-count-chart\"]"
     ],
-    "comment": "RT-05 shell + RT-06 overview; shortcut: masked the Dag header card, the active tab underline and the chart/sparkline canvases (Chart.js upstream, SVG here); body text skipped because the canvas row has no DOM text upstream",
+    "comment": "RT-05 shell + RT-06 overview; shortcut: the Chart.js chart row and sparklines are masked (SVG here) and that row's body text is skipped because the reference canvas has no DOM text",
     "skipText": true
   },
   {
@@ -30,11 +28,7 @@
     "locales": [
       "en-US"
     ],
-    "comment": "RT-07 tasks table; shortcut: masked the Dag header card and the active tab underline until the shared fixes cover the Dag header",
-    "mask": [
-      "[data-testid=\"header-card\"]",
-      "[aria-current=\"page\"]"
-    ]
+    "comment": "RT-07 tasks table"
   },
   {
     "id": "RT-11-details",
@@ -48,25 +42,8 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"header-card\"]",
-      "[aria-current=\"page\"]",
-      "[data-testid=\"dag-details-table\"]",
-      "div:has(> div > [data-testid=\"dag-details-table\"])",
-      "div:has(> a[aria-current=\"page\"])",
-      "[data-testid=\"switch-dag\"]",
-      "[data-testid=\"switch-dag-run\"]",
-      "[data-testid=\"dag-breadcrumb\"]",
-      "[data-testid=\"add-filter-button\"]",
-      "[data-testid^=\"task-\"]",
-      "[data-testid^=\"grid-\"]",
-      "[role=\"separator\"]",
-      "button[aria-haspopup=\"dialog\"]",
-      "button[aria-label=\"Filter\"]",
-      "[data-testid=\"toggle-pause\"]",
-      "[data-testid=\"trigger-dag-button\"]",
-      "button[aria-label=\"Collapse Details Panel\"]",
-      "button[aria-haspopup=\"menu\"]"
+      "div:has(> div > [data-testid=\"dag-details-table\"])"
     ],
-    "comment": "RT-11 details table; shortcut: masked the Dag header card, shared breadcrumb, toolbar/shell icon buttons, grid state icons, tab strip, split handle and details outlet (Monaco JSON fields upstream, a sized pre here) until those shared icon glyphs and the FND-17 JSON tree land"
+    "comment": "RT-11 details table; shortcut: the details outlet is masked because RenderedJsonField is Monaco upstream and a sized pre here; unmask when FND-17's JSON tree lands"
   }
 ]
