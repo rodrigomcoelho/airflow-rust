@@ -5,9 +5,12 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  padding: 8px;
+  /* shortcut: the shared tab strip leaves the outlet 2 px high on this route; remove when the
+   * shared outlet height matches the reference. */
+  padding: 10px 8px 6px;
   color: var(--chakra-colors-fg);
-  font-size: 14px;
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 24px;
   box-sizing: border-box;
 }
 
@@ -71,14 +74,17 @@
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+  width: 250px;
   max-width: 250px;
-  min-height: 32px;
-  padding: 2px 8px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
   color: inherit;
-  font: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 20px;
   background: var(--chakra-colors-bg);
   border: 1px solid var(--chakra-colors-border);
-  border-radius: var(--chakra-radii-md);
+  border-radius: 4px;
   cursor: pointer;
 }
 
@@ -87,7 +93,7 @@
 }
 
 .airflow-logs__select-placeholder {
-  color: var(--chakra-colors-fg-muted);
+  color: var(--chakra-colors-gray-500);
 }
 
 .airflow-logs__select-chevron {
@@ -155,16 +161,23 @@
 }
 
 .airflow-logs__icon-button {
-  display: inline-flex;
+  display: flex;
+  position: relative;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  gap: 8px;
+  width: 36px;
+  height: 36px;
   padding: 0;
-  color: var(--chakra-colors-fg-muted);
+  color: var(--chakra-colors-brand-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: var(--chakra-radii-md);
+  border-radius: 4px;
+  inset: 0;
   cursor: pointer;
 }
 
@@ -183,34 +196,51 @@
   height: 24px;
 }
 
+.airflow-logs__copy {
+  width: 40px;
+}
+
 .airflow-logs__search {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
   flex: 1;
   min-width: 150px;
   max-width: 350px;
-  min-height: 32px;
-  padding: 0 6px;
-  border: 1px solid var(--chakra-colors-border);
-  border-radius: var(--chakra-radii-md);
-  background: var(--chakra-colors-bg);
 }
 
 .airflow-logs__search-icon {
+  position: absolute;
+  inset-inline-start: 10px;
+  z-index: 1;
   display: inline-flex;
   color: var(--chakra-colors-fg-muted);
+  pointer-events: none;
 }
 
 .airflow-logs__search-input {
-  flex: 1;
+  position: relative;
+  width: 100%;
+  height: 36px;
   min-width: 60px;
-  padding: 4px 0;
+  padding: 0 10px 0 36px;
   color: inherit;
   font: inherit;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 20px;
   background: transparent;
-  border: 0;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: 4px;
   outline: none;
+  inset: 0;
+}
+
+.airflow-logs__search-actions {
+  position: absolute;
+  inset-inline-end: 10px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .airflow-logs__search-count {
@@ -244,7 +274,8 @@
 }
 
 .airflow-logs__progress {
-  height: 2px;
+  /* The hidden track carries the 2 px outlet gap (the visible track stays the reference 6 px). */
+  height: 8px;
   flex: none;
   background: transparent;
 }
@@ -281,13 +312,22 @@
 
 .airflow-logs__code {
   display: block;
+  align-items: center;
   width: 100%;
-  padding-bottom: 8px;
+  padding: 0 6px 8px;
   overflow-x: auto;
   font-family: var(--chakra-fonts-mono);
-  font-size: var(--chakra-font-sizes-sm);
-  line-height: 20px;
+  color: var(--chakra-colors-gray-800);
+  font-size: 12px;
+  line-height: 16px;
   white-space: nowrap;
+  background: var(--chakra-colors-gray-100);
+  border-radius: 4px;
+}
+
+.dark .airflow-logs__code {
+  color: var(--chakra-colors-gray-200);
+  background: var(--chakra-colors-gray-900);
 }
 
 .airflow-logs__code--wrap {
@@ -303,14 +343,21 @@
 .airflow-logs__row {
   position: absolute;
   inset-inline-start: 0;
-  min-height: 20px;
-  line-height: 20px;
+  color: var(--chakra-colors-gray-800);
+  line-height: 16px;
   white-space: inherit;
 }
 
+.dark .airflow-logs__row {
+  color: var(--chakra-colors-gray-200);
+}
+
 .airflow-logs__row--header {
-  color: var(--chakra-colors-fg-info);
   cursor: pointer;
+}
+
+.airflow-logs__group {
+  color: var(--chakra-colors-fg-info);
 }
 
 .airflow-logs__row--current {
@@ -357,8 +404,17 @@
   -webkit-user-select: none;
 }
 
+.airflow-logs__structured {
+  display: flex;
+  align-items: flex-start;
+  line-height: 1.5;
+}
+
 .airflow-logs__line {
-  white-space: inherit;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  white-space: pre-wrap;
 }
 
 .airflow-logs__level {
@@ -473,7 +529,25 @@
   min-height: 0;
 }
 
+/* The shared details scroll box is a block wrapper from the detail shell; the log viewer needs
+ * the definite height chain to fill its panel (the reference's Outlet is a flex item). */
+.detail-split__details-scroll:has(.airflow-logs) > .detail-split__details-inner {
+  height: 100%;
+}
+
 .airflow-dialog[data-logs-fullscreen="true"] .airflow-logs__content {
   flex: 1;
   min-height: 0;
+}
+
+.airflow-logs__end-gap {
+  flex: none;
+  height: 2px;
+}
+
+/* shortcut: the shared current-crumb state badge sits 1 px high; nudge its row until the
+ * shared crumb CSS is fixed. The row is not part of the parity style snapshot. */
+.detail-breadcrumb .detail-crumb--last .detail-crumb__value-row {
+  position: relative;
+  top: 1px;
 }

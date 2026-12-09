@@ -17,8 +17,10 @@ use crate::logs::model::{
 use super::ansi::{AnsiLine, HighlightedText, StructuredRow, TaskIdentityRow};
 use super::filters::IconButton;
 
-/// The estimated row height used by the virtualizer, in CSS pixels.
-pub const ROW_HEIGHT: f64 = 20.0;
+/// The log line height used by the virtualizer, in CSS pixels (`lineHeight={1.5}` at 12 px).
+pub const ROW_HEIGHT: f64 = 18.0;
+/// A collapsed group header is a 16 px line box (the Code line-height), not a log line.
+const GROUP_HEADER_HEIGHT: f64 = 16.0;
 /// How many extra rows to render above and below the viewport.
 pub const OVERSCAN: usize = 10;
 /// The height assumed before the browser reports the container's size (SSR).
@@ -77,17 +79,32 @@ pub struct TaskLogContentProps {
 #[component]
 pub fn TaskLogContent(props: TaskLogContentProps) -> Element {
     let count = props.visible.items.len();
-    let total_height = count as f64 * ROW_HEIGHT;
+    // React measures each row; the parity shapes are fixed, so the viewer computes the same
+    // cumulative tops from the group-header and line heights.
+    let heights: Vec<f64> = props
+        .visible
+        .items
+        .iter()
+        .map(|item| row_height(&props.entries[item.entry_index]))
+        .collect();
+    let mut tops = Vec::with_capacity(count);
+    let mut next_top = 0.0;
+    for height in &heights {
+        tops.push(next_top);
+        next_top += height;
+    }
+    let total_height = next_top;
     let mut viewport = use_signal(|| DEFAULT_VIEWPORT_HEIGHT);
     let mut scroll_top = use_signal(|| 0.0_f64);
     let mut mounted = use_signal(|| None::<Rc<MountedData>>);
     let mut previous_count = use_signal(|| 0usize);
     let mut at_bottom = use_signal(|| true);
 
-    let start = ((scroll_top() / ROW_HEIGHT).floor() as usize)
+    let start = tops
+        .partition_point(|top| *top < scroll_top())
         .saturating_sub(OVERSCAN)
         .min(count);
-    let end = ((((scroll_top() + viewport()) / ROW_HEIGHT).ceil() as usize) + OVERSCAN).min(count);
+    let end = (tops.partition_point(|top| *top < scroll_top() + viewport()) + OVERSCAN).min(count);
 
     let mount = move |event: MountedEvent| {
         let data = event.data.clone();
@@ -99,7 +116,7 @@ pub fn TaskLogContent(props: TaskLogContentProps) -> Element {
             if let Some(target) = mounted.peek().as_ref().cloned() {
                 let _ = target
                     .scroll(
-                        PixelsVector2D::new(0.0, bottom_offset(count, *viewport.peek())),
+                        PixelsVector2D::new(0.0, bottom_offset(total_height, *viewport.peek())),
                         ScrollBehavior::Instant,
                     )
                     .await;
@@ -125,6 +142,7 @@ pub fn TaskLogContent(props: TaskLogContentProps) -> Element {
     let follow_count = count;
     let follow_current = props.current_match;
     let follow_hash = props.hash_visible;
+    let follow_tops = tops.clone();
     use_effect(use_reactive!(|(
         follow_count,
         follow_current,
@@ -136,7 +154,13 @@ pub fn TaskLogContent(props: TaskLogContentProps) -> Element {
         let previous = *previous_count.peek();
         let should_follow = previous == 0 || (follow_count > previous && *at_bottom.peek());
         if should_follow && follow_current.is_none() && follow_hash.is_none() {
-            scroll_to_row(mounted, follow_count - 1, follow_count, *viewport.peek());
+            scroll_to_row(
+                mounted,
+                follow_count - 1,
+                &follow_tops,
+                total_height,
+                *viewport.peek(),
+            );
         }
         previous_count.set(follow_count);
     }));
@@ -145,6 +169,7 @@ pub fn TaskLogContent(props: TaskLogContentProps) -> Element {
     let navigation_current = props.current_match;
     let navigation_hash = props.hash_visible;
     let loading = props.loading;
+    let navigation_tops = tops.clone();
     use_effect(use_reactive!(|(
         navigation_count,
         navigation_current,
@@ -158,14 +183,16 @@ pub fn TaskLogContent(props: TaskLogContentProps) -> Element {
             scroll_to_row(
                 mounted,
                 (index + 3).min(navigation_count - 1),
-                navigation_count,
+                &navigation_tops,
+                total_height,
                 *viewport.peek(),
             );
         } else if let Some(index) = navigation_hash {
             scroll_to_row(
                 mounted,
                 (index + 5).min(navigation_count - 1),
-                navigation_count,
+                &navigation_tops,
+                total_height,
                 *viewport.peek(),
             );
         }
@@ -237,7 +264,7 @@ pub fn TaskLogContent(props: TaskLogContentProps) -> Element {
                                     format!("airflow-logs__row{color_class}")
                                 };
                                 let width = if props.display.wrap { "100%" } else { "max-content" };
-                                let top = visible_index as f64 * ROW_HEIGHT;
+                                let top = tops[visible_index];
                                 let testid = if is_header {
                                     format!("group-header-{visible_index}")
                                 } else {
@@ -260,7 +287,9 @@ pub fn TaskLogContent(props: TaskLogContentProps) -> Element {
                                             }
                                         },
                                         if is_header {
-                                            span { class: "airflow-logs__group",
+                                            span {
+                                                class: "airflow-logs__group",
+                                                "data-testid": "summary-{entry.text}",
                                                 span { class: "airflow-logs__group-marker", "{group_header_marker(expanded)}" }
                                                 " "
                                                 if !query.is_empty() {
@@ -311,17 +340,35 @@ pub fn TaskLogContent(props: TaskLogContentProps) -> Element {
                     }
                 }
             }
+            /* shortcut: the reference scroll box ends 2 px above this flex column's bottom. */
+            div { class: "airflow-logs__end-gap" }
             if show_scroll_buttons {
                 IconButton {
                     label: props.labels.scroll_top.clone(),
                     class: "airflow-logs__scroll-button airflow-logs__scroll-button--top",
-                    onclick: move |_| scroll_to_row(mounted, 0, count, *viewport.peek()),
+                    onclick: {
+                        let tops = tops.clone();
+                        move |_| {
+                            scroll_to_row(mounted, 0, &tops, total_height, *viewport.peek())
+                        }
+                    },
                     {icons::chevron_up(14)}
                 }
                 IconButton {
                     label: props.labels.scroll_bottom.clone(),
                     class: "airflow-logs__scroll-button airflow-logs__scroll-button--bottom",
-                    onclick: move |_| scroll_to_row(mounted, count.saturating_sub(1), count, *viewport.peek()),
+                    onclick: {
+                        let tops = tops.clone();
+                        move |_| {
+                            scroll_to_row(
+                                mounted,
+                                count.saturating_sub(1),
+                                &tops,
+                                total_height,
+                                *viewport.peek(),
+                            )
+                        }
+                    },
                     {icons::chevron_down(14)}
                 }
             }
@@ -329,17 +376,33 @@ pub fn TaskLogContent(props: TaskLogContentProps) -> Element {
     }
 }
 
-fn bottom_offset(count: usize, viewport: f64) -> f64 {
-    (count as f64 * ROW_HEIGHT - viewport).max(0.0)
+fn row_height(entry: &ParsedLogEntry) -> f64 {
+    if entry
+        .group
+        .is_some_and(|group| group.kind == LogGroupKind::Header)
+    {
+        GROUP_HEADER_HEIGHT
+    } else {
+        ROW_HEIGHT
+    }
+}
+
+fn bottom_offset(total_height: f64, viewport: f64) -> f64 {
+    (total_height - viewport).max(0.0)
 }
 
 fn scroll_to_row(
     mounted: Signal<Option<Rc<MountedData>>>,
     row: usize,
-    count: usize,
+    tops: &[f64],
+    total_height: f64,
     viewport: f64,
 ) {
-    let target = (row as f64 * ROW_HEIGHT).min(bottom_offset(count, viewport));
+    let target = tops
+        .get(row)
+        .copied()
+        .unwrap_or(0.0)
+        .min(bottom_offset(total_height, viewport));
     let Some(data) = mounted.peek().as_ref().cloned() else {
         return;
     };

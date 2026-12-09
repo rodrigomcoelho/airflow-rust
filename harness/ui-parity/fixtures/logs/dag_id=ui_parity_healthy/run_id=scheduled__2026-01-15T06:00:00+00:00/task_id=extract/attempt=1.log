@@ -1,0 +1,4 @@
+{"timestamp":"2026-01-15T06:00:03.000000Z","level":"info","logger":"ui_parity.extract","event":"Starting extract"}
+{"timestamp":"2026-01-15T06:00:04.000000Z","level":"info","logger":"ui_parity.extract","event":"Fetched 3 rows"}
+{"timestamp":"2026-01-15T06:00:06.000000Z","level":"warning","logger":"ui_parity.extract","event":"Slow response from source"}
+{"timestamp":"2026-01-15T06:00:08.000000Z","level":"info","logger":"ui_parity.extract","event":"Done"}
