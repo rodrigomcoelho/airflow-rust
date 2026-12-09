@@ -23,6 +23,9 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::refresh::RefetchInterval;
 use crate::data::runs_server as server;
+use crate::data::server_fns::{
+    task_instances_scoped, task_instances_scoped_key,
+};
 use crate::shell::{DagsLayout, ShellContext, use_shell};
 
 use super::actions::{
@@ -63,19 +66,19 @@ fn PageChrome(embedded: bool, children: Element) -> Element {
     }
 }
 
-/// Appends the route's exact Dag/run scope to the list query (`dagId`/`dagRunId` upstream).
-fn scope_query(query: String, dag_id: Option<&str>, run_id: Option<&str>) -> String {
-    if dag_id.is_none() && run_id.is_none() {
+/// The route's task filter on the list query (`taskId`/`taskGroupId` upstream, where the table
+/// reads the route with `useParams`). The Dag and run travel in the server function's path.
+fn scope_query(query: String, group_id: Option<&str>, task_id: Option<&str>) -> String {
+    if group_id.is_none() && task_id.is_none() {
         return query;
     }
     let mut pairs: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes())
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect();
-    if let Some(dag_id) = dag_id {
-        pairs.push(("dag_id".to_string(), dag_id.to_string()));
-    }
-    if let Some(run_id) = run_id {
-        pairs.push(("run_id".to_string(), run_id.to_string()));
+    for (key, value) in [("task_group_id", group_id), ("task_id", task_id)] {
+        if let Some(value) = value {
+            pairs.push((key.to_string(), value.to_string()));
+        }
     }
     form_urlencoded::Serializer::new(String::new())
         .extend_pairs(pairs)
@@ -85,21 +88,30 @@ fn scope_query(query: String, dag_id: Option<&str>, run_id: Option<&str>) -> Str
 fn columns(
     shell: &ShellContext,
     has_loop_iteration: bool,
-    embedded: bool,
+    hide_dag: bool,
+    hide_run: bool,
+    hide_task: bool,
 ) -> Vec<DataTableColumn> {
-    // `TaskInstances.tsx:121-160`: inside a Dag or run route the Dag/run columns disappear.
+    // `TaskInstances.tsx:121-170`: a Dag route hides the Dag column, a run route also hides the
+    // run columns, and a task route hides the task column instead.
     let mut columns = Vec::new();
-    if !embedded {
+    if !hide_dag {
         columns.push(
             DataTableColumn::text("dag_display_name", shell.t("common", "dagId")).not_sortable(),
         );
-        columns.push(DataTableColumn::text("run_after", shell.t("common", "dagRun_one")));
     }
-    columns.extend([
-        DataTableColumn::text("dag_run_id", shell.t("common", "dagRunId")).not_sortable(),
-        DataTableColumn::text("task_display_name", shell.t("common", "taskId")).not_sortable(),
-        DataTableColumn::text("rendered_map_index", shell.t("common", "mapIndex")),
-    ]);
+    if !hide_run {
+        columns.push(DataTableColumn::text("run_after", shell.t("common", "dagRun_one")));
+        columns.push(
+            DataTableColumn::text("dag_run_id", shell.t("common", "dagRunId")).not_sortable(),
+        );
+    }
+    if !hide_task {
+        columns.push(
+            DataTableColumn::text("task_display_name", shell.t("common", "taskId")).not_sortable(),
+        );
+    }
+    columns.push(DataTableColumn::text("rendered_map_index", shell.t("common", "mapIndex")));
     if has_loop_iteration {
         columns
             .push(DataTableColumn::text("loop", shell.t("common", "filters.loop")).not_sortable());
@@ -142,32 +154,47 @@ fn cells_for(
     shell: &ShellContext,
     ti: &TaskInstanceResponse,
     has_loop_iteration: bool,
-    embedded: bool,
+    hide_dag: bool,
+    hide_run: bool,
+    hide_task: bool,
 ) -> Vec<Element> {
     let timezone = shell.timezone();
     let dag_href = format!("/dags/{}", ti.dag_id);
     let run_href = format!("/dags/{}/runs/{}", ti.dag_id, ti.dag_run_id);
     let task_href = cells::task_instance_href(ti);
     let mut cells = Vec::new();
-    if !embedded {
+    if !hide_dag {
         cells.push(rsx! { a { href: dag_href, {truncated(ti.dag_display_name.clone())} } });
-        cells.push(rsx! { Time { datetime: ti.run_after.clone(), timezone: timezone.clone() } });
     }
-    cells.extend([
-        rsx! { a { href: run_href, {truncated(ti.dag_run_id.clone())} } },
-        rsx! { a { class: "runs-strong-link", href: task_href.clone(), {truncated(ti.task_display_name.clone())} } },
-        if ti.map_index >= 0 {
+    if !hide_run {
+        // The run cell links to the task instance on a task route, like `TaskInstances.tsx:143`.
+        cells.push(if hide_task {
             rsx! {
-                a {
-                    class: "runs-strong-link",
-                    href: task_href.clone(),
-                    "{ti.rendered_map_index.clone().unwrap_or_else(|| ti.map_index.to_string())}"
+                a { class: "runs-strong-link", href: task_href.clone(),
+                    Time { datetime: ti.run_after.clone(), timezone: timezone.clone() }
                 }
             }
         } else {
-            rsx! { "{ti.rendered_map_index.clone().unwrap_or_default()}" }
-        },
-    ]);
+            rsx! { Time { datetime: ti.run_after.clone(), timezone: timezone.clone() } }
+        });
+        cells.push(rsx! { a { href: run_href, {truncated(ti.dag_run_id.clone())} } });
+    }
+    if !hide_task {
+        cells.push(
+            rsx! { a { class: "runs-strong-link", href: task_href.clone(), {truncated(ti.task_display_name.clone())} } },
+        );
+    }
+    cells.push(if ti.map_index >= 0 {
+        rsx! {
+            a {
+                class: "runs-strong-link",
+                href: task_href.clone(),
+                "{ti.rendered_map_index.clone().unwrap_or_else(|| ti.map_index.to_string())}"
+            }
+        }
+    } else {
+        rsx! { "{ti.rendered_map_index.clone().unwrap_or_default()}" }
+    });
     if has_loop_iteration {
         let loop_id = ti
             .loop_iteration
@@ -226,10 +253,14 @@ pub(crate) fn TaskInstancesTable(
     #[props(default)] dag_id: Option<String>,
     /// The run route's run: hides the run column and scopes the query.
     #[props(default)] run_id: Option<String>,
+    /// A task-group route's group: scopes the query and keeps the task column.
+    #[props(default)] group_id: Option<String>,
+    /// A task route's task: hides the task column and scopes the query.
+    #[props(default)] task_id: Option<String>,
     /// The URL the table's state is written to; defaults to the standalone page.
     #[props(default)] path: Option<String>,
 ) -> Element {
-    let embedded = dag_id.is_some() || run_id.is_some();
+    let embedded = dag_id.is_some() || run_id.is_some() || group_id.is_some() || task_id.is_some();
     let page_path = path.unwrap_or_else(|| TASK_INSTANCES_PATH.to_string());
     let shell = use_shell();
     let config = use_config()?;
@@ -261,16 +292,25 @@ pub(crate) fn TaskInstancesTable(
     let mut selected = use_signal(Vec::<String>::new);
 
     let (key, query_string) = api_query(&state(), ListKind::TaskInstances);
-    let query_string = scope_query(query_string, dag_id.as_deref(), run_id.as_deref());
-    let key = {
-        let mut key = key;
-        if let Some(dag_id) = dag_id.as_deref() {
-            key = key.param("dag_id", dag_id);
+    let query_string = scope_query(query_string, group_id.as_deref(), task_id.as_deref());
+    let key = match (dag_id.as_deref(), run_id.as_deref()) {
+        (Some(dag_id), Some(run_id)) => {
+            task_instances_scoped_key(dag_id, run_id, &query_string)
         }
-        if let Some(run_id) = run_id.as_deref() {
-            key = key.param("run_id", run_id);
+        _ => {
+            let mut key = key;
+            for (name, value) in [
+                ("dag_id", dag_id.as_deref()),
+                ("run_id", run_id.as_deref()),
+                ("task_group_id", group_id.as_deref()),
+                ("task_id", task_id.as_deref()),
+            ] {
+                if let Some(value) = value {
+                    key = key.param(name, value);
+                }
+            }
+            key
         }
-        key
     };
     let auto_refresh = crate::data::config::use_auto_refresh()?;
     let interval = auto_refresh.base().map(|base| {
@@ -293,14 +333,26 @@ pub(crate) fn TaskInstancesTable(
             pending.then_some(base)
         })
     });
+    let scope_dag = dag_id.clone();
+    let scope_run = run_id.clone();
     let query = use_query(
         key,
         move || {
             let query = query_string.clone();
+            let dag_id = scope_dag.clone();
+            let run_id = scope_run.clone();
             async move {
-                server::task_instances(Some(query))
-                    .await
-                    .map_err(QueryError::from_server_fn)
+                match (dag_id, run_id) {
+                    // A Dag/run route scopes the list by path, like the reference.
+                    (Some(dag_id), Some(run_id)) => {
+                        task_instances_scoped(dag_id, run_id, query)
+                            .await
+                            .map_err(QueryError::from_server_fn)
+                    }
+                    _ => server::task_instances(Some(query))
+                        .await
+                        .map_err(QueryError::from_server_fn),
+                }
             }
         },
         QueryOptions {
@@ -369,13 +421,23 @@ pub(crate) fn TaskInstancesTable(
         .task_instances
         .iter()
         .any(|ti| ti.loop_iteration.is_some());
+    let hide_dag = dag_id.is_some();
+    let hide_run = run_id.is_some();
+    let hide_task = task_id.is_some();
     let rows: Vec<DataTableRow> = data
         .task_instances
         .iter()
         .map(|ti| {
             DataTableRow::new(
                 task_instance_key(ti),
-                cells_for(&shell, ti, has_loop_iteration, embedded),
+                cells_for(
+                    &shell,
+                    ti,
+                    has_loop_iteration,
+                    hide_dag,
+                    hide_run,
+                    hide_task,
+                ),
             )
         })
         .collect();
@@ -440,7 +502,7 @@ pub(crate) fn TaskInstancesTable(
                         airflow_ui_kit::ErrorAlert { error }
                     }
                     DataTable {
-                        columns: columns(&shell, has_loop_iteration, embedded),
+                        columns: columns(&shell, has_loop_iteration, hide_dag, hide_run, hide_task),
                         rows,
                         model_name: model,
                         storage_model_name: Some("common:taskInstance".to_string()),
@@ -542,7 +604,7 @@ mod tests {
     #[component]
     fn ColumnsProbe(has_loop: bool) -> Element {
         let shell = use_shell();
-        let ids = columns(&shell, has_loop, false)
+        let ids = columns(&shell, has_loop, false, false, false)
             .iter()
             .map(|column| column.id.clone())
             .collect::<Vec<_>>()
@@ -554,7 +616,7 @@ mod tests {
     fn RowProbe(ti: TaskInstanceResponse) -> Element {
         let shell = use_shell();
         rsx! {
-            table { tbody { tr { {cells_for(&shell, &ti, false, false).into_iter()} } } }
+            table { tbody { tr { {cells_for(&shell, &ti, false, false, false, false).into_iter()} } } }
         }
     }
 
