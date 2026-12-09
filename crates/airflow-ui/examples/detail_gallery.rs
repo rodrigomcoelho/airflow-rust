@@ -285,6 +285,7 @@ fn dag() -> DetailDag {
         timetable_summary: Some("@daily".into()),
         timetable_partitioned: false,
         is_backfillable: true,
+        max_active_runs: Some(16),
         start_date: Some("2025-01-01T00:00:00Z".into()),
         end_date: None,
         params: json!({"limit": {"value": 3}}),

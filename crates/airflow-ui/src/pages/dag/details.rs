@@ -186,7 +186,9 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
 fn VersionRow(label: String, children: Element) -> Element {
     rsx! {
         tr {
-            td { class: "dag-details-label", "{label}" }
+            td { class: "dag-details-label",
+                span { class: "dag-details-label-text", "{label}" }
+            }
             td { {children} }
         }
     }
@@ -196,7 +198,9 @@ fn VersionRow(label: String, children: Element) -> Element {
 fn Row(test_id: String, label: String, children: Element) -> Element {
     rsx! {
         tr { "data-testid": test_id,
-            td { class: "dag-details-label", "{label}" }
+            td { class: "dag-details-label",
+                span { class: "dag-details-label-text", "{label}" }
+            }
             td { {children} }
         }
     }

@@ -331,9 +331,9 @@ pub fn DetailMainPanel(
                         on_close: move |_| stream_open.set(false),
                     }
                 }
-                if !options_open() && view != DagView::Graph {
-                    // The reference keeps its closed popover mounted, so the hidden run-limit
-                    // select keeps the Chakra select root's computed box in the snapshot.
+                if !options_open() {
+                    // The reference keeps its closed popover mounted in every view, so the hidden
+                    // run-limit select keeps the Chakra select root's computed box in the snapshot.
                     div { class: "detail-popover", hidden: true,
                         // A native select keeps the UA `line-height: normal` / `overflow: clip`; the
                         // reference's closed Chakra select root is a plain flex column, so the

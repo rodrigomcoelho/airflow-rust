@@ -15,6 +15,8 @@
 //! (`data::server_fns::dag` for the Overview/Tasks tabs, `data::server_fns::dag_code` for Code and
 //! Versions), which call `airflow-api-core` in process (ADR-118).
 
+mod backfill_create;
+mod backfills;
 mod calendar;
 mod code;
 mod details;
@@ -38,6 +40,8 @@ use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
 use crate::shell::use_shell;
 
+pub(crate) use backfill_create::RunBackfillForm;
+use backfills::{BACKFILLS_CSS, BackfillDagRunsModal, BackfillsTab};
 use code::CodeTab;
 use details::DagDetailsTable;
 use header::{DagHeader, document_title};
@@ -51,6 +55,8 @@ const DAG_CSS: &str = include_str!("dag.css");
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id",
+    "/dags/:dag_id/backfills",
+    "/dags/:dag_id/backfills/:backfill_id",
     "/dags/:dag_id/calendar",
     "/dags/:dag_id/code",
     "/dags/:dag_id/details",
@@ -78,6 +84,19 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         Route::DagDetails { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Details }
         }),
+        Route::DagBackfills { dag_id } => Some(rsx! {
+            DagPage { dag_id: dag_id.clone(), tab: DagTab::Backfills, selected_backfill: None }
+        }),
+        Route::DagBackfill {
+            dag_id,
+            backfill_id,
+        } => Some(rsx! {
+            DagPage {
+                dag_id: dag_id.clone(),
+                tab: DagTab::Backfills,
+                selected_backfill: backfill_id.parse::<i32>().ok().filter(|id| *id > 0),
+            }
+        }),
         _ => None,
     }
 }
@@ -88,6 +107,7 @@ pub(crate) enum DagTab {
     Overview,
     Tasks,
     Calendar,
+    Backfills,
     Code,
     Versions,
     Details,
@@ -103,13 +123,18 @@ impl DagTab {
             Self::Code => format!("/dags/{dag_id}/code"),
             Self::Versions => format!("/dags/{dag_id}/versions"),
             Self::Details => format!("/dags/{dag_id}/details"),
+            Self::Backfills => format!("/dags/{dag_id}/backfills"),
         }
     }
 }
 
 /// The Dag page: header, tabs and the selected tab's content.
 #[component]
-pub(crate) fn DagPage(dag_id: String, tab: DagTab) -> Element {
+pub(crate) fn DagPage(
+    dag_id: String,
+    tab: DagTab,
+    #[props(default)] selected_backfill: Option<i32>,
+) -> Element {
     let shell = use_shell();
     let config = use_config()?;
     let instance_name = config
@@ -117,6 +142,11 @@ pub(crate) fn DagPage(dag_id: String, tab: DagTab) -> Element {
         .as_ref()
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
+    let fallback_page_size = config
+        .data
+        .as_ref()
+        .map(|config| config.fallback_page_limit.max(1) as usize)
+        .unwrap_or(50);
 
     let dag_query = use_query(
         detail::dag_details_key(&dag_id),
@@ -164,7 +194,7 @@ pub(crate) fn DagPage(dag_id: String, tab: DagTab) -> Element {
 
     rsx! {
         Title { "{title} - {instance_name}" }
-        style { dangerous_inner_html: "{DAG_CSS}\n{CHARTS_CSS}" }
+        style { dangerous_inner_html: "{DAG_CSS}\n{CHARTS_CSS}\n{BACKFILLS_CSS}" }
         DetailsLayout {
             dag_id: dag_id.clone(),
             tabs,
@@ -183,7 +213,17 @@ pub(crate) fn DagPage(dag_id: String, tab: DagTab) -> Element {
                             DagDetailsTable { dag }
                         }
                     },
+                    DagTab::Backfills => rsx! {
+                        BackfillsTab { dag_id: dag_id.clone() }
+                    },
                 }
+            }
+        }
+        if let (DagTab::Backfills, Some(backfill_id)) = (tab, selected_backfill) {
+            BackfillDagRunsModal {
+                dag_id: dag_id.clone(),
+                backfill_id,
+                page_size: fallback_page_size,
             }
         }
     }
@@ -247,6 +287,7 @@ mod tests {
         assert_eq!(DagTab::Code.path("etl"), "/dags/etl/code");
         assert_eq!(DagTab::Versions.path("etl"), "/dags/etl/versions");
         assert_eq!(DagTab::Details.path("etl"), "/dags/etl/details");
+        assert_eq!(DagTab::Backfills.path("etl"), "/dags/etl/backfills");
     }
 }
 
@@ -266,6 +307,8 @@ mod server_tests {
             ("/dags/canary/code", r#"class="dag-code""#),
             ("/dags/canary/versions", r#"class="dag-versions""#),
             ("/dags/canary/details", r#"class="detail-outlet""#),
+            ("/dags/canary/backfills", r#"class="dag-backfills""#),
+            ("/dags/canary/backfills/7", r#"class="dag-backfills""#),
         ] {
             let (status, content_type, body) = get(path).await;
             assert_eq!(status, StatusCode::OK, "{path}");

@@ -104,7 +104,10 @@ pub fn Breadcrumb(
                             class: if is_last { "detail-crumb--last" },
                                         div { class: "detail-crumb__segment",
                                 if let Some(href) = crumb.href.clone() {
-                                    a { class: "detail-crumb__naming", href,
+                                    a {
+                                        class: "detail-crumb__naming",
+                                        class: if switcher.is_some() { "detail-crumb__naming--switcher" },
+                                        href,
                                         CrumbStack {
                                             caption: crumb.caption.clone(),
                                             value: crumb.value.clone(),
@@ -114,7 +117,9 @@ pub fn Breadcrumb(
                                         }
                                     }
                                 } else {
-                                    span { class: "detail-crumb__naming",
+                                    span {
+                                        class: "detail-crumb__naming",
+                                        class: if switcher.is_some() { "detail-crumb__naming--switcher" },
                                         CrumbStack {
                                             caption: crumb.caption.clone(),
                                             value: crumb.value.clone(),

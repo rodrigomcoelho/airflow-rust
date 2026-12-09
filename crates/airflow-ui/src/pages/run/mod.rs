@@ -267,7 +267,8 @@ mod tests {
         // The unported sibling tabs keep falling back to React.
         assert!(!crate::route_ownership::owned("/dags/canary/runs/manual__1/events"));
         assert!(!crate::route_ownership::owned("/dags/canary/runs/manual__1/code"));
-        assert!(!crate::route_ownership::owned("/dags/canary/runs/manual__1/tasks/extract"));
+        // The task-instance shell is RT-13's owned shape.
+        assert!(crate::route_ownership::owned("/dags/canary/runs/manual__1/tasks/extract"));
     }
 }
 

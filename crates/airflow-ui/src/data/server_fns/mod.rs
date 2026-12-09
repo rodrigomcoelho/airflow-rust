@@ -15,6 +15,7 @@
 
 pub(crate) mod asset;
 pub(crate) mod assets;
+pub(crate) mod backfills;
 pub(crate) mod browse;
 pub(crate) mod bundles;
 pub(crate) mod calendar;
@@ -26,10 +27,15 @@ pub(crate) mod pools;
 pub(crate) mod required_actions;
 pub(crate) mod run;
 pub(crate) mod shell;
+pub(crate) mod task_instance;
 pub(crate) mod task_pages;
 pub(crate) mod variables;
 
 pub use assets::{assets, create_asset_event, materialize_asset};
+pub use backfills::{
+    backfill, backfill_dag_runs, backfills, cancel_backfill, create_backfill, dry_run_backfill,
+    pause_backfill, unpause_backfill,
+};
 pub use browse::{deadlines, event_logs};
 pub use bundles::{dag_bundle, dag_bundle_files, dag_bundles};
 pub use calendar::{
@@ -61,6 +67,13 @@ pub use run::{
 };
 pub use run::{dag_run as dag_run_detail, dag_run_key as dag_run_detail_key};
 pub use shell::{GenerateTokenResponse, config, generate_token, shell};
+pub use task_instance::{
+    TASK_INSTANCE, TASK_INSTANCE_DEPENDENCIES, TASK_INSTANCE_HITL, TASK_INSTANCE_LINKS,
+    TASK_INSTANCE_TRIES, TASK_INSTANCE_TRY, TaskDependencies, TaskDependency, TaskLinks, TaskTry,
+    TaskTryCollection, dependencies_key, hitl_key, links_key, task_instance,
+    task_instance_dependencies, task_instance_hitl, task_instance_key, task_instance_links,
+    task_instance_tries, task_instance_try, tries_key, try_key,
+};
 pub use task_pages::{
     TASK_HITL, TASK_INSTANCES, TaskHitl, task_hitl, task_hitl_key,
     task_instances as task_instances_scoped, task_instances_key as task_instances_scoped_key,

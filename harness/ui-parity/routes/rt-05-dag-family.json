@@ -42,8 +42,9 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"dag-details-table\"]"
+      "[data-testid=\"default-args-row\"] > td:last-child",
+      "[data-testid=\"params-row\"] > td:last-child"
     ],
-    "comment": "RT-11 details table; shortcut: the table is masked because RenderedJsonField's Monaco editor and the captured row grid are not stable across the reference captures (table height 1037/1058/1067 px); unmask when FND-17 replaces the editor and the grid settles"
+    "comment": "RT-11 details table; the ready selector waits for Monaco's lines; only the two JSON value cells are masked (Monaco that capture vs a sized pre here) and the rest of the table compares unmasked"
   }
 ]

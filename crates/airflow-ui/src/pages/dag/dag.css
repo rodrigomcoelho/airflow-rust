@@ -292,6 +292,15 @@
   padding-block: var(--chakra-spacing-1);
 }
 
+.dag-details-table tr[data-testid="file-location-row"] td {
+  padding-block: 8.5px;
+}
+
+.dag-details-label-text {
+  display: inline-block;
+  max-width: 218px;
+}
+
 .dag-details-id {
   margin-inline-end: var(--chakra-spacing-2);
 }
