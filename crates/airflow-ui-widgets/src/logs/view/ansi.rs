@@ -102,7 +102,14 @@ pub fn HighlightedText(text: String, query: String) -> Element {
 fn LevelCode(level: String) -> Element {
     let palette = LogLevel::from_api(&level).map(LogLevel::palette);
     let style = palette
-        .map(|palette: Palette| format!("color: var(--chakra-colors-{}-fg);", palette.as_str()))
+        .map(|palette: Palette| {
+            format!(
+                "color: var(--chakra-colors-{}-fg); background: var(--chakra-colors-{}-subtle); \
+                 border-radius: 3px; padding-inline: 2px;",
+                palette.as_str(),
+                palette.as_str()
+            )
+        })
         .unwrap_or_default();
     rsx! {
         code { class: "airflow-logs__level", style, "{level.to_uppercase()}" }

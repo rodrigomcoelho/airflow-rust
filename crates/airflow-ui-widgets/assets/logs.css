@@ -78,7 +78,7 @@
   max-width: 250px;
   height: 36px;
   min-height: 36px;
-  padding: 0 12px;
+  padding: 0 10px;
   color: inherit;
   font-size: var(--chakra-font-sizes-sm);
   line-height: 20px;
