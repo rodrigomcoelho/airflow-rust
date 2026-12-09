@@ -55,6 +55,9 @@ pub fn FilterMenu(
     selected: Vec<String>,
     on_change: EventHandler<Vec<String>>,
     #[props(default)] fullscreen: bool,
+    /// Render the "all" label as a muted placeholder (the source select) instead of a value.
+    #[props(default)]
+    placeholder: bool,
 ) -> Element {
     let mut open = use_signal(|| false);
     let z_class = if fullscreen {
@@ -74,7 +77,11 @@ pub fn FilterMenu(
                 "aria-expanded": open(),
                 onclick: move |_| open.set(!open()),
                 if selected.is_empty() {
-                    span { class: "airflow-logs__select-placeholder", "{all_label}" }
+                    if placeholder {
+                        span { class: "airflow-logs__select-placeholder", "{all_label}" }
+                    } else {
+                        span { "{all_label}" }
+                    }
                 } else {
                     for value in selected.clone() {
                         {
@@ -272,7 +279,7 @@ pub fn LogSearchInput(
     };
     rsx! {
         div { class: "airflow-logs__search",
-            span { class: "airflow-logs__search-icon", {icons::search(14)} }
+            span { class: "airflow-logs__search-icon", {icons::search(12)} }
             input {
                 r#type: "text",
                 class: "airflow-logs__search-input",
@@ -283,26 +290,28 @@ pub fn LogSearchInput(
                 onkeydown: handle_key,
             }
             if has_query {
-                span { class: "airflow-logs__search-count", "{counter}" }
-                IconButton {
-                    label: labels.search_previous,
-                    disabled: total_matches == 0,
-                    class: "airflow-logs__icon-button--xs",
-                    onclick: move |_| on_previous.call(()),
-                    {icons::chevron_up(14)}
-                }
-                IconButton {
-                    label: labels.search_next,
-                    disabled: total_matches == 0,
-                    class: "airflow-logs__icon-button--xs",
-                    onclick: move |_| on_next.call(()),
-                    {icons::chevron_down(14)}
-                }
-                IconButton {
-                    label: "Close".to_string(),
-                    class: "airflow-logs__icon-button--xs",
-                    onclick: move |_| on_change.call(String::new()),
-                    {icons::close(14)}
+                span { class: "airflow-logs__search-actions",
+                    span { class: "airflow-logs__search-count", "{counter}" }
+                    IconButton {
+                        label: labels.search_previous,
+                        disabled: total_matches == 0,
+                        class: "airflow-logs__icon-button--xs",
+                        onclick: move |_| on_previous.call(()),
+                        {icons::chevron_up(14)}
+                    }
+                    IconButton {
+                        label: labels.search_next,
+                        disabled: total_matches == 0,
+                        class: "airflow-logs__icon-button--xs",
+                        onclick: move |_| on_next.call(()),
+                        {icons::chevron_down(14)}
+                    }
+                    IconButton {
+                        label: "Close".to_string(),
+                        class: "airflow-logs__icon-button--xs",
+                        onclick: move |_| on_change.call(String::new()),
+                        {icons::close(14)}
+                    }
                 }
             }
         }

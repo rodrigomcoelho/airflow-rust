@@ -24,6 +24,7 @@ pub const TASK_INSTANCE_TRY: &str = "TaskInstanceServiceGetTaskInstanceTryDetail
 pub const TASK_INSTANCE_DEPENDENCIES: &str = "TaskInstanceServiceGetTaskInstanceDependencies";
 pub const TASK_INSTANCE_LINKS: &str = "TaskInstanceServiceGetExtraLinks";
 pub const TASK_INSTANCE_HITL: &str = "TaskInstanceServiceGetHitlDetails";
+pub const TASK_INSTANCE_LOGS: &str = "TaskInstanceServiceGetLog";
 
 /// `TaskInstanceHistoryResponse` fields the details tab renders (`datamodels/task_instance_history.py`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -161,6 +162,21 @@ pub fn links_key(
     map_index: i64,
 ) -> QueryKey {
     QueryKey::new(TASK_INSTANCE_LINKS)
+        .param("dag_id", dag_id)
+        .param("dag_run_id", run_id)
+        .param("task_id", task_id)
+        .param("try_number", try_number)
+        .param("map_index", map_index)
+}
+
+pub fn logs_key(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    try_number: u32,
+    map_index: i64,
+) -> QueryKey {
+    QueryKey::new(TASK_INSTANCE_LOGS)
         .param("dag_id", dag_id)
         .param("dag_run_id", run_id)
         .param("task_id", task_id)
@@ -402,6 +418,39 @@ pub async fn task_instance_links(
     }
 }
 
+/// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/logs/{try_number}`.
+///
+/// The log body is JSON (`{"content": [...], "continuation_token": null}`) and is parsed by
+/// `airflow-ui-widgets::logs::parse_content`, which also accepts the reference's NDJSON shape.
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/logs/{try_number}?map_index")]
+pub async fn task_instance_logs(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    try_number: i32,
+    map_index: i64,
+) -> Result<String, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require("can_read", "DAGs").await?;
+        airflow_api_core::ui::detail::task_instance_logs(
+            &dag_id,
+            &run_id,
+            &task_id,
+            try_number,
+            map_index as i32,
+        )
+        .await
+        .map_err(server_fns::api_error)
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use dioxus::server::ServerFunction;
@@ -419,6 +468,7 @@ mod tests {
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/dependencies",
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl",
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/links",
+            "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/logs/{try_number}",
         ] {
             assert!(paths.contains(&path), "{path} is not registered");
         }
