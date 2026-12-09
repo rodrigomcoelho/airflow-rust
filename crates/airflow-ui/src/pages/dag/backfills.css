@@ -36,11 +36,11 @@
  * sides; the kit cover fills the viewport, so this page adds the reference inset. The title and
  * body paddings are nudged 2px so the heading and the table land on the reference rows. */
 .backfills-dialog .airflow-dialog-header {
-  padding-block: 16px;
+  padding-block: 14px 16px;
 }
 
 .backfills-dialog .airflow-dialog-body {
-  padding-top: 12px;
+  padding-top: 14px;
 }
 
 .backfills-dialog .airflow-dialog-body {
