@@ -1,17 +1,19 @@
-//! RT-21: a task and a task group outside a run.
+//! RT-20 and RT-21: a task group in a run and tasks (or groups) outside a run.
 //!
-//! Ports `pages/Task/{Task,Header,GroupTaskHeader}.tsx` and `pages/Task/Overview/Overview.tsx`
-//! (Apache Airflow 3.4.0): the `DetailsLayout` shell, the task or task-group header card with its
-//! docs, the tab strip and the Overview tab.
+//! Ports `pages/GroupTaskInstance/*`, `pages/Task/{Task,Header,GroupTaskHeader}.tsx` and
+//! `pages/Task/Overview/Overview.tsx` (Apache Airflow 3.4.0): the `DetailsLayout` shell, the
+//! group and task header cards, the tab strip and the Overview tab.
 //!
-//! Ownership names the two exact shapes (one `:param` segment each), never a prefix: the
-//! unported tabs (`task_instances`, `required_actions`, `events`, plugin) keep falling back to
-//! React on a full page load, exactly like the Dag shell.
+//! Ownership names the exact shapes (one `:param` segment each), never a prefix: the unported
+//! tabs (`task_instances`, `required_actions`, `events`, plugin) keep falling back to React on a
+//! full page load, exactly like the Dag shell.
 //!
-//! Named stand-ins are listed on the page modules; the loop family (outcome stats, loop history)
-//! has no native read yet.
+//! Named stand-ins are listed on the page modules; the loop family (iterations rows, outcome
+//! stats, loop history) has no native read yet.
 
+mod actions;
 mod card;
+mod group;
 mod overview;
 mod task;
 
@@ -19,9 +21,13 @@ use dioxus::prelude::*;
 
 use crate::Route;
 
+use group::GroupTab;
+
 /// No prefix: owning one would capture the family's unported tabs.
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
+    "/dags/:dag_id/runs/:run_id/tasks/group/:group_id",
+    "/dags/:dag_id/runs/:run_id/tasks/group/:group_id/iterations",
     "/dags/:dag_id/tasks/:task_id",
     "/dags/:dag_id/tasks/group/:group_id",
 ];
@@ -33,6 +39,30 @@ pub(crate) const TIME_RANGE_CSS: &str = include_str!("../dashboard/dashboard.css
 
 pub(crate) fn page(route: &Route) -> Option<Element> {
     match route {
+        Route::GroupTaskInstances {
+            dag_id,
+            run_id,
+            group_id,
+        } => Some(rsx! {
+            group::GroupTaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                group_id: group_id.clone(),
+                tab: GroupTab::TaskInstances,
+            }
+        }),
+        Route::GroupTaskInstanceIterations {
+            dag_id,
+            run_id,
+            group_id,
+        } => Some(rsx! {
+            group::GroupTaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                group_id: group_id.clone(),
+                tab: GroupTab::Iterations,
+            }
+        }),
         Route::TaskOverview { dag_id, task_id } => Some(rsx! {
             task::TaskPage {
                 dag_id: dag_id.clone(),
@@ -59,6 +89,8 @@ mod server_tests {
     #[tokio::test]
     async fn ssr_renders_the_task_shells() {
         for path in [
+            "/dags/canary/runs/scheduled__1/tasks/group/group_a",
+            "/dags/canary/runs/scheduled__1/tasks/group/group_a/iterations",
             "/dags/canary/tasks/extract",
             "/dags/canary/tasks/group/group_a",
         ] {
@@ -73,7 +105,11 @@ mod server_tests {
     }
 
     #[test]
-    fn the_task_hitl_read_is_registered() {
+    fn the_task_page_reads_are_registered() {
         assert!(is_server_fn(&Method::GET, "/ui/api/task_pages/hitl/{dag_id}"));
+        assert!(is_server_fn(
+            &Method::GET,
+            "/ui/api/task_pages/task_instances/{dag_id}/{run_id}"
+        ));
     }
 }
