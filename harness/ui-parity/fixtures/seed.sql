@@ -41,6 +41,8 @@ delete from asset_event where source_dag_id like 'ui_parity_%';
 delete from dag_run_note where dag_run_id in (
     select id from dag_run where dag_id like 'ui_parity_%'
 );
+delete from backfill_dag_run where id in (985001, 985002, 985003);
+delete from backfill where id in (980001, 980002);
 delete from dag_run where dag_id like 'ui_parity_%';
 delete from serialized_dag where dag_id like 'ui_parity_%';
 delete from dag_version where dag_id like 'ui_parity_%';
@@ -416,6 +418,23 @@ insert into deadline (id, created_at, last_updated_at, dagrun_id, deadline_time,
      '2026-01-15 06:00:04+00', 910001, '2026-01-15 11:30:00+00', false,
      '00000000-0000-4000-8000-0000000000d2', null);
 
+-- One in-progress and one completed backfill on the healthy Dag: the tab's rows, the header badge
+-- and the slot modal all read them. Explicit ids keep them clear of the seeded entities.
+insert into backfill (id, dag_id, from_date, to_date, dag_run_conf, is_paused, reprocess_behavior,
+                      max_active_runs, created_at, completed_at, updated_at, triggering_user_name) values
+    (980001, 'ui_parity_failed', '2026-01-14 00:00:00+00', '2026-01-14 12:00:00+00', '{}', false,
+     'none', 1, '2026-01-15 11:00:00+00', '2026-01-15 11:30:00+00', '2026-01-15 11:30:00+00',
+     'airflow'),
+    (980002, 'ui_parity_failed', '2026-01-13 00:00:00+00', '2026-01-13 06:00:00+00', '{}', false,
+     'failed', 2, '2026-01-15 09:58:00+00', '2026-01-15 10:00:00+00', '2026-01-15 10:00:00+00',
+     'airflow');
+
+insert into backfill_dag_run (id, backfill_id, dag_run_id, sort_ordinal, exception_reason,
+                              logical_date, partition_key) values
+    (985001, 980001, null, 1, 'in flight', '2026-01-14 00:00:00+00', null),
+    (985002, 980001, null, 2, 'already exists', '2026-01-14 12:00:00+00', null),
+    (985003, 980002, 910002, 1, null, '2026-01-13 00:00:00+00', null);
+
 -- Explicit ids were used above; keep the sequences ahead of them so later writes cannot collide.
 select setval('dag_run_id_seq', (select greatest(coalesce(max(id), 1), 910004) from dag_run));
 select setval('slot_pool_id_seq', (select greatest(coalesce(max(id), 1), 950001) from slot_pool));
@@ -424,5 +443,7 @@ select setval('connection_id_seq', (select greatest(coalesce(max(id), 1), 930002
 select setval('asset_id_seq', (select greatest(coalesce(max(id), 1), 920002) from asset));
 select setval('asset_event_id_seq', (select greatest(coalesce(max(id), 1), 970002) from asset_event));
 select setval('log_id_seq', (select greatest(coalesce(max(id), 1), 960005) from log));
+select setval('backfill_id_seq', (select greatest(coalesce(max(id), 1), 980002) from backfill));
+select setval('backfill_dag_run_id_seq', (select greatest(coalesce(max(id), 1), 985003) from backfill_dag_run));
 
 commit;

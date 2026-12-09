@@ -15,6 +15,7 @@
 
 pub(crate) mod asset;
 pub(crate) mod assets;
+pub(crate) mod backfills;
 pub(crate) mod browse;
 pub(crate) mod bundles;
 pub(crate) mod calendar;
@@ -31,6 +32,10 @@ pub(crate) mod task_pages;
 pub(crate) mod variables;
 
 pub use assets::{assets, create_asset_event, materialize_asset};
+pub use backfills::{
+    backfill, backfill_dag_runs, backfills, cancel_backfill, create_backfill, dry_run_backfill,
+    pause_backfill, unpause_backfill,
+};
 pub use browse::{deadlines, event_logs};
 pub use bundles::{dag_bundle, dag_bundle_files, dag_bundles};
 pub use calendar::{

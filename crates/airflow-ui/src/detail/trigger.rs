@@ -21,6 +21,7 @@ use crate::data::QueryClient;
 use crate::data::detail as detail_api;
 use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, use_mutation};
+use crate::shell::use_shell;
 
 /// Every string the trigger UI shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +112,8 @@ pub fn TriggerDagButton(
     #[props(default)] is_paused: bool,
     #[props(default)] has_schedule: bool,
     #[props(default)] is_partitioned: bool,
+    #[props(default)] is_backfillable: bool,
+    #[props(default)] max_active_runs: Option<i32>,
     #[props(default)] start_date: Option<String>,
     #[props(default)] end_date: Option<String>,
     #[props(default)] default_conf: Map<String, Value>,
@@ -229,6 +232,8 @@ pub fn TriggerDagButton(
                 is_paused,
                 has_schedule,
                 is_partitioned,
+                is_backfillable,
+                max_active_runs,
                 start_date: start_date.clone(),
                 end_date: end_date.clone(),
                 default_conf: default_conf.clone(),
@@ -253,6 +258,8 @@ fn TriggerDialog(
     #[props(default)] is_paused: bool,
     #[props(default)] has_schedule: bool,
     #[props(default)] is_partitioned: bool,
+    #[props(default)] is_backfillable: bool,
+    #[props(default)] max_active_runs: Option<i32>,
     #[props(default)] start_date: Option<String>,
     #[props(default)] end_date: Option<String>,
     default_conf: Map<String, Value>,
@@ -287,6 +294,9 @@ fn TriggerDialog(
     let mut date_error = use_signal(|| None::<String>);
     let mut interval_error = use_signal(|| None::<String>);
     let mut submit_error = use_signal(|| None::<String>);
+    let shell = use_shell();
+    let mut run_mode = use_signal(|| "single".to_string());
+    let single_mode = run_mode() == "single";
 
     let dag_id_for_call = dag_id.clone();
     let trigger = use_mutation(
@@ -341,7 +351,16 @@ fn TriggerDialog(
         paused_action(),
     );
     let submit_label = labels.button.clone();
-    let title = format!("{} - {dag_display_name}", labels.title);
+    let single_title = format!("{} - {dag_display_name}", labels.title);
+    let backfill_title = format!(
+        "{} - {dag_display_name}",
+        shell.t("components", "backfill.title")
+    );
+    let title = if single_mode {
+        single_title
+    } else {
+        backfill_title
+    };
     rsx! {
         Dialog {
             open: true,
@@ -353,7 +372,9 @@ fn TriggerDialog(
             title: title.clone(),
             size: DialogSize::Xl,
             close_label: labels.close.clone(),
-            footer: rsx! {
+            footer: single_mode.then({
+                let timezone = timezone.clone();
+                move || rsx! {
                 Button {
                     variant: ButtonVariant::Outline,
                     onclick: move |_| on_close.call(()),
@@ -424,9 +445,50 @@ fn TriggerDialog(
                     {play_icon()}
                     "{submit_label}"
                 }
-            },
+                }
+            }),
             div { class: "detail-trigger-form",
-                label { class: "detail-field",
+                if is_backfillable {
+                    fieldset { class: "detail-field", "data-testid": "trigger-run-mode",
+                        legend { class: "detail-field__label",
+                            {shell.t("components", "triggerDag.triggerOptions")}
+                        }
+                        div { class: "detail-radio-row",
+                            label { class: "detail-radio detail-radio--card",
+                                input {
+                                    r#type: "radio",
+                                    name: "trigger-run-mode",
+                                    value: "single",
+                                    checked: single_mode,
+                                    onchange: move |_| run_mode.set("single".into()),
+                                }
+                                span { class: "detail-radio__title",
+                                    {shell.t("components", "triggerDag.selectLabel")}
+                                }
+                                span { class: "detail-radio__description",
+                                    {shell.t("components", "triggerDag.selectDescription")}
+                                }
+                            }
+                            label { class: "detail-radio detail-radio--card",
+                                input {
+                                    r#type: "radio",
+                                    name: "trigger-run-mode",
+                                    value: "backfill",
+                                    checked: !single_mode,
+                                    onchange: move |_| run_mode.set("backfill".into()),
+                                }
+                                span { class: "detail-radio__title",
+                                    {shell.t("components", "backfill.selectLabel")}
+                                }
+                                span { class: "detail-radio__description",
+                                    {shell.t("components", "backfill.selectDescription")}
+                                }
+                            }
+                        }
+                    }
+                }
+                if single_mode {
+                    label { class: "detail-field",
                     span { class: "detail-field__label", "{labels.logical_date}" }
                     input {
                         r#type: "datetime-local",
@@ -572,6 +634,18 @@ fn TriggerDialog(
                 }
                 if let Some(error) = trigger.error() {
                     p { class: "detail-field__error", role: "alert", "{error.message}" }
+                }
+                } else {
+                    crate::pages::dag::RunBackfillForm {
+                        dag_id: dag_id.clone(),
+                        dag_display_name: dag_display_name.clone(),
+                        is_paused,
+                        is_partitioned,
+                        max_active_runs,
+                        default_conf: default_conf.clone(),
+                        timezone: timezone.clone(),
+                        on_close,
+                    }
                 }
             }
         }

@@ -136,6 +136,8 @@ pub fn DetailLayoutView(
                             is_paused: dag.is_paused,
                             has_schedule: dag.timetable_summary.is_some(),
                             is_partitioned: dag.timetable_partitioned,
+                            is_backfillable: dag.is_backfillable,
+                            max_active_runs: dag.max_active_runs,
                             start_date: dag.start_date.clone(),
                             end_date: dag.end_date.clone(),
                             default_conf: dag.default_conf(),

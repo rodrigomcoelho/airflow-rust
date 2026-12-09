@@ -347,6 +347,11 @@ pub fn DetailsLayout(
             timetable_summary: dag.timetable_summary,
             timetable_partitioned: dag.timetable_partitioned,
             is_backfillable: dag.is_backfillable,
+            max_active_runs: dag
+                .extra
+                .get("max_active_runs")
+                .and_then(serde_json::Value::as_i64)
+                .map(|value| value as i32),
             start_date: dag.start_date,
             end_date: dag.end_date,
             params: dag.params,

@@ -3,6 +3,7 @@
 //! The Dioxus server functions call this module; it never reaches the Python fallback.
 
 pub mod assets;
+pub mod backfills;
 pub mod bundles;
 pub mod calendar;
 pub mod dag_code;
