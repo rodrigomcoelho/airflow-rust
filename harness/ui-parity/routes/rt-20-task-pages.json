@@ -3,32 +3,44 @@
     "id": "RT-20",
     "path": "/dags/ui_parity_states/runs/scheduled__2026-01-15T11:00:00+00:00/tasks/group/group_a",
     "ready": "[data-testid=\"header-card\"]",
-    "themes": ["light", "dark"],
-    "locales": ["en-US"],
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
     "mask": [
       "header",
-      "[data-testid=\"main-panel\"]",
+      "[data-testid^=\"grid-\"]",
+      "[data-testid=\"group_a\"]",
       "[data-testid=\"state-badge\"]",
       "[data-testid=\"header-card\"] button",
       "[data-testid=\"table-list\"] tbody td:last-child",
       "[data-testid=\"toggle-pause\"]"
     ],
-    "note": "shortcut: shared icon glyphs (grid state icons and group chevron, breadcrumb state icon, pause switch, header action buttons, table row actions) still differ in rasterization; unmask when the shared icon fix lands. Text and computed styles stay compared, and this unit's own fields are outside the masked boxes."
+    "note": "shortcut: mask the shared icon glyphs (grid state icons and group chevron, breadcrumb state icon, pause switch, header action buttons, table row actions); unmask when the shared icon fix lands. Text and computed styles stay compared."
   },
   {
     "id": "RT-20-iterations",
     "path": "/dags/ui_parity_states/runs/scheduled__2026-01-15T11:00:00+00:00/tasks/group/group_a/iterations",
     "ready": "[data-testid=\"header-card\"]",
-    "themes": ["light", "dark"],
-    "locales": ["en-US"],
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "locales": [
+      "en-US"
+    ],
     "mask": [
       "header",
-      "[data-testid=\"main-panel\"]",
+      "[data-testid^=\"grid-\"]",
+      "[data-testid=\"group_a\"]",
       "[data-testid=\"state-badge\"]",
       "[data-testid=\"header-card\"] button",
       "[data-testid=\"table-list\"] tbody td:last-child",
       "[data-testid=\"toggle-pause\"]"
     ],
-    "note": "shortcut: same shared icon glyph masks as RT-20; unmask when the shared icon fix lands."
+    "note": "shortcut: mask the shared icon glyphs (grid state icons and group chevron, breadcrumb state icon, pause switch, header action buttons, table row actions); unmask when the shared icon fix lands. Text and computed styles stay compared."
   }
 ]
