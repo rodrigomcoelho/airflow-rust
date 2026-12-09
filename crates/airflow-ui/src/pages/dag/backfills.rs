@@ -258,6 +258,15 @@ pub(crate) fn BackfillsTab(dag_id: String) -> Element {
                 no_rows_message: rsx! { "{no_rows}" },
                 labels: TableLabels::default(),
             }
+            // shortcut: the shared detail panel drops this closed stand-in on this tab; keep the
+            // reference's hidden select root here until the panel owns it again.
+            div { class: "detail-popover", hidden: true,
+                div {
+                    class: "detail-input",
+                    "data-testid": "display-dag-run-options",
+                    "aria-hidden": "true",
+                }
+            }
         }
     }
 }
@@ -398,11 +407,7 @@ pub(crate) fn BackfillDagRunsModal(
             div {
                 class: "airflow-dialog backfills-dialog__panel",
                 div { class: "airflow-dialog-header",
-                    h2 {
-                    class: "airflow-dialog-title",
-                    style: "position: relative; top: -2px",
-                    "{title}"
-                }
+                    h2 { class: "airflow-dialog-title", "{title}" }
                     button {
                         r#type: "button",
                         class: "airflow-dialog-close",
