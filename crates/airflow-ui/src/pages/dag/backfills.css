@@ -1,0 +1,92 @@
+/*
+ * RT-09 page recipes: the Dag backfills tab and its slot modal.
+ *
+ * The detail shell and the kit already carry the table recipes; this file only scopes the two
+ * additions the tab makes (the plain "view slots" link and the row action cluster) so no other
+ * owned route inherits them.
+ */
+/* `VStack paddingY=4px` around `BackfillsFilters`. */
+.dag-backfills__filters {
+  padding-block: var(--chakra-spacing-1);
+}
+
+/* Native dialog reset: full viewport, no UA chrome; `::-backdrop` is unused because the
+ * overlay recipe paints its own scrim. */
+.backfills-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: auto;
+  text-align: start;
+}
+
+/* The overlay recipe paints the reference scrim; the UA backdrop would darken it again. */
+.backfills-dialog::backdrop {
+  background: transparent;
+}
+
+/* shortcut: the reference's cover dialog insets its content 44px at the top and 40px at the
+ * sides; the kit cover fills the viewport, so this page adds the reference inset. The title and
+ * body paddings are nudged 2px so the heading and the table land on the reference rows. */
+.backfills-dialog .airflow-dialog-header {
+  padding-block: 14px;
+}
+
+.backfills-dialog .airflow-dialog-body {
+  padding-top: 16px;
+}
+
+.backfills-dialog .airflow-dialog-body {
+}
+
+.backfills-dialog__panel {
+  height: calc(100dvh - 200px);
+  max-width: none;
+  margin-block: 40px 0;
+  margin-inline: 40px;
+  width: calc(100% - 80px);
+  border-radius: 0;
+}
+
+.backfills-link {
+  color: var(--cp-fg, var(--chakra-colors-brand-fg));
+  font-weight: var(--chakra-font-weights-bold);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  outline: none;
+}
+
+.backfills-link:hover,
+.backfills-run-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.backfills-run-link {
+  color: var(--chakra-colors-fg-info);
+  font-weight: var(--chakra-font-weights-bold);
+  text-decoration: none;
+}
+
+.backfills-cell {
+  margin: 0;
+  text-align: start;
+}
+
+.backfills-muted {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.dag-backfills .backfills-row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}

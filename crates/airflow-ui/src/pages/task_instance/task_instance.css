@@ -5,6 +5,65 @@
  * kit and the already-owned routes keep their styles.
  */
 
+/* shortcut: cv11 belongs in the shared base styles; page-scoped here so this route matches the
+ * reference glyphs until the base reset carries it. */
+.ti-page {
+  display: contents;
+  font-feature-settings: "cv11";
+}
+
+/* The kit's `font: inherit` on controls and links drops cv11; force the preflight value. */
+.ti-page *,
+.ti-page *::before,
+.ti-page *::after,
+.ti-page button,
+.ti-page input,
+.ti-page select,
+.ti-page textarea,
+.ti-page a {
+  font-feature-settings: "cv11";
+}
+
+/* shortcut: the shared toolbar recipe leaves these transparent; the reference uses bg boxes,
+ * belongs in the shared panel styles. */
+.ti-page .detail-panel__right > .detail-toggle {
+  background: var(--chakra-colors-bg);
+}
+
+/* shortcut: the shared collapse chevron is heavier than the reference; belongs in the shell. */
+.ti-page .detail-split__collapse {
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--chakra-radii-full);
+  color: var(--chakra-colors-fg-muted);
+}
+
+.ti-page .detail-split__collapse .airflow-icon {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2;
+}
+
+/* shortcut: cv11 belongs in the shared Chakra preflight; page-scope it until the base reset
+ * carries the reference glyph variants. */
+.ti-page {
+  display: contents;
+  font-feature-settings: "cv11";
+}
+
+/* The kit's `font: inherit` on controls and links drops cv11; force the preflight value. */
+.ti-page *,
+.ti-page *::before,
+.ti-page *::after,
+.ti-page button,
+.ti-page input,
+.ti-page select,
+.ti-page textarea,
+.ti-page a {
+  font-feature-settings: "cv11";
+}
+
 /* Header.tsx: `Box display=flex direction=column gap=3` around the card and the note. */
 .ti-header {
   display: flex;
@@ -12,12 +71,13 @@
   gap: var(--chakra-spacing-3);
 }
 
-/* Header.tsx: the empty note action hugs the card's start edge, not the column width. */
+/* NotePreview.tsx: info-tinted row with a single-line markdown preview. */
+/* The empty-note Button is an inline control, not a full-width stretched row. */
 .ti-header > .airflow-button {
   align-self: flex-start;
+  color: var(--chakra-colors-brand-fg);
 }
 
-/* NotePreview.tsx: info-tinted row with a single-line markdown preview. */
 .ti-note {
   display: flex;
   align-items: center;
@@ -123,6 +183,35 @@
   display: flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
+}
+
+/* The shared row actions are ghost icon buttons; the header's are bg/outline IconButtons. */
+.ti-header-card__actions .airflow-button {
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+}
+
+/* React's mark-as IconButton holds three glyphs, so it is 52 px wide. */
+.ti-header-card__actions .airflow-button:last-child {
+  width: 52px;
+}
+
+.ti-header-card__actions .airflow-button .airflow-icon {
+  width: var(--chakra-sizes-3\.5);
+  height: var(--chakra-sizes-3\.5);
+}
+
+.ti-header-card__actions .runs-mark-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  margin-inline: var(--chakra-spacing-1);
 }
 
 /* HeaderCard.tsx: stats `HStack align=flex-start wrap gap=6 my={3}`. */
@@ -242,21 +331,12 @@
 }
 
 .ti-table tbody tr:nth-of-type(odd) td {
-  background: var(--chakra-colors-bg-subtle);
-}
-
-/* The reference label column settles around 21.4% of the table width. */
-.ti-table:not(.ti-table--nested) > tbody > tr > td:first-child {
-  width: 20.22%;
-}
-
-.ti-table--nested > tbody > tr > td:first-child {
-  width: 27.47%;
+  background: var(--chakra-colors-bg-muted);
 }
 
 .ti-table td,
 .ti-table th {
-  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  padding: var(--chakra-spacing-2);
   border-bottom: 1px solid var(--chakra-colors-border);
   vertical-align: middle;
   text-align: start;

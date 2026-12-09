@@ -1,0 +1,68 @@
+/*
+ * RT-09: the "Run Backfill" form inside the trigger dialog.
+ *
+ * Scoped under `.backfill-form` so the single-run trigger form and every other dialog keep their
+ * own spacing. The `detail-*` field/radio recipes come from `detail/detail.css`.
+ */
+.backfill-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-4);
+}
+
+.backfill-form__hint {
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-info);
+  color: var(--chakra-colors-fg-info);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.backfill-form__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-3);
+}
+
+.backfill-form__section-title {
+  font-size: var(--chakra-font-sizes-md);
+  font-weight: var(--chakra-font-weights-semibold);
+}
+
+.backfill-form__row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-3);
+}
+
+.backfill-form__row--inline {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.backfill-form__check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.backfill-form__number {
+  width: 6rem;
+}
+
+.backfill-form__conf {
+  min-height: 8rem;
+  font-family: var(--chakra-fonts-mono);
+}
+
+.backfill-form__summary {
+  font-size: var(--chakra-font-sizes-sm);
+  color: var(--chakra-colors-fg-muted);
+}
+
+.backfill-form__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--chakra-spacing-2);
+}

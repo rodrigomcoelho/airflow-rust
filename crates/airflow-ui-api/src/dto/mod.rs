@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod assets;
+pub mod backfills;
 pub mod browse;
 pub mod bundles;
 pub mod calendar;
