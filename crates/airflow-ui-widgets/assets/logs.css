@@ -93,7 +93,7 @@
 }
 
 .airflow-logs__select-placeholder {
-  color: var(--chakra-colors-fg-muted);
+  color: var(--chakra-colors-gray-500);
 }
 
 .airflow-logs__select-chevron {
