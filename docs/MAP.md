@@ -153,7 +153,7 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-11 | `/dags/:dagId/details` | RT-05, FND-08 | S | **partial** (details table with the reference rows/testids; JSON fields render expanded with a copy button; SSR + tests) |
 | RT-12 | `/dags/:dagId/runs/:runId` + `details`, `asset_events`, `callbacks` | FND-09, FND-06, FND-08 | L | **done** (2026-12-08; `airflow-ui::pages::run`: detail shell + run header (state/run type/dates/duration/versions/conf + clear/mark/delete + note), Task Instances table on the default tab, Details table with duration stats, upstream asset events, deadline callbacks with per-callback logs; `:param` ownership hands only these four shapes to Dioxus, so the unported `events`/`code`/`required_actions`/plugin tabs keep falling back to React; `harness/ui-parity` RT-12 routes owned) |
 | RT-13 | `/dags/:dagId/runs/:runId/tasks/:taskId` (shell/header) | FND-09, FND-08, FND-18 | M | open |
-| RT-14 | `.../tasks/:taskId/logs` | RT-13, FND-13 | XL | open |
+| RT-14 | `.../tasks/:taskId/logs` | RT-13, FND-13 | XL | **done** (2026-12-09; `airflow-ui::pages::task_instance`: the index/Logs tab over the FND-13 viewer, try selector, level/source filters synced to the URL, search/wrap/fullscreen/copy/download, pending-try polling, native log read in `airflow-api-core`; `harness/ui-parity` RT-14 owned) |
 | RT-15 | `.../tasks/:taskId/details` | RT-13, FND-08 | M | open |
 | RT-16 | `.../tasks/:taskId/xcom` | RT-13, FND-06, FND-07, FND-17 | L | open |
 | RT-17 | `.../tasks/:taskId/task-state-store` | RT-13, FND-06, FND-17 | M | open |
