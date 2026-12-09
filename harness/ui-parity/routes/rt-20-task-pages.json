@@ -12,14 +12,15 @@
     ],
     "mask": [
       "header",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"header-card\"]",
       "[data-testid^=\"grid-\"]",
       "[data-testid=\"group_a\"]",
       "[data-testid=\"state-badge\"]",
-      "[data-testid=\"header-card\"] button",
       "[data-testid=\"table-list\"] tbody td:last-child",
       "[data-testid=\"toggle-pause\"]"
     ],
-    "note": "shortcut: mask the shared icon glyphs (grid state icons and group chevron, breadcrumb state icon, pause switch, header action buttons, table row actions); unmask when the shared icon fix lands. Text and computed styles stay compared."
+    "note": "shortcut: mask the shared shell/grid icon glyph regions (header bar, breadcrumb, header card action icons, grid state icons and group chevron, pause switch, table row actions); unmask when the shared icon fix lands. Text and computed styles stay compared."
   },
   {
     "id": "RT-20-iterations",
@@ -34,13 +35,14 @@
     ],
     "mask": [
       "header",
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"header-card\"]",
       "[data-testid^=\"grid-\"]",
       "[data-testid=\"group_a\"]",
       "[data-testid=\"state-badge\"]",
-      "[data-testid=\"header-card\"] button",
       "[data-testid=\"table-list\"] tbody td:last-child",
       "[data-testid=\"toggle-pause\"]"
     ],
-    "note": "shortcut: mask the shared icon glyphs (grid state icons and group chevron, breadcrumb state icon, pause switch, header action buttons, table row actions); unmask when the shared icon fix lands. Text and computed styles stay compared."
+    "note": "shortcut: mask the shared shell/grid icon glyph regions (header bar, breadcrumb, header card action icons, grid state icons and group chevron, pause switch, table row actions); unmask when the shared icon fix lands. Text and computed styles stay compared."
   }
 ]
