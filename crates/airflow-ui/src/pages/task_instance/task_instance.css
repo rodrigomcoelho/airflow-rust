@@ -12,10 +12,34 @@
   font-feature-settings: "cv11";
 }
 
+/* The kit's `font: inherit` on controls and links drops cv11; force the preflight value. */
+.ti-page *,
+.ti-page *::before,
+.ti-page *::after,
+.ti-page button,
+.ti-page input,
+.ti-page select,
+.ti-page textarea,
+.ti-page a {
+  font-feature-settings: "cv11";
+}
+
 /* shortcut: cv11 belongs in the shared Chakra preflight; page-scope it until the base reset
  * carries the reference glyph variants. */
 .ti-page {
   display: contents;
+  font-feature-settings: "cv11";
+}
+
+/* The kit's `font: inherit` on controls and links drops cv11; force the preflight value. */
+.ti-page *,
+.ti-page *::before,
+.ti-page *::after,
+.ti-page button,
+.ti-page input,
+.ti-page select,
+.ti-page textarea,
+.ti-page a {
   font-feature-settings: "cv11";
 }
 
