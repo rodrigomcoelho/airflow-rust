@@ -1,0 +1,16 @@
+[
+  {
+    "id": "RT-20",
+    "path": "/dags/ui_parity_states/runs/scheduled__2026-01-15T11:00:00+00:00/tasks/group/group_a",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-20-iterations",
+    "path": "/dags/ui_parity_states/runs/scheduled__2026-01-15T11:00:00+00:00/tasks/group/group_a/iterations",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]
