@@ -7,7 +7,7 @@
   min-height: 0;
   /* shortcut: the shared tab strip leaves the outlet 2 px high on this route; remove when the
    * shared outlet height matches the reference. */
-  padding: 10px 8px 8px;
+  padding: 10px 8px 6px;
   color: var(--chakra-colors-fg);
   font-size: var(--chakra-font-sizes-md);
   line-height: 24px;
@@ -274,7 +274,8 @@
 }
 
 .airflow-logs__progress {
-  height: 6px;
+  /* The hidden track carries the 2 px outlet gap (the visible track stays the reference 6 px). */
+  height: 8px;
   flex: none;
   background: transparent;
 }
@@ -306,9 +307,7 @@
   min-height: 0;
   width: 100%;
   overflow: auto;
-  /* shortcut: the reference content starts 2 px lower than this outlet; remove with the shared
-   * outlet fix. */
-  padding-block: 14px 12px;
+  padding-block: 12px;
 }
 
 .airflow-logs__code {
