@@ -423,7 +423,8 @@ insert into deadline (id, created_at, last_updated_at, dagrun_id, deadline_time,
 insert into backfill (id, dag_id, from_date, to_date, dag_run_conf, is_paused, reprocess_behavior,
                       max_active_runs, created_at, completed_at, updated_at, triggering_user_name) values
     (980001, 'ui_parity_failed', '2026-01-14 00:00:00+00', '2026-01-14 12:00:00+00', '{}', false,
-     'none', 1, '2026-01-15 11:00:00+00', null, '2026-01-15 11:00:00+00', 'airflow'),
+     'none', 1, '2026-01-15 11:00:00+00', '2026-01-15 11:30:00+00', '2026-01-15 11:30:00+00',
+     'airflow'),
     (980002, 'ui_parity_failed', '2026-01-13 00:00:00+00', '2026-01-13 06:00:00+00', '{}', false,
      'failed', 2, '2026-01-15 09:58:00+00', '2026-01-15 10:00:00+00', '2026-01-15 10:00:00+00',
      'airflow');
