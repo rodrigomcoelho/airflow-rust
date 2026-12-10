@@ -6,10 +6,10 @@
 //! `/dags/{dag_id}/code` and `/dags/{dag_id}/versions` (RT-10),
 //! `/dags/{dag_id}/details` (RT-11) and the shell/header they share (RT-05).
 //!
-//! The other tabs of the family (`runs`, `backfills`, `events`) keep their placeholder pages, so
-//! the family owns no prefix: only the exact tab routes are handed to Dioxus and every unported
-//! tab keeps falling back to React (`docs/MAP.md`, conflict rule). The tab strip uses native
-//! anchors, so a click on an unported tab does a full page load into whatever serves it.
+//! The other tabs of the family (`runs`, `backfills`, `events`, plugin) keep their placeholder
+//! pages, so the family owns no prefix: only the exact tab routes are handed to Dioxus and every
+//! unported tab keeps falling back to React (`docs/MAP.md`, conflict rule). The tab strip uses
+//! native anchors, so a click on an unported tab does a full page load into whatever serves it.
 //!
 //! Data comes from the shared detail reads (`data::detail`) and the Dag-page reads
 //! (`data::server_fns::dag` for the Overview/Tasks tabs, `data::server_fns::dag_code` for Code and
@@ -54,10 +54,13 @@ const DAG_CSS: &str = include_str!("dag.css");
 /// Only the ported tabs are handed to Dioxus; the family prefix would capture the unported tabs.
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
+    "/dags/:dag_id",
     "/dags/:dag_id/backfills",
     "/dags/:dag_id/backfills/:backfill_id",
     "/dags/:dag_id/calendar",
     "/dags/:dag_id/code",
+    "/dags/:dag_id/details",
+    "/dags/:dag_id/tasks",
     "/dags/:dag_id/versions",
 ];
 

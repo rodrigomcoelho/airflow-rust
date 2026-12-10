@@ -279,34 +279,36 @@ pub(crate) fn OverviewTab(dag_id: String) -> Element {
             div { class: "dag-overview__range",
                 {calendar_icon()}
                 div { class: "dag-overview__select", "data-testid": "filter-duration",
-                    button {
-                        r#type: "button",
-                        role: "combobox",
-                        class: "dag-overview__select-trigger",
-                        aria_label: duration_label.clone(),
-                        aria_expanded: time_open(),
-                        onclick: move |_| time_open.toggle(),
-                        "{time_label}"
-                        {chevron_down()}
-                    }
-                    if time_open() {
-                        div { class: "dag-overview__select-menu", role: "listbox",
-                            for (value, label) in time_options.clone() {
-                                {
-                                    let next = value.parse::<i64>().unwrap_or(DEFAULT_HOURS);
-                                    rsx! {
-                                        button {
-                                            r#type: "button",
-                                            role: "option",
-                                            class: "dag-overview__select-option",
-                                            aria_selected: value == hours().to_string(),
-                                            onclick: move |_| {
-                                                hours.set(next);
-                                                start_date.set(hours_ago(next));
-                                                end_date.set(now());
-                                                time_open.set(false);
-                                            },
-                                            "{label}"
+                    div { class: "dag-overview__select-anchor",
+                        button {
+                            r#type: "button",
+                            role: "combobox",
+                            class: "dag-overview__select-trigger",
+                            aria_label: duration_label.clone(),
+                            aria_expanded: time_open(),
+                            onclick: move |_| time_open.toggle(),
+                            "{time_label}"
+                            {chevron_down()}
+                        }
+                        if time_open() {
+                            div { class: "dag-overview__select-menu", role: "listbox",
+                                for (value, label) in time_options.clone() {
+                                    {
+                                        let next = value.parse::<i64>().unwrap_or(DEFAULT_HOURS);
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                role: "option",
+                                                class: "dag-overview__select-option",
+                                                aria_selected: value == hours().to_string(),
+                                                onclick: move |_| {
+                                                    hours.set(next);
+                                                    start_date.set(hours_ago(next));
+                                                    end_date.set(now());
+                                                    time_open.set(false);
+                                                },
+                                                "{label}"
+                                            }
                                         }
                                     }
                                 }
@@ -403,13 +405,16 @@ fn TrendButton(
         "airflow-trend-count--failed"
     };
     rsx! {
+        // `TrendCountButton.tsx` is a bare `<a>` around the HStack; the test id lives on the div.
         a {
-            class: "airflow-trend-count {palette}",
             href,
-            "data-testid": "trend-count-button",
-            span { class: "airflow-trend-count__badge", "{format_number(count.max(0) as usize)}" }
-            span { class: "airflow-trend-count__label", "{label}" }
-            TrendCountChart { events, start_date, end_date }
+            div {
+                class: "airflow-trend-count {palette}",
+                "data-testid": "trend-count-button",
+                span { class: "airflow-trend-count__badge", "{format_number(count.max(0) as usize)}" }
+                span { class: "airflow-trend-count__label", "{label}" }
+                TrendCountChart { events, start_date, end_date }
+            }
         }
     }
 }
