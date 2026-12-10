@@ -306,16 +306,24 @@
   white-space: normal;
 }
 
-/* The reference HStack keeps the id and its copy control on one line; the 40 px line keeps the
- * 48.5 px row while centering both, like the reference's centered HStack. */
-.dag-details-table tr[data-testid="dag-id-row"] td {
-  padding-block: var(--chakra-spacing-1);
-}
-
+/* Details.tsx wraps the id and its copy control in an HStack (flex, centered); the 32 px
+ * ClipboardIconButton keeps the reference's 48.5 px row (32 + 16 padding + 0.5 border). */
 .dag-details-id-line {
   display: flex;
   align-items: center;
-  min-height: 40px;
+}
+
+.dag-details-table tr[data-testid="dag-id-row"] .dag-details-copy {
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  color: var(--chakra-colors-brand-fg);
+}
+
+.dag-details-table tr[data-testid="dag-id-row"] .dag-details-copy svg {
+  width: 16px;
+  height: 16px;
 }
 
 .dag-details-table tr[data-testid="file-location-row"] {
