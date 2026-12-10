@@ -12,9 +12,10 @@
  * the smoothing rules but not the default border style; scope the stand-in here until the shell
  * owns the complete preflight, like other owned pages.
  */
-html,
-body {
-  font-feature-settings: "cv11";
+*,
+*::before,
+*::after {
+  font-feature-settings: "cv11" !important;
 }
 
 *,
@@ -338,6 +339,7 @@ body {
 .dag-details-code {
   display: inline-block;
   padding: 0.2em 0.5em;
+  background: var(--chakra-colors-bg-muted);
   border-radius: var(--chakra-radii-sm);
   font-family: var(--chakra-fonts-mono);
   font-size: 12px;
