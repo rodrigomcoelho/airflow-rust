@@ -157,6 +157,7 @@ fn cells_for(
     hide_dag: bool,
     hide_run: bool,
     hide_task: bool,
+    link_start_date: bool,
 ) -> Vec<Element> {
     let timezone = shell.timezone();
     let dag_href = format!("/dags/{}", ti.dag_id);
@@ -209,9 +210,19 @@ fn cells_for(
         cells.push(rsx! { "{loop_id}" });
         cells.push(rsx! { "{iteration}" });
     }
+    // `TaskInstances.tsx`: on a task route the start date links to the instance, in the same bold
+    // link the run-after and task cells use.
+    cells.push(rsx! { {cells::state_badge(shell, ti.state.as_deref(), None)} });
+    cells.push(if link_start_date {
+        rsx! {
+            a { class: "runs-strong-link", href: task_href.clone(),
+                Time { datetime: ti.start_date.clone(), timezone: timezone.clone() }
+            }
+        }
+    } else {
+        rsx! { Time { datetime: ti.start_date.clone(), timezone: timezone.clone() } }
+    });
     cells.extend([
-        rsx! { {cells::state_badge(shell, ti.state.as_deref(), None)} },
-        rsx! { Time { datetime: ti.start_date.clone(), timezone: timezone.clone() } },
         rsx! { Time { datetime: ti.end_date.clone(), timezone: timezone.clone() } },
         rsx! { "{ti.try_number}" },
         rsx! { "{ti.pool}" },
@@ -424,6 +435,7 @@ pub(crate) fn TaskInstancesTable(
     let hide_dag = dag_id.is_some();
     let hide_run = run_id.is_some();
     let hide_task = task_id.is_some();
+    let link_start_date = hide_run && hide_task;
     let rows: Vec<DataTableRow> = data
         .task_instances
         .iter()
@@ -437,6 +449,7 @@ pub(crate) fn TaskInstancesTable(
                     hide_dag,
                     hide_run,
                     hide_task,
+                    link_start_date,
                 ),
             )
         })
@@ -616,7 +629,15 @@ mod tests {
     fn RowProbe(ti: TaskInstanceResponse) -> Element {
         let shell = use_shell();
         rsx! {
-            table { tbody { tr { {cells_for(&shell, &ti, false, false, false, false).into_iter()} } } }
+            table { tbody { tr { {cells_for(&shell, &ti, false, false, false, false, false).into_iter()} } } }
+        }
+    }
+
+    #[component]
+    fn LinkedRowProbe(ti: TaskInstanceResponse) -> Element {
+        let shell = use_shell();
+        rsx! {
+            table { tbody { tr { {cells_for(&shell, &ti, false, true, true, false, true).into_iter()} } } }
         }
     }
 
@@ -643,6 +664,20 @@ mod tests {
         ] {
             assert_eq!(visibility.get(hidden), Some(&false), "{hidden}");
         }
+    }
+
+    #[test]
+    fn the_start_date_links_only_on_a_task_route() {
+        let plain = super::super::test_support::render_with_shell(rsx! {
+            RowProbe { ti: ti() }
+        });
+        let linked = super::super::test_support::render_with_shell(rsx! {
+            LinkedRowProbe { ti: ti() }
+        });
+        // Both probes render the task-name link; only the task route adds the start-date one.
+        assert_eq!(plain.matches("runs-strong-link").count(), 1);
+        assert_eq!(linked.matches("runs-strong-link").count(), 2);
+        assert!(linked.contains("/tasks/work"));
     }
 
     #[test]

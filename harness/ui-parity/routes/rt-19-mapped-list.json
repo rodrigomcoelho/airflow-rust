@@ -1,0 +1,9 @@
+[
+  {
+    "id": "RT-19-mapped-list",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_task/mapped",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]
