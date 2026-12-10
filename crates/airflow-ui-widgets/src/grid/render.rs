@@ -972,7 +972,10 @@ fn TaskCell(
     let front_state = summary.state.as_deref().unwrap_or("none");
     let stacked = is_mapped || is_group;
     let back_state = if stacked {
+        // A mapped task stacks its instances even when they all share the state, so the card
+        // keeps the reference's double shadow; a group only stacks a different back state.
         back_card_state(Some(front_state), summary.child_states.as_ref())
+            .or_else(|| is_mapped.then(|| front_state.to_string()))
     } else {
         None
     };

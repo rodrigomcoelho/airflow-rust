@@ -124,7 +124,14 @@ insert into dag (
      'CronTriggerTimetable', 'Every hour', 'Every hour', false, true, false, '{}', null, null,
      16, 1, 0, false, false, false, null,
      '2026-01-15 12:00:00+00', '2026-01-15 12:00:00+00', '2026-01-15 12:00:00+00', null, null,
-     '2026-01-15 12:00:00+00');
+     '2026-01-15 12:00:00+00'),
+    ('ui_parity_mapped', false, false, false, false, '2026-01-15 11:59:00+00', 0.02, null,
+     '/opt/airflow/dags/ui_parity_mapped.py', 'ui_parity_mapped.py', 'ui_parity', 'fixture-1',
+     'ui-parity', 'UI parity mapped', 'Fixture DAG: a mapped task with three instances.',
+     'CronTriggerTimetable', 'At 07:00', 'At 07:00', false, true, false, '{}', null, null,
+     16, 1, 0, false, false, false, null,
+     '2026-01-16 07:00:00+00', '2026-01-16 07:00:00+00', '2026-01-16 07:00:00+00', null, null,
+     '2026-01-16 07:00:00+00');
 
 -- The assets list filters on `asset_active`, which is derived from these producer/consumer rows.
 insert into task_outlet_asset_reference (asset_id, dag_id, task_id, allow_consumer_teams,
@@ -141,12 +148,13 @@ insert into asset_active (name, uri) values
 insert into dag_owner_attributes (dag_id, owner, link) values
     ('ui_parity_healthy', 'ui-parity', 'https://airflow.apache.org/'),
     ('ui_parity_failed', 'ui-parity', 'https://airflow.apache.org/'),
-    ('ui_parity_states', 'ui-parity', 'https://airflow.apache.org/');
+    ('ui_parity_states', 'ui-parity', 'https://airflow.apache.org/'),
+    ('ui_parity_mapped', 'ui-parity', 'https://airflow.apache.org/');
 
 insert into dag_tag (name, dag_id)
 select tag.name, dag.dag_id
 from (values ('ui-parity'), ('fixture')) as tag(name)
-cross join (values ('ui_parity_healthy'), ('ui_parity_failed'), ('ui_parity_states')) as dag(dag_id);
+cross join (values ('ui_parity_healthy'), ('ui_parity_failed'), ('ui_parity_states'), ('ui_parity_mapped')) as dag(dag_id);
 
 insert into dag_version (id, version_number, dag_id, bundle_name, bundle_version, version_data,
                          created_at, last_updated) values
@@ -155,6 +163,8 @@ insert into dag_version (id, version_number, dag_id, bundle_name, bundle_version
     ('00000000-0000-4000-8000-000000000002', 1, 'ui_parity_failed', 'ui_parity', 'fixture-1',
      null, '2026-01-15 11:59:00+00', '2026-01-15 11:59:00+00'),
     ('00000000-0000-4000-8000-000000000003', 1, 'ui_parity_states', 'ui_parity', 'fixture-1',
+     null, '2026-01-15 11:59:00+00', '2026-01-15 11:59:00+00'),
+    ('00000000-0000-4000-8000-000000000004', 1, 'ui_parity_mapped', 'ui_parity', 'fixture-1',
      null, '2026-01-15 11:59:00+00', '2026-01-15 11:59:00+00');
 
 insert into dag_run (
@@ -186,7 +196,13 @@ insert into dag_run (
      'manual__2026-01-15T11:50:00+00:00', null, 'manual', 'UI', 'airflow', null,
      '2026-01-15 11:50:00+00', '2026-01-15 11:50:00+00', '2026-01-15 11:50:00+00', null, 2,
      '2026-01-15 11:50:00+00', '2026-01-15 11:50:00+00', 0, null, 'fixture-1', null, null,
-     '00000000-0000-4000-8000-000000000003', null, null);
+     '00000000-0000-4000-8000-000000000003', null, null),
+    (910005, 'ui_parity_mapped', '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00',
+     '2026-01-15 07:00:03+00', '2026-01-15 07:00:30+00', 'success',
+     'scheduled__2026-01-15T07:00:00+00:00', null, 'scheduled', 'TIMETABLE', null, null,
+     '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00',
+     '2026-01-15 07:00:02+00', 2, '2026-01-15 07:00:00+00', '2026-01-15 07:00:30+00', 0,
+     null, 'fixture-1', null, null, '00000000-0000-4000-8000-000000000004', null, null);
 
 insert into dag_run_note (dag_run_id, user_id, content, created_at, updated_at) values
     (910002, '1', 'Fixture note: the failure is intentional.', '2026-01-15 05:03:00+00',
@@ -346,7 +362,36 @@ insert into task_instance (
      null, null, null, 'scheduled', 0, 0, true, null, null, null, 'default_pool', 1, 'default', 1,
      'EmptyOperator', null, false, null, '2026-01-15 11:55:00+00', null, null, null,
      'CeleryExecutor', null, '2026-01-15 11:55:00+00', null, null, null, null, null, null, null,
-     null, '00000000-0000-4000-8000-000000000003', null, null, null);
+     null, '00000000-0000-4000-8000-000000000003', null, null, null),
+    -- Mapped DAG: the start task and three expansion rows of `mapped` (rendered a/b/c).
+    ('20000000-0000-4000-8000-000000000030', 'start', 'ui_parity_mapped',
+     'scheduled__2026-01-15T07:00:00+00:00', -1, '00000000-0000-0000-0000-000000000000',
+     '2026-01-15 07:00:03+00', '2026-01-15 07:00:06+00', 3, 'success', 1, 0, true, null,
+     'worker-ui-parity', 'airflow', 'default_pool', 1, 'default', 1, 'EmptyOperator', null, false,
+     '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00', null, null, null, 'CeleryExecutor', null,
+     '2026-01-15 07:00:06+00', null, null, null, null, null, null, null, null,
+     '00000000-0000-4000-8000-000000000004', null, null, null),
+    ('20000000-0000-4000-8000-000000000031', 'mapped_task', 'ui_parity_mapped',
+     'scheduled__2026-01-15T07:00:00+00:00', 0, '00000000-0000-0000-0000-000000000000',
+     '2026-01-15 07:00:07+00', '2026-01-15 07:00:10+00', 3, 'success', 1, 0, true, null,
+     'worker-ui-parity', 'airflow', 'default_pool', 1, 'default', 1, 'BashOperator', null, false,
+     '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00', null, null, null, 'CeleryExecutor', null,
+     '2026-01-15 07:00:10+00', 'a', null, null, null, null, null, null, 'mapped_task',
+     '00000000-0000-4000-8000-000000000004', null, null, null),
+    ('20000000-0000-4000-8000-000000000032', 'mapped_task', 'ui_parity_mapped',
+     'scheduled__2026-01-15T07:00:00+00:00', 1, '00000000-0000-0000-0000-000000000000',
+     '2026-01-15 07:00:08+00', '2026-01-15 07:00:12+00', 4, 'success', 1, 0, true, null,
+     'worker-ui-parity', 'airflow', 'default_pool', 1, 'default', 1, 'BashOperator', null, false,
+     '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00', null, null, null, 'CeleryExecutor', null,
+     '2026-01-15 07:00:12+00', 'b', null, null, null, null, null, null, 'mapped_task',
+     '00000000-0000-4000-8000-000000000004', null, null, null),
+    ('20000000-0000-4000-8000-000000000033', 'mapped_task', 'ui_parity_mapped',
+     'scheduled__2026-01-15T07:00:00+00:00', 2, '00000000-0000-0000-0000-000000000000',
+     '2026-01-15 07:00:09+00', '2026-01-15 07:00:15+00', 6, 'success', 1, 0, true, null,
+     'worker-ui-parity', 'airflow', 'default_pool', 1, 'default', 1, 'BashOperator', null, false,
+     '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00', null, null, null, 'CeleryExecutor', null,
+     '2026-01-15 07:00:15+00', 'c', null, null, null, null, null, null, 'mapped_task',
+     '00000000-0000-4000-8000-000000000004', null, null, null);
 
 insert into task_instance_note (ti_id, user_id, content, created_at, updated_at) values
     ('20000000-0000-4000-8000-000000000007', '1', 'Fixture note: retried three times.',

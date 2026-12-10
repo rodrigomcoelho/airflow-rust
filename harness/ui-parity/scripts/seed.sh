@@ -9,16 +9,18 @@ exec < /dev/null
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-DAGS=(ui_parity_healthy ui_parity_failed ui_parity_states)
+DAGS=(ui_parity_healthy ui_parity_failed ui_parity_states ui_parity_mapped)
 VERSIONS=(
   "00000000-0000-4000-8000-000000000001"
   "00000000-0000-4000-8000-000000000002"
   "00000000-0000-4000-8000-000000000003"
+  "00000000-0000-4000-8000-000000000004"
 )
 SERIALIZED=(
   "10000000-0000-4000-8000-000000000001"
   "10000000-0000-4000-8000-000000000002"
   "10000000-0000-4000-8000-000000000003"
+  "10000000-0000-4000-8000-000000000004"
 )
 FIXED_AT="2026-01-15 11:59:00+00"
 
@@ -93,7 +95,7 @@ read -r dags runs instances logs < <(ui_parity_psql -A -t -F ' ' -c "
          (select count(*) from task_instance where dag_id like 'ui_parity_%'),
          (select count(*) from log where dag_id like 'ui_parity_%')")
 
-if [ "$dags" != "3" ] || [ "$instances" -lt 21 ] || [ "$runs" != "4" ]; then
+if [ "$dags" != "4" ] || [ "$instances" -lt 25 ] || [ "$runs" != "5" ]; then
   echo "seed: unexpected fixture counts (dags=$dags runs=$runs task_instances=$instances)" >&2
   exit 1
 fi
