@@ -7,9 +7,10 @@
 
 use std::collections::BTreeMap;
 
+use airflow_ui_api::QueryKey;
 use airflow_ui_api::dto::runs::{DagRunCollection, DagRunResponse};
 use airflow_ui_i18n::TranslateArgs;
-use airflow_ui_kit::filters::{FilterBar, FilterValues};
+use airflow_ui_kit::filters::{FilterBar, FilterConfig, FilterValues};
 use airflow_ui_kit::{
     ActionBar, ActionBarCloseTrigger, ActionBarSelectionTrigger, ActionBarSeparator, DataTable,
     DataTableColumn, DataTableRow, DurationCell, TableDisplay, TableLabels, Time, TruncatedText,
@@ -50,8 +51,8 @@ fn initial_visibility() -> BTreeMap<String, bool> {
     .collect()
 }
 
-fn columns(shell: &ShellContext) -> Vec<DataTableColumn> {
-    vec![
+fn columns(shell: &ShellContext, hide_dag: bool) -> Vec<DataTableColumn> {
+    let mut columns = vec![
         DataTableColumn::text("dag_display_name", shell.t("common", "dagId")).not_sortable(),
         DataTableColumn::text("dag_run_id", shell.t("common", "dagRunId")),
         DataTableColumn::text("run_after", shell.t("common", "dagRun.runAfter")),
@@ -75,15 +76,33 @@ fn columns(shell: &ShellContext) -> Vec<DataTableColumn> {
             .not_sortable()
             .not_hideable()
             .skeleton_width(10),
-    ]
+    ];
+    // `DagRuns.tsx:122-135`: the Dag-scoped tab drops the Dag link column.
+    if hide_dag {
+        columns.remove(0);
+    }
+    columns
 }
 
 fn truncated(text: String) -> Element {
     rsx! { TruncatedText { text } }
 }
 
+/// `DagRunsFilters.tsx:46-56`: a Dag-scoped table drops the Dag and tag filters.
+fn table_configs(shell: &ShellContext, scoped: bool) -> Vec<FilterConfig> {
+    dag_run_configs(shell)
+        .into_iter()
+        .filter(|config| !scoped || !matches!(config.key, QueryKey::DagIdPattern | QueryKey::Tags))
+        .collect()
+}
+
 /// One row's cells, in column order.
-fn cells_for(shell: &ShellContext, run: &DagRunResponse, expanded_all: bool) -> Vec<Element> {
+fn cells_for(
+    shell: &ShellContext,
+    run: &DagRunResponse,
+    expanded_all: bool,
+    hide_dag: bool,
+) -> Vec<Element> {
     let timezone = shell.timezone();
     let dag_href = format!("/dags/{}", run.dag_id);
     let run_href = cells::dag_run_href(run);
@@ -91,8 +110,11 @@ fn cells_for(shell: &ShellContext, run: &DagRunResponse, expanded_all: bool) -> 
     let run_type = cells::run_type_cell(shell, &run.run_type);
     let versions = cells::dag_versions_cell(shell, &run.dag_versions);
     let plugin_entity = serde_json::to_value(run).unwrap_or(Value::Null);
-    vec![
-        rsx! { a { href: dag_href, {truncated(run.dag_display_name.clone())} } },
+    let mut cells = Vec::with_capacity(14);
+    if !hide_dag {
+        cells.push(rsx! { a { href: dag_href, {truncated(run.dag_display_name.clone())} } });
+    }
+    cells.extend([
         rsx! { a { class: "runs-strong-link", href: run_href.clone(), {truncated(run.dag_run_id.clone())} } },
         rsx! { a { class: "runs-strong-link", href: run_href.clone(), Time { datetime: run.run_after.clone(), timezone: timezone.clone() } } },
         rsx! { Time { datetime: run.logical_date.clone(), timezone: timezone.clone() } },
@@ -119,7 +141,8 @@ fn cells_for(shell: &ShellContext, run: &DagRunResponse, expanded_all: bool) -> 
                 }
             }
         },
-    ]
+    ]);
+    cells
 }
 
 /// The `conf` cell: collapsed JSON badges until expanded, then the pretty payload.
@@ -187,9 +210,23 @@ fn ExpandCollapseButtons(
     }
 }
 
-/// RT-03.
+/// RT-03: the standalone `/dag_runs` page.
 #[component]
 pub(crate) fn DagRunsPage() -> Element {
+    rsx! { DagRunsTable {} }
+}
+
+/// The Dag Run table, also mounted inside a Dag's Runs tab (`pages/DagRuns/DagRuns.tsx` reads the
+/// route's Dag from `useParams`).
+#[component]
+pub(crate) fn DagRunsTable(
+    /// The Dag route's Dag: hides the Dag column and filters and scopes the query.
+    #[props(default)] dag_id: Option<String>,
+    /// The URL the table's state is written to; defaults to the standalone page.
+    #[props(default)] path: Option<String>,
+) -> Element {
+    let embedded = dag_id.is_some();
+    let page_path = path.unwrap_or_else(|| DAG_RUNS_PATH.to_string());
     let shell = use_shell();
     let config = use_config()?;
     let fallback_page_size = config
@@ -204,16 +241,19 @@ pub(crate) fn DagRunsPage() -> Element {
         .unwrap_or_else(|| "Airflow".to_string());
     let title = format!("{} - {instance_name}", shell.t("common", "dagRun_other"));
 
-    let configs = dag_run_configs(&shell);
+    let configs = table_configs(&shell, embedded);
     let initial_url = use_hook(current_query);
-    let initial_state =
-        RunsUrlState::read(&initial_url, &configs, DAG_RUNS_PATH, fallback_page_size);
+    let initial_state = RunsUrlState::read(&initial_url, &configs, &page_path, fallback_page_size);
     let mut state = use_signal(|| initial_state.clone());
     let mut url = use_signal(|| initial_url.clone());
     let mut selected = use_signal(Vec::<String>::new);
     let mut expanded_all = use_signal(|| false);
 
     let (key, query_string) = api_query(&state(), ListKind::DagRuns);
+    let key = match dag_id.as_deref() {
+        Some(dag_id) => key.param("dag_id", dag_id),
+        None => key,
+    };
     let auto_refresh = crate::data::config::use_auto_refresh()?;
     let interval = auto_refresh.base().map(|base| {
         RefetchInterval::dynamic(move |data: Option<&DagRunCollection>| {
@@ -228,14 +268,19 @@ pub(crate) fn DagRunsPage() -> Element {
             pending.then_some(base)
         })
     });
+    let scope = dag_id.clone();
     let runs_query = use_query(
         key,
         move || {
             let query = query_string.clone();
+            let dag_id = scope.clone();
             async move {
-                server::dag_runs(Some(query))
-                    .await
-                    .map_err(QueryError::from_server_fn)
+                match dag_id {
+                    // The Dag tab reads the reference's path-scoped route.
+                    Some(dag_id) => server::dag_runs_scoped(dag_id, Some(query)).await,
+                    None => server::dag_runs(Some(query)).await,
+                }
+                .map_err(QueryError::from_server_fn)
             }
         },
         QueryOptions {
@@ -245,15 +290,16 @@ pub(crate) fn DagRunsPage() -> Element {
         },
     )?;
 
+    let apply_configs = configs.clone();
+    let apply_path = page_path.clone();
     let apply = use_callback(move |(next, push): (RunsUrlState, bool)| {
-        let configs = dag_run_configs(&shell);
-        let next_url = next.url(&url.peek(), &configs, DAG_RUNS_PATH, fallback_page_size);
+        let next_url = next.url(&url.peek(), &apply_configs, &apply_path, fallback_page_size);
         url.set(next_url.clone());
         state.set(next.clone());
         if push {
-            push_url(DAG_RUNS_PATH, &next_url);
+            push_url(&apply_path, &next_url);
         } else {
-            replace_url(DAG_RUNS_PATH, &next_url);
+            replace_url(&apply_path, &next_url);
         }
     });
 
@@ -287,11 +333,13 @@ pub(crate) fn DagRunsPage() -> Element {
         }
         apply.call((next, false));
     });
+    let preset_configs = configs.clone();
+    let preset_path = page_path.clone();
     let apply_preset = use_callback(move |preset: airflow_ui_kit::PresetFilter| {
         let next = state_from_preset(
             &preset,
-            &dag_run_configs(&shell),
-            DAG_RUNS_PATH,
+            &preset_configs,
+            &preset_path,
             fallback_page_size,
         );
         apply.call((next, true));
@@ -312,7 +360,12 @@ pub(crate) fn DagRunsPage() -> Element {
     let rows: Vec<DataTableRow> = data
         .dag_runs
         .iter()
-        .map(|run| DataTableRow::new(dag_run_key(run), cells_for(&shell, run, expanded_all())))
+        .map(|run| {
+            DataTableRow::new(
+                dag_run_key(run),
+                cells_for(&shell, run, expanded_all(), embedded),
+            )
+        })
         .collect();
     let current = state();
     let total = data.total_entries.unwrap_or(0).max(0) as usize;
@@ -341,7 +394,7 @@ pub(crate) fn DagRunsPage() -> Element {
         .map(|config| (config.key, current.advanced_enabled(config.key)))
         .collect::<Vec<_>>();
     let labels = filter_bar_labels(&shell);
-    let preset_url = current.url(&url(), &configs, DAG_RUNS_PATH, fallback_page_size);
+    let preset_url = current.url(&url(), &configs, &page_path, fallback_page_size);
     let is_loading = runs_query.is_loading();
     let filter_bar = rsx! {
         FilterBar {
@@ -356,7 +409,7 @@ pub(crate) fn DagRunsPage() -> Element {
             labels: labels.clone(),
             preset_filters: Some(rsx! {
                 RunsPresetMenu {
-                    path: DAG_RUNS_PATH.to_string(),
+                    path: page_path.clone(),
                     current: preset_url.clone(),
                     on_apply: move |preset| apply_preset.call(preset),
                 }
@@ -365,17 +418,19 @@ pub(crate) fn DagRunsPage() -> Element {
     };
 
     rsx! {
-        Title { "{title}" }
+        if !embedded {
+            Title { "{title}" }
+        }
         style { dangerous_inner_html: super::RUNS_CSS }
         style { dangerous_inner_html: crate::plugins::PLUGIN_HOST_CSS }
-        DagsLayout {
+        PageChrome { embedded,
             div { class: "runs-page", style: "display:contents",
                 PageToasterProvider {
                     if let Some(error) = error {
                         airflow_ui_kit::ErrorAlert { error }
                     }
                     DataTable {
-                        columns: columns(&shell),
+                        columns: columns(&shell, embedded),
                         rows,
                         model_name: model,
                         storage_model_name: Some("common:dagRun".to_string()),
@@ -431,6 +486,16 @@ pub(crate) fn DagRunsPage() -> Element {
     }
 }
 
+/// The standalone page keeps the `DagsLayout` sub-nav; a Dag tab mounts the table directly.
+#[component]
+fn PageChrome(embedded: bool, children: Element) -> Element {
+    if embedded {
+        rsx! { {children} }
+    } else {
+        rsx! { DagsLayout { {children} } }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,9 +539,9 @@ mod tests {
     }
 
     #[component]
-    fn ColumnsProbe() -> Element {
+    fn ColumnsProbe(hide_dag: bool) -> Element {
         let shell = use_shell();
-        let ids = columns(&shell)
+        let ids = columns(&shell, hide_dag)
             .iter()
             .map(|column| column.id.clone())
             .collect::<Vec<_>>()
@@ -488,13 +553,24 @@ mod tests {
     fn RowProbe(run: DagRunResponse) -> Element {
         let shell = use_shell();
         rsx! {
-            table { tbody { tr { {cells_for(&shell, &run, false).into_iter()} } } }
+            table { tbody { tr { {cells_for(&shell, &run, false, false).into_iter()} } } }
         }
+    }
+
+    #[component]
+    fn ConfigProbe(scoped: bool) -> Element {
+        let shell = use_shell();
+        let keys = table_configs(&shell, scoped)
+            .iter()
+            .map(|config| config.key.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        rsx! { "{keys}" }
     }
 
     #[test]
     fn columns_match_the_reference_order_and_defaults() {
-        let html = super::super::test_support::render_with_shell(rsx! { ColumnsProbe {} });
+        let html = super::super::test_support::render_with_shell(rsx! { ColumnsProbe { hide_dag: false } });
         assert_eq!(
             html,
             "dag_display_name,dag_run_id,run_after,logical_date,state,run_type,\
@@ -505,6 +581,26 @@ mod tests {
         assert_eq!(visibility.get("end_date"), Some(&false));
         assert_eq!(visibility.get("partition_key"), Some(&false));
         assert_eq!(visibility.get("conf"), None);
+    }
+
+    #[test]
+    fn a_dag_scoped_table_drops_the_dag_column() {
+        let html = super::super::test_support::render_with_shell(rsx! { ColumnsProbe { hide_dag: true } });
+        assert_eq!(
+            html,
+            "dag_run_id,run_after,logical_date,state,run_type,triggering_user_name,\
+             start_date,end_date,duration,dag_versions,partition_key,conf,actions"
+        );
+    }
+
+    #[test]
+    fn a_dag_scoped_table_drops_the_dag_and_tag_filters() {
+        let global = super::super::test_support::render_with_shell(rsx! { ConfigProbe { scoped: false } });
+        assert!(global.contains("dag_id_pattern"));
+        assert!(global.contains("tags"));
+        let scoped = super::super::test_support::render_with_shell(rsx! { ConfigProbe { scoped: true } });
+        assert!(!scoped.contains("dag_id_pattern"));
+        assert!(!scoped.contains("tags"));
     }
 
     #[test]
