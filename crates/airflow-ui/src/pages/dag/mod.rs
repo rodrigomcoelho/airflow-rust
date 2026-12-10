@@ -47,7 +47,7 @@ use crate::shell::use_shell;
 
 pub(crate) use backfill_create::RunBackfillForm;
 use backfills::{BACKFILLS_CSS, BackfillDagRunsModal, BackfillsTab};
-use code::CodeTab;
+pub(crate) use code::CodeTab;
 use details::DagDetailsTable;
 use header::{DagHeader, document_title};
 use overview::OverviewTab;

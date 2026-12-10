@@ -41,6 +41,34 @@ pub async fn required_actions(
     }
 }
 
+/// `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/hitlDetails` for a detail page's table.
+#[get("/ui/api/required_actions/{dag_id}/{run_id}?query")]
+pub async fn required_actions_scoped(
+    dag_id: String,
+    run_id: String,
+    query: Option<String>,
+) -> Result<HitlDetailCollection, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::auth;
+
+        auth::require("can_read", "DAGs").await?;
+        auth::require("can_read", "HITL Detail").await?;
+        let body = airflow_api_core::ui::task_pages::task_hitl_scoped(
+            &dag_id,
+            &run_id,
+            query.as_deref().unwrap_or_default(),
+        )
+        .await
+        .map_err(crate::data::server_fns::api_error)?;
+        serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
 /// `PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails`.
 #[post("/ui/api/required_actions/respond")]
 pub async fn respond_required_action(
@@ -92,6 +120,8 @@ mod tests {
     #[tokio::test]
     async fn the_read_requires_authentication_before_any_work() {
         let error = unauthorized(required_actions(None)).await;
+        assert_unauthorized(error);
+        let error = unauthorized(required_actions_scoped("dag".into(), "run".into(), None)).await;
         assert_unauthorized(error);
     }
 
