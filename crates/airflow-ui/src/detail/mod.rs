@@ -17,8 +17,9 @@
 //! Named stand-ins:
 //! - Gantt: the FND-12 widget is mounted; its `/ui/gantt` BFF endpoint is still missing, so bars
 //!   use each task's Grid summary span and per-try split segments wait for that endpoint.
-//! - Breadcrumb map-index options: the mapped-instance list endpoint lands with the mapped route
-//!   (RT-19); the crumb still names the index and falls back to plain text.
+//! - Breadcrumb map-index options: the shared shell loads the mapped-instance list for the
+//!   per-index route and for the aggregate `/mapped` route (RT-19), so the last level can switch
+//!   between the task's indexes.
 //! - Split size persistence: the reference stores each layout in localStorage; this unit keeps it
 //!   in the signal (the storage owner is FND-19), while the default sizes and clamps match.
 
@@ -230,7 +231,11 @@ pub fn DetailsLayout(
             }
         },
         QueryOptions {
-            enabled: run_id.is_some() && task_id.is_some() && map_index != "-1",
+            // The aggregate `/mapped` route carries no index but still names the map level, and
+            // its crumb switches between the task's indexes like the per-index route.
+            enabled: run_id.is_some()
+                && task_id.is_some()
+                && (map_index != "-1" || is_mapped_route),
             ..QueryOptions::default()
         },
     )?;

@@ -242,6 +242,27 @@
   display: inline;
 }
 
+/* MappedTaskInstance/Header.tsx: HeaderCard's `subTitle` is a `Box fontSize="md"`. */
+.ti-header-card__subtitle {
+  font-size: var(--chakra-font-sizes-md);
+}
+
+/* MappedTaskInstance/{Header,Details}.tsx: `HStack gap={2}` around a 10 px state swatch. */
+.ti-mapped-count {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.ti-mapped-swatch {
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-radius: 2px;
+  background: var(--cp-solid);
+}
+
 .ti-missing {
   padding: var(--chakra-spacing-2);
   font-size: var(--chakra-font-sizes-lg);

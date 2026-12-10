@@ -15,8 +15,8 @@
 //! Named stand-ins, owned by later units:
 //! - `?try_number` is read and written here but the URL contract (FND-19) still owns the full
 //!   query-key set, and `region_id`/`region_index` (loop coordinates) are not modelled;
-//! - the mapped tab's count comes from the run's `ti_summaries`, its switcher options from
-//!   `listMapped`; the aggregate `/mapped` page stays on React until a unit owns it;
+//! - the mapped tab's count comes from the run's `ti_summaries`; the aggregate `/mapped` list and
+//!   its Details tab live in `mapped_list`;
 //! - the log display toggles are not persisted in `localStorage` yet (FND-19 owns the write side);
 //! - loop iterations, team and plugin actions are not surfaced (no native capability yet).
 
@@ -24,6 +24,7 @@ mod asset_events;
 mod details;
 mod header;
 mod logs;
+mod mapped_list;
 mod rendered_templates;
 mod required_actions;
 mod task_state_store;
@@ -64,8 +65,10 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/asset_events",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/details",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/logs",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/details",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/details",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/rendered_templates",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/required_actions",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/task-state-store",
@@ -111,6 +114,30 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
                 task_id: task_id.clone(),
                 map_index: -1,
                 tab: TaskInstanceTab::Logs,
+            }
+        }),
+        Route::MappedTaskInstances {
+            dag_id,
+            run_id,
+            task_id,
+        } => Some(rsx! {
+            mapped_list::MappedTaskInstancesPage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                tab: mapped_list::MappedTab::Instances,
+            }
+        }),
+        Route::MappedTaskInstanceDetails {
+            dag_id,
+            run_id,
+            task_id,
+        } => Some(rsx! {
+            mapped_list::MappedTaskInstancesPage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                tab: mapped_list::MappedTab::Details,
             }
         }),
         Route::MappedTaskInstanceDefault {
@@ -612,6 +639,8 @@ mod tests {
             "/dags/etl/runs/run/tasks/extract/required_actions",
             "/dags/etl/runs/run/tasks/extract/rendered_templates",
             "/dags/etl/runs/run/tasks/extract/asset_events",
+            "/dags/etl/runs/run/tasks/extract/mapped",
+            "/dags/etl/runs/run/tasks/extract/mapped/details",
         ] {
             assert!(crate::route_ownership::owned(path), "{path}");
         }
@@ -619,7 +648,6 @@ mod tests {
             "/dags/etl/runs/run/tasks/extract/events",
             "/dags/etl/runs/run/tasks/extract/code",
             "/dags/etl/runs/run/tasks/extract/task_instances",
-            "/dags/etl/runs/run/tasks/extract/mapped",
             "/dags/etl/runs/run/tasks/extract/mapped/0/logs",
             "/dags/etl/runs/run/tasks/extract/mapped/0/task_instances",
         ] {
@@ -660,6 +688,8 @@ mod server_tests {
             "/dags/canary/runs/scheduled__1/tasks/extract",
             "/dags/canary/runs/scheduled__1/tasks/extract/logs",
             "/dags/canary/runs/scheduled__1/tasks/extract/details",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/details",
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0",
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/details",
             "/dags/canary/runs/scheduled__1/tasks/extract/xcom",
@@ -678,7 +708,9 @@ mod server_tests {
                 body.contains(r#"data-testid="main-panel""#),
                 "{path}: {body}"
             );
-            let details_href = if path.contains("/mapped/") {
+            let details_href = if path.ends_with("/mapped") {
+                format!(r#"href="{path}/details""#)
+            } else if path.contains("/mapped/") {
                 let base = path.strip_suffix("/details").unwrap_or(path);
                 format!(r#"href="{base}/details""#)
             } else {
@@ -714,6 +746,7 @@ mod server_tests {
             "/ui/api/task_instance/canary/scheduled__1/extract/state_store?query=limit%3D50",
             "/ui/api/task_instance/canary/scheduled__1/extract/hitl_try?map_index=-1&try_number=1",
             "/ui/api/task_instance/canary/scheduled__1/extract/asset_events?query=limit%3D50",
+            "/ui/api/task_instance/mapped_task/canary/extract",
         ] {
             let response = router()
                 .oneshot(
@@ -748,6 +781,7 @@ mod server_tests {
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/state_store",
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl_try",
             "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/asset_events",
+            "/ui/api/task_instance/mapped_task/{dag_id}/{task_id}",
         ] {
             assert!(crate::server::is_server_fn(&Method::GET, path), "{path}");
         }
