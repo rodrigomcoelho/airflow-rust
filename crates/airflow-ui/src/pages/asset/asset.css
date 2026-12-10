@@ -555,18 +555,13 @@
   color: var(--chakra-colors-fg-info);
 }
 
-/* The reference labels are Chakra `Text` inside flex rows; the kit's line box sits 1 px lower
- * than the reference at this font size. The source row is 19.5 px tall (no badge), so its label
- * needs one extra pixel back after the line-height reset. */
-.ti-asset-events .asset-event__source > div:first-child {
-  position: relative;
-  top: 1px;
-  line-height: 1;
-}
-
+/* shortcut: the Chakra `Text` labels sit 1 px higher than the kit's flex-item line box; a
+ * relative offset moves only the glyphs, so the badge and link stay put. Remove when the shared
+ * text recipe carries the reference line box. */
+.ti-asset-events .asset-event__source > div:first-child,
 .ti-asset-events .asset-event__run p {
-  flex-shrink: 0;
-  line-height: 1;
+  position: relative;
+  top: -1px;
 }
 
 .ti-asset-events .asset-event__run a {
