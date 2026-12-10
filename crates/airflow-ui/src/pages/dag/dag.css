@@ -32,18 +32,15 @@
 }
 
 /*
- * The reference composites the Details route's scroll layer (the table is taller than the
- * viewport), and Chromium then falls back to grayscale text AA for text on transparent
- * backgrounds while opaque cards keep LCD. Mirror that on this route only: the chrome text is
- * grayscale and the header card/table stay subpixel, like the reference capture.
+ * The reference's tall Details page composites its scroll layer, so Linux Chromium drops the LCD
+ * contrast boost for text on transparent backgrounds while the opaque header card and table keep
+ * their LCD text. `-webkit-font-smoothing` is macOS-only, so promote the same text groups to a
+ * composited layer instead, on this route only (short Dag pages stay non-composited, like the
+ * reference). `translateZ(0)`, not `will-change`, so fractional text positions do not snap.
  */
-.detail-layout:has([data-testid="dag-details-table"]) {
-  -webkit-font-smoothing: antialiased;
-}
-
-.detail-layout:has([data-testid="dag-details-table"]) [data-testid="header-card"],
-.detail-layout:has([data-testid="dag-details-table"]) [data-testid="dag-details-table"] {
-  -webkit-font-smoothing: auto;
+.detail-layout:has([data-testid="dag-details-table"]) .detail-tabs,
+.detail-layout:has([data-testid="dag-details-table"]) .airflow-grid__row-label {
+  transform: translateZ(0);
 }
 
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */

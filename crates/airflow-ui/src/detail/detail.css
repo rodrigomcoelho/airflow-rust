@@ -512,7 +512,6 @@ a.detail-crumb__naming:hover,
   gap: 0;
   margin-bottom: var(--chakra-spacing-2);
   border-bottom: 2px solid var(--chakra-colors-border-emphasized);
-  overflow-x: auto;
 }
 
 .detail-tab {
