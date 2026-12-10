@@ -4,14 +4,18 @@
 //! the `order_by` allow-list and the response) and `datamodels/xcom.py:22-38` (`XComResponse`).
 //! The task-instance shape of the same route is `ui::task_instance::xcom_entries`; this read is
 //! the global page's `~`/`~`/`~` scope, which additionally carries the Dag/run/task search filters
-//! and the ordering the task-instance tab does not send. `team_name` is always null: `core.multi_team`
-//! deployments keep the React page (ADR-117), so the page never offers the team filter.
+//! and the ordering the task-instance tab does not send. `readable_dags` is the
+//! `ReadableXcomFilter` scope the caller resolves from FAB. `team_name` is always null:
+//! `core.multi_team` deployments keep the React page (ADR-117), so the page never offers the team
+//! filter.
 //!
 //! The response is `airflow_dags::xcoms::XcomCollection`, the wire shape of the native REST route,
 //! so the BFF and `/api/v2` answer identical rows.
 
 use chrono::{DateTime, Utc};
 use sqlx::Row;
+
+use std::collections::HashSet;
 
 use airflow_dags::xcoms::{XcomCollection, XcomEntry};
 
@@ -22,6 +26,14 @@ const LOOP_XCOM_PREFIX: &str = "_airflow_loop_";
 const FALLBACK_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 100;
 
+/// A WHERE bind; the readable-Dag scope is one `text[]`, the other filters are scalars.
+#[derive(Debug, PartialEq)]
+enum Bind {
+    Text(String),
+    Int(i32),
+    Texts(Vec<String>),
+}
+
 /// `build_xcom_read_query`: the public map index and the Dag/task display names.
 const XCOM_SELECT: &str = r#"
     select x.key, x."timestamp", dr.logical_date, t.region_index as map_index,
@@ -31,7 +43,9 @@ const XCOM_SELECT: &str = r#"
                (select task->'__var'->>'task_display_name'
                 from serialized_dag sd, jsonb_array_elements(sd.data->'dag'->'tasks') as task
                 where sd.dag_id = t.dag_id
-                  and task->'__var'->>'task_id' = t.task_id),
+                  and task->'__var'->>'task_id' = t.task_id
+                order by sd.created_at desc
+                limit 1),
                t.task_id
            ) as task_display_name,
            dr.run_after
@@ -191,21 +205,26 @@ impl XcomFilters {
         })
     }
 
-    /// `(where, binds)` with the table aliases of [`XCOM_SELECT`].
-    fn where_clause(&self) -> (String, Vec<String>) {
+    /// `(where, binds)` with the table aliases of [`XCOM_SELECT`]. `readable` is `None` when the
+    /// caller may read every Dag; otherwise it scopes the list like `ReadableXcomFilter`.
+    ///
+    /// shortcut: the `*_pattern` filters are plain ILIKE and the `*_prefix_pattern` ones plain
+    /// LIKE; the reference's range scan, `|` OR groups and `~` match-all are not ported, add them
+    /// when a page needs those semantics.
+    ///
+    /// shortcut: region coordinates are not modelled (ADR-072); `map_index` is the sentinel
+    /// region's `region_index`, like the task-instance tab. Add region_id/region_index when the
+    /// loop/region family lands.
+    fn where_clause(&self, readable: Option<&HashSet<String>>) -> (String, Vec<Bind>) {
         let mut clauses = Vec::new();
-        let mut binds = Vec::new();
-        fn push(clauses: &mut Vec<String>, binds: &mut Vec<String>, clause: &str, value: String) {
-            binds.push(value);
+        let mut binds: Vec<Bind> = Vec::new();
+        fn push(clauses: &mut Vec<String>, binds: &mut Vec<Bind>, clause: &str, value: String) {
+            binds.push(Bind::Text(value));
             clauses.push(format!("{clause}${}", binds.len()));
         }
         if let Some(index) = self.map_index {
-            push(
-                &mut clauses,
-                &mut binds,
-                "t.region_index = ",
-                index.to_string(),
-            );
+            binds.push(Bind::Int(index));
+            clauses.push(format!("t.region_index = ${}", binds.len()));
         }
         if self.exclude_internal_keys {
             clauses.push(format!(
@@ -237,10 +256,13 @@ impl XcomFilters {
             ("dr.run_after <= ", &self.run_after_lte),
         ] {
             if let Some(value) = value {
-                let index = binds.len() + 1;
-                binds.push(value.clone());
-                clauses.push(format!("{clause}${index}::timestamptz"));
+                binds.push(Bind::Text(value.clone()));
+                clauses.push(format!("{clause}${}::timestamptz", binds.len()));
             }
+        }
+        if let Some(readable) = readable {
+            binds.push(Bind::Texts(readable.iter().cloned().collect()));
+            clauses.push(format!("t.dag_id = any(${})", binds.len()));
         }
         if clauses.is_empty() {
             (String::new(), binds)
@@ -272,8 +294,12 @@ fn db_unavailable() -> ApiError {
 }
 
 /// `GET /api/v2/dags/~/dagRuns/~/taskInstances/~/xcomEntries` with the page's filters, ordering
-/// and pagination.
-pub async fn entries(query: &str) -> Result<String, ApiError> {
+/// and pagination. `readable_dags` is `None` when the caller may read every Dag; otherwise the
+/// list is scoped to those ids like `ReadableXcomFilter`.
+pub async fn entries(
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<String, ApiError> {
     let pairs = pairs(query);
     let limit = last(&pairs, "limit")
         .map(|value| non_negative("limit", &value))
@@ -286,13 +312,17 @@ pub async fn entries(query: &str) -> Result<String, ApiError> {
         .unwrap_or(0);
     let order = order_by(query)?;
     let filters = XcomFilters::parse(query)?;
-    let (where_sql, binds) = filters.where_clause();
+    let (where_sql, binds) = filters.where_clause(readable_dags);
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
 
     let count_sql = format!("select count(*){XCOM_JOINS}{where_sql}");
     let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
     for value in &binds {
-        count = count.bind(value);
+        count = match value {
+            Bind::Text(text) => count.bind(text.as_str()),
+            Bind::Int(value) => count.bind(*value),
+            Bind::Texts(values) => count.bind(values.as_slice()),
+        };
     }
     let total_entries = count.fetch_one(pool).await?;
 
@@ -309,7 +339,11 @@ pub async fn entries(query: &str) -> Result<String, ApiError> {
     let sql = format!("{XCOM_SELECT}{where_sql}{order_sql} limit ${limit_at} offset ${offset_at}");
     let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql));
     for value in &binds {
-        rows = rows.bind(value);
+        rows = match value {
+            Bind::Text(text) => rows.bind(text.as_str()),
+            Bind::Int(value) => rows.bind(*value),
+            Bind::Texts(values) => rows.bind(values.as_slice()),
+        };
     }
     let rows = rows.bind(limit).bind(offset).fetch_all(pool).await?;
     let mut xcom_entries = Vec::with_capacity(rows.len());
@@ -348,7 +382,7 @@ mod tests {
              &run_after_lte=2026-01-16T00%3A00%3A00Z",
         )
         .unwrap();
-        let (where_sql, binds) = filters.where_clause();
+        let (where_sql, binds) = filters.where_clause(None);
         assert!(where_sql.contains("t.region_index = $1"));
         assert!(where_sql.contains("left(x.key, 14) <> '_airflow_loop_'"));
         assert!(where_sql.contains("x.key ilike $2"));
@@ -360,22 +394,38 @@ mod tests {
         assert_eq!(
             binds,
             [
-                "2",
-                "%return%",
-                "UI%",
-                "%manual%",
-                "extract%",
-                "2026-01-15T00:00:00+00:00",
-                "2026-01-16T00:00:00+00:00",
+                Bind::Int(2),
+                Bind::Text("%return%".into()),
+                Bind::Text("UI%".into()),
+                Bind::Text("%manual%".into()),
+                Bind::Text("extract%".into()),
+                Bind::Text("2026-01-15T00:00:00+00:00".into()),
+                Bind::Text("2026-01-16T00:00:00+00:00".into()),
             ]
         );
+    }
+
+    #[test]
+    fn the_readable_scope_is_one_dag_id_array() {
+        let readable: HashSet<String> =
+            ["dag_a", "dag_b"].iter().map(|id| id.to_string()).collect();
+        let (where_sql, binds) = XcomFilters::parse("")
+            .unwrap()
+            .where_clause(Some(&readable));
+        assert_eq!(where_sql, " where t.dag_id = any($1)");
+        let [Bind::Texts(ids)] = binds.as_slice() else {
+            panic!("expected one text[] bind, got {binds:?}");
+        };
+        let mut ids = ids.clone();
+        ids.sort();
+        assert_eq!(ids, ["dag_a", "dag_b"]);
     }
 
     #[test]
     fn the_scope_starts_empty_for_the_global_read() {
         let (where_sql, binds) = XcomFilters::parse("exclude_internal_keys=true")
             .unwrap()
-            .where_clause();
+            .where_clause(None);
         assert_eq!(
             where_sql,
             format!(" where left(x.key, 14) <> '{LOOP_XCOM_PREFIX}'")

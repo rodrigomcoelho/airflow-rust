@@ -2,8 +2,9 @@
 //!
 //! `GET /api/v2/dags/~/dagRuns/~/taskInstances/~/xcomEntries` is native in
 //! `airflow-api-core::ui::xcoms`; the task-instance shape of the same route stays in
-//! `ui::task_instance::xcom_entries`. Auth matches the REST route: `DAGs` read (the reference
-//! guards it with `requires_access_dag(method="GET")`).
+//! `ui::task_instance::xcom_entries`. Auth mirrors the REST route: a global `DAGs` read or any
+//! per-Dag read, then the query is scoped to the caller's readable Dag ids like
+//! `ReadableXcomFilter`.
 
 #[cfg(feature = "server")]
 use dioxus::prelude::ServerFnError;
@@ -18,10 +19,12 @@ pub(crate) async fn xcoms(query: Option<String>) -> Result<TaskXComCollection, S
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
-        let body = airflow_api_core::ui::xcoms::entries(query.as_deref().unwrap_or_default())
-            .await
-            .map_err(server_fns::api_error)?;
+        let permissions = auth::require_dag_read().await?;
+        let readable = permissions.readable_dags();
+        let body =
+            airflow_api_core::ui::xcoms::entries(query.as_deref().unwrap_or_default(), readable.as_ref())
+                .await
+                .map_err(server_fns::api_error)?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
     }
     #[cfg(not(feature = "server"))]
