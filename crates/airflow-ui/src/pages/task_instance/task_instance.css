@@ -45,25 +45,6 @@
   stroke-width: 2;
 }
 
-/* shortcut: cv11 belongs in the shared Chakra preflight; page-scope it until the base reset
- * carries the reference glyph variants. */
-.ti-page {
-  display: contents;
-  font-feature-settings: "cv11";
-}
-
-/* The kit's `font: inherit` on controls and links drops cv11; force the preflight value. */
-.ti-page *,
-.ti-page *::before,
-.ti-page *::after,
-.ti-page button,
-.ti-page input,
-.ti-page select,
-.ti-page textarea,
-.ti-page a {
-  font-feature-settings: "cv11";
-}
-
 /* shortcut: the shared sheet only knows the plain last level (22/12 notch padding, top-aligned).
  * The mapped level is a CrumbStatic (12/8, vertically centred) and the "Task Instances" level is a
  * CrumbLink (22/14); page-scope the reference metrics until the breadcrumb moves into a unit. */
@@ -635,6 +616,12 @@
   line-height: 20px;
   position: relative;
   inset: 0;
+}
+
+/* Chakra's input recipe paints the placeholder with `fg.muted`; the kit leaves the browser
+ * default gray. */
+.ti-page .airflow-search-bar input::placeholder {
+  color: var(--chakra-colors-fg-muted);
 }
 
 .ti-page .airflow-search-bar-leading {

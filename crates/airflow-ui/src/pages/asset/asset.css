@@ -547,11 +547,19 @@
   gap: var(--chakra-spacing-2);
 }
 
-/* The asset page's card keeps the shared link recipe; the task-instance tab matches the
- * reference's `chakra-link` colors and line box for the source and created-run links. */
+/* AssetEvent.tsx wraps the source and asset links in a `Box color="fg.info"`; the task-instance
+ * tab matches the reference's `chakra-link` colors and line box. */
+.ti-asset-events .asset-event__asset a,
 .ti-asset-events .asset-event__source a {
   overflow-wrap: anywhere;
-  color: var(--chakra-colors-fg);
+  color: var(--chakra-colors-fg-info);
+}
+
+/* The reference labels are Chakra `Text` inside flex rows; the kit's line box sits 1 px lower
+ * than the reference at this font size. */
+.ti-asset-events .asset-event__source > div:first-child,
+.ti-asset-events .asset-event__run p {
+  line-height: 1;
 }
 
 .ti-asset-events .asset-event__run a {
