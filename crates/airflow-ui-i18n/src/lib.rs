@@ -27,12 +27,14 @@
 mod bundles;
 mod interpolate;
 mod number;
+mod plugin;
 mod plural;
 
 pub mod detect;
 pub mod resolver;
 
-pub use detect::{Direction, detect_language, direction, normalize_language};
+pub use detect::{Direction, accepted_language, detect_language, direction, normalize_language};
+pub use plugin::{PluginResources, parse_languages_json};
 pub use resolver::{I18n, TranslateArgs, Value};
 
 /// The default and fallback language (`fallbackLng: "en"` upstream).

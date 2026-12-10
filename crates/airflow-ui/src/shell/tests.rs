@@ -5,7 +5,7 @@ use std::rc::Rc;
 use chrono::{TimeZone, Utc};
 use dioxus::prelude::*;
 
-use crate::shell::context::provide_shell_with;
+use crate::shell::context::{provide_shell_with, use_shell};
 use crate::shell::error_page::{ErrorPage, RouteError};
 use crate::shell::layout::{DagsLayoutView, DagsNav};
 use crate::shell::modals::{LanguageSelector, TimezoneSelector};
@@ -207,6 +207,64 @@ fn language_selector_lists_all_locales_and_marks_rtl() {
     assert!(html.contains("RTL"));
     assert!(html.contains(r#"value="he""#));
     assert!(html.contains(r#"selected"#));
+}
+
+#[test]
+fn language_selector_lists_plugin_languages_with_the_code_as_the_name() {
+    let mut data = data();
+    data.extra_languages = vec!["xx".to_string(), "de".to_string()];
+    let html = render_fixture("en", "UTC", data, rsx! { LanguageSelector {} });
+
+    assert_eq!(
+        html.matches("<option").count(),
+        22,
+        "the plugin code is added and the bundled de is not duplicated"
+    );
+    assert!(html.contains(r#"value="xx""#), "{html}");
+    assert!(
+        html.contains(">xx<"),
+        "the code is the fallback label: {html}"
+    );
+}
+
+#[component]
+fn LanguageSwitchProbe(language: String) -> Element {
+    let shell = use_shell();
+    use_hook(move || shell.set_language(&language));
+    let current = shell.language();
+    let direction = shell.direction().as_str().to_uppercase();
+    rsx! {
+        span { "{current}" }
+        span { "{direction}" }
+    }
+}
+
+#[test]
+fn set_language_accepts_plugin_codes_and_rejects_unknown_ones() {
+    let mut data = data();
+    data.extra_languages = vec!["xx".to_string()];
+
+    let html = render_fixture(
+        "en",
+        "UTC",
+        data.clone(),
+        rsx! { LanguageSwitchProbe { language: "xx".to_string() } },
+    );
+    assert!(
+        html.contains("xx"),
+        "the plugin code becomes the locale: {html}"
+    );
+
+    let html = render_fixture(
+        "en",
+        "UTC",
+        data,
+        rsx! { LanguageSwitchProbe { language: "yy".to_string() } },
+    );
+    assert!(
+        html.contains("en") && !html.contains("yy"),
+        "an unknown code keeps the current locale: {html}"
+    );
 }
 
 #[test]

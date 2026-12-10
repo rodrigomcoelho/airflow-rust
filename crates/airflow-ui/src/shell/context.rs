@@ -9,7 +9,9 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 
-use airflow_ui_i18n::{I18n, SUPPORTED_LANGUAGES, TranslateArgs, detect::normalize_language};
+#[cfg(target_arch = "wasm32")]
+use airflow_ui_i18n::PluginResources;
+use airflow_ui_i18n::{I18n, TranslateArgs, accepted_language};
 
 use crate::shell::model::ShellData;
 use crate::shell::preferences::{
@@ -26,6 +28,24 @@ pub struct Locale(Rc<I18n>);
 impl Locale {
     fn new(language: &str) -> Self {
         Self(Rc::new(I18n::new(language)))
+    }
+
+    /// A catalogue for a code the shell validated: a built-in locale or a plugin-contributed one
+    /// whose bundles are not loaded yet (keys still fall back to `en`).
+    fn with_language(language: &str) -> Self {
+        Self(Rc::new(I18n::with_language(language)))
+    }
+
+    /// A catalogue with the fetched plugin bundles attached.
+    #[cfg(target_arch = "wasm32")]
+    fn with_plugins(language: &str, plugins: Rc<PluginResources>) -> Self {
+        Self(Rc::new(I18n::with_plugins(language, plugins)))
+    }
+
+    /// Whether the runtime plugin bundles were attached, so the fetch effect stops retrying.
+    #[cfg(target_arch = "wasm32")]
+    fn has_plugin_bundles(&self) -> bool {
+        self.0.has_plugin_bundles()
     }
 
     pub fn language(&self) -> &str {
@@ -74,6 +94,9 @@ pub struct ShellContext {
     pub language_from_cookie: bool,
     pub timezone_from_cookie: bool,
     pub theme_from_cookie: bool,
+    /// The last requested language that was not accepted yet, retried once the plugin list that
+    /// `/static/i18n/languages.json` serves has loaded.
+    pending_language: Signal<Option<String>>,
 }
 
 impl ShellContext {
@@ -105,25 +128,36 @@ impl ShellContext {
     }
 
     /// `changeLanguage`: swap the resolver and persist the choice to both stores.
+    ///
+    /// A code is accepted when it is one of the 21 bundled locales or a plugin-contributed
+    /// language listed by `/static/i18n/languages.json`; anything else keeps the current
+    /// language, like i18next's `supportedLngs`.
     pub fn set_language(&self, language: &str) {
-        let normalized = normalize_language(language);
-        let Some(supported) = SUPPORTED_LANGUAGES
-            .iter()
-            .find(|(code, _)| code.eq_ignore_ascii_case(&normalized))
-            .map(|(code, _)| *code)
-        else {
+        let languages = self.data.read().extra_languages.clone();
+        let Some(accepted) = accepted_language(language, &languages) else {
+            // A plugin code requested before `/static/i18n/languages.json` loaded (the React-era
+            // migration runs after hydration); the provider retries it once the list arrives.
+            if languages.is_empty() {
+                self.pending_language
+                    .clone()
+                    .set(Some(language.to_string()));
+            }
             return;
         };
+        self.pending_language.clone().set(None);
 
-        let next = Locale::new(supported);
-        if *self.locale.read() == next {
+        if self.language().eq_ignore_ascii_case(&accepted) {
             return;
         }
+
+        // The plugin bundles are fetched by [`provide_shell_with`]'s effect when `accepted` is
+        // listed; a built-in language resolves from the embedded bundles immediately.
+        let next = Locale::with_language(&accepted);
         let direction = next.direction();
         self.locale.clone().set(next);
-        persist_language(supported);
+        persist_language(&accepted);
         apply_document_attributes(
-            supported,
+            &accepted,
             direction.as_str(),
             ColorMode::resolve(*self.theme.read(), *self.system_is_dark.read()),
         );
@@ -194,7 +228,8 @@ pub fn provide_shell_with(bootstrap: Bootstrap, loaded: ShellData) -> ShellConte
     let theme = use_signal(|| bootstrap.theme);
     let system_is_dark = use_signal(crate::shell::preferences::initial_system_dark);
     let data = use_signal(|| loaded);
-    use_context_provider(|| ShellContext {
+    let pending_language = use_signal(|| Option::<String>::None);
+    let context = use_context_provider(|| ShellContext {
         locale,
         timezone,
         theme,
@@ -203,7 +238,58 @@ pub fn provide_shell_with(bootstrap: Bootstrap, loaded: ShellData) -> ShellConte
         language_from_cookie: bootstrap.language_from_cookie,
         timezone_from_cookie: bootstrap.timezone_from_cookie,
         theme_from_cookie: bootstrap.theme_from_cookie,
-    })
+        pending_language,
+    });
+
+    // The plugin list and locale bundles are served by the Python fallback, so only the browser
+    // can read them; React fetches the same routes after its first paint (`resolveExtraLanguages`
+    // and the i18next HTTP backend). SSR keeps the built-in list and the first client render
+    // matches it because the modal is closed until the user opens it.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut data = data;
+        use_future(move || async move {
+            let languages = crate::data::plugin_locales::fetch_languages().await;
+            if !languages.is_empty() {
+                data.write().extra_languages = languages;
+            }
+            // `set_language` may have run first (the localStorage migration) and kept the request
+            // here; retry it now that the plugin codes are known.
+            let pending = context.pending_language.read().clone();
+            if let Some(language) = pending {
+                context.set_language(&language);
+            }
+        });
+
+        let mut locale = locale;
+        use_effect(move || {
+            let language = locale.read().language().to_string();
+            if locale.read().has_plugin_bundles() {
+                return;
+            }
+            let (listed, version) = {
+                let data = data.read();
+                (
+                    data.extra_languages
+                        .iter()
+                        .any(|code| code.eq_ignore_ascii_case(&language)),
+                    data.version.clone(),
+                )
+            };
+            if !listed {
+                return;
+            }
+            spawn(async move {
+                let plugins =
+                    crate::data::plugin_locales::fetch_bundles(&language, version.as_deref()).await;
+                if locale.read().language() == language && !locale.read().has_plugin_bundles() {
+                    locale.set(Locale::with_plugins(&language, Rc::new(plugins)));
+                }
+            });
+        });
+    }
+
+    context
 }
 
 /// The shell context. Panics when called outside [`provide_shell`], which is a programming error.
