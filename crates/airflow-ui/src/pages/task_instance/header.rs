@@ -374,7 +374,7 @@ fn edit_icon() -> Element {
 }
 
 /// `MdOutlineTask`: a document with a folded corner and a check.
-fn task_icon() -> Element {
+pub(super) fn task_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",

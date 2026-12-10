@@ -12,7 +12,9 @@
 //! children are a different unit and must keep falling back to React. An exact route may also
 //! name a dynamic segment (`:param`), which matches exactly one path segment; that owns a
 //! parameterized route without taking its sibling tabs, so a partial detail family can hand only
-//! its ported tabs to Dioxus.
+//! its ported tabs to Dioxus. A parameter the router types as a number (`NUMERIC_PARAMS`) only
+//! matches when the segment parses, so a literal sibling such as `/mapped/details` is never
+//! captured by `/mapped/:map_index`.
 
 use crate::pages::UNITS;
 
@@ -71,8 +73,13 @@ pub fn owned(path: &str) -> bool {
     })
 }
 
+/// Route parameters the Dioxus router declares as numbers. Without the parse check the pattern
+/// `/mapped/:map_index` would also match the literal `details` tab route.
+const NUMERIC_PARAMS: &[&str] = &["map_index"];
+
 /// Whether `pattern` matches all of `path`: every segment is compared, a `:param` segment matches
-/// exactly one non-empty segment, and no extra or missing segment is accepted.
+/// exactly one non-empty segment (and a numeric parameter one that parses), and no extra or
+/// missing segment is accepted.
 fn route_matches(pattern: &str, path: &str) -> bool {
     // Keep the root path as `/`, like `owned`: trimming it would turn it into the empty prefix.
     let path = if path == "/" {
@@ -97,8 +104,11 @@ fn route_matches(pattern: &str, path: &str) -> bool {
         match (pattern.next(), path.next()) {
             (None, None) => return true,
             (Some(segment), Some(actual)) => {
-                if segment.starts_with(':') {
+                if let Some(name) = segment.strip_prefix(':') {
                     if actual.is_empty() {
+                        return false;
+                    }
+                    if NUMERIC_PARAMS.contains(&name) && actual.parse::<i32>().is_err() {
                         return false;
                     }
                 } else if segment != actual {
@@ -234,6 +244,25 @@ mod tests {
         assert!(!route_matches(pattern, "/dags/canary/runs//"));
         assert!(!route_matches(pattern, "/other/canary/runs/manual__1"));
         assert!(route_matches(pattern, "/dags/canary/runs/manual__1/"));
+    }
+
+    #[test]
+    fn numeric_route_parameters_do_not_capture_literal_tabs() {
+        let pattern = "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index";
+        assert!(route_matches(pattern, "/dags/d/runs/r/tasks/t/mapped/0"));
+        assert!(route_matches(pattern, "/dags/d/runs/r/tasks/t/mapped/-1"));
+        assert!(!route_matches(
+            pattern,
+            "/dags/d/runs/r/tasks/t/mapped/details"
+        ));
+        assert!(!route_matches(
+            pattern,
+            "/dags/d/runs/r/tasks/t/mapped/not-a-number"
+        ));
+        // The aggregate list has its own exact route; the aggregate details tab is not ported and
+        // must fall back to React instead of matching the numeric index.
+        assert!(owned("/dags/d/runs/r/tasks/t/mapped"));
+        assert!(!owned("/dags/d/runs/r/tasks/t/mapped/details"));
     }
 
     #[test]
