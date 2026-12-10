@@ -71,6 +71,7 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/rendered_templates",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/required_actions",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/task-state-store",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/task_instances",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/xcom",
 ];
 
@@ -219,6 +220,19 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
                 tab: TaskInstanceTab::RequiredActions,
             }
         }),
+        Route::TaskInstanceTaskInstances {
+            dag_id,
+            run_id,
+            task_id,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: -1,
+                tab: TaskInstanceTab::TaskInstances,
+            }
+        }),
         _ => None,
     }
 }
@@ -235,6 +249,7 @@ pub(crate) enum TaskInstanceTab {
     RenderedTemplates,
     AssetEvents,
     RequiredActions,
+    TaskInstances,
 }
 
 impl TaskInstanceTab {
@@ -256,6 +271,7 @@ impl TaskInstanceTab {
             Self::RenderedTemplates => format!("{base}/rendered_templates"),
             Self::AssetEvents => format!("{base}/asset_events"),
             Self::RequiredActions => format!("{base}/required_actions"),
+            Self::TaskInstances => format!("{base}/task_instances"),
         }
     }
 }
@@ -453,6 +469,14 @@ fn TaskInstancePage(
                 task_instance: instance.clone(),
             }
         },
+        (TaskInstanceTab::TaskInstances, _) => rsx! {
+            crate::pages::runs::TaskInstancesTable {
+                dag_id: Some(dag_id.clone()),
+                run_id: Some(run_id.clone()),
+                task_id: Some(task_id.clone()),
+                path: Some(current_path.clone()),
+            }
+        },
         (TaskInstanceTab::Details, None)
         | (TaskInstanceTab::RenderedTemplates, None)
         | (TaskInstanceTab::RequiredActions, None) => rsx! {},
@@ -612,6 +636,10 @@ mod tests {
             TaskInstanceTab::RequiredActions.path("etl", "run", "extract", -1),
             "/dags/etl/runs/run/tasks/extract/required_actions"
         );
+        assert_eq!(
+            TaskInstanceTab::TaskInstances.path("etl", "run", "extract", -1),
+            "/dags/etl/runs/run/tasks/extract/task_instances"
+        );
     }
 
     #[test]
@@ -626,13 +654,13 @@ mod tests {
             "/dags/etl/runs/run/tasks/extract/rendered_templates",
             "/dags/etl/runs/run/tasks/extract/asset_events",
             "/dags/etl/runs/run/tasks/extract/mapped",
+            "/dags/etl/runs/run/tasks/extract/task_instances",
         ] {
             assert!(crate::route_ownership::owned(path), "{path}");
         }
         for path in [
             "/dags/etl/runs/run/tasks/extract/events",
             "/dags/etl/runs/run/tasks/extract/code",
-            "/dags/etl/runs/run/tasks/extract/task_instances",
             "/dags/etl/runs/run/tasks/extract/mapped/details",
             "/dags/etl/runs/run/tasks/extract/mapped/0/logs",
             "/dags/etl/runs/run/tasks/extract/mapped/0/task_instances",
@@ -682,6 +710,7 @@ mod server_tests {
             "/dags/canary/runs/scheduled__1/tasks/extract/rendered_templates",
             "/dags/canary/runs/scheduled__1/tasks/extract/asset_events",
             "/dags/canary/runs/scheduled__1/tasks/extract/required_actions",
+            "/dags/canary/runs/scheduled__1/tasks/extract/task_instances",
         ] {
             let (status, content_type, body) = get(path).await;
             assert_eq!(status, StatusCode::OK, "{path}");
