@@ -259,8 +259,6 @@
   width: 100%;
   border-collapse: collapse;
   font-size: var(--chakra-font-sizes-sm);
-  font-variant-numeric: lining-nums tabular-nums;
-  font-feature-settings: "cv11";
   line-height: 1.25rem;
 }
 
