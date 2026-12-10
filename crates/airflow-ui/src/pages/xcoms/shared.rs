@@ -84,7 +84,7 @@ pub(crate) fn XComValue(
     } else {
         serde_json::to_string(value).unwrap_or_default()
     };
-    if preview && !value.is_string() && !value.is_null() {
+    if preview && (value.is_object() || value.is_array()) {
         // `collapsed={!open}`: the page's expand/collapse all drives the field, and the badge
         // preview expands it in place like `RenderedJsonField`.
         if open != preview_last_open() {
