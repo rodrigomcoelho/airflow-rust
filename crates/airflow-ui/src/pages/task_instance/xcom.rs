@@ -262,16 +262,13 @@ pub(crate) fn TaskInstanceXComTab(
         message: error.message,
         detail: None,
     });
-    let model_for_count = {
-        let shell = shell.clone();
-        Callback::new(move |count: usize| {
-            shell.t_args(
-                "browse",
-                "xcom.entry",
-                &TranslateArgs::new().count(count as f64),
-            )
-        })
-    };
+    let model_for_count = Callback::new(move |count: usize| {
+        shell.t_args(
+            "browse",
+            "xcom.entry",
+            &TranslateArgs::new().count(count as f64),
+        )
+    });
     let add_label = shell.t("browse", "xcom.add.title");
 
     rsx! {
