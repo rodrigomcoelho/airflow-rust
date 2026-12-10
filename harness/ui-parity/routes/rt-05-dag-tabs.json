@@ -5,5 +5,12 @@
     "ready": "[data-testid=\"table-list\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"]
+  },
+  {
+    "id": "RT-05-events",
+    "path": "/dags/ui_parity_healthy/events",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
   }
 ]
