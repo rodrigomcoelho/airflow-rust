@@ -60,6 +60,23 @@ fn take_group_filter(query: &str) -> (String, Option<String>) {
     (rest, group_id)
 }
 
+/// `GET …/taskInstances/{task_id}/listMapped`: the task's expansion rows for the breadcrumb
+/// switcher (reference `useTaskInstanceServiceGetMappedTaskInstances`).
+pub async fn mapped_instances(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    query: &str,
+) -> Result<String, ApiError> {
+    let params =
+        airflow_dags::parse_ti_params(query).map_err(|error| ApiError::BadRequest(error.body()))?;
+    let collection =
+        airflow_dags::task_instances::mapped_task_instances(dag_id, run_id, task_id, &params)
+            .await
+            .map_err(ApiError::from)?;
+    serde_json::to_string(&collection).map_err(|error| ApiError::Internal(error.to_string()))
+}
+
 /// `GET /api/v2/dags/{dag_id}/dagRuns/~/hitlDetails` narrowed to one task or task-group prefix.
 ///
 /// The task page asks with `task_id` (exact) or `task_id_prefix_pattern` (a group), the pair
