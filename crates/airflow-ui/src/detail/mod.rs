@@ -200,7 +200,11 @@ pub fn DetailsLayout(
             }
         },
         QueryOptions {
-            enabled: run_id.is_some() && task_id.is_some(),
+            // The aggregate `/mapped` route has no single instance at index -1; React's
+            // breadcrumb skips the read when the task is expanded.
+            enabled: run_id.is_some()
+                && task_id.is_some()
+                && !(is_mapped_route && map_index == "-1"),
             ..QueryOptions::default()
         },
     )?;

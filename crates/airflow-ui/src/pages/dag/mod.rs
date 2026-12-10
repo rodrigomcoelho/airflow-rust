@@ -6,10 +6,14 @@
 //! `/dags/{dag_id}/code` and `/dags/{dag_id}/versions` (RT-10),
 //! `/dags/{dag_id}/details` (RT-11) and the shell/header they share (RT-05).
 //!
-//! The other tabs of the family (`runs`, `backfills`, `events`, plugin) keep their placeholder
-//! pages, so the family owns no prefix: only the exact tab routes are handed to Dioxus and every
+//! The other tabs of the family (`runs`, `events`) keep their placeholder pages, so the family
+//! owns no prefix for the tab strip: only the exact tab routes are handed to Dioxus and every
 //! unported tab keeps falling back to React (`docs/MAP.md`, conflict rule). The tab strip uses
 //! native anchors, so a click on an unported tab does a full page load into whatever serves it.
+//!
+//! The plugin tabs are the exception below the shared shell: `.../plugin/:page/*` is owned and
+//! mounts the shared [`crate::pages::plugin::PluginView`] inside this `DetailsLayout`, so a
+//! plugin tab keeps the Dag header, grid panel and tab strip.
 //!
 //! Data comes from the shared detail reads (`data::detail`) and the Dag-page reads
 //! (`data::server_fns::dag` for the Overview/Tasks tabs, `data::server_fns::dag_code` for Code and
@@ -51,8 +55,9 @@ use versions::VersionsTab;
 
 const DAG_CSS: &str = include_str!("dag.css");
 
-/// Only the ported tabs are handed to Dioxus; the family prefix would capture the unported tabs.
-pub(crate) const OWNED_PREFIXES: &[&str] = &[];
+/// Only the ported tabs and the plugin subtree are handed to Dioxus; the family prefix would
+/// capture the unported tabs.
+pub(crate) const OWNED_PREFIXES: &[&str] = &["/dags/:dag_id/plugin"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id",
     "/dags/:dag_id/backfills",
@@ -97,6 +102,14 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
                 selected_backfill: backfill_id.parse::<i32>().ok().filter(|id| *id > 0),
             }
         }),
+        Route::DagPlugin { dag_id, page, rest } => Some(rsx! {
+            DagPage {
+                dag_id: dag_id.clone(),
+                tab: DagTab::Plugin,
+                plugin_page: Some(page.clone()),
+                plugin_rest: rest.clone(),
+            }
+        }),
         _ => None,
     }
 }
@@ -111,6 +124,8 @@ pub(crate) enum DagTab {
     Code,
     Versions,
     Details,
+    /// A plugin tab below the shared shell; `DagPage` builds its full URL from the route.
+    Plugin,
 }
 
 impl DagTab {
@@ -124,8 +139,19 @@ impl DagTab {
             Self::Versions => format!("/dags/{dag_id}/versions"),
             Self::Details => format!("/dags/{dag_id}/details"),
             Self::Backfills => format!("/dags/{dag_id}/backfills"),
+            Self::Plugin => format!("/dags/{dag_id}/plugin"),
         }
     }
+}
+
+/// The full URL of a plugin tab, splat included; it is the path the plugin tab is active on.
+fn plugin_path(dag_id: &str, page: &str, rest: &[String]) -> String {
+    let mut path = format!("/dags/{dag_id}/plugin/{page}");
+    for segment in rest {
+        path.push('/');
+        path.push_str(segment);
+    }
+    path
 }
 
 /// The Dag page: header, tabs and the selected tab's content.
@@ -134,6 +160,8 @@ pub(crate) fn DagPage(
     dag_id: String,
     tab: DagTab,
     #[props(default)] selected_backfill: Option<i32>,
+    #[props(default)] plugin_page: Option<String>,
+    #[props(default)] plugin_rest: Vec<String>,
 ) -> Element {
     let shell = use_shell();
     let config = use_config()?;
@@ -187,7 +215,10 @@ pub(crate) fn DagPage(
 
     let title = document_title(dag.as_ref(), &dag_id);
     let tabs = dag_tabs(&shell, &dag_id, dag.as_ref());
-    let current_path = tab.path(&dag_id);
+    let current_path = match (tab, plugin_page.as_deref()) {
+        (DagTab::Plugin, Some(page)) => plugin_path(&dag_id, page, &plugin_rest),
+        _ => tab.path(&dag_id),
+    };
     let header = rsx! {
         DagHeader { dag: dag.clone(), latest_run }
     };
@@ -215,6 +246,16 @@ pub(crate) fn DagPage(
                     },
                     DagTab::Backfills => rsx! {
                         BackfillsTab { dag_id: dag_id.clone() }
+                    },
+                    DagTab::Plugin => rsx! {
+                        crate::pages::plugin::PluginView {
+                            page: plugin_page.clone().unwrap_or_default(),
+                            rest: plugin_rest.clone(),
+                            params: crate::plugins::props::PluginParams {
+                                dag_id: Some(dag_id.clone()),
+                                ..Default::default()
+                            },
+                        }
                     },
                 }
             }
@@ -288,6 +329,29 @@ mod tests {
         assert_eq!(DagTab::Versions.path("etl"), "/dags/etl/versions");
         assert_eq!(DagTab::Details.path("etl"), "/dags/etl/details");
         assert_eq!(DagTab::Backfills.path("etl"), "/dags/etl/backfills");
+        assert_eq!(DagTab::Plugin.path("etl"), "/dags/etl/plugin");
+    }
+
+    #[test]
+    fn the_plugin_subtree_is_owned_below_the_shell() {
+        assert!(crate::route_ownership::owned("/dags/etl/plugin/review"));
+        assert!(crate::route_ownership::owned(
+            "/dags/etl/plugin/review/deep"
+        ));
+        assert_eq!(
+            plugin_path("etl", "review", &["deep".to_string()]),
+            "/dags/etl/plugin/review/deep"
+        );
+        // The unported sibling tabs keep falling back to React.
+        assert!(!crate::route_ownership::owned("/dags/etl/events"));
+        assert!(!crate::route_ownership::owned("/dags/etl/plugins"));
+        // The plugin tabs of the shells another unit owns keep falling back too.
+        assert!(!crate::route_ownership::owned(
+            "/dags/etl/tasks/extract/plugin/review"
+        ));
+        assert!(!crate::route_ownership::owned(
+            "/assets/asset:1/plugin/review"
+        ));
     }
 }
 
@@ -309,6 +373,10 @@ mod server_tests {
             ("/dags/canary/details", r#"class="detail-outlet""#),
             ("/dags/canary/backfills", r#"class="dag-backfills""#),
             ("/dags/canary/backfills/7", r#"class="dag-backfills""#),
+            (
+                "/dags/canary/plugin/no-such-plugin",
+                r#"class="airflow-plugin-progress""#,
+            ),
         ] {
             let (status, content_type, body) = get(path).await;
             assert_eq!(status, StatusCode::OK, "{path}");
