@@ -58,6 +58,7 @@ units![
     task_instance,
     task_pages,
     variables,
+    xcoms,
 ];
 
 #[component]

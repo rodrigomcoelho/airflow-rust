@@ -29,6 +29,8 @@ pub(crate) use actions::{
     ClearDagRunButton, DeleteDagRunButton, MarkDagRunButton, PageToaster, PageToasterProvider,
 };
 pub(crate) use cells::dag_versions_cell;
+// RT-30 reuses the collapsed JSON preview for the XCom value cell.
+pub(crate) use cells::json_preview;
 pub(crate) use filters::{DAG_RUN_LIST, TASK_INSTANCE_LIST};
 
 use crate::Route;

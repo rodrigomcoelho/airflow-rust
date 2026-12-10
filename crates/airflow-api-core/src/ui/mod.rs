@@ -20,3 +20,4 @@ pub mod runs;
 pub mod structure;
 pub mod task_instance;
 pub mod task_pages;
+pub mod xcoms;
