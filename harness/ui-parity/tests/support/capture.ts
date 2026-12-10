@@ -48,6 +48,77 @@ function artifactStem(route: RouteSpec, variant: RouteVariant): string {
   return `${route.id}-${variant.theme}-${variant.locale.replaceAll("-", "_")}`;
 }
 
+// The reference UI can finish a deferred reflow (font load, editor width feedback) after
+// `networkidle` and the style tag. Poll the geometry the comparison reads and require it to hold
+// for half a second, failing loudly instead of screenshotting a page mid-reflow.
+async function waitForStableLayout(page: Page, masks: string[]): Promise<void> {
+  const result = await page.evaluate(
+    ({ selectors, masks, stableFrames, timeoutMs }) =>
+      new Promise<{ ok: boolean; last: string }>((resolve) => {
+        const masked = (element: Element) =>
+          masks.some((mask) => {
+            const match = element.closest(mask);
+            return match !== null && match !== element;
+          });
+        const read = (element: Element) => {
+          const rect = element.getBoundingClientRect();
+          return [rect.x, rect.y, rect.width, rect.height].map((value) => value.toFixed(2)).join(",");
+        };
+        const snapshot = () => {
+          const parts: string[] = [`scroll:${document.body.scrollHeight}`];
+          for (const selector of selectors) {
+            for (const element of [...document.querySelectorAll(selector)].slice(0, 5).filter((element) => !masked(element))) {
+              parts.push(`${selector}:${read(element)}`);
+            }
+          }
+          const byTestId = new Map<string, Element[]>();
+          for (const element of document.querySelectorAll("[data-testid]")) {
+            const id = element.getAttribute("data-testid");
+            if (!id || masked(element)) {
+              continue;
+            }
+            const bucket = byTestId.get(id) ?? [];
+            if (bucket.length < 20) {
+              bucket.push(element);
+            }
+            byTestId.set(id, bucket);
+          }
+          for (const [id, elements] of byTestId) {
+            for (const element of elements) {
+              parts.push(`[${id}]:${read(element)}`);
+            }
+          }
+          return parts.join("|");
+        };
+        let last = "";
+        let same = 0;
+        let frames = 0;
+        const started = performance.now();
+        const tick = () => {
+          const next = snapshot();
+          same = next === last ? same + 1 : 0;
+          last = next;
+          frames += 1;
+          if (same >= stableFrames) {
+            resolve({ ok: true, last: "" });
+            return;
+          }
+          // performance.now() keeps advancing under the frozen Date; the frame cap is the backstop.
+          if (performance.now() - started > timeoutMs || frames > 600) {
+            resolve({ ok: false, last: last.slice(0, 600) });
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    { selectors: [...GENERIC_SELECTORS], masks, stableFrames: 30, timeoutMs: 5_000 },
+  );
+  if (!result.ok) {
+    throw new Error(`layout did not settle within 5s before the capture (last read: ${result.last})`);
+  }
+}
+
 async function collectStyles(page: Page, masks: string[]): Promise<StyleSnapshot> {
   return page.evaluate(
     ({ properties, selectors, masks }) => {
@@ -214,6 +285,8 @@ export async function capture(
     await page.evaluate(
       () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
     );
+
+    await waitForStableLayout(page, route.mask ?? []);
 
     const screenshot = await page.screenshot({
       fullPage: route.fullPage ?? false,
