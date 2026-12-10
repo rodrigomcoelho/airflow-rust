@@ -277,7 +277,7 @@ pub(crate) fn AssetEventsTab(asset_id: String, path: String) -> Element {
 
 /// `AssetEvents.tsx:60-79`: the sort select in the table header.
 #[component]
-fn SortMenu(sort: String, on_change: EventHandler<String>) -> Element {
+pub(crate) fn SortMenu(sort: String, on_change: EventHandler<String>) -> Element {
     let shell = use_shell();
     let mut open = use_signal(|| false);
     let newest = shell.t("dashboard", "sortBy.newestFirst");
@@ -347,9 +347,14 @@ fn chevron_down() -> Element {
     }
 }
 
-/// `components/Assets/AssetEvent.tsx` with the parent asset known: no asset link block.
+/// `components/Assets/AssetEvent.tsx`: the shared event card. The asset link block is only shown
+/// when the page does not scope the list to one asset (`assetId` undefined upstream).
 #[component]
-fn AssetEventCard(row: AssetEventRow, timezone: String) -> Element {
+pub(crate) fn AssetEventCard(
+    row: AssetEventRow,
+    timezone: String,
+    #[props(default)] show_asset: bool,
+) -> Element {
     let shell = use_shell();
     let extra = row
         .extra
@@ -379,11 +384,21 @@ fn AssetEventCard(row: AssetEventRow, timezone: String) -> Element {
         .collect::<serde_json::Map<String, serde_json::Value>>();
     rsx! {
         div { class: "asset-event",
-            div { class: "asset-event__time",
+            p { class: "asset-event__time",
                 Time { datetime: Some(row.timestamp.clone()), timezone: timezone.clone() }
             }
+            if show_asset {
+                div { class: "asset-event__asset",
+                    {database_icon()}
+                    a {
+                        href: format!("/assets/{}", row.asset_id),
+                        title: row.uri.clone().unwrap_or_default(),
+                        {row.name.clone().unwrap_or_default()}
+                    }
+                }
+            }
             div { class: "asset-event__source",
-                span { "{shell.t(\"dashboard\", \"source\")}: " }
+                div { "{shell.t(\"dashboard\", \"source\")}: " }
                 if let Some(source) = source {
                     "{source}"
                 } else {
@@ -399,7 +414,7 @@ fn AssetEventCard(row: AssetEventRow, timezone: String) -> Element {
                                 String::new()
                             }
                         ),
-                        {row.source_dag_id.clone().unwrap_or_default()}
+                        div { "{row.source_dag_id.clone().unwrap_or_default()}" }
                     }
                 }
             }
@@ -457,7 +472,7 @@ fn RunGroup(runs: Vec<AssetEventDagRun>, prefix: String) -> Element {
         let run = &runs[0];
         return rsx! {
             div { class: "asset-event__run",
-                span { "{prefix} {shell.t(\"common\", \"dagRun_one\")}: " }
+                p { "{prefix} {shell.t(\"common\", \"dagRun_one\")}" ": " }
                 airflow_ui_kit::StateBadge {
                     state: run
                         .state
@@ -507,7 +522,7 @@ fn filter_configs(shell: &crate::shell::ShellContext) -> Vec<FilterConfig> {
     ]
 }
 
-fn database_icon() -> Element {
+pub(crate) fn database_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",

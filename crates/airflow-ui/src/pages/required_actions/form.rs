@@ -26,7 +26,7 @@ const PRELOAD_KEY: &str = "_options";
 
 /// `getPreloadHITLFormData` (`utils/hitl.ts:45-74`): the `_options` URL entry, decoded, parsed and
 /// filtered to the options this task actually offers.
-pub(super) fn preloaded_options(params: &QueryParams, options: &[String]) -> Vec<String> {
+pub(crate) fn preloaded_options(params: &QueryParams, options: &[String]) -> Vec<String> {
     let Some(raw) = params.get_raw(PRELOAD_KEY) else {
         return Vec::new();
     };
@@ -304,16 +304,28 @@ pub(crate) fn RequiredActionResponseForm(
                 }
             }
             div { class: "required-actions-form",
-                FlexibleForm {
-                    fields: form().fields().to_vec(),
-                    default_section: detail.subject.clone(),
-                    disabled,
-                    description: detail.body.clone(),
-                    is_hitl: true,
-                    labels: labels.clone(),
-                    on_input: move |(name, input): (String, FieldInput)| {
-                        form.write().apply(&name, input);
-                    },
+                if form().fields().is_empty() {
+                    // FlexibleForm.tsx renders the HITL-only section as `FlatSection`: the subject
+                    // heading and the markdown body. The body is a `p` upstream (ReactMarkdown);
+                    // the kit renders it as plain text, so reproduce the section here.
+                    div { class: "airflow-form-section", "data-section": detail.subject.clone(),
+                        h2 { class: "airflow-form-section-title", "{detail.subject}" }
+                        if let Some(body) = detail.body.clone() {
+                            div { class: "airflow-form-description", p { "{body}" } }
+                        }
+                    }
+                } else {
+                    FlexibleForm {
+                        fields: form().fields().to_vec(),
+                        default_section: detail.subject.clone(),
+                        disabled,
+                        description: detail.body.clone(),
+                        is_hitl: true,
+                        labels: labels.clone(),
+                        on_input: move |(name, input): (String, FieldInput)| {
+                            form.write().apply(&name, input);
+                        },
+                    }
                 }
             }
             footer { class: "required-actions-response-footer",

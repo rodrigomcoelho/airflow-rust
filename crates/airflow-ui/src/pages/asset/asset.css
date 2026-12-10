@@ -518,13 +518,58 @@
   font-size: 13px;
 }
 
-.asset-event__time { font-weight: var(--chakra-font-weights-bold); }
+.asset-event__time {
+  margin: 0;
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+/* AssetEvent.tsx: the asset link row (`HStack` with the database icon). */
+.asset-event__asset {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.asset-event__asset .airflow-icon {
+  width: 1em;
+  height: 1em;
+}
+
+.asset-event__asset a {
+  overflow-wrap: anywhere;
+  color: var(--chakra-colors-fg-info);
+}
 
 .asset-event__source {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--chakra-spacing-2);
+}
+
+/* AssetEvent.tsx wraps the source and asset links in a `Box color="fg.info"`; the task-instance
+ * tab matches the reference's `chakra-link` colors and line box. */
+.ti-asset-events .asset-event__asset a,
+.ti-asset-events .asset-event__source a {
+  overflow-wrap: anywhere;
+  color: var(--chakra-colors-fg-info);
+}
+
+/* shortcut: the Chakra `Text` labels sit 1 px higher than the kit's flex-item line box; a
+ * relative offset moves only the glyphs, so the badge and link stay put. Remove when the shared
+ * text recipe carries the reference line box. */
+.ti-asset-events .asset-event__source > div:first-child,
+.ti-asset-events .asset-event__run p {
+  position: relative;
+  top: -1px;
+}
+
+.ti-asset-events .asset-event__run a {
+  display: flex;
+  align-items: center;
+  min-height: 22px;
+  overflow-wrap: anywhere;
+  color: var(--chakra-colors-fg-info);
 }
 
 .asset-event__runs {
@@ -538,6 +583,10 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--chakra-spacing-1);
+}
+
+.asset-event__run p {
+  margin: 0;
 }
 
 .asset-event__json-pre {

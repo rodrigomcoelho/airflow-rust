@@ -45,25 +45,6 @@
   stroke-width: 2;
 }
 
-/* shortcut: cv11 belongs in the shared Chakra preflight; page-scope it until the base reset
- * carries the reference glyph variants. */
-.ti-page {
-  display: contents;
-  font-feature-settings: "cv11";
-}
-
-/* The kit's `font: inherit` on controls and links drops cv11; force the preflight value. */
-.ti-page *,
-.ti-page *::before,
-.ti-page *::after,
-.ti-page button,
-.ti-page input,
-.ti-page select,
-.ti-page textarea,
-.ti-page a {
-  font-feature-settings: "cv11";
-}
-
 /* shortcut: the shared sheet only knows the plain last level (22/12 notch padding, top-aligned).
  * The mapped level is a CrumbStatic (12/8, vertically centred) and the "Task Instances" level is a
  * CrumbLink (22/14); page-scope the reference metrics until the breadcrumb moves into a unit. */
@@ -393,4 +374,280 @@
   display: flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
+}
+
+/* RT-16/RT-17/RT-18 tab recipes. Values come from the Chakra props of `pages/XCom/*`,
+ * `pages/TaskStateStore/*`, `pages/TaskInstance/RenderedTemplates.tsx` and
+ * `pages/TaskInstance/AssetEvents.tsx`; every selector stays under the `ti-` prefix. */
+
+/* `Flex justifyContent="end"` around the row actions. */
+.ti-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.ti-row-actions__danger {
+  color: var(--chakra-colors-fg-error);
+}
+
+/* XComEntry.tsx: the value text is pre-wrap, capped at 200px with a scroll. */
+.ti-xcom-value {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.ti-xcom-value__text {
+  max-height: 200px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  font: inherit;
+  white-space: pre-wrap;
+}
+
+.ti-xcom-error {
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* RenderedTemplates.tsx: the syntax-highlighted value replaces Monaco (FND-14). The wrapper Box
+ * and the Prism `pre` contribute the reference row height, so match their box metrics; the code
+ * surface itself is masked in the parity route. */
+.ti-rendered__cell {
+  padding: var(--chakra-spacing-2);
+}
+
+.ti-rendered__cell .airflow-code {
+  border: 0;
+  border-radius: var(--chakra-radii-md);
+}
+
+.ti-rendered__cell .airflow-code__pre {
+  margin: 7px 0;
+  padding: 14px;
+}
+
+/* The reference table distributes the free space with the Prism block; pin the short key
+ * column to its measured width so the masked code column cannot shift it. */
+.ti-rendered td:first-child {
+  width: 165px;
+}
+
+/* XComModal/TaskStateStoreModal: the two-field dialog body. */
+.ti-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-4);
+}
+
+.ti-form__field {
+  width: 100%;
+}
+
+.ti-form__label {
+  margin: 0 0 var(--chakra-spacing-2);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.ti-form__readonly {
+  margin: 0;
+}
+
+.ti-form__input,
+.ti-form__textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.ti-form__textarea {
+  resize: vertical;
+}
+
+.ti-form__error {
+  margin: var(--chakra-spacing-1) 0 0;
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* TaskStateStoreModal.tsx: the expiry RadioCard group is a vertical option list. */
+.ti-expiry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.ti-expiry__option {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.ti-expiry__input {
+  width: auto;
+}
+
+/* TaskInstance/AssetEvents.tsx: `Box maxWidth="500px" mb={4}` around the SearchBar. The shared
+ * AssetEvents `Box p=4 py=2` already supplies the 8 px top padding, so the asset page's extra
+ * tab padding is dropped here. */
+.ti-asset-events__search {
+  max-width: 500px;
+  margin-bottom: var(--chakra-spacing-4);
+}
+
+.ti-asset-events .asset-events-tab {
+  padding-block-start: 0;
+}
+
+/* The reference SearchBar is a Chakra `sm` InputGroup (36 px); the kit is 32 px. */
+.ti-asset-events .airflow-search-bar {
+  height: var(--chakra-sizes-9);
+}
+
+/* StoreValueCell.tsx inside the store table. */
+.ti-store-json {
+  margin: 0;
+  font: inherit;
+  white-space: pre-wrap;
+}
+
+/* HITLResponse.tsx: the tab is `Box px={4}`; the form starts at `mt={4}`. */
+.ti-required-action {
+  padding-inline: var(--chakra-spacing-4);
+}
+
+.ti-required-action .required-actions-response {
+  margin-top: var(--chakra-spacing-4);
+}
+
+/* The reference HITL form renders its section as `Heading size="lg"` and the body as markdown
+ * text; the kit's helper-text recipe is smaller and muted. */
+.ti-required-action .airflow-form-section-title {
+  display: block;
+  gap: normal;
+  align-items: normal;
+  font-size: var(--chakra-font-sizes-lg);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 28px;
+}
+
+/* HITLResponse.tsx renders the option buttons as plain Chakra `Button`s; the kit's subtle
+ * variant keeps a 1px vertical padding that the reference does not. */
+.ti-required-action [data-testid^="hitl-option-"] {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.ti-required-action .airflow-form-description {
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 24px;
+}
+
+.ti-required-action .airflow-form-description p {
+  margin: 0;
+}
+
+/* TaskStateStore.tsx renders the key and the text value as Chakra `Text` (`p`); the block boxes
+ * reproduce the reference's blank lines and the reset drops the user-agent margin. */
+.ti-state-store-tab td p {
+  margin: 0;
+}
+
+/* SearchBar.tsx renders the advanced toggle as a 32 px ghost IconButton in the brand palette;
+ * the kit's standalone recipe is the 24 px circle the pill editors use. */
+.ti-page .airflow-search-advanced {
+  display: flex;
+  position: relative;
+  inset: 0;
+  gap: var(--chakra-spacing-1);
+  width: var(--chakra-sizes-8);
+  height: var(--chakra-sizes-8);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--chakra-radii-sm);
+  color: var(--chakra-colors-brand-fg);
+  font-size: var(--chakra-font-sizes-xs);
+  font-weight: 500;
+  line-height: 1rem;
+  white-space: nowrap;
+  background: transparent;
+}
+
+/* SearchBar.tsx renders a Chakra `InputGroup` with the icon and the toggle overlaid on a 300 px
+ * input; the kit's search bar is a bordered flex row that shrinks the input to 230 px. */
+.ti-page .airflow-search-bar {
+  position: relative;
+  width: 300px;
+  max-width: 100%;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.ti-page .airflow-search-bar:focus-within {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.ti-page .airflow-search-bar input {
+  flex: none;
+  width: 100%;
+  height: 36px;
+  padding: 0 36px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  line-height: 20px;
+  position: relative;
+  inset: 0;
+}
+
+/* Chakra's input recipe paints the placeholder with `fg.muted` at reduced opacity; the kit
+ * leaves the browser default gray. */
+.ti-page .airflow-search-bar input::placeholder {
+  color: var(--chakra-colors-fg-muted);
+  opacity: 0.8;
+}
+
+.ti-page .airflow-search-bar-leading {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  margin-inline-end: 0;
+  transform: translateY(-50%);
+}
+
+.ti-page .airflow-search-bar-trailing {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+}
+
+/* TaskNames.tsx renders a group link as a full-width block whose flex row keeps the chevron
+ * beside the label; the shared grid link is inline, so the block label pushes the toggle onto
+ * a second line. */
+.ti-page .airflow-grid__row-link[data-group-id] {
+  display: block;
+  width: 100%;
+  height: 21px;
+}
+
+.ti-page .airflow-grid__row-link[data-group-id] .airflow-grid__row-label {
+  display: inline;
+}
+
+.ti-page .airflow-grid__row-link[data-group-id] .airflow-grid__group-toggle {
+  vertical-align: middle;
 }

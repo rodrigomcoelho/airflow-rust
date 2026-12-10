@@ -17,7 +17,7 @@
 //! Stand-ins: the graph download button and the user's stored graph direction are not ported (the
 //! direction starts at `Right`); the state store value editor is a textarea instead of Monaco.
 
-mod events;
+pub(crate) mod events;
 mod graph;
 mod query;
 mod state_store;
@@ -44,7 +44,8 @@ use events::AssetEventsTab;
 use graph::AssetGraphPanel;
 use state_store::AssetStateStoreTab;
 
-const ASSET_CSS: &str = include_str!("asset.css");
+/// Shared with the task-instance Asset Events tab (RT-18), which renders the same card list.
+pub(crate) const ASSET_CSS: &str = include_str!("asset.css");
 
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
 pub(crate) const OWNED_ROUTES: &[&str] = &[

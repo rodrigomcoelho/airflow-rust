@@ -432,7 +432,7 @@ fn Row(label: String, children: Element) -> Element {
 }
 
 #[component]
-fn CopyButton(value: String) -> Element {
+pub(crate) fn CopyButton(value: String) -> Element {
     let shell = use_shell();
     let label = shell.t("components", "clipboard.copy");
     let mut copied = use_signal(|| false);

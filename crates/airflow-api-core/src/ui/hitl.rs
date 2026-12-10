@@ -361,6 +361,17 @@ fn name_of(responded_by: &Option<Value>, fallback: &str) -> String {
         .to_string()
 }
 
+/// The pydantic validator error the XCom write bodies raise for a reserved key.
+pub(crate) fn check_reserved_keys(value: &Value, root: &str) -> Result<(), ApiError> {
+    match reserved_keys(value, root) {
+        Some(found) => Err(ApiError::Response {
+            status: 422,
+            message: format!("Value error, {found}. These keys are reserved for internal use."),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// `find_reserved_keys` (`datamodels/common.py:39-90`): the first mapping holding a reserved key
 /// and the keys it holds.
 fn reserved_keys(value: &Value, root: &str) -> Option<String> {
