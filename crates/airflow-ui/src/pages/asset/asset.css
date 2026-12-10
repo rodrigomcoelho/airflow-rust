@@ -556,9 +556,16 @@
 }
 
 /* The reference labels are Chakra `Text` inside flex rows; the kit's line box sits 1 px lower
- * than the reference at this font size. */
-.ti-asset-events .asset-event__source > div:first-child,
+ * than the reference at this font size. The source row is 19.5 px tall (no badge), so its label
+ * needs one extra pixel back after the line-height reset. */
+.ti-asset-events .asset-event__source > div:first-child {
+  position: relative;
+  top: 1px;
+  line-height: 1;
+}
+
 .ti-asset-events .asset-event__run p {
+  flex-shrink: 0;
   line-height: 1;
 }
 

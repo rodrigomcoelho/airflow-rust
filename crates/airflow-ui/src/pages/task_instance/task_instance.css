@@ -582,11 +582,6 @@
   background: transparent;
 }
 
-.ti-page .airflow-search-advanced .airflow-icon {
-  width: 1em;
-  height: 1em;
-}
-
 /* SearchBar.tsx renders a Chakra `InputGroup` with the icon and the toggle overlaid on a 300 px
  * input; the kit's search bar is a bordered flex row that shrinks the input to 230 px. */
 .ti-page .airflow-search-bar {
@@ -618,10 +613,11 @@
   inset: 0;
 }
 
-/* Chakra's input recipe paints the placeholder with `fg.muted`; the kit leaves the browser
- * default gray. */
+/* Chakra's input recipe paints the placeholder with `fg.muted` at reduced opacity; the kit
+ * leaves the browser default gray. */
 .ti-page .airflow-search-bar input::placeholder {
   color: var(--chakra-colors-fg-muted);
+  opacity: 0.8;
 }
 
 .ti-page .airflow-search-bar-leading {

@@ -472,7 +472,7 @@ fn RunGroup(runs: Vec<AssetEventDagRun>, prefix: String) -> Element {
         let run = &runs[0];
         return rsx! {
             div { class: "asset-event__run",
-                p { "{prefix} {shell.t(\"common\", \"dagRun_one\")}: " }
+                p { "{prefix} {shell.t(\"common\", \"dagRun_one\")}" ": " }
                 airflow_ui_kit::StateBadge {
                     state: run
                         .state
