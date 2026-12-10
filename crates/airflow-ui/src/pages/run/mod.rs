@@ -36,7 +36,7 @@ use crate::data::operations::DEADLINE_LIST;
 use crate::data::server_fns::run as run_api;
 use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
-use crate::pages::browse::EventsTable;
+use crate::pages::browse::events::EventsTable;
 use crate::pages::dag::CodeTab;
 use crate::pages::runs::{PageToasterProvider, RUNS_CSS, TaskInstancesTable};
 use crate::shell::use_shell;
