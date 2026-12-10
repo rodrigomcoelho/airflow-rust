@@ -1,0 +1,163 @@
+/*
+ * Global XCom list recipes (RT-30). Values come from the Chakra props of `pages/XCom/*` in
+ * Apache Airflow 3.4.0; the `ti-*` rules are the RT-16 component recipes the shared cells and
+ * dialogs emit, repeated here because this page does not load the task-instance stylesheet.
+ */
+
+/* `display: contents` so the page wrapper scopes the recipes without adding a layout box. */
+.xcoms-page {
+  display: contents;
+}
+
+/* `RouterLink`: `color="fg.info"` plus `fontWeight="bold"` on every link cell. */
+.xcoms-page .xcoms-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1\.5);
+  color: var(--chakra-colors-fg-info);
+  text-decoration: none;
+  cursor: pointer;
+  outline: none;
+}
+
+.xcoms-page .xcoms-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.xcoms-page .xcoms-link--strong {
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+/* `JsonPreviewBadges` via `runs::cells::json_preview`: the collapsed object/array preview. */
+.xcoms-page .runs-json-preview {
+  display: flex;
+  align-items: center;
+  max-width: 380px;
+}
+
+.xcoms-page .runs-json-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  font-size: var(--chakra-font-sizes-xs);
+  white-space: nowrap;
+}
+
+.xcoms-page .runs-json-label {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.xcoms-page .runs-json-value {
+  overflow: hidden;
+  color: var(--chakra-colors-fg);
+  font-family: var(--chakra-fonts-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xcoms-page .runs-json-value--muted {
+  color: var(--chakra-colors-fg-muted);
+}
+
+.xcoms-page .runs-json-more {
+  flex-shrink: 0;
+  height: 20px;
+  padding-inline: var(--chakra-spacing-1-5);
+  font-size: var(--chakra-font-sizes-xs);
+}
+
+/* `Flex justifyContent="end"` around the row actions. */
+.ti-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* XComEntry.tsx: the value text is pre-wrap, capped at 200px with a scroll. */
+.ti-xcom-value {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+/* `RenderedJsonField`'s root Flex: the preview column keeps a 200 px floor. */
+.ti-xcom-preview {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 200px;
+}
+
+.ti-xcom-value__text {
+  max-height: 200px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  font: inherit;
+  white-space: pre-wrap;
+}
+
+.ti-xcom-error {
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+/* Chakra IconButton size="xs" variant="ghost": 32 px square, no border. */
+.ti-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-width: 0;
+  border-radius: var(--chakra-radii-md);
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+/* XComModal: the two-field dialog body. */
+.ti-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-4);
+}
+
+.ti-form__field {
+  width: 100%;
+}
+
+.ti-form__label {
+  margin: 0 0 var(--chakra-spacing-2);
+  font-weight: var(--chakra-font-weights-bold);
+}
+
+.ti-form__readonly {
+  margin: 0;
+}
+
+.ti-form__input,
+.ti-form__textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg);
+  color: var(--chakra-colors-fg);
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.ti-form__textarea {
+  resize: vertical;
+}
+
+.ti-form__error {
+  margin: var(--chakra-spacing-1) 0 0;
+  color: var(--chakra-colors-fg-error);
+  font-size: var(--chakra-font-sizes-sm);
+}

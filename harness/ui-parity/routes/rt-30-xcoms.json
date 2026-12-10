@@ -1,0 +1,9 @@
+[
+  {
+    "id": "RT-30",
+    "path": "/xcoms",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]
