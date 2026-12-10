@@ -2,23 +2,24 @@
 //!
 //! Ports `pages/Dag/Dag.tsx` (Apache Airflow 3.4.0): the `DetailsLayout` shell with the Dag header
 //! card and the tab strip, plus the tabs this family owns —
-//! `/dags/{dag_id}` (Overview, RT-06), `/dags/{dag_id}/runs` (RT-05),
+//! `/dags/{dag_id}` (Overview, RT-06), `/dags/{dag_id}/runs` and `/dags/{dag_id}/events` (RT-05),
 //! `/dags/{dag_id}/tasks` (RT-07),
 //! `/dags/{dag_id}/code` and `/dags/{dag_id}/versions` (RT-10),
 //! `/dags/{dag_id}/details` (RT-11) and the shell/header they share (RT-05).
 //!
-//! The other tabs of the family (`events`) keep their placeholder pages, so the family owns no
-//! prefix for the tab strip: only the exact tab routes are handed to Dioxus and every unported
-//! tab keeps falling back to React (`docs/MAP.md`, conflict rule). The tab strip uses native
-//! anchors, so a click on an unported tab does a full page load into whatever serves it.
+//! Every standard tab is handed to Dioxus, but the family still owns no prefix: the
+//! `required_actions` deep link stays on React (the reference opens the needs-review HITL modal
+//! there, a Dag-actions stand-in), and a prefix would capture it. The tab strip uses native
+//! anchors, so a click on an unported URL does a full page load into whatever serves it.
 //!
 //! The plugin tabs are the exception below the shared shell: `.../plugin/:page/*` is owned and
 //! mounts the shared [`crate::pages::plugin::PluginView`] inside this `DetailsLayout`, so a
 //! plugin tab keeps the Dag header, grid panel and tab strip.
 //!
-//! Data comes from the shared detail reads (`data::detail`) and the Dag-page reads
+//! Data comes from the shared detail reads (`data::detail`), the Dag-page reads
 //! (`data::server_fns::dag` for the Overview/Tasks tabs, `data::server_fns::dag_code` for Code and
-//! Versions), which call `airflow-api-core` in process (ADR-118).
+//! Versions, `data::server_fns::browse` for Events) and the path-scoped runs read, which call
+//! `airflow-api-core` in process (ADR-118).
 
 mod backfill_create;
 mod backfills;
@@ -56,8 +57,8 @@ use versions::VersionsTab;
 
 const DAG_CSS: &str = include_str!("dag.css");
 
-/// Only the ported tabs and the plugin subtree are handed to Dioxus; the family prefix would
-/// capture the unported tabs.
+/// Every standard tab is handed to Dioxus by exact route; a family prefix would also capture the
+/// `required_actions` deep link that React still owns.
 pub(crate) const OWNED_PREFIXES: &[&str] = &["/dags/:dag_id/plugin"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id",
@@ -66,6 +67,7 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/calendar",
     "/dags/:dag_id/code",
     "/dags/:dag_id/details",
+    "/dags/:dag_id/events",
     "/dags/:dag_id/runs",
     "/dags/:dag_id/tasks",
     "/dags/:dag_id/versions",
@@ -81,6 +83,9 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         }),
         Route::DagRunsTab { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Runs }
+        }),
+        Route::DagEvents { dag_id } => Some(rsx! {
+            DagPage { dag_id: dag_id.clone(), tab: DagTab::Events }
         }),
         Route::DagCalendar { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Calendar }
@@ -124,6 +129,7 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
 pub(crate) enum DagTab {
     Overview,
     Runs,
+    Events,
     Tasks,
     Calendar,
     Backfills,
@@ -140,6 +146,7 @@ impl DagTab {
         match self {
             Self::Overview => format!("/dags/{dag_id}"),
             Self::Runs => format!("/dags/{dag_id}/runs"),
+            Self::Events => format!("/dags/{dag_id}/events"),
             Self::Tasks => format!("/dags/{dag_id}/tasks"),
             Self::Calendar => format!("/dags/{dag_id}/calendar"),
             Self::Code => format!("/dags/{dag_id}/code"),
@@ -248,6 +255,12 @@ pub(crate) fn DagPage(
                             path: Some(DagTab::Runs.path(&dag_id)),
                         }
                     },
+                    DagTab::Events => rsx! {
+                        crate::pages::browse::events::EventsTable {
+                            dag_id: Some(dag_id.clone()),
+                            path: Some(DagTab::Events.path(&dag_id)),
+                        }
+                    },
                     DagTab::Tasks => rsx! { TasksTab { dag_id: dag_id.clone() } },
                     DagTab::Calendar => rsx! { calendar::CalendarTab { dag_id: dag_id.clone() } },
                     DagTab::Code => rsx! { CodeTab { dag_id: dag_id.clone(), dag: dag.clone() } },
@@ -337,6 +350,7 @@ mod tests {
     fn every_owned_tab_has_its_route() {
         assert_eq!(DagTab::Overview.path("etl"), "/dags/etl");
         assert_eq!(DagTab::Runs.path("etl"), "/dags/etl/runs");
+        assert_eq!(DagTab::Events.path("etl"), "/dags/etl/events");
         assert_eq!(DagTab::Tasks.path("etl"), "/dags/etl/tasks");
         assert_eq!(DagTab::Calendar.path("etl"), "/dags/etl/calendar");
         assert_eq!(DagTab::Code.path("etl"), "/dags/etl/code");
@@ -356,9 +370,9 @@ mod tests {
             plugin_path("etl", "review", &["deep".to_string()]),
             "/dags/etl/plugin/review/deep"
         );
-        // The unported sibling tabs keep falling back to React.
+        // The Dag's standard tabs are all owned; the legacy `required_actions` deep link is not.
         assert!(crate::route_ownership::owned("/dags/etl/runs"));
-        assert!(!crate::route_ownership::owned("/dags/etl/events"));
+        assert!(crate::route_ownership::owned("/dags/etl/events"));
         // The reference opens the needs-review HITL modal on this deep link; until that modal is
         // ported the URL stays on React.
         assert!(!crate::route_ownership::owned("/dags/etl/required_actions"));
@@ -385,6 +399,7 @@ mod server_tests {
         for (path, marker) in [
             ("/dags/canary", r#"class="dag-overview""#),
             ("/dags/canary/runs", r#"class="runs-page""#),
+            ("/dags/canary/events", r#"data-testid="data-table-header""#),
             ("/dags/canary/tasks", r#"class="dag-tasks""#),
             ("/dags/canary/calendar", "No data available"),
             ("/dags/canary/code", r#"class="dag-code""#),

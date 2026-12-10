@@ -1,0 +1,37 @@
+[
+  {
+    "id": "RT-21-task-instances",
+    "path": "/dags/ui_parity_healthy/tasks/extract/task_instances",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-21-task-required-actions",
+    "path": "/dags/ui_parity_states/tasks/state_awaiting_input/required_actions",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-21-task-events",
+    "path": "/dags/ui_parity_healthy/tasks/extract/events",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-21-group-task-instances",
+    "path": "/dags/ui_parity_states/tasks/group/group_a/task_instances",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-21-group-required-actions",
+    "path": "/dags/ui_parity_states/tasks/group/group_a/required_actions",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]

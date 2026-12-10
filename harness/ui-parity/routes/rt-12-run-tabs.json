@@ -1,0 +1,33 @@
+[
+  {
+    "id": "RT-12-run-events",
+    "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/events",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": [
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[aria-current=\"page\"]",
+      "[data-testid=\"stat\"] svg"
+    ],
+    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline and stat icons, unmask when the shared fix lands"
+  },
+  {
+    "id": "RT-12-run-code",
+    "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/code",
+    "ready": "[data-testid=\"dag-run-select\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": [
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[aria-current=\"page\"]",
+      "[data-testid=\"stat\"] svg",
+      ".airflow-code",
+      ".monaco-editor"
+    ],
+    "skipText": true,
+    "comment": "shortcut: masked FND-14 code surface, which replaces Monaco in the run Code tab; unmask and restore body text when a Prism-compatible highlighter lands"
+  }
+]

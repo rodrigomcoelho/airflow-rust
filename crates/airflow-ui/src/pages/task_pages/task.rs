@@ -2,11 +2,14 @@
 //!
 //! Ports `pages/Task/{Task,Header,GroupTaskHeader}.tsx` (Apache Airflow 3.4.0): the
 //! `DetailsLayout` shell, the task header card (or the task-group header), the tab strip and the
-//! Overview tab ([`super::overview`]).
+//! four tabs a task has (`Overview`, `TaskInstances`, `RequiredActions`, `Events`) — a task group
+//! has no Events tab, exactly like `Task.tsx`. The tab contents are the shared tables:
+//! [`crate::pages::runs::TaskInstancesTable`], [`crate::pages::required_actions::RequiredActionsTable`]
+//! and [`crate::pages::browse::events::EventsTable`], each scoped by the route's coordinates.
 //!
-//! The other tabs (`task_instances`, `required_actions`, `events`, plugin) keep the React SPA:
-//! ownership names the two index shapes exactly, so an unported tab still falls back on a full
-//! page load. The tab strip uses native anchors for the same reason, exactly like the Dag shell.
+//! The plugin subtree still keeps the React SPA: ownership names the exact tab shapes, so
+//! `/plugin/:page/*` falls back on a full page load. The tab strip uses native anchors, exactly
+//! like the Dag shell.
 //!
 //! Named stand-ins:
 //! - the loop outcome stats and `LoopHistoryChart` need the loop family the native API does not
@@ -32,12 +35,38 @@ use crate::shell::use_shell;
 use super::card::{DocButton, Stat, card, group_icon, task_icon};
 use super::overview::{TaskOverview, task_path};
 
-/// The Task page: header, tabs and the Overview content.
+/// Which tab of the task (or task group) page a route renders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TaskTab {
+    /// The index route: the Overview tab.
+    Overview,
+    /// `task_instances`: the task's instances across runs.
+    TaskInstances,
+    /// `required_actions`: the HITL list for the Dag, narrowed to the task on a task route.
+    RequiredActions,
+    /// `events`: the audit log, a task route only.
+    Events,
+}
+
+impl TaskTab {
+    fn path(self, dag_id: &str, task_id: Option<&str>, group_id: Option<&str>) -> String {
+        let base = task_path(dag_id, task_id, group_id);
+        match self {
+            Self::Overview => base,
+            Self::TaskInstances => format!("{base}/task_instances"),
+            Self::RequiredActions => format!("{base}/required_actions"),
+            Self::Events => format!("{base}/events"),
+        }
+    }
+}
+
+/// The Task page: header, tabs and the selected tab's content.
 #[component]
 pub(crate) fn TaskPage(
     dag_id: String,
     task_id: Option<String>,
     group_id: Option<String>,
+    tab: TaskTab,
 ) -> Element {
     let shell = use_shell();
     let config = use_config()?;
@@ -128,8 +157,9 @@ pub(crate) fn TaskPage(
             .count() as i64,
     });
 
-    let current_path = task_path(&dag_id, task_id.as_deref(), group_id.as_deref());
-    let tabs = visible_tabs(&shell, task_tabs(&shell, &current_path, group_id.is_some()), hitl.as_ref());
+    let base = task_path(&dag_id, task_id.as_deref(), group_id.as_deref());
+    let current_path = tab.path(&dag_id, task_id.as_deref(), group_id.as_deref());
+    let tabs = visible_tabs(&shell, task_tabs(&shell, &base, group_id.is_some()), hitl.as_ref());
     // `Task.tsx:70-71`: the header renders only when the record or the group node exists.
     let header = match (&task, group) {
         (Some(task), _) => Some(task_header(&shell, task)),
@@ -161,7 +191,7 @@ pub(crate) fn TaskPage(
             task_id: task_id.clone(),
             group_id: group_id.clone(),
             tabs,
-            current_path,
+            current_path: current_path.clone(),
             plugin_destination: "task".to_string(),
             header,
             if missing {
@@ -175,10 +205,38 @@ pub(crate) fn TaskPage(
                     }
                 }
             } else {
-                TaskOverview {
-                    dag_id: dag_id.clone(),
-                    task_id: task_id.clone(),
-                    group_id: group_id.clone(),
+                {
+                    match tab {
+                        TaskTab::Overview => rsx! {
+                            TaskOverview {
+                                dag_id: dag_id.clone(),
+                                task_id: task_id.clone(),
+                                group_id: group_id.clone(),
+                            }
+                        },
+                        TaskTab::TaskInstances => rsx! {
+                            crate::pages::runs::TaskInstancesTable {
+                                dag_id: Some(dag_id.clone()),
+                                task_id: task_id.clone(),
+                                group_id: group_id.clone(),
+                                path: current_path.clone(),
+                            }
+                        },
+                        TaskTab::RequiredActions => rsx! {
+                            crate::pages::required_actions::RequiredActionsTable {
+                                dag_id: Some(dag_id.clone()),
+                                task_id: task_id.clone(),
+                                path: current_path.clone(),
+                            }
+                        },
+                        TaskTab::Events => rsx! {
+                            crate::pages::browse::events::EventsTable {
+                                dag_id: Some(dag_id.clone()),
+                                task_id: task_id.clone(),
+                                path: current_path.clone(),
+                            }
+                        },
+                    }
                 }
             }
         }
@@ -363,5 +421,41 @@ mod tests {
     fn the_task_paths_are_relative_to_the_task_kind() {
         assert_eq!(task_path("d", Some("t"), None), "/dags/d/tasks/t");
         assert_eq!(task_path("d", None, Some("g")), "/dags/d/tasks/group/g");
+    }
+
+    #[test]
+    fn the_task_tab_paths_are_relative_to_the_task_kind() {
+        assert_eq!(TaskTab::Overview.path("d", Some("t"), None), "/dags/d/tasks/t");
+        assert_eq!(
+            TaskTab::TaskInstances.path("d", Some("t"), None),
+            "/dags/d/tasks/t/task_instances"
+        );
+        assert_eq!(
+            TaskTab::RequiredActions.path("d", None, Some("g")),
+            "/dags/d/tasks/group/g/required_actions"
+        );
+        assert_eq!(TaskTab::Events.path("d", Some("t"), None), "/dags/d/tasks/t/events");
+    }
+
+    #[test]
+    fn the_task_tabs_extend_the_task_path() {
+        let task = |tab: TaskTab| tab.path("d", Some("t"), None);
+        let group = |tab: TaskTab| tab.path("d", None, Some("g"));
+        assert_eq!(task(TaskTab::Overview), "/dags/d/tasks/t");
+        assert_eq!(task(TaskTab::TaskInstances), "/dags/d/tasks/t/task_instances");
+        assert_eq!(
+            task(TaskTab::RequiredActions),
+            "/dags/d/tasks/t/required_actions"
+        );
+        assert_eq!(task(TaskTab::Events), "/dags/d/tasks/t/events");
+        assert_eq!(group(TaskTab::Overview), "/dags/d/tasks/group/g");
+        assert_eq!(
+            group(TaskTab::TaskInstances),
+            "/dags/d/tasks/group/g/task_instances"
+        );
+        assert_eq!(
+            group(TaskTab::RequiredActions),
+            "/dags/d/tasks/group/g/required_actions"
+        );
     }
 }

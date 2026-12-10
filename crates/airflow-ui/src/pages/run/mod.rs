@@ -1,13 +1,13 @@
 //! RT-12: the Dag run detail page family.
 //!
-//! Ports `pages/Run/{Run,Header,Details,AssetEvents,Callbacks}.tsx` (Apache Airflow 3.4.0): the
-//! FND-09 `DetailsLayout` shell with the run header card and the tab strip, plus the tabs this
-//! unit owns — `/dags/{dag_id}/runs/{run_id}` (Task Instances, the grid/graph/gantt panel),
-//! `/details`, `/asset_events` and `/callbacks`.
+//! Ports `pages/Run/{Run,Header,Details,AssetEvents,Callbacks}.tsx`, `pages/Events/Events.tsx`
+//! and `pages/Dag/Code/Code.tsx` (Apache Airflow 3.4.0): the FND-09 `DetailsLayout` shell with the
+//! run header card and the tab strip, plus the tabs this unit owns — `/dags/{dag_id}/runs/{run_id}`
+//! (Task Instances, the grid/graph/gantt panel), `/details`, `/asset_events`, `/callbacks`,
+//! `/events` and `/code`.
 //!
-//! The other tabs of the family (`events`, `code`, `required_actions`) keep the React SPA:
-//! `OWNED_ROUTES` names the four parameterized shapes exactly, so the front door hands only those
-//! to Dioxus and every unported sibling keeps falling back.
+//! The remaining tabs (`events` and `code`) are owned too; `required_actions` keeps the React
+//! SPA because its reference deep link opens the HITL review modal, which is a later unit.
 //!
 //! The plugin tabs are the exception below the shared shell: `.../plugin/:page/*` is owned and
 //! mounts the shared [`crate::pages::plugin::PluginView`] inside this `DetailsLayout`, so a
@@ -24,15 +24,20 @@ mod header;
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
+use airflow_ui_api::dto::runs::DagRunResponse;
+
 use crate::Route;
+use crate::data::QueryKey as CacheKey;
 use crate::data::config::use_config;
+use crate::data::detail::{self, DagDetails};
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::operations::DEADLINE_LIST;
 use crate::data::server_fns::run as run_api;
-use crate::data::QueryKey as CacheKey;
 use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
+use crate::pages::browse::events::EventsTable;
+use crate::pages::dag::CodeTab;
 use crate::pages::runs::{PageToasterProvider, RUNS_CSS, TaskInstancesTable};
 use crate::shell::use_shell;
 
@@ -43,14 +48,15 @@ use header::RunHeader;
 
 const RUN_CSS: &str = include_str!("run.css");
 
-/// The four parameterized shapes RT-12 owns plus its plugin subtree; the tabs it does not port
-/// stay on React.
+/// The run family's owned shapes plus its plugin subtree; `required_actions` stays on React.
 pub(crate) const OWNED_PREFIXES: &[&str] = &["/dags/:dag_id/runs/:run_id/plugin"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id",
     "/dags/:dag_id/runs/:run_id/asset_events",
     "/dags/:dag_id/runs/:run_id/callbacks",
+    "/dags/:dag_id/runs/:run_id/code",
     "/dags/:dag_id/runs/:run_id/details",
+    "/dags/:dag_id/runs/:run_id/events",
 ];
 
 pub(crate) fn page(route: &Route) -> Option<Element> {
@@ -66,6 +72,12 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         }),
         Route::RunCallbacks { dag_id, run_id } => Some(rsx! {
             RunPage { dag_id: dag_id.clone(), run_id: run_id.clone(), tab: RunTab::Callbacks }
+        }),
+        Route::RunEvents { dag_id, run_id } => Some(rsx! {
+            RunPage { dag_id: dag_id.clone(), run_id: run_id.clone(), tab: RunTab::Events }
+        }),
+        Route::RunCode { dag_id, run_id } => Some(rsx! {
+            RunPage { dag_id: dag_id.clone(), run_id: run_id.clone(), tab: RunTab::Code }
         }),
         Route::RunPlugin { dag_id, run_id, page, rest } => Some(rsx! {
             RunPage {
@@ -87,6 +99,8 @@ pub(crate) enum RunTab {
     Details,
     AssetEvents,
     Callbacks,
+    Events,
+    Code,
     /// A plugin tab below the shared shell; `RunPage` builds its full URL from the route.
     Plugin,
 }
@@ -99,6 +113,8 @@ impl RunTab {
             Self::Details => format!("/dags/{dag_id}/runs/{run_id}/details"),
             Self::AssetEvents => format!("/dags/{dag_id}/runs/{run_id}/asset_events"),
             Self::Callbacks => format!("/dags/{dag_id}/runs/{run_id}/callbacks"),
+            Self::Events => format!("/dags/{dag_id}/runs/{run_id}/events"),
+            Self::Code => format!("/dags/{dag_id}/runs/{run_id}/code"),
             Self::Plugin => format!("/dags/{dag_id}/runs/{run_id}/plugin"),
         }
     }
@@ -202,7 +218,8 @@ pub(crate) fn RunPage(
                 current_path: current_path.clone(),
                 plugin_destination: "dag_run".to_string(),
                 header,
-                div { class: "run-detail-page",
+                div {
+                    class: if tab == RunTab::Code { "run-detail-page run-detail-page--code" } else { "run-detail-page" },
                     {
                         match tab {
                             RunTab::TaskInstances => rsx! {
@@ -229,6 +246,20 @@ pub(crate) fn RunPage(
                                     run_end_date: run.as_ref().and_then(|run| run.end_date.clone()),
                                 }
                             },
+                            RunTab::Events => rsx! {
+                                EventsTable {
+                                    dag_id: Some(dag_id.clone()),
+                                    run_id: Some(run_id.clone()),
+                                    path: Some(current_path.clone()),
+                                }
+                            },
+                            RunTab::Code => rsx! {
+                                RunCodeTab {
+                                    dag_id: dag_id.clone(),
+                                    run: run.clone(),
+                                    path: current_path.clone(),
+                                }
+                            },
                             RunTab::Plugin => rsx! {
                                 crate::pages::plugin::PluginView {
                                     page: plugin_page.clone().unwrap_or_default(),
@@ -246,6 +277,60 @@ pub(crate) fn RunPage(
             }
         }
     }
+}
+
+/// The run Code tab: `pages/Dag/Code/Code.tsx` at the run's version context.
+///
+/// `useSelectedVersion` (`hooks/useSelectedVersion.ts`) falls back to the run's last Dag version
+/// before the Dag's latest one; the Code tab reads that fallback from the Dag details payload.
+#[component]
+fn RunCodeTab(
+    dag_id: String,
+    #[props(default)] run: Option<DagRunResponse>,
+    path: String,
+) -> Element {
+    let dag_query = use_query(
+        detail::dag_details_key(&dag_id),
+        {
+            let dag_id = dag_id.clone();
+            move || {
+                let dag_id = dag_id.clone();
+                async move {
+                    detail::dag_details(dag_id)
+                        .await
+                        .map_err(QueryError::from_server_fn)
+                }
+            }
+        },
+        QueryOptions::default(),
+    )?;
+    let run_version = run
+        .as_ref()
+        .and_then(|run| run.dag_versions.last())
+        .map(|version| version.version_number);
+    // `CodeTab` snapshots its selected version on mount, so only mount it once the run fallback
+    // is known (the shell already cached the Dag details, so this is normally the first render).
+    let Some(dag) = dag_query
+        .data
+        .clone()
+        .map(|dag| with_run_version(dag, run_version))
+    else {
+        return rsx! {};
+    };
+    rsx! {
+        CodeTab { dag_id, dag: Some(dag), path: Some(path) }
+    }
+}
+
+/// `useSelectedVersion`: the run's last Dag version outranks the Dag's latest version.
+fn with_run_version(mut dag: DagDetails, run_version: Option<i32>) -> DagDetails {
+    if let Some(version_number) = run_version {
+        dag.extra.insert(
+            "latest_dag_version".to_string(),
+            serde_json::json!({ "version_number": version_number }),
+        );
+    }
+    dag
 }
 
 /// The tab list of `Run.tsx:74-84`, in upstream order; Callbacks only when the run has deadlines.
@@ -306,18 +391,70 @@ mod tests {
             "/dags/etl/runs/manual__1/callbacks"
         );
         assert_eq!(
+            RunTab::Events.path("etl", "manual__1"),
+            "/dags/etl/runs/manual__1/events"
+        );
+        assert_eq!(
+            RunTab::Code.path("etl", "manual__1"),
+            "/dags/etl/runs/manual__1/code"
+        );
+        assert_eq!(
             RunTab::Plugin.path("etl", "manual__1"),
             "/dags/etl/runs/manual__1/plugin"
         );
     }
 
     #[test]
+    fn the_run_version_outranks_the_dag_latest_version() {
+        let dag = dag_with_latest(3);
+        let with_run = with_run_version(dag.clone(), Some(7));
+        assert_eq!(with_run.extra["latest_dag_version"]["version_number"], 7);
+        let without_run = with_run_version(dag, None);
+        assert_eq!(
+            without_run.extra["latest_dag_version"]["version_number"],
+            3
+        );
+    }
+
+    fn dag_with_latest(number: i32) -> DagDetails {
+        let mut dag = dag();
+        dag.extra.insert(
+            "latest_dag_version".to_string(),
+            serde_json::json!({ "version_number": number }),
+        );
+        dag
+    }
+
+    fn dag() -> DagDetails {
+        DagDetails {
+            dag_id: "d".into(),
+            dag_display_name: "d".into(),
+            is_paused: false,
+            scheduling_state: "active".into(),
+            is_stale: false,
+            timetable_summary: None,
+            timetable_partitioned: false,
+            allowed_run_types: None,
+            is_backfillable: false,
+            start_date: None,
+            end_date: None,
+            params: serde_json::Value::Null,
+            extra: serde_json::Map::new(),
+        }
+    }
+
+    #[test]
     fn the_owned_shapes_match_one_dag_and_one_run() {
         assert!(crate::route_ownership::owned("/dags/canary/runs/manual__1"));
         assert!(crate::route_ownership::owned("/dags/canary/runs/manual__1/details"));
-        // The unported sibling tabs keep falling back to React.
-        assert!(!crate::route_ownership::owned("/dags/canary/runs/manual__1/events"));
-        assert!(!crate::route_ownership::owned("/dags/canary/runs/manual__1/code"));
+        assert!(crate::route_ownership::owned(
+            "/dags/canary/runs/manual__1/events"
+        ));
+        assert!(crate::route_ownership::owned("/dags/canary/runs/manual__1/code"));
+        // Required Actions keeps React until the HITL review modal is ported.
+        assert!(!crate::route_ownership::owned(
+            "/dags/canary/runs/manual__1/required_actions"
+        ));
         // The task-instance shell is RT-13's owned shape.
         assert!(crate::route_ownership::owned("/dags/canary/runs/manual__1/tasks/extract"));
         // The plugin subtree below the run shell is owned; deeper splats stay on the run shell.
@@ -351,6 +488,8 @@ mod server_tests {
             "/dags/canary/runs/manual__1/details",
             "/dags/canary/runs/manual__1/asset_events",
             "/dags/canary/runs/manual__1/callbacks",
+            "/dags/canary/runs/manual__1/events",
+            "/dags/canary/runs/manual__1/code",
             "/dags/canary/runs/manual__1/plugin/no-such-plugin",
             "/dags/ui_parity_failed/runs/scheduled__2026-01-15T05:00:00+00:00/details",
         ] {
