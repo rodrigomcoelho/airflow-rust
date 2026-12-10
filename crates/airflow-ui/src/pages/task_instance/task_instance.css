@@ -550,8 +550,7 @@
 /* The reference HITL form renders its section as `Heading size="lg"` and the body as markdown
  * text; the kit's helper-text recipe is smaller and muted. */
 .ti-required-action .airflow-form-section-title {
-  display: flex;
-  align-items: center;
+  display: block;
   font-size: var(--chakra-font-sizes-lg);
   font-weight: var(--chakra-font-weights-semibold);
   line-height: 28px;

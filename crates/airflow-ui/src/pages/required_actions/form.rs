@@ -309,7 +309,7 @@ pub(crate) fn RequiredActionResponseForm(
                     // heading and the markdown body. The body is a `p` upstream (ReactMarkdown);
                     // the kit renders it as plain text, so reproduce the section here.
                     div { class: "airflow-form-section", "data-section": detail.subject.clone(),
-                        h3 { class: "airflow-form-section-title", "{detail.subject}" }
+                        h2 { class: "airflow-form-section-title", "{detail.subject}" }
                         if let Some(body) = detail.body.clone() {
                             div { class: "airflow-form-description", p { "{body}" } }
                         }

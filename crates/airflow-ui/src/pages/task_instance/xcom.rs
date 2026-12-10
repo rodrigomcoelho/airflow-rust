@@ -367,7 +367,7 @@ fn columns(shell: &crate::shell::ShellContext) -> Vec<DataTableColumn> {
     vec![
         DataTableColumn::text("key", shell.t("browse", "xcom.columns.key")),
         DataTableColumn::text("timestamp", shell.t("browse", "xcom.columns.timestamp")),
-        DataTableColumn::text("value", shell.t("browse", "xcom.columns.value")).not_sortable(),
+        DataTableColumn::text("Value", shell.t("browse", "xcom.columns.value")).not_sortable(),
         DataTableColumn::text("actions", "")
             .not_sortable()
             .not_hideable(),
