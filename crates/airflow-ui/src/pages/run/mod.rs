@@ -218,7 +218,8 @@ pub(crate) fn RunPage(
                 current_path: current_path.clone(),
                 plugin_destination: "dag_run".to_string(),
                 header,
-                div { class: "run-detail-page",
+                div {
+                    class: if tab == RunTab::Code { "run-detail-page run-detail-page--code" } else { "run-detail-page" },
                     {
                         match tab {
                             RunTab::TaskInstances => rsx! {

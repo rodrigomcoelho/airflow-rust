@@ -3,9 +3,9 @@
  * `HeaderCard`/`NotePreview` components; tokens are the kit's `--chakra-*` variables.
  */
 
-/* The routed tab is the outlet's child, like the reference: keep the wrapper from adding a box
- * that would break the full-height Code tab. */
-.run-detail-page {
+/* Only the Code tab needs the routed content to be the outlet's direct child, so the viewer can
+ * take the full outlet height; the other tabs keep the plain wrapper. */
+.run-detail-page--code {
   display: contents;
 }
 
