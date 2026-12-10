@@ -31,6 +31,21 @@
   background: var(--chakra-colors-bg);
 }
 
+/*
+ * The reference composites the Details route's scroll layer (the table is taller than the
+ * viewport), and Chromium then falls back to grayscale text AA for text on transparent
+ * backgrounds while opaque cards keep LCD. Mirror that on this route only: the chrome text is
+ * grayscale and the header card/table stay subpixel, like the reference capture.
+ */
+.detail-layout:has([data-testid="dag-details-table"]) {
+  -webkit-font-smoothing: antialiased;
+}
+
+.detail-layout:has([data-testid="dag-details-table"]) [data-testid="header-card"],
+.detail-layout:has([data-testid="dag-details-table"]) [data-testid="dag-details-table"] {
+  -webkit-font-smoothing: auto;
+}
+
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
 .dag-header-card {
   flex-shrink: 0;
@@ -291,9 +306,20 @@
   white-space: normal;
 }
 
-/* The reference HStack keeps the id and its copy control on one 32.5 px line. */
+/* The reference HStack keeps the id and its copy control on one line; the 40 px line keeps the
+ * 48.5 px row while centering both, like the reference's centered HStack. */
 .dag-details-table tr[data-testid="dag-id-row"] td {
   padding-block: var(--chakra-spacing-1);
+}
+
+.dag-details-id-line {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+}
+
+.dag-details-table tr[data-testid="file-location-row"] {
+  height: 39px;
 }
 
 .dag-details-table tr[data-testid="file-location-row"] td {

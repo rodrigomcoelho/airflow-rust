@@ -94,8 +94,10 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
             table { class: "dag-details-table", "data-testid": "dag-details-table",
                 tbody {
                     Row { test_id: "dag-id-row", label: shell.t("common", "dagId"),
-                        div { class: "dag-details-id", "{dag.dag_id}" }
-                        CopyButton { value: dag.dag_id.clone() }
+                        div { class: "dag-details-id-line",
+                            div { class: "dag-details-id", "{dag.dag_id}" }
+                            CopyButton { value: dag.dag_id.clone() }
+                        }
                     }
                     if let Some(team) = team {
                         Row { test_id: "team-row", label: shell.t("common", "dagDetails.team"),
