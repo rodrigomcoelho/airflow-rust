@@ -45,6 +45,6 @@
       "[data-testid=\"default-args-row\"] > td:last-child",
       "[data-testid=\"params-row\"] > td:last-child"
     ],
-    "comment": "RT-11 details table; the ready selector waits for Monaco's lines; only the two JSON value cells are masked (Monaco that capture vs a sized pre here) and the rest of the table compares unmasked. The reference's tall page composites its scroll layer, so Chromium draws the chrome text with grayscale AA while the opaque header card and table keep subpixel AA; the page mirrors that split."
+    "comment": "RT-11 details table; the ready selector waits for Monaco's lines; only the two JSON value cells are masked (Monaco that capture vs a sized pre here) and the rest of the table compares unmasked. The reference's tall page composites its scroll layer, so Chromium draws the chrome text with grayscale AA while the opaque header card and table keep subpixel AA; the page mirrors that split. The harness also pins the label column to the 57px fixed point (see capture.ts) because React's auto layout has a second stable 37px point driven by Monaco's measured width."
   }
 ]

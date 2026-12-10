@@ -38,6 +38,16 @@ const STABILIZE_CSS = `
     transition-delay: 0s !important;
     caret-color: transparent !important;
   }
+  /*
+   * shortcut: React's details table sizes this column from Monaco's measured width, which has two
+   * stable points in CI: 754px gives a 231.734375px column and a 37px row, 755px gives 231.40625px
+   * and 57px. Pin the 57px point for both targets so the capture cannot land on 37;
+   * drop this when the reference stops deriving the column from the editor or the Rust page
+   * renders the same measured editor.
+   */
+  [data-testid="dag-details-table"] > tbody > tr > td:first-child {
+    width: 231.40625px !important;
+  }
 `;
 
 function expectedDirection(locale: string): "ltr" | "rtl" {
