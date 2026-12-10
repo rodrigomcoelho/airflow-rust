@@ -716,6 +716,8 @@ mod tests {
         for path in [
             "/dags/etl/runs/run/tasks/extract/mapped/details",
             "/dags/etl/runs/run/tasks/extract/mapped/0/logs",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/events",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/code",
             "/dags/etl/runs/run/tasks/extract/mapped/0/task_instances",
         ] {
             assert!(!crate::route_ownership::owned(path), "{path}");
