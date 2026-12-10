@@ -12,6 +12,11 @@
  * the smoothing rules but not the default border style; scope the stand-in here until the shell
  * owns the complete preflight, like other owned pages.
  */
+html,
+body {
+  font-feature-settings: "cv11";
+}
+
 *,
 *::before,
 *::after {
@@ -281,7 +286,7 @@
 
 /* The reference label column is 22.6% of the table; long labels wrap there. */
 .dag-details-table > tbody > tr > td:first-child {
-  width: 22.28%;
+  width: 231.40625px;
   white-space: normal;
 }
 
