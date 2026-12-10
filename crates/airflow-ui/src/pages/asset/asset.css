@@ -555,18 +555,14 @@
   color: var(--chakra-colors-fg-info);
 }
 
-/* The reference labels are Chakra `Text` inside flex rows; the kit's line box sits 1 px lower
- * than the reference at this font size. The source row is 19.5 px tall (no badge), so its label
- * needs one extra pixel back after the line-height reset. */
-.ti-asset-events .asset-event__source > div:first-child {
-  position: relative;
-  top: 1px;
-  line-height: 1;
+/* The card body after the timestamp sits 1 px lower than the reference; pull it up and give the
+ * 1 px back to the bottom padding so the next card keeps its y. */
+.ti-asset-events .asset-event__time {
+  margin-bottom: -1px;
 }
 
-.ti-asset-events .asset-event__run p {
-  flex-shrink: 0;
-  line-height: 1;
+.ti-asset-events .asset-event {
+  padding-block-end: calc(var(--chakra-spacing-2) + 1px);
 }
 
 .ti-asset-events .asset-event__run a {
