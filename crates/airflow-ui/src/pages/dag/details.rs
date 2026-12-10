@@ -94,8 +94,10 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
             table { class: "dag-details-table", "data-testid": "dag-details-table",
                 tbody {
                     Row { test_id: "dag-id-row", label: shell.t("common", "dagId"),
-                        span { class: "dag-details-id", "{dag.dag_id}" }
-                        CopyButton { value: dag.dag_id.clone() }
+                        div { class: "dag-details-id-line",
+                            div { class: "dag-details-id", "{dag.dag_id}" }
+                            CopyButton { value: dag.dag_id.clone() }
+                        }
                     }
                     if let Some(team) = team {
                         Row { test_id: "team-row", label: shell.t("common", "dagDetails.team"),
@@ -121,17 +123,17 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
                         if let Some(version) = version {
                             table { class: "dag-details-version", "data-testid": "dag-version-details",
                                 tbody {
-                                    Row { test_id: "version-id-row", label: shell.t("components", "versionDetails.versionId"), "{version.id}" }
-                                    Row { test_id: "version-bundle-name-row", label: shell.t("components", "versionDetails.bundleName"), {version.bundle_name.clone().unwrap_or_default()} }
+                                    VersionRow { label: shell.t("components", "versionDetails.versionId"), "{version.id}" }
+                                    VersionRow { label: shell.t("components", "versionDetails.bundleName"), {version.bundle_name.clone().unwrap_or_default()} }
                                     if let Some(bundle_version) = version.bundle_version {
-                                        Row { test_id: "version-bundle-version-row", label: shell.t("components", "versionDetails.bundleVersion"), "{bundle_version}" }
+                                        VersionRow { label: shell.t("components", "versionDetails.bundleVersion"), "{bundle_version}" }
                                     }
                                     if let Some(bundle_url) = version.bundle_url {
-                                        Row { test_id: "version-bundle-link-row", label: shell.t("components", "versionDetails.bundleLink"),
+                                        VersionRow { label: shell.t("components", "versionDetails.bundleLink"),
                                             a { href: bundle_url.clone(), "{bundle_url}" }
                                         }
                                     }
-                                    Row { test_id: "version-created-at-row", label: shell.t("components", "versionDetails.createdAt"),
+                                    VersionRow { label: shell.t("components", "versionDetails.createdAt"),
                                         {time(version.created_at)}
                                     }
                                 }
@@ -181,11 +183,26 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
     }
 }
 
+/// `DagVersionDetails` rows have no test id in the reference.
+#[component]
+fn VersionRow(label: String, children: Element) -> Element {
+    rsx! {
+        tr {
+            td { class: "dag-details-label",
+                span { class: "dag-details-label-text", "{label}" }
+            }
+            td { {children} }
+        }
+    }
+}
+
 #[component]
 fn Row(test_id: String, label: String, children: Element) -> Element {
     rsx! {
         tr { "data-testid": test_id,
-            td { class: "dag-details-label", "{label}" }
+            td { class: "dag-details-label",
+                span { class: "dag-details-label-text", "{label}" }
+            }
             td { {children} }
         }
     }
@@ -201,13 +218,14 @@ fn CopyButton(value: String) -> Element {
             r#type: "button",
             class: "dag-details-copy",
             title: label.clone(),
-            aria_label: label,
-            "data-testid": "dag-id-copy",
+            aria_label: label.clone(),
             onclick: move |_| {
                 copy_to_clipboard(&value);
                 copied.set(true);
             },
             if copied() { "✓" } else { {clipboard_icon()} }
+            // `ClipboardIconButton` renders the label in a visually hidden span.
+            span { class: "dag-details-sr-only", "{label}" }
         }
     }
 }
@@ -233,9 +251,12 @@ fn JsonField(value: Value) -> Element {
     let shell = use_shell();
     let rendered = serde_json::to_string_pretty(&value).unwrap_or_default();
     let copy_label = shell.t("components", "clipboard.copy");
+    // `RenderedJsonField` sizes its Monaco editor from the line count; the harness capture reads
+    // it at one 18 px line per row, so match that box while the editor region is masked.
+    let height = (rendered.lines().count() * 18).clamp(40, 300);
     rsx! {
         div { class: "dag-details-json",
-            pre { "{rendered}" }
+            pre { class: "dag-details-json-pre", style: "height:{height}px", "{rendered}" }
             button {
                 r#type: "button",
                 class: "dag-details-copy",

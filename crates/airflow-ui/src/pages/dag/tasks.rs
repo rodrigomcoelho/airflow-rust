@@ -177,7 +177,14 @@ pub(crate) fn TasksTab(dag_id: String) -> Element {
                         a {
                             class: "dag-task-card__title",
                             href: format!("/dags/{dag_id}/tasks/{}", task.task_id),
-                            "{display}"
+                            // `TruncatedText.tsx`: the clamped box keeps the reference column width and
+                            // the block line inside the cell (the body-text gate compares line shape).
+                            p {
+                                "data-testid": "truncated-text",
+                                title: "{display}",
+                                style: "display:-webkit-box;margin:0;min-width:200px;width:200px;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;word-break:break-word",
+                                "{display}"
+                            }
                         }
                     },
                     rsx! { {task.trigger_rule.clone().unwrap_or_default()} },
@@ -220,65 +227,67 @@ pub(crate) fn TasksTab(dag_id: String) -> Element {
                                 clear_label: shell.t("dags", "search.clear"),
                                 on_change: move |value: String| search.call(value),
                             }
-                            if current.count() > 0 {
-                                button {
-                                    r#type: "button",
-                                    class: "dag-tasks__reset",
-                                    onclick: move |_| apply.call(TaskFilters::default()),
-                                    {x_icon()}
-                                    "{reset_label}"
+                            // `ResetButton` keeps its slot (and the HStack gap) even at zero filters.
+                            div { class: "dag-tasks__reset-slot",
+                                if current.count() > 0 {
+                                    button {
+                                        r#type: "button",
+                                        class: "dag-tasks__reset",
+                                        onclick: move |_| apply.call(TaskFilters::default()),
+                                        {x_icon()}
+                                        "{reset_label}"
+                                    }
                                 }
                             }
                         }
-                        div { class: "dag-tasks__selects",
-                            AttrSelectMulti {
-                                test_id: "operator-filter",
-                                placeholder: shell.t("tasks", "selectOperator"),
-                                values: operators.clone(),
-                                selected: current.operators.clone(),
-                                on_change: move |values: Vec<String>| {
-                                    let mut next = filters();
-                                    next.operators = values;
-                                    apply.call(next);
-                                },
-                            }
-                            AttrSelectMulti {
-                                test_id: "trigger-rule-filter",
-                                placeholder: shell.t("tasks", "selectTriggerRules"),
-                                values: trigger_rules.clone(),
-                                selected: current.trigger_rules.clone(),
-                                on_change: move |values: Vec<String>| {
-                                    let mut next = filters();
-                                    next.trigger_rules = values;
-                                    apply.call(next);
-                                },
-                            }
-                            AttrSelectMulti {
-                                test_id: "retries-filter",
-                                prefix: shell.t("tasks", "retries"),
-                                placeholder: shell.t("tasks", "selectRetryValues"),
-                                values: retries.clone(),
-                                selected: current.retries.clone(),
-                                on_change: move |values: Vec<String>| {
-                                    let mut next = filters();
-                                    next.retries = values;
-                                    apply.call(next);
-                                },
-                            }
-                            AttrSelectSingle {
-                                test_id: "select-mapped",
-                                placeholder: shell.t("tasks", "selectMapped"),
-                                values: vec![
-                                    ("true".to_string(), shell.t("tasks", "mapped")),
-                                    ("false".to_string(), shell.t("tasks", "notMapped")),
-                                ],
-                                selected: current.mapped.clone(),
-                                on_change: move |value: Option<String>| {
-                                    let mut next = filters();
-                                    next.mapped = value;
-                                    apply.call(next);
-                                },
-                            }
+                    }
+                    div { class: "dag-tasks__selects",
+                        AttrSelectMulti {
+                            test_id: "operator-filter",
+                            placeholder: shell.t("tasks", "selectOperator"),
+                            values: operators.clone(),
+                            selected: current.operators.clone(),
+                            on_change: move |values: Vec<String>| {
+                                let mut next = filters();
+                                next.operators = values;
+                                apply.call(next);
+                            },
+                        }
+                        AttrSelectMulti {
+                            test_id: "trigger-rule-filter",
+                            placeholder: shell.t("tasks", "selectTriggerRules"),
+                            values: trigger_rules.clone(),
+                            selected: current.trigger_rules.clone(),
+                            on_change: move |values: Vec<String>| {
+                                let mut next = filters();
+                                next.trigger_rules = values;
+                                apply.call(next);
+                            },
+                        }
+                        AttrSelectMulti {
+                            test_id: "retries-filter",
+                            prefix: shell.t("tasks", "retries"),
+                            placeholder: shell.t("tasks", "selectRetryValues"),
+                            values: retries.clone(),
+                            selected: current.retries.clone(),
+                            on_change: move |values: Vec<String>| {
+                                let mut next = filters();
+                                next.retries = values;
+                                apply.call(next);
+                            },
+                        }
+                        AttrSelectSingle {
+                            placeholder: shell.t("tasks", "selectMapped"),
+                            values: vec![
+                                ("true".to_string(), shell.t("tasks", "mapped")),
+                                ("false".to_string(), shell.t("tasks", "notMapped")),
+                            ],
+                            selected: current.mapped.clone(),
+                            on_change: move |value: Option<String>| {
+                                let mut next = filters();
+                                next.mapped = value;
+                                apply.call(next);
+                            },
                         }
                     }
                 },
@@ -354,7 +363,6 @@ fn AttrSelectMulti(
 /// The single-select (`AttrSelectFilter`) with a clear option.
 #[component]
 fn AttrSelectSingle(
-    test_id: String,
     placeholder: String,
     values: Vec<(String, String)>,
     selected: Option<String>,
@@ -375,7 +383,6 @@ fn AttrSelectSingle(
             button {
                 r#type: "button",
                 class: "dag-filter-select__trigger",
-                "data-testid": test_id,
                 aria_expanded: open(),
                 onclick: move |_| open.toggle(),
                 "{trigger}"

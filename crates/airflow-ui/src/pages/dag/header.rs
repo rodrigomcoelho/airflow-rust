@@ -676,8 +676,8 @@ fn book_icon() -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
-            width: "14",
-            height: "14",
+            width: "16.8",
+            height: "16.8",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
