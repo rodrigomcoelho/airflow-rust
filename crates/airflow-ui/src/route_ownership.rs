@@ -259,9 +259,10 @@ mod tests {
             pattern,
             "/dags/d/runs/r/tasks/t/mapped/not-a-number"
         ));
-        // The literal tabs have their own exact routes in the unit.
+        // The aggregate list has its own exact route; the aggregate details tab is not ported and
+        // must fall back to React instead of matching the numeric index.
         assert!(owned("/dags/d/runs/r/tasks/t/mapped"));
-        assert!(owned("/dags/d/runs/r/tasks/t/mapped/details"));
+        assert!(!owned("/dags/d/runs/r/tasks/t/mapped/details"));
     }
 
     #[test]

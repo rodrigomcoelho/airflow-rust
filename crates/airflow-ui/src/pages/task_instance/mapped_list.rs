@@ -1,9 +1,12 @@
-//! RT-19: the aggregate mapped task-instance pages.
+//! RT-19: the aggregate mapped task-instance list.
 //!
-//! Ports `pages/MappedTaskInstance/{MappedTaskInstance,Header,Details}.tsx` (Apache Airflow
-//! 3.4.0): the `DetailsLayout` shell with the aggregate header card (the task's mapped summary:
-//! per-state counts, start, end and duration), the Task Instances list at `/mapped` (the shared
-//! task-instance table scoped to the task) and the Details tab at `/mapped/details`.
+//! Ports the index route of `pages/MappedTaskInstance/{MappedTaskInstance,Header}.tsx` (Apache
+//! Airflow 3.4.0): the `DetailsLayout` shell with the aggregate header card (the task's mapped
+//! summary: per-state counts, start, end and duration) and the Task Instances list at `/mapped`
+//! over the shared task-instance table scoped to the task.
+//!
+//! The aggregate `details` tab stays on React: its URL is left unowned, so the tab strip does a
+//! full page load into the reference UI, like any other tab a unit has not ported yet.
 //!
 //! Named stand-ins:
 //! - the clear action confirms on the live mapped rows instead of porting the reference dialog's
@@ -20,7 +23,6 @@ use airflow_ui_kit::{
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
-use serde::{Deserialize, Serialize};
 
 use crate::data::config::use_config;
 use crate::data::detail;
@@ -37,37 +39,13 @@ use crate::shell::use_shell;
 use super::TASK_INSTANCE_CSS;
 use super::header::task_icon;
 
-/// Which aggregate mapped page a route renders.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MappedTab {
-    /// The index route: the mapped task instances of the task in this run.
-    Instances,
-    /// `details`: the aggregate task metadata.
-    Details,
-}
-
-impl MappedTab {
-    fn path(self, dag_id: &str, run_id: &str, task_id: &str) -> String {
-        let base = mapped_base(dag_id, run_id, task_id);
-        match self {
-            Self::Instances => base,
-            Self::Details => format!("{base}/details"),
-        }
-    }
-}
-
 fn mapped_base(dag_id: &str, run_id: &str, task_id: &str) -> String {
     format!("/dags/{dag_id}/runs/{run_id}/tasks/{task_id}/mapped")
 }
 
-/// The aggregate mapped page: header, tabs and the selected tab's content.
+/// The aggregate mapped list: header, tabs and the shared task-instance table.
 #[component]
-pub(crate) fn MappedTaskInstancesPage(
-    dag_id: String,
-    run_id: String,
-    task_id: String,
-    tab: MappedTab,
-) -> Element {
+pub(crate) fn MappedTaskInstancesPage(dag_id: String, run_id: String, task_id: String) -> Element {
     let shell = use_shell();
     let config = use_config()?;
     let instance_name = config
@@ -138,28 +116,6 @@ pub(crate) fn MappedTaskInstancesPage(
         }
     }
 
-    // `Details.tsx` reads the full task; the shared detail read only keeps the breadcrumb fields.
-    let task_query = use_query(
-        mapped_task_key(&dag_id, &task_id),
-        {
-            let dag_id = dag_id.clone();
-            let task_id = task_id.clone();
-            move || {
-                let dag_id = dag_id.clone();
-                let task_id = task_id.clone();
-                async move {
-                    mapped_task(dag_id, task_id)
-                        .await
-                        .map_err(QueryError::from_server_fn)
-                }
-            }
-        },
-        QueryOptions {
-            enabled: tab == MappedTab::Details,
-            ..QueryOptions::default()
-        },
-    )?;
-
     let count = summary
         .as_ref()
         .and_then(|summary| summary.child_states.as_ref())
@@ -177,7 +133,6 @@ pub(crate) fn MappedTaskInstancesPage(
         ),
         NavTab::new(shell.t("dag", "tabs.details"), format!("{base}/details")),
     ];
-    let current_path = tab.path(&dag_id, &run_id, &task_id);
     let title = format!("{task_id} - {instance_name}");
 
     let header = summary.as_ref().map(|summary| {
@@ -191,24 +146,6 @@ pub(crate) fn MappedTaskInstancesPage(
             }
         }
     });
-    let content = match tab {
-        MappedTab::Instances => rsx! {
-            crate::pages::runs::TaskInstancesTable {
-                dag_id: dag_id.clone(),
-                run_id: run_id.clone(),
-                task_id: task_id.clone(),
-                path: base.clone(),
-            }
-        },
-        MappedTab::Details => rsx! {
-            MappedTaskDetailsTab {
-                task_id: task_id.clone(),
-                summary: summary.clone(),
-                details: task_query.data.clone(),
-                state_order: state_order.clone(),
-            }
-        },
-    };
 
     rsx! {
         Title { "{title}" }
@@ -222,10 +159,15 @@ pub(crate) fn MappedTaskInstancesPage(
                     map_index: "-1".to_string(),
                     is_mapped_route: true,
                     tabs,
-                    current_path,
+                    current_path: base.clone(),
                     plugin_destination: "task_instance".to_string(),
                     header,
-                    {content}
+                    crate::pages::runs::TaskInstancesTable {
+                        dag_id: dag_id.clone(),
+                        run_id: run_id.clone(),
+                        task_id: task_id.clone(),
+                        path: base.clone(),
+                    }
                 }
             }
         }
@@ -447,94 +389,6 @@ fn MappedClearButton(dag_id: String, run_id: String, task_id: String) -> Element
     }
 }
 
-/// `MappedTaskInstance/Details.tsx`: the aggregate metadata table.
-#[component]
-fn MappedTaskDetailsTab(
-    task_id: String,
-    summary: Option<GridTaskInstanceSummary>,
-    details: Option<MappedTaskDetails>,
-    state_order: Vec<String>,
-) -> Element {
-    let shell = use_shell();
-    let timezone = shell.timezone();
-    let states = summary
-        .as_ref()
-        .map(child_states)
-        .unwrap_or_default();
-    let state = summary
-        .as_ref()
-        .and_then(|summary| summary.state.as_deref())
-        .and_then(TaskState::from_api);
-    let state_text = summary
-        .as_ref()
-        .and_then(|summary| summary.state.clone())
-        .unwrap_or_else(|| shell.t("common", "states.no_status"));
-    let mut ordered: Vec<(String, i64)> = Vec::new();
-    for state in &state_order {
-        if let Some(count) = states.get(state) {
-            ordered.push((state.clone(), *count));
-        }
-    }
-    for (state, count) in &states {
-        if !state_order.contains(state) {
-            ordered.push((state.clone(), *count));
-        }
-    }
-    let value = |value: Option<String>| value.unwrap_or_default();
-    let number = |value: Option<f64>| number_text(value);
-    let flag = |value: Option<bool>| value.map(|value| value.to_string()).unwrap_or_default();
-    let task = details.as_ref();
-
-    rsx! {
-        div { class: "ti-details",
-            table { class: "ti-table",
-                tbody {
-                    Row { label: shell.t("common", "overallStatus"),
-                        span { class: "ti-state",
-                            StateBadge { state }
-                            "{state_text}"
-                        }
-                    }
-                    for (state, count) in ordered {
-                        Row { label: count_label(&shell, &state),
-                            div { class: "ti-mapped-count",
-                                {state_swatch(&state)}
-                                "{format_number(count.max(0) as usize)}"
-                            }
-                        }
-                    }
-                    Row { label: shell.t("common", "taskId"), "{task_id}" }
-                    Row { label: shell.t("common", "task.operator"), {value(task.and_then(|task| task.operator_name.clone()))} }
-                    Row { label: shell.t("common", "task.triggerRule"), {value(task.and_then(|task| task.trigger_rule.clone()))} }
-                    Row { label: shell.t("common", "dagDetails.owner"), {value(task.and_then(|task| task.owner.clone()))} }
-                    Row { label: shell.t("common", "task.retries"), {number(task.and_then(|task| task.retries))} }
-                    Row { label: shell.t("common", "taskInstance.pool"), {value(task.and_then(|task| task.pool.clone()))} }
-                    Row { label: shell.t("common", "taskInstance.poolSlots"), {number(task.and_then(|task| task.pool_slots))} }
-                    Row { label: shell.t("common", "taskInstance.queue"), {value(task.and_then(|task| task.queue.clone()))} }
-                    Row { label: shell.t("common", "taskInstance.priorityWeight"), {number(task.and_then(|task| task.priority_weight))} }
-                    Row { label: shell.t("common", "task.dependsOnPast"), {flag(task.and_then(|task| task.depends_on_past))} }
-                    Row { label: shell.t("common", "task.waitForDownstream"), {flag(task.and_then(|task| task.wait_for_downstream))} }
-                    Row { label: shell.t("common", "startDate"),
-                        Time { datetime: summary.as_ref().and_then(|summary| summary.min_start_date.clone()), timezone: timezone.clone() }
-                    }
-                    Row { label: shell.t("common", "endDate"),
-                        Time { datetime: summary.as_ref().and_then(|summary| summary.max_end_date.clone()), timezone: timezone.clone() }
-                    }
-                    Row { label: shell.t("common", "duration"),
-                        {elapsed(
-                            summary.as_ref().and_then(|summary| summary.min_start_date.as_deref()),
-                            summary.as_ref().and_then(|summary| summary.max_end_date.as_deref()),
-                        )}
-                    }
-                    Row { label: shell.t("common", "taskInstance.dagVersion"),
-                        {summary.as_ref().and_then(|summary| summary.dag_version_number).map(|version| version.to_string()).unwrap_or_default()}
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn child_states(summary: &GridTaskInstanceSummary) -> BTreeMap<String, i64> {
     summary.child_states.clone().unwrap_or_default()
 }
@@ -596,90 +450,8 @@ fn elapsed(start: Option<&str>, end: Option<&str>) -> String {
     render_duration(Some(seconds)).unwrap_or_default()
 }
 
-/// Python renders whole numbers as floats; the reference prints them as numbers.
-fn number_text(value: Option<f64>) -> String {
-    value.map_or_else(String::new, |value| {
-        if value.fract() == 0.0 {
-            format!("{}", value as i64)
-        } else {
-            value.to_string()
-        }
-    })
-}
-
 fn encode(value: &str) -> String {
     percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string()
-}
-
-/// `GET /api/v2/dags/{dag_id}/tasks/{task_id}` (`routes/public/tasks.py`); the shared detail read
-/// only parses the breadcrumb fields, so the aggregate Details tab reads the same endpoint here.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct MappedTaskDetails {
-    #[serde(default)]
-    pub operator_name: Option<String>,
-    #[serde(default)]
-    pub trigger_rule: Option<String>,
-    #[serde(default)]
-    pub owner: Option<String>,
-    #[serde(default)]
-    pub retries: Option<f64>,
-    #[serde(default)]
-    pub pool: Option<String>,
-    #[serde(default)]
-    pub pool_slots: Option<f64>,
-    #[serde(default)]
-    pub queue: Option<String>,
-    #[serde(default)]
-    pub priority_weight: Option<f64>,
-    #[serde(default)]
-    pub depends_on_past: Option<bool>,
-    #[serde(default)]
-    pub wait_for_downstream: Option<bool>,
-}
-
-pub fn mapped_task_key(dag_id: &str, task_id: &str) -> crate::data::QueryKey {
-    crate::data::QueryKey::new("task_instance: mapped_task")
-        .param("dag_id", dag_id)
-        .param("task_id", task_id)
-}
-
-#[get("/ui/api/task_instance/mapped_task/{dag_id}/{task_id}")]
-pub async fn mapped_task(
-    dag_id: String,
-    task_id: String,
-) -> Result<MappedTaskDetails, ServerFnError> {
-    #[cfg(feature = "server")]
-    {
-        use crate::data::{auth, server_fns};
-        auth::require("can_read", "DAGs").await?;
-        let body = airflow_api_core::ui::detail::task(&dag_id, &task_id)
-            .await
-            .map_err(server_fns::api_error)?
-            .ok_or_else(|| {
-                auth::server_error(
-                    404,
-                    format!(
-                        "The Task with dag_id: `{dag_id}` and task_id: `{task_id}` was not found"
-                    ),
-                )
-            })?;
-        serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
-    }
-    #[cfg(not(feature = "server"))]
-    {
-        unreachable!("the Dioxus macro replaces the body in the client build")
-    }
-}
-
-/// The reference table's row: a label cell and a value cell.
-#[component]
-fn Row(label: String, children: Element) -> Element {
-    rsx! {
-        tr {
-            td { class: "ti-table__label", "{label}" }
-            td { {children} }
-        }
-    }
 }
 
 fn redo_icon() -> Element {
@@ -705,23 +477,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_aggregate_tab_has_its_path() {
+    fn the_aggregate_list_tab_links_the_details_fallback() {
         assert_eq!(
-            MappedTab::Instances.path("etl", "run", "extract"),
+            mapped_base("etl", "run", "extract"),
             "/dags/etl/runs/run/tasks/extract/mapped"
         );
-        assert_eq!(
-            MappedTab::Details.path("etl", "run", "extract"),
-            "/dags/etl/runs/run/tasks/extract/mapped/details"
-        );
-    }
-
-    #[test]
-    fn whole_numbers_lose_the_python_float_suffix() {
-        assert_eq!(number_text(Some(0.0)), "0");
-        assert_eq!(number_text(Some(1.0)), "1");
-        assert_eq!(number_text(Some(1.5)), "1.5");
-        assert_eq!(number_text(None), "");
     }
 
     #[test]
