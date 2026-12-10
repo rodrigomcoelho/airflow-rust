@@ -43,8 +43,27 @@ const ADVANCED_KEYS: [QueryKey; 5] = [
 /// The page.
 #[component]
 pub(crate) fn EventsPage() -> Element {
+    rsx! { EventsTable {} }
+}
+
+/// The audit-log table, mounted by the page and by the detail shells' Events tab.
+///
+/// The scope props mirror the reference's route params: a present id hides its column and filter
+/// and narrows the query exactly, and `path` keeps the table state on the tab's own URL.
+#[component]
+pub(crate) fn EventsTable(
+    #[props(default)] dag_id: Option<String>,
+    #[props(default)] run_id: Option<String>,
+    #[props(default)] task_id: Option<String>,
+    #[props(default)] path: Option<String>,
+    /// Extra column ids to hide on top of the scoped ones.
+    #[props(default)] hidden_columns: Vec<String>,
+    /// Extra filter keys to omit on top of the scoped ones.
+    #[props(default)] hidden_filters: Vec<QueryKey>,
+) -> Element {
     let shell = use_shell();
     let config = use_config()?;
+    let page = path.unwrap_or_else(|| PAGE_NAME.to_string());
     let page_size = config
         .data
         .as_ref()
@@ -57,16 +76,46 @@ pub(crate) fn EventsPage() -> Element {
         .unwrap_or_else(|| "Airflow".to_string());
     let title = format!("{} - {instance_name}", shell.t("common", "browse.auditLog"));
 
-    let filters = filter_configs(|namespace, key| shell.t(namespace, key));
+    let mut hidden = hidden_filters;
+    for (id, key) in [
+        (dag_id.as_ref(), QueryKey::DagId),
+        (run_id.as_ref(), QueryKey::RunId),
+        (task_id.as_ref(), QueryKey::TaskId),
+    ] {
+        if id.is_some() {
+            hidden.push(key);
+        }
+    }
+    let filters = filter_configs(|namespace, key| shell.t(namespace, key))
+        .into_iter()
+        .filter(|config| !hidden.contains(&config.key))
+        .collect::<Vec<_>>();
+    let mut hidden_columns = hidden_columns;
+    for (id, present) in [
+        ("dag_id", dag_id.is_some()),
+        ("run_id", run_id.is_some()),
+        ("task_id", task_id.is_some()),
+    ] {
+        if present {
+            hidden_columns.push(id.to_string());
+        }
+    }
     let initial_url = use_hook(current_query);
-    let mut table = use_signal(|| list_url_state(&initial_url, page_size, PAGE_NAME));
+    let mut table = use_signal(|| list_url_state(&initial_url, page_size, &page));
     let mut values = use_signal(|| read_filter_values(&filters, &initial_url));
     let mut advanced = use_signal(|| read_advanced(&initial_url));
     let mut url = use_signal(|| initial_url.clone());
     // `useDisclosure`: the page-level expand/collapse of every `extra` cell starts collapsed.
     let mut open = use_signal(|| false);
 
-    let pairs = api_pairs(&table(), &values(), &advanced());
+    let pairs = api_pairs(
+        &table(),
+        &values(),
+        &advanced(),
+        dag_id.as_deref(),
+        run_id.as_deref(),
+        task_id.as_deref(),
+    );
     let key = CacheKey::new(EVENT_LOG_LIST).params(pairs.clone());
     let query_string = api_query(&pairs);
     let events = use_query(
@@ -82,20 +131,23 @@ pub(crate) fn EventsPage() -> Element {
         QueryOptions::default(),
     )?;
 
+    let page_for_table = page.clone();
     let change_table = use_callback(move |next: TableState| {
         table.set(next.clone());
         let mut next_url = url.peek().clone();
-        write_table(&mut next_url, &next, page_size, PAGE_NAME);
+        write_table(&mut next_url, &next, page_size, &page_for_table);
         url.set(next_url.clone());
-        replace_url(PAGE_NAME, &next_url);
+        replace_url(&page_for_table, &next_url);
     });
 
     let filters_for_change = filters.clone();
+    let page_for_filters = page.clone();
     let mut filter_generation = use_signal(|| 0u64);
     let change_filters = use_callback(move |next_values: FilterValues| {
         let next_generation = *filter_generation.peek() + 1;
         filter_generation.set(next_generation);
         let configs = filters_for_change.clone();
+        let page = page_for_filters.clone();
         // `useFiltersHandler` debounces filter changes by 100 ms.
         spawn(async move {
             if !next_values.is_empty() {
@@ -108,14 +160,15 @@ pub(crate) fn EventsPage() -> Element {
             next_table.page_index = 0;
             let mut next_url = url.peek().clone();
             apply_filter_values(&mut next_url, &configs, &next_values);
-            write_table(&mut next_url, &next_table, page_size, PAGE_NAME);
+            write_table(&mut next_url, &next_table, page_size, &page);
             table.set(next_table);
             values.set(next_values);
             url.set(next_url.clone());
-            push_url(PAGE_NAME, &next_url);
+            push_url(&page, &next_url);
         });
     });
 
+    let page_for_advanced = page.clone();
     let change_advanced = use_callback(move |(key, enabled): (QueryKey, bool)| {
         let mut next = advanced();
         match next.iter_mut().find(|(candidate, _)| *candidate == key) {
@@ -126,16 +179,17 @@ pub(crate) fn EventsPage() -> Element {
         let mut next_url = url.peek().clone();
         next_url.set_advanced_search(key.as_str(), enabled);
         url.set(next_url.clone());
-        push_url(PAGE_NAME, &next_url);
+        push_url(&page_for_advanced, &next_url);
     });
 
     let filters_for_preset = filters.clone();
+    let page_for_preset = page.clone();
     let apply_filter_preset = use_callback(move |params: QueryParams| {
-        table.set(list_url_state(&params, page_size, PAGE_NAME));
+        table.set(list_url_state(&params, page_size, &page_for_preset));
         values.set(read_filter_values(&filters_for_preset, &params));
         advanced.set(read_advanced(&params));
         url.set(params.clone());
-        push_url(PAGE_NAME, &params);
+        push_url(&page_for_preset, &params);
     });
 
     let is_loading = events.is_loading();
@@ -150,25 +204,26 @@ pub(crate) fn EventsPage() -> Element {
         .event_logs
         .iter()
         .map(|log| {
+            let cells = vec![
+                rsx! { Time { datetime: Some(log.when.clone()), timezone: timezone.clone() } },
+                rsx! { "{log.event}" },
+                rsx! { "{text(log.owner_display_name.as_deref())}" },
+                rsx! {
+                    JsonField {
+                        extra: log.extra.clone(),
+                        open: is_open,
+                        on_expand: move |_| open.set(true),
+                    }
+                },
+                rsx! { "{text(log.dag_id.as_deref())}" },
+                rsx! { "{text(log.run_id.as_deref())}" },
+                rsx! { "{text(log.task_id.as_deref())}" },
+                rsx! { "{number(log.map_index)}" },
+                rsx! { "{number(log.try_number)}" },
+            ];
             DataTableRow::new(
                 log.event_log_id.to_string(),
-                vec![
-                    rsx! { Time { datetime: Some(log.when.clone()), timezone: timezone.clone() } },
-                    rsx! { "{log.event}" },
-                    rsx! { "{text(log.owner_display_name.as_deref())}" },
-                    rsx! {
-                        JsonField {
-                            extra: log.extra.clone(),
-                            open: is_open,
-                            on_expand: move |_| open.set(true),
-                        }
-                    },
-                    rsx! { "{text(log.dag_id.as_deref())}" },
-                    rsx! { "{text(log.run_id.as_deref())}" },
-                    rsx! { "{text(log.task_id.as_deref())}" },
-                    rsx! { "{number(log.map_index)}" },
-                    rsx! { "{number(log.try_number)}" },
-                ],
+                visible_cells(cells, &hidden_columns, &EVENT_COLUMNS),
             )
         })
         .collect();
@@ -198,10 +253,13 @@ pub(crate) fn EventsPage() -> Element {
     let has_rows = !rendered.event_logs.is_empty();
 
     rsx! {
-        Title { "{title}" }
+        // Nested tabs inherit their parent page's title, like `useDocumentTitle` upstream.
+        if dag_id.is_none() {
+            Title { "{title}" }
+        }
         style { dangerous_inner_html: BROWSE_CSS }
         DataTable {
-            columns: columns(shell),
+            columns: columns(shell, &hidden_columns),
             rows,
             model_name: model,
             model_name_for_count: Some(model_for_count),
@@ -216,7 +274,7 @@ pub(crate) fn EventsPage() -> Element {
                     configs: filters.clone(),
                     initial_values: values(),
                     current: url(),
-                    path: PAGE_NAME.to_string(),
+                    path: page.clone(),
                     advanced_search: advanced(),
                     on_advanced_search_change: move |(key, enabled)| change_advanced.call((key, enabled)),
                     on_filters_change: move |values| change_filters.call(values),
@@ -237,7 +295,30 @@ pub(crate) fn EventsPage() -> Element {
     }
 }
 
-fn columns(shell: crate::shell::ShellContext) -> Vec<DataTableColumn> {
+/// The column order both the header and the rows use.
+const EVENT_COLUMNS: [&str; 9] = [
+    "when",
+    "event",
+    "owner",
+    "extra",
+    "dag_id",
+    "run_id",
+    "task_id",
+    "map_index",
+    "try_number",
+];
+
+/// Drops the cells of hidden columns so the row stays aligned with `columns()`.
+fn visible_cells(cells: Vec<Element>, hidden: &[String], order: &[&str]) -> Vec<Element> {
+    cells
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| !hidden.iter().any(|id| id == order[*index]))
+        .map(|(_, cell)| cell)
+        .collect()
+}
+
+fn columns(shell: crate::shell::ShellContext, hidden: &[String]) -> Vec<DataTableColumn> {
     vec![
         DataTableColumn::text("when", shell.t("browse", "auditLog.columns.when"))
             .skeleton_width(10),
@@ -258,6 +339,9 @@ fn columns(shell: crate::shell::ShellContext) -> Vec<DataTableColumn> {
             .not_sortable()
             .skeleton_width(10),
     ]
+    .into_iter()
+    .filter(|column| !hidden.contains(&column.id))
+    .collect()
 }
 
 /// The standalone page's filters in `EventsFilters.tsx:24-45` order.
@@ -290,6 +374,9 @@ fn api_pairs(
     table: &TableState,
     values: &FilterValues,
     advanced: &[(QueryKey, bool)],
+    dag_id: Option<&str>,
+    run_id: Option<&str>,
+    task_id: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut pairs = vec![
         ("limit".to_string(), table.page_size.to_string()),
@@ -299,6 +386,16 @@ fn api_pairs(
         ),
         ("order_by".to_string(), order_by(table)),
     ];
+    // A detail route passes its ids exactly, like `dagId`/`runId`/`taskId` to `eventLogs`.
+    for (name, value) in [
+        ("dag_id", dag_id),
+        ("run_id", run_id),
+        ("task_id", task_id),
+    ] {
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            pairs.push((name.to_string(), value.to_string()));
+        }
+    }
     let advanced_for = |key: QueryKey| {
         advanced
             .iter()
@@ -756,7 +853,7 @@ mod tests {
             (QueryKey::TaskId, FilterValue::text("consume")),
         ]);
         let advanced = vec![(QueryKey::DagId, true)];
-        let pairs = api_pairs(&state(), &values, &advanced);
+        let pairs = api_pairs(&state(), &values, &advanced, None, None, None);
         assert!(pairs.contains(&("limit".into(), "25".into())));
         assert!(pairs.contains(&("offset".into(), "25".into())));
         assert!(pairs.contains(&("order_by".into(), "-event".into())));
@@ -769,6 +866,39 @@ mod tests {
         assert!(pairs.contains(&("dag_id_pattern".into(), "canary".into())));
         assert!(pairs.contains(&("run_id_prefix_pattern".into(), "manual__1".into())));
         assert!(pairs.contains(&("task_id_prefix_pattern".into(), "consume".into())));
+    }
+
+    #[component]
+    fn ColumnsProbe(hidden: Vec<String>) -> Element {
+        let shell = use_shell();
+        let ids = columns(shell, &hidden)
+            .iter()
+            .map(|column| column.id.clone())
+            .collect::<Vec<_>>()
+            .join(",");
+        rsx! { "{ids}" }
+    }
+
+    #[test]
+    fn a_scoped_query_sends_and_hides_the_route_ids() {
+        let values = FilterValues::default();
+        let pairs = api_pairs(
+            &state(),
+            &values,
+            &[],
+            Some("dag"),
+            Some("run"),
+            Some("task"),
+        );
+        assert!(pairs.contains(&("dag_id".into(), "dag".into())));
+        assert!(pairs.contains(&("run_id".into(), "run".into())));
+        assert!(pairs.contains(&("task_id".into(), "task".into())));
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture {
+                ColumnsProbe { hidden: vec!["dag_id".into(), "run_id".into(), "task_id".into()] }
+            }
+        });
+        assert_eq!(html, "when,event,owner,extra,map_index,try_number");
     }
 
     #[test]

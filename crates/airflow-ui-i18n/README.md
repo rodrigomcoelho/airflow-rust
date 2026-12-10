@@ -62,7 +62,17 @@ matching `i18n.dir()`.
   `_many`, `_other`), including i18next's `_zero` preference at count 0.
 - Context suffixes (`key_context`, `key_context_plural`).
 - RTL detection for `ar` and `he`.
+- Plugin-contributed languages. [`parse_languages_json`] reads the
+  `/static/i18n/languages.json` payload, [`accepted_language`] accepts the built-in
+  codes plus those plugin codes, and [`I18n::with_plugins`] resolves a runtime
+  [`PluginResources`] overlay before the embedded bundles, with the per-key `en`
+  fallback and the same flat-key/dotted rules. A plugin bundle that overrides a
+  bundled language wins the same way.
 
+[`parse_languages_json`]: crate::parse_languages_json
+[`accepted_language`]: crate::accepted_language
+[`I18n::with_plugins`]: crate::I18n::with_plugins
+[`PluginResources`]: crate::PluginResources
 ## Golden tests
 
 `tests/golden/i18next.json` records i18next 26.5.12 output for 672 translation
@@ -81,8 +91,6 @@ Documented in code with `shortcut:` comments:
 - Numbers are formatted with ICU4X's `DecimalFormatter`, which matches
   `Intl.NumberFormat` for the integer counts the UI passes; fractional rounding
   is Rust's formatting, not ECMA-402's half-expand.
-- Only the 21 bundled locales are supported. Plugin-contributed languages
-  (`/static/i18n/languages.json`) need a later addition.
 - ICU4X's `compiled_data` feature embeds CLDR data for every locale. If the
   WASM bundle size matters, generate a data blob for the 21 supported locales
   and swap the constructors; the resolver API does not change.
