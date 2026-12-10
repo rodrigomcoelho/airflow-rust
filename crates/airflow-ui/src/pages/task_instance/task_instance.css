@@ -551,9 +551,18 @@
  * text; the kit's helper-text recipe is smaller and muted. */
 .ti-required-action .airflow-form-section-title {
   display: block;
+  gap: normal;
+  align-items: normal;
   font-size: var(--chakra-font-sizes-lg);
   font-weight: var(--chakra-font-weights-semibold);
   line-height: 28px;
+}
+
+/* HITLResponse.tsx renders the option buttons as plain Chakra `Button`s; the kit's subtle
+ * variant keeps a 1px vertical padding that the reference does not. */
+.ti-required-action [data-testid^="hitl-option-"] {
+  padding-top: 0;
+  padding-bottom: 0;
 }
 
 .ti-required-action .airflow-form-description {
@@ -576,6 +585,9 @@
  * the kit's standalone recipe is the 24 px circle the pill editors use. */
 .ti-page .airflow-search-advanced {
   display: flex;
+  position: relative;
+  inset: 0;
+  gap: var(--chakra-spacing-1);
   width: var(--chakra-sizes-8);
   height: var(--chakra-sizes-8);
   padding: 0;
@@ -585,12 +597,59 @@
   font-size: var(--chakra-font-sizes-xs);
   font-weight: 500;
   line-height: 1rem;
+  white-space: nowrap;
   background: transparent;
 }
 
 .ti-page .airflow-search-advanced .airflow-icon {
   width: 1em;
   height: 1em;
+}
+
+/* SearchBar.tsx renders a Chakra `InputGroup` with the icon and the toggle overlaid on a 300 px
+ * input; the kit's search bar is a bordered flex row that shrinks the input to 230 px. */
+.ti-page .airflow-search-bar {
+  position: relative;
+  width: 300px;
+  max-width: 100%;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.ti-page .airflow-search-bar:focus-within {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.ti-page .airflow-search-bar input {
+  flex: none;
+  width: 100%;
+  height: 36px;
+  padding: 0 36px;
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-sm);
+  background: transparent;
+  line-height: 20px;
+  position: relative;
+  inset: 0;
+}
+
+.ti-page .airflow-search-bar-leading {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  margin-inline-end: 0;
+  transform: translateY(-50%);
+}
+
+.ti-page .airflow-search-bar-trailing {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
 }
 
 /* TaskNames.tsx renders a group link as a full-width block whose flex row keeps the chevron
