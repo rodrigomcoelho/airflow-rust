@@ -53,12 +53,18 @@ impl Bundles {
         namespace: &str,
         key: &str,
     ) -> Option<&'a str> {
-        let bundle = self.get(language, namespace)?;
-        let found = bundle
-            .get(key)
-            .or_else(|| key.split('.').try_fold(bundle, |node, part| node.get(part)))?;
-        found.as_str()
+        lookup_value(self.get(language, namespace)?, key)
     }
+}
+
+/// Resolves one key inside a parsed bundle with i18next's `deepFind` rules: a literal flat key
+/// wins over dotted traversal, and only string values are translations (JSON `null` and numbers
+/// are not).
+pub(crate) fn lookup_value<'a>(bundle: &'a Value, key: &str) -> Option<&'a str> {
+    bundle
+        .get(key)
+        .or_else(|| key.split('.').try_fold(bundle, |node, part| node.get(part)))?
+        .as_str()
 }
 
 #[cfg(test)]

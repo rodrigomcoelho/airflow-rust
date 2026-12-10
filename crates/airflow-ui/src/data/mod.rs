@@ -56,6 +56,7 @@ pub mod grid;
 pub mod hooks;
 pub mod key;
 pub mod operations;
+pub mod plugin_locales;
 pub mod refresh;
 pub mod runs_server;
 pub mod server_fns;

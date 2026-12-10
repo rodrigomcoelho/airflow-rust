@@ -68,6 +68,11 @@ fn PageChrome(embedded: bool, children: Element) -> Element {
 
 /// The route's task filter on the list query (`taskId`/`taskGroupId` upstream, where the table
 /// reads the route with `useParams`). The Dag and run travel in the server function's path.
+/// The API's `~` sentinel: a Dag-scoped route has no run, so it reads every run of the Dag.
+fn scoped_run_id<'a>(dag_id: Option<&'a str>, run_id: Option<&'a str>) -> Option<&'a str> {
+    run_id.filter(|run| !run.is_empty()).or(dag_id.map(|_| "~"))
+}
+
 fn scope_query(query: String, group_id: Option<&str>, task_id: Option<&str>) -> String {
     if group_id.is_none() && task_id.is_none() {
         return query;
@@ -304,7 +309,8 @@ pub(crate) fn TaskInstancesTable(
 
     let (key, query_string) = api_query(&state(), ListKind::TaskInstances);
     let query_string = scope_query(query_string, group_id.as_deref(), task_id.as_deref());
-    let key = match (dag_id.as_deref(), run_id.as_deref()) {
+    let run_scope = scoped_run_id(dag_id.as_deref(), run_id.as_deref());
+    let key = match (dag_id.as_deref(), run_scope) {
         (Some(dag_id), Some(run_id)) => {
             task_instances_scoped_key(dag_id, run_id, &query_string)
         }
@@ -345,7 +351,7 @@ pub(crate) fn TaskInstancesTable(
         })
     });
     let scope_dag = dag_id.clone();
-    let scope_run = run_id.clone();
+    let scope_run = run_scope.map(str::to_string);
     let query = use_query(
         key,
         move || {
@@ -492,7 +498,8 @@ pub(crate) fn TaskInstancesTable(
             on_advanced_search_change: move |change| advanced_change.call(change),
             timezone: shell.timezone(),
             labels: labels.clone(),
-            preset_filters: (!embedded).then(|| rsx! {
+            // `TaskInstancesFilter`: the preset menu shows when the route has no run.
+            preset_filters: run_id.is_none().then(|| rsx! {
                 RunsPresetMenu {
                     path: page_path.clone(),
                     current: preset_url.clone(),
@@ -639,6 +646,13 @@ mod tests {
         rsx! {
             table { tbody { tr { {cells_for(&shell, &ti, false, true, true, false, true).into_iter()} } } }
         }
+    }
+
+    #[test]
+    fn a_dag_only_scope_reads_every_run_of_the_dag() {
+        assert_eq!(scoped_run_id(Some("dag"), None), Some("~"));
+        assert_eq!(scoped_run_id(Some("dag"), Some("run")), Some("run"));
+        assert_eq!(scoped_run_id(None, None), None);
     }
 
     #[test]

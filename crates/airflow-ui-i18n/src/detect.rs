@@ -113,6 +113,26 @@ pub fn detect_language(
     DEFAULT_LANGUAGE.to_owned()
 }
 
+/// The code to activate for a requested language: one of the 21 bundled locales or one of the
+/// plugin-contributed codes. An exact plugin code wins over the built-in base it normalizes to,
+/// so a plugin's `pt-PT` is not collapsed to the bundled `pt`. Unknown codes return `None`, and
+/// the caller keeps the current language (React's `supportedLngs` fallback).
+pub fn accepted_language(language: &str, extra: &[String]) -> Option<String> {
+    let language = language.trim();
+    if language.is_empty() {
+        return None;
+    }
+    if let Some(code) = extra
+        .iter()
+        .find(|code| code.eq_ignore_ascii_case(language))
+    {
+        return Some(code.clone());
+    }
+
+    let normalized = normalize_language(language);
+    supported_code(&normalized).map(str::to_owned)
+}
+
 /// Parses an `Accept-Language` header into tags ordered by quality, dropping
 /// `q=0` entries and the `*` wildcard. Ties keep header order.
 pub fn parse_accept_language(header: &str) -> Vec<String> {
@@ -247,6 +267,28 @@ mod tests {
             ["ja", "de", "fr"]
         );
         assert_eq!(parse_accept_language("*"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn accepts_built_in_and_plugin_codes_and_rejects_the_rest() {
+        let extra = ["xx".to_string(), "pt-PT".to_string()];
+        assert_eq!(accepted_language("de", &extra).as_deref(), Some("de"));
+        assert_eq!(
+            accepted_language("PT-br", &extra).as_deref(),
+            Some("pt"),
+            "region variants normalize to the built-in base"
+        );
+        assert_eq!(accepted_language("xx", &extra).as_deref(), Some("xx"));
+        assert_eq!(accepted_language("XX", &extra).as_deref(), Some("xx"));
+        assert_eq!(
+            accepted_language("pt-PT", &extra).as_deref(),
+            Some("pt-PT"),
+            "an exact plugin code is not collapsed to its built-in base"
+        );
+        assert_eq!(accepted_language("cy", &extra), None);
+        assert_eq!(accepted_language("not a locale", &extra), None);
+        assert_eq!(accepted_language("", &extra), None);
+        assert_eq!(accepted_language("de", &[]).as_deref(), Some("de"));
     }
 
     #[test]

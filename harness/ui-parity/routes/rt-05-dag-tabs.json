@@ -1,0 +1,9 @@
+[
+  {
+    "id": "RT-05-runs",
+    "path": "/dags/ui_parity_healthy/runs",
+    "ready": "[data-testid=\"table-list\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  }
+]

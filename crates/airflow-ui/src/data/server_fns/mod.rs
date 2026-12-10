@@ -60,7 +60,7 @@ pub use dag_code::{
     dag_version_diff_key, dag_versions, dag_versions_key,
 };
 pub use pools::{PoolBody, PoolUpdate, create_pool, delete_pool, pools, update_pool};
-pub use required_actions::{required_actions, respond_required_action};
+pub use required_actions::{required_actions, required_actions_scoped, respond_required_action};
 pub use run::{
     CallbackLogs, DagRunStats, DurationStats, callback_logs, callback_logs_key, dag_run_stats,
     dag_run_stats_key, upstream_asset_events, upstream_asset_events_key,
