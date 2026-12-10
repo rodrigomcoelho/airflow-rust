@@ -205,6 +205,59 @@ pub fn DetailsLayout(
     )?;
     let task_instance_data: Option<TaskInstanceSummary> = task_instance_query.data.clone();
 
+    // `MapIndexSwitcherButton`: the task's expansion rows for the breadcrumb's map-index level.
+    let map_query = "limit=100&order_by=map_index";
+    let mapped_instances_query = use_query(
+        detail::mapped_instances_key(
+            &dag_id,
+            run_id.as_deref().unwrap_or_default(),
+            task_id.as_deref().unwrap_or_default(),
+            map_query,
+        ),
+        {
+            let dag_id = dag_id.clone();
+            let run_id = run_id.clone();
+            let task_id = task_id.clone();
+            move || {
+                let dag_id = dag_id.clone();
+                let run_id = run_id.clone().unwrap_or_default();
+                let task_id = task_id.clone().unwrap_or_default();
+                async move {
+                    detail::mapped_instances(dag_id, run_id, task_id, map_query.to_string())
+                        .await
+                        .map_err(QueryError::from_server_fn)
+                }
+            }
+        },
+        QueryOptions {
+            enabled: run_id.is_some() && task_id.is_some() && map_index != "-1",
+            ..QueryOptions::default()
+        },
+    )?;
+    let map_options = mapped_instances_query
+        .data
+        .as_ref()
+        .map(|collection| {
+            collection
+                .task_instances
+                .iter()
+                .map(|instance| SwitchOption {
+                    label: instance
+                        .rendered_map_index
+                        .clone()
+                        .unwrap_or_else(|| instance.map_index.to_string()),
+                    state: instance.state.clone(),
+                    href: format!(
+                        "/dags/{dag_id}/runs/{run}/tasks/{task}/mapped/{index}",
+                        run = run_id.as_deref().unwrap_or_default(),
+                        task = task_id.as_deref().unwrap_or_default(),
+                        index = instance.map_index
+                    ),
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
     let dags_query = use_query(
         detail::dag_list_key("limit=50&dag_runs_limit=1"),
         || async {
@@ -559,6 +612,7 @@ pub fn DetailsLayout(
             labels,
             dag_options,
             run_options,
+            map_options,
             require_confirmation,
             rtl: shell.direction() == airflow_ui_i18n::Direction::Rtl,
             timezone: shell.timezone(),

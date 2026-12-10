@@ -29,6 +29,7 @@ pub const TASK: &str = "TaskServiceGetTask";
 pub const TASK_INSTANCE: &str = "TaskInstanceServiceGetTaskInstance";
 pub const GRID_RUNS: &str = "GridServiceGetGridRuns";
 pub const GRID_STRUCTURE: &str = "GridServiceGetGridStructure";
+pub const MAPPED_INSTANCES: &str = "TaskInstanceServiceGetMappedTaskInstances";
 
 /// `DAGResponse` fields the shell renders (`components/TriggerDag/*`, `TogglePause.tsx`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -320,6 +321,39 @@ pub async fn task(dag_id: String, task_id: String) -> Result<TaskSummary, Server
                     ),
                 )
             })?;
+        serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
+pub fn mapped_instances_key(dag_id: &str, run_id: &str, task_id: &str, query: &str) -> QueryKey {
+    QueryKey::new(MAPPED_INSTANCES)
+        .param("dag_id", dag_id)
+        .param("dag_run_id", run_id)
+        .param("task_id", task_id)
+        .param("query", query)
+}
+
+/// `GET …/taskInstances/{task_id}/listMapped` for the breadcrumb's map-index options.
+#[get("/ui/api/detail/dag/{dag_id}/run/{run_id}/task/{task_id}/mapped?query")]
+pub async fn mapped_instances(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    query: String,
+) -> Result<airflow_ui_api::dto::runs::TaskInstanceCollection, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require("can_read", "DAGs").await?;
+        let body =
+            airflow_api_core::ui::task_pages::mapped_instances(&dag_id, &run_id, &task_id, &query)
+                .await
+                .map_err(server_fns::api_error)?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
     }
     #[cfg(not(feature = "server"))]

@@ -64,6 +64,18 @@
   font-feature-settings: "cv11";
 }
 
+/* shortcut: the shared sheet only knows the plain last level (22/12 notch padding, top-aligned).
+ * The mapped level is a CrumbStatic (12/8, vertically centred) and the "Task Instances" level is a
+ * CrumbLink (22/14); page-scope the reference metrics until the breadcrumb moves into a unit. */
+.ti-page .detail-crumb--last span.detail-crumb__naming--switcher {
+  justify-content: center;
+  padding: 6px 8px 6px 12px;
+}
+
+.ti-page a.detail-crumb__naming:not(.detail-crumb__naming--switcher) {
+  padding-inline: 22px 14px;
+}
+
 /* Header.tsx: `Box display=flex direction=column gap=3` around the card and the note. */
 .ti-header {
   display: flex;
