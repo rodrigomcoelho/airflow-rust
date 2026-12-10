@@ -7,10 +7,11 @@
 //! `url_route ?? name.toLowerCase().replace(" ", "-")`, which the host already pins.
 //!
 //! The same `plugin/:page/*` child route exists under the Asset, Dag, run, task-instance, mapped
-//! and task-group shells (`router.tsx:154,207,239,255,286,302`). Those shells own their URLs and
-//! mount [`PluginView`] with their route coordinates, so the catalog lookup, the loading rule and
-//! the deep link stay in one place (research `ui-route-inventory.md` §3). This unit owns only the
-//! top-level prefix; a shell hands its plugin tab to Dioxus when it owns the tab itself.
+//! and task-group shells (`router.tsx:154,207,239,255,286,302`). The Dag and run units own their
+//! plugin subtree and mount [`PluginView`] inside their `DetailsLayout` with the route
+//! coordinates, so the catalog lookup, the loading rule and the deep link stay in one place
+//! (research `ui-route-inventory.md` §3). The other shells keep the React fallback until their
+//! units own the plugin tab.
 //!
 //! Plugin contributions are display gating only, never authorization
 //! (`docs/administration-and-deployment/plugins.rst`, "Security").
@@ -33,7 +34,6 @@ const PLUGIN_CSS: &str = include_str!("plugin.css");
 pub(crate) fn page(route: &Route) -> Option<Element> {
     match route {
         Route::Plugin { page, rest } => Some(rsx! {
-            style { dangerous_inner_html: PLUGIN_CSS }
             PluginView { page: page.clone(), rest: rest.clone() }
         }),
         _ => None,
@@ -45,7 +45,8 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
 /// `params` carries the shell coordinates (`dag_id`, `run_id`, `task_id`, `map_index`,
 /// `asset_id`); the route's `page`, splat, query and fragment are added here. The reference
 /// fetches the plugin list after mount (`ExternalView.tsx:33-64`), so SSR renders the progress
-/// bar and the first client render repeats it; content and the 404 page follow the query.
+/// bar and the first client render repeats it; content and the 404 page follow the query. The
+/// page stylesheet carries the shell preflight rule, so a shell that mounts this keeps it too.
 #[component]
 pub(crate) fn PluginView(
     page: String,
@@ -71,6 +72,7 @@ pub(crate) fn PluginView(
     };
 
     rsx! {
+        style { dangerous_inner_html: PLUGIN_CSS }
         ExternalViewPage {
             page,
             plugins,

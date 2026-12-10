@@ -6,10 +6,13 @@
 //! instead of falling back. Every other URL keeps the React SPA.
 //!
 //! Prefixes are segment-based: `/pools` owns `/pools` and `/pools/<anything>`, never `/poolsx`.
-//! An exact route (`/dags`) owns that URL only, because its children are a different unit and must
-//! keep falling back to React. An exact route may also name a dynamic segment (`:param`), which
-//! matches exactly one path segment; that owns a parameterized route without taking its sibling
-//! tabs, so a partial detail family can hand only its ported tabs to Dioxus.
+//! A prefix may also name a dynamic segment (`:param`) below a fixed one, which matches exactly
+//! one non-empty segment: `/dags/:dag_id/plugin` owns the plugin subtree of any Dag without
+//! taking that Dag's other tabs. An exact route (`/dags`) owns that URL only, because its
+//! children are a different unit and must keep falling back to React. An exact route may also
+//! name a dynamic segment (`:param`), which matches exactly one path segment; that owns a
+//! parameterized route without taking its sibling tabs, so a partial detail family can hand only
+//! its ported tabs to Dioxus.
 
 use crate::pages::UNITS;
 
@@ -17,16 +20,39 @@ use crate::pages::UNITS;
 ///
 /// The path is compared after removing one trailing slash so `/dags/` and `/dags` agree, and
 /// percent-encoded segments are left encoded: ownership is a prefix decision, and an owned
-/// family owns its encoded children too.
+/// family owns its encoded children too. A `:param` prefix segment matches exactly one non-empty
+/// segment; the remaining path after the prefix is owned as-is.
 pub fn owned_by(prefixes: &[&str], path: &str) -> bool {
     let path = path.trim_end_matches('/');
-    prefixes.iter().any(|prefix| {
-        let prefix = prefix.trim_end_matches('/');
-        path == prefix
-            || path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('/'))
-    })
+    prefixes
+        .iter()
+        .any(|prefix| prefix_matches(prefix.trim_end_matches('/'), path))
+}
+
+/// Whether every segment of `pattern` matches the leading segments of `path`.
+///
+/// An empty pattern (the root prefix `/`) owns every path, and the pattern may end before the
+/// path does; that is the prefix rule. `:param` matches exactly one non-empty segment.
+fn prefix_matches(pattern: &str, path: &str) -> bool {
+    if pattern.is_empty() {
+        return true;
+    }
+    let mut pattern = pattern.split('/');
+    let mut path = path.split('/');
+    loop {
+        match pattern.next() {
+            None => return true,
+            Some(segment) if segment.starts_with(':') => match path.next() {
+                Some(actual) if !actual.is_empty() => {}
+                _ => return false,
+            },
+            Some(segment) => {
+                if path.next() != Some(segment) {
+                    return false;
+                }
+            }
+        }
+    }
 }
 
 /// Whether the current manifest owns `path`.
@@ -137,6 +163,39 @@ mod tests {
         assert!(!owned_by(&["/dags"], "/dagsx"));
         assert!(!owned_by(&["/pool"], "/pools"));
         assert!(owned_by(&["/pools"], "/pools/"));
+    }
+
+    #[test]
+    fn parameterized_prefixes_match_one_segment_per_param() {
+        assert!(owned_by(&["/dags/:dag_id/plugin"], "/dags/canary/plugin"));
+        assert!(owned_by(
+            &["/dags/:dag_id/plugin"],
+            "/dags/canary/plugin/fixture-embedded"
+        ));
+        assert!(owned_by(
+            &["/dags/:dag_id/plugin"],
+            "/dags/canary/plugin/fixture-embedded/deep/"
+        ));
+        assert!(!owned_by(&["/dags/:dag_id/plugin"], "/dags/canary"));
+        assert!(!owned_by(&["/dags/:dag_id/plugin"], "/dags/canary/plugins"));
+        assert!(!owned_by(&["/dags/:dag_id/plugin"], "/dags//plugin"));
+        assert!(!owned_by(
+            &["/dags/:dag_id/plugin"],
+            "/assets/canary/plugin"
+        ));
+        assert!(owned_by(
+            &["/dags/:dag_id/runs/:run_id/plugin"],
+            "/dags/canary/runs/manual__1/plugin/review"
+        ));
+        // Percent-encoded segments stay one segment, like the exact-route matcher.
+        assert!(owned_by(
+            &["/dags/:dag_id/runs/:run_id/plugin"],
+            "/dags/canary/runs/scheduled__2026-01-15T06%3A00%3A00%2B00%3A00/plugin/review"
+        ));
+        assert!(!owned_by(
+            &["/dags/:dag_id/runs/:run_id/plugin"],
+            "/dags/canary/runs/plugin"
+        ));
     }
 
     #[test]

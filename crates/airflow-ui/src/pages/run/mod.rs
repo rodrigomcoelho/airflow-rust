@@ -5,9 +5,13 @@
 //! unit owns — `/dags/{dag_id}/runs/{run_id}` (Task Instances, the grid/graph/gantt panel),
 //! `/details`, `/asset_events` and `/callbacks`.
 //!
-//! The other tabs of the family (`events`, `code`, `required_actions`, plugin) keep the React SPA:
+//! The other tabs of the family (`events`, `code`, `required_actions`) keep the React SPA:
 //! `OWNED_ROUTES` names the four parameterized shapes exactly, so the front door hands only those
 //! to Dioxus and every unported sibling keeps falling back.
+//!
+//! The plugin tabs are the exception below the shared shell: `.../plugin/:page/*` is owned and
+//! mounts the shared [`crate::pages::plugin::PluginView`] inside this `DetailsLayout`, so a
+//! plugin tab keeps the run header, grid panel and tab strip.
 //!
 //! Data comes from the shared detail reads (`data::detail`) and the run-page reads
 //! (`data::server_fns::run`), which call `airflow-api-core` in process (ADR-118).
@@ -39,8 +43,9 @@ use header::RunHeader;
 
 const RUN_CSS: &str = include_str!("run.css");
 
-/// The four parameterized shapes RT-12 owns; the tabs it does not port stay on React.
-pub(crate) const OWNED_PREFIXES: &[&str] = &[];
+/// The four parameterized shapes RT-12 owns plus its plugin subtree; the tabs it does not port
+/// stay on React.
+pub(crate) const OWNED_PREFIXES: &[&str] = &["/dags/:dag_id/runs/:run_id/plugin"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id",
     "/dags/:dag_id/runs/:run_id/asset_events",
@@ -62,6 +67,15 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         Route::RunCallbacks { dag_id, run_id } => Some(rsx! {
             RunPage { dag_id: dag_id.clone(), run_id: run_id.clone(), tab: RunTab::Callbacks }
         }),
+        Route::RunPlugin { dag_id, run_id, page, rest } => Some(rsx! {
+            RunPage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                tab: RunTab::Plugin,
+                plugin_page: Some(page.clone()),
+                plugin_rest: rest.clone(),
+            }
+        }),
         _ => None,
     }
 }
@@ -73,6 +87,8 @@ pub(crate) enum RunTab {
     Details,
     AssetEvents,
     Callbacks,
+    /// A plugin tab below the shared shell; `RunPage` builds its full URL from the route.
+    Plugin,
 }
 
 impl RunTab {
@@ -83,13 +99,30 @@ impl RunTab {
             Self::Details => format!("/dags/{dag_id}/runs/{run_id}/details"),
             Self::AssetEvents => format!("/dags/{dag_id}/runs/{run_id}/asset_events"),
             Self::Callbacks => format!("/dags/{dag_id}/runs/{run_id}/callbacks"),
+            Self::Plugin => format!("/dags/{dag_id}/runs/{run_id}/plugin"),
         }
     }
 }
 
+/// The full URL of a plugin tab, splat included; it is the path the plugin tab is active on.
+fn plugin_path(dag_id: &str, run_id: &str, page: &str, rest: &[String]) -> String {
+    let mut path = format!("/dags/{dag_id}/runs/{run_id}/plugin/{page}");
+    for segment in rest {
+        path.push('/');
+        path.push_str(segment);
+    }
+    path
+}
+
 /// The run page: header, tabs and the selected tab's content.
 #[component]
-pub(crate) fn RunPage(dag_id: String, run_id: String, tab: RunTab) -> Element {
+pub(crate) fn RunPage(
+    dag_id: String,
+    run_id: String,
+    tab: RunTab,
+    #[props(default)] plugin_page: Option<String>,
+    #[props(default)] plugin_rest: Vec<String>,
+) -> Element {
     let shell = use_shell();
     let config = use_config()?;
     let instance_name = config
@@ -148,7 +181,10 @@ pub(crate) fn RunPage(dag_id: String, run_id: String, tab: RunTab) -> Element {
         .is_some_and(|deadlines| deadlines.total_entries > 0);
 
     let tabs = run_tabs(&shell, &dag_id, &run_id, has_callbacks);
-    let current_path = tab.path(&dag_id, &run_id);
+    let current_path = match (tab, plugin_page.as_deref()) {
+        (RunTab::Plugin, Some(page)) => plugin_path(&dag_id, &run_id, page, &plugin_rest),
+        _ => tab.path(&dag_id, &run_id),
+    };
     let header = run.as_ref().map(|run| {
         rsx! {
             RunHeader { run: run.clone() }
@@ -191,6 +227,17 @@ pub(crate) fn RunPage(dag_id: String, run_id: String, tab: RunTab) -> Element {
                                     dag_id: dag_id.clone(),
                                     run_id: run_id.clone(),
                                     run_end_date: run.as_ref().and_then(|run| run.end_date.clone()),
+                                }
+                            },
+                            RunTab::Plugin => rsx! {
+                                crate::pages::plugin::PluginView {
+                                    page: plugin_page.clone().unwrap_or_default(),
+                                    rest: plugin_rest.clone(),
+                                    params: crate::plugins::props::PluginParams {
+                                        dag_id: Some(dag_id.clone()),
+                                        run_id: Some(run_id.clone()),
+                                        ..Default::default()
+                                    },
                                 }
                             },
                         }
@@ -258,6 +305,10 @@ mod tests {
             RunTab::Callbacks.path("etl", "manual__1"),
             "/dags/etl/runs/manual__1/callbacks"
         );
+        assert_eq!(
+            RunTab::Plugin.path("etl", "manual__1"),
+            "/dags/etl/runs/manual__1/plugin"
+        );
     }
 
     #[test]
@@ -269,6 +320,22 @@ mod tests {
         assert!(!crate::route_ownership::owned("/dags/canary/runs/manual__1/code"));
         // The task-instance shell is RT-13's owned shape.
         assert!(crate::route_ownership::owned("/dags/canary/runs/manual__1/tasks/extract"));
+        // The plugin subtree below the run shell is owned; deeper splats stay on the run shell.
+        assert!(crate::route_ownership::owned(
+            "/dags/canary/runs/manual__1/plugin/review"
+        ));
+        assert!(crate::route_ownership::owned(
+            "/dags/canary/runs/manual__1/plugin/review/deep"
+        ));
+        assert_eq!(
+            plugin_path("etl", "manual__1", "review", &["deep".to_string()]),
+            "/dags/etl/runs/manual__1/plugin/review/deep"
+        );
+        assert!(!crate::route_ownership::owned("/dags/canary/runs/manual__1/plugins"));
+        // The task-instance plugin tab stays on React until RT-19's unit owns it.
+        assert!(!crate::route_ownership::owned(
+            "/dags/canary/runs/manual__1/tasks/extract/plugin/review"
+        ));
     }
 }
 
@@ -284,6 +351,7 @@ mod server_tests {
             "/dags/canary/runs/manual__1/details",
             "/dags/canary/runs/manual__1/asset_events",
             "/dags/canary/runs/manual__1/callbacks",
+            "/dags/canary/runs/manual__1/plugin/no-such-plugin",
             "/dags/ui_parity_failed/runs/scheduled__2026-01-15T05:00:00+00:00/details",
         ] {
             let (status, content_type, body) = get(path).await;
@@ -304,6 +372,13 @@ mod server_tests {
             // Without a token every data server function answers 401; the page still renders.
             assert!(body.contains("401"), "{path}: {body}");
         }
+
+        // The plugin tab mounts the shared surface inside the same shell; SSR has no catalog yet.
+        let (_, _, body) = get("/dags/canary/runs/manual__1/plugin/no-such-plugin").await;
+        assert!(
+            body.contains(r#"class="airflow-plugin-progress""#),
+            "{body}"
+        );
     }
 
     #[test]
