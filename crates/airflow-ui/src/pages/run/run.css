@@ -3,6 +3,12 @@
  * `HeaderCard`/`NotePreview` components; tokens are the kit's `--chakra-*` variables.
  */
 
+/* Only the Code tab needs the routed content to be the outlet's direct child, so the viewer can
+ * take the full outlet height; the other tabs keep the plain wrapper. */
+.run-detail-page--code {
+  display: contents;
+}
+
 /* HeaderCard.tsx: `bg=bg.muted radius=md px=3`, content `my={2}` / `my={3}`. */
 .run-header-card {
   flex-shrink: 0;
