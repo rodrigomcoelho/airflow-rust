@@ -223,14 +223,18 @@ pub(crate) fn TaskPage(
                             }
                         },
                         TaskTab::RequiredActions => rsx! {
-                            // The scoped table lands with the shared-table refactor; this branch is
-                            // unreachable until the route joins OWNED_ROUTES.
-                            crate::pages::required_actions::RequiredActionsPage {}
+                            crate::pages::required_actions::RequiredActionsTable {
+                                dag_id: Some(dag_id.clone()),
+                                task_id: task_id.clone(),
+                                path: current_path.clone(),
+                            }
                         },
                         TaskTab::Events => rsx! {
-                            // The scoped table lands with the shared-table refactor; this branch is
-                            // unreachable until the route joins OWNED_ROUTES.
-                            crate::pages::browse::EventsPage {}
+                            crate::pages::browse::events::EventsTable {
+                                dag_id: Some(dag_id.clone()),
+                                task_id: task_id.clone(),
+                                path: current_path.clone(),
+                            }
                         },
                     }
                 }

@@ -32,7 +32,12 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/group/:group_id",
     "/dags/:dag_id/runs/:run_id/tasks/group/:group_id/iterations",
     "/dags/:dag_id/tasks/:task_id",
+    "/dags/:dag_id/tasks/:task_id/events",
+    "/dags/:dag_id/tasks/:task_id/required_actions",
+    "/dags/:dag_id/tasks/:task_id/task_instances",
     "/dags/:dag_id/tasks/group/:group_id",
+    "/dags/:dag_id/tasks/group/:group_id/required_actions",
+    "/dags/:dag_id/tasks/group/:group_id/task_instances",
 ];
 
 /// The page recipes; every selector is scoped under `tp-`.
