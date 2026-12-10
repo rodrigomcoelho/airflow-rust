@@ -363,7 +363,7 @@ fn columns(translate: impl Fn(&str, &str) -> String) -> Vec<DataTableColumn> {
         DataTableColumn::text("task_display_name", translate("common", "task_one")),
         DataTableColumn::text("map_index", translate("common", "mapIndex")),
         DataTableColumn::text("timestamp", translate("browse", "xcom.columns.timestamp")),
-        DataTableColumn::text("value", translate("browse", "xcom.columns.value")).not_sortable(),
+        DataTableColumn::text("Value", translate("browse", "xcom.columns.value")).not_sortable(),
         DataTableColumn::text("actions", "")
             .not_sortable()
             .not_hideable(),
@@ -438,7 +438,7 @@ mod tests {
                 "task_display_name",
                 "map_index",
                 "timestamp",
-                "value",
+                "Value",
                 "actions",
             ]
         );
