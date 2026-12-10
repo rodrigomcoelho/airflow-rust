@@ -57,7 +57,12 @@ pub(crate) fn latest_version_number(dag: Option<&DagDetails>) -> Option<i32> {
 
 /// The Dag Code tab.
 #[component]
-pub(crate) fn CodeTab(dag_id: String, dag: Option<DagDetails>) -> Element {
+pub(crate) fn CodeTab(
+    dag_id: String,
+    dag: Option<DagDetails>,
+    /// The URL the version selector writes; detail shells keep their own tab path.
+    #[props(default)] path: Option<String>,
+) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
     let config = use_config()?;
@@ -200,7 +205,8 @@ pub(crate) fn CodeTab(dag_id: String, dag: Option<DagDetails>) -> Element {
     let compare_label = shell.t("common", "diffCompareWith");
     let compare_placeholder = shell.t("common", "diffSelectVersionToCompare");
     let close_label = shell.t("common", "close");
-    let select_dag_id = dag_id.clone();
+    let code_path = path.unwrap_or_else(|| code_url(&dag_id));
+    let select_path = code_path.clone();
 
     let header = rsx! {
         div { class: "dag-code__header",
@@ -250,7 +256,7 @@ pub(crate) fn CodeTab(dag_id: String, dag: Option<DagDetails>) -> Element {
                         test_id: Some("dag-run-select".to_string()),
                         on_select: move |version: i32| {
                             selected.set(Some(version));
-                            write_version(&select_dag_id, Some(version));
+                            write_version(&select_path, Some(version));
                         },
                     }
                     div { class: "dag-code__buttons",
@@ -571,13 +577,18 @@ fn copy_to_clipboard(value: &str) {
 }
 
 /// `setSearchParams`: the version selector pushes `version_number`.
-fn write_version(dag_id: &str, version: Option<i32>) {
+fn write_version(path: &str, version: Option<i32>) {
     let mut params = current_query();
     params.remove(QueryKey::VersionNumber);
     if let Some(version) = version {
         params.set(QueryKey::VersionNumber, version.to_string());
     }
-    push_url(&format!("/dags/{dag_id}/code"), &params);
+    push_url(path, &params);
+}
+
+/// The code tab's own URL; a detail shell overrides it with its tab path.
+fn code_url(dag_id: &str) -> String {
+    format!("/dags/{dag_id}/code")
 }
 
 /// A Chakra `IconButton` (`sm` ghost, `solid` when active).
@@ -722,6 +733,11 @@ mod tests {
             params: serde_json::Value::Null,
             extra: serde_json::Map::new(),
         }
+    }
+
+    #[test]
+    fn the_default_code_url_is_the_dag_tab() {
+        assert_eq!(code_url("etl"), "/dags/etl/code");
     }
 
     #[test]

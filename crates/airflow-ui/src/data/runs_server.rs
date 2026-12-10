@@ -103,6 +103,46 @@ pub async fn dag_runs(query: Option<String>) -> Result<DagRunCollection, ServerF
     }
 }
 
+/// `GET /api/v2/dags/{dag_id}/dagRuns` for a Dag page's Runs tab.
+///
+/// The path scopes the Dag exactly like the reference route: the query keeps cursor pagination
+/// and every filter, and `readable_dags` carries the single Dag id. Authorization is the route's
+/// `requires_access_dag(method="GET", access_entity=RUN)`: `DAG Runs` read plus the Dag object.
+#[get("/ui/api/dag/{dag_id}/runs?query")]
+pub async fn dag_runs_scoped(
+    dag_id: String,
+    query: Option<String>,
+) -> Result<DagRunCollection, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let permissions = auth::permissions().await?;
+        if !airflow_fab::authorize::authorize_dag(
+            &permissions,
+            "GET",
+            Some(&dag_id),
+            airflow_fab::authorize::Entity::Run,
+        ) {
+            return Err(auth::server_error(403, "Forbidden"));
+        }
+        let scope = HashSet::from([dag_id]);
+        let pool = airflow_db::pool()
+            .await
+            .ok_or_else(|| auth::server_error(500, "Internal Server Error"))?;
+        return airflow_api_core::ui::runs::list_dag_runs(
+            pool,
+            query.as_deref().unwrap_or_default(),
+            Some(&scope),
+        )
+        .await
+        .map_err(api_error);
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        let _ = query;
+        unreachable!("dag_runs_scoped is a server function")
+    }
+}
+
 /// `GET /api/v2/dags/~/dagRuns/~/taskInstances` for the page's URL state.
 #[get("/ui/api/task_instances?query")]
 pub async fn task_instances(

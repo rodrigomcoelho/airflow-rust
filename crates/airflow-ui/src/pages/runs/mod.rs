@@ -21,7 +21,7 @@ mod task_instances;
 use dioxus::prelude::*;
 
 pub(crate) use actions::{ClearTaskInstanceButton, MarkTaskInstanceButton};
-pub(crate) use dag_runs::DagRunsPage;
+pub(crate) use dag_runs::{DagRunsPage, DagRunsTable};
 pub(crate) use task_instances::{TaskInstancesPage, TaskInstancesTable};
 
 // RT-12 reuses the Dag Run row actions and the version list on the run detail header.

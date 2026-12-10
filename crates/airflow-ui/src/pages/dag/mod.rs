@@ -2,14 +2,15 @@
 //!
 //! Ports `pages/Dag/Dag.tsx` (Apache Airflow 3.4.0): the `DetailsLayout` shell with the Dag header
 //! card and the tab strip, plus the tabs this family owns —
-//! `/dags/{dag_id}` (Overview, RT-06), `/dags/{dag_id}/tasks` (RT-07),
+//! `/dags/{dag_id}` (Overview, RT-06), `/dags/{dag_id}/runs` (RT-05),
+//! `/dags/{dag_id}/tasks` (RT-07),
 //! `/dags/{dag_id}/code` and `/dags/{dag_id}/versions` (RT-10),
 //! `/dags/{dag_id}/details` (RT-11) and the shell/header they share (RT-05).
 //!
-//! The other tabs of the family (`runs`, `events`) keep their placeholder pages, so the family
-//! owns no prefix for the tab strip: only the exact tab routes are handed to Dioxus and every
-//! unported tab keeps falling back to React (`docs/MAP.md`, conflict rule). The tab strip uses
-//! native anchors, so a click on an unported tab does a full page load into whatever serves it.
+//! The other tabs of the family (`events`) keep their placeholder pages, so the family owns no
+//! prefix for the tab strip: only the exact tab routes are handed to Dioxus and every unported
+//! tab keeps falling back to React (`docs/MAP.md`, conflict rule). The tab strip uses native
+//! anchors, so a click on an unported tab does a full page load into whatever serves it.
 //!
 //! The plugin tabs are the exception below the shared shell: `.../plugin/:page/*` is owned and
 //! mounts the shared [`crate::pages::plugin::PluginView`] inside this `DetailsLayout`, so a
@@ -46,7 +47,7 @@ use crate::shell::use_shell;
 
 pub(crate) use backfill_create::RunBackfillForm;
 use backfills::{BACKFILLS_CSS, BackfillDagRunsModal, BackfillsTab};
-use code::CodeTab;
+pub(crate) use code::CodeTab;
 use details::DagDetailsTable;
 use header::{DagHeader, document_title};
 use overview::OverviewTab;
@@ -65,6 +66,7 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/calendar",
     "/dags/:dag_id/code",
     "/dags/:dag_id/details",
+    "/dags/:dag_id/runs",
     "/dags/:dag_id/tasks",
     "/dags/:dag_id/versions",
 ];
@@ -76,6 +78,9 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         }),
         Route::DagTasks { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Tasks }
+        }),
+        Route::DagRunsTab { dag_id } => Some(rsx! {
+            DagPage { dag_id: dag_id.clone(), tab: DagTab::Runs }
         }),
         Route::DagCalendar { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Calendar }
@@ -118,6 +123,7 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DagTab {
     Overview,
+    Runs,
     Tasks,
     Calendar,
     Backfills,
@@ -133,6 +139,7 @@ impl DagTab {
     pub(crate) fn path(self, dag_id: &str) -> String {
         match self {
             Self::Overview => format!("/dags/{dag_id}"),
+            Self::Runs => format!("/dags/{dag_id}/runs"),
             Self::Tasks => format!("/dags/{dag_id}/tasks"),
             Self::Calendar => format!("/dags/{dag_id}/calendar"),
             Self::Code => format!("/dags/{dag_id}/code"),
@@ -235,6 +242,12 @@ pub(crate) fn DagPage(
             {
                 match tab {
                     DagTab::Overview => rsx! { OverviewTab { dag_id: dag_id.clone() } },
+                    DagTab::Runs => rsx! {
+                        crate::pages::runs::DagRunsTable {
+                            dag_id: Some(dag_id.clone()),
+                            path: Some(DagTab::Runs.path(&dag_id)),
+                        }
+                    },
                     DagTab::Tasks => rsx! { TasksTab { dag_id: dag_id.clone() } },
                     DagTab::Calendar => rsx! { calendar::CalendarTab { dag_id: dag_id.clone() } },
                     DagTab::Code => rsx! { CodeTab { dag_id: dag_id.clone(), dag: dag.clone() } },
@@ -323,6 +336,7 @@ mod tests {
     #[test]
     fn every_owned_tab_has_its_route() {
         assert_eq!(DagTab::Overview.path("etl"), "/dags/etl");
+        assert_eq!(DagTab::Runs.path("etl"), "/dags/etl/runs");
         assert_eq!(DagTab::Tasks.path("etl"), "/dags/etl/tasks");
         assert_eq!(DagTab::Calendar.path("etl"), "/dags/etl/calendar");
         assert_eq!(DagTab::Code.path("etl"), "/dags/etl/code");
@@ -343,7 +357,11 @@ mod tests {
             "/dags/etl/plugin/review/deep"
         );
         // The unported sibling tabs keep falling back to React.
+        assert!(crate::route_ownership::owned("/dags/etl/runs"));
         assert!(!crate::route_ownership::owned("/dags/etl/events"));
+        // The reference opens the needs-review HITL modal on this deep link; until that modal is
+        // ported the URL stays on React.
+        assert!(!crate::route_ownership::owned("/dags/etl/required_actions"));
         assert!(!crate::route_ownership::owned("/dags/etl/plugins"));
         // The plugin tabs of the shells another unit owns keep falling back too.
         assert!(!crate::route_ownership::owned(
@@ -366,6 +384,7 @@ mod server_tests {
     async fn ssr_renders_the_dag_page_tabs_with_the_header_and_tab_strip() {
         for (path, marker) in [
             ("/dags/canary", r#"class="dag-overview""#),
+            ("/dags/canary/runs", r#"class="runs-page""#),
             ("/dags/canary/tasks", r#"class="dag-tasks""#),
             ("/dags/canary/calendar", "No data available"),
             ("/dags/canary/code", r#"class="dag-code""#),
@@ -439,6 +458,7 @@ mod server_tests {
             "/ui/api/detail/dag/canary/runs",
             "/ui/api/detail/dag/canary/task_instances",
             "/ui/api/detail/dag/canary/tasks",
+            "/ui/api/dag/canary/runs",
             "/ui/api/calendar/canary",
             "/ui/api/calendar/canary/deadlines",
             "/ui/api/dag_code/canary/versions",
@@ -453,6 +473,30 @@ mod server_tests {
             &Method::POST,
             "/ui/api/detail/dag/canary/runs"
         ));
+    }
+
+    #[tokio::test]
+    async fn the_dag_scoped_runs_read_reaches_its_permission_check() {
+        // The Runs tab's path-scoped read must reach the handler (401 without a token), never
+        // fail path extraction.
+        let response = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/ui/api/dag/canary/runs?query=limit%3D1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("server function");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = dioxus::server::axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("Wrong number of path arguments"),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
 
     #[tokio::test]

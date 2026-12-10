@@ -9,6 +9,7 @@
 //! interpolation behavior.
 
 use std::fmt;
+use std::rc::Rc;
 
 use icu_decimal::DecimalFormatter;
 use icu_plurals::PluralRules;
@@ -17,6 +18,7 @@ use crate::DEFAULT_LANGUAGE;
 use crate::bundles::Bundles;
 use crate::detect::{self, Direction};
 use crate::number;
+use crate::plugin::PluginResources;
 use crate::plural::{self, suffix};
 
 /// Maximum `$t()` nesting depth before the resolver stops expanding.
@@ -147,13 +149,15 @@ impl<'a> TranslateArgs<'a> {
 /// A translation catalogue bound to one language.
 ///
 /// The language is normalized the way i18next resolves a detected tag, and the
-/// always-English fallback chain mirrors `fallbackLng: "en"`.
+/// always-English fallback chain mirrors `fallbackLng: "en"`. A catalogue created with
+/// [`I18n::with_plugins`] additionally resolves the runtime bundles a plugin contributes.
 pub struct I18n {
     language: String,
     chain: Vec<String>,
     rules: Vec<PluralRules>,
     formatter: DecimalFormatter,
     bundles: &'static Bundles,
+    plugins: Option<Rc<PluginResources>>,
 }
 
 impl I18n {
@@ -161,6 +165,33 @@ impl I18n {
     /// unsupported language becomes `"en"`).
     pub fn new(language: &str) -> Self {
         Self::with_bundles(language, Bundles::embedded())
+    }
+
+    /// Creates a catalogue for an accepted plugin-contributed language.
+    ///
+    /// The caller validates `language` against `/static/i18n/languages.json` (see
+    /// [`detect::accepted_language`]); the code is kept as given so a plugin's `pt-PT` is not
+    /// collapsed to the built-in `pt`. Bundles in `plugins` win over the embedded ones for the
+    /// same `(language, namespace)` pair, and missing keys fall back to `en` like i18next.
+    pub fn with_plugins(language: &str, plugins: Rc<PluginResources>) -> Self {
+        Self::build(
+            canonical_language(language),
+            Bundles::embedded(),
+            Some(plugins),
+        )
+    }
+
+    /// Creates a catalogue for an accepted plugin-contributed language before its bundles load.
+    ///
+    /// The code is taken as given (like [`I18n::with_plugins`]); every key resolves through the
+    /// embedded bundle and the `en` fallback until the runtime bundles are attached.
+    pub fn with_language(language: &str) -> Self {
+        Self::build(canonical_language(language), Bundles::embedded(), None)
+    }
+
+    /// Whether runtime plugin bundles are attached, even when the fetches all failed.
+    pub fn has_plugin_bundles(&self) -> bool {
+        self.plugins.is_some()
     }
 
     fn with_bundles(language: &str, bundles: &'static Bundles) -> Self {
@@ -171,18 +202,22 @@ impl I18n {
             .find(|code| code.eq_ignore_ascii_case(&normalized))
             .unwrap_or(DEFAULT_LANGUAGE)
             .to_owned();
+        Self::build(language, bundles, None)
+    }
 
-        let mut chain = vec![language.clone()];
-        if language != DEFAULT_LANGUAGE {
-            chain.push(DEFAULT_LANGUAGE.to_owned());
-        }
-
+    fn build(
+        language: String,
+        bundles: &'static Bundles,
+        plugins: Option<Rc<PluginResources>>,
+    ) -> Self {
+        let chain = language_chain(&language);
         Self {
             rules: chain.iter().map(|code| plural::rules(code)).collect(),
             formatter: number::formatter(&language),
             language,
             chain,
             bundles,
+            plugins,
         }
     }
 
@@ -222,12 +257,7 @@ impl I18n {
         }
     }
 
-    fn resolve(
-        &self,
-        namespace: &str,
-        key: &str,
-        args: &TranslateArgs<'_>,
-    ) -> Option<&'static str> {
+    fn resolve(&self, namespace: &str, key: &str, args: &TranslateArgs<'_>) -> Option<&str> {
         let count = args.plural_count();
         let context = args.context_suffix();
 
@@ -235,13 +265,22 @@ impl I18n {
             let category = count.map(|count| plural::category(rules, count));
 
             for candidate in candidates(key, context, category, count) {
-                if let Some(text) = self.bundles.lookup(language, namespace, &candidate) {
+                if let Some(text) = self.lookup(language, namespace, &candidate) {
                     return Some(text);
                 }
             }
         }
 
         None
+    }
+
+    /// One key lookup: fetched plugin bundles win over the embedded ones for the same
+    /// `(language, namespace)` pair.
+    fn lookup<'a>(&'a self, language: &str, namespace: &str, key: &str) -> Option<&'a str> {
+        self.plugins
+            .as_deref()
+            .and_then(|plugins| plugins.lookup(language, namespace, key))
+            .or_else(|| self.bundles.lookup(language, namespace, key))
     }
 
     fn render(
@@ -292,6 +331,27 @@ impl fmt::Debug for I18n {
             .field("language", &self.language)
             .finish_non_exhaustive()
     }
+}
+
+/// The i18next fallback chain: the active language, then `en` when it differs.
+fn language_chain(language: &str) -> Vec<String> {
+    let mut chain = vec![language.to_owned()];
+    if language != DEFAULT_LANGUAGE {
+        chain.push(DEFAULT_LANGUAGE.to_owned());
+    }
+    chain
+}
+
+/// A built-in code keeps its canonical casing; a plugin-contributed code is kept as given because
+/// the shell validated it against `/static/i18n/languages.json` and normalizing would collapse
+/// `pt-PT` to the built-in `pt`.
+fn canonical_language(language: &str) -> String {
+    crate::SUPPORTED_LANGUAGES
+        .iter()
+        .map(|(code, _)| *code)
+        .find(|code| code.eq_ignore_ascii_case(language))
+        .unwrap_or(language)
+        .to_owned()
 }
 
 /// Splits a `namespace:key` prefix. A key containing `$t(` is left intact, like
@@ -535,6 +595,74 @@ mod tests {
         assert_eq!(i18n("ar").direction(), Direction::Rtl);
     }
 
+    #[test]
+    fn plugin_bundles_override_embedded_keys_and_fall_back_to_english() {
+        let mut plugins = PluginResources::new();
+        plugins.insert_json(
+            "xx",
+            "common",
+            r#"{"allOperators": "All operators (plugin)", "pluginOnly": "Plugin only"}"#,
+        );
+        let i18n = I18n::with_plugins("xx", Rc::new(plugins));
+
+        assert_eq!(i18n.language(), "xx");
+        assert_eq!(
+            i18n.t("common", "allOperators", &TranslateArgs::new()),
+            "All operators (plugin)"
+        );
+        assert_eq!(
+            i18n.t("common", "pluginOnly", &TranslateArgs::new()),
+            "Plugin only"
+        );
+        assert_eq!(
+            i18n.t("common", "modal.confirm", &TranslateArgs::new()),
+            "Confirm",
+            "keys the plugin omits fall back to embedded English"
+        );
+        assert_eq!(
+            i18n.t("common", "does.not.exist", &TranslateArgs::new()),
+            "does.not.exist"
+        );
+    }
+
+    #[test]
+    fn plugin_region_and_unknown_codes_stay_selected() {
+        let i18n = I18n::with_plugins("pt-PT", Rc::new(PluginResources::new()));
+        assert_eq!(i18n.language(), "pt-PT");
+        assert_eq!(
+            i18n.t("common", "modal.confirm", &TranslateArgs::new()),
+            "Confirm"
+        );
+
+        let i18n = I18n::with_plugins("cy", Rc::new(PluginResources::new()));
+        assert_eq!(i18n.language(), "cy");
+        assert_eq!(i18n.direction(), Direction::Ltr);
+        assert_eq!(
+            i18n.t("common", "allOperators", &TranslateArgs::new()),
+            "All Operators"
+        );
+    }
+
+    #[test]
+    fn plugin_bundles_can_override_a_built_in_language() {
+        let mut plugins = PluginResources::new();
+        plugins.insert_json(
+            "pt",
+            "common",
+            r#"{"allOperators": "Todos os operadores (plugin)"}"#,
+        );
+        let i18n = I18n::with_plugins("pt", Rc::new(plugins));
+
+        assert_eq!(i18n.language(), "pt");
+        assert_eq!(
+            i18n.t("common", "allOperators", &TranslateArgs::new()),
+            "Todos os operadores (plugin)"
+        );
+        assert_eq!(
+            i18n.t("common", "modal.confirm", &TranslateArgs::new()),
+            "Confirmar"
+        );
+    }
     #[test]
     fn recursive_nesting_stops_at_the_depth_limit() {
         let bundles = Box::leak(Box::new(test_bundles(&[(
