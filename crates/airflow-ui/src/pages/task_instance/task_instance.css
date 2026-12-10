@@ -550,3 +550,13 @@
   font-size: var(--chakra-font-sizes-md);
   line-height: 24px;
 }
+
+.ti-required-action .airflow-form-description p {
+  margin: 0;
+}
+
+/* TaskStateStore.tsx renders the key and the text value as Chakra `Text` (`p`); the block boxes
+ * reproduce the reference's blank lines and the reset drops the user-agent margin. */
+.ti-state-store-tab td p {
+  margin: 0;
+}

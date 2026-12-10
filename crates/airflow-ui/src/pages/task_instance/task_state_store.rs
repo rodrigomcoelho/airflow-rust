@@ -113,7 +113,7 @@ pub(crate) fn TaskInstanceStateStoreTab(
                 },
             };
             DataTableRow::new(key.clone(), vec![
-                rsx! { span { "{key}" } },
+                rsx! { p { "{key}" } },
                 rsx! { StoreValueCell { value: entry.value.clone() } },
                 rsx! { Time { datetime: Some(entry.updated_at.clone()), timezone: timezone.clone() } },
                 expires,
@@ -251,7 +251,7 @@ fn StoreValueCell(value: Value) -> Element {
         ResolvedValue::Json(json) => rsx! {
             pre { class: "ti-store-json", {serde_json::to_string_pretty(&json).unwrap_or_default()} }
         },
-        ResolvedValue::Text(text) => rsx! { span { "{text}" } },
+        ResolvedValue::Text(text) => rsx! { p { "{text}" } },
     }
 }
 

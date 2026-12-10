@@ -518,7 +518,10 @@
   font-size: 13px;
 }
 
-.asset-event__time { font-weight: var(--chakra-font-weights-bold); }
+.asset-event__time {
+  margin: 0;
+  font-weight: var(--chakra-font-weights-bold);
+}
 
 /* AssetEvent.tsx: the asset link row (`HStack` with the database icon). */
 .asset-event__asset {
@@ -570,6 +573,10 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--chakra-spacing-1);
+}
+
+.asset-event__run p {
+  margin: 0;
 }
 
 .asset-event__json-pre {

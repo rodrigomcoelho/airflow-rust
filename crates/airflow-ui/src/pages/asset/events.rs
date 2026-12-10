@@ -384,7 +384,7 @@ pub(crate) fn AssetEventCard(
         .collect::<serde_json::Map<String, serde_json::Value>>();
     rsx! {
         div { class: "asset-event",
-            div { class: "asset-event__time",
+            p { class: "asset-event__time",
                 Time { datetime: Some(row.timestamp.clone()), timezone: timezone.clone() }
             }
             if show_asset {
@@ -398,7 +398,7 @@ pub(crate) fn AssetEventCard(
                 }
             }
             div { class: "asset-event__source",
-                span { "{shell.t(\"dashboard\", \"source\")}: " }
+                div { "{shell.t(\"dashboard\", \"source\")}: " }
                 if let Some(source) = source {
                     "{source}"
                 } else {
@@ -414,7 +414,7 @@ pub(crate) fn AssetEventCard(
                                 String::new()
                             }
                         ),
-                        {row.source_dag_id.clone().unwrap_or_default()}
+                        div { "{row.source_dag_id.clone().unwrap_or_default()}" }
                     }
                 }
             }
@@ -472,7 +472,7 @@ fn RunGroup(runs: Vec<AssetEventDagRun>, prefix: String) -> Element {
         let run = &runs[0];
         return rsx! {
             div { class: "asset-event__run",
-                span { "{prefix} {shell.t(\"common\", \"dagRun_one\")}: " }
+                p { "{prefix} {shell.t(\"common\", \"dagRun_one\")}: " }
                 airflow_ui_kit::StateBadge {
                     state: run
                         .state

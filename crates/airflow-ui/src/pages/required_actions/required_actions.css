@@ -101,6 +101,10 @@ body {
   overflow: visible;
 }
 
+.required-actions-form .airflow-form-description p {
+  margin: 0;
+}
+
 .required-actions-response-footer {
   display: flex;
   align-items: center;

@@ -156,6 +156,13 @@ export async function capture(
       if (status === 404 && url.pathname === "/ui/dependencies") {
         return;
       }
+      // `@guanmingchiu/sqlparser-ts` (used by the Rendered Templates language detection) loads
+      // its WASM glue from `/static/wasm/`; the installed Airflow wheel's `ui/dist` does not ship
+      // that file, so the reference page itself gets a 404 on this known-missing asset. The Rust
+      // port does not use it.
+      if (status === 404 && url.pathname === "/static/wasm/sqlparser_rs_wasm.js") {
+        return;
+      }
       httpProblems.push({ status, path: url.pathname });
     });
 

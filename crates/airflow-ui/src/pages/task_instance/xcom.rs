@@ -512,9 +512,11 @@ fn XComValue(
     };
     rsx! {
         div { class: "ti-xcom-value", "data-testid": "xcom-value",
-            pre { class: "ti-xcom-value__text", "{formatted}" }
+            p { class: "ti-xcom-value__text", "{formatted}" }
             if !value.is_null() {
-                CopyButton { value: formatted }
+                // XComEntry.tsx wraps the clipboard trigger in `ClipboardRoot`; the extra box is
+                // what gives the value and the copy icon their separate text lines.
+                div { CopyButton { value: formatted } }
             }
         }
     }
