@@ -520,11 +520,43 @@
 
 .asset-event__time { font-weight: var(--chakra-font-weights-bold); }
 
+/* AssetEvent.tsx: the asset link row (`HStack` with the database icon). */
+.asset-event__asset {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.asset-event__asset .airflow-icon {
+  width: 1em;
+  height: 1em;
+}
+
+.asset-event__asset a {
+  overflow-wrap: anywhere;
+  color: var(--chakra-colors-fg-info);
+}
+
 .asset-event__source {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--chakra-spacing-2);
+}
+
+/* The asset page's card keeps the shared link recipe; the task-instance tab matches the
+ * reference's `chakra-link` colors and line box for the source and created-run links. */
+.ti-asset-events .asset-event__source a {
+  overflow-wrap: anywhere;
+  color: var(--chakra-colors-fg);
+}
+
+.ti-asset-events .asset-event__run a {
+  display: flex;
+  align-items: center;
+  min-height: 22px;
+  overflow-wrap: anywhere;
+  color: var(--chakra-colors-fg-info);
 }
 
 .asset-event__runs {

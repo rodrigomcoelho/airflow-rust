@@ -11,11 +11,14 @@
 
 use airflow_ui_api::{QueryKey, TableState};
 use airflow_ui_i18n::TranslateArgs;
+use airflow_ui_kit::filters::presets::{
+    delete_preset, has_preset_to_save, save_preset, toggle_default,
+};
 use airflow_ui_kit::filters::{FilterValue, FilterValues, apply_filter_values, read_filter_values};
 use airflow_ui_kit::{
-    ApiError, Button, ConfirmationModal, DataTable, DataTableColumn, DataTableRow, Dialog,
-    DialogSize, ErrorAlert, FilterBar, FilterConfig, FilterIcon, TableLabels, TableUrlState, Time,
-    ToastKind,
+    ApiError, Button, ButtonSize, ButtonVariant, ConfirmationModal, DataTable, DataTableColumn,
+    DataTableRow, Dialog, DialogSize, ErrorAlert, FilterBar, FilterConfig, FilterIcon, Palette,
+    PresetFilter, PresetFiltersMenu, TableLabels, TableUrlState, Time, ToastKind,
 };
 use dioxus::prelude::*;
 use serde_json::Value;
@@ -130,6 +133,75 @@ pub(crate) fn TaskInstanceXComTab(
         }
     });
 
+    // Preset filters: the reference menu is part of the filter bar. The store is in-memory until
+    // the storage owner (FND-19) wires localStorage.
+    // shortcut: session-only presets, wire them to localStorage with FND-19.
+    let mut presets = use_signal(Vec::<PresetFilter>::new);
+    let default_preset = use_signal(|| None::<String>);
+    let preset_current = url();
+    let filters_for_preset = filters.clone();
+    let save_preset_filter = move |preset: PresetFilter| {
+        let current = url.peek().clone();
+        let mut next = presets();
+        save_preset(&mut next, &preset.name, &current);
+        presets.set(next);
+    };
+    let apply_preset_filter = {
+        let path = path.clone();
+        let filters = filters_for_preset.clone();
+        move |preset: PresetFilter| {
+            let next_url = preset.params();
+            let next_table: TableState =
+                TableUrlState::new(fallback_page_limit).read(
+                    &next_url,
+                    &path,
+                    &airflow_ui_api::MemoryStorage::new(),
+                );
+            table.set(next_table);
+            values.set(read_filter_values(&filters, &next_url));
+            advanced.set(next_url.advanced_search(KEY_PATTERN).unwrap_or(false));
+            url.set(next_url.clone());
+            replace_url(&path, &next_url);
+        }
+    };
+    let remove_preset_filter = {
+        let mut presets = presets;
+        let mut default_preset = default_preset;
+        move |name: String| {
+            let mut next = presets();
+            let next_default = delete_preset(&mut next, default_preset.peek().as_deref(), &name);
+            presets.set(next);
+            default_preset.set(next_default);
+        }
+    };
+    let pin_preset_filter = {
+        let mut default_preset = default_preset;
+        let path = path.clone();
+        let filters = filters_for_preset.clone();
+        move |name: String| {
+            let next = toggle_default(default_preset.peek().as_deref(), &name);
+            default_preset.set(next.clone());
+            if let Some(preset) = next
+                .as_deref()
+                .and_then(|name| presets().into_iter().find(|preset| preset.name == name))
+                && !has_preset_to_save(&url.peek())
+            {
+                let next_url = preset.params();
+                let next_table: TableState =
+                    TableUrlState::new(fallback_page_limit).read(
+                        &next_url,
+                        &path,
+                        &airflow_ui_api::MemoryStorage::new(),
+                    );
+                table.set(next_table);
+                values.set(read_filter_values(&filters, &next_url));
+                advanced.set(next_url.advanced_search(KEY_PATTERN).unwrap_or(false));
+                url.set(next_url.clone());
+                replace_url(&path, &next_url);
+            }
+        }
+    };
+
     let data = entries_query
         .data
         .clone()
@@ -162,17 +234,18 @@ pub(crate) fn TaskInstanceXComTab(
                 },
                 rsx! {
                     div { class: "ti-row-actions",
-                        button {
-                            r#type: "button",
-                            class: "airflow-button airflow-button--ghost airflow-button--sm airflow-icon-button",
+                        Button {
+                            variant: ButtonVariant::Ghost,
+                            class: "airflow-icon-button",
                             aria_label: shell.t("browse", "xcom.edit.title"),
                             title: shell.t("browse", "xcom.edit.title"),
                             onclick: move |_| editor.set(Some(XComEditor::edit(&edit_entry))),
                             {edit_icon()}
                         }
-                        button {
-                            r#type: "button",
-                            class: "airflow-button airflow-button--ghost airflow-button--sm airflow-icon-button ti-row-actions__danger",
+                        Button {
+                            variant: ButtonVariant::Ghost,
+                            palette: Palette::Danger,
+                            class: "airflow-icon-button",
                             aria_label: shell.t("browse", "xcom.delete.title"),
                             title: shell.t("browse", "xcom.delete.title"),
                             onclick: move |_| deleting.set(Some(delete_entry.clone())),
@@ -223,23 +296,36 @@ pub(crate) fn TaskInstanceXComTab(
                         on_advanced_search_change: move |(_, enabled)| change_advanced.call(enabled),
                         on_filters_change: move |next| change_filters.call(next),
                         labels: airflow_ui_kit::FilterBarLabels::default(),
+                        preset_filters: rsx! {
+                            PresetFiltersMenu {
+                                presets: presets(),
+                                default_preset: default_preset(),
+                                current: preset_current.clone(),
+                                on_save: save_preset_filter,
+                                on_apply: apply_preset_filter,
+                                on_delete: remove_preset_filter,
+                                on_toggle_default: pin_preset_filter,
+                            }
+                        },
                     }
                 },
                 presentation_actions: rsx! {
                     if !is_loading && total > 0 {
                         div { class: "airflow-button-group",
-                            button {
-                                r#type: "button",
-                                class: if expanded() { "airflow-button airflow-button--solid airflow-button--sm airflow-icon-button" } else { "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button" },
+                            Button {
+                                size: ButtonSize::Sm,
+                                variant: if expanded() { ButtonVariant::Solid } else { ButtonVariant::Outline },
+                                class: "airflow-icon-button",
                                 "data-testid": "expand-all-button",
                                 aria_label: shell.t("common", "expandAllExtra"),
                                 title: shell.t("common", "expandAllExtra"),
                                 onclick: move |_| expanded.set(true),
                                 {expand_icon()}
                             }
-                            button {
-                                r#type: "button",
-                                class: if !expanded() { "airflow-button airflow-button--solid airflow-button--sm airflow-icon-button" } else { "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button" },
+                            Button {
+                                size: ButtonSize::Sm,
+                                variant: if expanded() { ButtonVariant::Outline } else { ButtonVariant::Solid },
+                                class: "airflow-icon-button",
                                 "data-testid": "collapse-all-button",
                                 aria_label: shell.t("common", "collapseAllExtra"),
                                 title: shell.t("common", "collapseAllExtra"),
@@ -721,11 +807,26 @@ fn trash_icon() -> Element {
 }
 
 fn expand_icon() -> Element {
-    icon("M8 3H3v5h2V5h3V3zm8 0h5v5h-2V5h-3V3zM3 16h2v3h3v2H3v-5zm16 0h2v5h-5v-2h3v-3z")
+    fill_icon("M4 20h16v2H4zM4 2h16v2H4zm9 7h3l-4-4-4 4h3v6H8l4 4 4-4h-3z")
 }
 
 fn compress_icon() -> Element {
-    icon("M8 3v5H3V6h3V3h2zm8 0h2v3h3v2h-5V3zM3 18h5v3H6v-1H3v-2zm16 0h2v2h-3v1h-2v-3h3z")
+    fill_icon("M8 19h3v3h2v-3h3l-4-4zm8-15h-3V1h-2v3H8l4 4zM4 9v2h16V9zM4 12h16v2H4z")
+}
+
+fn fill_icon(path: &str) -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            width: "14",
+            height: "14",
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            "aria-hidden": "true",
+            "focusable": "false",
+            path { d: "{path}" }
+        }
+    }
 }
 
 fn icon(path: &str) -> Element {

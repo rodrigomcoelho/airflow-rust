@@ -685,6 +685,4 @@ mod tests {
         let error = XcomFilters::parse("map_index=nope").unwrap_err();
         assert_eq!(error.status(), 422);
     }
-
-
 }

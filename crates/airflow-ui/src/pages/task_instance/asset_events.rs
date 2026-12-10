@@ -157,7 +157,11 @@ pub(crate) fn TaskInstanceAssetEventsTab(
         .iter()
         .map(|event| {
             DataTableRow::new(event.id.to_string(), Vec::new()).with_card(rsx! {
-                AssetEventCard { row: event.clone(), timezone: timezone.clone() }
+                AssetEventCard {
+                    row: event.clone(),
+                    timezone: timezone.clone(),
+                    show_asset: true,
+                }
             })
         })
         .collect();

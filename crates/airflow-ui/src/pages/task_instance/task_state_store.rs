@@ -119,17 +119,18 @@ pub(crate) fn TaskInstanceStateStoreTab(
                 expires,
                 rsx! {
                     div { class: "ti-row-actions",
-                        button {
-                            r#type: "button",
-                            class: "airflow-button airflow-button--ghost airflow-button--sm airflow-icon-button",
+                        Button {
+                            variant: ButtonVariant::Ghost,
+                            class: "airflow-icon-button",
                             aria_label: shell.t("dag", "taskStateStore.edit"),
                             title: shell.t("dag", "taskStateStore.edit"),
                             onclick: move |_| editor.set(Some(TaskStateStoreEditor::edit(&edit_entry))),
                             {edit_icon()}
                         }
-                        button {
-                            r#type: "button",
-                            class: "airflow-button airflow-button--ghost airflow-button--sm airflow-icon-button ti-row-actions__danger",
+                        Button {
+                            variant: ButtonVariant::Ghost,
+                            palette: Palette::Danger,
+                            class: "airflow-icon-button",
                             aria_label: shell.t("dag", "taskStateStore.delete"),
                             title: shell.t("dag", "taskStateStore.delete"),
                             onclick: move |_| deleting.set(Some(delete_entry.clone())),

@@ -151,6 +151,7 @@ pub fn TaskLogHeader(props: TaskLogHeaderProps) -> Element {
                         selected: cleared_sources,
                         on_change: move |selected| on_filters_change.call(apply_sources(&source_filter, selected)),
                         fullscreen: props.fullscreen,
+                        placeholder: true,
                     }
                 }
                 LogSearchInput {
@@ -178,13 +179,14 @@ pub fn TaskLogHeader(props: TaskLogHeaderProps) -> Element {
                         IconButton {
                             label: labels.fullscreen.clone(),
                             onclick: move |_| props.on_toggle_fullscreen.call(()),
-                            {icons::fullscreen(16)}
+                            {icons::expand(16)}
                         }
                     }
                     IconButton {
                         label: labels.copy.clone(),
+                        class: "airflow-logs__copy",
                         onclick: move |_| props.on_copy.call(()),
-                        {icons::copy(16)}
+                        {icons::clipboard(20)}
                     }
                     IconButton {
                         label: labels.download.clone(),

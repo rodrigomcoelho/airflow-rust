@@ -205,6 +205,41 @@ pub async fn task_instance_try(
         .map_err(ApiError::Internal)
 }
 
+/// `GET …/taskInstances/{task_id}/logs/{try_number}` (`routes/public/log.py:60`), the RT-14 read.
+///
+/// The native reader serves finished local logs; for a pending state it reads the file the worker
+/// is still writing, so the page's poll sees the new lines. A missing/rotated/custom file keeps the
+/// reader's status; the reference's remote and worker-served logs are not native (ADR-073).
+pub async fn task_instance_logs(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    try_number: i32,
+    map_index: i32,
+) -> Result<String, ApiError> {
+    airflow_dags::logs::read(
+        dag_id,
+        run_id,
+        task_id,
+        &try_number.to_string(),
+        map_index,
+        false,
+    )
+    .await
+    .map(|answer| answer.body)
+    .map_err(|(status, body)| {
+        let message = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|value| value.get("detail").cloned())
+            .map(|detail| match detail {
+                serde_json::Value::String(message) => message,
+                other => other.to_string(),
+            })
+            .unwrap_or_else(|| body.clone());
+        ApiError::Response { status, message }
+    })
+}
+
 /// `GET …/taskInstances/{task_id}/dependencies` (`routes/public/task_instances.py`, the blocking
 /// dependencies of a scheduled try).
 pub async fn task_instance_dependencies(

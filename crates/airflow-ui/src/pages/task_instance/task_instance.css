@@ -402,7 +402,7 @@
 .ti-xcom-value {
   display: flex;
   align-items: center;
-  gap: var(--chakra-spacing-1);
+  gap: var(--chakra-spacing-2);
 }
 
 .ti-xcom-value__text {
@@ -419,9 +419,27 @@
   font-size: var(--chakra-font-sizes-sm);
 }
 
-/* RenderedTemplates.tsx: the syntax-highlighted value replaces Monaco (FND-14). */
+/* RenderedTemplates.tsx: the syntax-highlighted value replaces Monaco (FND-14). The wrapper Box
+ * and the Prism `pre` contribute the reference row height, so match their box metrics; the code
+ * surface itself is masked in the parity route. */
+.ti-rendered__cell {
+  padding: var(--chakra-spacing-2);
+}
+
 .ti-rendered__cell .airflow-code {
   border: 0;
+  border-radius: var(--chakra-radii-md);
+}
+
+.ti-rendered__cell .airflow-code__pre {
+  margin: 7px 0;
+  padding: 14px;
+}
+
+/* The reference table distributes the free space with the Prism block; pin the short key
+ * column to its measured width so the masked code column cannot shift it. */
+.ti-rendered td:first-child {
+  width: 168px;
 }
 
 /* XComModal/TaskStateStoreModal: the two-field dialog body. */
@@ -484,10 +502,21 @@
   width: auto;
 }
 
-/* TaskInstance/AssetEvents.tsx: `Box maxWidth="500px" mb={4}` around the SearchBar. */
+/* TaskInstance/AssetEvents.tsx: `Box maxWidth="500px" mb={4}` around the SearchBar. The shared
+ * AssetEvents `Box p=4 py=2` already supplies the 8 px top padding, so the asset page's extra
+ * tab padding is dropped here. */
 .ti-asset-events__search {
   max-width: 500px;
   margin-bottom: var(--chakra-spacing-4);
+}
+
+.ti-asset-events .asset-events-tab {
+  padding-block-start: 0;
+}
+
+/* The reference SearchBar is a Chakra `sm` InputGroup (36 px); the kit is 32 px. */
+.ti-asset-events .airflow-search-bar {
+  height: var(--chakra-sizes-9);
 }
 
 /* StoreValueCell.tsx inside the store table. */
@@ -504,4 +533,20 @@
 
 .ti-required-action .required-actions-response {
   margin-top: var(--chakra-spacing-4);
+}
+
+/* The reference HITL form renders its section as `Heading size="lg"` and the body as markdown
+ * text; the kit's helper-text recipe is smaller and muted. */
+.ti-required-action .airflow-form-section-title {
+  display: flex;
+  align-items: center;
+  font-size: var(--chakra-font-sizes-lg);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 28px;
+}
+
+.ti-required-action .airflow-form-description {
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 24px;
 }

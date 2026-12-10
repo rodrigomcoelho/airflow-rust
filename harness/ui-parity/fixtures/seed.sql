@@ -375,7 +375,7 @@ insert into task_state_store (id, dag_run_id, task_id, region_index, region_id, 
                               value, updated_at, expires_at) values
     (990001, 910001, 'transform_a', -1, '00000000-0000-0000-0000-000000000000',
      'analysis_cache', 'ui_parity_healthy', 'scheduled__2026-01-15T06:00:00+00:00',
-     '{"records": 3, "source": "orders"}', '2026-01-15 06:00:15+00', '2026-01-22 06:00:15+00'),
+     '"cached: 3"', '2026-01-15 06:00:15+00', '2026-01-22 06:00:15+00'),
     (990002, 910001, 'transform_a', -1, '00000000-0000-0000-0000-000000000000',
      'last_offset', 'ui_parity_healthy', 'scheduled__2026-01-15T06:00:00+00:00',
      '"42"', '2026-01-15 06:00:18+00', null);

@@ -347,9 +347,14 @@ fn chevron_down() -> Element {
     }
 }
 
-/// `components/Assets/AssetEvent.tsx` with the parent asset known: no asset link block.
+/// `components/Assets/AssetEvent.tsx`: the shared event card. The asset link block is only shown
+/// when the page does not scope the list to one asset (`assetId` undefined upstream).
 #[component]
-pub(crate) fn AssetEventCard(row: AssetEventRow, timezone: String) -> Element {
+pub(crate) fn AssetEventCard(
+    row: AssetEventRow,
+    timezone: String,
+    #[props(default)] show_asset: bool,
+) -> Element {
     let shell = use_shell();
     let extra = row
         .extra
@@ -381,6 +386,16 @@ pub(crate) fn AssetEventCard(row: AssetEventRow, timezone: String) -> Element {
         div { class: "asset-event",
             div { class: "asset-event__time",
                 Time { datetime: Some(row.timestamp.clone()), timezone: timezone.clone() }
+            }
+            if show_asset {
+                div { class: "asset-event__asset",
+                    {database_icon()}
+                    a {
+                        href: format!("/assets/{}", row.asset_id),
+                        title: row.uri.clone().unwrap_or_default(),
+                        {row.name.clone().unwrap_or_default()}
+                    }
+                }
             }
             div { class: "asset-event__source",
                 span { "{shell.t(\"dashboard\", \"source\")}: " }
