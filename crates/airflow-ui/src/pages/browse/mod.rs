@@ -9,7 +9,8 @@
 //! reference, so bookmarks, presets and shared links keep working.
 
 mod deadlines;
-mod events;
+// Detail shells mount the scoped table (`EventsTable`) from here.
+pub(crate) mod events;
 mod query;
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -205,6 +206,15 @@ fn browser_storage() -> impl LocalStorage {
     }
 
     BrowserStorage
+}
+
+#[cfg(test)]
+mod tests {
+    /// Detail shells import the scoped table from this module.
+    #[test]
+    fn the_scoped_events_table_is_exported() {
+        let _ = super::events::EventsTable;
+    }
 }
 
 #[cfg(all(test, feature = "server"))]

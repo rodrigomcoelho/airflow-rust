@@ -61,8 +61,29 @@ const PAGE_NAME: &str = "/required_actions";
 /// The page.
 #[component]
 pub(crate) fn RequiredActionsPage() -> Element {
+    rsx! { RequiredActionsTable { enable_review_drawer: true } }
+}
+
+/// The HITL list, mounted by the page and by the detail shells' Required Actions tab.
+///
+/// The scope props mirror the reference's route params: a present id hides its column and filter
+/// and narrows the read, and `path` keeps the table state on the tab's own URL.
+#[component]
+pub(crate) fn RequiredActionsTable(
+    #[props(default)] dag_id: Option<String>,
+    #[props(default)] run_id: Option<String>,
+    #[props(default)] task_id: Option<String>,
+    #[props(default)] path: Option<String>,
+    /// Extra column ids to hide on top of the scoped ones.
+    #[props(default)] hidden_columns: Vec<String>,
+    /// Extra filter keys to omit on top of the scoped ones.
+    #[props(default)] hidden_filters: Vec<QueryKey>,
+    /// `enableHITLReviewDrawer`: only the standalone page opens the review drawer.
+    #[props(default)] enable_review_drawer: bool,
+) -> Element {
     let shell = use_shell();
     let config = use_config()?;
+    let page = path.unwrap_or_else(|| PAGE_NAME.to_string());
     let page_size = config
         .data
         .as_ref()
@@ -78,16 +99,45 @@ pub(crate) fn RequiredActionsPage() -> Element {
         shell.t("common", "browse.requiredActions")
     );
 
-    let filters = filter_configs(|namespace, key| shell.t(namespace, key));
+    let mut hidden = hidden_filters;
+    for (present, key) in [
+        (dag_id.is_some(), QueryKey::DagDisplayNamePattern),
+        (task_id.is_some(), QueryKey::TaskIdPattern),
+    ] {
+        if present {
+            hidden.push(key);
+        }
+    }
+    let filters = filter_configs(|namespace, key| shell.t(namespace, key))
+        .into_iter()
+        .filter(|config| !hidden.contains(&config.key))
+        .collect::<Vec<_>>();
+    let mut hidden_columns = hidden_columns;
+    for (id, present) in [
+        ("task_instance_dag_id", dag_id.is_some()),
+        ("run_id", run_id.is_some()),
+        ("run_after", run_id.is_some()),
+        ("task_display_name", task_id.is_some()),
+    ] {
+        if present {
+            hidden_columns.push(id.to_string());
+        }
+    }
     let initial_url = use_hook(current_query);
-    let mut table = use_signal(|| list_url_state(&initial_url, page_size, PAGE_NAME));
+    let mut table = use_signal(|| list_url_state(&initial_url, page_size, &page));
     let mut values = use_signal(|| read_filter_values(&filters, &initial_url));
     let mut advanced = use_signal(|| read_advanced(&initial_url));
     let mut url = use_signal(|| initial_url.clone());
     let mut selected = use_signal(|| Option::<HitlDetail>::None);
 
-    let pairs = api_pairs(&table(), &values(), &advanced());
-    let key = CacheKey::new(HITL_DETAIL_LIST).params(pairs.clone());
+    let pairs = api_pairs(&table(), &values(), &advanced(), task_id.as_deref());
+    let mut key = CacheKey::new(HITL_DETAIL_LIST).params(pairs.clone());
+    if let Some(dag_id) = dag_id.as_deref() {
+        key = key.param("dag_id", dag_id);
+    }
+    if let Some(run_id) = run_id.as_deref() {
+        key = key.param("dag_run_id", run_id);
+    }
     let query_string = api_query(&pairs);
     // `useAutoRefresh` + the reference predicate: poll only while a parked row is unanswered.
     let auto_refresh = use_auto_refresh()?;
@@ -102,14 +152,26 @@ pub(crate) fn RequiredActionsPage() -> Element {
             pending.then_some(base)
         })
     });
+    let scope_dag = dag_id.clone();
+    let scope_run = scoped_run_id(dag_id.as_deref(), run_id.as_deref()).map(str::to_string);
     let required_actions = use_query(
         key,
         move || {
             let query = query_string.clone();
+            let dag_id = scope_dag.clone();
+            let run_id = scope_run.clone();
             async move {
-                server_fns::required_actions(Some(query))
-                    .await
-                    .map_err(QueryError::from_server_fn)
+                match (dag_id, run_id) {
+                    // A detail route reads the Dag/run path like the reference's client.
+                    (Some(dag_id), Some(run_id)) => {
+                        server_fns::required_actions_scoped(dag_id, run_id, Some(query))
+                            .await
+                            .map_err(QueryError::from_server_fn)
+                    }
+                    _ => server_fns::required_actions(Some(query))
+                        .await
+                        .map_err(QueryError::from_server_fn),
+                }
             }
         },
         QueryOptions {
@@ -118,20 +180,23 @@ pub(crate) fn RequiredActionsPage() -> Element {
         },
     )?;
 
+    let page_for_table = page.clone();
     let change_table = use_callback(move |next: TableState| {
         table.set(next.clone());
         let mut next_url = url.peek().clone();
-        write_table(&mut next_url, &next, page_size, PAGE_NAME);
+        write_table(&mut next_url, &next, page_size, &page_for_table);
         url.set(next_url.clone());
-        replace_url(PAGE_NAME, &next_url);
+        replace_url(&page_for_table, &next_url);
     });
 
     let filters_for_change = filters.clone();
+    let page_for_filters = page.clone();
     let mut filter_generation = use_signal(|| 0u64);
     let change_filters = use_callback(move |next_values: FilterValues| {
         let next_generation = *filter_generation.peek() + 1;
         filter_generation.set(next_generation);
         let configs = filters_for_change.clone();
+        let page = page_for_filters.clone();
         // `useFiltersHandler` debounces filter changes by 100 ms.
         spawn(async move {
             if !next_values.is_empty() {
@@ -144,15 +209,16 @@ pub(crate) fn RequiredActionsPage() -> Element {
             next_table.page_index = 0;
             let mut next_url = url.peek().clone();
             apply_filter_values(&mut next_url, &configs, &next_values);
-            write_table(&mut next_url, &next_table, page_size, PAGE_NAME);
+            write_table(&mut next_url, &next_table, page_size, &page);
             table.set(next_table);
             values.set(next_values);
             url.set(next_url.clone());
-            push_url(PAGE_NAME, &next_url);
+            push_url(&page, &next_url);
         });
     });
 
     let mut advanced_for_change = advanced;
+    let page_for_advanced = page.clone();
     let change_advanced = use_callback(move |(key, enabled): (QueryKey, bool)| {
         let mut next = advanced_for_change();
         match next.iter_mut().find(|(candidate, _)| *candidate == key) {
@@ -163,16 +229,17 @@ pub(crate) fn RequiredActionsPage() -> Element {
         let mut next_url = url.peek().clone();
         next_url.set_advanced_search(key.as_str(), enabled);
         url.set(next_url.clone());
-        push_url(PAGE_NAME, &next_url);
+        push_url(&page_for_advanced, &next_url);
     });
 
     let filters_for_preset = filters.clone();
+    let page_for_preset = page.clone();
     let apply_filter_preset = use_callback(move |params: QueryParams| {
-        table.set(list_url_state(&params, page_size, PAGE_NAME));
+        table.set(list_url_state(&params, page_size, &page_for_preset));
         values.set(read_filter_values(&filters_for_preset, &params));
         advanced.set(read_advanced(&params));
         url.set(params.clone());
-        push_url(PAGE_NAME, &params);
+        push_url(&page_for_preset, &params);
     });
 
     let is_loading = required_actions.is_loading();
@@ -194,15 +261,14 @@ pub(crate) fn RequiredActionsPage() -> Element {
             let mut selected_for_row = selected;
             let open_detail = detail.clone();
             let label = shell.t("hitl", "review.openReviewDrawer");
-            DataTableRow::new(
-                ti.id.clone(),
-                vec![
-                    rsx! {
-                        div { class: "required-actions-state-cell",
-                            StateBadge {
-                                state: ti.state.as_deref().and_then(TaskState::from_api),
-                                {hitl_state(|namespace, key| shell.t(namespace, key), &detail)}
-                            }
+            let cells = vec![
+                rsx! {
+                    div { class: "required-actions-state-cell",
+                        StateBadge {
+                            state: ti.state.as_deref().and_then(TaskState::from_api),
+                            {hitl_state(|namespace, key| shell.t(namespace, key), &detail)}
+                        }
+                        if enable_review_drawer {
                             button {
                                 r#type: "button",
                                 class: "airflow-button airflow-button--ghost airflow-button--sm airflow-icon-button",
@@ -212,18 +278,22 @@ pub(crate) fn RequiredActionsPage() -> Element {
                                 {panel_right_open()}
                             }
                         }
-                    },
-                    rsx! { a { class: "required-actions-strong-link", href: task_href.clone(), TruncatedText { text: detail.subject.clone() } } },
-                    rsx! { a { href: dag_href, TruncatedText { text: ti.dag_display_name.clone() } } },
-                    rsx! { a { href: run_href, TruncatedText { text: ti.dag_run_id.clone() } } },
-                    rsx! { Time { datetime: ti.run_after.clone(), timezone: timezone.clone() } },
-                    rsx! { a { class: "required-actions-strong-link", href: task_href, TruncatedText { text: ti.task_display_name.clone() } } },
-                    rsx! { TruncatedText { text: ti.rendered_map_index.clone().unwrap_or_default() } },
-                    rsx! { TruncatedText { text: ti.operator.clone().unwrap_or_default() } },
-                    rsx! { Time { datetime: detail.created_at.clone(), timezone: timezone.clone() } },
-                    rsx! { TruncatedText { text: detail.responded_by_user.as_ref().map(|user| user.name.clone()).unwrap_or_default() } },
-                    rsx! { Time { datetime: detail.responded_at.clone(), timezone: timezone.clone() } },
-                ],
+                    }
+                },
+                rsx! { a { class: "required-actions-strong-link", href: task_href.clone(), TruncatedText { text: detail.subject.clone() } } },
+                rsx! { a { href: dag_href, TruncatedText { text: ti.dag_display_name.clone() } } },
+                rsx! { a { href: run_href, TruncatedText { text: ti.dag_run_id.clone() } } },
+                rsx! { Time { datetime: ti.run_after.clone(), timezone: timezone.clone() } },
+                rsx! { a { class: "required-actions-strong-link", href: task_href, TruncatedText { text: ti.task_display_name.clone() } } },
+                rsx! { TruncatedText { text: ti.rendered_map_index.clone().unwrap_or_default() } },
+                rsx! { TruncatedText { text: ti.operator.clone().unwrap_or_default() } },
+                rsx! { Time { datetime: detail.created_at.clone(), timezone: timezone.clone() } },
+                rsx! { TruncatedText { text: detail.responded_by_user.as_ref().map(|user| user.name.clone()).unwrap_or_default() } },
+                rsx! { Time { datetime: detail.responded_at.clone(), timezone: timezone.clone() } },
+            ];
+            DataTableRow::new(
+                ti.id.clone(),
+                visible_cells(cells, &hidden_columns, &REQUIRED_ACTION_COLUMNS),
             )
         })
         .collect();
@@ -252,11 +322,14 @@ pub(crate) fn RequiredActionsPage() -> Element {
     let on_close = EventHandler::new(move |()| selected.set(None));
 
     rsx! {
-        Title { "{title}" }
+        // Nested tabs inherit their parent page's title, like `useDocumentTitle` upstream.
+        if dag_id.is_none() {
+            Title { "{title}" }
+        }
         style { dangerous_inner_html: REQUIRED_ACTIONS_CSS }
         div { class: "required-actions-page",
             DataTable {
-                columns: columns(shell),
+                columns: columns(shell, &hidden_columns),
                 rows,
                 model_name: model,
                 model_name_for_count: Some(model_for_count),
@@ -272,7 +345,7 @@ pub(crate) fn RequiredActionsPage() -> Element {
                         configs: filters.clone(),
                         initial_values: values(),
                         current: url(),
-                        path: PAGE_NAME.to_string(),
+                        path: page.clone(),
                         advanced_search: advanced(),
                         on_advanced_search_change: move |(key, enabled)| change_advanced.call((key, enabled)),
                         on_filters_change: move |values| change_filters.call(values),
@@ -282,7 +355,7 @@ pub(crate) fn RequiredActionsPage() -> Element {
                 labels: TableLabels::default(),
             }
         }
-        if let Some(detail) = selected() {
+        if let Some(detail) = selected().filter(|_| enable_review_drawer) {
             {
                 let preloaded = preloaded_options(&preload, &detail.options);
                 rsx! {
@@ -361,7 +434,37 @@ fn SummaryRow(label: String, value: Element) -> Element {
     }
 }
 
-fn columns(shell: ShellContext) -> Vec<DataTableColumn> {
+/// The API's `~` sentinel: a Dag-scoped route has no run, so it reads every run of the Dag.
+fn scoped_run_id<'a>(dag_id: Option<&'a str>, run_id: Option<&'a str>) -> Option<&'a str> {
+    run_id.filter(|run| !run.is_empty()).or(dag_id.map(|_| "~"))
+}
+
+/// The column order both the header and the rows use.
+const REQUIRED_ACTION_COLUMNS: [&str; 11] = [
+    "task_instance_state",
+    "subject",
+    "task_instance_dag_id",
+    "run_id",
+    "run_after",
+    "task_display_name",
+    "rendered_map_index",
+    "task_instance_operator",
+    "created_at",
+    "responded_by_user_name",
+    "responded_at",
+];
+
+/// Drops the cells of hidden columns so the row stays aligned with `columns()`.
+fn visible_cells(cells: Vec<Element>, hidden: &[String], order: &[&str]) -> Vec<Element> {
+    cells
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| !hidden.iter().any(|id| id == order[*index]))
+        .map(|(_, cell)| cell)
+        .collect()
+}
+
+fn columns(shell: ShellContext, hidden: &[String]) -> Vec<DataTableColumn> {
     // Order from `taskInstanceColumns` (`HITLTaskInstances.tsx:104-238`); the team column is
     // omitted because multi-team deployments keep the React page.
     vec![
@@ -380,6 +483,9 @@ fn columns(shell: ShellContext) -> Vec<DataTableColumn> {
         ),
         DataTableColumn::text("responded_at", shell.t("hitl", "response.received")),
     ]
+    .into_iter()
+    .filter(|column| !hidden.contains(&column.id))
+    .collect()
 }
 
 /// The page filters in `HITLFilters.tsx:31-54` order: the two Dag/Task searches (global page only)
@@ -435,6 +541,7 @@ fn api_pairs(
     table: &TableState,
     values: &FilterValues,
     advanced: &[(QueryKey, bool)],
+    task_id: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut pairs = vec![
         ("limit".to_string(), table.page_size.to_string()),
@@ -446,6 +553,10 @@ fn api_pairs(
     // `orderBy: sort ? [`${sort.desc ? "-" : ""}${sort.id}`] : []`; no term leaves the API default.
     if let Some(Sort { id, desc }) = table.sorting.first() {
         pairs.push(("order_by".to_string(), format!("{}{id}", if *desc { "-" } else { "" })));
+    }
+    // The hitl read scopes Dag/run by path; only the task id is an exact query filter.
+    if let Some(task_id) = task_id.filter(|value| !value.is_empty()) {
+        pairs.push(("task_id".to_string(), task_id.to_string()));
     }
     let advanced_for = |key: QueryKey| {
         advanced
@@ -723,7 +834,7 @@ mod tests {
             (QueryKey::DagDisplayNamePattern, true),
             (QueryKey::TaskIdPattern, false),
         ];
-        let pairs = api_pairs(&state(), &values, &advanced);
+        let pairs = api_pairs(&state(), &values, &advanced, None);
         assert!(pairs.contains(&("limit".into(), "25".into())));
         assert!(pairs.contains(&("offset".into(), "25".into())));
         assert!(pairs.contains(&("order_by".into(), "-subject".into())));
@@ -740,11 +851,59 @@ mod tests {
         assert!(pairs.contains(&("task_id_prefix_pattern".into(), "consume".into())));
     }
 
+    #[component]
+    fn Fixture(children: Element) -> Element {
+        let _ = crate::shell::provide_shell_with(
+            crate::shell::preferences::Bootstrap::default(),
+            crate::shell::model::ShellData::default(),
+        );
+        rsx! { {children} }
+    }
+
+    #[component]
+    fn ColumnsProbe(hidden: Vec<String>) -> Element {
+        let shell = use_shell();
+        let ids = columns(shell, &hidden)
+            .iter()
+            .map(|column| column.id.clone())
+            .collect::<Vec<_>>()
+            .join(",");
+        rsx! { "{ids}" }
+    }
+
+    #[test]
+    fn a_scoped_table_sends_the_route_ids_and_hides_their_columns() {
+        assert_eq!(scoped_run_id(Some("dag"), None), Some("~"));
+        assert_eq!(scoped_run_id(Some("dag"), Some("run")), Some("run"));
+        assert_eq!(scoped_run_id(None, None), None);
+        let pairs = api_pairs(&state(), &FilterValues::new(), &[], Some("task"));
+        assert!(pairs.contains(&("task_id".into(), "task".into())));
+        assert!(!pairs.iter().any(|(key, _)| key == "dag_id"));
+        assert!(!pairs.iter().any(|(key, _)| key == "dag_run_id"));
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture {
+                ColumnsProbe {
+                    hidden: vec![
+                        "task_instance_dag_id".into(),
+                        "run_id".into(),
+                        "run_after".into(),
+                        "task_display_name".into(),
+                    ],
+                }
+            }
+        });
+        assert_eq!(
+            html,
+            "task_instance_state,subject,rendered_map_index,task_instance_operator,\
+             created_at,responded_by_user_name,responded_at"
+        );
+    }
+
     #[test]
     fn the_default_query_has_no_sort_term() {
         let mut table = state();
         table.sorting.clear();
-        assert_eq!(api_pairs(&table, &FilterValues::new(), &[]).len(), 2);
+        assert_eq!(api_pairs(&table, &FilterValues::new(), &[], None).len(), 2);
     }
 
     #[test]
@@ -753,7 +912,7 @@ mod tests {
             QueryKey::ResponseReceived,
             FilterValue::text("true"),
         )]);
-        let pairs = api_pairs(&state(), &values, &[]);
+        let pairs = api_pairs(&state(), &values, &[], None);
         assert!(pairs.contains(&("response_received".into(), "true".into())));
         assert!(!pairs.iter().any(|(key, _)| key == "state"));
     }
@@ -904,6 +1063,10 @@ mod server_tests {
     #[test]
     fn the_required_action_endpoints_are_registered() {
         assert!(is_server_fn(&Method::GET, "/ui/api/required_actions"));
+        assert!(is_server_fn(
+            &Method::GET,
+            "/ui/api/required_actions/dag/run"
+        ));
         assert!(is_server_fn(
             &Method::POST,
             "/ui/api/required_actions/respond"
