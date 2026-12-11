@@ -1,13 +1,13 @@
-//! RT-13/RT-15/RT-16/RT-17/RT-18: the task-instance page family.
+//! RT-13/RT-15/RT-16/RT-17/RT-18/RT-19: the task-instance page family.
 //!
 //! Ports `pages/TaskInstance/*` (Apache Airflow 3.4.0): the `DetailsLayout` shell with the
 //! task-instance header card and the tab strip (RT-13), the Details tab (RT-15), XCom (RT-16),
 //! Task State Store (RT-17), and Rendered Templates, Asset Events and Required Actions (RT-18).
 //!
-//! The mapped-instance tabs of the family (including `events`, `code` and `task_instances` under
-//! `/mapped/:map_index`) keep the React SPA: ownership names only the exact shapes below, so an
-//! unported tab still falls back on a full page load. The tab strip uses native anchors for the
-//! same reason, exactly like the Dag shell.
+//! The same `taskInstanceRoutes` mount under `/mapped/:map_index` in the reference, so every tab
+//! is shared: the mapped arms below render the same components with the map index passed through
+//! (RT-19). The plugin tab is shared too; a mapped page builds its plugin tab strip from its own
+//! base because the shared shell's plugin prefix has no map level.
 //!
 //! RT-14 adds the Logs tab: the index route renders it (the reference default tab), and the
 //! explicit `/logs` shape is owned too so a user whose default tab is another one can still reach
@@ -18,6 +18,11 @@
 //!   query-key set, and `region_id`/`region_index` (loop coordinates) are not modelled;
 //! - the mapped tab's count comes from the run's `ti_summaries`; the aggregate `/mapped` list
 //!   lives in `mapped_list` and its Details tab stays on React;
+//! - the required actions tab's visibility and count come from the task-level HITL read; a
+//!   per-index read needs the server-fn contract;
+//! - a plugin tab owns one `plugin/:page` level so `:map_index` keeps its numeric-only ownership
+//!   rule; a nested plugin path stays on React, and a mapped page's `applies_to` context carries
+//!   only the task instance;
 //! - the log display toggles are not persisted in `localStorage` yet (FND-19 owns the write side);
 //! - loop iterations, team and plugin actions are not surfaced (no native capability yet).
 
@@ -35,6 +40,7 @@ mod xcom;
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
+use airflow_ui_api::dto::runs::TaskInstanceResponse;
 use airflow_ui_i18n::TranslateArgs;
 
 use crate::Route;
@@ -46,7 +52,11 @@ use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
 use crate::pages::asset::ASSET_CSS;
 use crate::pages::required_actions::REQUIRED_ACTIONS_CSS;
-use crate::shell::use_shell;
+use crate::plugins::applies_to::AppliesToContext;
+use crate::plugins::catalog::PluginCatalog;
+use crate::plugins::props::PluginParams;
+use crate::plugins::tabs::plugin_tabs;
+use crate::shell::{ColorMode, use_shell};
 
 use asset_events::TaskInstanceAssetEventsTab;
 use details::TaskInstanceDetailsTab;
@@ -59,9 +69,11 @@ use xcom::TaskInstanceXComTab;
 
 const TASK_INSTANCE_CSS: &str = include_str!("task_instance.css");
 
-/// The shell and the ported tabs; every other tab of the family keeps falling back to React. The
-/// index route renders the Logs tab, the reference default.
-pub(crate) const OWNED_PREFIXES: &[&str] = &[];
+/// The shell and the ported tabs; the aggregate `/mapped/details` tab still falls back to React.
+/// The index route renders the Logs tab, the reference default. The mapped plugin shape is an
+/// exact `:page` route (not a prefix) so `:map_index` keeps its numeric-only rule; the non-mapped
+/// plugin subtree is a prefix so a nav plugin's nested path stays inside the shell.
+pub(crate) const OWNED_PREFIXES: &[&str] = &["/dags/:dag_id/runs/:run_id/tasks/:task_id/plugin"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/:task_id",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/asset_events",
@@ -71,7 +83,17 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/logs",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/asset_events",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/code",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/details",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/events",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/logs",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/plugin/:page",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/rendered_templates",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/required_actions",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/task-state-store",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/task_instances",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/xcom",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/rendered_templates",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/required_actions",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/task-state-store",
@@ -157,6 +179,150 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
                 task_id: task_id.clone(),
                 map_index: i64::from(*map_index),
                 tab: TaskInstanceTab::Details,
+            }
+        }),
+        Route::MappedTaskInstanceLogs {
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: i64::from(*map_index),
+                tab: TaskInstanceTab::Logs,
+            }
+        }),
+        Route::MappedTaskInstanceEvents {
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: i64::from(*map_index),
+                tab: TaskInstanceTab::Events,
+            }
+        }),
+        Route::MappedTaskInstanceXCom {
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: i64::from(*map_index),
+                tab: TaskInstanceTab::XCom,
+            }
+        }),
+        Route::MappedTaskInstanceStateStore {
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: i64::from(*map_index),
+                tab: TaskInstanceTab::StateStore,
+            }
+        }),
+        Route::MappedTaskInstanceCode {
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: i64::from(*map_index),
+                tab: TaskInstanceTab::Code,
+            }
+        }),
+        Route::MappedTaskInstanceRenderedTemplates {
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: i64::from(*map_index),
+                tab: TaskInstanceTab::RenderedTemplates,
+            }
+        }),
+        Route::MappedTaskInstanceTaskInstances {
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: i64::from(*map_index),
+                tab: TaskInstanceTab::TaskInstances,
+            }
+        }),
+        Route::MappedTaskInstanceAssetEvents {
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: i64::from(*map_index),
+                tab: TaskInstanceTab::AssetEvents,
+            }
+        }),
+        Route::MappedTaskInstanceRequiredActions {
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: i64::from(*map_index),
+                tab: TaskInstanceTab::RequiredActions,
+            }
+        }),
+        Route::MappedTaskInstancePlugin {
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+            page,
+            rest,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: i64::from(*map_index),
+                tab: TaskInstanceTab::Plugin,
+                plugin_page: Some(page.clone()),
+                plugin_rest: rest.clone(),
             }
         }),
         Route::TaskInstanceXCom {
@@ -263,6 +429,23 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
                 tab: TaskInstanceTab::TaskInstances,
             }
         }),
+        Route::TaskInstancePlugin {
+            dag_id,
+            run_id,
+            task_id,
+            page,
+            rest,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: -1,
+                tab: TaskInstanceTab::Plugin,
+                plugin_page: Some(page.clone()),
+                plugin_rest: rest.clone(),
+            }
+        }),
         _ => None,
     }
 }
@@ -282,6 +465,8 @@ pub(crate) enum TaskInstanceTab {
     AssetEvents,
     RequiredActions,
     TaskInstances,
+    /// A plugin tab below the shared shell; `TaskInstancePage` builds its full URL from the route.
+    Plugin,
 }
 
 impl TaskInstanceTab {
@@ -306,6 +491,7 @@ impl TaskInstanceTab {
             Self::AssetEvents => format!("{base}/asset_events"),
             Self::RequiredActions => format!("{base}/required_actions"),
             Self::TaskInstances => format!("{base}/task_instances"),
+            Self::Plugin => format!("{base}/plugin"),
         }
     }
 }
@@ -318,6 +504,26 @@ fn task_instance_path(dag_id: &str, run_id: &str, task_id: &str, map_index: i64)
     }
 }
 
+/// The full URL of a plugin tab, splat included; it is the path its tab is active on.
+fn plugin_path(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i64,
+    page: &str,
+    rest: &[String],
+) -> String {
+    let mut path = format!(
+        "{}/plugin/{page}",
+        task_instance_path(dag_id, run_id, task_id, map_index)
+    );
+    for segment in rest {
+        path.push('/');
+        path.push_str(segment);
+    }
+    path
+}
+
 /// The task-instance page: header, tabs and the selected tab's content.
 #[component]
 fn TaskInstancePage(
@@ -326,6 +532,8 @@ fn TaskInstancePage(
     task_id: String,
     map_index: i64,
     tab: TaskInstanceTab,
+    #[props(default)] plugin_page: Option<String>,
+    #[props(default)] plugin_rest: Vec<String>,
 ) -> Element {
     let shell = use_shell();
     let config = use_config()?;
@@ -414,12 +622,29 @@ fn TaskInstancePage(
         .unwrap_or(0);
 
     let title = format!("{task_id} - {instance_name}");
-    let tabs = visible_tabs(
-        &shell,
-        task_instance_tabs(&shell, &dag_id, &run_id, &task_id, map_index, mapped_count),
-        hitl_query.data.as_ref(),
-    );
-    let current_path = tab.path(&dag_id, &run_id, &task_id, map_index);
+    let mut tabs = task_instance_tabs(&shell, &dag_id, &run_id, &task_id, map_index, mapped_count);
+    if mapped {
+        tabs.extend(mapped_plugin_tabs(
+            &shell,
+            &dag_id,
+            &run_id,
+            &task_id,
+            map_index,
+            task_instance.as_ref(),
+        ));
+    }
+    let tabs = visible_tabs(&shell, tabs, hitl_query.data.as_ref());
+    let current_path = match (tab, plugin_page.as_deref()) {
+        (TaskInstanceTab::Plugin, Some(page)) => plugin_path(
+            &dag_id,
+            &run_id,
+            &task_id,
+            map_index,
+            page,
+            &plugin_rest,
+        ),
+        _ => tab.path(&dag_id, &run_id, &task_id, map_index),
+    };
     let header = match (&task_instance, instance_query.is_loading()) {
         (Some(instance), _) => Some(rsx! { TaskInstanceHeader { task_instance: instance.clone() } }),
         (None, true) => None,
@@ -522,6 +747,19 @@ fn TaskInstancePage(
                 path: Some(current_path.clone()),
             }
         },
+        (TaskInstanceTab::Plugin, _) => rsx! {
+            crate::pages::plugin::PluginView {
+                page: plugin_page.clone().unwrap_or_default(),
+                rest: plugin_rest.clone(),
+                params: PluginParams {
+                    dag_id: Some(dag_id.clone()),
+                    run_id: Some(run_id.clone()),
+                    task_id: Some(task_id.clone()),
+                    map_index: mapped.then(|| map_index.to_string()),
+                    ..PluginParams::default()
+                },
+            }
+        },
         (TaskInstanceTab::Details, None)
         | (TaskInstanceTab::RenderedTemplates, None)
         | (TaskInstanceTab::RequiredActions, None) => rsx! {},
@@ -540,7 +778,11 @@ fn TaskInstancePage(
                 is_mapped_route: mapped,
                 tabs,
                 current_path,
-                plugin_destination: "task_instance".to_string(),
+                plugin_destination: if mapped {
+                    String::new()
+                } else {
+                    "task_instance".to_string()
+                },
                 header,
                 {content}
             }
@@ -606,6 +848,45 @@ fn task_instance_tabs(
         );
     }
     tabs
+}
+
+/// The plugin tabs of a mapped task instance, appended after the standard tabs like
+/// `TaskInstance.tsx:106` does.
+///
+/// `DetailsLayout` appends plugin tabs from `plugin_prefix(dag, run, task)` (`detail/mod.rs`),
+/// which has no map level; a mapped page builds the same anchors here from its own base so a tab
+/// stays on `/mapped/:map_index/plugin/...`. The shell's destination is empty only on mapped pages.
+///
+/// shortcut: the `applies_to` context carries only the task instance, so a criterion rooted at the
+/// Dag, run or task is skipped (shown) until the shared shell learns the map level.
+fn mapped_plugin_tabs(
+    shell: &crate::shell::ShellContext,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i64,
+    task_instance: Option<&TaskInstanceResponse>,
+) -> Vec<NavTab> {
+    let plugins = try_consume_context::<PluginCatalog>()
+        .map(|catalog| catalog.plugins())
+        .unwrap_or_default();
+    let context = AppliesToContext {
+        task_instance: task_instance.and_then(|instance| serde_json::to_value(instance).ok()),
+        ..AppliesToContext::default()
+    };
+    let dark = shell.color_mode() == ColorMode::Dark;
+    let base = task_instance_path(dag_id, run_id, task_id, map_index);
+    plugin_tabs(&plugins, "task_instance", &context, dark)
+        .into_iter()
+        .map(|tab| {
+            let icon = if dark {
+                tab.icon_dark_mode.clone().or_else(|| tab.icon.clone())
+            } else {
+                tab.icon.clone()
+            };
+            NavTab::new(tab.name.clone(), tab.href(&base, "/")).with_icon(icon)
+        })
+        .collect()
 }
 
 /// `useRequiredActionTabs`: the Required Actions tab only exists when the instance has a HITL
@@ -693,6 +974,42 @@ mod tests {
             TaskInstanceTab::TaskInstances.path("etl", "run", "extract", -1),
             "/dags/etl/runs/run/tasks/extract/task_instances"
         );
+        assert_eq!(
+            TaskInstanceTab::Plugin.path("etl", "run", "extract", -1),
+            "/dags/etl/runs/run/tasks/extract/plugin"
+        );
+        assert_eq!(
+            plugin_path(
+                "etl",
+                "run",
+                "extract",
+                2,
+                "review",
+                &["deep".to_string()],
+            ),
+            "/dags/etl/runs/run/tasks/extract/mapped/2/plugin/review/deep"
+        );
+    }
+
+    #[test]
+    fn every_standard_tab_has_a_mapped_path() {
+        for tab in [
+            TaskInstanceTab::Default,
+            TaskInstanceTab::Logs,
+            TaskInstanceTab::Events,
+            TaskInstanceTab::Code,
+            TaskInstanceTab::Details,
+            TaskInstanceTab::XCom,
+            TaskInstanceTab::StateStore,
+            TaskInstanceTab::RenderedTemplates,
+            TaskInstanceTab::AssetEvents,
+            TaskInstanceTab::RequiredActions,
+            TaskInstanceTab::TaskInstances,
+            TaskInstanceTab::Plugin,
+        ] {
+            let path = tab.path("etl", "run", "extract", 2);
+            assert!(path.contains("/mapped/2"), "{path}");
+        }
     }
 
     #[test]
@@ -710,15 +1027,27 @@ mod tests {
             "/dags/etl/runs/run/tasks/extract/task_instances",
             "/dags/etl/runs/run/tasks/extract/events",
             "/dags/etl/runs/run/tasks/extract/code",
+            "/dags/etl/runs/run/tasks/extract/plugin/review",
+            "/dags/etl/runs/run/tasks/extract/plugin/review/deep",
+            "/dags/etl/runs/run/tasks/extract/mapped/0",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/logs",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/events",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/xcom",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/task-state-store",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/code",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/details",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/rendered_templates",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/task_instances",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/asset_events",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/required_actions",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/plugin/review",
         ] {
             assert!(crate::route_ownership::owned(path), "{path}");
         }
         for path in [
             "/dags/etl/runs/run/tasks/extract/mapped/details",
-            "/dags/etl/runs/run/tasks/extract/mapped/0/logs",
-            "/dags/etl/runs/run/tasks/extract/mapped/0/events",
-            "/dags/etl/runs/run/tasks/extract/mapped/0/code",
-            "/dags/etl/runs/run/tasks/extract/mapped/0/task_instances",
+            "/dags/etl/runs/run/tasks/extract/mapped/not-a-number/logs",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/plugin/review/deep",
         ] {
             assert!(!crate::route_ownership::owned(path), "{path}");
         }
@@ -760,6 +1089,17 @@ mod server_tests {
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped",
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0",
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/details",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/logs",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/events",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/xcom",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/task-state-store",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/code",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/rendered_templates",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/task_instances",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/asset_events",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/required_actions",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/plugin/no-such-plugin",
+            "/dags/canary/runs/scheduled__1/tasks/extract/plugin/no-such-plugin",
             "/dags/canary/runs/scheduled__1/tasks/extract/xcom",
             "/dags/canary/runs/scheduled__1/tasks/extract/task-state-store",
             "/dags/canary/runs/scheduled__1/tasks/extract/rendered_templates",
@@ -779,14 +1119,17 @@ mod server_tests {
                 body.contains(r#"data-testid="main-panel""#),
                 "{path}: {body}"
             );
-            let details_href = if path.ends_with("/mapped") {
-                format!(r#"href="{path}/details""#)
-            } else if path.contains("/mapped/") {
-                let base = path.strip_suffix("/details").unwrap_or(path);
-                format!(r#"href="{base}/details""#)
+            let base = if path.ends_with("/mapped") {
+                path.to_string()
+            } else if let Some((prefix, rest)) = path.split_once("/mapped/") {
+                let index = rest.split('/').next().unwrap_or_default();
+                format!("{prefix}/mapped/{index}")
+            } else if let Some((prefix, _)) = path.split_once("/plugin/") {
+                prefix.to_string()
             } else {
-                r#"href="/dags/canary/runs/scheduled__1/tasks/extract/details""#.to_string()
+                "/dags/canary/runs/scheduled__1/tasks/extract".to_string()
             };
+            let details_href = format!(r#"href="{base}/details""#);
             assert!(
                 body.contains(&details_href),
                 "{path} tab strip: {body}"
