@@ -11,21 +11,13 @@
     "path": "/dags/ui_parity_healthy/plugin/no-such-plugin",
     "ready": "h2:has-text(\"404\")",
     "themes": ["light", "dark"],
-    "locales": ["en-US"],
-    "mask": [
-      "[data-testid=\"stat\"] svg"
-    ],
-    "comment": "shortcut: masked stat icons, unmask when the shared fix lands"
+    "locales": ["en-US"]
   },
   {
     "id": "RT-33-run-plugin",
     "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/plugin/no-such-plugin",
     "ready": "h2:has-text(\"404\")",
     "themes": ["light", "dark"],
-    "locales": ["en-US"],
-    "mask": [
-      "[data-testid=\"stat\"] svg"
-    ],
-    "comment": "shortcut: masked stat icons, unmask when the shared fix lands"
+    "locales": ["en-US"]
   }
 ]
