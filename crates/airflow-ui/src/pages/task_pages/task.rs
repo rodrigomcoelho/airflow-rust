@@ -7,9 +7,10 @@
 //! [`crate::pages::runs::TaskInstancesTable`], [`crate::pages::required_actions::RequiredActionsTable`]
 //! and [`crate::pages::browse::events::EventsTable`], each scoped by the route's coordinates.
 //!
-//! The plugin subtree still keeps the React SPA: ownership names the exact tab shapes, so
-//! `/plugin/:page/*` falls back on a full page load. The tab strip uses native anchors, exactly
-//! like the Dag shell.
+//! The plugin subtree is the exception below the shared shell: `.../plugin/:page/*` is owned and
+//! mounts the shared [`crate::pages::plugin::PluginView`] inside this `DetailsLayout`, so a plugin
+//! tab keeps the task header and tab strip. The shell's own plugin-tab builder needs a run to
+//! build the entity prefix, so this page appends its plugin tabs itself.
 //!
 //! Named stand-ins:
 //! - the loop outcome stats and `LoopHistoryChart` need the loop family the native API does not
@@ -30,7 +31,10 @@ use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns::TaskHitl;
 use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
-use crate::shell::use_shell;
+use crate::plugins::applies_to::AppliesToContext;
+use crate::plugins::catalog::PluginCatalog;
+use crate::plugins::tabs::plugin_tabs;
+use crate::shell::{ColorMode, use_shell};
 
 use super::card::{DocButton, Stat, card, group_icon, task_icon};
 use super::overview::{TaskOverview, task_path};
@@ -46,6 +50,8 @@ pub(crate) enum TaskTab {
     RequiredActions,
     /// `events`: the audit log, a task route only.
     Events,
+    /// A plugin tab below the shared shell; `TaskPage` builds its full URL from the route.
+    Plugin,
 }
 
 impl TaskTab {
@@ -56,8 +62,54 @@ impl TaskTab {
             Self::TaskInstances => format!("{base}/task_instances"),
             Self::RequiredActions => format!("{base}/required_actions"),
             Self::Events => format!("{base}/events"),
+            Self::Plugin => format!("{base}/plugin"),
         }
     }
+}
+
+/// The full URL of a plugin tab, splat included; it is the path the plugin tab is active on.
+fn plugin_path(base: &str, page: &str, rest: &[String]) -> String {
+    let mut path = format!("{base}/plugin/{page}");
+    for segment in rest {
+        path.push('/');
+        path.push_str(segment);
+    }
+    path
+}
+
+/// The plugin tabs of the task shell.
+///
+/// The shared shell appends them only where `detail::plugin_prefix` has run coordinates; a task
+/// or group below a Dag has none, so it cannot build `/dags/<id>/tasks[/group]/<id>/plugin`.
+///
+/// shortcut: the page does not have the Dag record the shell fetches, so a contribution scoped on
+/// `dag.*` is admitted here instead of filtered; upgrade when the shell exposes its context.
+fn plugin_tabs_for_task(
+    shell: &crate::shell::ShellContext,
+    base: &str,
+    task: Option<&TaskSummary>,
+    is_loading: bool,
+) -> Vec<NavTab> {
+    let plugins = try_consume_context::<PluginCatalog>()
+        .map(|catalog| catalog.plugins())
+        .unwrap_or_default();
+    let context = AppliesToContext {
+        task: task.and_then(|task| serde_json::to_value(task).ok()),
+        is_loading,
+        ..AppliesToContext::default()
+    };
+    let dark = shell.color_mode() == ColorMode::Dark;
+    plugin_tabs(&plugins, "task", &context, dark)
+        .into_iter()
+        .map(|tab| {
+            let icon = if dark {
+                tab.icon_dark_mode.clone().or_else(|| tab.icon.clone())
+            } else {
+                tab.icon.clone()
+            };
+            NavTab::new(tab.name.clone(), tab.href(base, "/")).with_icon(icon)
+        })
+        .collect()
 }
 
 /// The Task page: header, tabs and the selected tab's content.
@@ -67,6 +119,8 @@ pub(crate) fn TaskPage(
     task_id: Option<String>,
     group_id: Option<String>,
     tab: TaskTab,
+    #[props(default)] plugin_page: Option<String>,
+    #[props(default)] plugin_rest: Vec<String>,
 ) -> Element {
     let shell = use_shell();
     let config = use_config()?;
@@ -158,8 +212,17 @@ pub(crate) fn TaskPage(
     });
 
     let base = task_path(&dag_id, task_id.as_deref(), group_id.as_deref());
-    let current_path = tab.path(&dag_id, task_id.as_deref(), group_id.as_deref());
-    let tabs = visible_tabs(&shell, task_tabs(&shell, &base, group_id.is_some()), hitl.as_ref());
+    let current_path = match (tab, plugin_page.as_deref()) {
+        (TaskTab::Plugin, Some(page)) => plugin_path(&base, page, &plugin_rest),
+        _ => tab.path(&dag_id, task_id.as_deref(), group_id.as_deref()),
+    };
+    let mut tabs = visible_tabs(&shell, task_tabs(&shell, &base, group_id.is_some()), hitl.as_ref());
+    tabs.extend(plugin_tabs_for_task(
+        &shell,
+        &base,
+        task.as_ref(),
+        task_query.is_loading(),
+    ));
     // `Task.tsx:70-71`: the header renders only when the record or the group node exists.
     let header = match (&task, group) {
         (Some(task), _) => Some(task_header(&shell, task)),
@@ -192,9 +255,11 @@ pub(crate) fn TaskPage(
             group_id: group_id.clone(),
             tabs,
             current_path: current_path.clone(),
-            plugin_destination: "task".to_string(),
+            // `plugin_tabs_for_task` appends the tabs with the run-less base; the shell's own
+            // builder only knows `/dags/<id>[/runs/<run>]/tasks/<task>`.
+            plugin_destination: String::new(),
             header,
-            if missing {
+            if missing && tab != TaskTab::Plugin {
                 h1 { class: "tp-missing",
                     {
                         shell.t_args(
@@ -234,6 +299,17 @@ pub(crate) fn TaskPage(
                                 dag_id: Some(dag_id.clone()),
                                 task_id: task_id.clone(),
                                 path: current_path.clone(),
+                            }
+                        },
+                        TaskTab::Plugin => rsx! {
+                            crate::pages::plugin::PluginView {
+                                page: plugin_page.clone().unwrap_or_default(),
+                                rest: plugin_rest.clone(),
+                                params: crate::plugins::props::PluginParams {
+                                    dag_id: Some(dag_id.clone()),
+                                    task_id: task_id.clone(),
+                                    ..Default::default()
+                                },
                             }
                         },
                     }
@@ -435,6 +511,27 @@ mod tests {
             "/dags/d/tasks/group/g/required_actions"
         );
         assert_eq!(TaskTab::Events.path("d", Some("t"), None), "/dags/d/tasks/t/events");
+        assert_eq!(
+            TaskTab::Plugin.path("d", Some("t"), None),
+            "/dags/d/tasks/t/plugin"
+        );
+        assert_eq!(
+            TaskTab::Plugin.path("d", None, Some("g")),
+            "/dags/d/tasks/group/g/plugin"
+        );
+    }
+
+    #[test]
+    fn the_plugin_subtrees_are_owned_below_the_task_shells() {
+        assert!(crate::route_ownership::owned("/dags/d/tasks/t/plugin/review"));
+        assert!(crate::route_ownership::owned(
+            "/dags/d/tasks/group/g/plugin/review/deep"
+        ));
+        assert_eq!(
+            plugin_path("/dags/d/tasks/t", "review", &["deep".to_string()]),
+            "/dags/d/tasks/t/plugin/review/deep"
+        );
+        assert!(!crate::route_ownership::owned("/dags/d/tasks/t/plugins"));
     }
 
     #[test]

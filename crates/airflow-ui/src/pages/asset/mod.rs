@@ -5,9 +5,9 @@
 //! optional extra-data block, the header card and the two owned tabs — the asset events card list
 //! and the asset state store table. Plugin tabs come from the shared catalog.
 //!
-//! `OWNED_ROUTES` names the two parameterized shapes exactly. The plugin route of the family
-//! (`/assets/:asset_id/plugin/...`) keeps the React SPA because its iframe/React island is a
-//! different unit.
+//! `OWNED_ROUTES` names the two parameterized shapes exactly; `OWNED_PREFIXES` owns the plugin
+//! subtree below the shell, which mounts the shared [`crate::pages::plugin::PluginView`] in the
+//! same right panel, so a plugin tab keeps the asset header and graph.
 //!
 //! Data: `/ui/api/assets/detail`, `/ui/api/assets/asset-events`, `/ui/api/assets/state-store` and
 //! `/ui/api/assets/dependencies` (the native `/ui/dependencies` port), all in-process through
@@ -47,7 +47,8 @@ use state_store::AssetStateStoreTab;
 /// Shared with the task-instance Asset Events tab (RT-18), which renders the same card list.
 pub(crate) const ASSET_CSS: &str = include_str!("asset.css");
 
-pub(crate) const OWNED_PREFIXES: &[&str] = &[];
+/// The plugin tabs below the asset shell; the asset's own tabs stay exact routes.
+pub(crate) const OWNED_PREFIXES: &[&str] = &["/assets/:asset_id/plugin"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/assets/:asset_id",
     "/assets/:asset_id/asset-state-store",
@@ -61,6 +62,18 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         Route::AssetStateStore { asset_id } => Some(rsx! {
             AssetPage { asset_id: asset_id.clone(), tab: AssetTab::StateStore }
         }),
+        Route::AssetPlugin {
+            asset_id,
+            page,
+            rest,
+        } => Some(rsx! {
+            AssetPage {
+                asset_id: asset_id.clone(),
+                tab: AssetTab::Plugin,
+                plugin_page: Some(page.clone()),
+                plugin_rest: rest.clone(),
+            }
+        }),
         _ => None,
     }
 }
@@ -70,6 +83,8 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
 pub(crate) enum AssetTab {
     Events,
     StateStore,
+    /// A plugin tab below the asset shell; `AssetPage` builds its full URL from the route.
+    Plugin,
 }
 
 impl AssetTab {
@@ -78,13 +93,29 @@ impl AssetTab {
         match self {
             Self::Events => format!("/assets/{asset_id}"),
             Self::StateStore => format!("/assets/{asset_id}/asset-state-store"),
+            Self::Plugin => format!("/assets/{asset_id}/plugin"),
         }
     }
 }
 
+/// The full URL of a plugin tab, splat included; it is the path the plugin tab is active on.
+fn plugin_path(asset_id: &str, page: &str, rest: &[String]) -> String {
+    let mut path = format!("/assets/{asset_id}/plugin/{page}");
+    for segment in rest {
+        path.push('/');
+        path.push_str(segment);
+    }
+    path
+}
+
 /// The asset detail page: breadcrumb, split graph/panel and the selected tab.
 #[component]
-pub(crate) fn AssetPage(asset_id: String, tab: AssetTab) -> Element {
+pub(crate) fn AssetPage(
+    asset_id: String,
+    tab: AssetTab,
+    #[props(default)] plugin_page: Option<String>,
+    #[props(default)] plugin_rest: Vec<String>,
+) -> Element {
     let shell = use_shell();
     let config = use_config()?;
     let instance_name = config
@@ -115,7 +146,10 @@ pub(crate) fn AssetPage(asset_id: String, tab: AssetTab) -> Element {
         .map(|asset| format!("{} - {instance_name}", asset.name))
         .unwrap_or(instance_name);
 
-    let path = tab.path(&asset_id);
+    let path = match (tab, plugin_page.as_deref()) {
+        (AssetTab::Plugin, Some(page)) => plugin_path(&asset_id, page, &plugin_rest),
+        _ => tab.path(&asset_id),
+    };
     let page_error = asset_query.error.as_ref().map(|error| ApiError {
         status: error.status.unwrap_or(0),
         message: error.message.clone(),
@@ -255,6 +289,16 @@ pub(crate) fn AssetPage(asset_id: String, tab: AssetTab) -> Element {
                                     },
                                     AssetTab::StateStore => rsx! {
                                         AssetStateStoreTab { asset_id: asset_id.clone(), path: path.clone() }
+                                    },
+                                    AssetTab::Plugin => rsx! {
+                                        crate::pages::plugin::PluginView {
+                                            page: plugin_page.clone().unwrap_or_default(),
+                                            rest: plugin_rest.clone(),
+                                            params: crate::plugins::props::PluginParams {
+                                                asset_id: Some(asset_id.clone()),
+                                                ..Default::default()
+                                            },
+                                        }
                                     },
                                 }
                             }
@@ -624,6 +668,7 @@ impl AssetTab {
         match self {
             Self::Events => shell.t("assets", "events"),
             Self::StateStore => shell.t("assets", "assetStateStore.title"),
+            Self::Plugin => shell.t("common", "nav.plugins"),
         }
     }
 }
@@ -720,8 +765,27 @@ mod tests {
             OWNED_ROUTES,
             ["/assets/:asset_id", "/assets/:asset_id/asset-state-store"]
         );
+        assert_eq!(OWNED_PREFIXES, ["/assets/:asset_id/plugin"]);
         assert_eq!(AssetTab::Events.path("1"), "/assets/1");
         assert_eq!(AssetTab::StateStore.path("1"), "/assets/1/asset-state-store");
+        assert_eq!(AssetTab::Plugin.path("1"), "/assets/1/plugin");
+        assert_eq!(
+            plugin_path("1", "review", &["deep".to_string()]),
+            "/assets/1/plugin/review/deep"
+        );
+    }
+
+    #[test]
+    fn the_plugin_subtree_is_owned_below_the_asset_shell() {
+        assert!(crate::route_ownership::owned("/assets/asset:1/plugin/review"));
+        assert!(crate::route_ownership::owned(
+            "/assets/asset:1/plugin/review/deep"
+        ));
+        assert_eq!(
+            plugin_path("asset:1", "review", &["deep".to_string()]),
+            "/assets/asset:1/plugin/review/deep"
+        );
+        assert!(!crate::route_ownership::owned("/assets/asset:1/plugins"));
     }
 
     #[test]
@@ -774,6 +838,19 @@ mod server_tests {
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains(r#"data-testid="asset-details""#), "{body}");
         assert!(body.contains(r#"class="asset-store-tab""#), "{body}");
+    }
+
+    #[tokio::test]
+    async fn ssr_renders_the_plugin_tab_shell() {
+        let (status, content_type, body) = get("/assets/920001/plugin/no-such-plugin").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"));
+        assert!(body.contains(r#"class="asset-page""#), "{body}");
+        assert!(body.contains(r#"data-testid="asset-details""#), "{body}");
+        assert!(body.contains(r#"data-testid="asset-graph""#), "{body}");
+        // The catalog loads after hydration, so SSR paints the plugin progress bar.
+        assert!(body.contains("airflow-plugin-progress"), "{body}");
+        assert!(body.contains("401"), "{body}");
     }
 
     #[test]
