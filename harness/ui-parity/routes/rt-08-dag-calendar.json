@@ -7,11 +7,10 @@
     "locales": ["en-US"],
     "mask": [
       "[data-testid=\"header-card\"]",
-      "[data-testid=\"toggle-pause\"]",
       "[data-testid=\"trigger-dag-button\"]",
       "[data-testid=\"nav-sidebar\"]"
     ],
-    "shortcut": "masked shared Dag header, pause switch, trigger and shell sidebar; unmask when those shared fixes land"
+    "shortcut": "masked shared Dag header, trigger and shell sidebar; unmask when those shared fixes land"
   },
   {
     "id": "RT-08-daily",
@@ -21,11 +20,10 @@
     "locales": ["en-US"],
     "mask": [
       "[data-testid=\"header-card\"]",
-      "[data-testid=\"toggle-pause\"]",
       "[data-testid=\"trigger-dag-button\"]",
       "[data-testid=\"nav-sidebar\"]"
     ],
-    "shortcut": "masked shared Dag header, pause switch, trigger and shell sidebar; unmask when those shared fixes land"
+    "shortcut": "masked shared Dag header, trigger and shell sidebar; unmask when those shared fixes land"
   },
   {
     "id": "RT-08-failed",
@@ -35,10 +33,9 @@
     "locales": ["en-US"],
     "mask": [
       "[data-testid=\"header-card\"]",
-      "[data-testid=\"toggle-pause\"]",
       "[data-testid=\"trigger-dag-button\"]",
       "[data-testid=\"nav-sidebar\"]"
     ],
-    "shortcut": "masked shared Dag header, pause switch, trigger and shell sidebar; unmask when those shared fixes land"
+    "shortcut": "masked shared Dag header, trigger and shell sidebar; unmask when those shared fixes land"
   }
 ]

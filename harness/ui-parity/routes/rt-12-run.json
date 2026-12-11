@@ -11,11 +11,10 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"toggle-pause\"]",
       "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked pause switch, active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked active tab underline and stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-12-run-details",
@@ -29,11 +28,10 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"toggle-pause\"]",
       "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked pause switch, active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked active tab underline and stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-12-run-asset-events",
@@ -47,11 +45,10 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"toggle-pause\"]",
       "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked pause switch, active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked active tab underline and stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-12-run-callbacks",
@@ -65,10 +62,9 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"toggle-pause\"]",
       "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked pause switch, active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked active tab underline and stat icons, unmask when the shared fix lands"
   }
 ]

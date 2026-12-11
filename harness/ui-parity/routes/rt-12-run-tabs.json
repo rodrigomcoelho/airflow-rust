@@ -6,11 +6,10 @@
     "themes": ["light", "dark"],
     "locales": ["en-US"],
     "mask": [
-      "[data-testid=\"toggle-pause\"]",
       "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked pause switch, active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked active tab underline and stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-12-run-code",
@@ -19,7 +18,6 @@
     "themes": ["light", "dark"],
     "locales": ["en-US"],
     "mask": [
-      "[data-testid=\"toggle-pause\"]",
       "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg",
       ".airflow-code",

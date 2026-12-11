@@ -285,12 +285,12 @@ a.detail-crumb__naming:hover,
 .detail-switcher__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .detail-switcher__empty { margin: var(--chakra-spacing-2); color: var(--chakra-colors-fg-muted); font-size: var(--chakra-font-sizes-sm); }
 
-/* TogglePause.tsx: the Chakra switch (md): a 40x36 root around a 40x24 track. */
+/* TogglePause.tsx: the Chakra switch (md): a 40x36 root around a 40x20 track. */
 .detail-switch {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--chakra-spacing-2\.5);
   width: 40px;
   height: 36px;
   padding: 0;
@@ -300,39 +300,59 @@ a.detail-crumb__naming:hover,
   color: var(--chakra-colors-fg);
   font-size: var(--chakra-font-sizes-md);
   cursor: pointer;
+  --switch-width: var(--chakra-sizes-10);
+  --switch-height: var(--chakra-sizes-5);
+  --switch-x: calc(var(--switch-width) - var(--switch-height));
 }
+
+[dir="rtl"] .detail-switch { --switch-x: calc(-1 * (var(--switch-width) - var(--switch-height))); }
 
 .detail-switch__control {
   position: relative;
   display: inline-flex;
   align-items: center;
-  width: 40px;
-  height: 20px;
+  justify-content: flex-start;
+  flex-shrink: 0;
+  width: var(--switch-width);
+  height: var(--switch-height);
   border-radius: var(--chakra-radii-full);
   background: var(--chakra-colors-bg-emphasized);
-  transition: background-color 0.2s ease;
+  box-shadow: inset 0 0 0 1px var(--chakra-colors-gray-400);
+  transition: background-color var(--chakra-durations-fast) ease;
 }
 
-.detail-switch:has(input:checked) .detail-switch__control { background: var(--chakra-colors-brand-solid); }
-.detail-switch--draining .detail-switch__control { background: var(--chakra-colors-orange-solid); }
-.detail-switch[data-disabled="true"] { opacity: 0.5; cursor: default; }
+.dark .detail-switch__control {
+  box-shadow: inset 0 0 0 1px var(--chakra-colors-gray-500);
+}
+
+/* The switch keeps Chakra's default gray palette; only draining sets an orange palette. */
+.detail-switch:has(input:checked) .detail-switch__control { background: var(--chakra-colors-gray-solid); }
+.detail-switch[data-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 
 .detail-switch__thumb {
-  position: absolute;
-  top: 2px;
-  inset-inline-start: 2px;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: var(--chakra-radii-full);
-  background: white;
-  color: var(--chakra-colors-orange-solid);
-  transition: inset-inline-start 0.2s ease;
+  flex-shrink: 0;
+  width: var(--switch-height);
+  height: var(--switch-height);
+  border-radius: inherit;
+  background: var(--chakra-colors-white);
+  color: var(--chakra-colors-orange-fg);
+  box-shadow: var(--chakra-shadows-sm);
+  scale: 0.8;
+  transition: translate var(--chakra-durations-fast) ease;
 }
 
-.detail-switch:has(input:checked) .detail-switch__thumb { inset-inline-start: 22px; }
+.detail-switch:has(input:checked) .detail-switch__thumb {
+  translate: var(--switch-x) 0;
+  background: var(--chakra-colors-gray-contrast);
+}
+
+.detail-switch:focus-within .detail-switch__control {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 2px;
+}
 
 /* TriggerDag: outline "Trigger" button; the caret keeps the shared edge single. */
 .detail-trigger { position: relative; display: inline-flex; align-items: stretch; }
