@@ -13,10 +13,9 @@
     "themes": ["light", "dark"],
     "locales": ["en-US"],
     "mask": [
-      "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-33-run-plugin",
@@ -25,9 +24,8 @@
     "themes": ["light", "dark"],
     "locales": ["en-US"],
     "mask": [
-      "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked stat icons, unmask when the shared fix lands"
   }
 ]
