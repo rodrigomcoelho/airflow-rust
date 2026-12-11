@@ -1,0 +1,317 @@
+/*
+ * RT-05/RT-12 HITL review modal: the Dag and run `required_actions` deep links.
+ *
+ * The kit `Dialog` supplies the overlay, focus trap, Escape and outside dismissal. Its default
+ * width is Chakra's `xl` (896 px); the reference's HITL modal overrides `maxW` to 1440 px, so the
+ * `:has` rule below widens only a dialog that contains this modal. Every other value is the
+ * Chakra recipe measured from the 3.4.0 reference.
+ *
+ * shortcut: the kit has no 1440 px dialog size, so this page widens its own dialog with `:has`;
+ * move to a kit size when FND-05 grows the shared dialog recipe.
+ */
+
+.airflow-dialog:has(.hitl-review) {
+  max-width: 1440px;
+}
+
+.airflow-dialog:has(.hitl-review) .airflow-dialog-body {
+  padding: var(--chakra-spacing-4);
+  overflow: auto;
+}
+
+.hitl-review {
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+}
+
+.hitl-review__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
+  padding: 12px 12px 12px 16px;
+  border-start-start-radius: var(--chakra-radii-l3);
+  border-start-end-radius: var(--chakra-radii-l3);
+  background: var(--chakra-colors-brand-muted);
+}
+
+.hitl-review__heading {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+  min-width: 0;
+}
+
+.hitl-review__title {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-lg);
+  line-height: 1.75rem;
+  font-weight: var(--chakra-font-weights-semibold);
+}
+
+.hitl-review__info {
+  display: inline-flex;
+  color: var(--chakra-colors-fg-muted);
+}
+
+.hitl-review__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-3);
+  margin-inline-start: auto;
+}
+
+.hitl-review__actions > a {
+  text-decoration: none;
+}
+
+.hitl-review__toggle {
+  display: inline-flex;
+  align-items: center;
+  isolation: isolate;
+}
+
+.hitl-review__toggle .airflow-button:first-child {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.hitl-review__toggle .airflow-button:last-child {
+  margin-inline-start: -1px;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+.hitl-review__toggle .airflow-button[aria-pressed="true"] {
+  z-index: 1;
+}
+
+.hitl-review__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--chakra-sizes-9);
+  height: var(--chakra-sizes-9);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--chakra-radii-l3);
+  background: transparent;
+  color: var(--chakra-colors-fg-muted);
+  cursor: pointer;
+}
+
+.hitl-review__close:hover {
+  background: var(--chakra-colors-brand-subtle);
+  color: var(--chakra-colors-fg);
+}
+
+.hitl-review__close .airflow-icon {
+  width: var(--chakra-sizes-4);
+  height: var(--chakra-sizes-4);
+}
+
+.hitl-review__body {
+  padding: var(--chakra-spacing-4);
+}
+
+.hitl-review__columns {
+  display: flex;
+  align-items: stretch;
+  gap: var(--chakra-spacing-6);
+}
+
+.hitl-review__list-column {
+  display: flex;
+  flex: 2 1 0;
+  flex-direction: column;
+  gap: var(--chakra-spacing-4);
+  min-width: 0;
+}
+
+.hitl-review__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-2);
+}
+
+.hitl-review__section-title {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-md);
+  line-height: 1.5rem;
+  font-weight: var(--chakra-font-weights-semibold);
+}
+
+.hitl-review__list {
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l3);
+  overflow-x: auto;
+}
+
+.hitl-review__list-status {
+  margin: 0;
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-3);
+  color: var(--chakra-colors-fg-muted);
+}
+
+.hitl-review__list-status--error {
+  color: var(--chakra-colors-fg-error);
+}
+
+.hitl-review__table {
+  width: 100%;
+  min-width: max-content;
+  border-collapse: collapse;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+  text-align: start;
+  vertical-align: top;
+}
+
+.hitl-review__table th {
+  padding: var(--chakra-spacing-2);
+  border-bottom: 1px solid var(--chakra-colors-border);
+  font-weight: var(--chakra-font-weights-medium);
+  text-align: start;
+  white-space: nowrap;
+}
+
+.hitl-review__table td {
+  padding: var(--chakra-spacing-2);
+  border-bottom: 1px solid var(--chakra-colors-border);
+  text-align: start;
+  vertical-align: middle;
+}
+
+.hitl-review__dag {
+  width: 30%;
+}
+
+.hitl-review__run {
+  width: 170px;
+}
+
+.hitl-review__map {
+  width: 90px;
+}
+
+.hitl-review__created {
+  width: 170px;
+}
+
+.hitl-review__row {
+  cursor: pointer;
+}
+
+.hitl-review__row:hover td {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+.hitl-review__row[aria-pressed="true"] td {
+  background: var(--chakra-colors-bg-muted);
+}
+
+.hitl-review__cell--group {
+  border-inline-start: 3px solid var(--chakra-colors-green-solid);
+}
+
+.hitl-review__cell--purple {
+  border-inline-start-color: var(--chakra-colors-purple-solid);
+}
+
+.hitl-review__row:focus-visible {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: -2px;
+}
+
+.hitl-review__detail {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--chakra-spacing-4);
+  min-width: 0;
+  margin-top: var(--chakra-spacing-8);
+  padding: var(--chakra-spacing-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l3);
+}
+
+.hitl-review__detail-body {
+  display: contents;
+}
+
+.hitl-review__summary {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+}
+
+.hitl-review__summary td {
+  padding: var(--chakra-spacing-2);
+  border-bottom: 1px solid var(--chakra-colors-border);
+  text-align: start;
+  vertical-align: middle;
+}
+
+.hitl-review__summary-label {
+  width: 30%;
+}
+
+.hitl-review__summary p {
+  margin: 0;
+}
+
+.hitl-review__summary a {
+  color: var(--chakra-colors-fg-info);
+  text-decoration: none;
+}
+
+.hitl-review__summary a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.hitl-review__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-block: 80px;
+  color: var(--chakra-colors-fg-muted);
+}
+
+.hitl-review__empty p {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
+}
+
+/* The RT-31 form's page-scoped rules, kept under this modal so the Dag/run shell keeps its own
+ * preflight and font settings. The form's section/field recipes come from the kit. */
+.hitl-review .required-actions-form {
+  margin-block: var(--chakra-spacing-4);
+  overflow: visible;
+}
+
+.hitl-review .required-actions-form .airflow-form-description p {
+  margin: 0;
+}
+
+.hitl-review .required-actions-response-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--chakra-spacing-2);
+  margin-top: var(--chakra-spacing-4);
+}
+
+.hitl-review .required-actions-spacer {
+  flex: 1 1 auto;
+}
+
+.hitl-review .required-actions-received {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}

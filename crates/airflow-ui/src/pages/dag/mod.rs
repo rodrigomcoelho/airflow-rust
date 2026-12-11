@@ -7,10 +7,11 @@
 //! `/dags/{dag_id}/code` and `/dags/{dag_id}/versions` (RT-10),
 //! `/dags/{dag_id}/details` (RT-11) and the shell/header they share (RT-05).
 //!
-//! Every standard tab is handed to Dioxus, but the family still owns no prefix: the
-//! `required_actions` deep link stays on React (the reference opens the needs-review HITL modal
-//! there, a Dag-actions stand-in), and a prefix would capture it. The tab strip uses native
-//! anchors, so a click on an unported URL does a full page load into whatever serves it.
+//! Every standard tab is handed to Dioxus by exact route. The legacy `required_actions` deep link
+//! renders the Overview with the shared HITL review modal over it, like the reference's route
+//! sync; the family still owns no prefix, so a plugin or future tab keeps falling back. The tab
+//! strip uses native anchors, so a click on an unported URL does a full page load into whatever
+//! serves it.
 //!
 //! The plugin tabs are the exception below the shared shell: `.../plugin/:page/*` is owned and
 //! mounts the shared [`crate::pages::plugin::PluginView`] inside this `DetailsLayout`, so a
@@ -44,6 +45,7 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
+use crate::pages::hitl::HitlReviewModal;
 use crate::shell::use_shell;
 
 pub(crate) use backfill_create::RunBackfillForm;
@@ -57,8 +59,8 @@ use versions::VersionsTab;
 
 const DAG_CSS: &str = include_str!("dag.css");
 
-/// Every standard tab is handed to Dioxus by exact route; a family prefix would also capture the
-/// `required_actions` deep link that React still owns.
+/// Every standard tab is handed to Dioxus by exact route, plus the legacy `required_actions` deep
+/// link; a family prefix would capture the plugin subtree too.
 pub(crate) const OWNED_PREFIXES: &[&str] = &["/dags/:dag_id/plugin"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id",
@@ -68,6 +70,7 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/code",
     "/dags/:dag_id/details",
     "/dags/:dag_id/events",
+    "/dags/:dag_id/required_actions",
     "/dags/:dag_id/runs",
     "/dags/:dag_id/tasks",
     "/dags/:dag_id/versions",
@@ -86,6 +89,13 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         }),
         Route::DagEvents { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Events }
+        }),
+        Route::DagRequiredActions { dag_id } => Some(rsx! {
+            DagPage {
+                dag_id: dag_id.clone(),
+                tab: DagTab::Overview,
+                open_review: true,
+            }
         }),
         Route::DagCalendar { dag_id } => Some(rsx! {
             DagPage { dag_id: dag_id.clone(), tab: DagTab::Calendar }
@@ -173,6 +183,9 @@ fn plugin_path(dag_id: &str, page: &str, rest: &[String]) -> String {
 pub(crate) fn DagPage(
     dag_id: String,
     tab: DagTab,
+    /// The legacy `required_actions` deep link: render this page with the HITL review modal over
+    /// it, like `useHITLReviewModalRouteSync` does in the reference.
+    #[props(default)] open_review: bool,
     #[props(default)] selected_backfill: Option<i32>,
     #[props(default)] plugin_page: Option<String>,
     #[props(default)] plugin_rest: Vec<String>,
@@ -229,10 +242,22 @@ pub(crate) fn DagPage(
 
     let title = document_title(dag.as_ref(), &dag_id);
     let tabs = dag_tabs(&shell, &dag_id, dag.as_ref());
-    let current_path = match (tab, plugin_page.as_deref()) {
-        (DagTab::Plugin, Some(page)) => plugin_path(&dag_id, page, &plugin_rest),
-        _ => tab.path(&dag_id),
+    // The deep link has no tab handle in the reference, so no tab is marked active.
+    let current_path = if open_review {
+        format!("/dags/{dag_id}/required_actions")
+    } else {
+        match (tab, plugin_page.as_deref()) {
+            (DagTab::Plugin, Some(page)) => plugin_path(&dag_id, page, &plugin_rest),
+            _ => tab.path(&dag_id),
+        }
     };
+    let navigator = use_navigator();
+    let close_review = EventHandler::new({
+        let dag_id = dag_id.clone();
+        move |_| {
+            navigator.replace(format!("/dags/{dag_id}"));
+        }
+    });
     let header = rsx! {
         DagHeader { dag: dag.clone(), latest_run }
     };
@@ -291,6 +316,12 @@ pub(crate) fn DagPage(
                 dag_id: dag_id.clone(),
                 backfill_id,
                 page_size: fallback_page_size,
+            }
+        }
+        if open_review {
+            HitlReviewModal {
+                dag_id: dag_id.clone(),
+                on_close: close_review,
             }
         }
     }
@@ -370,12 +401,10 @@ mod tests {
             plugin_path("etl", "review", &["deep".to_string()]),
             "/dags/etl/plugin/review/deep"
         );
-        // The Dag's standard tabs are all owned; the legacy `required_actions` deep link is not.
+        // The Dag's standard tabs and the legacy `required_actions` deep link are owned.
         assert!(crate::route_ownership::owned("/dags/etl/runs"));
         assert!(crate::route_ownership::owned("/dags/etl/events"));
-        // The reference opens the needs-review HITL modal on this deep link; until that modal is
-        // ported the URL stays on React.
-        assert!(!crate::route_ownership::owned("/dags/etl/required_actions"));
+        assert!(crate::route_ownership::owned("/dags/etl/required_actions"));
         assert!(!crate::route_ownership::owned("/dags/etl/plugins"));
         // The plugin tabs of the shells another unit owns keep falling back too.
         assert!(!crate::route_ownership::owned(
@@ -398,6 +427,7 @@ mod server_tests {
     async fn ssr_renders_the_dag_page_tabs_with_the_header_and_tab_strip() {
         for (path, marker) in [
             ("/dags/canary", r#"class="dag-overview""#),
+            ("/dags/canary/required_actions", r#"class="dag-overview""#),
             ("/dags/canary/runs", r#"class="runs-page""#),
             ("/dags/canary/events", r#"data-testid="data-table-header""#),
             ("/dags/canary/tasks", r#"class="dag-tasks""#),
