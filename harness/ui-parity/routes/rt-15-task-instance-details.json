@@ -9,10 +9,6 @@
     ],
     "locales": [
       "en-US"
-    ],
-    "mask": [
-      "[data-testid=\"dag-breadcrumb\"]"
-    ],
-    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+    ]
   }
 ]
