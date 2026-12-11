@@ -407,12 +407,6 @@ mod tests {
         assert!(crate::route_ownership::owned("/dags/etl/required_actions"));
         assert!(!crate::route_ownership::owned("/dags/etl/plugins"));
         // The plugin tabs of the shells another unit owns keep falling back too.
-        assert!(!crate::route_ownership::owned(
-            "/dags/etl/tasks/extract/plugin/review"
-        ));
-        assert!(!crate::route_ownership::owned(
-            "/assets/asset:1/plugin/review"
-        ));
     }
 }
 

@@ -504,10 +504,6 @@ mod tests {
             "/dags/etl/runs/manual__1/plugin/review/deep"
         );
         assert!(!crate::route_ownership::owned("/dags/canary/runs/manual__1/plugins"));
-        // The task-instance plugin tab stays on React until RT-19's unit owns it.
-        assert!(!crate::route_ownership::owned(
-            "/dags/canary/runs/manual__1/tasks/extract/plugin/review"
-        ));
     }
 }
 

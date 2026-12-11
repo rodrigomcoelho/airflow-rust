@@ -1,0 +1,41 @@
+[
+  {
+    "id": "RT-33-asset-plugin",
+    "path": "/assets/920001/plugin/no-such-plugin",
+    "ready": "h2:has-text(\"404\")",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"asset-graph\"]"],
+    "skipText": true,
+    "note": "The graph panel is masked and body text is skipped: React Flow and the SVG widget do not produce the same DOM text/geometry, a widget-level difference (FND-11), not a page one.",
+    "comment": "shortcut: skipped text and masked graph are RT-23's React Flow vs SVG widget limit, unmask when the shared graph widget matches"
+  },
+  {
+    "id": "RT-33-task-plugin",
+    "path": "/dags/ui_parity_healthy/tasks/extract/plugin/no-such-plugin",
+    "ready": "h2:has-text(\"404\")",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": [
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[aria-current=\"page\"]",
+      "[data-testid=\"stat\"] svg"
+    ],
+    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline and stat icons, unmask when the shared fix lands"
+  },
+  {
+    "id": "RT-33-task-group-plugin",
+    "path": "/dags/ui_parity_states/tasks/group/group_a/plugin/no-such-plugin",
+    "ready": "h2:has-text(\"404\")",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": [
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[aria-current=\"page\"]",
+      "[data-testid=\"stat\"] svg"
+    ],
+    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline and stat icons, unmask when the shared fix lands"
+  }
+]

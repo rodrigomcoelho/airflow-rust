@@ -1,0 +1,84 @@
+[
+  {
+    "id": "RT-19-mapped-xcom",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_task/mapped/1/xcom",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
+    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+  },
+  {
+    "id": "RT-19-mapped-task-state-store",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_task/mapped/1/task-state-store",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
+    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+  },
+  {
+    "id": "RT-19-mapped-rendered-templates",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_task/mapped/1/rendered_templates",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
+    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+  },
+  {
+    "id": "RT-19-mapped-events",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_task/mapped/1/events",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
+    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+  },
+  {
+    "id": "RT-19-mapped-code",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_task/mapped/1/code",
+    "ready": "[data-testid=\"dag-run-select\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"dag-breadcrumb\"]", ".airflow-code", ".monaco-editor"],
+    "skipText": true,
+    "comment": "shortcut: masked shared crumb badge baseline plus the FND-14 code surface replacing Monaco; the body text differs by line-number layout, unmask when the viewer matches"
+  },
+  {
+    "id": "RT-19-mapped-task-instances",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_task/mapped/1/task_instances",
+    "ready": "[data-testid=\"table-list\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
+    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+  },
+  {
+    "id": "RT-19-mapped-asset-events",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_task/mapped/1/asset_events",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
+    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+  },
+  {
+    "id": "RT-19-task-instance-plugin",
+    "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/plugin/no-such-plugin",
+    "ready": "h2:has-text(\"404\")",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
+    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+  },
+  {
+    "id": "RT-19-mapped-task-instance-plugin",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_task/mapped/1/plugin/no-such-plugin",
+    "ready": "h2:has-text(\"404\")",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
+    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+  }
+]

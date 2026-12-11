@@ -6,9 +6,14 @@
 //! 3.4.0): the `DetailsLayout` shell, the group and task header cards, the tab strip and the
 //! `task_instances`, `required_actions` and `events` tabs.
 //!
-//! Ownership names the exact shapes (one `:param` segment each), never a prefix: the tab strip
-//! links stay native anchors, and the unported plugin subtrees keep falling back to React on a
-//! full page load, exactly like the Dag shell.
+//! Ownership names the exact shapes (one `:param` segment each), never a prefix beyond the
+//! plugin subtree: the tab strip links stay native anchors, so an unported tab keeps falling back
+//! to React on a full page load, exactly like the Dag shell.
+//!
+//! The plugin subtree (`.../tasks/:task_id/plugin/:page/*` and
+//! `.../tasks/group/:group_id/plugin/:page/*`) is the exception below the shared shell: it mounts
+//! [`crate::pages::plugin::PluginView`] inside the task `DetailsLayout`, so a plugin tab keeps the
+//! task header and tab strip.
 //!
 //! Named stand-ins are listed on the page modules; the loop family (iterations rows, outcome
 //! stats, loop history) has no native read yet.
@@ -26,8 +31,11 @@ use crate::Route;
 use group::GroupTab;
 use task::TaskTab;
 
-/// No prefix: owning one would capture the family's unported plugin tabs.
-pub(crate) const OWNED_PREFIXES: &[&str] = &[];
+/// The plugin subtrees below the task and task-group shells; the owned tabs stay exact routes.
+pub(crate) const OWNED_PREFIXES: &[&str] = &[
+    "/dags/:dag_id/tasks/:task_id/plugin",
+    "/dags/:dag_id/tasks/group/:group_id/plugin",
+];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/group/:group_id",
     "/dags/:dag_id/runs/:run_id/tasks/group/:group_id/iterations",
@@ -127,6 +135,36 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
                 tab: TaskTab::RequiredActions,
             }
         }),
+        Route::TaskPlugin {
+            dag_id,
+            task_id,
+            page,
+            rest,
+        } => Some(rsx! {
+            task::TaskPage {
+                dag_id: dag_id.clone(),
+                task_id: Some(task_id.clone()),
+                group_id: None,
+                tab: TaskTab::Plugin,
+                plugin_page: Some(page.clone()),
+                plugin_rest: rest.clone(),
+            }
+        }),
+        Route::TaskGroupPlugin {
+            dag_id,
+            group_id,
+            page,
+            rest,
+        } => Some(rsx! {
+            task::TaskPage {
+                dag_id: dag_id.clone(),
+                task_id: None,
+                group_id: Some(group_id.clone()),
+                tab: TaskTab::Plugin,
+                plugin_page: Some(page.clone()),
+                plugin_rest: rest.clone(),
+            }
+        }),
         _ => None,
     }
 }
@@ -148,6 +186,8 @@ mod server_tests {
             "/dags/canary/tasks/group/group_a",
             "/dags/canary/tasks/group/group_a/task_instances",
             "/dags/canary/tasks/group/group_a/required_actions",
+            "/dags/canary/tasks/extract/plugin/no-such-plugin",
+            "/dags/canary/tasks/group/group_a/plugin/no-such-plugin",
         ] {
             let (status, content_type, body) = get(path).await;
             assert_eq!(status, StatusCode::OK, "{path}");
