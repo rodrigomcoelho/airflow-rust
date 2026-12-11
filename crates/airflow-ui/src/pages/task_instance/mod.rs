@@ -4,9 +4,10 @@
 //! task-instance header card and the tab strip (RT-13), the Details tab (RT-15), XCom (RT-16),
 //! Task State Store (RT-17), and Rendered Templates, Asset Events and Required Actions (RT-18).
 //!
-//! The remaining tabs (`logs` RT-14, `events`, `code`, `task_instances`) keep the React SPA:
-//! ownership names only the exact shapes below, so an unported tab still falls back on a full
-//! page load. The tab strip uses native anchors for the same reason, exactly like the Dag shell.
+//! The mapped-instance tabs of the family (including `events`, `code` and `task_instances` under
+//! `/mapped/:map_index`) keep the React SPA: ownership names only the exact shapes below, so an
+//! unported tab still falls back on a full page load. The tab strip uses native anchors for the
+//! same reason, exactly like the Dag shell.
 //!
 //! RT-14 adds the Logs tab: the index route renders it (the reference default tab), and the
 //! explicit `/logs` shape is owned too so a user whose default tab is another one can still reach
@@ -21,6 +22,7 @@
 //! - loop iterations, team and plugin actions are not surfaced (no native capability yet).
 
 mod asset_events;
+mod code;
 mod details;
 mod header;
 mod logs;
@@ -63,7 +65,9 @@ pub(crate) const OWNED_PREFIXES: &[&str] = &[];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/:task_id",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/asset_events",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/code",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/details",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/events",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/logs",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index",
@@ -71,6 +75,7 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/rendered_templates",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/required_actions",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/task-state-store",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/task_instances",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/xcom",
 ];
 
@@ -206,6 +211,32 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
                 tab: TaskInstanceTab::AssetEvents,
             }
         }),
+        Route::TaskInstanceEvents {
+            dag_id,
+            run_id,
+            task_id,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: -1,
+                tab: TaskInstanceTab::Events,
+            }
+        }),
+        Route::TaskInstanceCode {
+            dag_id,
+            run_id,
+            task_id,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: -1,
+                tab: TaskInstanceTab::Code,
+            }
+        }),
         Route::TaskInstanceRequiredActions {
             dag_id,
             run_id,
@@ -219,6 +250,19 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
                 tab: TaskInstanceTab::RequiredActions,
             }
         }),
+        Route::TaskInstanceTaskInstances {
+            dag_id,
+            run_id,
+            task_id,
+        } => Some(rsx! {
+            TaskInstancePage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                map_index: -1,
+                tab: TaskInstanceTab::TaskInstances,
+            }
+        }),
         _ => None,
     }
 }
@@ -229,12 +273,15 @@ pub(crate) enum TaskInstanceTab {
     /// The index route, whose content is the Logs tab (the reference default tab).
     Default,
     Logs,
+    Events,
+    Code,
     Details,
     XCom,
     StateStore,
     RenderedTemplates,
     AssetEvents,
     RequiredActions,
+    TaskInstances,
 }
 
 impl TaskInstanceTab {
@@ -250,12 +297,15 @@ impl TaskInstanceTab {
         match self {
             Self::Default => base,
             Self::Logs => format!("{base}/logs"),
+            Self::Events => format!("{base}/events"),
+            Self::Code => format!("{base}/code"),
             Self::Details => format!("{base}/details"),
             Self::XCom => format!("{base}/xcom"),
             Self::StateStore => format!("{base}/task-state-store"),
             Self::RenderedTemplates => format!("{base}/rendered_templates"),
             Self::AssetEvents => format!("{base}/asset_events"),
             Self::RequiredActions => format!("{base}/required_actions"),
+            Self::TaskInstances => format!("{base}/task_instances"),
         }
     }
 }
@@ -453,6 +503,25 @@ fn TaskInstancePage(
                 task_instance: instance.clone(),
             }
         },
+        (TaskInstanceTab::Events, _) => rsx! {
+            crate::pages::browse::events::EventsTable {
+                dag_id: Some(dag_id.clone()),
+                run_id: Some(run_id.clone()),
+                task_id: Some(task_id.clone()),
+                path: Some(current_path.clone()),
+            }
+        },
+        (TaskInstanceTab::Code, _) => rsx! {
+            code::TaskInstanceCodeTab { dag_id: dag_id.clone(), path: current_path.clone() }
+        },
+        (TaskInstanceTab::TaskInstances, _) => rsx! {
+            crate::pages::runs::TaskInstancesTable {
+                dag_id: Some(dag_id.clone()),
+                run_id: Some(run_id.clone()),
+                task_id: Some(task_id.clone()),
+                path: Some(current_path.clone()),
+            }
+        },
         (TaskInstanceTab::Details, None)
         | (TaskInstanceTab::RenderedTemplates, None)
         | (TaskInstanceTab::RequiredActions, None) => rsx! {},
@@ -612,6 +681,18 @@ mod tests {
             TaskInstanceTab::RequiredActions.path("etl", "run", "extract", -1),
             "/dags/etl/runs/run/tasks/extract/required_actions"
         );
+        assert_eq!(
+            TaskInstanceTab::Events.path("etl", "run", "extract", -1),
+            "/dags/etl/runs/run/tasks/extract/events"
+        );
+        assert_eq!(
+            TaskInstanceTab::Code.path("etl", "run", "extract", -1),
+            "/dags/etl/runs/run/tasks/extract/code"
+        );
+        assert_eq!(
+            TaskInstanceTab::TaskInstances.path("etl", "run", "extract", -1),
+            "/dags/etl/runs/run/tasks/extract/task_instances"
+        );
     }
 
     #[test]
@@ -626,15 +707,17 @@ mod tests {
             "/dags/etl/runs/run/tasks/extract/rendered_templates",
             "/dags/etl/runs/run/tasks/extract/asset_events",
             "/dags/etl/runs/run/tasks/extract/mapped",
+            "/dags/etl/runs/run/tasks/extract/task_instances",
+            "/dags/etl/runs/run/tasks/extract/events",
+            "/dags/etl/runs/run/tasks/extract/code",
         ] {
             assert!(crate::route_ownership::owned(path), "{path}");
         }
         for path in [
-            "/dags/etl/runs/run/tasks/extract/events",
-            "/dags/etl/runs/run/tasks/extract/code",
-            "/dags/etl/runs/run/tasks/extract/task_instances",
             "/dags/etl/runs/run/tasks/extract/mapped/details",
             "/dags/etl/runs/run/tasks/extract/mapped/0/logs",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/events",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/code",
             "/dags/etl/runs/run/tasks/extract/mapped/0/task_instances",
         ] {
             assert!(!crate::route_ownership::owned(path), "{path}");
@@ -682,6 +765,9 @@ mod server_tests {
             "/dags/canary/runs/scheduled__1/tasks/extract/rendered_templates",
             "/dags/canary/runs/scheduled__1/tasks/extract/asset_events",
             "/dags/canary/runs/scheduled__1/tasks/extract/required_actions",
+            "/dags/canary/runs/scheduled__1/tasks/extract/task_instances",
+            "/dags/canary/runs/scheduled__1/tasks/extract/events",
+            "/dags/canary/runs/scheduled__1/tasks/extract/code",
         ] {
             let (status, content_type, body) = get(path).await;
             assert_eq!(status, StatusCode::OK, "{path}");
