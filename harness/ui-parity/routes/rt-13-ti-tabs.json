@@ -4,9 +4,7 @@
     "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/events",
     "ready": "[data-testid=\"data-table-header\"]",
     "themes": ["light", "dark"],
-    "locales": ["en-US"],
-    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
-    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+    "locales": ["en-US"]
   },
   {
     "id": "RT-13-code",
@@ -14,17 +12,15 @@
     "ready": "[data-testid=\"dag-run-select\"]",
     "themes": ["light", "dark"],
     "locales": ["en-US"],
-    "mask": ["[data-testid=\"dag-breadcrumb\"]", ".airflow-code", ".monaco-editor"],
+    "mask": [".airflow-code", ".monaco-editor"],
     "skipText": true,
-    "comment": "shortcut: masked shared crumb badge baseline plus the FND-14 code surface replacing Monaco; the body text differs by line-number layout, unmask when the viewer matches"
+    "comment": "shortcut: masked FND-14 code surface replacing Monaco; the body text differs by line-number layout, unmask when the viewer matches"
   },
   {
     "id": "RT-13-task-instances",
     "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/task_instances",
     "ready": "[data-testid=\"table-list\"]",
     "themes": ["light", "dark"],
-    "locales": ["en-US"],
-    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
-    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+    "locales": ["en-US"]
   }
 ]

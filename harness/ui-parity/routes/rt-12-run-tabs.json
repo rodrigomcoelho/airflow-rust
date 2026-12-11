@@ -6,12 +6,11 @@
     "themes": ["light", "dark"],
     "locales": ["en-US"],
     "mask": [
-      "[data-testid=\"dag-breadcrumb\"]",
       "[data-testid=\"toggle-pause\"]",
       "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg"
     ],
-    "comment": "shortcut: masked shared breadcrumb, pause switch, active tab underline and stat icons, unmask when the shared fix lands"
+    "comment": "shortcut: masked pause switch, active tab underline and stat icons, unmask when the shared fix lands"
   },
   {
     "id": "RT-12-run-code",
@@ -20,7 +19,6 @@
     "themes": ["light", "dark"],
     "locales": ["en-US"],
     "mask": [
-      "[data-testid=\"dag-breadcrumb\"]",
       "[data-testid=\"toggle-pause\"]",
       "[aria-current=\"page\"]",
       "[data-testid=\"stat\"] svg",

@@ -68,17 +68,49 @@
 
 .detail-crumb--first { margin-inline-start: 0; }
 
-/* `DagBreadcrumb.tsx`: each level is a flat button group on `bg.muted`. */
+/* `DagBreadcrumb.tsx`: each level is a flat button group on `bg.muted`, cut into a 10 px
+ * chevron (segment.ts getClipPath). Every level but the first overlaps the previous cut by
+ * 8 px, so the sliver between them is page background. */
 .detail-crumb__segment {
   display: flex;
   align-items: stretch;
   background: var(--chakra-colors-bg-muted);
 }
 
+.detail-crumb--first > .detail-crumb__segment {
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%);
+}
+
+.detail-crumb--last > .detail-crumb__segment {
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 10px 50%);
+}
+
+.detail-crumb:not(.detail-crumb--first):not(.detail-crumb--last) > .detail-crumb__segment {
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%, 10px 50%);
+}
+
+[dir="rtl"] .detail-crumb--first > .detail-crumb__segment {
+  clip-path: polygon(100% 0, 10px 0, 0 50%, 10px 100%, 100% 100%);
+}
+
+[dir="rtl"] .detail-crumb--last > .detail-crumb__segment {
+  clip-path: polygon(100% 0, 0 0, 0 100%, 100% 100%, calc(100% - 10px) 50%);
+}
+
+[dir="rtl"] .detail-crumb:not(.detail-crumb--first):not(.detail-crumb--last) > .detail-crumb__segment {
+  clip-path: polygon(100% 0, 10px 0, 0 50%, 10px 100%, 100% 100%, calc(100% - 10px) 50%);
+}
+
+/* A lone level has neither a cut before nor after it. */
+.detail-crumb--first.detail-crumb--last > .detail-crumb__segment {
+  clip-path: none;
+}
+
 .detail-crumb__naming {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  justify-content: center;
   gap: 0;
   min-width: 0;
   padding: 6px 8px 6px 12px;
