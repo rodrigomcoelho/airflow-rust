@@ -6,8 +6,9 @@
 //! (Task Instances, the grid/graph/gantt panel), `/details`, `/asset_events`, `/callbacks`,
 //! `/events` and `/code`.
 //!
-//! The remaining tabs (`events` and `code`) are owned too; `required_actions` keeps the React
-//! SPA because its reference deep link opens the HITL review modal, which is a later unit.
+//! The remaining tabs (`events` and `code`) are owned too. The legacy `required_actions` deep
+//! link renders the Task Instances tab with the shared HITL review modal over it, like the
+//! reference's route sync; the plugin tabs live below the same shell.
 //!
 //! The plugin tabs are the exception below the shared shell: `.../plugin/:page/*` is owned and
 //! mounts the shared [`crate::pages::plugin::PluginView`] inside this `DetailsLayout`, so a
@@ -38,6 +39,7 @@ use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
 use crate::pages::browse::events::EventsTable;
 use crate::pages::dag::CodeTab;
+use crate::pages::hitl::HitlReviewModal;
 use crate::pages::runs::{PageToasterProvider, RUNS_CSS, TaskInstancesTable};
 use crate::shell::use_shell;
 
@@ -48,7 +50,8 @@ use header::RunHeader;
 
 const RUN_CSS: &str = include_str!("run.css");
 
-/// The run family's owned shapes plus its plugin subtree; `required_actions` stays on React.
+/// The run family's owned shapes plus its plugin subtree and the legacy `required_actions` deep
+/// link.
 pub(crate) const OWNED_PREFIXES: &[&str] = &["/dags/:dag_id/runs/:run_id/plugin"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id",
@@ -57,6 +60,7 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/code",
     "/dags/:dag_id/runs/:run_id/details",
     "/dags/:dag_id/runs/:run_id/events",
+    "/dags/:dag_id/runs/:run_id/required_actions",
 ];
 
 pub(crate) fn page(route: &Route) -> Option<Element> {
@@ -78,6 +82,14 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         }),
         Route::RunCode { dag_id, run_id } => Some(rsx! {
             RunPage { dag_id: dag_id.clone(), run_id: run_id.clone(), tab: RunTab::Code }
+        }),
+        Route::RunRequiredActions { dag_id, run_id } => Some(rsx! {
+            RunPage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                tab: RunTab::TaskInstances,
+                open_review: true,
+            }
         }),
         Route::RunPlugin { dag_id, run_id, page, rest } => Some(rsx! {
             RunPage {
@@ -136,6 +148,8 @@ pub(crate) fn RunPage(
     dag_id: String,
     run_id: String,
     tab: RunTab,
+    /// The legacy `required_actions` deep link opens the HITL review modal over the run.
+    #[props(default)] open_review: bool,
     #[props(default)] plugin_page: Option<String>,
     #[props(default)] plugin_rest: Vec<String>,
 ) -> Element {
@@ -197,9 +211,23 @@ pub(crate) fn RunPage(
         .is_some_and(|deadlines| deadlines.total_entries > 0);
 
     let tabs = run_tabs(&shell, &dag_id, &run_id, has_callbacks);
-    let current_path = match (tab, plugin_page.as_deref()) {
-        (RunTab::Plugin, Some(page)) => plugin_path(&dag_id, &run_id, page, &plugin_rest),
-        _ => tab.path(&dag_id, &run_id),
+    // The deep link has no tab handle in the reference, so no tab is marked active; the table
+    // keeps its URL state on the same path while the modal is open.
+    let current_path = if open_review {
+        format!("/dags/{dag_id}/runs/{run_id}/required_actions")
+    } else {
+        match (tab, plugin_page.as_deref()) {
+            (RunTab::Plugin, Some(page)) => plugin_path(&dag_id, &run_id, page, &plugin_rest),
+            _ => tab.path(&dag_id, &run_id),
+        }
+    };
+    let navigator = use_navigator();
+    let close_review = {
+        let dag_id = dag_id.clone();
+        let run_id = run_id.clone();
+        EventHandler::new(move |_| {
+            navigator.replace(format!("/dags/{dag_id}/runs/{run_id}"));
+        })
     };
     let header = run.as_ref().map(|run| {
         rsx! {
@@ -274,6 +302,13 @@ pub(crate) fn RunPage(
                         }
                     }
                 }
+            }
+        }
+        if open_review {
+            HitlReviewModal {
+                dag_id: dag_id.clone(),
+                run_id: Some(run_id.clone()),
+                on_close: close_review,
             }
         }
     }
@@ -451,8 +486,8 @@ mod tests {
             "/dags/canary/runs/manual__1/events"
         ));
         assert!(crate::route_ownership::owned("/dags/canary/runs/manual__1/code"));
-        // Required Actions keeps React until the HITL review modal is ported.
-        assert!(!crate::route_ownership::owned(
+        // Required Actions is owned through the HITL review modal deep link.
+        assert!(crate::route_ownership::owned(
             "/dags/canary/runs/manual__1/required_actions"
         ));
         // The task-instance shell is RT-13's owned shape.
@@ -486,6 +521,7 @@ mod server_tests {
             "/dags/canary/runs/manual__1/callbacks",
             "/dags/canary/runs/manual__1/events",
             "/dags/canary/runs/manual__1/code",
+            "/dags/canary/runs/manual__1/required_actions",
             "/dags/canary/runs/manual__1/plugin/no-such-plugin",
             "/dags/ui_parity_failed/runs/scheduled__2026-01-15T05:00:00+00:00/details",
         ] {

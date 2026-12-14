@@ -1,0 +1,16 @@
+[
+  {
+    "id": "RT-12-run-required-actions",
+    "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/required_actions",
+    "ready": "[role=\"dialog\"][aria-modal=\"true\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"],
+    "mask": [
+      "[data-testid=\"dag-breadcrumb\"]",
+      "[data-testid=\"toggle-pause\"]",
+      "[aria-current=\"page\"]",
+      "[data-testid=\"stat\"] svg"
+    ],
+    "comment": "The legacy run required_actions deep link: the reference renders the run's Task Instances page with the HITL review modal auto-opened, and this port does the same. The route is the zero-HITL healthy run, so the modal's stable empty list is compared; the populated modal (ui_parity_states) is covered by the SSR smoke tests. The masks are the shared chrome RT-12 already masks, owned by the chrome-unmasking unit."
+  }
+]

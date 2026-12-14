@@ -61,6 +61,10 @@ units![
     xcoms,
 ];
 
+/// The HITL review modal shared by the Dag and run `required_actions` deep links; it owns no
+/// route of its own.
+mod hitl;
+
 #[component]
 fn Placeholder() -> Element {
     let route = use_route::<Route>();
