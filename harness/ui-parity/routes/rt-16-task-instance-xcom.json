@@ -4,8 +4,6 @@
     "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/xcom",
     "ready": "[data-testid=\"header-card\"]",
     "themes": ["light", "dark"],
-    "locales": ["en-US"],
-    "mask": ["[data-testid=\"dag-breadcrumb\"]"],
-    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+    "locales": ["en-US"]
   }
 ]

@@ -11,7 +11,6 @@
       "en-US"
     ],
     "mask": [
-      "[data-testid=\"dag-breadcrumb\"]",
       "table td:nth-child(2)"
     ],
     "skipText": true,
@@ -27,11 +26,7 @@
     ],
     "locales": [
       "en-US"
-    ],
-    "mask": [
-      "[data-testid=\"dag-breadcrumb\"]"
-    ],
-    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+    ]
   },
   {
     "id": "RT-18-required-actions",
@@ -43,10 +38,6 @@
     ],
     "locales": [
       "en-US"
-    ],
-    "mask": [
-      "[data-testid=\"dag-breadcrumb\"]"
-    ],
-    "comment": "shortcut: masked shared crumb badge baseline, unmask when the shared breadcrumb lands"
+    ]
   }
 ]
