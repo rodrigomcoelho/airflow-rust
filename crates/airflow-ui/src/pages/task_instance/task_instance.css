@@ -651,15 +651,18 @@
 .ti-page .airflow-search-bar-leading {
   position: absolute;
   top: 50%;
-  left: 12px;
+  inset-inline-start: 12px;
   margin-inline-end: 0;
   transform: translateY(-50%);
 }
 
+/* Chakra InputGroup endElement: inline-end 0 with physical mr={-2} and px 3. */
 .ti-page .airflow-search-bar-trailing {
   position: absolute;
   top: 50%;
-  right: 4px;
+  inset-inline-end: 0;
+  margin-right: calc(-1 * var(--chakra-spacing-2));
+  padding-inline: var(--chakra-spacing-3);
   transform: translateY(-50%);
 }
 

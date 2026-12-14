@@ -119,13 +119,16 @@ body {
   height: 14px;
 }
 
+/* Chakra InputGroup endElement: inline-end 0 with physical mr={-2} and px 3. */
 .variables-page .airflow-search-bar-trailing {
   position: absolute;
-  inset-inline-end: var(--chakra-spacing-1);
+  inset-inline-end: 0;
   top: 50%;
   display: flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
+  margin-right: calc(-1 * var(--chakra-spacing-2));
+  padding-inline: var(--chakra-spacing-3);
   transform: translateY(-50%);
 }
 

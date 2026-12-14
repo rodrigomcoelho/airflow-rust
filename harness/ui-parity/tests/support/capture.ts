@@ -202,6 +202,10 @@ export async function capture(
     reducedMotion: "reduce",
   });
 
+  if (target === "rust" && variant.locale !== "en-US") {
+    await context.addCookies([{ name: "airflow_ui_locale", value: variant.locale, url: baseURL }]);
+  }
+
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
   const httpProblems: HttpProblem[] = [];

@@ -231,13 +231,16 @@ body {
   height: 14px;
 }
 
+/* Chakra InputGroup endElement: inline-end 0 with physical mr={-2} and px 3. */
 .dags-page .airflow-search-bar-trailing {
   position: absolute;
-  inset-inline-end: var(--chakra-spacing-1);
+  inset-inline-end: 0;
   top: 50%;
   display: flex;
   align-items: center;
   gap: var(--chakra-spacing-1);
+  margin-right: calc(-1 * var(--chakra-spacing-2));
+  padding-inline: var(--chakra-spacing-3);
   transform: translateY(-50%);
 }
 
@@ -337,6 +340,11 @@ body {
 
 .dags-tag--selected {
   font-weight: var(--chakra-font-weights-bold);
+}
+
+/* Chakra Link is inline-flex, so tag links sort as bidi isolates in RTL. */
+.dags-tag {
+  unicode-bidi: isolate;
 }
 
 .dags-tag-separator {
@@ -459,8 +467,9 @@ body {
   white-space: normal;
 }
 
+/* Time.tsx passes physical mr={2}. */
 .dags-run-time {
-  margin-inline-end: var(--chakra-spacing-2);
+  margin-right: var(--chakra-spacing-2);
   font-size: inherit;
 }
 
