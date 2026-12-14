@@ -1,0 +1,9 @@
+[
+  {
+    "id": "FND-03-dag-runs-de",
+    "path": "/dag_runs?limit=50",
+    "ready": "[data-testid=\"table-list\"]",
+    "themes": ["light"],
+    "locales": ["de"]
+  }
+]

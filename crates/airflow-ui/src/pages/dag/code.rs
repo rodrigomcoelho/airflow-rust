@@ -176,7 +176,7 @@ pub(crate) fn CodeTab(
         .as_ref()
         .and_then(|dag| dag.extra.get("last_parse_duration"))
         .and_then(serde_json::Value::as_f64)
-        .and_then(|seconds| render_duration(Some(seconds)));
+        .and_then(|seconds| render_duration(Some(seconds), &shell.language()));
     let fileloc = extra_string(dag.as_ref(), "fileloc");
     let relative_fileloc = extra_string(dag.as_ref(), "relative_fileloc");
     let bundle_version = selected_version_row

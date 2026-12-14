@@ -107,7 +107,7 @@ pub(crate) fn CallbacksTab(
             let state_label = state
                 .map(|state| shell.t("common", &format!("states.{state}")))
                 .unwrap_or_else(|| shell.t("common", "states.no_status"));
-            let missed_by = missed_by(deadline.missed, run_end_date.as_deref(), &deadline.deadline_time);
+            let missed_by = missed_by(deadline.missed, run_end_date.as_deref(), &deadline.deadline_time, &shell.language());
             let row_id = deadline.callback_id.clone();
             let log_id = deadline.callback_id.clone();
             let log_dag = dag_id.clone();
@@ -205,7 +205,7 @@ fn callback_type(shell: &crate::shell::ShellContext, callback_type: &str) -> Str
 }
 
 /// `dayjs(runEndDate).diff(deadlineTime)` in seconds, only when the deadline was missed.
-fn missed_by(missed: bool, run_end_date: Option<&str>, deadline_time: &str) -> String {
+fn missed_by(missed: bool, run_end_date: Option<&str>, deadline_time: &str, language: &str) -> String {
     if !missed {
         return "-".to_string();
     }
@@ -219,7 +219,7 @@ fn missed_by(missed: bool, run_end_date: Option<&str>, deadline_time: &str) -> S
     if seconds < 0.0 {
         "-".to_string()
     } else {
-        render_duration(Some(seconds)).unwrap_or_else(|| "-".to_string())
+        render_duration(Some(seconds), language).unwrap_or_else(|| "-".to_string())
     }
 }
 

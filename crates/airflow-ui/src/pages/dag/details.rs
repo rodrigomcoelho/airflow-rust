@@ -117,7 +117,7 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
                         {time(last_parsed)}
                     }
                     Row { test_id: "last-parse-duration-row", label: shell.t("common", "dagDetails.lastParseDuration"),
-                        {render_duration(last_parse_duration).unwrap_or_default()}
+                        {render_duration(last_parse_duration, &shell.language()).unwrap_or_default()}
                     }
                     Row { test_id: "latest-dag-version-row", label: shell.t("common", "dagDetails.latestDagVersion"),
                         if let Some(version) = version {

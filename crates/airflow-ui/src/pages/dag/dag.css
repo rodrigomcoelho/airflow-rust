@@ -205,7 +205,8 @@
 /* `DagRunInfo` renders `<Time mr={2} showTooltip={false}>` for the next run. */
 .dag-header-stat__next-run {
   display: inline-block;
-  margin-inline-end: var(--chakra-spacing-2);
+  /* React leaves the 8 px on the LTR Time span's physical right (`mr={2}`). */
+  margin-right: var(--chakra-spacing-2);
 }
 
 .dag-header-stat__icon {

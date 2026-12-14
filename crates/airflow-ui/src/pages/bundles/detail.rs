@@ -272,7 +272,7 @@ fn BundleFiles(bundle_name: String, page_size: usize) -> Element {
                         }
                         None => rsx! { p { class: "dag-bundle-text dag-bundle-muted", "{never}" } },
                     },
-                    rsx! { DurationCell { duration: file.last_parse_duration } },
+                    rsx! { DurationCell { duration: file.last_parse_duration, locale: shell.language() } },
                     error_cell,
                 ],
             )

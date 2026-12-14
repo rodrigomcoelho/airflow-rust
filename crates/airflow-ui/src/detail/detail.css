@@ -113,7 +113,9 @@
   justify-content: center;
   gap: 0;
   min-width: 0;
-  padding: 6px 8px 6px 12px;
+  padding-block: 6px;
+  padding-inline-start: 12px;
+  padding-inline-end: 8px;
   border: 1px solid transparent;
   color: var(--chakra-colors-brand-fg);
   font-size: var(--chakra-font-sizes-sm);
@@ -175,7 +177,9 @@ a.detail-crumb__naming:hover,
 /* The current (last, non-link) level is the plain group box: `padding: 6 12 6 22` with no
  * border, and its value row tightens to `gap: 1`. */
 .detail-crumb--last span.detail-crumb__naming {
-  padding: 6px 12px 6px 22px;
+  padding-block: 6px;
+  padding-inline-start: 22px;
+  padding-inline-end: 12px;
   border-width: 0;
   /* The current level is plain `fg` text, not the link colour, and keeps the normal weight
    * for its caption; only the value itself is medium. */

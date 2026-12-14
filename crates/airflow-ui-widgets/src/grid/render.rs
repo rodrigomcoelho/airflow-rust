@@ -345,8 +345,8 @@ pub fn Grid(props: GridProps) -> Element {
                             class: "airflow-grid__duration-ticks",
                             style: "position: relative; height: 100px; display: flex; flex-direction: column-reverse;",
                             if !props.runs.is_empty() {
-                                DurationTick { duration: max, bottom: 92.0 }
-                                DurationTick { duration: max / 2.0, bottom: 46.0 }
+                                DurationTick { duration: max, bottom: 92.0, language: strings.language.clone() }
+                                DurationTick { duration: max / 2.0, bottom: 46.0, language: strings.language.clone() }
                             }
                         }
                     }
@@ -523,8 +523,8 @@ fn DurationAxis(top: f64) -> Element {
 }
 
 #[component]
-fn DurationTick(duration: f64, bottom: f64) -> Element {
-    let text = render_duration(Some(duration)).unwrap_or_default();
+fn DurationTick(duration: f64, bottom: f64, language: String) -> Element {
+    let text = render_duration(Some(duration), &language).unwrap_or_default();
     // The reference tick is a Chakra `Text` (`<p>`): its block boxes are what `innerText` reads
     // as the blank separator line around each label.
     rsx! {
@@ -549,7 +549,7 @@ fn RunBar(
     let height = run_bar_height(run.duration, max);
     let palette = run.state.as_deref().unwrap_or("none");
     let state_label = strings.state(run.state.as_deref());
-    let duration = render_duration(Some(run.duration)).unwrap_or_default();
+    let duration = render_duration(Some(run.duration), &strings.language).unwrap_or_default();
     let background = note_background(run.has_note, palette)
         .unwrap_or_else(|| format!("var(--chakra-colors-{palette}-solid)"));
     let run_id = run.run_id.clone();
@@ -1001,6 +1001,7 @@ fn TaskCell(
                 let end = chrono::DateTime::parse_from_rfc3339(end).ok()?;
                 Some((end - start).num_milliseconds() as f64 / 1000.0)
             }),
+        &strings.language,
     )
     .unwrap_or_default();
     let entries = sorted_state_entries(summary.child_states.as_ref());

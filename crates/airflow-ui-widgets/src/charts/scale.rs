@@ -31,8 +31,9 @@ pub fn duration_axis(max_seconds: f64, max_ticks: usize) -> (f64, Vec<f64>) {
 }
 
 /// Compact duration for tick and tooltip text (`renderDuration`).
-pub fn format_duration(seconds: f64) -> String {
-    render_duration(Some(seconds.max(0.0))).unwrap_or_else(|| "0s".to_string())
+pub fn format_duration(seconds: f64, language: &str) -> String {
+    render_duration(Some(seconds.max(0.0)), language)
+        .unwrap_or_else(|| render_duration(Some(0.0), language).unwrap_or_default())
 }
 
 /// Formats a timestamp in the selected timezone, or an empty string when it

@@ -41,6 +41,7 @@ pub(crate) fn TaskInstanceDetailsTab(
 ) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
+    let language = shell.language();
     let live_try_number = task_instance.try_number;
     let mut selected_try = use_signal(|| initial_try_number(live_try_number));
     let try_number = selected_try();
@@ -262,7 +263,7 @@ pub(crate) fn TaskInstanceDetailsTab(
                         {try_text.and_then(|instance| instance.operator_name.clone()).unwrap_or_default()}
                     }
                     Row { label: shell.t("common", "duration"),
-                        {render_duration(try_text.and_then(|instance| instance.duration)).unwrap_or_default()}
+                        {render_duration(try_text.and_then(|instance| instance.duration), &language).unwrap_or_default()}
                     }
                     Row { label: shell.t("common", "taskInstance.scheduledWhen"),
                         Time {

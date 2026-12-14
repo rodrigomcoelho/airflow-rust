@@ -39,6 +39,11 @@ impl WidgetLocale {
         Self(Rc::new(I18n::new(language)))
     }
 
+    /// The normalized active language.
+    pub fn language(&self) -> &str {
+        self.0.language()
+    }
+
     /// Translates one key with no interpolation.
     pub fn t(&self, namespace: &str, key: &str) -> String {
         self.t_args(namespace, key, &TranslateArgs::new())

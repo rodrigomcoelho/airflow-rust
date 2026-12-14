@@ -125,7 +125,7 @@ fn cells_for(
         },
         rsx! { Time { datetime: run.start_date.clone(), timezone: timezone.clone() } },
         rsx! { Time { datetime: run.end_date.clone(), timezone: timezone.clone() } },
-        rsx! { DurationCell { duration: run.duration } },
+        rsx! { DurationCell { duration: run.duration, locale: shell.language() } },
         rsx! { {versions} },
         rsx! { "{run.partition_key.clone().unwrap_or_default()}" },
         rsx! { DagRunConfCell { conf: run.conf.clone(), expanded_all } },

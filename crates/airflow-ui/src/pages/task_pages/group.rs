@@ -272,7 +272,7 @@ fn group_header(
     if summary.max_end_date.is_some() {
         stats.push(Stat {
             label: shell.t("common", "duration"),
-            value: rsx! { {elapsed(summary.min_start_date.as_deref(), summary.max_end_date.as_deref())} },
+            value: rsx! { {elapsed(summary.min_start_date.as_deref(), summary.max_end_date.as_deref(), &shell.language())} },
         });
     }
     let doc = node.and_then(|node| node.doc_md.clone());
@@ -316,7 +316,7 @@ fn state_stat(shell: &ShellContext, state: &str, count: i64) -> Stat {
 }
 
 /// `formatElapsed(min_start_date, max_end_date)`.
-fn elapsed(start: Option<&str>, end: Option<&str>) -> String {
+fn elapsed(start: Option<&str>, end: Option<&str>, language: &str) -> String {
     let (Some(start), Some(end)) = (start, end) else {
         return String::new();
     };
@@ -327,7 +327,7 @@ fn elapsed(start: Option<&str>, end: Option<&str>) -> String {
         return String::new();
     };
     let seconds = (end - start).num_milliseconds() as f64 / 1000.0;
-    render_duration(Some(seconds)).unwrap_or_default()
+    render_duration(Some(seconds), language).unwrap_or_default()
 }
 
 fn find_node<'a>(nodes: &'a [GridNode], target: &str) -> Option<&'a GridNode> {

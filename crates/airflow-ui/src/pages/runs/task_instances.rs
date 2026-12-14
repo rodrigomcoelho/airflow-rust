@@ -235,7 +235,7 @@ fn cells_for(
         rsx! { "{ti.executor.clone().unwrap_or_default()}" },
         rsx! { "{ti.hostname.clone().unwrap_or_default()}" },
         rsx! { "{ti.operator_name.clone().unwrap_or_default()}" },
-        rsx! { DurationCell { duration: ti.duration } },
+        rsx! { DurationCell { duration: ti.duration, locale: shell.language() } },
         rsx! { {cells::task_instance_version_cell(shell, ti)} },
         rsx! {
             div { class: "runs-row-actions",
