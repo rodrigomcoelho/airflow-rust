@@ -172,10 +172,6 @@ a.detail-crumb__naming:hover,
 .detail-crumb__value--current { font-weight: var(--chakra-font-weights-medium); }
 .detail-crumb__state--pending { visibility: hidden; }
 
-/* The logs tab's stylesheet nudges this row by 1 px because the shared current crumb used to
- * sit 1 px high; the centered crumb no longer needs it. The widgets unit can drop the nudge. */
-.detail-layout .detail-breadcrumb .detail-crumb--last .detail-crumb__value-row { top: 0; }
-
 /* The current (last, non-link) level is the plain group box: `padding: 6 12 6 22` with no
  * border, and its value row tightens to `gap: 1`. */
 .detail-crumb--last span.detail-crumb__naming {
