@@ -139,6 +139,19 @@ pub async fn static_file(dist: &Path, raw: &str) -> Response {
     }
 }
 
+/// Resolve a `/assets/<file>` request to a file written by `dx` in the public directory.
+///
+/// `dioxus-primitives`' `asset!` macro resolves assets under `/assets/` because the app has no
+/// Dioxus base path, while the build rewrites the index and JS to `/static/rust-ui/`. Only exact
+/// files that exist in the dx `assets/` directory are served, so the Airflow `/assets` page keeps
+/// its route.
+fn dx_asset_file(dist: &Path, raw: &str) -> Option<String> {
+    let file = raw.strip_prefix("/assets/")?;
+    let relative = format!("assets/{file}");
+    let path = dist.join(safe_path(&relative)?);
+    path.is_file().then_some(relative)
+}
+
 /// `core_api/app.py:init_ui_translation_views` registers these before the static mount:
 /// `languages.json` always, and the merged plugin locale files when a plugin contributes. The
 /// dist alone cannot answer them, so the fallback keeps them.
@@ -311,6 +324,13 @@ async fn capabilities_allow(user: Option<String>) -> bool {
 pub async fn page_or_proxy(original: Original, req: Request) -> Response {
     if mode().is_rust()
         && req.method() == Method::GET
+        && let Some(dir) = ::airflow_ui::server::assets_dir()
+        && let Some(file) = dx_asset_file(&dir, req.uri().path())
+    {
+        return static_file(&dir, &file).await;
+    }
+    if mode().is_rust()
+        && req.method() == Method::GET
         && ::airflow_ui::route_ownership::owned(req.uri().path())
     {
         let user = auth::user_id(&req);
@@ -403,6 +423,41 @@ mod tests {
         assert!(safe_path("a//b").is_none());
         assert!(safe_path("a\\b").is_none());
         assert!(safe_path("a/./b").is_none());
+    }
+
+    #[tokio::test]
+    async fn dx_assets_are_served_only_for_exact_built_files() {
+        let root =
+            std::env::temp_dir().join(format!("airflow-ui-dx-assets-{}", std::process::id()));
+        let assets = root.join("assets");
+        std::fs::create_dir_all(&assets).expect("temp assets");
+        std::fs::write(
+            assets.join("focus-trap-dxh123.js"),
+            "window.createFocusTrap = () => {};",
+        )
+        .expect("fixture asset");
+        std::fs::write(root.join("index.html"), "<html></html>").expect("index");
+
+        let file = dx_asset_file(&root, "/assets/focus-trap-dxh123.js").expect("dx asset");
+        assert_eq!(file, "assets/focus-trap-dxh123.js");
+        let response = static_file(&root, &file).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("text/javascript")),
+            "a served dx asset must keep the JavaScript MIME type"
+        );
+        assert!(dx_asset_file(&root, "/assets/missing.js").is_none());
+        assert!(dx_asset_file(&root, "/assets/").is_none());
+        assert!(dx_asset_file(&root, "/assets/../index.html").is_none());
+        assert!(dx_asset_file(&root, "/assets/a/../../index.html").is_none());
+        assert!(dx_asset_file(&root, "/assets/focus-trap-dxh123.js/extra").is_none());
+        assert!(dx_asset_file(&root, "/static/rust-ui/assets/focus-trap-dxh123.js").is_none());
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

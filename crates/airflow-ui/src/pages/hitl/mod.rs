@@ -15,11 +15,8 @@
 //! modal's own five-column table.
 //!
 //! Named limits:
-//! - The modal renders the kit's dialog CSS (`airflow-dialog*`) directly instead of the kit
-//!   `Dialog`: that primitive injects its focus-trap `document::Script`, whose asset still carries
-//!   the dx placeholder path in this build, so any open dialog throws
-//!   `SyntaxError: Unexpected token '<'`. The inline focus trap below reproduces the primitive's
-//!   behaviour; drop it when the kit's asset is fixed.
+//! - The kit `Dialog` replaces Chakra's 1440 px modal; the width and the page's own header row are
+//!   page-scoped CSS over the kit recipe (FND-05 owns the recipe).
 //! - The info icon renders a native `title` instead of a Chakra tooltip; the copy is identical.
 
 use chrono::{DateTime, Utc};
@@ -27,7 +24,7 @@ use dioxus::prelude::*;
 
 use airflow_ui_api::dto::hitl::{HitlDetail, HitlDetailCollection};
 use airflow_ui_i18n::TranslateArgs;
-use airflow_ui_kit::{Button, ButtonSize, ButtonVariant, Palette, Time};
+use airflow_ui_kit::{Button, ButtonSize, ButtonVariant, Dialog, Palette, Time};
 
 use crate::data::QueryKey as CacheKey;
 use crate::data::config::use_auto_refresh;
@@ -41,53 +38,6 @@ use crate::pages::required_actions::form::{RequiredActionResponseForm, preloaded
 use crate::shell::use_shell;
 
 pub(crate) const HITL_REVIEW_CSS: &str = include_str!("hitl_review.css");
-
-/// The kit dialog primitive's focus trap, inlined: its `document::Script` asset is still the dx
-/// placeholder in this build, so loading it throws `SyntaxError: Unexpected token '<'`.
-///
-/// shortcut: inline trap until the kit's focus-trap asset resolves in the dx build.
-const HITL_FOCUS_TRAP: &str = r#"
-(() => {
-  const container = document.getElementById("hitl-review-dialog");
-  if (!container) return;
-  const selector = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
-  const previous = document.activeElement;
-  const onKey = (event) => {
-    if (event.key !== "Tab") return;
-    const focusable = Array.from(container.querySelectorAll(selector));
-    if (focusable.length === 0) {
-      event.preventDefault();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
-  container.addEventListener("keydown", onKey);
-  container.focus();
-  window.__airflowHitlTrap = {
-    remove() {
-      container.removeEventListener("keydown", onKey);
-      if (previous && typeof previous.focus === "function") previous.focus();
-    }
-  };
-})();
-"#;
-
-const HITL_FOCUS_RELEASE: &str = r#"
-(() => {
-  if (window.__airflowHitlTrap) {
-    window.__airflowHitlTrap.remove();
-    window.__airflowHitlTrap = null;
-  }
-})();
-"#;
 
 /// `HITLReviewModal`: the pending/completed list and the selected action's response form.
 ///
@@ -246,107 +196,83 @@ pub(crate) fn HitlReviewModal(
     let error_pending = pending.error.is_some();
     let error_completed = completed.error.is_some();
 
-    // The primitive's own trap cannot load in this build; run the same cycle inline instead.
-    let trap_started = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
-    use_effect(move || {
-        if trap_started.replace(true) {
-            return;
-        }
-        let _ = dioxus::document::eval(HITL_FOCUS_TRAP);
-    });
-    use_drop(move || {
-        let _ = dioxus::document::eval(HITL_FOCUS_RELEASE);
-    });
-
     rsx! {
         style { dangerous_inner_html: HITL_REVIEW_CSS }
-        div {
-            class: "airflow-dialog-overlay",
-            "data-state": "open",
-            onclick: move |_| on_close.call(()),
-            onkeydown: move |event: KeyboardEvent| {
-                if event.key() == Key::Escape {
-                    event.prevent_default();
+        Dialog {
+            open: true,
+            hide_close: true,
+            on_open_change: move |open: bool| {
+                if !open {
                     on_close.call(());
                 }
             },
-            div {
-                id: "hitl-review-dialog",
-                class: "airflow-dialog airflow-dialog--xl",
-                role: "dialog",
-                aria_modal: "true",
-                "aria-label": title.clone(),
-                tabindex: "-1",
-                onclick: move |event| event.stop_propagation(),
-                div { class: "airflow-dialog-body",
-                    div { class: "hitl-review",
-                        div { class: "hitl-review__header",
-                            div { class: "hitl-review__heading",
-                                h2 { class: "hitl-review__title", "{title}" }
-                                span { class: "hitl-review__info", title: hint, {info_icon()} }
+            "aria-label": title.clone(),
+            div { class: "hitl-review",
+                div { class: "hitl-review__header",
+                    div { class: "hitl-review__heading",
+                        h2 { class: "hitl-review__title", "{title}" }
+                        span { class: "hitl-review__info", title: hint, {info_icon()} }
+                    }
+                    div { class: "hitl-review__actions",
+                        a {
+                            class: "airflow-button airflow-button--outline airflow-button--sm",
+                            href: "/required_actions?response_received=false",
+                            "{view_all}"
+                        }
+                        div { class: "hitl-review__toggle",
+                            Button {
+                                palette: Palette::Brand,
+                                size: ButtonSize::Sm,
+                                variant: if !all { ButtonVariant::Solid } else { ButtonVariant::Outline },
+                                "aria-pressed": !all,
+                                onclick: move |_| mode.set(ReviewMode::Pending),
+                                "{pending_label}"
                             }
-                            div { class: "hitl-review__actions",
-                                a {
-                                    class: "airflow-button airflow-button--outline airflow-button--sm",
-                                    href: "/required_actions?response_received=false",
-                                    "{view_all}"
-                                }
-                                div { class: "hitl-review__toggle",
-                                    Button {
-                                        palette: Palette::Brand,
-                                        size: ButtonSize::Sm,
-                                        variant: if !all { ButtonVariant::Solid } else { ButtonVariant::Outline },
-                                        "aria-pressed": !all,
-                                        onclick: move |_| mode.set(ReviewMode::Pending),
-                                        "{pending_label}"
-                                    }
-                                    Button {
-                                        palette: Palette::Brand,
-                                        size: ButtonSize::Sm,
-                                        variant: if all { ButtonVariant::Solid } else { ButtonVariant::Outline },
-                                        "aria-pressed": all,
-                                        onclick: move |_| mode.set(ReviewMode::All),
-                                        "{all_label}"
-                                    }
-                                }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "hitl-review__close",
-                                aria_label: close_label.clone(),
-                                onclick: move |_| on_close.call(()),
-                                {close_icon()}
+                            Button {
+                                palette: Palette::Brand,
+                                size: ButtonSize::Sm,
+                                variant: if all { ButtonVariant::Solid } else { ButtonVariant::Outline },
+                                "aria-pressed": all,
+                                onclick: move |_| mode.set(ReviewMode::All),
+                                "{all_label}"
                             }
                         }
-                        div { class: "hitl-review__body",
-                            div { class: "hitl-review__columns",
-                                div { class: "hitl-review__list-column",
-                                    ReviewList {
-                                        heading: pending_heading,
-                                        details: pending_details,
-                                        selected: selected_detail.as_ref().map(|detail| detail.task_instance.id.clone()),
-                                        loading: loading_pending,
-                                        error: error_pending,
-                                        on_select: move |detail: HitlDetail| selected.set(Some(detail.task_instance.id)),
-                                    }
-                                    if all {
-                                        ReviewList {
-                                            heading: completed_heading,
-                                            details: completed_details,
-                                            selected: selected_detail.as_ref().map(|detail| detail.task_instance.id.clone()),
-                                            loading: loading_completed,
-                                            error: error_completed,
-                                            on_select: move |detail: HitlDetail| selected.set(Some(detail.task_instance.id)),
-                                        }
-                                    }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "hitl-review__close",
+                        aria_label: close_label.clone(),
+                        onclick: move |_| on_close.call(()),
+                        {close_icon()}
+                    }
+                }
+                div { class: "hitl-review__body",
+                    div { class: "hitl-review__columns",
+                        div { class: "hitl-review__list-column",
+                            ReviewList {
+                                heading: pending_heading,
+                                details: pending_details,
+                                selected: selected_detail.as_ref().map(|detail| detail.task_instance.id.clone()),
+                                loading: loading_pending,
+                                error: error_pending,
+                                on_select: move |detail: HitlDetail| selected.set(Some(detail.task_instance.id)),
+                            }
+                            if all {
+                                ReviewList {
+                                    heading: completed_heading,
+                                    details: completed_details,
+                                    selected: selected_detail.as_ref().map(|detail| detail.task_instance.id.clone()),
+                                    loading: loading_completed,
+                                    error: error_completed,
+                                    on_select: move |detail: HitlDetail| selected.set(Some(detail.task_instance.id)),
                                 }
-                                div { class: "hitl-review__detail",
-                                    ReviewDetail {
-                                        detail: selected_detail,
-                                        preloaded,
-                                        on_responded,
-                                    }
-                                }
+                            }
+                        }
+                        div { class: "hitl-review__detail",
+                            ReviewDetail {
+                                detail: selected_detail,
+                                preloaded,
+                                on_responded,
                             }
                         }
                     }
@@ -862,5 +788,30 @@ mod tests {
                 on_responded: move |_| {},
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use crate::server::test_ssr::get;
+    use dioxus::server::axum::http::StatusCode;
+
+    #[tokio::test]
+    async fn an_open_kit_dialog_does_not_emit_the_dx_asset_placeholder() {
+        let (status, _, body) = get("/dags/canary/runs/manual__1/required_actions").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(r#"class="detail-tabs""#), "{body}");
+        assert!(
+            !body.contains("This should be replaced by dx"),
+            "SSR emitted the dx placeholder: {body}"
+        );
+        assert!(
+            !body.contains("focus-trap.js"),
+            "SSR emitted the dialog focus-trap asset: {body}"
+        );
+        assert!(
+            !body.contains(r#"src="/assets/"#),
+            "SSR emitted a placeholder asset path: {body}"
+        );
     }
 }
