@@ -1,15 +1,8 @@
 [
   {
-    "id": "FND-03-dag-tasks-de",
-    "path": "/dags/ui_parity_states/tasks",
-    "ready": "[data-testid=\"table-list\"]",
-    "themes": ["light"],
-    "locales": ["de"]
-  },
-  {
-    "id": "FND-03-task-instance-details-de",
-    "path": "/dags/ui_parity_states/runs/scheduled__2026-01-15T11:00:00+00:00/tasks/state_awaiting_input/details",
-    "ready": "[data-testid=\"header-card\"]",
+    "id": "FND-03-task-instance-events-de",
+    "path": "/dags/ui_parity_failed/runs/scheduled__2026-01-15T05:00:00+00:00/tasks/cleanup/events",
+    "ready": "[data-testid=\"data-table-header\"]",
     "themes": ["light"],
     "locales": ["de"]
   }
