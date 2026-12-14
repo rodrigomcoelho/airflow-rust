@@ -84,12 +84,20 @@ pub fn Dialog(
     {
         let client_size = size.as_str();
         let title = title.clone();
+        // The server renders no dialog markup; keep the first client render empty too, then mount
+        // the primitive after hydration so both VDOM shapes match.
+        let mut mounted = use_signal(|| false);
+        use_effect(move || {
+            if !mounted() {
+                mounted.set(true);
+            }
+        });
         // `DialogContent` calls `window.createFocusTrap` from an effect as soon as it mounts, while
         // the primitive loads it via `document::Script`; wait for the script before mounting the
         // content so the first effect cannot race the asset request.
         let mut trap_ready = use_signal(|| false);
         use_effect(move || {
-            if trap_ready() {
+            if !mounted() || trap_ready() {
                 return;
             }
             spawn(async move {
@@ -104,6 +112,9 @@ pub fn Dialog(
                 trap_ready.set(true);
             });
         });
+        if !mounted() {
+            return rsx! {};
+        }
         rsx! {
             DialogRoot {
                 open: true,

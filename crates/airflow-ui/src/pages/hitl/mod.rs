@@ -806,7 +806,7 @@ mod server_tests {
             "SSR emitted the dx placeholder: {body}"
         );
         assert!(
-            !body.contains("focus-trap.js"),
+            !body.contains("focus-trap"),
             "SSR emitted the dialog focus-trap asset: {body}"
         );
         assert!(
