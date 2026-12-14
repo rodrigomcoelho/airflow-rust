@@ -1,6 +1,7 @@
 //! Chakra-style modal dialog and confirmation modal.
 
 use dioxus::prelude::*;
+#[cfg(target_arch = "wasm32")]
 use dioxus_primitives::dialog::{DialogContent, DialogRoot, DialogTitle};
 
 use crate::components::button::{Button, ButtonVariant};
@@ -40,9 +41,9 @@ impl DialogSize {
 /// gutter, `bg` (not `bg.panel`) content, a tinted brand header, a static close
 /// trigger, body padding 16, and a bordered footer only when actions exist.
 ///
-/// The primitive only mounts its content after hydration, so SSR renders
-/// nothing while `open` is false — which is also when a dialog has no business
-/// in the first paint. [`DialogPreview`] exists for static screenshots.
+/// The primitive mounts its content in a hydration effect, so SSR renders no
+/// dialog markup even while `open` is true. [`DialogPreview`] exists for static
+/// screenshots.
 ///
 /// Source: `theme.ts` dialog slot recipe overrides and
 /// `airflow-core/src/airflow/ui/src/system-components/Modal/Modal.tsx`.
@@ -61,48 +62,102 @@ pub fn Dialog(
     if !open {
         return rsx! {};
     }
-    let client_size = size.as_str();
-    let title = title.clone();
-    rsx! {
-        DialogRoot {
-            open: true,
-            on_open_change: move |value| {
-                if let Some(handler) = on_open_change {
-                    handler.call(value);
-                }
-            },
-            class: "airflow-dialog-overlay",
-            DialogContent {
-                class: format!("airflow-dialog airflow-dialog--{client_size}"),
-                attributes: attributes,
-                if title.is_some() || !hide_close {
-                    div {
-                        class: if hide_close {
-                            "airflow-dialog-header airflow-dialog-header--no-close"
-                        } else {
-                            "airflow-dialog-header"
-                        },
-                        if let Some(title) = &title {
-                            DialogTitle { class: "airflow-dialog-title", "{title}" }
-                        }
-                        if !hide_close {
-                            button {
-                                r#type: "button",
-                                class: "airflow-dialog-close",
-                                aria_label: close_label,
-                                onclick: move |_| {
-                                    if let Some(handler) = on_open_change {
-                                        handler.call(false);
-                                    }
+    // The primitive mounts in a hydration effect, so SSR renders no dialog markup anyway. Its
+    // `FOCUS_TRAP_JS` asset is only rewritten by `dx` in the wasm client; in the native server
+    // binary it still carries the dx placeholder, so mounting `DialogRoot` on the server would
+    // emit a broken `<script src="/assets/This should be replaced...">` into the SSR head.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (
+            on_open_change,
+            close_label,
+            title,
+            children,
+            footer,
+            size,
+            hide_close,
+            attributes,
+        );
+        return rsx! {};
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let client_size = size.as_str();
+        let title = title.clone();
+        // The server renders no dialog markup; keep the first client render empty too, then mount
+        // the primitive after hydration so both VDOM shapes match.
+        let mut mounted = use_signal(|| false);
+        use_effect(move || {
+            if !mounted() {
+                mounted.set(true);
+            }
+        });
+        // `DialogContent` calls `window.createFocusTrap` from an effect as soon as it mounts, while
+        // the primitive loads it via `document::Script`; wait for the script before mounting the
+        // content so the first effect cannot race the asset request.
+        let mut trap_ready = use_signal(|| false);
+        use_effect(move || {
+            if !mounted() || trap_ready() {
+                return;
+            }
+            spawn(async move {
+                let mut eval = dioxus::document::eval(
+                    r#"const started = performance.now();
+                    while (!window.createFocusTrap && performance.now() - started < 2000) {
+                        await new Promise((resolve) => setTimeout(resolve, 10));
+                    }
+                    dioxus.send(true);"#,
+                );
+                let _ = eval.recv::<bool>().await;
+                trap_ready.set(true);
+            });
+        });
+        if !mounted() {
+            return rsx! {};
+        }
+        rsx! {
+            DialogRoot {
+                open: true,
+                on_open_change: move |value| {
+                    if let Some(handler) = on_open_change {
+                        handler.call(value);
+                    }
+                },
+                class: "airflow-dialog-overlay",
+                if trap_ready() {
+                    DialogContent {
+                        class: format!("airflow-dialog airflow-dialog--{client_size}"),
+                        attributes: attributes,
+                        if title.is_some() || !hide_close {
+                            div {
+                                class: if hide_close {
+                                    "airflow-dialog-header airflow-dialog-header--no-close"
+                                } else {
+                                    "airflow-dialog-header"
                                 },
-                                {chakra_close(None)}
+                                if let Some(title) = &title {
+                                    DialogTitle { class: "airflow-dialog-title", "{title}" }
+                                }
+                                if !hide_close {
+                                    button {
+                                        r#type: "button",
+                                        class: "airflow-dialog-close",
+                                        aria_label: close_label,
+                                        onclick: move |_| {
+                                            if let Some(handler) = on_open_change {
+                                                handler.call(false);
+                                            }
+                                        },
+                                        {chakra_close(None)}
+                                    }
+                                }
                             }
                         }
+                        div { class: "airflow-dialog-body", {children} }
+                        if let Some(footer) = footer {
+                            div { class: "airflow-dialog-footer", {footer} }
+                        }
                     }
-                }
-                div { class: "airflow-dialog-body", {children} }
-                if let Some(footer) = footer {
-                    div { class: "airflow-dialog-footer", {footer} }
                 }
             }
         }
