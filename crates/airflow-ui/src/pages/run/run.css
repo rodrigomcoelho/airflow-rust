@@ -98,7 +98,7 @@
   position: absolute;
   z-index: 20;
   top: calc(100% + var(--chakra-spacing-1));
-  right: 0;
+  inset-inline-end: 0;
   min-width: 220px;
   padding: var(--chakra-spacing-1);
   border: 1px solid var(--chakra-colors-border);

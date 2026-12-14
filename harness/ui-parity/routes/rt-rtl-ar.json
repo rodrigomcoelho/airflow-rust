@@ -1,0 +1,23 @@
+[
+  {
+    "id": "FND-02-dags",
+    "path": "/dags?limit=50",
+    "ready": "[data-testid=\"card-list\"]",
+    "themes": ["light"],
+    "locales": ["ar"]
+  },
+  {
+    "id": "FND-02-pools",
+    "path": "/pools?limit=50",
+    "ready": "[data-testid=\"card-list\"]",
+    "themes": ["light"],
+    "locales": ["ar"]
+  },
+  {
+    "id": "FND-02-connections",
+    "path": "/connections?limit=50",
+    "ready": "[data-testid=\"table-list\"]",
+    "themes": ["light"],
+    "locales": ["ar"]
+  }
+]
