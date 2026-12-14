@@ -72,6 +72,27 @@ pub(crate) fn filter_labels(shell: ShellContext) -> FilterBarLabels {
     }
 }
 
+/// The preset-filter menu labels (`presetFilters.*`), translated from the active locale.
+fn preset_labels(shell: &ShellContext) -> PresetLabels {
+    PresetLabels {
+        title: shell.t("common", "presetFilters.title"),
+        name_placeholder: shell.t("common", "presetFilters.namePlaceholder"),
+        save: shell.t("common", "presetFilters.save"),
+        empty: shell.t("common", "presetFilters.empty"),
+        nothing_to_save: shell.t("common", "presetFilters.nothingToSave"),
+        duplicate: shell.t("common", "presetFilters.duplicate"),
+        save_info: shell.t("common", "presetFilters.info.save"),
+        default_info: shell.t("common", "presetFilters.info.default"),
+        storage_info: shell.t("common", "presetFilters.info.storage"),
+        set_default: shell.t("common", "presetFilters.setDefault"),
+        unset_default: shell.t("common", "presetFilters.unsetDefault"),
+        delete_title: shell.t("common", "presetFilters.deleteTitle"),
+        delete_warning: shell.t("common", "presetFilters.deleteWarning"),
+        delete: shell.t("common", "delete"),
+        cancel: shell.t("common", "modal.cancel"),
+    }
+}
+
 /// A `FilterBar` with the localStorage-backed preset menu.
 ///
 /// `PresetFiltersMenu` is part of the reference `FilterBar` (`FilterBar.tsx:255`), so both pages
@@ -153,7 +174,7 @@ pub(crate) fn BrowseFilterBar(
                     presets: presets(),
                     default_preset: default_preset(),
                     current: current.clone(),
-                    labels: PresetLabels::default(),
+                    labels: preset_labels(&shell),
                     on_save: move |preset| save_filter_preset.call(preset),
                     on_apply: move |preset: PresetFilter| on_apply.call(preset.params()),
                     on_delete: move |name| delete_filter_preset.call(name),
