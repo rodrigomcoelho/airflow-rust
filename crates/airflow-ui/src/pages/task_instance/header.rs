@@ -66,7 +66,7 @@ pub(crate) fn TaskInstanceHeader(task_instance: TaskInstanceResponse) -> Element
         )
     });
 
-    let duration = duration_text(&task_instance, shell.data.read().now());
+    let duration = duration_text(&task_instance, shell.data.read().now(), &shell.language());
     let dag_version = task_instance.dag_version.clone();
 
     let note = task_instance.note.clone().unwrap_or_default();
@@ -282,9 +282,9 @@ fn reason_first_line(reason: &str) -> String {
 
 /// `Boolean(duration) ? renderDuration(duration) : formatElapsed(start, end)`: an absent end date
 /// counts the time still running, against the fixture clock when set.
-fn duration_text(instance: &TaskInstanceResponse, now: DateTime<Utc>) -> Option<String> {
+fn duration_text(instance: &TaskInstanceResponse, now: DateTime<Utc>, language: &str) -> Option<String> {
     if let Some(duration) = instance.duration.filter(|duration| *duration != 0.0) {
-        return render_duration(Some(duration));
+        return render_duration(Some(duration), language);
     }
     let start = parse_datetime(instance.start_date.as_deref()?)?;
     let end = instance
@@ -293,7 +293,7 @@ fn duration_text(instance: &TaskInstanceResponse, now: DateTime<Utc>) -> Option<
         .and_then(parse_datetime)
         .unwrap_or(now);
     let seconds = (end - start).num_milliseconds() as f64 / 1000.0;
-    render_duration(Some(seconds))
+    render_duration(Some(seconds), language)
 }
 
 /// `DagVersion`: `v{version_number}` with the creation time as the tooltip.
@@ -470,10 +470,10 @@ mod tests {
     #[test]
     fn the_duration_prefers_the_recorded_value_and_falls_back_to_elapsed_time() {
         let instance = task_instance(json!({}));
-        assert_eq!(duration_text(&instance, Utc::now()), Some("30s".to_string()));
+        assert_eq!(duration_text(&instance, Utc::now(), "en"), Some("30s".to_string()));
         let running = task_instance(json!({"duration": null, "end_date": null}));
         let now = parse_datetime("2026-12-07T00:01:00Z").unwrap();
-        assert_eq!(duration_text(&running, now), Some("1m".to_string()));
+        assert_eq!(duration_text(&running, now, "en"), Some("1m".to_string()));
     }
 
     #[test]

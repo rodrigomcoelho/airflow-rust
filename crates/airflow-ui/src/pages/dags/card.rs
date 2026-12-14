@@ -247,7 +247,7 @@ pub(crate) fn DagRunInfo(
         .map(|state| shell.t("common", &format!("states.{state}")))
         .unwrap_or_default();
     let duration_label = duration
-        .and_then(|duration| airflow_ui_kit::render_duration(Some(duration)))
+        .and_then(|duration| airflow_ui_kit::render_duration(Some(duration), &shell.language()))
         .unwrap_or_default();
     let tooltip = rsx! {
         div { class: "dags-run-tooltip",

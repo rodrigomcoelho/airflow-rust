@@ -6,8 +6,7 @@
 //! semantic tokens so dark mode is the page's `.dark` class.
 //!
 //! Tooltip labels resolve the upstream `common:*` keys through the `language`
-//! prop. The elapsed axis uses the kit's narrow duration words, which remain
-//! English until `airflow-ui-i18n` exposes Intl unit formatting.
+//! prop. The elapsed axis uses the kit's locale-aware narrow durations.
 
 use std::collections::HashSet;
 
@@ -87,17 +86,18 @@ pub fn GanttTimeline(props: GanttTimelineProps) -> Element {
         .unwrap_or_else(|| GanttScroll::new(*local_scroll_top.read(), *measured_viewport.read()));
 
     let tick_count = tick_count_for_width(width_px);
-    let ticks = build_gantt_time_axis_ticks(data.min_ms, data.max_ms, tick_count)
-        .into_iter()
-        .map(|tick| {
-            let (text_align, transform) = match tick.label_align {
-                GanttAxisTickLabelAlign::Left => ("left", "translateX(0)"),
-                GanttAxisTickLabelAlign::Center => ("center", "translateX(-50%)"),
-                GanttAxisTickLabelAlign::Right => ("right", "translateX(-100%)"),
-            };
-            (tick, text_align, transform)
-        })
-        .collect::<Vec<_>>();
+    let ticks =
+        build_gantt_time_axis_ticks(data.min_ms, data.max_ms, tick_count, locale.language())
+            .into_iter()
+            .map(|tick| {
+                let (text_align, transform) = match tick.label_align {
+                    GanttAxisTickLabelAlign::Left => ("left", "translateX(0)"),
+                    GanttAxisTickLabelAlign::Center => ("center", "translateX(-50%)"),
+                    GanttAxisTickLabelAlign::Right => ("right", "translateX(-100%)"),
+                };
+                (tick, text_align, transform)
+            })
+            .collect::<Vec<_>>();
     let window = scroll.row_window(data.rows.len());
 
     let selected_id = props
@@ -445,7 +445,8 @@ fn tooltip_content(
     // segment bounds are the fallback when the try has no start/end strings.
     let seconds = elapsed_seconds(item.start_when.as_deref(), item.end_when.as_deref())
         .unwrap_or_else(|| (item.end_ms() - item.start_ms()).max(0) as f64 / 1000.0);
-    let duration = render_duration(Some(seconds)).unwrap_or_else(|| "0s".to_string());
+    let duration = render_duration(Some(seconds), locale.language())
+        .unwrap_or_else(|| render_duration(Some(0.0), locale.language()).unwrap_or_default());
     let duration = format!("{}: {duration}", locale.t("common", "duration"));
     let task_id = format!("{}: {}", locale.t("common", "taskId"), item.task_id);
     let state = format!(

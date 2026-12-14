@@ -19,5 +19,26 @@
     "ready": "[data-testid=\"table-list\"]",
     "themes": ["light"],
     "locales": ["ar"]
+  },
+  {
+    "id": "FND-03-dag-tasks",
+    "path": "/dags/ui_parity_failed/tasks",
+    "ready": "[data-testid=\"table-list\"]",
+    "themes": ["light"],
+    "locales": ["ar"]
+  },
+  {
+    "id": "FND-03-task-instance-details",
+    "path": "/dags/ui_parity_failed/runs/scheduled__2026-01-15T05:00:00+00:00/tasks/after_failure/details",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light"],
+    "locales": ["ar"]
+  },
+  {
+    "id": "FND-03-task-instance-events",
+    "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/transform_a/events",
+    "ready": "[data-testid=\"data-table-header\"]",
+    "themes": ["light"],
+    "locales": ["ar"]
   }
 ]

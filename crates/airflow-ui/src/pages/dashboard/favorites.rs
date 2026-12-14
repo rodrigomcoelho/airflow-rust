@@ -99,7 +99,7 @@ fn RecentRuns(latest_runs: Vec<DagRunLight>) -> Element {
                         shell.t("common", "dagRun.runAfter"),
                         run.run_after,
                         shell.t("common", "duration"),
-                        render_duration(run.duration).unwrap_or_default(),
+                        render_duration(run.duration, &shell.language()).unwrap_or_default(),
                     );
                     rsx! {
                         a {

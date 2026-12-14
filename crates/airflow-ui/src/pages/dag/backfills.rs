@@ -186,7 +186,7 @@ pub(crate) fn BackfillsTab(dag_id: String) -> Element {
                         }
                     },
                     completed_cell(shell, backfill),
-                    rsx! { p { class: "backfills-cell", DurationCell { duration: elapsed(backfill) } } },
+                    rsx! { p { class: "backfills-cell", DurationCell { duration: elapsed(backfill), locale: shell.language() } } },
                     rsx! { "{backfill.max_active_runs}" },
                     rsx! {
                         RowActions { backfill: backfill.clone() }
@@ -931,7 +931,7 @@ mod tests {
         };
         assert_eq!(elapsed(&backfill), Some(90.0));
         assert_eq!(
-            airflow_ui_kit::render_duration(elapsed(&backfill)).as_deref(),
+            airflow_ui_kit::render_duration(elapsed(&backfill), "en").as_deref(),
             Some("1m 30s")
         );
     }

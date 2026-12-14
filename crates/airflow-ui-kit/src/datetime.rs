@@ -1,10 +1,9 @@
 //! Date and duration formatting ported from `src/utils/datetimeUtils.ts`.
 //!
-//! English narrow forms are produced locally. The other 20 locales go through
-//! the i18n unit's CLDR/ICU4X layer when it lands; this module deliberately
-//! keeps the same band policy so only the unit words need localizing.
-//! `shortcut: English-only narrow duration words, route through airflow-ui-i18n when it exposes Intl unit formatting`.
+//! The band policy lives here; `airflow-ui-i18n` renders the narrow unit
+//! strings and list joiners with CLDR data for the active locale.
 
+use airflow_ui_i18n::{DurationPart, DurationUnit};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use chrono_tz::Tz;
 
@@ -57,35 +56,37 @@ pub fn format_datetime(
     Some((text, title))
 }
 
-/// A duration broken into the units `renderDuration` displays.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct DurationPart {
-    value: f64,
-    unit: &'static str,
-    fraction_digits: usize,
-}
-
 /// Rounded, compact duration for tables and charts, e.g. `1h 2m`.
 ///
 /// Port of `renderDuration` in `src/utils/datetimeUtils.ts`: three significant
 /// digits per band, two units at most, promoting when rounding reaches the next
 /// band. Returns `None` for missing, non-finite or negative input.
-pub fn render_duration(seconds: Option<f64>) -> Option<String> {
+pub fn render_duration(seconds: Option<f64>, locale: &str) -> Option<String> {
     let seconds = usable_seconds(seconds)?;
     if seconds > 0.0 && seconds < 0.001 {
-        return Some("<1ms".to_string());
+        return Some(format!(
+            "<{}",
+            format_parts(
+                locale,
+                &[DurationPart {
+                    value: 1.0,
+                    unit: DurationUnit::Millisecond,
+                    fraction_digits: 0,
+                }]
+            )
+        ));
     }
-    Some(format_parts(&duration_parts(seconds)))
+    Some(format_parts(locale, &duration_parts(seconds)))
 }
 
 /// Exact duration for a `title`, e.g. `1h 2m 5.412s`.
 ///
 /// Port of `renderExactDuration`: every non-zero unit down to fractional
 /// seconds, so two similar runs remain distinguishable on hover.
-pub fn render_exact_duration(seconds: Option<f64>) -> Option<String> {
+pub fn render_exact_duration(seconds: Option<f64>, locale: &str) -> Option<String> {
     let total = usable_seconds(seconds)?;
     if total < 1.0 {
-        return Some(format_parts(&duration_parts(total)));
+        return Some(format_parts(locale, &duration_parts(total)));
     }
 
     let days = (total / SECONDS_PER_DAY).floor();
@@ -95,26 +96,27 @@ pub fn render_exact_duration(seconds: Option<f64>) -> Option<String> {
     let parts = [
         DurationPart {
             value: days,
-            unit: "d",
+            unit: DurationUnit::Day,
             fraction_digits: 0,
         },
         DurationPart {
             value: hours,
-            unit: "h",
+            unit: DurationUnit::Hour,
             fraction_digits: 0,
         },
         DurationPart {
             value: minutes,
-            unit: "m",
+            unit: DurationUnit::Minute,
             fraction_digits: 0,
         },
         DurationPart {
             value: seconds,
-            unit: "s",
+            unit: DurationUnit::Second,
             fraction_digits: 3,
         },
     ];
     Some(format_parts(
+        locale,
         &parts
             .into_iter()
             .filter(|part| part.value > 0.0)
@@ -131,7 +133,7 @@ fn duration_parts(seconds: f64) -> Vec<DurationPart> {
     if seconds == 0.0 {
         return vec![DurationPart {
             value: 0.0,
-            unit: "s",
+            unit: DurationUnit::Second,
             fraction_digits: 0,
         }];
     }
@@ -141,7 +143,7 @@ fn duration_parts(seconds: f64) -> Vec<DurationPart> {
         return if milliseconds < 1_000.0 {
             vec![DurationPart {
                 value: milliseconds,
-                unit: "ms",
+                unit: DurationUnit::Millisecond,
                 fraction_digits: 0,
             }]
         } else {
@@ -156,7 +158,7 @@ fn duration_parts(seconds: f64) -> Vec<DurationPart> {
         return if rounded < SECONDS_PER_MINUTE {
             vec![DurationPart {
                 value: rounded,
-                unit: "s",
+                unit: DurationUnit::Second,
                 fraction_digits,
             }]
         } else {
@@ -172,13 +174,13 @@ fn duration_parts(seconds: f64) -> Vec<DurationPart> {
         }
         let mut parts = vec![DurationPart {
             value: minutes,
-            unit: "m",
+            unit: DurationUnit::Minute,
             fraction_digits: 0,
         }];
         if remaining_seconds > 0.0 {
             parts.push(DurationPart {
                 value: remaining_seconds,
-                unit: "s",
+                unit: DurationUnit::Second,
                 fraction_digits: 0,
             });
         }
@@ -193,13 +195,13 @@ fn duration_parts(seconds: f64) -> Vec<DurationPart> {
         }
         let mut parts = vec![DurationPart {
             value: hours,
-            unit: "h",
+            unit: DurationUnit::Hour,
             fraction_digits: 0,
         }];
         if remaining_minutes > 0.0 {
             parts.push(DurationPart {
                 value: remaining_minutes,
-                unit: "m",
+                unit: DurationUnit::Minute,
                 fraction_digits: 0,
             });
         }
@@ -213,13 +215,13 @@ fn duration_parts(seconds: f64) -> Vec<DurationPart> {
     }
     let mut parts = vec![DurationPart {
         value: days,
-        unit: "d",
+        unit: DurationUnit::Day,
         fraction_digits: 0,
     }];
     if remaining_hours > 0.0 {
         parts.push(DurationPart {
             value: remaining_hours,
-            unit: "h",
+            unit: DurationUnit::Hour,
             fraction_digits: 0,
         });
     }
@@ -231,32 +233,8 @@ fn round_to(value: f64, fraction_digits: usize) -> f64 {
     (value * factor).round() / factor
 }
 
-/// `Intl.NumberFormat` with `maximumFractionDigits` and trailing zeros removed.
-fn format_number(value: f64, fraction_digits: usize) -> String {
-    let fixed = format!("{value:.fraction_digits$}");
-    if fraction_digits == 0 {
-        return fixed;
-    }
-    let trimmed = fixed.trim_end_matches('0').trim_end_matches('.');
-    if trimmed.is_empty() {
-        "0".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-fn format_parts(parts: &[DurationPart]) -> String {
-    parts
-        .iter()
-        .map(|part| {
-            format!(
-                "{}{}",
-                format_number(part.value, part.fraction_digits),
-                part.unit
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+fn format_parts(locale: &str, parts: &[DurationPart]) -> String {
+    airflow_ui_i18n::format_duration(locale, parts)
 }
 
 #[cfg(test)]
@@ -300,15 +278,15 @@ mod tests {
         ];
         for (seconds, expected) in cases {
             assert_eq!(
-                render_duration(Some(seconds)).as_deref(),
+                render_duration(Some(seconds), "en").as_deref(),
                 Some(expected),
                 "{seconds}"
             );
         }
-        assert_eq!(render_duration(None), None);
-        assert_eq!(render_duration(Some(f64::NAN)), None);
-        assert_eq!(render_duration(Some(f64::INFINITY)), None);
-        assert_eq!(render_duration(Some(-5.0)), None);
+        assert_eq!(render_duration(None, "en"), None);
+        assert_eq!(render_duration(Some(f64::NAN), "en"), None);
+        assert_eq!(render_duration(Some(f64::INFINITY), "en"), None);
+        assert_eq!(render_duration(Some(-5.0), "en"), None);
     }
 
     #[test]
@@ -323,13 +301,184 @@ mod tests {
         ];
         for (seconds, expected) in cases {
             assert_eq!(
-                render_exact_duration(Some(seconds)).as_deref(),
+                render_exact_duration(Some(seconds), "en").as_deref(),
                 Some(expected)
             );
         }
-        assert_eq!(render_duration(Some(3_725.412)).as_deref(), Some("1h 2m"));
-        assert_eq!(render_exact_duration(None), None);
-        assert_eq!(render_exact_duration(Some(-5.0)), None);
+        assert_eq!(
+            render_duration(Some(3_725.412), "en").as_deref(),
+            Some("1h 2m")
+        );
+        assert_eq!(render_exact_duration(None, "en"), None);
+        assert_eq!(render_exact_duration(Some(-5.0), "en"), None);
+    }
+
+    #[test]
+    fn durations_match_intl_narrow_output_in_every_locale() {
+        let cases = [
+            ("en", "48s", "2m 6s", "9.87s", "1h 2m 5.412s", "<1ms"),
+            (
+                "ar",
+                "48 \u{62b}",
+                "2 \u{62f} \u{648}6 \u{62b}",
+                "9.87 \u{62b}",
+                "1 \u{633} \u{648}2 \u{62f} \u{648}5.412 \u{62b}",
+                "<1 \u{645}\u{644}\u{64a} \u{62b}",
+            ),
+            (
+                "ca",
+                "48 s",
+                "2 min i 6 s",
+                "9,87 s",
+                "1 h, 2 min i 5,412 s",
+                "<1 ms",
+            ),
+            (
+                "de",
+                "48 Sek.",
+                "2 Min., 6 Sek.",
+                "9,87 Sek.",
+                "1h, 2 Min. und 5,412 Sek.",
+                "<1ms",
+            ),
+            (
+                "el",
+                "48 \u{3b4}",
+                "2 \u{3bb} 6 \u{3b4}",
+                "9,87 \u{3b4}",
+                "1 \u{3ce} 2 \u{3bb} 5,412 \u{3b4}",
+                "<1 ms",
+            ),
+            ("es", "48s", "2min 6s", "9,87s", "1h 2min 5,412s", "<1ms"),
+            ("fr", "48s", "2min 6s", "9,87s", "1h 2min 5,412s", "<1ms"),
+            (
+                "he",
+                "48 \u{5e9}\u{5e0}\u{5f3}",
+                "2 \u{5d3}\u{5e7}\u{5f3} 6 \u{5e9}\u{5e0}\u{5f3}",
+                "9.87 \u{5e9}\u{5e0}\u{5f3}",
+                "1 \u{5e9}\u{5e2}\u{5f3} 2 \u{5d3}\u{5e7}\u{5f3} 5.412 \u{5e9}\u{5e0}\u{5f3}",
+                "<1 ms",
+            ),
+            (
+                "hi",
+                "48 \u{938}\u{947}",
+                "2 \u{92e}\u{93f} 6 \u{938}\u{947}",
+                "9.87 \u{938}\u{947}",
+                "1 \u{918}\u{902}, 2 \u{92e}\u{93f} 5.412 \u{938}\u{947}",
+                "<1 \u{92e}\u{93f}\u{970}\u{938}\u{947}\u{970}",
+            ),
+            (
+                "hu",
+                "48 mp",
+                "2 p \u{e9}s 6 mp",
+                "9,87 mp",
+                "1 \u{f3}, 2 p \u{e9}s 5,412 mp",
+                "<1 ms",
+            ),
+            ("it", "48s", "2min 6s", "9,87s", "1h 2min 5,412s", "<1ms"),
+            ("ja", "48s", "2m6s", "9.87s", "1h2m5.412s", "<1ms"),
+            (
+                "ko",
+                "48\u{cd08}",
+                "2\u{bd84} 6\u{cd08}",
+                "9.87\u{cd08}",
+                "1\u{c2dc}\u{ac04} 2\u{bd84} 5.412\u{cd08}",
+                "<1ms",
+            ),
+            (
+                "nl",
+                "48 s",
+                "2 m, 6 s",
+                "9,87 s",
+                "1 u, 2 m, 5,412 s",
+                "<1 ms",
+            ),
+            (
+                "pl",
+                "48 s",
+                "2 min i 6 s",
+                "9,87 s",
+                "1 h, 2 min i 5,412 s",
+                "<1 ms",
+            ),
+            (
+                "pt",
+                "48 s",
+                "2 min 6 s",
+                "9,87 s",
+                "1 h 2 min 5,412 s",
+                "<1 ms",
+            ),
+            (
+                "ru",
+                "48 \u{441}",
+                "2 \u{43c}\u{438}\u{43d} 6 \u{441}",
+                "9,87 \u{441}",
+                "1 \u{447} 2 \u{43c}\u{438}\u{43d} 5,412 \u{441}",
+                "<1 \u{43c}\u{441}",
+            ),
+            (
+                "th",
+                "48\u{e27}\u{e34}",
+                "2\u{e19}\u{e32}\u{e17}\u{e35} 6\u{e27}\u{e34}",
+                "9.87\u{e27}\u{e34}",
+                "1\u{e0a}\u{e21}. 2\u{e19}\u{e32}\u{e17}\u{e35} 5.412\u{e27}\u{e34}",
+                "<1 \u{e21}\u{e34}\u{e25}\u{e25}\u{e34}\u{e27}\u{e34}",
+            ),
+            ("tr", "48sn", "2d 6sn", "9,87sn", "1 sa 2d 5,412sn", "<1msn"),
+            (
+                "zh-CN",
+                "48\u{79d2}",
+                "2\u{5206}\u{949f}6\u{79d2}",
+                "9.87\u{79d2}",
+                "1\u{5c0f}\u{65f6}2\u{5206}\u{949f}5.412\u{79d2}",
+                "<1ms",
+            ),
+            (
+                "zh-TW",
+                "48 \u{79d2}",
+                "2 \u{5206}\u{9418}6 \u{79d2}",
+                "9.87 \u{79d2}",
+                "1 \u{5c0f}\u{6642}2 \u{5206}\u{9418}5.412 \u{79d2}",
+                "<1 \u{6beb}\u{79d2}",
+            ),
+        ];
+        for (locale, short, two_part, decimal, exact, below_ms) in cases {
+            assert_eq!(
+                render_duration(Some(48.0), locale).as_deref(),
+                Some(short),
+                "{locale} 48s"
+            );
+            assert_eq!(
+                render_duration(Some(126.0), locale).as_deref(),
+                Some(two_part),
+                "{locale} 2m 6s"
+            );
+            assert_eq!(
+                render_duration(Some(9.874_56), locale).as_deref(),
+                Some(decimal),
+                "{locale} 9.87s"
+            );
+            assert_eq!(
+                render_exact_duration(Some(3_725.412), locale).as_deref(),
+                Some(exact),
+                "{locale} exact"
+            );
+            assert_eq!(
+                render_duration(Some(0.0005), locale).as_deref(),
+                Some(below_ms),
+                "{locale} <1ms"
+            );
+        }
+        assert_eq!(render_duration(Some(48.0), "xx").as_deref(), Some("48s"));
+        assert_eq!(
+            render_duration(Some(864_000_000.0), "de").as_deref(),
+            Some("10.000 T")
+        );
+        assert_eq!(
+            render_duration(Some(864_000_000.0), "ru").as_deref(),
+            Some("10\u{a0}000 \u{434}.")
+        );
     }
 
     #[test]

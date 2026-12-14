@@ -42,7 +42,7 @@ pub(crate) fn RunHeader(run: DagRunResponse) -> Element {
         .unwrap_or_else(|| shell.t("common", "states.none"));
     let run_type = shell.t("common", &format!("runTypes.{}", run.run_type));
     let parsed_type = airflow_ui_kit::RunType::from_api(&run.run_type);
-    let duration = format_elapsed(&run);
+    let duration = format_elapsed(&run, &shell.language());
     let conf = run.conf.clone().filter(|conf| {
         conf.as_object()
             .is_some_and(|object| !object.is_empty())
@@ -136,7 +136,7 @@ pub(crate) fn RunHeader(run: DagRunResponse) -> Element {
 
 /// `formatElapsed(start, end)`: the API duration, or live elapsed seconds until now for a running
 /// run (`useDurationFormat.ts:51`).
-pub(super) fn format_elapsed(run: &DagRunResponse) -> String {
+pub(super) fn format_elapsed(run: &DagRunResponse, language: &str) -> String {
     let seconds = run.duration.or_else(|| {
         let start = run.start_date.as_deref().and_then(airflow_ui_kit::parse_datetime)?;
         let end = run
@@ -146,7 +146,7 @@ pub(super) fn format_elapsed(run: &DagRunResponse) -> String {
             .unwrap_or_else(chrono::Utc::now);
         Some((end - start).num_milliseconds() as f64 / 1_000.0)
     });
-    render_duration(seconds).unwrap_or_default()
+    render_duration(seconds, language).unwrap_or_default()
 }
 
 #[component]

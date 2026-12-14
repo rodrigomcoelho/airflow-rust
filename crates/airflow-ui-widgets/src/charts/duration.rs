@@ -110,6 +110,7 @@ pub struct DurationChartProps {
 #[component]
 pub fn DurationChart(props: DurationChartProps) -> Element {
     let locale = crate::i18n::use_widget_locale(&props.language);
+    let language = locale.language().to_string();
     let mut measured_width = use_signal(|| props.width_px);
 
     let now = props.now_ms.unwrap_or_else(now_ms);
@@ -170,7 +171,7 @@ pub fn DurationChart(props: DurationChartProps) -> Element {
     let band_width = plot_width / entries.len().max(1) as f64;
     let bar_width = band_width * 0.7;
     let median_y = plot_bottom - (median_total / axis_max) * plot_height;
-    let median_duration = format_duration(median_total);
+    let median_duration = format_duration(median_total, &language);
     let median_label = locale.t_args(
         "components",
         "durationChart.medianTotalDuration",
@@ -215,7 +216,7 @@ pub fn DurationChart(props: DurationChartProps) -> Element {
                                 x: PLOT_LEFT_PX - 6.0,
                                 y: y + 3.0,
                                 text_anchor: "end",
-                                "{format_duration(*tick)}"
+                                "{format_duration(*tick, &language)}"
                             }
                         }
                     }
@@ -237,9 +238,9 @@ pub fn DurationChart(props: DurationChartProps) -> Element {
                             "{}\n{}: {}\n{}: {}",
                             x_labels.get(index).cloned().unwrap_or_default(),
                             queued_label,
-                            format_duration(queued[index]),
+                            format_duration(queued[index], &language),
                             run_label,
-                            format_duration(run[index])
+                            format_duration(run[index], &language)
                         );
                         let entry_value = entry.clone();
                         let bar = rsx! {

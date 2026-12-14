@@ -28,6 +28,7 @@ pub(crate) fn RunDetailsTable(
 ) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
+    let language = shell.language();
     let stats_query = use_query(
         run_api::dag_run_stats_key(&dag_id, &run_id),
         {
@@ -61,7 +62,7 @@ pub(crate) fn RunDetailsTable(
         .conf
         .clone()
         .filter(|conf| conf.as_object().is_some_and(|object| !object.is_empty()));
-    let duration = super::header::format_elapsed(&run);
+    let duration = super::header::format_elapsed(&run, &language);
 
     let time = |value: Option<String>| -> Element {
         rsx! { Time { datetime: value, timezone: timezone.clone() } }
@@ -102,14 +103,14 @@ pub(crate) fn RunDetailsTable(
                 if let Some(stats) = stats {
                     Row { label: shell.t("common", "dagRun.expectedDuration"),
                         div { class: "run-details-stats",
-                            p { "{shell.t(\"common\", \"dagRun.durationStats.mean\")}: {render_duration(Some(stats.mean)).unwrap_or_default()}" }
+                            p { "{shell.t(\"common\", \"dagRun.durationStats.mean\")}: {render_duration(Some(stats.mean), &language).unwrap_or_default()}" }
                             if let Some(mode) = stats.mode {
-                                p { "{shell.t(\"common\", \"dagRun.durationStats.mode\")}: {render_duration(Some(mode)).unwrap_or_default()}" }
+                                p { "{shell.t(\"common\", \"dagRun.durationStats.mode\")}: {render_duration(Some(mode), &language).unwrap_or_default()}" }
                             }
-                            p { "P50: {render_duration(Some(stats.p50)).unwrap_or_default()}" }
-                            p { "P90: {render_duration(Some(stats.p90)).unwrap_or_default()}" }
-                            p { "P95: {render_duration(Some(stats.p95)).unwrap_or_default()}" }
-                            p { "P99: {render_duration(Some(stats.p99)).unwrap_or_default()}" }
+                            p { "P50: {render_duration(Some(stats.p50), &language).unwrap_or_default()}" }
+                            p { "P90: {render_duration(Some(stats.p90), &language).unwrap_or_default()}" }
+                            p { "P95: {render_duration(Some(stats.p95), &language).unwrap_or_default()}" }
+                            p { "P99: {render_duration(Some(stats.p99), &language).unwrap_or_default()}" }
                         }
                     }
                 }

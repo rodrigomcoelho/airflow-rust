@@ -225,7 +225,7 @@ fn MappedTaskInstancesHeader(
     if summary.max_end_date.is_some() {
         stats.push(stat_cell(
             shell.t("common", "duration"),
-            rsx! { {elapsed(summary.min_start_date.as_deref(), summary.max_end_date.as_deref())} },
+            rsx! { {elapsed(summary.min_start_date.as_deref(), summary.max_end_date.as_deref(), &shell.language())} },
         ));
     }
 
@@ -436,7 +436,7 @@ fn stat_cell(label: String, value: Element) -> Element {
 }
 
 /// `formatElapsed(min_start_date, max_end_date)`.
-fn elapsed(start: Option<&str>, end: Option<&str>) -> String {
+fn elapsed(start: Option<&str>, end: Option<&str>, language: &str) -> String {
     let (Some(start), Some(end)) = (start, end) else {
         return String::new();
     };
@@ -447,7 +447,7 @@ fn elapsed(start: Option<&str>, end: Option<&str>) -> String {
         return String::new();
     };
     let seconds = (end - start).num_milliseconds() as f64 / 1000.0;
-    render_duration(Some(seconds)).unwrap_or_default()
+    render_duration(Some(seconds), language).unwrap_or_default()
 }
 
 fn encode(value: &str) -> String {
@@ -487,9 +487,9 @@ mod tests {
     #[test]
     fn the_elapsed_span_uses_the_shared_duration_format() {
         assert_eq!(
-            elapsed(Some("2026-01-15T07:00:07Z"), Some("2026-01-15T07:00:15Z")),
+            elapsed(Some("2026-01-15T07:00:07Z"), Some("2026-01-15T07:00:15Z"), "en"),
             "8s"
         );
-        assert_eq!(elapsed(None, Some("2026-01-15T07:00:15Z")), "");
+        assert_eq!(elapsed(None, Some("2026-01-15T07:00:15Z"), "en"), "");
     }
 }

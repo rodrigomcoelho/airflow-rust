@@ -25,6 +25,7 @@
 #![deny(unsafe_code)]
 
 mod bundles;
+mod duration;
 mod interpolate;
 mod number;
 mod plugin;
@@ -34,6 +35,7 @@ pub mod detect;
 pub mod resolver;
 
 pub use detect::{Direction, accepted_language, detect_language, direction, normalize_language};
+pub use duration::{DurationPart, DurationUnit, format_duration};
 pub use plugin::{PluginResources, parse_languages_json};
 pub use resolver::{I18n, TranslateArgs, Value};
 

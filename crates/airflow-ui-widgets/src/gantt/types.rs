@@ -505,6 +505,7 @@ pub fn build_gantt_time_axis_ticks(
     min_ms: i64,
     max_ms: i64,
     tick_count: usize,
+    language: &str,
 ) -> Vec<GanttAxisTick> {
     let span_ms = (max_ms - min_ms).max(1) as f64;
     let tick_count = tick_count.max(1);
@@ -529,7 +530,8 @@ pub fn build_gantt_time_axis_ticks(
             GanttAxisTickLabelAlign::Center
         };
         ticks.push(GanttAxisTick {
-            label: render_duration(Some(elapsed_ms / 1000.0)).unwrap_or_else(|| "0s".to_string()),
+            label: render_duration(Some(elapsed_ms / 1000.0), language)
+                .unwrap_or_else(|| render_duration(Some(0.0), language).unwrap_or_default()),
             label_align,
             left_pct: elapsed_ms / span_ms * 100.0,
         });
@@ -746,7 +748,7 @@ mod tests {
 
     #[test]
     fn axis_ticks_snap_to_counted_units() {
-        let ticks = build_gantt_time_axis_ticks(0, 60_000, 8);
+        let ticks = build_gantt_time_axis_ticks(0, 60_000, 8, "en");
         assert_eq!(ticks.len(), 7);
         assert_eq!(ticks[0].label, "0s");
         assert_eq!(ticks[0].left_pct, 0.0);
@@ -761,7 +763,7 @@ mod tests {
 
     #[test]
     fn axis_ticks_do_not_stack_on_a_short_span() {
-        let labels = build_gantt_time_axis_ticks(0, 7_000, 8)
+        let labels = build_gantt_time_axis_ticks(0, 7_000, 8, "en")
             .into_iter()
             .map(|tick| tick.label)
             .collect::<Vec<_>>();
@@ -770,7 +772,7 @@ mod tests {
 
     #[test]
     fn axis_supports_a_single_tick() {
-        let ticks = build_gantt_time_axis_ticks(1_000, 1_000, 1);
+        let ticks = build_gantt_time_axis_ticks(1_000, 1_000, 1, "en");
         assert_eq!(ticks.len(), 1);
         assert_eq!(ticks[0].label, "0s");
         assert_eq!(ticks[0].left_pct, 0.0);

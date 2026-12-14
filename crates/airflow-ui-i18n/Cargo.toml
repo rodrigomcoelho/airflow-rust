@@ -14,6 +14,8 @@ path = "src/lib.rs"
 
 [dependencies]
 icu_decimal = { version = "=2.4.0", features = ["compiled_data"] }
+icu_experimental = { version = "=0.7.0", features = ["compiled_data"] }
+icu_list = { version = "=2.4.0", features = ["alloc", "compiled_data"] }
 icu_locale = "=2.4.0"
 icu_plurals = { version = "=2.4.0", features = ["compiled_data"] }
 serde_json = { workspace = true }

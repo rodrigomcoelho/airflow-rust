@@ -15,12 +15,13 @@ use crate::datetime::{render_duration, render_exact_duration};
 #[component]
 pub fn DurationCell(
     #[props(default)] duration: Option<f64>,
+    #[props(default = "en".to_string())] locale: String,
     #[props(extends = GlobalAttributes)] attributes: Vec<Attribute>,
 ) -> Element {
-    let Some(rendered) = render_duration(duration) else {
+    let Some(rendered) = render_duration(duration, &locale) else {
         return rsx! {};
     };
     rsx! {
-        span { title: render_exact_duration(duration), ..attributes, "{rendered}" }
+        span { title: render_exact_duration(duration, &locale), ..attributes, "{rendered}" }
     }
 }

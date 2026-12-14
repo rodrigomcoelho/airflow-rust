@@ -58,6 +58,7 @@ pub struct SlowestTaskInstancesChartProps {
 #[component]
 pub fn SlowestTaskInstancesChart(props: SlowestTaskInstancesChartProps) -> Element {
     let locale = crate::i18n::use_widget_locale(&props.language);
+    let language = locale.language().to_string();
     let mut measured_width = use_signal(|| props.width_px);
     let items = props.items.clone();
     let title = locale.t("components", "slowestTaskInstances.title");
@@ -89,7 +90,11 @@ pub fn SlowestTaskInstancesChart(props: SlowestTaskInstancesChartProps) -> Eleme
     let label_width = (name_chars as f64 * LABEL_CHAR_WIDTH_PX + 16.0).clamp(120.0, width * 0.42);
     let duration_chars = items
         .iter()
-        .map(|item| format_duration(item.duration_seconds).chars().count())
+        .map(|item| {
+            format_duration(item.duration_seconds, &language)
+                .chars()
+                .count()
+        })
         .max()
         .unwrap_or(0);
     let right_reserve = (duration_chars as f64 * LABEL_CHAR_WIDTH_PX + 16.0).clamp(64.0, 160.0);
@@ -144,7 +149,7 @@ pub fn SlowestTaskInstancesChart(props: SlowestTaskInstancesChartProps) -> Eleme
                                 x,
                                 y: plot_bottom + 16.0,
                                 text_anchor: "middle",
-                                "{format_duration(tick)}"
+                                "{format_duration(tick, &language)}"
                             }
                         }
                     }
@@ -164,7 +169,7 @@ pub fn SlowestTaskInstancesChart(props: SlowestTaskInstancesChartProps) -> Eleme
                             "{} · {}\n{}",
                             item.task_display_name,
                             date,
-                            format_duration(item.duration_seconds)
+                            format_duration(item.duration_seconds, &language)
                         );
                         let item_value = item.clone();
                         let bar = rsx! {
@@ -184,7 +189,7 @@ pub fn SlowestTaskInstancesChart(props: SlowestTaskInstancesChartProps) -> Eleme
                                     class: "airflow-chart__bar-end-label",
                                     x: plot_left + bar_width + 6.0,
                                     y: center + 3.0,
-                                    "{format_duration(item.duration_seconds)}"
+                                    "{format_duration(item.duration_seconds, &language)}"
                                 }
                             }
                         };
