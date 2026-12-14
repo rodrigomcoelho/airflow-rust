@@ -12,7 +12,7 @@ use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::filters::{FilterBar, FilterValues};
 use airflow_ui_kit::{
     ActionBar, ActionBarCloseTrigger, ActionBarSelectionTrigger, ActionBarSeparator, DataTable,
-    DataTableColumn, DataTableRow, DurationCell, TableDisplay, TableLabels, Time, TruncatedText,
+    DataTableColumn, DataTableRow, DurationCell, TableDisplay, Time, TruncatedText,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -26,7 +26,7 @@ use crate::data::runs_server as server;
 use crate::data::server_fns::{
     task_instances_scoped, task_instances_scoped_key,
 };
-use crate::shell::{DagsLayout, ShellContext, use_shell};
+use crate::shell::{DagsLayout, ShellContext, filter_bar_labels, table_labels, use_shell};
 
 use super::actions::{
     BulkClearTaskInstancesButton, BulkDeleteTaskInstancesButton, BulkMarkTaskInstancesButton,
@@ -35,8 +35,8 @@ use super::actions::{
 };
 use super::cells;
 use super::filters::{
-    ListKind, RunsUrlState, TASK_INSTANCES_PATH, api_query, current_query, filter_bar_labels,
-    model_name, push_url, replace_url, state_from_preset, task_instance_configs, task_instance_key,
+    ListKind, RunsUrlState, TASK_INSTANCES_PATH, api_query, current_query, model_name,
+    push_url, replace_url, state_from_preset, task_instance_configs, task_instance_key,
 };
 use super::preset_menu::RunsPresetMenu;
 
@@ -537,7 +537,7 @@ pub(crate) fn TaskInstancesTable(
                         display_mode: TableDisplay::Table,
                         initial_column_visibility: initial_visibility(),
                         no_rows_message: rsx! { "{no_rows}" },
-                        labels: TableLabels::default(),
+                        labels: table_labels(&shell),
                         filter_actions: filter_bar,
                         selectable: true,
                         selected_rows: selected(),

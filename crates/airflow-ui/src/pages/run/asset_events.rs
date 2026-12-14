@@ -8,14 +8,14 @@
 //! renders the empty list, exactly like the reference.
 
 use airflow_ui_i18n::TranslateArgs;
-use airflow_ui_kit::{DataTable, DataTableColumn, DataTableRow, TableDisplay, TableLabels, Time};
+use airflow_ui_kit::{DataTable, DataTableColumn, DataTableRow, TableDisplay, Time};
 use dioxus::prelude::*;
 
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns::dag::{AssetEventCollection, AssetEventRow};
 use crate::data::server_fns::run as run_api;
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 /// The Asset Events tab.
 #[component]
@@ -118,7 +118,7 @@ pub(crate) fn AssetEventsTab(
                         }
                     }
                 }),
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
     }

@@ -22,13 +22,12 @@ use airflow_ui_kit::filters::{
     load_default_preset, load_presets, store_default_preset, store_presets,
 };
 use airflow_ui_kit::{
-    FilterBar, FilterBarLabels, FilterConfig, FilterValues, PresetFilter, PresetFiltersMenu,
-    PresetLabels,
+    FilterBar, FilterConfig, FilterValues, PresetFilter, PresetFiltersMenu, PresetLabels,
 };
 use dioxus::prelude::*;
 
 use crate::Route;
-use crate::shell::{ShellContext, use_shell};
+use crate::shell::{ShellContext, filter_bar_labels, use_shell};
 
 pub(crate) use deadlines::DeadlinesPage;
 pub(crate) use events::EventsPage;
@@ -49,26 +48,6 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
         Route::Deadlines {} => Some(rsx! { DeadlinesPage {} }),
         Route::Events {} => Some(rsx! { EventsPage {} }),
         _ => None,
-    }
-}
-
-/// `FilterBar` labels shared by both pages (RT-27 copied the same set).
-pub(crate) fn filter_labels(shell: ShellContext) -> FilterBarLabels {
-    FilterBarLabels {
-        add_filter: shell.t("common", "filters.addFilter"),
-        reset: shell.t("common", "reset"),
-        remove_filter: shell.t("common", "filters.removeFilter"),
-        match_any: shell.t("common", "table.tagMode.any"),
-        match_all: shell.t("common", "table.tagMode.all"),
-        select_date_range: shell.t("common", "filters.selectDateRange"),
-        from: shell.t("common", "table.from"),
-        to: shell.t("common", "table.to"),
-        date: shell.t("common", "filters.date"),
-        time: shell.t("common", "filters.time"),
-        start_time: shell.t("common", "filters.startTime"),
-        end_time: shell.t("common", "filters.endTime"),
-        no_results: shell.t("common", "table.noResultsFound"),
-        no_tags: shell.t("common", "table.noTagsFound"),
     }
 }
 
@@ -168,7 +147,7 @@ pub(crate) fn BrowseFilterBar(
             on_advanced_search_change,
             on_filters_change: move |values| on_filters_change.call(values),
             timezone: shell.timezone(),
-            labels: filter_labels(shell),
+            labels: filter_bar_labels(&shell),
             preset_filters: rsx! {
                 PresetFiltersMenu {
                     presets: presets(),

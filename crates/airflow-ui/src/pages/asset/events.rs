@@ -14,7 +14,7 @@ use airflow_ui_kit::filters::presets::{
 };
 use airflow_ui_kit::{
     ApiError, BadgeSize, DataTable, DataTableColumn, DataTableRow, ErrorAlert, FilterBar,
-    FilterConfig, Palette, PresetFilter, PresetFiltersMenu, StateBadge, TableDisplay, TableLabels,
+    FilterConfig, Palette, PresetFilter, PresetFiltersMenu, StateBadge, TableDisplay,
     Time,
 };
 use dioxus::prelude::*;
@@ -25,7 +25,7 @@ use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns::asset as asset_api;
 use crate::data::server_fns::dag::AssetEventCollection;
 use crate::data::server_fns::{AssetEventDagRun, AssetEventRow};
-use crate::shell::use_shell;
+use crate::shell::{filter_bar_labels, table_labels, use_shell};
 
 use super::query::{AssetEventsUrlState, current_query, push_url, replace_url};
 
@@ -253,7 +253,7 @@ pub(crate) fn AssetEventsTab(asset_id: String, path: String) -> Element {
                         FilterBar {
                             configs: filters.clone(),
                             initial_values: filter_values.clone(),
-                            labels: airflow_ui_kit::FilterBarLabels::default(),
+                            labels: filter_bar_labels(&shell),
                             on_filters_change: move |values| change_filters.call(values),
                             preset_filters: rsx! {
                                 PresetFiltersMenu {
@@ -268,7 +268,7 @@ pub(crate) fn AssetEventsTab(asset_id: String, path: String) -> Element {
                             },
                         }
                     },
-                    labels: TableLabels::default(),
+                    labels: table_labels(&shell),
                 }
             }
         }

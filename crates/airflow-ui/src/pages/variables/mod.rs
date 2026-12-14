@@ -21,7 +21,7 @@ use airflow_ui_api::dto::admin::{VariableCollection, VariableResponse};
 use airflow_ui_kit::{
     ActionBar, ActionBarCloseTrigger, ActionBarSelectionTrigger, ActionBarSeparator, ApiError,
     Button, ButtonSize, ButtonVariant, DataTable, DataTableColumn, DataTableRow, SearchBar,
-    TableDisplay, TableLabels, format_number,
+    TableDisplay, format_number,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -38,7 +38,7 @@ use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns;
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 pub(crate) const OWNED_PREFIXES: &[&str] = &["/variables"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[];
@@ -195,7 +195,7 @@ pub(crate) fn VariablesPage() -> Element {
                 on_state_change: move |table| change_state.call(table),
                 total: (!is_loading).then_some(data.total_entries.max(0) as usize),
                 no_rows_message: rsx! { "{no_rows}" },
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
                 selectable: true,
                 selected_rows: selected_now.clone(),
                 on_selection_change: move |keys| selected.set(keys),

@@ -22,7 +22,7 @@ use airflow_ui_api::{QueryKey, QueryParams, Sort, TableState};
 use airflow_ui_kit::filters::{FilterValue, FilterValues, apply_filter_values, read_filter_values};
 use airflow_ui_kit::{
     ApiError, DataTable, DataTableColumn, DataTableRow, Dialog, DialogSize, FilterConfig,
-    FilterIcon, FilterOption, StateBadge, TableLabels, TaskState, Time, TruncatedText,
+    FilterIcon, FilterOption, StateBadge, TaskState, Time, TruncatedText,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -39,7 +39,7 @@ use crate::pages::browse::{
     BrowseFilterBar, api_query, current_query, debounce, list_url_state, push_url, replace_url,
     write_table,
 };
-use crate::shell::{ShellContext, use_shell};
+use crate::shell::{ShellContext, table_labels, use_shell};
 
 use form::{RequiredActionResponseForm, preloaded_options};
 
@@ -352,7 +352,7 @@ pub(crate) fn RequiredActionsTable(
                         on_apply: move |params| apply_filter_preset.call(params),
                     }
                 },
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
         if let Some(detail) = selected().filter(|_| enable_review_drawer) {

@@ -15,7 +15,7 @@ use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::filters::url::format_number as format_float;
 use airflow_ui_kit::filters::url::{apply_filter_values, read_filter_values, set_match_mode};
 use airflow_ui_kit::filters::{
-    FilterBarLabels, FilterConfig, FilterOption, FilterValue, FilterValues, PresetLabels,
+    FilterConfig, FilterOption, FilterValue, FilterValues, PresetLabels,
 };
 use airflow_ui_kit::{MatchMode, PresetFilter, TableUrlState};
 
@@ -201,26 +201,6 @@ fn task_instance_state_options(shell: &ShellContext) -> Vec<FilterOption> {
         "none".to_string(),
     ));
     options
-}
-
-/// The `FilterBar` control labels, translated from the upstream keys.
-pub(crate) fn filter_bar_labels(shell: &ShellContext) -> FilterBarLabels {
-    FilterBarLabels {
-        add_filter: shell.t("common", "filters.addFilter"),
-        reset: shell.t("common", "reset"),
-        remove_filter: shell.t("common", "filters.removeFilter"),
-        match_any: shell.t("common", "table.tagMode.any"),
-        match_all: shell.t("common", "table.tagMode.all"),
-        select_date_range: shell.t("common", "filters.selectDateRange"),
-        from: shell.t("common", "table.from"),
-        to: shell.t("common", "table.to"),
-        date: shell.t("common", "filters.date"),
-        time: shell.t("common", "filters.time"),
-        start_time: shell.t("common", "filters.startTime"),
-        end_time: shell.t("common", "filters.endTime"),
-        no_results: shell.t("common", "table.noResultsFound"),
-        no_tags: shell.t("common", "table.noTagsFound"),
-    }
 }
 
 /// The preset-filter menu labels (`presetFilters.*`).

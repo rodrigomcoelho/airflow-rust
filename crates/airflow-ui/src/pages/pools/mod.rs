@@ -15,7 +15,7 @@ mod query;
 use airflow_ui_api::TableState;
 use airflow_ui_api::dto::admin::PoolCollection;
 use airflow_ui_kit::{
-    ApiError, DataTable, DataTableRow, SearchBar, TableDisplay, TableLabels, TableUrlState,
+    ApiError, DataTable, DataTableRow, SearchBar, TableDisplay, TableUrlState,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -29,7 +29,7 @@ use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns;
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 pub(crate) const OWNED_PREFIXES: &[&str] = &["/pools"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[];
@@ -208,7 +208,7 @@ pub(crate) fn PoolsPage() -> Element {
                 on_state_change: move |table| change_page.call(table),
                 total: (!is_loading).then_some(total),
                 no_rows_message: rsx! { "{no_rows}" },
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
                 filter_actions: rsx! {
                     SearchBar {
                         default_value: current.search.clone(),

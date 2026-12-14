@@ -30,7 +30,7 @@ use airflow_ui_kit::filters::{apply_filter_values, read_filter_values};
 use airflow_ui_kit::{
     ApiError, DataTable, DataTableColumn, DataTableRow, ErrorAlert, FilterBar, FilterConfig,
     FilterIcon, FilterOption, FilterValues, PresetFilter, PresetFiltersMenu, SearchBar,
-    TableDisplay, TableLabels, Time, format_number,
+    TableDisplay, Time, format_number,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -45,7 +45,7 @@ use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns;
-use crate::shell::use_shell;
+use crate::shell::{filter_bar_labels, table_labels, use_shell};
 
 /// The list owns `/assets` exactly; `/assets/:asset_id` and its tabs are RT-23 and stay on React.
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
@@ -253,17 +253,7 @@ pub(crate) fn AssetsPage() -> Element {
     let total = data.total_entries.max(0) as usize;
     let is_loading = assets_query.is_loading();
     let search_placeholder = shell.t("assets", "searchPlaceholder");
-    let select_date_range = shell.t("common", "filters.selectDateRange");
-    let add_filter = shell.t("common", "filters.addFilter");
-    let reset = shell.t("common", "reset");
-    let remove_filter = shell.t("common", "filters.removeFilter");
-    let labels = airflow_ui_kit::FilterBarLabels {
-        add_filter,
-        reset,
-        remove_filter,
-        select_date_range,
-        ..airflow_ui_kit::FilterBarLabels::default()
-    };
+    let labels = filter_bar_labels(&shell);
 
     rsx! {
         Title { "{title}" }
@@ -282,7 +272,7 @@ pub(crate) fn AssetsPage() -> Element {
                 on_state_change: move |table| change_table.call(table),
                 total: (!is_loading).then_some(total),
                 is_loading,
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
                 filter_actions: rsx! {
                     div { class: "assets-filters",
                         SearchBar {

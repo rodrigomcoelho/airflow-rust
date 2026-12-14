@@ -21,7 +21,7 @@ use airflow_ui_api::{QueryKey, QueryParams};
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::{
     ApiError, Badge, DataTable, DataTableColumn, DataTableRow, ErrorAlert, TableDisplay,
-    TableLabels, state::Palette,
+    state::Palette,
 };
 
 use crate::data::error::QueryError;
@@ -30,7 +30,7 @@ use crate::data::server_fns::{
     self, DagVersionCollection, DagVersionDiff, DagVersionDiffChange, dag_version_diff_key,
     dag_versions_key,
 };
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 use super::code::VersionSelect;
 use super::query::current_query;
@@ -490,7 +490,7 @@ fn VersionDiffView(diff: DagVersionDiff) -> Element {
             presentation_actions: values_hidden,
             total: Some(total),
             no_rows_message: rsx! { "{shell.t(\"dag\", \"versions.noChanges\")}" },
-            labels: TableLabels::default(),
+            labels: table_labels(&shell),
         }
     }
 }

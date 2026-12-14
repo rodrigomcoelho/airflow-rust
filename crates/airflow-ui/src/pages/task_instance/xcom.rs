@@ -19,7 +19,7 @@ use airflow_ui_kit::filters::{FilterValue, FilterValues, apply_filter_values, re
 use airflow_ui_kit::{
     ApiError, Button, ButtonSize, ButtonVariant, DataTable, DataTableColumn, DataTableRow,
     ErrorAlert, FilterBar, FilterConfig, FilterIcon, Palette, PresetFilter, PresetFiltersMenu,
-    TableLabels, TableUrlState, Time,
+    TableUrlState, Time,
 };
 use dioxus::prelude::*;
 
@@ -31,7 +31,7 @@ use crate::pages::xcoms::shared::{
     DeleteXComButton, XComEditor, XComModal, XComValue, compress_icon, edit_icon, expand_icon,
     plus_icon, trash_icon,
 };
-use crate::shell::use_shell;
+use crate::shell::{filter_bar_labels, table_labels, use_shell};
 
 const KEY_PATTERN: &str = "key_pattern";
 
@@ -293,7 +293,7 @@ pub(crate) fn TaskInstanceXComTab(
                         advanced_search: vec![(QueryKey::KeyPattern, advanced())],
                         on_advanced_search_change: move |(_, enabled)| change_advanced.call(enabled),
                         on_filters_change: move |next| change_filters.call(next),
-                        labels: airflow_ui_kit::FilterBarLabels::default(),
+                        labels: filter_bar_labels(&shell),
                         preset_filters: rsx! {
                             PresetFiltersMenu {
                                 presets: presets(),
@@ -340,7 +340,7 @@ pub(crate) fn TaskInstanceXComTab(
                         "{add_label}"
                     }
                 },
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
         if let Some(editor_value) = editor() {

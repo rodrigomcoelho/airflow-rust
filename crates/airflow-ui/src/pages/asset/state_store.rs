@@ -5,7 +5,7 @@
 //! task instance (linked, with the Dag below it) or the API / a watcher.
 
 use airflow_ui_kit::{
-    ApiError, DataTable, DataTableColumn, DataTableRow, ErrorAlert, TableLabels, Time,
+    ApiError, DataTable, DataTableColumn, DataTableRow, ErrorAlert, Time,
 };
 use airflow_ui_i18n::TranslateArgs;
 use dioxus::prelude::*;
@@ -18,7 +18,7 @@ use crate::data::server_fns::asset as asset_api;
 use crate::data::server_fns::asset::{
     AssetStateStoreCollection, AssetStateStoreEntry, AssetStateStoreWriter,
 };
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 use super::query::{StateStoreUrlState, current_query, replace_url};
 use super::state_store_modal::{
@@ -127,7 +127,7 @@ pub(crate) fn AssetStateStoreTab(asset_id: String, path: String) -> Element {
                     }
                     AddAssetStateStoreButton { asset_id: asset_id.clone(), on_saved: reload }
                 },
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
     }

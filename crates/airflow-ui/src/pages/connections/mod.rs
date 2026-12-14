@@ -17,7 +17,7 @@ use airflow_ui_api::dto::admin::ConnectionCollection;
 use airflow_ui_kit::forms::ConnectionTypes;
 use airflow_ui_kit::{
     ActionBar, ActionBarCloseTrigger, ActionBarSelectionTrigger, ActionBarSeparator, ApiError,
-    DataTable, DataTableColumn, DataTableRow, ErrorAlert, SearchBar, TableDisplay, TableLabels,
+    DataTable, DataTableColumn, DataTableRow, ErrorAlert, SearchBar, TableDisplay,
     Tooltip, format_number,
 };
 use dioxus::document::Title;
@@ -37,7 +37,7 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::operations::CONNECTION_HOOK_META;
 use crate::data::server_fns;
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 pub(crate) const OWNED_PREFIXES: &[&str] = &["/connections"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[];
@@ -267,7 +267,7 @@ pub(crate) fn ConnectionsPage() -> Element {
                     on_state_change: move |table| change_table.call(table),
                     total: (!is_loading).then_some(total),
                     no_rows_message: no_rows,
-                    labels: TableLabels::default(),
+                    labels: table_labels(&shell),
                     selectable: true,
                     selected_rows: selected_now.clone(),
                     on_selection_change: move |next| selected.set(next),

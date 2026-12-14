@@ -13,7 +13,6 @@
 use airflow_ui_api::{QueryKey, TableState};
 use airflow_ui_kit::{
     ApiError, DataTable, DataTableColumn, DataTableRow, ErrorAlert, SearchBar, TableDisplay,
-    TableLabels,
 };
 use dioxus::prelude::*;
 
@@ -21,7 +20,7 @@ use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns::TaskCollection;
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 use super::query::{TaskFilters, current_query, push_url};
 
@@ -217,7 +216,7 @@ pub(crate) fn TasksTab(dag_id: String) -> Element {
                 on_state_change: move |next| change_table.call(next),
                 total: Some(total),
                 no_rows_message: rsx! { "{empty}" },
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
                 filter_actions: rsx! {
                     div { class: "dag-tasks__filters",
                         div { class: "dag-tasks__search",

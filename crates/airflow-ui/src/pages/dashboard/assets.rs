@@ -10,9 +10,10 @@ use dioxus::prelude::*;
 use airflow_ui_api::dto::dashboard::{AssetEvent, AssetEventCollection, DagRunAssetReference};
 use airflow_ui_kit::components::{BadgeSize, StateBadge, Time};
 use airflow_ui_kit::state::TaskState;
-use airflow_ui_kit::table::{DataTable, DataTableRow, TableDisplay, TableLabels, format_number};
+use airflow_ui_kit::table::{DataTable, DataTableRow, TableDisplay, format_number};
 
 use crate::shell::context::use_shell;
+use crate::shell::table_labels;
 
 use super::ChevronDown;
 use super::icons::fi_database;
@@ -115,7 +116,7 @@ pub(crate) fn AssetEvents(
                 presentation_actions: actions,
                 no_rows_message: rsx! { "{shell.t(\"dashboard\", \"noAssetEvents\")}" },
                 card_skeleton: rsx! { div { class: "dashboard-asset-skeleton" } },
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
     }

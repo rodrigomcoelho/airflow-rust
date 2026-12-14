@@ -14,7 +14,7 @@ use airflow_ui_api::TableState;
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::{
     ApiError, Badge, BadgeVariant, Button, ButtonVariant, ConfirmationModal, DataTable,
-    DataTableColumn, DataTableRow, Dialog, DialogSize, ErrorAlert, Palette, TableLabels,
+    DataTableColumn, DataTableRow, Dialog, DialogSize, ErrorAlert, Palette,
     TableUrlState, Time, ToastKind,
 };
 use dioxus::prelude::*;
@@ -25,7 +25,7 @@ use crate::data::hooks::{QueryOptions, use_query, use_query_client};
 use crate::data::server_fns::task_instance as server;
 use crate::detail::query::{current_query, replace_url};
 use crate::pages::runs::PageToaster;
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 /// The tab.
 #[component]
@@ -181,7 +181,7 @@ pub(crate) fn TaskInstanceStateStoreTab(
                         "{shell.t(\"dag\", \"taskStateStore.add\")}"
                     }
                 },
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
         if let Some(editor_value) = editor() {
