@@ -20,8 +20,8 @@ use airflow_ui_api::dto::dags::{
 use airflow_ui_api::{MemoryStorage, QueryKey, QueryParams, TableState, UserSettings};
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::{
-    ApiError, DataTable, DataTableRow, ErrorAlert, FilterBar, FilterBarLabels, FilterValues,
-    MatchMode, SearchBar, TableDisplay, TableLabels,
+    ApiError, DataTable, DataTableRow, ErrorAlert, FilterBar, FilterValues, MatchMode, SearchBar,
+    TableDisplay,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -30,7 +30,7 @@ use crate::Route;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
-use crate::shell::{DagsLayout, use_shell};
+use crate::shell::{DagsLayout, filter_bar_labels, table_labels, use_shell};
 
 pub(crate) const OWNED_PREFIXES: &[&str] = &[];
 pub(crate) const OWNED_ROUTES: &[&str] = &["/dags"];
@@ -383,24 +383,8 @@ pub(crate) fn DagsPage() -> Element {
         .into_iter()
         .map(|(value, key)| (value.to_string(), shell.t("dags", key)))
         .collect();
-    let filters_labels = filter_labels(&shell);
-    let table_labels = TableLabels {
-        sort: shell.t("components", "sort"),
-        sorted_ascending: shell.t("components", "sortedAscending"),
-        sorted_descending: shell.t("components", "sortedDescending"),
-        sorted_unsorted: shell.t("components", "sortedUnsorted"),
-        sort_multi_column_hint: shell.t("components", "sortMultiColumnHint"),
-        filter_columns: shell.t("common", "table.filterColumns"),
-        toggle_card_view: shell.t("components", "toggleCardView"),
-        toggle_table_view: shell.t("components", "toggleTableView"),
-        previous_page: "Previous page".to_string(),
-        next_page: "Next page".to_string(),
-        select_row: "Select row".to_string(),
-        select_all_rows: "Select all rows".to_string(),
-        expand_row: "Expand row".to_string(),
-        collapse_row: "Collapse row".to_string(),
-        no_items_found: shell.t("common", "noItemsFound"),
-    };
+    let filters_labels = filter_bar_labels(&shell);
+    let table_labels = table_labels(&shell);
 
     rsx! {
         Title { "{title}" }
@@ -614,25 +598,6 @@ fn FolderTree(
                 }
             }
         }
-    }
-}
-
-fn filter_labels(shell: &crate::shell::ShellContext) -> FilterBarLabels {
-    FilterBarLabels {
-        add_filter: shell.t("common", "filters.addFilter"),
-        reset: shell.t("common", "reset"),
-        remove_filter: shell.t("common", "filters.removeFilter"),
-        match_any: shell.t("common", "table.tagMode.any"),
-        match_all: shell.t("common", "table.tagMode.all"),
-        select_date_range: shell.t("common", "filters.selectDateRange"),
-        from: shell.t("common", "table.from"),
-        to: shell.t("common", "table.to"),
-        date: shell.t("common", "filters.date"),
-        time: shell.t("common", "filters.time"),
-        start_time: shell.t("common", "filters.startTime"),
-        end_time: shell.t("common", "filters.endTime"),
-        no_results: shell.t("common", "table.noResultsFound"),
-        no_tags: shell.t("common", "table.noTagsFound"),
     }
 }
 

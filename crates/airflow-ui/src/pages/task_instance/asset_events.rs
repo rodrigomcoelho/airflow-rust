@@ -12,7 +12,7 @@ use airflow_ui_api::{QueryKey, Sort, TableState};
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::{
     ApiError, DataTable, DataTableColumn, DataTableRow, ErrorAlert, SearchBar, StateBadge,
-    TableDisplay, TableLabels, TableUrlState, format_number,
+    TableDisplay, TableUrlState, format_number,
 };
 use dioxus::prelude::*;
 
@@ -22,7 +22,7 @@ use crate::data::server_fns::dag::AssetEventCollection;
 use crate::data::server_fns::task_instance as server;
 use crate::detail::query::{current_query, replace_url};
 use crate::pages::asset::events::{database_icon, AssetEventCard, SortMenu};
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 const NAME_PATTERN: &str = "name_pattern";
 
@@ -230,7 +230,7 @@ pub(crate) fn TaskInstanceAssetEventsTab(
                         presentation_actions: rsx! {
                             SortMenu { sort: sort.clone(), on_change: move |order| set_order.call(order) }
                         },
-                        labels: TableLabels::default(),
+                        labels: table_labels(&shell),
                     }
                 }
             }

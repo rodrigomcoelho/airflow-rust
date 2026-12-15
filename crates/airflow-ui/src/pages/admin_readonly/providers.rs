@@ -6,7 +6,7 @@
 //! Python-defined, so it comes from the same metadata child as `/api/v2/providers`.
 
 use airflow_ui_api::TableState;
-use airflow_ui_kit::{ApiError, DataTable, DataTableColumn, DataTableRow, TableLabels};
+use airflow_ui_kit::{ApiError, DataTable, DataTableColumn, DataTableRow};
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
@@ -14,7 +14,7 @@ use crate::data::QueryKey;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 use super::query::{ListUrlState, current_query, replace_url};
 use super::server;
@@ -146,7 +146,7 @@ pub(crate) fn ProvidersPage() -> Element {
                 on_state_change: move |table| change_page.call(table),
                 total,
                 error_message: error.map(|error| rsx! { airflow_ui_kit::ErrorAlert { error } }),
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
     }

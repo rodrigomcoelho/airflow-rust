@@ -5,13 +5,13 @@
 //! `[api] expose_config` 403 rendered by `ErrorAlert`.
 
 use airflow_ui_api::dto::admin::Config;
-use airflow_ui_kit::{ApiError, DataTable, DataTableColumn, DataTableRow, TableLabels};
+use airflow_ui_kit::{ApiError, DataTable, DataTableColumn, DataTableRow};
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 use super::server;
 
@@ -100,7 +100,7 @@ pub(crate) fn ConfigsPage() -> Element {
                 model_name_for_count: Some(model_for_count),
                 total: Some(total),
                 error_message: error.map(|error| rsx! { airflow_ui_kit::ErrorAlert { error } }),
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
     }

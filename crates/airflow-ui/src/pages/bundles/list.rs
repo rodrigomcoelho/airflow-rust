@@ -11,7 +11,7 @@
 use airflow_ui_api::dto::bundles::DagBundleCollection;
 use airflow_ui_api::{Sort, TableState};
 use airflow_ui_kit::{
-    ApiError, DataTable, DataTableColumn, DataTableRow, TableLabels, Time, Tooltip,
+    ApiError, DataTable, DataTableColumn, DataTableRow, Time, Tooltip,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -26,7 +26,8 @@ use crate::data::operations::BUNDLE_LIST;
 use crate::data::refresh::RefetchInterval;
 use crate::pages::browse::{
     api_query, current_query, list_url_state, replace_url, write_table,
-};use crate::shell::use_shell;
+};
+use crate::shell::{table_labels, use_shell};
 
 const PAGE_NAME: &str = "/dag_bundles";
 
@@ -183,7 +184,7 @@ pub(crate) fn BundlesPage() -> Element {
                 total,
                 is_loading,
                 error_message: error.map(|error| rsx! { airflow_ui_kit::ErrorAlert { error } }),
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
     }

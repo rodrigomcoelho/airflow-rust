@@ -12,7 +12,7 @@ use airflow_ui_api::dto::browse::DeadlineCollection;
 use airflow_ui_api::TableState;
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::{
-    ApiError, DataTable, DataTableColumn, DataTableRow, StateBadge, TableLabels, TaskState, Time,
+    ApiError, DataTable, DataTableColumn, DataTableRow, StateBadge, TaskState, Time,
     TruncatedText, render_duration,
 };
 use dioxus::prelude::*;
@@ -23,7 +23,7 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::operations::DEADLINE_LIST;
 use crate::data::server_fns::run as run_api;
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 /// The callbacks table.
 #[component]
@@ -171,7 +171,7 @@ pub(crate) fn CallbacksTab(
             expandable: true,
             expander_header: Some(logs_label),
             expander_test_id: Some("table-cell-logs".to_string()),
-            labels: TableLabels::default(),
+            labels: table_labels(&shell),
         }
     }
 }

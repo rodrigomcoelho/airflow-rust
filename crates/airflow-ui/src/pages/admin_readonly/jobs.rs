@@ -17,9 +17,9 @@ use airflow_ui_kit::filters::{
     load_default_preset, load_presets, store_default_preset, store_presets,
 };
 use airflow_ui_kit::{
-    ApiError, DataTable, DataTableColumn, DataTableRow, FilterBar, FilterBarLabels, FilterConfig,
-    FilterIcon, FilterOption, FilterValues, PresetFilter, PresetFiltersMenu, PresetLabels,
-    StateBadge, TableLabels, TaskState, Time,
+    ApiError, DataTable, DataTableColumn, DataTableRow, FilterBar, FilterConfig, FilterIcon,
+    FilterOption, FilterValues, PresetFilter, PresetFiltersMenu, PresetLabels, StateBadge,
+    TaskState, Time,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -28,7 +28,7 @@ use crate::data::QueryKey as CacheKey;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
-use crate::shell::{ShellContext, use_shell};
+use crate::shell::{ShellContext, filter_bar_labels, table_labels, use_shell};
 
 use super::query::{api_query, current_query, push_url, replace_url};
 use super::server;
@@ -246,7 +246,7 @@ pub(crate) fn JobsPage() -> Element {
                         initial_values: values(),
                         on_filters_change: move |values| change_filters.call(values),
                         timezone: shell.timezone(),
-                        labels: filter_labels(shell),
+                        labels: filter_bar_labels(&shell),
                         preset_filters: rsx! {
                             PresetFiltersMenu {
                                 presets: presets(),
@@ -261,7 +261,7 @@ pub(crate) fn JobsPage() -> Element {
                         },
                     }
                 },
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
     }
@@ -299,25 +299,6 @@ fn state_cell(shell: ShellContext, state: Option<&str>) -> Element {
 
 fn empty(value: &Option<String>) -> &str {
     value.as_deref().unwrap_or_default()
-}
-
-fn filter_labels(shell: ShellContext) -> FilterBarLabels {
-    FilterBarLabels {
-        add_filter: shell.t("common", "filters.addFilter"),
-        reset: shell.t("common", "reset"),
-        remove_filter: shell.t("common", "filters.removeFilter"),
-        match_any: shell.t("common", "table.tagMode.any"),
-        match_all: shell.t("common", "table.tagMode.all"),
-        select_date_range: shell.t("common", "filters.selectDateRange"),
-        from: shell.t("common", "table.from"),
-        to: shell.t("common", "table.to"),
-        date: shell.t("common", "filters.date"),
-        time: shell.t("common", "filters.time"),
-        start_time: shell.t("common", "filters.startTime"),
-        end_time: shell.t("common", "filters.endTime"),
-        no_results: shell.t("common", "table.noResultsFound"),
-        no_tags: shell.t("common", "table.noTagsFound"),
-    }
 }
 
 /// The six filters of `pages/Jobs.tsx:111-118` in that order.

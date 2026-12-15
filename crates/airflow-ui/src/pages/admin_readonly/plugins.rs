@@ -8,7 +8,7 @@
 use airflow_ui_api::TableState;
 use airflow_ui_api::dto::admin::PluginImportErrorCollection;
 use airflow_ui_kit::{
-    ApiError, DataTable, DataTableColumn, DataTableRow, Palette, StateBadge, TableLabels,
+    ApiError, DataTable, DataTableColumn, DataTableRow, Palette, StateBadge,
     format_number,
 };
 use dioxus::document::Title;
@@ -18,7 +18,7 @@ use crate::data::QueryKey;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 use super::query::{ListUrlState, current_query, replace_url};
 use super::server;
@@ -168,7 +168,7 @@ pub(crate) fn PluginsPage() -> Element {
                 on_state_change: move |table| change_page.call(table),
                 total,
                 error_message: error.map(|error| rsx! { airflow_ui_kit::ErrorAlert { error } }),
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
     }

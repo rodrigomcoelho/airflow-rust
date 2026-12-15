@@ -14,7 +14,7 @@ use airflow_ui_api::{QueryKey, QueryParams, Sort, TableState};
 use airflow_ui_kit::filters::{FilterValue, FilterValues, apply_filter_values, read_filter_values};
 use airflow_ui_kit::{
     ApiError, Badge, BadgeSize, BadgeVariant, DataTable, DataTableColumn, DataTableRow,
-    FilterConfig, FilterIcon, FilterOption, Palette, TableLabels, Time, TruncatedText,
+    FilterConfig, FilterIcon, FilterOption, Palette, Time, TruncatedText,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -28,7 +28,7 @@ use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::operations::DEADLINE_LIST;
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 const PAGE_NAME: &str = "/deadlines";
 
@@ -198,7 +198,7 @@ pub(crate) fn DeadlinesPage() -> Element {
                         on_apply: move |params| apply_filter_preset.call(params),
                     }
                 },
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
     }

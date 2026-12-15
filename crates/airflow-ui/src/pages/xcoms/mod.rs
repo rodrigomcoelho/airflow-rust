@@ -24,7 +24,7 @@ use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::filters::{FilterValues, apply_filter_values, read_filter_values};
 use airflow_ui_kit::{
     ApiError, Button, ButtonSize, ButtonVariant, DataTable, DataTableColumn, DataTableRow,
-    ErrorAlert, Palette, TableLabels, Time, TruncatedText,
+    ErrorAlert, Palette, Time, TruncatedText,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -40,7 +40,7 @@ use crate::pages::browse::{
     write_table,
 };
 use crate::pages::runs::PageToasterProvider;
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 use shared::{
     DeleteXComButton, XComEditor, XComModal, XComValue, compress_icon, edit_icon, expand_icon,
@@ -318,7 +318,7 @@ pub(crate) fn XComsPage() -> Element {
                         }
                     }
                 }),
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
             if let Some(editing) = editor() {
                 XComModal {

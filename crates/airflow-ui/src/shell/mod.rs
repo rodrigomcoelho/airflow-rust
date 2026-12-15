@@ -11,6 +11,7 @@
 pub mod context;
 pub mod error_page;
 pub mod icons;
+pub mod labels;
 pub mod layout;
 pub mod modals;
 pub mod model;
@@ -19,6 +20,7 @@ pub mod preferences;
 
 pub use context::{ShellContext, provide_shell, provide_shell_with, use_shell};
 pub use error_page::{ErrorPage, RouteError};
+pub use labels::{filter_bar_labels, table_labels};
 pub use layout::{BaseLayout, BasePluginSlot, DagsLayout, DagsLayoutView, DagsNav};
 pub use modals::{
     GeneratedToken, LanguageModal, LanguageSelector, LogoutModal, TimezoneModal, TimezoneSelector,

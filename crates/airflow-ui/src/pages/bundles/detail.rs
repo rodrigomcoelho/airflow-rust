@@ -16,7 +16,7 @@ use airflow_ui_api::dto::bundles::{DagBundleDetail, DagBundleFileCollection};
 use airflow_ui_api::TableState;
 use airflow_ui_kit::{
     ApiError, Button, ButtonSize, ButtonVariant, Dialog, DialogSize, DurationCell, DataTable,
-    DataTableColumn, DataTableRow, Palette, TableLabels, Time, format_number,
+    DataTableColumn, DataTableRow, Palette, Time, format_number,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -30,7 +30,7 @@ use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::operations::{BUNDLE_DETAIL, BUNDLE_FILES};
 use crate::data::refresh::RefetchInterval;
 use crate::pages::browse::{api_query, current_query, list_url_state, replace_url, write_table};
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 const IMPORT_ERRORS: &str = "ImportErrorServiceGetImportErrors";
 
@@ -315,7 +315,7 @@ fn BundleFiles(bundle_name: String, page_size: usize) -> Element {
                 total,
                 is_loading,
                 error_message: error.map(|error| rsx! { airflow_ui_kit::ErrorAlert { error } }),
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
     }

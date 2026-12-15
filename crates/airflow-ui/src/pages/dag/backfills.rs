@@ -16,7 +16,7 @@ use airflow_ui_api::{QueryKey, QueryParams, Sort, TableState};
 use airflow_ui_kit::filters::{FilterValue, FilterValues, apply_filter_values, read_filter_values};
 use airflow_ui_kit::{
     ApiError, Badge, BadgeVariant, DataTable, DataTableColumn, DataTableRow,
-    DurationCell, FilterConfig, FilterIcon, FilterOption, Palette, StateBadge, TableLabels, Time,
+    DurationCell, FilterConfig, FilterIcon, FilterOption, Palette, StateBadge, Time,
     parse_datetime,
 };
 use dioxus::prelude::*;
@@ -26,7 +26,7 @@ use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, QueryOptions, use_mutation, use_query};
 use crate::data::server_fns as server;
-use crate::shell::use_shell;
+use crate::shell::{table_labels, use_shell};
 
 use super::super::browse::{
     BrowseFilterBar, api_query, current_query, list_url_state, push_url, replace_url, write_table,
@@ -256,7 +256,7 @@ pub(crate) fn BackfillsTab(dag_id: String) -> Element {
                 total: (!is_loading).then_some(total),
                 is_loading,
                 no_rows_message: rsx! { "{no_rows}" },
-                labels: TableLabels::default(),
+                labels: table_labels(&shell),
             }
         }
     }
@@ -432,7 +432,7 @@ pub(crate) fn BackfillDagRunsModal(
                 total: (!is_loading).then_some(total),
                 is_loading,
                 no_rows_message: rsx! { "{no_rows}" },
-                        labels: TableLabels::default(),
+                        labels: table_labels(&shell),
                     }
                 }
             }

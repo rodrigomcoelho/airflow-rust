@@ -13,7 +13,7 @@ use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::filters::{FilterBar, FilterConfig, FilterValues};
 use airflow_ui_kit::{
     ActionBar, ActionBarCloseTrigger, ActionBarSelectionTrigger, ActionBarSeparator, DataTable,
-    DataTableColumn, DataTableRow, DurationCell, TableDisplay, TableLabels, Time, TruncatedText,
+    DataTableColumn, DataTableRow, DurationCell, TableDisplay, Time, TruncatedText,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -24,7 +24,7 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::refresh::RefetchInterval;
 use crate::data::runs_server as server;
-use crate::shell::{DagsLayout, ShellContext, use_shell};
+use crate::shell::{DagsLayout, ShellContext, filter_bar_labels, table_labels, use_shell};
 
 use super::actions::{
     BulkClearDagRunsButton, BulkDeleteDagRunsButton, BulkMarkDagRunsButton, ClearDagRunButton,
@@ -33,7 +33,7 @@ use super::actions::{
 use super::cells;
 use super::filters::{
     DAG_RUNS_PATH, ListKind, RunsUrlState, api_query, current_query, dag_run_configs, dag_run_key,
-    filter_bar_labels, model_name, push_url, replace_url, state_from_preset,
+    model_name, push_url, replace_url, state_from_preset,
 };
 use super::icons;
 use super::preset_menu::RunsPresetMenu;
@@ -445,7 +445,7 @@ pub(crate) fn DagRunsTable(
                         display_mode: TableDisplay::Table,
                         initial_column_visibility: initial_visibility(),
                         no_rows_message: rsx! { "{no_rows}" },
-                        labels: TableLabels::default(),
+                        labels: table_labels(&shell),
                         filter_actions: filter_bar,
                         presentation_actions: (!data.dag_runs.is_empty()).then(|| rsx! {
                             ExpandCollapseButtons {
