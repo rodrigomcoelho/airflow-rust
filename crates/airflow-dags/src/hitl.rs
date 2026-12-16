@@ -8,10 +8,10 @@
 //!
 //! Filters keep the reference's semantics: a search term is a case-insensitive substring where
 //! `|` means OR and `~` means match-all; a prefix pattern is a case-sensitive range scan; repeated
-//! `state`/`responded_by_*` values are `ANY_EQUAL`. Region resolution is the known gap: a
-//! `map_index` addresses a row by `region_index` (sentinel-only for `-1`) instead of resolving a
-//! dynamic region, so loop and mapped coordinates are not addressable here. `teams` is not
-//! implemented (multi-team is off, ADR-031).
+//! `state`/`responded_by_*` values are `ANY_EQUAL`. Explicit `region_id`/`region_index` coordinates
+//! address one row. Region resolution is the known gap: without them a `map_index` addresses a row
+//! by `region_index` (sentinel-only for `-1`) instead of resolving a dynamic region. `teams` is
+//! not implemented (multi-team is off, ADR-031).
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -25,8 +25,6 @@ use crate::dag_list::{
 };
 use crate::task_instance_history::TaskInstanceHistory;
 use crate::task_instances::TaskInstance;
-
-const SENTINEL: &str = "00000000-0000-0000-0000-000000000000";
 
 /// `SortParam(allowed_attrs=[...])` plus the `to_replace` keys (`hitl.py:413-428`).
 const ORDER_FIELDS: [&str; 13] = [
@@ -190,6 +188,47 @@ impl ParamError {
             status: 400,
             body: json!({ "detail": "region_index requires region_id" }).to_string(),
         }
+    }
+}
+
+/// The row a single-detail route addresses; no `region_id` means any region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Address {
+    region_id: Option<Uuid>,
+    region_index: i32,
+}
+
+/// `resolve_task_scope` (`services/public/task_coordinates.py:104-166`) for the path's `map_index`
+/// and the query's region pair. Unlike the collection, `region_index` has no lower bound here.
+pub fn address(map_index: i32, query: &str) -> Result<Address, ParamError> {
+    let pairs = collect_pairs(query);
+    let last = |name: &str| {
+        pairs
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let region_id = last("region_id")
+        .map(|value| uuid_value("region_id", value))
+        .transpose()?;
+    let region_index = last("region_index")
+        .map(|value| int_value("region_index", value))
+        .transpose()?;
+    match (region_id, region_index) {
+        (None, Some(_)) => Err(ParamError::region()),
+        (Some(_), Some(index)) if map_index != -1 && map_index != index => Err(ParamError {
+            status: 400,
+            body: json!({ "detail": "map_index conflicts with region_index" }).to_string(),
+        }),
+        (Some(_), index) => Ok(Address {
+            region_id,
+            region_index: index.unwrap_or(map_index),
+        }),
+        (None, None) => Ok(Address {
+            region_id: (map_index == -1).then(Uuid::nil),
+            region_index: map_index,
+        }),
     }
 }
 
@@ -568,7 +607,17 @@ pub fn parse_params(query: &str) -> Result<ListParams, ParamError> {
         region_id = Some(uuid_value("region_id", &value)?);
     }
     if let Some(value) = last("region_index") {
-        region_index = Some(int_value("region_index", &value)?);
+        let index = int_value("region_index", &value)?;
+        if index < -1 {
+            return Err(ParamError::invalid(
+                "region_index",
+                "greater_than_equal",
+                "Input should be greater than or equal to -1",
+                &value,
+                Some(json!({ "ge": -1 })),
+            ));
+        }
+        region_index = Some(index);
     }
     if region_index.is_some() && region_id.is_none() {
         return Err(ParamError::region());
@@ -819,18 +868,16 @@ async fn task_instance_id(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
-    map_index: i32,
+    address: Address,
     try_number: Option<i32>,
 ) -> Result<Option<String>, sqlx::Error> {
     let mut sql = String::from(
         "select ti.id::text from task_instance ti \
-         where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and ti.region_index = $4",
+         where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and ti.region_index = $4 \
+         and ($5::uuid is null or ti.region_id = $5::uuid)",
     );
-    if map_index == -1 {
-        sql.push_str(&format!(" and ti.region_id = '{SENTINEL}'::uuid"));
-    }
     if try_number.is_some() {
-        sql.push_str(" and ti.try_number = $5");
+        sql.push_str(" and ti.try_number = $6");
     } else {
         sql.push_str(" and ti.working_set");
     }
@@ -839,7 +886,8 @@ async fn task_instance_id(
         .bind(dag_id)
         .bind(run_id)
         .bind(task_id)
-        .bind(map_index);
+        .bind(address.region_index)
+        .bind(address.region_id.map(|id| id.to_string()));
     if let Some(try_number) = try_number {
         query = query.bind(try_number);
     }
@@ -851,10 +899,9 @@ pub async fn detail(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
-    map_index: i32,
+    address: Address,
 ) -> Result<Lookup<Detail<TaskInstance>>, sqlx::Error> {
-    let Some(ti_id) = task_instance_id(pool, dag_id, run_id, task_id, map_index, None).await?
-    else {
+    let Some(ti_id) = task_instance_id(pool, dag_id, run_id, task_id, address, None).await? else {
         return Ok(Lookup::NoTaskInstance);
     };
     match load_detail(pool, &ti_id).await? {
@@ -868,11 +915,11 @@ pub async fn detail_try(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
-    map_index: i32,
+    address: Address,
     try_number: i32,
 ) -> Result<Lookup<Detail<TaskInstanceHistory>>, sqlx::Error> {
     let Some(ti_id) =
-        task_instance_id(pool, dag_id, run_id, task_id, map_index, Some(try_number)).await?
+        task_instance_id(pool, dag_id, run_id, task_id, address, Some(try_number)).await?
     else {
         return Ok(Lookup::NoTaskInstance);
     };
@@ -930,12 +977,12 @@ pub async fn one(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
-    map_index: i32,
+    address: Address,
 ) -> Result<Lookup<Detail<TaskInstance>>, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    detail(pool, dag_id, run_id, task_id, map_index)
+    detail(pool, dag_id, run_id, task_id, address)
         .await
         .map_err(|err| err.to_string())
 }
@@ -944,13 +991,13 @@ pub async fn one_try(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
-    map_index: i32,
+    address: Address,
     try_number: i32,
 ) -> Result<Lookup<Detail<TaskInstanceHistory>>, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    detail_try(pool, dag_id, run_id, task_id, map_index, try_number)
+    detail_try(pool, dag_id, run_id, task_id, address, try_number)
         .await
         .map_err(|err| err.to_string())
 }
@@ -982,6 +1029,49 @@ mod tests {
         assert!(clause.binds.is_empty());
         let clause = search("h.subject", "~");
         assert!(matches!(&clause.binds[0], Bind::Text(term) if term == "%%%"));
+    }
+
+    #[test]
+    fn region_coordinates_address_one_row() {
+        const REGION: &str = "11111111-1111-4111-8111-111111111111";
+        let at = |region_id, region_index| Address {
+            region_id,
+            region_index,
+        };
+        let region = Some(Uuid::parse_str(REGION).unwrap());
+        assert_eq!(address(-1, "").unwrap(), at(Some(Uuid::nil()), -1));
+        assert_eq!(address(2, "").unwrap(), at(None, 2));
+        let pair = format!("region_id={REGION}&region_index=3");
+        assert_eq!(address(-1, &pair).unwrap(), at(region, 3));
+        assert_eq!(address(3, &pair).unwrap(), at(region, 3));
+        assert_eq!(
+            address(2, &format!("region_id={REGION}")).unwrap(),
+            at(region, 2)
+        );
+        // Only the collection bounds `region_index`.
+        assert!(address(-1, &format!("region_id={REGION}&region_index=-2")).is_ok());
+    }
+
+    #[test]
+    fn invalid_region_coordinates_keep_the_reference_status() {
+        const REGION: &str = "11111111-1111-4111-8111-111111111111";
+        let conflict = address(2, &format!("region_id={REGION}&region_index=3")).unwrap_err();
+        assert_eq!(conflict.status(), 400);
+        assert_eq!(
+            conflict.body(),
+            r#"{"detail":"map_index conflicts with region_index"}"#
+        );
+        let missing = address(2, "region_index=2").unwrap_err();
+        assert_eq!(missing.status(), 400);
+        assert_eq!(
+            missing.body(),
+            r#"{"detail":"region_index requires region_id"}"#
+        );
+        assert_eq!(address(2, "region_id=nope").unwrap_err().status(), 422);
+        let text = format!("region_id={REGION}&region_index=x");
+        assert_eq!(address(2, &text).unwrap_err().status(), 422);
+        let below = format!("region_id={REGION}&region_index=-2");
+        assert_eq!(parse_params(&below).unwrap_err().status(), 422);
     }
 
     #[test]

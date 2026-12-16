@@ -1753,7 +1753,15 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let Ok(map_index) = raw_index.parse::<i32>() else {
             return path_int_error("map_index", raw_index);
         };
-        return match airflow_dags::hitl::one(dag_id, run_id, task_id, map_index).await {
+        let query = req.uri().query().unwrap_or_default();
+        let address = match airflow_dags::hitl::address(map_index, query) {
+            Ok(address) => address,
+            Err(err) => {
+                let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST);
+                return json(status, err.body());
+            }
+        };
+        return match airflow_dags::hitl::one(dag_id, run_id, task_id, address).await {
             Ok(airflow_dags::hitl::Lookup::Found(detail)) => json(StatusCode::OK, detail.to_json()),
             Ok(airflow_dags::hitl::Lookup::NoTaskInstance) => json(
                 StatusCode::NOT_FOUND,
@@ -1785,8 +1793,15 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let Ok(try_number) = raw_try.parse::<i32>() else {
             return path_int_error("try_number", raw_try);
         };
-        return match airflow_dags::hitl::one_try(dag_id, run_id, task_id, map_index, try_number)
-            .await
+        let query = req.uri().query().unwrap_or_default();
+        let address = match airflow_dags::hitl::address(map_index, query) {
+            Ok(address) => address,
+            Err(err) => {
+                let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST);
+                return json(status, err.body());
+            }
+        };
+        return match airflow_dags::hitl::one_try(dag_id, run_id, task_id, address, try_number).await
         {
             Ok(airflow_dags::hitl::Lookup::Found(detail)) => json(StatusCode::OK, detail.to_json()),
             Ok(airflow_dags::hitl::Lookup::NoTaskInstance) => json(

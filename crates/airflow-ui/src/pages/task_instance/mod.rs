@@ -15,11 +15,12 @@
 //!
 //! Named stand-ins, owned by later units:
 //! - `?try_number` is read and written here but the URL contract (FND-19) still owns the full
-//!   query-key set, and `region_id`/`region_index` (loop coordinates) are not modelled;
+//!   query-key set; `region_id`/`region_index` only narrow the HITL reads and stay on the standard
+//!   tab links, so the header, tries and logs still address the row by `map_index`;
 //! - the mapped tab's count comes from the run's `ti_summaries`; the aggregate `/mapped` list
 //!   lives in `mapped_list` and its Details tab stays on React;
-//! - the required actions tab's visibility and count come from the task-level HITL read; a
-//!   per-index read needs the server-fn contract;
+//! - like the reference, the required actions tab's visibility and count follow one map index only
+//!   when the URL carries both region coordinates; a plain mapped URL reads the whole task;
 //! - a plugin tab owns one `plugin/:page` level so `:map_index` keeps its numeric-only ownership
 //!   rule; a nested plugin path stays on React;
 //! - the log display toggles are not persisted in `localStorage` yet (FND-19 owns the write side);
@@ -39,6 +40,7 @@ mod xcom;
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
+use airflow_ui_api::QueryParams;
 use airflow_ui_i18n::TranslateArgs;
 
 use crate::Route;
@@ -48,6 +50,7 @@ use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns::task_instance as server;
 use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
+use crate::detail::query::current_query;
 use crate::pages::asset::ASSET_CSS;
 use crate::pages::required_actions::REQUIRED_ACTIONS_CSS;
 use crate::plugins::applies_to::AppliesToContext;
@@ -500,6 +503,30 @@ fn task_instance_path(dag_id: &str, run_id: &str, task_id: &str, map_index: i64)
     }
 }
 
+/// `useTaskInstanceCoordinates`: the region coordinates the URL carries, as a query string.
+fn region_query(params: &QueryParams) -> String {
+    let mut region = QueryParams::default();
+    for key in ["region_id", "region_index"] {
+        if let Some(value) = params.get_raw(key) {
+            region.set_raw(key, value.to_string());
+        }
+    }
+    region.to_query_string()
+}
+
+/// `useRequiredActionTabs`: the list is narrowed to one task instance only with both region
+/// coordinates; otherwise the whole task answers, on a mapped URL too.
+fn hitl_scope(params: &QueryParams, map_index: i64) -> String {
+    let exact = ["region_id", "region_index"]
+        .iter()
+        .all(|key| params.get_raw(key).is_some());
+    if exact {
+        format!("map_index={map_index}&{}", region_query(params))
+    } else {
+        String::new()
+    }
+}
+
 /// The full URL of a plugin tab, splat included; it is the path its tab is active on.
 fn plugin_path(
     dag_id: &str,
@@ -566,8 +593,10 @@ fn TaskInstancePage(
     )?;
     let task_instance = instance_query.data.clone();
 
+    let params = current_query();
+    let hitl_scope = hitl_scope(&params, map_index);
     let hitl_query = use_query(
-        server::hitl_key(&dag_id, &run_id, &task_id),
+        server::hitl_key(&dag_id, &run_id, &task_id, &hitl_scope),
         {
             let dag_id = dag_id.clone();
             let run_id = run_id.clone();
@@ -576,8 +605,9 @@ fn TaskInstancePage(
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 let task_id = task_id.clone();
+                let hitl_scope = hitl_scope.clone();
                 async move {
-                    server::task_instance_hitl(dag_id, run_id, task_id)
+                    server::task_instance_hitl(dag_id, run_id, task_id, hitl_scope)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -618,11 +648,19 @@ fn TaskInstancePage(
         .unwrap_or(0);
 
     let title = format!("{task_id} - {instance_name}");
-    let tabs = visible_tabs(
+    let mut tabs = visible_tabs(
         &shell,
         task_instance_tabs(&shell, &dag_id, &run_id, &task_id, map_index, mapped_count),
         hitl_query.data.as_ref(),
     );
+    // `TaskInstance.tsx`'s `coordinateSearch`: a tab change keeps the coordinate. It follows
+    // `visible_tabs`, which matches on the bare path.
+    let region = region_query(&params);
+    if !region.is_empty() {
+        for tab in &mut tabs {
+            tab.href = format!("{}?{region}", tab.href);
+        }
+    }
     let current_path = match (tab, plugin_page.as_deref()) {
         (TaskInstanceTab::Plugin, Some(page)) => plugin_path(
             &dag_id,
@@ -1015,6 +1053,22 @@ mod tests {
     }
 
     #[test]
+    fn only_a_full_region_coordinate_narrows_the_hitl_read() {
+        let scope = |query: &str| hitl_scope(&QueryParams::parse(query), 0);
+        assert_eq!(scope(""), "");
+        assert_eq!(scope("region_id=r&try_number=2"), "");
+        assert_eq!(scope("region_index=0"), "");
+        assert_eq!(
+            scope("region_id=r&region_index=0&try_number=2"),
+            "map_index=0&region_id=r&region_index=0"
+        );
+        assert_eq!(
+            region_query(&QueryParams::parse("try_number=2&region_id=r")),
+            "region_id=r"
+        );
+    }
+
+    #[test]
     fn the_tab_strip_follows_the_upstream_order() {
         let segments: Vec<&str> = TAB_SEGMENTS.iter().map(|(_, segment)| *segment).collect();
         assert_eq!(
@@ -1119,7 +1173,8 @@ mod server_tests {
             "/ui/api/task_instance/canary/scheduled__1/extract/xcom_entries?query=limit%3D50",
             "/ui/api/task_instance/canary/scheduled__1/extract/xcom_entry?key=return_value&map_index=-1",
             "/ui/api/task_instance/canary/scheduled__1/extract/state_store?query=limit%3D50",
-            "/ui/api/task_instance/canary/scheduled__1/extract/hitl_try?map_index=-1&try_number=1",
+            "/ui/api/task_instance/canary/scheduled__1/extract/hitl_try?map_index=-1&try_number=1&query=",
+            "/ui/api/task_instance/canary/scheduled__1/extract/hitl?query=map_index%3D0",
             "/ui/api/task_instance/canary/scheduled__1/extract/asset_events?query=limit%3D50",
         ] {
             let response = router()

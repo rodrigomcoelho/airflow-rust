@@ -123,13 +123,15 @@ pub async fn patch_dag(
 ///
 /// The list is the same question `useRequiredActionTabs.ts` asks: does this task instance have a
 /// HITL detail, and how many of them still wait for an answer? Only the counts are rendered here;
-/// the RT-18 tab owns the answers.
+/// the RT-18 tab owns the answers. `query` narrows the list to one exact coordinate.
 pub async fn task_instance_hitl(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
+    query: &str,
 ) -> Result<String, ApiError> {
-    let query = form_urlencoded::Serializer::new(String::new())
+    // The route's own pairs go last: the last value of a repeated parameter wins.
+    let query = form_urlencoded::Serializer::new(query.to_string())
         .append_pair("task_id", task_id)
         .append_pair("limit", "100")
         .finish();

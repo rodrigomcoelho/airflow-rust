@@ -5,7 +5,7 @@
 //! try read is `GET …/{map_index}/hitlDetails/tries/{try_number}`.
 //!
 //! `?try_number` selects an earlier attempt; without it the live attempt is shown, like the
-//! reference. Loop coordinates are not modelled.
+//! reference. The URL's region coordinates narrow the try read.
 
 use std::collections::BTreeMap;
 
@@ -64,8 +64,16 @@ pub(crate) fn TaskInstanceRequiredActionsTab(
             ..QueryOptions::default()
         },
     )?;
+    let region = super::region_query(&params);
     let detail_query = use_query(
-        server::hitl_try_key(&dag_id, &run_id, &task_id, map_index as i32, try_number),
+        server::hitl_try_key(
+            &dag_id,
+            &run_id,
+            &task_id,
+            map_index as i32,
+            try_number,
+            &region,
+        ),
         {
             let dag_id = dag_id.clone();
             let run_id = run_id.clone();
@@ -74,6 +82,7 @@ pub(crate) fn TaskInstanceRequiredActionsTab(
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 let task_id = task_id.clone();
+                let region = region.clone();
                 async move {
                     server::task_instance_hitl_try(
                         dag_id,
@@ -81,6 +90,7 @@ pub(crate) fn TaskInstanceRequiredActionsTab(
                         task_id,
                         map_index as i32,
                         try_number,
+                        region,
                     )
                     .await
                     .map_err(QueryError::from_server_fn)
