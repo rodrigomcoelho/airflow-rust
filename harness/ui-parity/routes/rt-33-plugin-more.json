@@ -4,11 +4,7 @@
     "path": "/assets/920001/plugin/no-such-plugin",
     "ready": "h2:has-text(\"404\")",
     "themes": ["light", "dark"],
-    "locales": ["en-US"],
-    "mask": ["[data-testid=\"asset-graph\"]"],
-    "skipText": true,
-    "note": "The graph panel is masked and body text is skipped: React Flow and the SVG widget do not produce the same DOM text/geometry, a widget-level difference (FND-11), not a page one.",
-    "comment": "shortcut: skipped text and masked graph are RT-23's React Flow vs SVG widget limit, unmask when the shared graph widget matches"
+    "locales": ["en-US"]
   },
   {
     "id": "RT-33-task-plugin",
