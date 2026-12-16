@@ -1,0 +1,4 @@
+{"timestamp":"2026-01-15T07:00:08.000000Z","level":"info","logger":"ui_parity.mapped_task","event":"Starting mapped task attempt 1 for item b"}
+{"timestamp":"2026-01-15T07:00:09.000000Z","level":"info","logger":"ui_parity.mapped_task","event":"Running echo b"}
+{"timestamp":"2026-01-15T07:00:11.000000Z","level":"warning","logger":"ui_parity.mapped_task","event":"Slow response for item b"}
+{"timestamp":"2026-01-15T07:00:12.000000Z","level":"info","logger":"ui_parity.mapped_task","event":"Done"}

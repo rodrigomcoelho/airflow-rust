@@ -395,6 +395,28 @@ insert into task_instance (
      'worker-ui-parity', 'airflow', 'default_pool', 1, 'default', 1, 'BashOperator', null, false,
      '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00', null, null, null, 'CeleryExecutor', null,
      '2026-01-15 07:00:15+00', 'c', null, null, null, null, null, null, 'mapped_task',
+     '00000000-0000-4000-8000-000000000004', null, null, null),
+    -- Mapped HITL task: three expansion rows, with map index 1 waiting for a response.
+    ('20000000-0000-4000-8000-000000000034', 'mapped_hitl', 'ui_parity_mapped',
+     'scheduled__2026-01-15T07:00:00+00:00', 0, '00000000-0000-0000-0000-000000000000',
+     '2026-01-15 07:00:07+00', '2026-01-15 07:00:09+00', 2, 'success', 1, 0, true, null,
+     'worker-ui-parity', 'airflow', 'default_pool', 1, 'default', 1, 'HITLOperator', null, false,
+     '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00', null, null, null, 'CeleryExecutor', null,
+     '2026-01-15 07:00:09+00', 'a', null, null, null, null, null, null, 'mapped_hitl',
+     '00000000-0000-4000-8000-000000000004', null, null, null),
+    ('20000000-0000-4000-8000-000000000035', 'mapped_hitl', 'ui_parity_mapped',
+     'scheduled__2026-01-15T07:00:00+00:00', 1, '00000000-0000-0000-0000-000000000000',
+     '2026-01-15 07:00:10+00', null, null, 'awaiting_input', 1, 0, true, null,
+     'worker-ui-parity', 'airflow', 'default_pool', 1, 'default', 1, 'HITLOperator', null, false,
+     '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00', null, null, null, 'CeleryExecutor', null,
+     '2026-01-15 07:00:10+00', 'b', null, null, null, null, null, null, 'mapped_hitl',
+     '00000000-0000-4000-8000-000000000004', null, null, null),
+    ('20000000-0000-4000-8000-000000000036', 'mapped_hitl', 'ui_parity_mapped',
+     'scheduled__2026-01-15T07:00:00+00:00', 2, '00000000-0000-0000-0000-000000000000',
+     '2026-01-15 07:00:08+00', '2026-01-15 07:00:11+00', 3, 'success', 1, 0, true, null,
+     'worker-ui-parity', 'airflow', 'default_pool', 1, 'default', 1, 'HITLOperator', null, false,
+     '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00', null, null, null, 'CeleryExecutor', null,
+     '2026-01-15 07:00:11+00', 'c', null, null, null, null, null, null, 'mapped_hitl',
      '00000000-0000-4000-8000-000000000004', null, null, null);
 
 insert into task_instance_note (ti_id, user_id, content, created_at, updated_at) values
@@ -405,7 +427,10 @@ insert into hitl_detail (ti_id, options, subject, body, defaults, multiple, para
                          created_at, responded_at, responded_by, chosen_options, params_input) values
     ('20000000-0000-4000-8000-000000000019', '["Approve", "Reject"]',
      'Approve the fixture change?', 'The parity fixture waits for a human answer.', null, false,
-     '{}', '[{"id": "1", "name": "airflow"}]', '2026-01-15 11:56:20+00', null, null, null, '{}');
+     '{}', '[{"id": "1", "name": "airflow"}]', '2026-01-15 11:56:20+00', null, null, null, '{}'),
+    ('20000000-0000-4000-8000-000000000035', '["Approve", "Reject"]',
+     'Approve the mapped fixture b?', 'The parity fixture waits for a human answer.', null, false,
+     '{}', '[{"id": "1", "name": "airflow"}]', '2026-01-15 07:00:10+00', null, null, null, '{}');
 
 insert into xcom_v2 (id, task_instance_id, key, value, timestamp, dag_result, mapped_length) values
     ('30000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001',

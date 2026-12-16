@@ -1,7 +1,7 @@
-"""UI parity fixture: one mapped task with three expansion rows.
+"""UI parity fixture: mapped log and HITL tasks with three expansion rows each.
 
-Parsed by the 3.4.0 dag-processor in the parity stack; the seed creates the four task instances
-with fixed timestamps so the mapped task-instance header, details and tab count are deterministic.
+Parsed by the 3.4.0 dag-processor in the parity stack; the seed creates the seven task instances
+with fixed timestamps so the mapped task-instance headers, details and tab counts are deterministic.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from datetime import datetime
 
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.providers.standard.operators.hitl import HITLOperator
 from airflow.sdk import DAG
 
 with DAG(
@@ -28,5 +29,16 @@ with DAG(
     mapped = BashOperator.partial(task_id="mapped_task").expand(
         bash_command=["echo a", "echo b", "echo c"],
     )
+    mapped_hitl = HITLOperator.partial(
+        task_id="mapped_hitl",
+        options=["Approve", "Reject"],
+        body="The parity fixture waits for a human answer.",
+    ).expand(
+        subject=[
+            "Approve the mapped fixture a?",
+            "Approve the mapped fixture b?",
+            "Approve the mapped fixture c?",
+        ],
+    )
 
-    start >> mapped
+    start >> [mapped, mapped_hitl]

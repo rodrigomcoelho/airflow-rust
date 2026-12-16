@@ -52,6 +52,20 @@
     "locales": ["en-US"]
   },
   {
+    "id": "RT-19-mapped-logs",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_task/mapped/1",
+    "ready": "[data-testid=\"download-logs-button\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
+    "id": "RT-19-mapped-required-actions",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_hitl/mapped/1/required_actions",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
     "id": "RT-19-task-instance-plugin",
     "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/plugin/no-such-plugin",
     "ready": "h2:has-text(\"404\")",
