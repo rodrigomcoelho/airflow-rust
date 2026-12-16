@@ -3,7 +3,7 @@
 //! The band policy lives here; `airflow-ui-i18n` renders the narrow unit
 //! strings and list joiners with CLDR data for the active locale.
 
-use airflow_ui_i18n::{DurationPart, DurationUnit};
+use airflow_ui_i18n::{DurationPart, DurationUnit, RelativeTimeUnit};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use chrono_tz::Tz;
 
@@ -121,6 +121,40 @@ pub fn render_exact_duration(seconds: Option<f64>, locale: &str) -> Option<Strin
             .into_iter()
             .filter(|part| part.value > 0.0)
             .collect::<Vec<_>>(),
+    ))
+}
+
+/// `getRelativeTime`: the largest unit the difference reaches, promoted when rounding saturates it.
+///
+/// Port of `getRelativeTime` in `src/utils/datetimeUtils.ts`; formatting uses
+/// `Intl.RelativeTimeFormat(locale, { numeric: "auto" })` patterns through ICU4X.
+pub fn relative_time(value: &str, now: DateTime<Utc>, locale: &str) -> Option<String> {
+    let date = parse_datetime(value)?;
+    let elapsed = (date - now).num_milliseconds() as f64 / 1000.0;
+    let magnitude = elapsed.abs();
+    let units: [(f64, RelativeTimeUnit); 7] = [
+        (31_557_600.0, RelativeTimeUnit::Year),
+        (2_629_800.0, RelativeTimeUnit::Month),
+        (604_800.0, RelativeTimeUnit::Week),
+        (86_400.0, RelativeTimeUnit::Day),
+        (3_600.0, RelativeTimeUnit::Hour),
+        (60.0, RelativeTimeUnit::Minute),
+        (1.0, RelativeTimeUnit::Second),
+    ];
+    let index = units
+        .iter()
+        .position(|(seconds, _)| magnitude >= *seconds)
+        .unwrap_or(units.len() - 1);
+    let candidate = units[index];
+    let rounded = (elapsed / candidate.0).round() as i64;
+    let (seconds, unit) = match index.checked_sub(1).map(|larger| units[larger]) {
+        Some(larger) if (rounded as f64).abs() * candidate.0 >= larger.0 => larger,
+        _ => candidate,
+    };
+    Some(airflow_ui_i18n::format_relative_time(
+        locale,
+        (elapsed / seconds).round() as i64,
+        unit,
     ))
 }
 
@@ -525,5 +559,98 @@ mod tests {
         let (text, _) =
             format_datetime("2026-12-04T15:01:47Z", "America/New_York", "%H:%M").unwrap();
         assert_eq!(text, "10:01");
+    }
+
+    #[test]
+    fn relative_time_matches_intl_relativetimeformat_in_en_us_de_and_ar() {
+        let now = parse_datetime("2026-01-15T12:00:00Z").unwrap();
+        let cases = [
+            (
+                "2026-01-15T11:59:00Z",
+                "1 minute ago",
+                "vor 1 Minute",
+                "قبل دقيقة واحدة",
+            ),
+            (
+                "2026-01-15T11:59:30Z",
+                "30 seconds ago",
+                "vor 30 Sekunden",
+                "قبل 30 ثانية",
+            ),
+            ("2026-01-15T12:00:00Z", "now", "jetzt", "الآن"),
+            (
+                "2026-01-15T11:00:00Z",
+                "1 hour ago",
+                "vor 1 Stunde",
+                "قبل ساعة واحدة",
+            ),
+            ("2026-01-14T12:00:00Z", "yesterday", "gestern", "أمس"),
+            (
+                "2026-01-13T12:00:00Z",
+                "2 days ago",
+                "vorgestern",
+                "أول أمس",
+            ),
+            (
+                "2026-01-08T12:00:00Z",
+                "last week",
+                "letzte Woche",
+                "الأسبوع الماضي",
+            ),
+            ("2026-01-16T12:00:00Z", "tomorrow", "morgen", "غدًا"),
+            (
+                "2026-02-15T12:00:00Z",
+                "next month",
+                "nächsten Monat",
+                "الشهر القادم",
+            ),
+            (
+                "2027-02-15T12:00:00Z",
+                "next year",
+                "nächstes Jahr",
+                "السنة القادمة",
+            ),
+        ];
+        for (value, en, de, ar) in cases {
+            assert_eq!(
+                relative_time(value, now, "en-US").as_deref(),
+                Some(en),
+                "{value} en-US"
+            );
+            assert_eq!(
+                relative_time(value, now, "de").as_deref(),
+                Some(de),
+                "{value} de"
+            );
+            assert_eq!(
+                relative_time(value, now, "ar").as_deref(),
+                Some(ar),
+                "{value} ar"
+            );
+        }
+        assert_eq!(relative_time("not a date", now, "en-US"), None);
+        assert_eq!(
+            relative_time("2026-01-15T11:56:20Z", now, "de").as_deref(),
+            Some("vor 4 Minuten")
+        );
+        assert_eq!(
+            relative_time("2026-01-15T11:59:00Z", now, "xx").as_deref(),
+            Some("1 minute ago")
+        );
+    }
+
+    #[test]
+    fn relative_time_promotes_when_rounding_saturates_the_larger_unit() {
+        let now = parse_datetime("2026-01-15T12:00:00Z").unwrap();
+        // 59.6 seconds rounds to 60 seconds, which saturates the minute band.
+        assert_eq!(
+            relative_time("2026-01-15T11:59:00.400Z", now, "en-US").as_deref(),
+            Some("1 minute ago")
+        );
+        // 6.99 days rounds to 7 days, which saturates the week band.
+        assert_eq!(
+            relative_time("2026-01-08T12:14:24Z", now, "en-US").as_deref(),
+            Some("last week")
+        );
     }
 }

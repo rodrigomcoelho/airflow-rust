@@ -11,12 +11,12 @@
 use airflow_ui_api::dto::bundles::DagBundleCollection;
 use airflow_ui_api::{Sort, TableState};
 use airflow_ui_kit::{
-    ApiError, DataTable, DataTableColumn, DataTableRow, Time, Tooltip,
+    ApiError, DataTable, DataTableColumn, DataTableRow, Time, Tooltip, relative_time,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
-use super::version::{DagBundleVersion, active_badge, import_error_count, relative_time};
+use super::version::{DagBundleVersion, active_badge, import_error_count};
 use super::BUNDLES_CSS;
 use crate::data::QueryKey as CacheKey;
 use crate::data::config::use_config;
@@ -94,6 +94,7 @@ pub(crate) fn BundlesPage() -> Element {
         total_entries: 0,
     });
     let timezone = shell.timezone();
+    let language = shell.language();
     let now = shell.data.read().now();
     let active_label = shell.t("browse", "dagBundles.active");
     let inactive_label = shell.t("browse", "dagBundles.inactive");
@@ -110,7 +111,7 @@ pub(crate) fn BundlesPage() -> Element {
                 crate::plugins::template::encode_uri_component(&bundle.name)
             );
             let refreshed = bundle.last_refreshed.as_deref().and_then(|value| {
-                relative_time(value, now).map(|relative| rsx! {
+                relative_time(value, now, &language).map(|relative| rsx! {
                     Tooltip {
                         content: rsx! {
                             Time {

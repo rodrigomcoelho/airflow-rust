@@ -4,7 +4,7 @@
     "path": "/dag_bundles",
     "ready": "[data-testid=\"data-table-header\"]",
     "themes": ["light", "dark"],
-    "locales": ["en-US"]
+    "locales": ["en-US", "de", "ar"]
   },
   {
     "id": "RT-28-detail",
