@@ -1,22 +1,100 @@
+/* Geometry and colors of the canvas, controls, minimap and attribution: `@xyflow/react` 12
+ * `style.css` (MIT) with the overrides of `getReactFlowThemeStyle` (`theme.ts`). */
+.airflow-graph,
+.airflow-graph-export {
+  --graph-bg: var(--chakra-colors-brand-50);
+  --graph-dots: var(--chakra-colors-gray-800);
+  --graph-control-bg: var(--chakra-colors-white);
+  --graph-control-bg-hover: var(--chakra-colors-gray-100);
+  --graph-control-fg: inherit;
+  --graph-control-border: #eee;
+  --graph-minimap-node: #e2e2e2;
+  --graph-minimap-selected: var(--chakra-colors-bg-emphasized);
+  --graph-minimap-mask: rgba(240, 240, 240, 0.6);
+  --graph-attribution-bg: rgba(255, 255, 255, 0.5);
+}
+
 .airflow-graph {
   position: relative;
+  z-index: 0;
   width: 100%;
   height: 100%;
   overflow: hidden;
+  direction: ltr;
+  background-color: var(--graph-bg);
 }
 
-.airflow-graph__svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  background: var(--chakra-colors-brand-50);
+.dark .airflow-graph,
+.airflow-graph-export.dark {
+  --graph-bg: var(--chakra-colors-brand-950);
+  --graph-dots: var(--chakra-colors-gray-200);
+  --graph-control-bg: var(--chakra-colors-gray-800);
+  --graph-control-bg-hover: var(--chakra-colors-gray-700);
+  --graph-control-fg: #f8f8f8;
+  --graph-control-border: #5b5b5b;
+  --graph-minimap-node: #2b2b2b;
+  --graph-minimap-selected: var(--chakra-colors-bg-muted);
+  --graph-minimap-mask: rgba(60, 60, 60, 0.6);
+  --graph-attribution-bg: rgba(150, 150, 150, 0.25);
+}
+
+.airflow-graph__pane {
+  position: absolute;
+  inset: 0;
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
 
-.airflow-graph__svg:active {
+.airflow-graph__pane:active {
   cursor: grabbing;
+}
+
+.airflow-graph__background {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  background-color: var(--graph-bg);
+  pointer-events: none;
+}
+
+.airflow-graph__background circle {
+  fill: var(--graph-dots);
+}
+
+.airflow-graph__svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.airflow-graph__html {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.airflow-graph__html-node {
+  position: absolute;
+  z-index: 0;
+  box-sizing: border-box;
+  transform-origin: 0 0;
+  cursor: default;
+  pointer-events: all;
+}
+
+.airflow-graph__node {
+  pointer-events: auto;
 }
 
 .airflow-graph__node {
@@ -43,51 +121,97 @@
 
 .airflow-graph__controls {
   position: absolute;
-  bottom: 16px;
-  left: 16px;
+  bottom: 0;
+  left: 0;
+  z-index: 5;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  border: 1px solid var(--chakra-colors-border);
-  border-radius: 6px;
-  background: var(--chakra-colors-bg);
-  overflow: hidden;
+  margin: 15px;
+  box-shadow: 0 0 2px 1px rgba(0, 0, 0, 0.08);
 }
 
 .airflow-graph__control {
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-bottom: 1px solid var(--chakra-colors-border);
-  background: var(--chakra-colors-bg);
-  color: var(--chakra-colors-fg);
-  font-size: 14px;
-  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 4px;
+  border: none;
+  border-bottom: 1px solid var(--graph-control-border);
+  background: var(--graph-control-bg);
+  color: var(--graph-control-fg);
   cursor: pointer;
+  user-select: none;
 }
 
 .airflow-graph__control:last-child {
-  border-bottom: 0;
+  border-bottom: none;
 }
 
 .airflow-graph__control:hover {
-  background: var(--chakra-colors-bg-muted);
+  background: var(--graph-control-bg-hover);
+}
+
+.airflow-graph__control svg {
+  width: 100%;
+  max-width: 12px;
+  max-height: 12px;
+  fill: currentColor;
+}
+
+.airflow-graph__control:disabled {
+  pointer-events: none;
+}
+
+.airflow-graph__control:disabled svg {
+  fill-opacity: 0.4;
 }
 
 .airflow-graph__minimap {
   position: absolute;
-  right: 16px;
-  bottom: 16px;
-  border: 1px solid var(--chakra-colors-border);
-  border-radius: 4px;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  margin: 15px;
   background: var(--chakra-colors-bg);
   cursor: pointer;
 }
 
-.dark .airflow-graph__svg {
-  background: var(--chakra-colors-brand-950);
+.airflow-graph__minimap svg {
+  display: block;
 }
 
-.dark .airflow-graph__svg pattern circle {
-  fill: var(--chakra-colors-gray-200);
+/* A presentation attribute (the Dag graph's state fill) loses to any rule, hence `:not`. */
+.airflow-graph__minimap-node:not([fill]) {
+  fill: var(--graph-minimap-node);
+}
+
+.airflow-graph__minimap-node {
+  stroke: transparent;
+  stroke-width: 15;
+  shape-rendering: geometricPrecision;
+}
+
+.airflow-graph__minimap-node--selected {
+  stroke: var(--graph-minimap-selected);
+}
+
+.airflow-graph__minimap-mask {
+  fill: var(--graph-minimap-mask);
+}
+
+.airflow-graph__attribution {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  padding: 2px 3px;
+  background: var(--graph-attribution-bg);
+  font-size: 10px;
+}
+
+.airflow-graph__attribution a {
+  color: #999;
+  text-decoration: none;
 }

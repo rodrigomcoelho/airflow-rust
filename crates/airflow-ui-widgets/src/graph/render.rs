@@ -15,6 +15,9 @@
 //! border and the minimap and draws the `StateBadge`/`SegmentedStateBar` rows.
 //! The upstream task-instance tooltip is not ported (SVG `<title>` carries the
 //! group tooltip instead).
+//!
+//! The canvas geometry, the controls and the minimap follow `@xyflow/react` 12 (MIT), the library
+//! behind the upstream graphs, and keep its attribution link and `rf__*` test ids.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,7 +33,7 @@ use super::states::{NodeState, state_color};
 use super::types::{
     AssetConditionType, EdgeLabel, GraphLayout, LayoutEdge, LayoutNode, NodeType, Point,
 };
-use super::viewport::Viewport;
+use super::viewport::{ASSET_MIN_ZOOM, MAX_ZOOM, MIN_ZOOM, Viewport};
 
 /// Graph stylesheet; the shell includes it once (it only defines static classes).
 pub const GRAPH_CSS: &str = include_str!("../../assets/graph.css");
@@ -42,6 +45,34 @@ pub const MINIMAP_NODE_LIMIT: usize = 500;
 pub const MINIMAP_WIDTH: f64 = 200.0;
 /// The rendered minimap height in CSS pixels (`Graph.tsx:235`).
 pub const MINIMAP_HEIGHT: f64 = 150.0;
+
+/// The canvas padding React Flow's `fitView` uses by default.
+const FIT_PADDING: f64 = 0.1;
+
+/// Which upstream graph the view reproduces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GraphKind {
+    /// `layouts/Details/Graph/Graph.tsx`.
+    #[default]
+    Dag,
+    /// `pages/Asset/AssetGraph.tsx`: a higher minimum zoom, plain minimap nodes and no
+    /// zoom-to-task control.
+    Asset,
+}
+
+impl GraphKind {
+    const fn min_zoom(self) -> f64 {
+        match self {
+            Self::Dag => MIN_ZOOM,
+            Self::Asset => ASSET_MIN_ZOOM,
+        }
+    }
+}
+
+/// Nodes the page can draw itself as HTML through [`GraphViewProps::page_node`].
+fn is_page_node(node: &LayoutNode) -> bool {
+    matches!(node.node_type, NodeType::Asset | NodeType::Dag)
+}
 
 /// Props for [`GraphView`].
 #[derive(Props, Clone, PartialEq)]
@@ -60,6 +91,16 @@ pub struct GraphViewProps {
     /// Called when the download control is clicked; render an `export_svg` response from it.
     #[props(default)]
     pub on_export: Option<EventHandler<()>>,
+    /// Title of the download control (`components:graph.downloadImage`).
+    #[props(default = "Download graph image".to_string())]
+    pub export_label: String,
+    /// The upstream graph to reproduce.
+    #[props(default)]
+    pub kind: GraphKind,
+    /// Draws the content of asset and Dag nodes as HTML, for links and live controls. Without it
+    /// they are SVG cards. The content sits in a scaled layer: keep dialogs outside of it.
+    #[props(default)]
+    pub page_node: Option<Callback<LayoutNode, Element>>,
     /// Render the minimap (hidden above 500 nodes either way).
     #[props(default = true)]
     pub show_minimap: bool,
@@ -74,69 +115,92 @@ pub struct GraphViewProps {
 /// The interactive graph surface: SVG canvas, controls and minimap.
 ///
 /// Every color is a kit semantic token, so dark mode is the page's `.dark`
-/// class; the shell must include [`GRAPH_CSS`] once. Pan/zoom state is local.
-/// When a new layout is committed, mount the component with a new `key` so the
-/// viewport refits, mirroring `FitViewOnLayout.tsx`.
+/// class; the shell must include [`GRAPH_CSS`] once. Pan/zoom state is local, and every new
+/// layout refits the viewport like `FitViewOnLayout.tsx`.
 #[component]
 pub fn GraphView(props: GraphViewProps) -> Element {
     let layout = props.layout.clone();
-    let mut viewport = use_signal(|| Viewport::fit(&layout, 0.1));
+    let min_zoom = props.kind.min_zoom();
+    let mut viewport = use_signal(|| Viewport::fit(&layout, FIT_PADDING));
     let mut size = use_signal(|| None::<(f64, f64)>);
     let mut origin = use_signal(|| (0.0, 0.0));
     let mut drag = use_signal(|| None::<(f64, f64)>);
+    // React Flow measures `offsetWidth`/`offsetHeight`: whole pixels.
+    let mut measure = move |width: f64, height: f64| {
+        let next = (width.round(), height.round());
+        let previous = *size.peek();
+        if next.0 <= 0.0 || next.1 <= 0.0 || previous == Some(next) {
+            return;
+        }
+        if let Some(previous) = previous {
+            let current = *viewport.peek();
+            viewport.set(current.resized(previous, next));
+        }
+        size.set(Some(next));
+    };
+    let measured = size().is_some();
+    use_effect(use_reactive((&layout, &measured), move |(layout, _)| {
+        if let Some(size) = *size.peek() {
+            viewport.set(Viewport::fit_in(&layout, size, FIT_PADDING, min_zoom));
+        }
+    }));
+    let mut zoom_by = move |factor: f64, anchor: Option<(f64, f64)>| {
+        if let Some(size) = *size.peek() {
+            let current = *viewport.peek();
+            viewport.set(current.zoom(factor, anchor, size, min_zoom));
+        }
+    };
 
     let selected = props.selected_node_id.clone();
     let gate_edges = gate_path_edge_ids(&layout.nodes, &layout.edges, selected.as_deref());
-
-    let can_zoom_to_selected = props
-        .selected_node_id
+    let selected_center = selected
         .as_deref()
-        .is_some_and(|id| layout.node(id).is_some());
-    let zoom_to_selected_layout = layout.clone();
-    let zoom_to_selected_id = props.selected_node_id.clone();
+        .filter(|_| props.kind == GraphKind::Dag)
+        .and_then(|id| layout.node(id))
+        .map(|node| (node.x + node.width / 2.0, node.y + node.height / 2.0));
 
-    let view_box = viewport.read().view_box();
-    let graph_width = layout.width.max(1.0);
-    let graph_height = layout.height.max(1.0);
+    let view = viewport();
+    // Before the canvas is measured React Flow draws its identity transform.
+    let zoom = size().map_or(1.0, |(width, _)| view.zoom_level(width));
+    let (offset_x, offset_y) = if measured {
+        (-view.x * zoom, -view.y * zoom)
+    } else {
+        (0.0, 0.0)
+    };
+    let svg_size = size().map(|(width, height)| format!("width:{width}px;height:{height}px"));
+    let layer_style = format!(
+        "transform:translate({offset_x}px,{offset_y}px) scale({zoom});visibility:{}",
+        if measured { "visible" } else { "hidden" }
+    );
 
     rsx! {
-        div { class: "airflow-graph",
-            svg {
-                class: "airflow-graph__svg",
-                width: "100%",
-                height: "100%",
-                view_box: "{view_box}",
-                preserve_aspect_ratio: "xMidYMid meet",
+        div { class: "airflow-graph", "data-testid": "rf__wrapper",
+            div {
+                class: "airflow-graph__pane",
                 onmounted: move |event: Event<MountedData>| {
                     let data = event.data.clone();
                     spawn(async move {
                         if let Ok(rect) = data.get_client_rect().await {
-                            size.set(Some((rect.width(), rect.height())));
                             origin.set((rect.min_x(), rect.min_y()));
+                            measure(rect.width(), rect.height());
                         }
                     });
                 },
                 onresize: move |event: Event<ResizeData>| {
                     if let Ok(border) = event.data().get_border_box_size() {
-                        size.set(Some((border.width, border.height)));
+                        measure(border.width, border.height);
                     }
                 },
-                onwheel: {
-                    let layout = layout.clone();
-                    move |event: Event<WheelData>| {
-                        event.prevent_default();
-                        let delta = event.data().delta().strip_units().y;
-                        if delta == 0.0 {
-                            return;
-                        }
-                        let factor = if delta < 0.0 { 1.1 } else { 1.0 / 1.1 };
-                        let point = event.data().client_coordinates();
-                        let (origin_x, origin_y) = *origin.read();
-                        let measured = *size.read();
-                        let anchor = measured.map(|_| (point.x - origin_x, point.y - origin_y));
-                        let current = *viewport.read();
-                        viewport.set(current.zoom(&layout, factor, anchor, measured));
+                onwheel: move |event: Event<WheelData>| {
+                    event.prevent_default();
+                    let delta = event.data().delta().strip_units().y;
+                    if delta == 0.0 {
+                        return;
                     }
+                    let factor = if delta < 0.0 { 1.1 } else { 1.0 / 1.1 };
+                    let point = event.data().client_coordinates();
+                    let (origin_x, origin_y) = *origin.read();
+                    zoom_by(factor, Some((point.x - origin_x, point.y - origin_y)));
                 },
                 onpointerdown: move |event: Event<PointerData>| {
                     if event.data().trigger_button() == Some(MouseButton::Primary) {
@@ -155,59 +219,69 @@ pub fn GraphView(props: GraphViewProps) -> Element {
                 },
                 onpointerup: move |_| drag.set(None),
                 onpointerleave: move |_| drag.set(None),
-                GraphBackground { width: graph_width, height: graph_height }
-                GraphContent {
-                    layout: layout.clone(),
-                    selected_node_id: props.selected_node_id.clone(),
-                    gate_edges: gate_edges.clone(),
-                    states: props.states.clone(),
-                    on_select: props.on_select,
-                    on_toggle_group: props.on_toggle_group,
+                GraphBackground { x: offset_x, y: offset_y, zoom }
+                if let Some(page_node) = props.page_node {
+                    div { class: "airflow-graph__html", style: "{layer_style}",
+                        for node in layout.nodes.iter().filter(|node| is_page_node(node)) {
+                            div {
+                                key: "{node.id}",
+                                class: "airflow-graph__html-node",
+                                "data-node-id": "{node.id}",
+                                "data-testid": "rf__node-{node.id}",
+                                style: "transform:translate({node.x}px,{node.y}px);width:{node.width}px;height:{node.height}px",
+                                // A press on a link or a switch is not a pan.
+                                onpointerdown: move |event| event.stop_propagation(),
+                                {page_node.call(node.clone())}
+                            }
+                        }
+                    }
+                }
+                // Above the HTML nodes: React Flow draws edges at `zIndex: 1`.
+                svg {
+                    class: "airflow-graph__svg",
+                    width: "100%",
+                    height: "100%",
+                    view_box: "{view.view_box()}",
+                    preserve_aspect_ratio: "xMidYMid meet",
+                    style: svg_size,
+                    GraphContent {
+                        layout: layout.clone(),
+                        selected_node_id: props.selected_node_id.clone(),
+                        gate_edges: gate_edges.clone(),
+                        states: props.states.clone(),
+                        skip_page_nodes: props.page_node.is_some(),
+                        on_select: props.on_select,
+                        on_toggle_group: props.on_toggle_group,
+                    }
                 }
             }
             if props.show_controls {
                 GraphControls {
-                    on_zoom_in: {
-                        let layout = layout.clone();
-                        move |_| {
-                            let current = *viewport.read();
-                            viewport.set(current.zoom(&layout, 1.2, None, *size.read()));
-                        }
-                    },
-                    on_zoom_out: {
-                        let layout = layout.clone();
-                        move |_| {
-                            let current = *viewport.read();
-                            viewport.set(current.zoom(&layout, 1.0 / 1.2, None, *size.read()));
-                        }
-                    },
+                    on_zoom_in: move |_| zoom_by(1.2, None),
+                    on_zoom_out: move |_| zoom_by(1.0 / 1.2, None),
                     on_fit: {
                         let layout = layout.clone();
-                        move |_| viewport.set(Viewport::fit(&layout, 0.1))
-                    },
-                    on_zoom_to_selected: if can_zoom_to_selected {
-                        Some(EventHandler::new(move |_| {
-                            if let Some(node) = zoom_to_selected_id
-                                .as_deref()
-                                .and_then(|id| zoom_to_selected_layout.node(id))
-                            {
-                                let current = *viewport.read();
-                                viewport.set(current.centered_on(
-                                    node.x + node.width / 2.0,
-                                    node.y + node.height / 2.0,
-                                ));
+                        move |_| {
+                            if let Some(size) = *size.peek() {
+                                viewport.set(Viewport::fit_in(&layout, size, FIT_PADDING, min_zoom));
                             }
-                        }))
-                    } else {
-                        None
+                        }
                     },
+                    at_max_zoom: measured && zoom >= MAX_ZOOM,
+                    at_min_zoom: measured && zoom <= min_zoom,
+                    on_zoom_to_selected: selected_center.map(|(x, y)| EventHandler::new(move |_| {
+                        let current = *viewport.read();
+                        viewport.set(current.centered_on(x, y));
+                    })),
                     on_export: props.on_export,
+                    export_label: props.export_label.clone(),
                 }
             }
             if props.show_minimap && layout.nodes.len() <= MINIMAP_NODE_LIMIT {
                 GraphMiniMap {
                     layout: layout.clone(),
-                    viewport: *viewport.read(),
+                    viewport: view,
+                    kind: props.kind,
                     selected_node_id: props.selected_node_id.clone(),
                     states: props.states.clone(),
                     on_center: move |point: Point| {
@@ -216,35 +290,48 @@ pub fn GraphView(props: GraphViewProps) -> Element {
                     },
                 }
             }
+            div { class: "airflow-graph__attribution",
+                a {
+                    href: "https://reactflow.dev?utm_source=attribution",
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    "aria-label": "React Flow attribution",
+                    "React Flow"
+                }
+            }
         }
     }
 }
 
-/// The dotted canvas background (`<Background />` in `Graph.tsx:212`).
+/// The dotted canvas background: React Flow's `<Background />`, a pattern in screen pixels that
+/// follows the transform.
 #[component]
-fn GraphBackground(width: f64, height: f64) -> Element {
+fn GraphBackground(x: f64, y: f64, zoom: f64) -> Element {
+    let gap = 20.0 * zoom;
+    let radius = zoom / 2.0;
     rsx! {
-        defs {
-            pattern {
-                id: "airflow-graph-dots",
-                width: "20",
-                height: "20",
-                pattern_units: "userSpaceOnUse",
-                circle {
-                    cx: "1",
-                    cy: "1",
-                    r: "1",
-                    fill: "var(--chakra-colors-gray-800)",
+        svg {
+            class: "airflow-graph__background",
+            "data-testid": "rf__background",
+            defs {
+                pattern {
+                    id: "airflow-graph-dots",
+                    x: "{x % gap}",
+                    y: "{y % gap}",
+                    width: "{gap}",
+                    height: "{gap}",
+                    pattern_units: "userSpaceOnUse",
+                    pattern_transform: "translate(-{gap / 2.0},-{gap / 2.0})",
+                    circle { cx: "{radius}", cy: "{radius}", r: "{radius}" }
                 }
             }
-        }
-        rect {
-            class: "airflow-graph__background",
-            x: "0",
-            y: "0",
-            width: "{width}",
-            height: "{height}",
-            fill: "url(#airflow-graph-dots)",
+            rect {
+                x: "0",
+                y: "0",
+                width: "100%",
+                height: "100%",
+                fill: "url(#airflow-graph-dots)",
+            }
         }
     }
 }
@@ -258,6 +345,9 @@ pub(crate) struct GraphContentProps {
     pub gate_edges: BTreeSet<String>,
     #[props(default)]
     pub states: BTreeMap<String, NodeState>,
+    /// Leave out the nodes the page draws as HTML.
+    #[props(default)]
+    pub skip_page_nodes: bool,
     #[props(default)]
     pub on_select: Option<EventHandler<String>>,
     #[props(default)]
@@ -280,7 +370,7 @@ pub(crate) fn GraphContent(props: GraphContentProps) -> Element {
             }
         }
         g { class: "airflow-graph__nodes",
-            for node in props.layout.nodes.iter() {
+            for node in props.layout.nodes.iter().filter(|node| !(props.skip_page_nodes && is_page_node(node))) {
                 GraphNodeView {
                     key: "{node.id}",
                     node: node.clone(),
@@ -317,13 +407,17 @@ fn GraphEdgeView(props: GraphEdgeViewProps) -> Element {
     let dash = edge.is_setup_teardown.then_some("10,5");
 
     rsx! {
-        g { class: "airflow-graph__edge", "data-edge-id": "{edge.id}",
+        g {
+            class: "airflow-graph__edge",
+            "data-edge-id": "{edge.id}",
+            "data-testid": "rf__edge-{edge.id}",
             for section in edge.sections.iter() {
                 path {
                     d: path_data(section.start_point, &section.bend_points, section.end_point),
                     fill: "none",
                     stroke: "{color}",
                     stroke_width: "{stroke_width}",
+                    stroke_linecap: "round",
                     stroke_dasharray: dash,
                 }
             }
@@ -867,6 +961,7 @@ fn NodeIcon(node: LayoutNode, x: f64, y: f64) -> Element {
 struct GraphMiniMapProps {
     layout: GraphLayout,
     viewport: Viewport,
+    kind: GraphKind,
     #[props(default)]
     selected_node_id: Option<String>,
     #[props(default)]
@@ -874,68 +969,90 @@ struct GraphMiniMapProps {
     on_center: EventHandler<Point>,
 }
 
-/// Pannable minimap (`Graph.tsx:218-238`): node fill by depth parity and a viewport box.
+/// React Flow's `<MiniMap />`: every node, with everything outside the viewport masked.
 #[component]
 fn GraphMiniMap(props: GraphMiniMapProps) -> Element {
-    let layout = props.layout.clone();
-    let view_box = format!("0 0 {} {}", layout.width.max(1.0), layout.height.max(1.0));
+    let view = props.viewport;
+    let map = minimap_box(&props.layout, view);
     let selected = props.selected_node_id.clone();
-    let on_click = {
-        let layout = layout.clone();
-        move |event: Event<MouseData>| {
-            let point = event.data().element_coordinates();
-            if let Some(graph_point) = minimap_point(&layout, point.x, point.y) {
-                props.on_center.call(graph_point);
-            }
-        }
+    let on_click = move |event: Event<MouseData>| {
+        let point = event.data().element_coordinates();
+        // `xMidYMid meet`: the box is narrower than the element, so it is centred horizontally.
+        let scale = map.height / MINIMAP_HEIGHT;
+        props.on_center.call(Point {
+            x: map.x + map.width / 2.0 + (point.x - MINIMAP_WIDTH / 2.0) * scale,
+            y: map.y + point.y * scale,
+        });
     };
+    // The outer rectangle overshoots the box so the mask has no visible edge.
+    let mask = format!(
+        "M{},{}h{}v{}h-{}z M{},{}h{}v{}h-{}z",
+        map.x - map.width,
+        map.y - map.height,
+        map.width * 3.0,
+        map.height * 3.0,
+        map.width * 3.0,
+        view.x,
+        view.y,
+        view.width,
+        view.height,
+        view.width,
+    );
 
     rsx! {
-        svg {
-            class: "airflow-graph__minimap",
-            width: "{MINIMAP_WIDTH}",
-            height: "{MINIMAP_HEIGHT}",
-            view_box: "{view_box}",
-            preserve_aspect_ratio: "xMidYMid meet",
-            onclick: on_click,
-            rect {
-                x: "0",
-                y: "0",
-                width: "{layout.width.max(1.0)}",
-                height: "{layout.height.max(1.0)}",
-                fill: "var(--chakra-colors-bg)",
-                pointer_events: "none",
-            }
-            for node in layout.nodes.iter() {
-                if let Some(fill) = minimap_fill(node, props.states.get(&node.id)) {
-                    rect {
-                        key: "{node.id}",
-                        x: "{node.x}",
-                        y: "{node.y}",
-                        width: "{node.width}",
-                        height: "{node.height}",
-                        fill: "{fill}",
-                        stroke: if selected.as_deref() == Some(node.id.as_str()) { "var(--chakra-colors-blue-500)" } else { "none" },
-                        stroke_width: "15",
-                        vector_effect: "non-scaling-stroke",
-                        pointer_events: "none",
+        div { class: "airflow-graph__minimap", "data-testid": "rf__minimap",
+            svg {
+                width: "{MINIMAP_WIDTH}",
+                height: "{MINIMAP_HEIGHT}",
+                view_box: "{map.view_box()}",
+                role: "img",
+                "aria-label": "Mini Map",
+                onclick: on_click,
+                for node in props.layout.nodes.iter() {
+                    if let Some(fill) = minimap_fill(node, props.states.get(&node.id)) {
+                        rect {
+                            key: "{node.id}",
+                            class: "airflow-graph__minimap-node",
+                            class: if selected.as_deref() == Some(node.id.as_str()) { "airflow-graph__minimap-node--selected" },
+                            x: "{node.x}",
+                            y: "{node.y}",
+                            width: "{node.width}",
+                            height: "{node.height}",
+                            rx: "5",
+                            fill: if props.kind == GraphKind::Dag { fill },
+                            pointer_events: "none",
+                        }
                     }
                 }
-            }
-            rect {
-                class: "airflow-graph__minimap-viewport",
-                x: "{props.viewport.x}",
-                y: "{props.viewport.y}",
-                width: "{props.viewport.width}",
-                height: "{props.viewport.height}",
-                fill: "none",
-                stroke: "var(--chakra-colors-fg-muted)",
-                stroke_width: "2",
-                vector_effect: "non-scaling-stroke",
-                pointer_events: "none",
+                path {
+                    class: "airflow-graph__minimap-mask",
+                    d: "{mask}",
+                    fill_rule: "evenodd",
+                    pointer_events: "none",
+                }
             }
         }
     }
+}
+
+/// The minimap `viewBox`: the nodes and the viewport, centred, plus `offsetScale` 5 px a side.
+fn minimap_box(layout: &GraphLayout, view: Viewport) -> Viewport {
+    let (mut left, mut top) = (view.x, view.y);
+    let (mut right, mut bottom) = (view.x + view.width, view.y + view.height);
+    if let Some((x, y, width, height)) = layout.node_bounds() {
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + width);
+        bottom = bottom.max(y + height);
+    }
+    let scale = ((right - left) / MINIMAP_WIDTH).max((bottom - top) / MINIMAP_HEIGHT);
+    Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: scale * (MINIMAP_WIDTH + 10.0),
+        height: scale * (MINIMAP_HEIGHT + 10.0),
+    }
+    .centered_on((left + right) / 2.0, (top + bottom) / 2.0)
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -943,37 +1060,52 @@ struct GraphControlsProps {
     on_zoom_in: EventHandler<MouseEvent>,
     on_zoom_out: EventHandler<MouseEvent>,
     on_fit: EventHandler<MouseEvent>,
+    at_max_zoom: bool,
+    at_min_zoom: bool,
     #[props(default)]
     on_zoom_to_selected: Option<EventHandler<MouseEvent>>,
     #[props(default)]
     on_export: Option<EventHandler<()>>,
+    export_label: String,
 }
 
-/// Zoom/fit controls plus optional zoom-to-task and export buttons (`GraphControls.tsx`).
+/// React Flow's `<Controls />` plus the zoom-to-task and download buttons
+/// (`GraphControls.tsx`, `DownloadButton.tsx`).
 #[component]
 fn GraphControls(props: GraphControlsProps) -> Element {
     rsx! {
-        div { class: "airflow-graph__controls",
+        div { class: "airflow-graph__controls", "data-testid": "rf__controls", "aria-label": "Control Panel",
             button {
                 r#type: "button",
                 class: "airflow-graph__control",
-                title: "Zoom in",
+                title: "Zoom In",
+                "aria-label": "Zoom In",
+                disabled: props.at_max_zoom,
                 onclick: move |event| props.on_zoom_in.call(event),
-                "+"
+                svg { view_box: "0 0 32 32",
+                    path { d: "M32 18.133H18.133V32h-4.266V18.133H0v-4.266h13.867V0h4.266v13.867H32z" }
+                }
             }
             button {
                 r#type: "button",
                 class: "airflow-graph__control",
-                title: "Zoom out",
+                title: "Zoom Out",
+                "aria-label": "Zoom Out",
+                disabled: props.at_min_zoom,
                 onclick: move |event| props.on_zoom_out.call(event),
-                "\u{2212}"
+                svg { view_box: "0 0 32 5",
+                    path { d: "M0 0h32v4.2H0z" }
+                }
             }
             button {
                 r#type: "button",
                 class: "airflow-graph__control",
-                title: "Fit view",
+                title: "Fit View",
+                "aria-label": "Fit View",
                 onclick: move |event| props.on_fit.call(event),
-                "\u{26f6}"
+                svg { view_box: "0 0 32 30",
+                    path { d: "M3.692 4.63c0-.53.4-.938.939-.938h5.215V0H4.708C2.13 0 0 2.054 0 4.63v5.216h3.692V4.631zM27.354 0h-5.2v3.692h5.17c.53 0 .984.4.984.939v5.215H32V4.631A4.624 4.624 0 0027.354 0zm.954 24.83c0 .532-.4.94-.939.94h-5.215v3.768h5.215c2.577 0 4.631-2.13 4.631-4.707v-5.139h-3.692v5.139zm-23.677.94c-.531 0-.939-.4-.939-.94v-5.138H0v5.139c0 2.577 2.13 4.707 4.708 4.707h5.138V25.77H4.631z" }
+                }
             }
             if let Some(on_zoom_to_selected) = props.on_zoom_to_selected {
                 button {
@@ -988,9 +1120,21 @@ fn GraphControls(props: GraphControlsProps) -> Element {
                 button {
                     r#type: "button",
                     class: "airflow-graph__control",
-                    title: "Download graph SVG",
+                    title: "{props.export_label}",
                     onclick: move |_| on_export.call(()),
-                    "\u{2b07}"
+                    // `FiDownload` (react-icons/fi).
+                    svg {
+                        width: "1em",
+                        height: "1em",
+                        view_box: "0 0 24 24",
+                        stroke: "currentColor",
+                        stroke_width: "2",
+                        stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        path { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }
+                        polyline { points: "7 10 12 15 17 10" }
+                        line { x1: "12", y1: "15", x2: "12", y2: "3" }
+                    }
                 }
             }
         }
@@ -1007,28 +1151,28 @@ pub fn export_svg(
     states: &BTreeMap<String, NodeState>,
     dark: bool,
 ) -> String {
-    let viewport = Viewport::fit(layout, 0.1);
+    let viewport = Viewport::fit(layout, FIT_PADDING);
     let content = dioxus_ssr::render_element(rsx! {
         GraphContent { layout: layout.clone(), states: states.clone() }
     });
     let background = dioxus_ssr::render_element(rsx! {
-        GraphBackground {
-            width: layout.width.max(1.0),
-            height: layout.height.max(1.0),
-        }
+        GraphBackground { x: -viewport.x, y: -viewport.y, zoom: 1.0 }
     });
+    // `chakra-theme` carries the base tokens: a standalone file has no `html` element.
     let class = if dark {
-        "airflow-graph-export dark"
+        "airflow-graph-export chakra-theme dark"
     } else {
-        "airflow-graph-export"
+        "airflow-graph-export chakra-theme"
     };
     let style = format!(
-        "{tokens}\n{GRAPH_CSS}\n.airflow-graph-export {{ background: var(--chakra-colors-brand-50); }}\n.airflow-graph-export.dark {{ background: var(--chakra-colors-brand-950); }}",
+        "{tokens}\n{GRAPH_CSS}\n.airflow-graph-export {{ background: var(--graph-bg); font-family: var(--chakra-fonts-body); }}",
         tokens = airflow_ui_kit::TOKENS_CSS,
     );
 
     format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"{class}\" width=\"{width}\" height=\"{height}\" viewBox=\"{view_box}\"><style>{style}</style>{background}{content}</svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"{class}\" width=\"{width}\" height=\"{height}\" viewBox=\"{view_box}\"><style>{style}</style><svg x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\">{background}</svg>{content}</svg>",
+        x = viewport.x,
+        y = viewport.y,
         width = viewport.width,
         height = viewport.height,
         view_box = viewport.view_box(),
@@ -1042,24 +1186,6 @@ fn path_data(start: Point, bends: &[Point], end: Point) -> String {
     }
     path.push_str(&format!(" L {} {}", end.x, end.y));
     path
-}
-
-/// Maps an element-relative minimap click to graph coordinates.
-fn minimap_point(layout: &GraphLayout, x: f64, y: f64) -> Option<Point> {
-    let graph_width = layout.width.max(1.0);
-    let graph_height = layout.height.max(1.0);
-    let scale = (MINIMAP_WIDTH / graph_width).min(MINIMAP_HEIGHT / graph_height);
-    if scale <= 0.0 {
-        return None;
-    }
-    let content_width = graph_width * scale;
-    let content_height = graph_height * scale;
-    let offset_x = (MINIMAP_WIDTH - content_width) / 2.0;
-    let offset_y = (MINIMAP_HEIGHT - content_height) / 2.0;
-    Some(Point {
-        x: ((x - offset_x) / scale).clamp(0.0, graph_width),
-        y: ((y - offset_y) / scale).clamp(0.0, graph_height),
-    })
 }
 
 #[cfg(test)]
@@ -1092,17 +1218,21 @@ mod tests {
     }
 
     #[test]
-    fn minimap_clicks_map_into_graph_coordinates() {
-        // 200x150 minimap for a 1000x500 graph: scale 0.2, centered vertically.
-        let point = minimap_point(&layout(), 100.0, 75.0).unwrap();
-        assert!((point.x - 500.0).abs() < f64::EPSILON);
-        assert!((point.y - 250.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn minimap_clicks_clamp_to_the_graph() {
-        let point = minimap_point(&layout(), -50.0, 1000.0).unwrap();
-        assert_eq!(point.x, 0.0);
-        assert_eq!(point.y, 500.0);
+    fn the_minimap_box_matches_the_reference() {
+        // Recorded from the 3.4.0 asset page: the 940x807 canvas at `scale(1.5)`.
+        let view = Viewport {
+            x: -98.75 / 1.5,
+            y: -167.0,
+            width: 940.0 / 1.5,
+            height: 538.0,
+        };
+        let map = minimap_box(&layout(), view);
+        let expected = [-129.1, -184.933_333, 753.2, 573.866_667];
+        for (actual, expected) in [map.x, map.y, map.width, map.height]
+            .into_iter()
+            .zip(expected)
+        {
+            assert!((actual - expected).abs() < 1e-3, "{actual} != {expected}");
+        }
     }
 }

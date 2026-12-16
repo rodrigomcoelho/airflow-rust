@@ -42,7 +42,7 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
     }
 }
 
-use actions::DagsToasterProvider;
+use actions::{DagsToasterProvider, PAUSE_CSS};
 use query::{
     ADVANCED_SEARCH_KEY, current_query, page_url, push_url, read_table_state, replace_url,
     sort_from_value, sort_options, sort_value,
@@ -388,7 +388,7 @@ pub(crate) fn DagsPage() -> Element {
 
     rsx! {
         Title { "{title}" }
-        style { dangerous_inner_html: DAGS_CSS }
+        style { dangerous_inner_html: "{DAGS_CSS}\n{PAUSE_CSS}" }
         DagsLayout {
             div { class: "dags-page", style: "display:contents",
                 DagsToasterProvider {

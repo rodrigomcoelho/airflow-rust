@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use airflow_ui_widgets::graph::{
-    AssetConditionType, Direction, EdgeLabel, EdgeSection, EdgeType, GraphEdge, GraphLayout,
-    GraphNode, GraphStructure, GraphView, LayoutEdge, LayoutNode, LayoutOptions, NodeState,
-    NodeType, Point, SetupTeardownType, Viewport, compute_layout, export_svg,
+    AssetConditionType, Direction, EdgeLabel, EdgeSection, EdgeType, GraphEdge, GraphKind,
+    GraphLayout, GraphNode, GraphStructure, GraphView, LayoutEdge, LayoutNode, LayoutOptions,
+    NodeState, NodeType, Point, SetupTeardownType, Viewport, compute_layout, export_svg,
 };
 use dioxus::prelude::*;
 
@@ -101,6 +101,38 @@ fn renders_every_node_type() {
     }
     assert!(html.contains("AND"));
     assert!(html.contains(r#"r="5""#));
+}
+
+#[test]
+fn the_page_draws_asset_and_dag_nodes_as_html() {
+    #[component]
+    fn Page(layout: GraphLayout) -> Element {
+        let page_node = use_callback(|node: LayoutNode| rsx! { b { "{node.label}" } });
+        rsx! { GraphView { layout, page_node, kind: GraphKind::Asset } }
+    }
+    let layout = compute_layout(
+        &GraphStructure {
+            nodes: vec![
+                GraphNode::new("dag:d", "d", NodeType::Dag),
+                GraphNode::new("asset:1", "raw", NodeType::Asset),
+                task("task:t", "t"),
+            ],
+            edges: vec![GraphEdge::new("dag:d", "asset:1")],
+        },
+        &LayoutOptions::default(),
+    )
+    .unwrap();
+    let html = render(rsx! { Page { layout: layout.clone() } });
+
+    assert!(html.contains("<b>d</b>") && html.contains("<b>raw</b>"));
+    assert!(html.contains(r#"data-testid="rf__node-asset:1""#));
+    assert!(html.contains(r#"data-testid="rf__edge-dag:d-asset:1""#));
+    // Each node is drawn once: the page's two as HTML, the task as a card.
+    assert_eq!(html.matches("data-node-id=").count(), 3);
+    assert_eq!(html.matches(r#"class="airflow-graph__card""#).count(), 1);
+    // The export has no page to draw them, so it keeps the cards.
+    let svg = export_svg(&layout, &BTreeMap::new(), false);
+    assert_eq!(svg.matches(r#"class="airflow-graph__card""#).count(), 3);
 }
 
 #[test]
@@ -362,7 +394,7 @@ fn export_svg_is_standalone_and_embeds_tokens() {
     assert!(!svg.contains("data-dioxus-id"));
 
     let dark = export_svg(&layout, &states, true);
-    assert!(dark.contains(r#"class="airflow-graph-export dark""#));
+    assert!(dark.contains(r#"class="airflow-graph-export chakra-theme dark""#));
 }
 
 #[test]

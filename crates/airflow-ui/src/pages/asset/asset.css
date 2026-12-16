@@ -174,6 +174,59 @@
   padding: var(--chakra-spacing-2);
 }
 
+/* `ButtonGroup attached variant=outline` with `bg`/`color` set by the active kind. */
+.asset-graph-kind.airflow-button {
+  background: var(--chakra-colors-bg-subtle);
+}
+
+.asset-graph-kind--active.airflow-button {
+  background: var(--chakra-colors-brand-500);
+  color: var(--chakra-colors-white);
+}
+
+/* Graph/{AssetNode,DagNode}.tsx: the card inside the widget's node box. */
+.asset-node {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: var(--chakra-spacing-1) var(--chakra-spacing-3);
+  border: 2px solid var(--chakra-colors-border);
+  border-radius: 5px;
+  background: var(--chakra-colors-bg);
+}
+
+.asset-node--selected {
+  padding-block: 0;
+  border-width: 4px;
+  border-color: var(--chakra-colors-border-inverted);
+}
+
+.asset-node__row {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.asset-node__row--dag { justify-content: space-between; }
+.asset-node__row .dags-switch-root { z-index: 2; }
+
+.asset-node__icon {
+  margin: 0;
+  margin-inline-start: calc(-1 * var(--chakra-spacing-2));
+  font-size: var(--chakra-font-sizes-sm);
+  font-weight: var(--chakra-font-weights-semibold);
+  line-height: 1.25rem;
+}
+
+.asset-node__icon svg { display: block; }
+
+.asset-node__link {
+  color: inherit;
+  text-decoration: none;
+}
+
 .asset-graph-options { position: relative; }
 
 .asset-graph-options__popover {

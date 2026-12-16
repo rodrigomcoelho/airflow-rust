@@ -14,8 +14,9 @@
 //! `airflow-api-core` (ADR-118). The mutation dialogs and the state store writes live in
 //! `state_store_modal`.
 //!
-//! Stand-ins: the graph download button and the user's stored graph direction are not ported (the
-//! direction starts at `Right`); the state store value editor is a textarea instead of Monaco.
+//! Stand-ins: the user's stored graph direction is not ported (the direction starts at `Right`);
+//! the graph downloads as SVG instead of PNG (ADR-111); the state store value editor is a textarea
+//! instead of Monaco.
 
 pub(crate) mod events;
 mod graph;
@@ -225,7 +226,10 @@ pub(crate) fn AssetPage(
                         style: "{main_style}",
                         "data-testid": "asset-graph",
                         div { class: "asset-panel-content",
-                            AssetGraphPanel { asset_id: asset_id.clone() }
+                            AssetGraphPanel {
+                                asset_id: asset_id.clone(),
+                                asset_name: asset.as_ref().map(|asset| asset.name.clone()),
+                            }
                         }
                     }
                     div {

@@ -7,13 +7,12 @@
 //! runs the same ELK options through `elk-layout` 0.12.4, the pure-Rust port of
 //! ELK 0.12.2 that `elkjs` 0.12.1 wraps.
 //!
-//! Text measurement is the one deliberate difference: the browser measures
-//! `bold 18px <system-ui>` on a canvas with a 200 px floor, and the upstream
-//! fallback when the canvas is unavailable is `max(200, len * 9)`
-//! (`elkGraphUtils.ts:75-83`). A Rust server has no canvas and no guarantee of the
-//! same font, so the deterministic fallback is used for every layout. Golden
-//! layouts were generated with the same `max(200, len * 9)` measurement, so
-//! positions match elkjs exactly for the recorded fixtures.
+//! Text measurement: the browser measures `bold 18px <system-ui>` on a canvas with a
+//! 200 px floor, and the upstream fallback when the canvas is unavailable is
+//! `max(200, len * 9)` (`elkGraphUtils.ts:75-83`). A server has no canvas and no
+//! guarantee of the same font, so it uses the fallback; a client passes the widths it
+//! measured in [`LayoutOptions::text_widths`]. Golden layouts were generated with the
+//! fallback, so positions match elkjs exactly for the recorded fixtures.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -37,6 +36,13 @@ pub const CHAR_WIDTH: f64 = 9.0;
 /// reserves 200 px, as it does in the React UI.
 pub fn text_width(text: &str) -> f64 {
     (text.chars().count() as f64 * CHAR_WIDTH).max(MIN_WIDTH)
+}
+
+/// [`text_width`] with the browser's own measurement when there is one.
+fn measured_width(text: &str, widths: &BTreeMap<String, f64>) -> f64 {
+    widths
+        .get(text)
+        .map_or_else(|| text_width(text), |width| width.max(MIN_WIDTH))
 }
 
 /// Errors from ELK or from serializing the graph.
@@ -205,6 +211,7 @@ pub struct ElkPoint {
 pub(crate) struct GenerateOptions<'a> {
     pub direction: Direction,
     pub open_group_ids: &'a [String],
+    pub text_widths: &'a BTreeMap<String, f64>,
 }
 
 /// Builds the elkjs graph exactly as `generateElkGraph` does.
@@ -227,7 +234,7 @@ pub(crate) fn generate_elk_graph(
 
     let edges = filtered_edges
         .iter()
-        .map(|edge| format_edge(edge, None))
+        .map(|edge| format_edge(edge, None, options))
         .collect();
 
     let mut layout_options = BTreeMap::new();
@@ -303,7 +310,7 @@ fn format_node(
             let is_internal = child_id_set.contains(edge.source_id.as_str())
                 && child_id_set.contains(edge.target_id.as_str());
             if is_internal {
-                internal_edges.push(format_edge(edge, Some(&node.id)));
+                internal_edges.push(format_edge(edge, Some(&node.id), options));
             }
             !is_internal
         });
@@ -358,12 +365,12 @@ fn format_node(
     if let Some(children) = &node.children {
         label.push_str(&format!(" + {} tasks", children.len()));
     }
-    let mut width = text_width(&label) + 16.0;
+    let mut width = measured_width(&label, options.text_widths) + 16.0;
     if node.is_loop == Some(true) {
-        width += text_width(&format!(
-            " {}",
-            node.loop_max_iterations.unwrap_or_default()
-        )) + 20.0;
+        width += measured_width(
+            &format!(" {}", node.loop_max_iterations.unwrap_or_default()),
+            options.text_widths,
+        ) + 20.0;
     }
     let has_state_bar = node.is_mapped == Some(true) || node.children.is_some();
     let mut height = if has_state_bar { 90.0 } else { 80.0 };
@@ -409,7 +416,11 @@ fn format_node(
     }
 }
 
-fn format_edge(edge: &GraphEdge, parent_node: Option<&str>) -> ElkEdge {
+fn format_edge(
+    edge: &GraphEdge,
+    parent_node: Option<&str>,
+    options: GenerateOptions<'_>,
+) -> ElkEdge {
     let labels = edge
         .label
         .as_ref()
@@ -417,7 +428,7 @@ fn format_edge(edge: &GraphEdge, parent_node: Option<&str>) -> ElkEdge {
             vec![ElkLabel {
                 id: label.clone(),
                 text: label.clone(),
-                width: text_width(label),
+                width: measured_width(label, options.text_widths),
                 height: 16.0,
                 x: None,
                 y: None,
@@ -535,6 +546,7 @@ pub fn compute_layout(
         GenerateOptions {
             direction: options.direction,
             open_group_ids: &options.open_group_ids,
+            text_widths: &options.text_widths,
         },
     );
     let value = serde_json::to_value(&graph)?;
@@ -698,6 +710,7 @@ mod tests {
             GenerateOptions {
                 direction: Direction::Right,
                 open_group_ids: &open_group_ids,
+                text_widths: &BTreeMap::new(),
             },
         )
     }
@@ -867,6 +880,24 @@ mod tests {
         assert!(group.is_group);
         assert!(!group.is_open);
         assert!(group.children.is_empty());
+    }
+
+    #[test]
+    fn a_measured_label_sets_the_node_width_above_the_floor() {
+        let structure = GraphStructure {
+            nodes: vec![node("wide"), node("narrow")],
+            edges: Vec::new(),
+        };
+        let layout = compute_layout(
+            &structure,
+            &LayoutOptions {
+                text_widths: [("wide".to_string(), 219.5), ("narrow".to_string(), 40.0)].into(),
+                ..LayoutOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(layout.node("wide").unwrap().width, 235.5);
+        assert_eq!(layout.node("narrow").unwrap().width, 216.0);
     }
 
     #[test]
