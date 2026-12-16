@@ -16,8 +16,8 @@
 //! Named stand-ins, owned by later units:
 //! - `?try_number` is read and written here but the URL contract (FND-19) still owns the full
 //!   query-key set, and `region_id`/`region_index` (loop coordinates) are not modelled;
-//! - the mapped tab's count comes from the run's `ti_summaries`; the aggregate `/mapped` list
-//!   lives in `mapped_list` and its Details tab stays on React;
+//! - the mapped tab's count comes from the run's `ti_summaries`; the aggregate `/mapped` list and
+//!   its Details tab live in `mapped_list`;
 //! - the required actions tab's visibility and count come from the task-level HITL read; a
 //!   per-index read needs the server-fn contract;
 //! - a plugin tab owns one `plugin/:page` level so `:map_index` keeps its numeric-only ownership
@@ -65,7 +65,7 @@ use xcom::TaskInstanceXComTab;
 
 const TASK_INSTANCE_CSS: &str = include_str!("task_instance.css");
 
-/// The shell and the ported tabs; the aggregate `/mapped/details` tab still falls back to React.
+/// The shell and its tabs.
 /// The index route renders the Logs tab, the reference default. The mapped plugin shape is an
 /// exact `:page` route (not a prefix) so `:map_index` keeps its numeric-only rule; the non-mapped
 /// plugin subtree is a prefix so a nav plugin's nested path stays inside the shell.
@@ -90,6 +90,7 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/task-state-store",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/task_instances",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/xcom",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/details",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/rendered_templates",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/required_actions",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/task-state-store",
@@ -147,6 +148,19 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),
                 task_id: task_id.clone(),
+                details: false,
+            }
+        }),
+        Route::MappedTaskInstanceDetails {
+            dag_id,
+            run_id,
+            task_id,
+        } => Some(rsx! {
+            mapped_list::MappedTaskInstancesPage {
+                dag_id: dag_id.clone(),
+                run_id: run_id.clone(),
+                task_id: task_id.clone(),
+                details: true,
             }
         }),
         Route::MappedTaskInstanceDefault {
@@ -985,6 +999,7 @@ mod tests {
             "/dags/etl/runs/run/tasks/extract/rendered_templates",
             "/dags/etl/runs/run/tasks/extract/asset_events",
             "/dags/etl/runs/run/tasks/extract/mapped",
+            "/dags/etl/runs/run/tasks/extract/mapped/details",
             "/dags/etl/runs/run/tasks/extract/task_instances",
             "/dags/etl/runs/run/tasks/extract/events",
             "/dags/etl/runs/run/tasks/extract/code",
@@ -1006,7 +1021,6 @@ mod tests {
             assert!(crate::route_ownership::owned(path), "{path}");
         }
         for path in [
-            "/dags/etl/runs/run/tasks/extract/mapped/details",
             "/dags/etl/runs/run/tasks/extract/mapped/not-a-number/logs",
             "/dags/etl/runs/run/tasks/extract/mapped/0/plugin/review/deep",
         ] {
@@ -1048,6 +1062,7 @@ mod server_tests {
             "/dags/canary/runs/scheduled__1/tasks/extract/logs",
             "/dags/canary/runs/scheduled__1/tasks/extract/details",
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/details",
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0",
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/details",
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/logs",
@@ -1082,6 +1097,8 @@ mod server_tests {
             );
             let base = if path.ends_with("/mapped") {
                 path.to_string()
+            } else if let Some(base) = path.strip_suffix("/details") {
+                base.to_string()
             } else if let Some((prefix, rest)) = path.split_once("/mapped/") {
                 let index = rest.split('/').next().unwrap_or_default();
                 format!("{prefix}/mapped/{index}")

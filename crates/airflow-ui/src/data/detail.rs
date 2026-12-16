@@ -107,7 +107,7 @@ pub struct DagRunSummaryCollection {
     pub total_entries: i64,
 }
 
-/// `TaskResponse` fields the breadcrumb renders.
+/// `TaskResponse` fields the breadcrumb and the mapped Details tab render.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskSummary {
     pub task_id: String,
@@ -121,6 +121,22 @@ pub struct TaskSummary {
     pub trigger_rule: Option<String>,
     #[serde(default)]
     pub doc_md: Option<String>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub retries: Option<f64>,
+    #[serde(default)]
+    pub pool: Option<String>,
+    #[serde(default)]
+    pub pool_slots: Option<f64>,
+    #[serde(default)]
+    pub queue: Option<String>,
+    #[serde(default)]
+    pub priority_weight: Option<f64>,
+    #[serde(default)]
+    pub depends_on_past: bool,
+    #[serde(default)]
+    pub wait_for_downstream: bool,
 }
 
 /// `TaskInstanceResponse` fields the breadcrumb renders.

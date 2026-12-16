@@ -655,7 +655,7 @@ const PARTIAL_TASK_FIELDS: [&str; 47] = [
     "weight_rule",
 ];
 
-fn partial_task_field(name: &str) -> bool {
+pub(crate) fn partial_task_field(name: &str) -> bool {
     PARTIAL_TASK_FIELDS.contains(&name)
 }
 
