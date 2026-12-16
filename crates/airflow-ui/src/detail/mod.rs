@@ -77,6 +77,10 @@ pub fn DetailsLayout(
     #[props(default)] iteration: Option<String>,
     tabs: Vec<NavTab>,
     #[props(default)] plugin_destination: String,
+    /// Overrides the entity prefix plugin tab links are built under when the route shape is not
+    /// the `plugin_prefix` family (the task and mapped task-instance shells).
+    #[props(default)]
+    plugin_base: Option<String>,
     #[props(default)] plugin_context: AppliesToContext,
     #[props(default)] header: Option<Element>,
     #[props(default)] current_path: Option<String>,
@@ -483,7 +487,8 @@ pub fn DetailsLayout(
         })
         .unwrap_or_default();
 
-    let prefix = plugin_prefix(&dag_id, run_id.as_deref(), task_id.as_deref());
+    let prefix = plugin_base
+        .unwrap_or_else(|| plugin_prefix(&dag_id, run_id.as_deref(), task_id.as_deref()));
     let dark = shell.color_mode() == ColorMode::Dark;
     let mut tabs = tabs;
     if !plugin_destination.is_empty() {
@@ -491,6 +496,11 @@ pub fn DetailsLayout(
             .map(|catalog| catalog.plugins())
             .unwrap_or_default();
         let mut context = plugin_context;
+        context.is_loading = context.is_loading
+            || dag_query.is_loading()
+            || run_query.is_loading()
+            || task_query.is_loading()
+            || task_instance_query.is_loading();
         if context.dag.is_none() {
             context.dag = dag_data
                 .as_ref()

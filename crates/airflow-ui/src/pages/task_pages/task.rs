@@ -9,8 +9,8 @@
 //!
 //! The plugin subtree is the exception below the shared shell: `.../plugin/:page/*` is owned and
 //! mounts the shared [`crate::pages::plugin::PluginView`] inside this `DetailsLayout`, so a plugin
-//! tab keeps the task header and tab strip. The shell's own plugin-tab builder needs a run to
-//! build the entity prefix, so this page appends its plugin tabs itself.
+//! tab keeps the task header and tab strip. The shell builds the plugin tabs from its own Dag and
+//! task records under the route's task base, because the shared prefix has no run-less task shape.
 //!
 //! Named stand-ins:
 //! - the loop outcome stats and `LoopHistoryChart` need the loop family the native API does not
@@ -31,10 +31,7 @@ use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns::TaskHitl;
 use crate::detail::DetailsLayout;
 use crate::detail::model::NavTab;
-use crate::plugins::applies_to::AppliesToContext;
-use crate::plugins::catalog::PluginCatalog;
-use crate::plugins::tabs::plugin_tabs;
-use crate::shell::{ColorMode, use_shell};
+use crate::shell::use_shell;
 
 use super::card::{DocButton, Stat, card, group_icon, task_icon};
 use super::overview::{TaskOverview, task_path};
@@ -75,41 +72,6 @@ fn plugin_path(base: &str, page: &str, rest: &[String]) -> String {
         path.push_str(segment);
     }
     path
-}
-
-/// The plugin tabs of the task shell.
-///
-/// The shared shell appends them only where `detail::plugin_prefix` has run coordinates; a task
-/// or group below a Dag has none, so it cannot build `/dags/<id>/tasks[/group]/<id>/plugin`.
-///
-/// shortcut: the page does not have the Dag record the shell fetches, so a contribution scoped on
-/// `dag.*` is admitted here instead of filtered; upgrade when the shell exposes its context.
-fn plugin_tabs_for_task(
-    shell: &crate::shell::ShellContext,
-    base: &str,
-    task: Option<&TaskSummary>,
-    is_loading: bool,
-) -> Vec<NavTab> {
-    let plugins = try_consume_context::<PluginCatalog>()
-        .map(|catalog| catalog.plugins())
-        .unwrap_or_default();
-    let context = AppliesToContext {
-        task: task.and_then(|task| serde_json::to_value(task).ok()),
-        is_loading,
-        ..AppliesToContext::default()
-    };
-    let dark = shell.color_mode() == ColorMode::Dark;
-    plugin_tabs(&plugins, "task", &context, dark)
-        .into_iter()
-        .map(|tab| {
-            let icon = if dark {
-                tab.icon_dark_mode.clone().or_else(|| tab.icon.clone())
-            } else {
-                tab.icon.clone()
-            };
-            NavTab::new(tab.name.clone(), tab.href(base, "/")).with_icon(icon)
-        })
-        .collect()
 }
 
 /// The Task page: header, tabs and the selected tab's content.
@@ -216,13 +178,7 @@ pub(crate) fn TaskPage(
         (TaskTab::Plugin, Some(page)) => plugin_path(&base, page, &plugin_rest),
         _ => tab.path(&dag_id, task_id.as_deref(), group_id.as_deref()),
     };
-    let mut tabs = visible_tabs(&shell, task_tabs(&shell, &base, group_id.is_some()), hitl.as_ref());
-    tabs.extend(plugin_tabs_for_task(
-        &shell,
-        &base,
-        task.as_ref(),
-        task_query.is_loading(),
-    ));
+    let tabs = visible_tabs(&shell, task_tabs(&shell, &base, group_id.is_some()), hitl.as_ref());
     // `Task.tsx:70-71`: the header renders only when the record or the group node exists.
     let header = match (&task, group) {
         (Some(task), _) => Some(task_header(&shell, task)),
@@ -255,9 +211,8 @@ pub(crate) fn TaskPage(
             group_id: group_id.clone(),
             tabs,
             current_path: current_path.clone(),
-            // `plugin_tabs_for_task` appends the tabs with the run-less base; the shell's own
-            // builder only knows `/dags/<id>[/runs/<run>]/tasks/<task>`.
-            plugin_destination: String::new(),
+            plugin_destination: "task".to_string(),
+            plugin_base: Some(base.clone()),
             header,
             if missing && tab != TaskTab::Plugin {
                 h1 { class: "tp-missing",
@@ -554,5 +509,114 @@ mod tests {
             group(TaskTab::RequiredActions),
             "/dags/d/tasks/group/g/required_actions"
         );
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use super::*;
+    use crate::Route;
+    use crate::data::QueryClient;
+    use crate::data::detail::DagDetails;
+    use crate::plugins::catalog::PluginCatalog;
+    use crate::plugins::types::{AppliesTo, ExternalView, ExternalViewDestination, PluginResponse};
+    use crate::shell::{Bootstrap, model::ShellData};
+    use dioxus::server::axum;
+    use dioxus::server::axum::body::Body;
+    use dioxus::server::axum::http::{Request, StatusCode};
+    use dioxus::server::{DioxusRouterExt, ServeConfig};
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    const DAG_ID: &str = "ui_parity_healthy";
+    const TASK_ID: &str = "extract";
+    const TAB_ROUTE: &str = "fixture-task-tab";
+
+    fn dag(tags: &[&str]) -> DagDetails {
+        let mut extra = serde_json::Map::new();
+        extra.insert(
+            "tags".into(),
+            json!(tags
+                .iter()
+                .map(|name| json!({"name": name}))
+                .collect::<Vec<_>>()),
+        );
+        DagDetails {
+            dag_id: DAG_ID.into(),
+            dag_display_name: "Healthy".into(),
+            is_paused: false,
+            scheduling_state: "paused".into(),
+            is_stale: false,
+            timetable_summary: None,
+            timetable_partitioned: false,
+            allowed_run_types: None,
+            is_backfillable: true,
+            start_date: None,
+            end_date: None,
+            params: json!({}),
+            extra,
+        }
+    }
+
+    fn plugin() -> Vec<PluginResponse> {
+        let mut applies_to = AppliesTo::new();
+        applies_to.insert("dag.tags.name".into(), vec!["fixture".into()]);
+        vec![PluginResponse {
+            name: "fixture".into(),
+            external_views: vec![ExternalView {
+                name: "Fixture Task Tab".into(),
+                url_route: Some(TAB_ROUTE.into()),
+                href: "/plugin-fixture/embed".into(),
+                destination: Some(ExternalViewDestination::Task),
+                applies_to: Some(applies_to),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]
+    }
+
+    #[component]
+    fn TaskProbe(dag: DagDetails, plugins: Vec<PluginResponse>) -> Element {
+        let client = use_context_provider(QueryClient::new);
+        let _ = crate::shell::provide_shell_with(Bootstrap::default(), ShellData::default());
+        let catalog = use_signal(|| plugins);
+        use_context_provider(|| PluginCatalog(catalog));
+        client.seed(&crate::data::detail::dag_details_key(&dag.dag_id), dag);
+        rsx! {
+            Router::<Route> {}
+        }
+    }
+
+    async fn render_task(tags: &[&str]) -> String {
+        let dag = dag(tags);
+        let plugins = plugin();
+        let app = move || {
+            rsx! {
+                TaskProbe { dag: dag.clone(), plugins: plugins.clone() }
+            }
+        };
+        let path = format!("/dags/{DAG_ID}/tasks/{TASK_ID}/plugin/no-such-plugin");
+        let response = axum::Router::new()
+            .serve_api_application(ServeConfig::new(), app)
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .expect("render");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 2 << 20)
+            .await
+            .expect("body");
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// A `dag.tags.name` scoped tab stays hidden when the Dag does not carry the tag and shows
+    /// when it does; the task page used to evaluate it against a context without the Dag.
+    #[tokio::test]
+    async fn the_dag_tag_criterion_gates_the_task_plugin_tab() {
+        let href = format!(r#"href="/dags/{DAG_ID}/tasks/{TASK_ID}/plugin/{TAB_ROUTE}""#);
+        let other = render_task(&["sales"]).await;
+        assert!(other.contains(r#"data-testid="details-panel""#), "{other}");
+        assert!(!other.contains(&href), "{other}");
+        let matching = render_task(&["fixture"]).await;
+        assert!(matching.contains(&href), "{matching}");
     }
 }
