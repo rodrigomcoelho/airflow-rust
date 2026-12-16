@@ -339,10 +339,13 @@
   margin-top: var(--chakra-spacing-3);
 }
 
+/* The Chakra table recipe sets lining tabular figures; without them the reference's date columns
+ * render with the proportional fallback digits. */
 .ti-table {
   width: 100%;
   border-collapse: collapse;
   font-size: var(--chakra-font-sizes-sm);
+  font-variant-numeric: lining-nums tabular-nums;
   line-height: 20px;
 }
 

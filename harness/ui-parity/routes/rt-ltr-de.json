@@ -5,5 +5,12 @@
     "ready": "[data-testid=\"table-list\"]",
     "themes": ["light"],
     "locales": ["de"]
+  },
+  {
+    "id": "FND-03-task-instance-details-de",
+    "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/transform_a/details",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light"],
+    "locales": ["de"]
   }
 ]

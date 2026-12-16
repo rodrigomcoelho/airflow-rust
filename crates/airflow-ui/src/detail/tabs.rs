@@ -32,17 +32,19 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
                             href: tab.href.clone(),
                             title: label.clone(),
                             "aria-current": if active { "page" },
-                            if let Some(icon) = icon {
-                                img {
-                                    class: "detail-tab__icon",
-                                    src: icon,
-                                    alt: "",
-                                    "aria-hidden": "true",
+                            span { class: "detail-tab__box",
+                                if let Some(icon) = icon {
+                                    img {
+                                        class: "detail-tab__icon",
+                                        src: icon,
+                                        alt: "",
+                                        "aria-hidden": "true",
+                                    }
+                                } else if tab.href.contains("/plugin/") {
+                                    span { class: "detail-tab__icon", aria_hidden: "true", {plug_icon()} }
                                 }
-                            } else if tab.href.contains("/plugin/") {
-                                span { class: "detail-tab__icon", aria_hidden: "true", {plug_icon()} }
+                                span { class: "detail-tab__label", "{label}" }
                             }
-                            span { class: "detail-tab__label", "{label}" }
                         }
                     }
                 }
