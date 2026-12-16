@@ -449,7 +449,7 @@ fn serde_datetime(value: DateTime<Utc>) -> Value {
 
 /// A query-validation failure keeps the reference status and detail (`ParamError` is the domain
 /// layer's FastAPI shape).
-fn param_error(error: airflow_dags::hitl::ParamError) -> ApiError {
+pub(super) fn param_error(error: airflow_dags::hitl::ParamError) -> ApiError {
     let status = error.status();
     let body = error.body();
     let message = serde_json::from_str::<Value>(&body)

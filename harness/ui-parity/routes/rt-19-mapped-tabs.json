@@ -66,6 +66,13 @@
     "locales": ["en-US"]
   },
   {
+    "id": "RT-19-mapped-no-required-actions",
+    "path": "/dags/ui_parity_mapped/runs/scheduled__2026-01-15T07:00:00+00:00/tasks/mapped_hitl/mapped/0/details?region_id=00000000-0000-0000-0000-000000000000&region_index=0",
+    "ready": "[data-testid=\"header-card\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
     "id": "RT-19-task-instance-plugin",
     "path": "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/plugin/no-such-plugin",
     "ready": "h2:has-text(\"404\")",
