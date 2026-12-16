@@ -37,6 +37,7 @@ pub mod resolver;
 
 pub use detect::{Direction, accepted_language, detect_language, direction, normalize_language};
 pub use duration::{DurationPart, DurationUnit, format_duration};
+pub use number::format_number;
 pub use plugin::{PluginResources, parse_languages_json};
 pub use relative::{RelativeTimeUnit, format_relative_time};
 pub use resolver::{I18n, TranslateArgs, Value};

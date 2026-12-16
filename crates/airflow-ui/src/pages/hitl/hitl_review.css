@@ -164,6 +164,7 @@
   min-width: max-content;
   border-collapse: collapse;
   font-size: var(--chakra-font-sizes-sm);
+  font-variant-numeric: lining-nums tabular-nums;
   line-height: 1.25rem;
   text-align: start;
   vertical-align: top;
@@ -174,7 +175,7 @@
   border-bottom: 1px solid var(--chakra-colors-border);
   font-weight: var(--chakra-font-weights-medium);
   text-align: start;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .hitl-review__table td {
@@ -212,12 +213,14 @@
   background: var(--chakra-colors-bg-muted);
 }
 
+/* The reference sets `borderLeftWidth`/`borderLeftColor` (physical), which also keeps the
+ * collapsed table border on the same side in RTL. */
 .hitl-review__cell--group {
-  border-inline-start: 3px solid var(--chakra-colors-green-solid);
+  border-left: 3px solid var(--chakra-colors-green-solid);
 }
 
 .hitl-review__cell--purple {
-  border-inline-start-color: var(--chakra-colors-purple-solid);
+  border-left-color: var(--chakra-colors-purple-solid);
 }
 
 .hitl-review__row:focus-visible {
@@ -245,6 +248,7 @@
   width: 100%;
   border-collapse: collapse;
   font-size: var(--chakra-font-sizes-sm);
+  font-variant-numeric: lining-nums tabular-nums;
   line-height: 1.25rem;
 }
 
@@ -290,8 +294,29 @@
 /* The RT-31 form's page-scoped rules, kept under this modal so the Dag/run shell keeps its own
  * preflight and font settings. The form's section/field recipes come from the kit. */
 .hitl-review .required-actions-form {
-  margin-block: var(--chakra-spacing-4);
+  margin-block: calc(var(--chakra-spacing-4) * 2) var(--chakra-spacing-4);
   overflow: visible;
+}
+
+/* `HITLResponseForm` renders plain Chakra Buttons, which have no vertical padding; drop the UA
+ * button default. */
+.hitl-review .required-actions-response-footer .airflow-button {
+  padding-block: 0;
+}
+
+/* `HITLResponseForm` wraps `FlexibleForm` in two `mt={4}` boxes; its flat section is a plain
+ * `Heading size="lg"` and the markdown body inherits the modal's text recipe. */
+.hitl-review .airflow-form-section-title {
+  display: block;
+  gap: normal;
+  align-items: normal;
+  line-height: 28px;
+}
+
+.hitl-review .required-actions-form .airflow-form-description {
+  color: var(--chakra-colors-fg);
+  font-size: var(--chakra-font-sizes-sm);
+  line-height: 1.25rem;
 }
 
 .hitl-review .required-actions-form .airflow-form-description p {

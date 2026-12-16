@@ -28,6 +28,11 @@ pub(crate) fn formatter(language: &str) -> DecimalFormatter {
 }
 
 /// Formats a number like `Intl.NumberFormat(language).format(value)`.
+pub fn format_number(language: &str, value: f64) -> String {
+    format(&formatter(language), value)
+}
+
+/// Formats a number with an existing formatter.
 pub(crate) fn format(formatter: &DecimalFormatter, value: f64) -> String {
     if !value.is_finite() {
         return value.to_string();
@@ -48,6 +53,12 @@ mod tests {
 
     fn number(language: &str, value: f64) -> String {
         format(&formatter(language), value)
+    }
+
+    #[test]
+    fn public_format_number_matches_intl() {
+        assert_eq!(format_number("de", 1234.0), "1.234");
+        assert_eq!(format_number("en", 1234.0), "1,234");
     }
 
     #[test]

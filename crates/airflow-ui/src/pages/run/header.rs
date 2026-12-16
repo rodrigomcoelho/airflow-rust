@@ -118,7 +118,7 @@ pub(crate) fn RunHeader(
                             StateBadge {
                                 state: Some(TaskState::AwaitingInput),
                                 size: BadgeSize::Md,
-                                "{pending_count}"
+                                "{airflow_ui_i18n::format_number(&language, pending_count as f64)}"
                             }
                         }
                     }

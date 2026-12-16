@@ -33,5 +33,12 @@
     "ready": "[data-testid=\"data-table-header\"]",
     "themes": ["light"],
     "locales": ["ar"]
+  },
+  {
+    "id": "RT-12-run-required-actions-ar",
+    "path": "/dags/ui_parity_states/runs/scheduled__2026-01-15T11:00:00+00:00/required_actions",
+    "ready": "[role=\"dialog\"][aria-modal=\"true\"]",
+    "themes": ["light"],
+    "locales": ["ar"]
   }
 ]

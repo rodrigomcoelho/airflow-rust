@@ -780,6 +780,28 @@ fn TaskNameRow(
     } else {
         format!("{href}?{search}")
     };
+    let label = || {
+        rsx! {
+            span {
+                class: "airflow-grid__row-label",
+                style: "padding-left: {indent}px;",
+                "{task.label()}"
+                if mapped {
+                    " [ ]"
+                }
+                if is_loop {
+                    span { class: "airflow-grid__row-icon",
+                        {super::icons::loop_icon(Some(14))}
+                    }
+                }
+                if let Some(kind) = setup {
+                    span { class: "airflow-grid__row-icon",
+                        {super::icons::setup_arrow(Some(15), kind == airflow_ui_api::dto::grid::SetupTeardownType::Teardown)}
+                    }
+                }
+            }
+        }
+    };
     rsx! {
         div {
             class: "airflow-grid__row",
@@ -797,44 +819,31 @@ fn TaskNameRow(
             id: task_row_id(&task_id),
             onpointerenter: enter,
             a {
-                class: "airflow-grid__row-link",
+                class: if is_group { "airflow-grid__row-link airflow-grid__row-link--group" } else { "airflow-grid__row-link" },
                 href: "{row_href}",
                 "data-testid": "{task_id}",
                 "data-group-id": if is_group { Some(task_id.clone()) },
                 onclick: click,
-                span {
-                    class: "airflow-grid__row-label",
-                    style: "padding-left: {indent}px;",
-                    "{task.label()}"
-                    if mapped {
-                        " [ ]"
-                    }
-                    if is_loop {
-                        span { class: "airflow-grid__row-icon",
-                            {super::icons::loop_icon(Some(14))}
-                        }
-                    }
-                    if let Some(kind) = setup {
-                        span { class: "airflow-grid__row-icon",
-                            {super::icons::setup_arrow(Some(15), kind == airflow_ui_api::dto::grid::SetupTeardownType::Teardown)}
-                        }
-                    }
-                }
                 if is_group {
-                    button {
-                        class: "airflow-grid__group-toggle",
-                        r#type: "button",
-                        "data-open": "{task.is_open}",
-                        "aria-label": "{strings.toggle_group}",
-                        onclick: move |event| {
-                            event.prevent_default();
-                            event.stop_propagation();
-                            if let Some(handler) = on_toggle_group {
-                                handler.call(chevron_id.clone());
-                            }
-                        },
-                        {super::icons::chevron_up(Some(16))}
+                    div { class: "airflow-grid__row-group",
+                        {label()}
+                        button {
+                            class: "airflow-grid__group-toggle",
+                            r#type: "button",
+                            "data-open": "{task.is_open}",
+                            "aria-label": "{strings.toggle_group}",
+                            onclick: move |event| {
+                                event.prevent_default();
+                                event.stop_propagation();
+                                if let Some(handler) = on_toggle_group {
+                                    handler.call(chevron_id.clone());
+                                }
+                            },
+                            {super::icons::chevron_up(Some(16))}
+                        }
                     }
+                } else {
+                    {label()}
                 }
             }
         }
