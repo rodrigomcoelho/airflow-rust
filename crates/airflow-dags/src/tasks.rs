@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
 use crate::dag_details::epoch_to_iso;
+use crate::dag_version_diff::partial_task_field;
 
 /// `BaseOperator` defaults as the API reports them for a task that overrides nothing.
 const DEFAULT_OWNER: &str = "airflow";
@@ -50,7 +51,31 @@ fn base_string(serialized: &Value, key: &str, default: &str) -> Value {
         .unwrap_or_else(|| json!(default))
 }
 
+/// `SerializedMappedOperator` resolves its `BaseOperator` fields from `partial_kwargs`
+/// (`serialization/definitions/mappedoperator.py:148`), so they are lifted over the outer payload.
+fn lift_partial_kwargs(serialized: &Value) -> Value {
+    let mut lifted = serialized.clone();
+    if let (Some(fields), Some(partial)) = (
+        lifted.as_object_mut(),
+        serialized.get("partial_kwargs").and_then(Value::as_object),
+    ) {
+        for (key, value) in partial {
+            if key == "task_display_name" || partial_task_field(key) {
+                let value = value.get("__var").unwrap_or(value);
+                fields.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    lifted
+}
+
 fn task_json(serialized: &Value, dag_start_date: Option<&Value>) -> Value {
+    let is_mapped = serialized
+        .get("_is_mapped")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let lifted = is_mapped.then(|| lift_partial_kwargs(serialized));
+    let serialized = lifted.as_ref().unwrap_or(serialized);
     let get = |key: &str| serialized.get(key);
 
     let start_date = get("start_date")
@@ -151,7 +176,11 @@ fn task_json(serialized: &Value, dag_start_date: Option<&Value>) -> Value {
         "doc_md".into(),
         get("doc_md").cloned().unwrap_or(Value::Null),
     );
-    task.insert("operator_name".into(), json!(task_type));
+    // Stored only when it differs from the class name, e.g. `@task`.
+    task.insert(
+        "operator_name".into(),
+        base_string(serialized, "_operator_name", task_type),
+    );
     task.insert(
         "params".into(),
         crate::dag_details::params_to_json(get("params")),
@@ -163,16 +192,22 @@ fn task_json(serialized: &Value, dag_start_date: Option<&Value>) -> Value {
             "class_name": task_type,
         }),
     );
-    task.insert("is_mapped".into(), json!(false));
+    task.insert("is_mapped".into(), json!(is_mapped));
     task.insert("extra_links".into(), json!([]));
     Value::Object(task)
 }
 
+/// `get_latest_version_of_dag`: a Dag keeps one serialized row per version.
 async fn serialized_dag(pool: &PgPool, dag_id: &str) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar("select data->'dag' from serialized_dag where dag_id = $1")
-        .bind(dag_id)
-        .fetch_optional(pool)
-        .await
+    sqlx::query_scalar(
+        "select sd.data->'dag' from serialized_dag sd \
+         join dag_version v on v.id = sd.dag_version_id \
+         where sd.dag_id = $1 \
+         order by v.version_number desc, sd.created_at desc limit 1",
+    )
+    .bind(dag_id)
+    .fetch_optional(pool)
+    .await
 }
 
 fn tasks_of(dag: &Value) -> Vec<Value> {
@@ -268,5 +303,45 @@ mod tests {
         );
         assert_eq!(task["class_ref"]["class_name"], json!("PythonOperator"));
         assert_eq!(task["pool"], json!("default_pool"));
+        assert_eq!(task["operator_name"], json!("PythonOperator"));
+        assert_eq!(task["is_mapped"], json!(false));
+    }
+
+    #[test]
+    fn a_mapped_task_reports_its_partial_kwargs() {
+        let serialized = json!({
+            "task_id": "mapped", "task_type": "_PythonDecoratedOperator",
+            "_operator_name": "@task", "_is_mapped": true, "queue": "outer",
+            "partial_kwargs": {
+                "task_id": "ignored", "task_display_name": "Mapped", "owner": "team-a",
+                "retries": 3, "pool": "etl", "pool_slots": 2, "priority_weight": 5,
+                "queue": "celery", "trigger_rule": "all_done", "depends_on_past": true,
+                "wait_for_downstream": true,
+                "retry_delay": {"__type": "timedelta", "__var": 60.0}
+            }
+        });
+        let task = task_json(&serialized, None);
+        for (key, expected) in [
+            ("task_id", json!("mapped")),
+            ("task_display_name", json!("Mapped")),
+            ("operator_name", json!("@task")),
+            ("owner", json!("team-a")),
+            ("retries", json!(3.0)),
+            ("pool", json!("etl")),
+            ("pool_slots", json!(2.0)),
+            ("priority_weight", json!(5.0)),
+            ("queue", json!("celery")),
+            ("trigger_rule", json!("all_done")),
+            ("depends_on_past", json!(true)),
+            ("wait_for_downstream", json!(true)),
+            ("is_mapped", json!(true)),
+        ] {
+            assert_eq!(task[key], expected, "{key}");
+        }
+        assert_eq!(task["retry_delay"]["seconds"], json!(60));
+
+        let bare = task_json(&json!({"task_id": "bare", "_is_mapped": true}), None);
+        assert_eq!(bare["owner"], json!("airflow"));
+        assert_eq!(bare["is_mapped"], json!(true));
     }
 }

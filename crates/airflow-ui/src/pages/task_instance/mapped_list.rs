@@ -1,12 +1,12 @@
-//! RT-19: the aggregate mapped task-instance list.
+//! RT-19: the aggregate mapped task-instance pages.
 //!
-//! Ports the index route of `pages/MappedTaskInstance/{MappedTaskInstance,Header}.tsx` (Apache
+//! Ports `pages/MappedTaskInstance/{MappedTaskInstance,Header,Details}.tsx` (Apache
 //! Airflow 3.4.0): the `DetailsLayout` shell with the aggregate header card (the task's mapped
 //! summary: per-state counts, start, end and duration) and the Task Instances list at `/mapped`
 //! over the shared task-instance table scoped to the task.
 //!
-//! The aggregate `details` tab stays on React: its URL is left unowned, so the tab strip does a
-//! full page load into the reference UI, like any other tab a unit has not ported yet.
+//! The `details` tab shares that shell and reads no task instance: it renders the run summary and
+//! the task definition (`GET /api/v2/dags/{dag_id}/tasks/{task_id}`).
 //!
 //! Named stand-ins:
 //! - the clear action confirms on the live mapped rows instead of porting the reference dialog's
@@ -37,15 +37,21 @@ use crate::detail::model::NavTab;
 use crate::shell::use_shell;
 
 use super::TASK_INSTANCE_CSS;
+use super::details::Row;
 use super::header::task_icon;
 
 fn mapped_base(dag_id: &str, run_id: &str, task_id: &str) -> String {
     format!("/dags/{dag_id}/runs/{run_id}/tasks/{task_id}/mapped")
 }
 
-/// The aggregate mapped list: header, tabs and the shared task-instance table.
+/// The aggregate mapped shell: header, tabs and the task-instance table or the Details tab.
 #[component]
-pub(crate) fn MappedTaskInstancesPage(dag_id: String, run_id: String, task_id: String) -> Element {
+pub(crate) fn MappedTaskInstancesPage(
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    details: bool,
+) -> Element {
     let shell = use_shell();
     let config = use_config()?;
     let instance_name = config
@@ -133,6 +139,8 @@ pub(crate) fn MappedTaskInstancesPage(dag_id: String, run_id: String, task_id: S
         ),
         NavTab::new(shell.t("dag", "tabs.details"), format!("{base}/details")),
     ];
+    let current_path = if details { format!("{base}/details") } else { base.clone() };
+    let child_states = ordered_states(summary.as_ref(), &state_order);
     let title = format!("{task_id} - {instance_name}");
 
     let header = summary.as_ref().map(|summary| {
@@ -142,7 +150,7 @@ pub(crate) fn MappedTaskInstancesPage(dag_id: String, run_id: String, task_id: S
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),
                 task_id: task_id.clone(),
-                state_order: state_order.clone(),
+                child_states: child_states.clone(),
             }
         }
     });
@@ -159,14 +167,126 @@ pub(crate) fn MappedTaskInstancesPage(dag_id: String, run_id: String, task_id: S
                     map_index: "-1".to_string(),
                     is_mapped_route: true,
                     tabs,
-                    current_path: base.clone(),
+                    current_path,
                     plugin_destination: "task_instance".to_string(),
                     header,
-                    crate::pages::runs::TaskInstancesTable {
-                        dag_id: dag_id.clone(),
-                        run_id: run_id.clone(),
-                        task_id: task_id.clone(),
-                        path: base.clone(),
+                    if details {
+                        MappedTaskDetails {
+                            dag_id: dag_id.clone(),
+                            task_id: task_id.clone(),
+                            summary,
+                            child_states,
+                        }
+                    } else {
+                        crate::pages::runs::TaskInstancesTable {
+                            dag_id: dag_id.clone(),
+                            run_id: run_id.clone(),
+                            task_id: task_id.clone(),
+                            path: base.clone(),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `MappedTaskInstance/Details.tsx`: the run summary and the task definition.
+#[component]
+fn MappedTaskDetails(
+    dag_id: String,
+    task_id: String,
+    summary: Option<GridTaskInstanceSummary>,
+    child_states: Vec<(String, i64)>,
+) -> Element {
+    let shell = use_shell();
+    let timezone = shell.timezone();
+    let task_query = use_query(
+        detail::task_key(&dag_id, &task_id),
+        {
+            let dag_id = dag_id.clone();
+            let task_id = task_id.clone();
+            move || {
+                let dag_id = dag_id.clone();
+                let task_id = task_id.clone();
+                async move {
+                    detail::task(dag_id, task_id)
+                        .await
+                        .map_err(QueryError::from_server_fn)
+                }
+            }
+        },
+        QueryOptions::default(),
+    )?;
+    let task = task_query.data.as_ref();
+    let text = |value: Option<String>| value.unwrap_or_default();
+    let number = |value: Option<f64>| value.map(|value| value.to_string()).unwrap_or_default();
+    let state = summary.as_ref().and_then(|summary| summary.state.clone());
+    let start = summary.as_ref().and_then(|summary| summary.min_start_date.clone());
+    let end = summary.as_ref().and_then(|summary| summary.max_end_date.clone());
+    // `getElapsedSeconds` counts an absent end date as still running.
+    let now = shell.data.read().now().to_rfc3339();
+    let duration = elapsed(
+        start.as_deref(),
+        Some(end.as_deref().unwrap_or(&now)),
+        &shell.language(),
+    );
+
+    rsx! {
+        div { class: "ti-details",
+            table { class: "ti-table",
+                tbody {
+                    Row { label: shell.t("common", "overallStatus"),
+                        span { class: "ti-state",
+                            StateBadge { state: state.as_deref().and_then(TaskState::from_api) }
+                            {state.clone().unwrap_or_else(|| shell.t("common", "states.no_status"))}
+                        }
+                    }
+                    for (state, count) in &child_states {
+                        Row { key: "{state}", label: count_label(&shell, state),
+                            {state_count(state, *count)}
+                        }
+                    }
+                    Row { label: shell.t("common", "taskId"), "{task_id}" }
+                    Row { label: shell.t("common", "task.operator"),
+                        {text(task.and_then(|task| task.operator_name.clone()))}
+                    }
+                    Row { label: shell.t("common", "task.triggerRule"),
+                        {text(task.and_then(|task| task.trigger_rule.clone()))}
+                    }
+                    Row { label: shell.t("common", "dagDetails.owner"),
+                        {text(task.and_then(|task| task.owner.clone()))}
+                    }
+                    Row { label: shell.t("common", "task.retries"),
+                        {number(task.and_then(|task| task.retries))}
+                    }
+                    Row { label: shell.t("common", "taskInstance.pool"),
+                        {text(task.and_then(|task| task.pool.clone()))}
+                    }
+                    Row { label: shell.t("common", "taskInstance.poolSlots"),
+                        {number(task.and_then(|task| task.pool_slots))}
+                    }
+                    Row { label: shell.t("common", "taskInstance.queue"),
+                        {text(task.and_then(|task| task.queue.clone()))}
+                    }
+                    Row { label: shell.t("common", "taskInstance.priorityWeight"),
+                        {number(task.and_then(|task| task.priority_weight))}
+                    }
+                    Row { label: shell.t("common", "task.dependsOnPast"),
+                        {text(task.map(|task| task.depends_on_past.to_string()))}
+                    }
+                    Row { label: shell.t("common", "task.waitForDownstream"),
+                        {text(task.map(|task| task.wait_for_downstream.to_string()))}
+                    }
+                    Row { label: shell.t("common", "startDate"),
+                        Time { datetime: start, timezone: timezone.clone() }
+                    }
+                    Row { label: shell.t("common", "endDate"),
+                        Time { datetime: end, timezone: timezone.clone() }
+                    }
+                    Row { label: shell.t("common", "duration"), "{duration}" }
+                    Row { label: shell.t("common", "taskInstance.dagVersion"),
+                        {text(summary.and_then(|summary| summary.dag_version_number).map(|version| version.to_string()))}
                     }
                 }
             }
@@ -181,13 +301,13 @@ fn MappedTaskInstancesHeader(
     dag_id: String,
     run_id: String,
     task_id: String,
-    state_order: Vec<String>,
+    child_states: Vec<(String, i64)>,
 ) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
-    let count = child_states(&summary)
-        .values()
-        .copied()
+    let count = child_states
+        .iter()
+        .map(|(_, count)| count)
         .sum::<i64>()
         .max(0);
     let title = format!(
@@ -202,18 +322,10 @@ fn MappedTaskInstancesHeader(
         .map(|state| shell.t("common", &format!("states.{state}")))
         .unwrap_or_default();
 
-    let mut stats = Vec::new();
-    let states = child_states(&summary);
-    for state in &state_order {
-        if let Some(stat) = states.get(state).map(|count| state_stat(&shell, state, *count)) {
-            stats.push(stat);
-        }
-    }
-    for (state, count) in &states {
-        if !state_order.contains(state) {
-            stats.push(state_stat(&shell, state, *count));
-        }
-    }
+    let mut stats: Vec<Element> = child_states
+        .iter()
+        .map(|(state, count)| stat_cell(count_label(&shell, state), state_count(state, *count)))
+        .collect();
     stats.push(stat_cell(
         shell.t("common", "startDate"),
         rsx! { Time { datetime: summary.min_start_date.clone(), timezone: timezone.clone() } },
@@ -389,8 +501,20 @@ fn MappedClearButton(dag_id: String, run_id: String, task_id: String) -> Element
     }
 }
 
-fn child_states(summary: &GridTaskInstanceSummary) -> BTreeMap<String, i64> {
-    summary.child_states.clone().unwrap_or_default()
+/// The per-state counts in `state_order`; the states it does not name follow.
+fn ordered_states(
+    summary: Option<&GridTaskInstanceSummary>,
+    state_order: &[String],
+) -> Vec<(String, i64)> {
+    let mut states: BTreeMap<String, i64> = summary
+        .and_then(|summary| summary.child_states.clone())
+        .unwrap_or_default();
+    let mut ordered: Vec<(String, i64)> = state_order
+        .iter()
+        .filter_map(|state| states.remove_entry(state))
+        .collect();
+    ordered.extend(states);
+    ordered
 }
 
 fn count_label(shell: &crate::shell::ShellContext, state: &str) -> String {
@@ -402,16 +526,13 @@ fn count_label(shell: &crate::shell::ShellContext, state: &str) -> String {
     )
 }
 
-fn state_stat(shell: &crate::shell::ShellContext, state: &str, count: i64) -> Element {
-    stat_cell(
-        count_label(shell, state),
-        rsx! {
-            div { class: "ti-mapped-count",
-                {state_swatch(state)}
-                "{format_number(count.max(0) as usize)}"
-            }
-        },
-    )
+fn state_count(state: &str, count: i64) -> Element {
+    rsx! {
+        div { class: "ti-mapped-count",
+            {state_swatch(state)}
+            "{format_number(count.max(0) as usize)}"
+        }
+    }
 }
 
 fn state_swatch(state: &str) -> Element {
@@ -477,11 +598,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_aggregate_list_tab_links_the_details_fallback() {
+    fn the_state_counts_keep_the_row_order_and_the_unseen_tail() {
+        let summary: GridTaskInstanceSummary = serde_json::from_value(serde_json::json!({
+            "task_id": "extract", "task_display_name": "extract", "state": "failed",
+            "child_states": {"failed": 1, "running": 4, "success": 2},
+            "min_start_date": null, "max_end_date": null
+        }))
+        .expect("summary");
+        let order = ["success", "failed", "queued"].map(String::from);
         assert_eq!(
-            mapped_base("etl", "run", "extract"),
-            "/dags/etl/runs/run/tasks/extract/mapped"
+            ordered_states(Some(&summary), &order),
+            [("success".into(), 2), ("failed".into(), 1), ("running".into(), 4)]
         );
+        assert!(ordered_states(None, &order).is_empty());
     }
 
     #[test]

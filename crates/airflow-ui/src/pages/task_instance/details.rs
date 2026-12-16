@@ -423,7 +423,7 @@ fn link_target(url: &str) -> &'static str {
 }
 
 #[component]
-fn Row(label: String, children: Element) -> Element {
+pub(super) fn Row(label: String, children: Element) -> Element {
     rsx! {
         tr {
             td { class: "ti-table__label", "{label}" }
