@@ -238,7 +238,7 @@ fn translates_the_chart_labels_with_the_upstream_keys() {
     });
     assert!(html.contains("Letzter Dag Lauf"));
     assert!(html.contains("Zeit in der Warteschlange"));
-    assert!(html.contains("Gesamt: 6m"));
+    assert!(html.contains("Gesamt: 6 Min."));
 
     let html = render(rsx! {
         LoopHistoryChart {
