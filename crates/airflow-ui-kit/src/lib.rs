@@ -38,7 +38,7 @@ pub use components::{
 };
 pub use datetime::{
     DEFAULT_DATETIME_FORMAT, DEFAULT_DATETIME_FORMAT_WITH_TZ, format_datetime, parse_datetime,
-    render_duration, render_exact_duration,
+    relative_time, render_duration, render_exact_duration,
 };
 pub use filters::{
     AdvancedSearchToggle, DateRangeValue, FilterBar, FilterBarLabels, FilterConfig, FilterEntry,

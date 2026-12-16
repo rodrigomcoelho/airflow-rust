@@ -96,7 +96,7 @@ thread_local! {
     static CACHE: RefCell<HashMap<String, Rc<Formatters>>> = RefCell::new(HashMap::new());
 }
 
-fn resolve_locale(language: &str) -> Locale {
+pub(crate) fn resolve_locale(language: &str) -> Locale {
     if let Ok(locale) = language.parse::<Locale>()
         && SUPPORTED_LANGUAGES
             .iter()

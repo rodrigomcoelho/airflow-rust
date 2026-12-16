@@ -30,6 +30,7 @@ mod interpolate;
 mod number;
 mod plugin;
 mod plural;
+mod relative;
 
 pub mod detect;
 pub mod resolver;
@@ -37,6 +38,7 @@ pub mod resolver;
 pub use detect::{Direction, accepted_language, detect_language, direction, normalize_language};
 pub use duration::{DurationPart, DurationUnit, format_duration};
 pub use plugin::{PluginResources, parse_languages_json};
+pub use relative::{RelativeTimeUnit, format_relative_time};
 pub use resolver::{I18n, TranslateArgs, Value};
 
 /// The default and fallback language (`fallbackLng: "en"` upstream).

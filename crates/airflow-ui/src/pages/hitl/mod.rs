@@ -19,12 +19,11 @@
 //!   page-scoped CSS over the kit recipe (FND-05 owns the recipe).
 //! - The info icon renders a native `title` instead of a Chakra tooltip; the copy is identical.
 
-use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
 
 use airflow_ui_api::dto::hitl::{HitlDetail, HitlDetailCollection};
 use airflow_ui_i18n::TranslateArgs;
-use airflow_ui_kit::{Button, ButtonSize, ButtonVariant, Dialog, Palette, Time};
+use airflow_ui_kit::{Button, ButtonSize, ButtonVariant, Dialog, Palette, Time, relative_time};
 
 use crate::data::QueryKey as CacheKey;
 use crate::data::config::use_auto_refresh;
@@ -432,9 +431,10 @@ fn ReviewDetail(
         .unwrap_or_else(|| "-".to_string());
     let task_href = task_instance_href(&ti);
     let created_at = detail.created_at.clone();
+    let language = shell.language();
     let relative = created_at
         .as_deref()
-        .and_then(|value| relative_time(value, shell.data.read().now()));
+        .and_then(|value| relative_time(value, shell.data.read().now(), &language));
     let form_key = format!("{}-{}", ti.id, created_at.clone().unwrap_or_default());
     rsx! {
         div { key: "{form_key}", class: "hitl-review__detail-body",
@@ -494,74 +494,6 @@ fn task_instance_href(ti: &airflow_ui_api::dto::runs::TaskInstanceResponse) -> S
             format!("{path}?region_id={region_id}&region_index={region_index}")
         }
         _ => path,
-    }
-}
-
-/// `getRelativeTime` (`utils/datetimeUtils.ts:248-270`), the same helper the Dag bundles use.
-///
-/// shortcut: English unit words only; FND-03 owns CLDR relative formatting for the other locales.
-/// The modal is parity-gated on `en-US`, like RT-28 and RT-31.
-fn relative_time(value: &str, now: DateTime<Utc>) -> Option<String> {
-    let date = parse_datetime(value)?;
-    let elapsed = (date - now).num_milliseconds() as f64 / 1000.0;
-    let magnitude = elapsed.abs();
-    let units: [(f64, &str); 7] = [
-        (31_557_600.0, "year"),
-        (2_629_800.0, "month"),
-        (604_800.0, "week"),
-        (86_400.0, "day"),
-        (3_600.0, "hour"),
-        (60.0, "minute"),
-        (1.0, "second"),
-    ];
-    let index = units
-        .iter()
-        .position(|(seconds, _)| magnitude >= *seconds)
-        .unwrap_or(units.len() - 1);
-    let candidate = units[index];
-    let rounded = (elapsed / candidate.0).round() as i64;
-    let (seconds, unit) = match index.checked_sub(1).map(|larger| units[larger]) {
-        Some(larger) if (rounded as f64).abs() * candidate.0 >= larger.0 => larger,
-        _ => candidate,
-    };
-    format_relative((elapsed / seconds).round() as i64, unit)
-}
-
-fn parse_datetime(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|date| date.with_timezone(&Utc))
-}
-
-/// `Intl.RelativeTimeFormat("en-US", {numeric: "auto"})`.
-fn format_relative(value: i64, unit: &str) -> Option<String> {
-    if value == 0 && unit == "second" {
-        return Some("now".to_string());
-    }
-    let auto = match (value, unit) {
-        (1, "day") => Some("tomorrow"),
-        (-1, "day") => Some("yesterday"),
-        (1, "week") => Some("next week"),
-        (-1, "week") => Some("last week"),
-        (1, "month") => Some("next month"),
-        (-1, "month") => Some("last month"),
-        (1, "year") => Some("next year"),
-        (-1, "year") => Some("last year"),
-        _ => None,
-    };
-    if let Some(text) = auto {
-        return Some(text.to_string());
-    }
-    let plural = if value.abs() == 1 {
-        unit.to_string()
-    } else {
-        format!("{unit}s")
-    };
-    let number = value.abs();
-    if value < 0 {
-        Some(format!("{number} {plural} ago"))
-    } else {
-        Some(format!("in {number} {plural}"))
     }
 }
 
@@ -724,16 +656,16 @@ mod tests {
 
     #[test]
     fn the_relative_time_matches_the_fixture_clock() {
-        let now = parse_datetime("2026-01-15T12:00:00Z").unwrap();
+        let now = airflow_ui_kit::parse_datetime("2026-01-15T12:00:00Z").unwrap();
         assert_eq!(
-            relative_time("2026-01-15T11:56:20Z", now).as_deref(),
+            relative_time("2026-01-15T11:56:20Z", now, "en-US").as_deref(),
             Some("4 minutes ago")
         );
         assert_eq!(
-            relative_time("2026-01-15T10:00:00Z", now).as_deref(),
+            relative_time("2026-01-15T10:00:00Z", now, "en-US").as_deref(),
             Some("2 hours ago")
         );
-        assert_eq!(relative_time("not a date", now), None);
+        assert_eq!(relative_time("not a date", now, "en-US"), None);
     }
 
     #[test]
