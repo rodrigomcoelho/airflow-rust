@@ -76,6 +76,12 @@
   background: var(--chakra-colors-bg);
 }
 
+/* `NeedsReviewIndicator` uses a plain Chakra Button, which has no vertical padding; drop the UA
+ * button default. */
+.run-header-card__actions .airflow-button--plain {
+  padding-block: 0;
+}
+
 .run-header-card .runs-row-action:hover {
   background: var(--chakra-colors-bg-subtle);
 }

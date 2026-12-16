@@ -222,16 +222,24 @@ pub(crate) fn RunPage(
         }
     };
     let navigator = use_navigator();
+    let mut review_open = use_signal(|| open_review);
+    use_effect(use_reactive((&open_review,), move |(open_review,)| {
+        review_open.set(open_review);
+    }));
     let close_review = {
         let dag_id = dag_id.clone();
         let run_id = run_id.clone();
         EventHandler::new(move |_| {
-            navigator.replace(format!("/dags/{dag_id}/runs/{run_id}"));
+            review_open.set(false);
+            if open_review {
+                navigator.replace(format!("/dags/{dag_id}/runs/{run_id}"));
+            }
         })
     };
+    let open_review_from_header = EventHandler::new(move |_| review_open.set(true));
     let header = run.as_ref().map(|run| {
         rsx! {
-            RunHeader { run: run.clone() }
+            RunHeader { run: run.clone(), on_review: open_review_from_header }
         }
     });
 
@@ -304,7 +312,7 @@ pub(crate) fn RunPage(
                 }
             }
         }
-        if open_review {
+        if review_open() {
             HitlReviewModal {
                 dag_id: dag_id.clone(),
                 run_id: Some(run_id.clone()),
