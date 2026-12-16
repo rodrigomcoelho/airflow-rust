@@ -561,7 +561,10 @@ a.detail-crumb__naming:hover,
   padding: 0 var(--chakra-spacing-2) var(--chakra-spacing-3);
 }
 
-/* NavTabs.tsx: 40 px rows, brand underline, bold current. */
+/* NavTabs.tsx: the strip is a `Flex` that keeps the tabs on one row; each tab is a flex item
+ * around a Chakra `Center` (`.detail-tab__box`) whose `min-width: 0` lets it shrink and wrap
+ * its label inside the 40 px row when translated labels are longer, so the strip stays inside
+ * the panel width. */
 .detail-tabs {
   display: flex;
   align-items: center;
@@ -575,11 +578,12 @@ a.detail-crumb__naming:hover,
   text-decoration: none;
 }
 
-.detail-tab__inner {
+.detail-tab__box {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: var(--chakra-spacing-1);
+  min-width: 0;
   height: 40px;
   margin-bottom: -2px;
   padding-inline: var(--chakra-spacing-4);
@@ -590,14 +594,14 @@ a.detail-crumb__naming:hover,
   transition: all 0.2s ease;
 }
 
-.detail-tab:hover .detail-tab__inner { color: var(--chakra-colors-brand-solid); }
-.detail-tab--active .detail-tab__inner {
+.detail-tab:hover .detail-tab__box { color: var(--chakra-colors-brand-solid); }
+.detail-tab--active .detail-tab__box {
   border-bottom-color: var(--chakra-colors-brand-solid);
   color: var(--chakra-colors-fg);
   font-weight: var(--chakra-font-weights-bold);
 }
-.detail-tab--active:hover .detail-tab__inner { color: var(--chakra-colors-fg); }
-.detail-tab__icon { width: 16px; height: 16px; object-fit: contain; }
+.detail-tab--active:hover .detail-tab__box { color: var(--chakra-colors-fg); }
+.detail-tab__icon { flex-shrink: 0; width: 16px; height: 16px; object-fit: contain; }
 
 @media (max-width: 600px) {
   .detail-tab__icon + .detail-tab__label { display: none; }

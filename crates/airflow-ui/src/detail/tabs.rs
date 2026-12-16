@@ -32,7 +32,7 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
                             href: tab.href.clone(),
                             title: label.clone(),
                             "aria-current": if active { "page" },
-                            span { class: "detail-tab__inner",
+                            span { class: "detail-tab__box",
                                 if let Some(icon) = icon {
                                     img {
                                         class: "detail-tab__icon",

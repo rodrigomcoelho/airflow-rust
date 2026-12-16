@@ -6,8 +6,8 @@
 //!
 //! The same `taskInstanceRoutes` mount under `/mapped/:map_index` in the reference, so every tab
 //! is shared: the mapped arms below render the same components with the map index passed through
-//! (RT-19). The plugin tab is shared too; a mapped page builds its plugin tab strip from its own
-//! base because the shared shell's plugin prefix has no map level.
+//! (RT-19). The plugin tab is shared too; the shell builds it under the mapped base prefix and
+//! keeps the mapped page's full task-instance record in its `applies_to` context.
 //!
 //! RT-14 adds the Logs tab: the index route renders it (the reference default tab), and the
 //! explicit `/logs` shape is owned too so a user whose default tab is another one can still reach
@@ -21,8 +21,7 @@
 //! - the required actions tab's visibility and count come from the task-level HITL read; a
 //!   per-index read needs the server-fn contract;
 //! - a plugin tab owns one `plugin/:page` level so `:map_index` keeps its numeric-only ownership
-//!   rule; a nested plugin path stays on React, and a mapped page's `applies_to` context carries
-//!   only the task instance;
+//!   rule; a nested plugin path stays on React;
 //! - the log display toggles are not persisted in `localStorage` yet (FND-19 owns the write side);
 //! - loop iterations, team and plugin actions are not surfaced (no native capability yet).
 
@@ -40,7 +39,6 @@ mod xcom;
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
-use airflow_ui_api::dto::runs::TaskInstanceResponse;
 use airflow_ui_i18n::TranslateArgs;
 
 use crate::Route;
@@ -53,10 +51,8 @@ use crate::detail::model::NavTab;
 use crate::pages::asset::ASSET_CSS;
 use crate::pages::required_actions::REQUIRED_ACTIONS_CSS;
 use crate::plugins::applies_to::AppliesToContext;
-use crate::plugins::catalog::PluginCatalog;
 use crate::plugins::props::PluginParams;
-use crate::plugins::tabs::plugin_tabs;
-use crate::shell::{ColorMode, use_shell};
+use crate::shell::use_shell;
 
 use asset_events::TaskInstanceAssetEventsTab;
 use details::TaskInstanceDetailsTab;
@@ -622,18 +618,11 @@ fn TaskInstancePage(
         .unwrap_or(0);
 
     let title = format!("{task_id} - {instance_name}");
-    let mut tabs = task_instance_tabs(&shell, &dag_id, &run_id, &task_id, map_index, mapped_count);
-    if mapped {
-        tabs.extend(mapped_plugin_tabs(
-            &shell,
-            &dag_id,
-            &run_id,
-            &task_id,
-            map_index,
-            task_instance.as_ref(),
-        ));
-    }
-    let tabs = visible_tabs(&shell, tabs, hitl_query.data.as_ref());
+    let tabs = visible_tabs(
+        &shell,
+        task_instance_tabs(&shell, &dag_id, &run_id, &task_id, map_index, mapped_count),
+        hitl_query.data.as_ref(),
+    );
     let current_path = match (tab, plugin_page.as_deref()) {
         (TaskInstanceTab::Plugin, Some(page)) => plugin_path(
             &dag_id,
@@ -764,6 +753,19 @@ fn TaskInstancePage(
         | (TaskInstanceTab::RenderedTemplates, None)
         | (TaskInstanceTab::RequiredActions, None) => rsx! {},
     };
+    // The mapped route has no `plugin_prefix` shape; pass its base so the shell keeps the map
+    // level. Its full task-instance record stays the one the page header already fetched.
+    let plugin_base = mapped.then(|| task_instance_path(&dag_id, &run_id, &task_id, map_index));
+    let plugin_context = if mapped {
+        AppliesToContext {
+            task_instance: task_instance
+                .as_ref()
+                .and_then(|instance| serde_json::to_value(instance).ok()),
+            ..AppliesToContext::default()
+        }
+    } else {
+        AppliesToContext::default()
+    };
 
     rsx! {
         Title { "{title}" }
@@ -778,11 +780,9 @@ fn TaskInstancePage(
                 is_mapped_route: mapped,
                 tabs,
                 current_path,
-                plugin_destination: if mapped {
-                    String::new()
-                } else {
-                    "task_instance".to_string()
-                },
+                plugin_destination: "task_instance".to_string(),
+                plugin_base,
+                plugin_context,
                 header,
                 {content}
             }
@@ -848,45 +848,6 @@ fn task_instance_tabs(
         );
     }
     tabs
-}
-
-/// The plugin tabs of a mapped task instance, appended after the standard tabs like
-/// `TaskInstance.tsx:106` does.
-///
-/// `DetailsLayout` appends plugin tabs from `plugin_prefix(dag, run, task)` (`detail/mod.rs`),
-/// which has no map level; a mapped page builds the same anchors here from its own base so a tab
-/// stays on `/mapped/:map_index/plugin/...`. The shell's destination is empty only on mapped pages.
-///
-/// shortcut: the `applies_to` context carries only the task instance, so a criterion rooted at the
-/// Dag, run or task is skipped (shown) until the shared shell learns the map level.
-fn mapped_plugin_tabs(
-    shell: &crate::shell::ShellContext,
-    dag_id: &str,
-    run_id: &str,
-    task_id: &str,
-    map_index: i64,
-    task_instance: Option<&TaskInstanceResponse>,
-) -> Vec<NavTab> {
-    let plugins = try_consume_context::<PluginCatalog>()
-        .map(|catalog| catalog.plugins())
-        .unwrap_or_default();
-    let context = AppliesToContext {
-        task_instance: task_instance.and_then(|instance| serde_json::to_value(instance).ok()),
-        ..AppliesToContext::default()
-    };
-    let dark = shell.color_mode() == ColorMode::Dark;
-    let base = task_instance_path(dag_id, run_id, task_id, map_index);
-    plugin_tabs(&plugins, "task_instance", &context, dark)
-        .into_iter()
-        .map(|tab| {
-            let icon = if dark {
-                tab.icon_dark_mode.clone().or_else(|| tab.icon.clone())
-            } else {
-                tab.icon.clone()
-            };
-            NavTab::new(tab.name.clone(), tab.href(&base, "/")).with_icon(icon)
-        })
-        .collect()
 }
 
 /// `useRequiredActionTabs`: the Required Actions tab only exists when the instance has a HITL
@@ -1197,5 +1158,119 @@ mod server_tests {
         ] {
             assert!(crate::server::is_server_fn(&Method::GET, path), "{path}");
         }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod plugin_context_tests {
+    use super::*;
+    use crate::data::QueryClient;
+    use crate::data::detail::DagDetails;
+    use crate::plugins::catalog::PluginCatalog;
+    use crate::plugins::types::{AppliesTo, ExternalView, ExternalViewDestination, PluginResponse};
+    use crate::shell::{Bootstrap, model::ShellData};
+    use dioxus::server::axum;
+    use dioxus::server::axum::body::Body;
+    use dioxus::server::axum::http::{Request, StatusCode};
+    use dioxus::server::{DioxusRouterExt, ServeConfig};
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    const DAG_ID: &str = "ui_parity_mapped";
+    const RUN_ID: &str = "scheduled__2026-01-15T07:00:00+00:00";
+    const TASK_ID: &str = "mapped_task";
+    const MAP_INDEX: i64 = 1;
+    const TAB_ROUTE: &str = "fixture-task-instance-tab";
+
+    fn dag(tags: &[&str]) -> DagDetails {
+        let mut extra = serde_json::Map::new();
+        extra.insert(
+            "tags".into(),
+            json!(tags
+                .iter()
+                .map(|name| json!({"name": name}))
+                .collect::<Vec<_>>()),
+        );
+        DagDetails {
+            dag_id: DAG_ID.into(),
+            dag_display_name: "Mapped".into(),
+            is_paused: false,
+            scheduling_state: "paused".into(),
+            is_stale: false,
+            timetable_summary: None,
+            timetable_partitioned: false,
+            allowed_run_types: None,
+            is_backfillable: true,
+            start_date: None,
+            end_date: None,
+            params: json!({}),
+            extra,
+        }
+    }
+
+    fn plugin() -> Vec<PluginResponse> {
+        let mut applies_to = AppliesTo::new();
+        applies_to.insert("dag.tags.name".into(), vec!["fixture".into()]);
+        vec![PluginResponse {
+            name: "fixture".into(),
+            external_views: vec![ExternalView {
+                name: "Fixture Task Instance Tab".into(),
+                url_route: Some(TAB_ROUTE.into()),
+                href: "/plugin-fixture/embed".into(),
+                destination: Some(ExternalViewDestination::TaskInstance),
+                applies_to: Some(applies_to),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]
+    }
+
+    #[component]
+    fn MappedProbe(dag: DagDetails, plugins: Vec<PluginResponse>) -> Element {
+        let client = use_context_provider(QueryClient::new);
+        let _ = crate::shell::provide_shell_with(Bootstrap::default(), ShellData::default());
+        let catalog = use_signal(|| plugins);
+        use_context_provider(|| PluginCatalog(catalog));
+        client.seed(&crate::data::detail::dag_details_key(&dag.dag_id), dag);
+        rsx! {
+            Router::<Route> {}
+        }
+    }
+
+    async fn render_mapped(tags: &[&str]) -> String {
+        let dag = dag(tags);
+        let plugins = plugin();
+        let app = move || {
+            rsx! {
+                MappedProbe { dag: dag.clone(), plugins: plugins.clone() }
+            }
+        };
+        let path = format!(
+            "/dags/{DAG_ID}/runs/{RUN_ID}/tasks/{TASK_ID}/mapped/{MAP_INDEX}/plugin/no-such-plugin"
+        );
+        let response = axum::Router::new()
+            .serve_api_application(ServeConfig::new(), app)
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .expect("render");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 2 << 20)
+            .await
+            .expect("body");
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The mapped page keeps its `/mapped/:index` tab base and evaluates a `dag.tags.name`
+    /// criterion against the Dag record the shell already fetches.
+    #[tokio::test]
+    async fn the_dag_tag_criterion_gates_the_mapped_plugin_tab() {
+        let href = format!(
+            r#"href="/dags/{DAG_ID}/runs/{RUN_ID}/tasks/{TASK_ID}/mapped/{MAP_INDEX}/plugin/{TAB_ROUTE}""#
+        );
+        let other = render_mapped(&["sales"]).await;
+        assert!(other.contains(r#"data-testid="details-panel""#), "{other}");
+        assert!(!other.contains(&href), "{other}");
+        let matching = render_mapped(&["fixture"]).await;
+        assert!(matching.contains(&href), "{matching}");
     }
 }
