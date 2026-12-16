@@ -91,7 +91,7 @@ fn layouts_match_elkjs_0_12_1() {
             &LayoutOptions {
                 direction: fixture.options.direction,
                 open_group_ids: fixture.options.open_group_ids,
-                dag_version: None,
+                ..LayoutOptions::default()
             },
         )
         .unwrap();

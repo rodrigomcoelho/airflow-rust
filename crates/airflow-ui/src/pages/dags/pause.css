@@ -1,0 +1,67 @@
+/* TogglePause — Chakra `sm` switch (32x16 track, 12 px thumb) with Airflow's
+ * `switch` recipe override (`shadowColor: gray.400/500`, `bg.emphasized` track). */
+.dags-switch-root {
+  position: relative;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.dags-switch-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.dags-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 32px;
+  height: 16px;
+  padding: 2px;
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-bg-emphasized);
+  box-shadow: inset 0 0 0 1px var(--chakra-colors-fg-subtle);
+  transition: background-color var(--chakra-durations-moderate) ease;
+}
+
+.dags-switch--checked {
+  justify-content: flex-end;
+  background: var(--chakra-colors-gray-solid);
+}
+
+.dags-switch-input:focus-visible + .dags-switch {
+  outline: 2px solid var(--chakra-colors-brand-focus-ring);
+  outline-offset: 2px;
+}
+
+.dags-switch-input:disabled + .dags-switch {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dags-switch-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-white);
+  box-shadow: var(--chakra-shadows-xs);
+  color: var(--chakra-colors-fg);
+}
+
+.dags-switch-thumb .airflow-icon {
+  width: 10px;
+  height: 10px;
+}

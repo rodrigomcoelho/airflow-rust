@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import DAG
+from airflow.sdk import DAG, Asset
 
 with DAG(
     dag_id="ui_parity_healthy",
@@ -27,7 +27,13 @@ with DAG(
     extract = EmptyOperator(task_id="extract")
     transform_a = EmptyOperator(task_id="transform_a")
     transform_b = EmptyOperator(task_id="transform_b")
-    load = EmptyOperator(task_id="load")
+    load = EmptyOperator(
+        task_id="load",
+        outlets=[
+            Asset(name="ui_parity_raw_orders", uri="s3://ui-parity/raw/orders"),
+            Asset(name="ui_parity_curated_orders", uri="s3://ui-parity/curated/orders"),
+        ],
+    )
     report = EmptyOperator(task_id="report")
 
     extract >> [transform_a, transform_b] >> load >> report

@@ -13,6 +13,7 @@ use airflow_ui_kit::{
 use chrono::{NaiveDateTime, Utc};
 use dioxus::prelude::*;
 
+use crate::data::detail::DAG_DETAILS;
 use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, MutationState, use_mutation};
 use crate::data::operations::{DAG_LIST, DAG_RECENT_TASK_STATE_COUNTS, DAG_RUN_STATE_COUNTS};
@@ -20,7 +21,12 @@ use crate::shell::use_shell;
 
 use super::fns;
 
-const INVALIDATE: [&str; 3] = [DAG_LIST, DAG_RUN_STATE_COUNTS, DAG_RECENT_TASK_STATE_COUNTS];
+const INVALIDATE: [&str; 4] = [
+    DAG_LIST,
+    DAG_RUN_STATE_COUNTS,
+    DAG_RECENT_TASK_STATE_COUNTS,
+    DAG_DETAILS,
+];
 
 /// The page's toast queue. The shell does not own one yet (FND-05 leaves it to the page).
 #[derive(Clone, Copy)]
@@ -143,7 +149,66 @@ pub(crate) fn NeedsReviewBadge(count: usize) -> Element {
     }
 }
 
+/// The styles of [`PauseSwitch`].
+pub(crate) const PAUSE_CSS: &str = include_str!("pause.css");
+
+/// The switch of `components/TogglePause.tsx`, without its dialogs.
+#[component]
+pub(crate) fn PauseSwitch(
+    display_name: String,
+    scheduling_state: String,
+    disabled: bool,
+    on_toggle: EventHandler<()>,
+) -> Element {
+    let shell = use_shell();
+    let is_active = scheduling_state == "active";
+    let label = if scheduling_state == "draining" {
+        shell.t_args(
+            "dags",
+            "draining.tooltip",
+            &TranslateArgs::new().var("dagDisplayName", &display_name),
+        )
+    } else {
+        format!(
+            "{} {display_name}",
+            shell.t(
+                "common",
+                if scheduling_state == "paused" {
+                    "unpause"
+                } else {
+                    "pause"
+                }
+            )
+        )
+    };
+    rsx! {
+        label {
+            class: "dags-switch-root",
+            "data-testid": "toggle-pause",
+            title: label.clone(),
+            aria_label: label,
+            input {
+                r#type: "checkbox",
+                class: "dags-switch-input",
+                checked: is_active,
+                disabled,
+                onchange: move |_| on_toggle.call(()),
+            }
+            span {
+                class: if is_active { "dags-switch dags-switch--checked" } else { "dags-switch" },
+                span { class: "dags-switch-thumb",
+                    if scheduling_state == "draining" { {hourglass_icon(10)} }
+                }
+            }
+        }
+    }
+}
+
 /// The TogglePause behavior from `components/TogglePause.tsx`.
+///
+/// `requested` replaces the switch: the page draws its own [`PauseSwitch`] and sets the signal to
+/// the Dag id. The asset graph needs that, because a dialog inside its scaled nodes would be
+/// scaled and clipped too.
 #[component]
 pub(crate) fn PauseToggle(
     dag_id: String,
@@ -151,6 +216,7 @@ pub(crate) fn PauseToggle(
     scheduling_state: String,
     has_unfinished_runs: Option<bool>,
     confirm: bool,
+    #[props(default)] requested: Option<Signal<Option<String>>>,
 ) -> Element {
     let shell = use_shell();
     let toaster = use_context_or_default();
@@ -158,6 +224,8 @@ pub(crate) fn PauseToggle(
     let choice_open = use_signal(|| false);
     let mut pending_state = use_signal(|| "paused".to_string());
     let id = dag_id.clone();
+    let request_id = dag_id;
+    let switch_state = scheduling_state.clone();
     let toggle = use_mutation(
         move |next_state: String| {
             let dag_id = id.clone();
@@ -204,59 +272,38 @@ pub(crate) fn PauseToggle(
             apply(&next_state);
         }
     });
-    let is_active = scheduling_state == "active";
-    let label = if scheduling_state == "draining" {
-        shell.t_args(
-            "dags",
-            "draining.tooltip",
-            &TranslateArgs::new().var("dagDisplayName", &display_name),
-        )
-    } else {
-        format!(
-            "{} {display_name}",
-            shell.t(
-                "common",
-                if scheduling_state == "paused" {
-                    "unpause"
-                } else {
-                    "pause"
-                }
-            )
-        )
-    };
+    let mut choice = choice_open;
+    let on_toggle = use_callback(move |_: ()| {
+        if scheduling_state == "draining" {
+            apply("active");
+        } else if scheduling_state == "paused" {
+            request.call("active".to_string());
+        } else if has_unfinished_runs == Some(false) {
+            request.call("paused".to_string());
+        } else {
+            choice.set(true);
+        }
+    });
+    use_effect(move || {
+        if let Some(mut requested) = requested
+            && requested().as_deref() == Some(request_id.as_str())
+        {
+            requested.set(None);
+            on_toggle.call(());
+        }
+    });
     let pending = matches!(toggle.state(), MutationState::Pending);
     rsx! {
         {
             let mut confirm_open = confirm_open;
             let mut choice_open = choice_open;
             rsx! {
-                label {
-                    class: "dags-switch-root",
-                    "data-testid": "toggle-pause",
-                    title: label.clone(),
-                    aria_label: label,
-                    input {
-                        r#type: "checkbox",
-                        class: "dags-switch-input",
-                        checked: is_active,
+                if requested.is_none() {
+                    PauseSwitch {
+                        display_name: display_name.clone(),
+                        scheduling_state: switch_state,
                         disabled: pending,
-                        onchange: move |_| {
-                            if scheduling_state == "draining" {
-                                apply("active");
-                            } else if scheduling_state == "paused" {
-                                request.call("active".to_string());
-                            } else if has_unfinished_runs == Some(false) {
-                                request.call("paused".to_string());
-                            } else {
-                                choice_open.set(true);
-                            }
-                        },
-                    }
-                    span {
-                        class: if is_active { "dags-switch dags-switch--checked" } else { "dags-switch" },
-                        span { class: "dags-switch-thumb",
-                            if scheduling_state == "draining" { {hourglass_icon(10)} }
-                        }
+                        on_toggle: move |_| on_toggle.call(()),
                     }
                 }
                 ConfirmationModal {

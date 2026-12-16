@@ -42,7 +42,7 @@ impl Direction {
 }
 
 /// Layout inputs that affect the result and therefore the cache key.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutOptions {
     /// Layout direction.
     pub direction: Direction,
@@ -50,6 +50,9 @@ pub struct LayoutOptions {
     pub open_group_ids: Vec<String>,
     /// DAG version number; changes invalidate a cached layout.
     pub dag_version: Option<i64>,
+    /// Label widths measured by the browser (`elkGraphUtils.ts:75-83`); a label that is missing
+    /// here uses the fallback width, so a server layout passes an empty map.
+    pub text_widths: BTreeMap<String, f64>,
 }
 
 /// A point in graph coordinates.
@@ -198,6 +201,20 @@ impl GraphLayout {
             self.width + 2.0 * pad_x,
             self.height + 2.0 * pad_y,
         )
+    }
+
+    /// The box around every node as `(x, y, width, height)`; `None` for an empty graph.
+    ///
+    /// React Flow measures nodes with `offsetWidth`/`offsetHeight`, so the sizes are whole pixels.
+    pub fn node_bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        self.nodes
+            .iter()
+            .map(|node| {
+                let (x, y) = (node.x, node.y);
+                (x, y, x + node.width.round(), y + node.height.round())
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+            .map(|(left, top, right, bottom)| (left, top, right - left, bottom - top))
     }
 
     /// Node lookup by id.

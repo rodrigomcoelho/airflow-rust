@@ -19,6 +19,7 @@ struct LayoutKey {
     open_groups: Vec<String>,
     direction: Direction,
     dag_version: Option<i64>,
+    text_widths: Vec<(String, u64)>,
 }
 
 /// A bounded in-process cache of ELK layouts.
@@ -51,6 +52,11 @@ impl LayoutCache {
             open_groups: normalized_groups(&options.open_group_ids),
             direction: options.direction,
             dag_version: options.dag_version,
+            text_widths: options
+                .text_widths
+                .iter()
+                .map(|(text, width)| (text.clone(), width.to_bits()))
+                .collect(),
         };
 
         if let Some(layout) = self
@@ -204,6 +210,15 @@ mod tests {
         assert!(!Arc::ptr_eq(
             &cache.get_or_compute(&graph, &base).unwrap(),
             &cache.get_or_compute(&graph, &changed_version).unwrap()
+        ));
+
+        let changed_widths = LayoutOptions {
+            text_widths: [("a".to_string(), 300.0)].into(),
+            ..LayoutOptions::default()
+        };
+        assert!(!Arc::ptr_eq(
+            &cache.get_or_compute(&graph, &base).unwrap(),
+            &cache.get_or_compute(&graph, &changed_widths).unwrap()
         ));
 
         let changed_groups = LayoutOptions {

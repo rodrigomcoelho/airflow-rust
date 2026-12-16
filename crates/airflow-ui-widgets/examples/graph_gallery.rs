@@ -75,6 +75,7 @@ fn layout() -> GraphLayout {
             direction: Direction::Right,
             open_group_ids: vec!["transform".to_string()],
             dag_version: Some(3),
+            ..LayoutOptions::default()
         },
     )
     .expect("the fixture graph lays out")
