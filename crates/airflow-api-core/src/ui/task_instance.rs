@@ -624,15 +624,18 @@ pub async fn task_state_store_clear(
         .map_err(|error| ApiError::Internal(error.to_string()))
 }
 
-/// `GET …/{map_index}/hitlDetails/tries/{try_number}`.
+/// `GET …/{map_index}/hitlDetails/tries/{try_number}`; `query` carries the region coordinates.
 pub async fn task_instance_hitl_try(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
     map_index: i32,
     try_number: i32,
+    query: &str,
 ) -> Result<String, ApiError> {
-    match airflow_dags::hitl::one_try(dag_id, run_id, task_id, map_index, try_number)
+    let address =
+        airflow_dags::hitl::address(map_index, query).map_err(super::hitl::param_error)?;
+    match airflow_dags::hitl::one_try(dag_id, run_id, task_id, address, try_number)
         .await
         .map_err(ApiError::Internal)?
     {

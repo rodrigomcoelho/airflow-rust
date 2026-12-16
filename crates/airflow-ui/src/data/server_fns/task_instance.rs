@@ -148,11 +148,12 @@ pub fn dependencies_key(dag_id: &str, run_id: &str, task_id: &str, map_index: i6
         .param("map_index", map_index)
 }
 
-pub fn hitl_key(dag_id: &str, run_id: &str, task_id: &str) -> QueryKey {
+pub fn hitl_key(dag_id: &str, run_id: &str, task_id: &str, query: &str) -> QueryKey {
     QueryKey::new(TASK_INSTANCE_HITL)
         .param("dag_id", dag_id)
         .param("dag_run_id", run_id)
         .param("task_id", task_id)
+        .param("query", query)
 }
 
 pub fn links_key(
@@ -315,21 +316,23 @@ pub async fn task_instance_dependencies(
     }
 }
 
-/// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails?task_id=…`.
-#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl")]
+/// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails?task_id=…`; `query` adds the exact coordinate.
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl?query")]
 pub async fn task_instance_hitl(
     dag_id: String,
     run_id: String,
     task_id: String,
+    query: String,
 ) -> Result<TaskHitl, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::data::{auth, server_fns};
 
         auth::require("can_read", "DAGs").await?;
-        let body = airflow_api_core::ui::detail::task_instance_hitl(&dag_id, &run_id, &task_id)
-            .await
-            .map_err(server_fns::api_error)?;
+        let body =
+            airflow_api_core::ui::detail::task_instance_hitl(&dag_id, &run_id, &task_id, &query)
+                .await
+                .map_err(server_fns::api_error)?;
 
         #[derive(Deserialize)]
         struct Collection {
@@ -662,6 +665,7 @@ pub fn hitl_try_key(
     task_id: &str,
     map_index: i32,
     try_number: i32,
+    query: &str,
 ) -> QueryKey {
     QueryKey::new(TASK_INSTANCE_HITL_TRY)
         .param("dag_id", dag_id)
@@ -669,6 +673,7 @@ pub fn hitl_try_key(
         .param("task_id", task_id)
         .param("map_index", map_index)
         .param("try_number", try_number)
+        .param("query", query)
 }
 
 pub fn asset_events_key(dag_id: &str, run_id: &str, task_id: &str, query: &str) -> QueryKey {
@@ -963,14 +968,15 @@ pub async fn delete_task_instance_state_store(
     }
 }
 
-/// `GET …/{map_index}/hitlDetails/tries/{try_number}`.
-#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl_try?map_index&try_number")]
+/// `GET …/{map_index}/hitlDetails/tries/{try_number}`; `query` carries the region coordinates.
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl_try?map_index&try_number&query")]
 pub async fn task_instance_hitl_try(
     dag_id: String,
     run_id: String,
     task_id: String,
     map_index: i32,
     try_number: i32,
+    query: String,
 ) -> Result<TaskHitlTry, ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -979,7 +985,7 @@ pub async fn task_instance_hitl_try(
         auth::require("can_read", "DAGs").await?;
         auth::require("can_read", "HITL Detail").await?;
         let body = airflow_api_core::ui::task_instance::task_instance_hitl_try(
-            &dag_id, &run_id, &task_id, map_index, try_number,
+            &dag_id, &run_id, &task_id, map_index, try_number, &query,
         )
         .await
         .map_err(server_fns::api_error)?;
