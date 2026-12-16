@@ -6,23 +6,27 @@
 //! and the clear/mark/delete actions, with the run note under the card.
 //!
 //! Named stand-ins:
-//! - The needs-review chip and plugin actions render nothing without HITL rows or plugins; their
-//!   data units own the buttons.
+//! - Plugin actions render nothing without plugins; the plugin host owns the button list.
 //! - The deadline-status stat only appears when the Dag has deadline alerts; the fixture stack has
 //!   none, and the deadlines unit owns the alert read.
 //! - The note editor is a plain textarea dialog instead of the markdown modal.
 
+use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
 use serde_json::Value;
 
 use airflow_ui_api::dto::runs::{DagRunPatchRequest, DagRunResponse};
-use airflow_ui_kit::DialogSize;
-use airflow_ui_kit::{Dialog, RunTypeIcon, StateBadge, TaskState, Time, render_duration};
+use airflow_ui_i18n::TranslateArgs;
+use airflow_ui_kit::{
+    BadgeSize, Button, ButtonSize, ButtonVariant, Dialog, DialogSize, RunTypeIcon, StateBadge,
+    TaskState, Time, render_duration,
+};
 
 use crate::data::error::QueryError;
-use crate::data::hooks::{MutationOptions, use_mutation};
+use crate::data::hooks::{MutationOptions, QueryOptions, use_mutation, use_query};
 use crate::data::runs_server as server;
 use crate::data::server_fns::run as run_api;
+use crate::pages::hitl::{pending_review_interval, pending_review_key};
 use crate::pages::runs::{
     ClearDagRunButton, DAG_RUN_LIST, DeleteDagRunButton, MarkDagRunButton, TASK_INSTANCE_LIST,
     dag_versions_cell,
@@ -31,9 +35,13 @@ use crate::shell::use_shell;
 
 /// The header card plus the note preview, rendered above the tab strip.
 #[component]
-pub(crate) fn RunHeader(run: DagRunResponse) -> Element {
+pub(crate) fn RunHeader(
+    run: DagRunResponse,
+    #[props(default)] on_review: Option<EventHandler<()>>,
+) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
+    let language = shell.language();
     let state = run.state.as_deref().and_then(TaskState::from_api);
     let state_label = run
         .state
@@ -42,7 +50,40 @@ pub(crate) fn RunHeader(run: DagRunResponse) -> Element {
         .unwrap_or_else(|| shell.t("common", "states.none"));
     let run_type = shell.t("common", &format!("runTypes.{}", run.run_type));
     let parsed_type = airflow_ui_kit::RunType::from_api(&run.run_type);
-    let duration = format_elapsed(&run, &shell.language());
+    let duration = format_elapsed(&run, shell.data.read().now(), &language);
+    let (pending_key, pending_query) = pending_review_key(&run.dag_id, &run.dag_run_id);
+    let interval = pending_review_interval()?;
+    let pending = use_query(
+        pending_key,
+        {
+            let dag_id = run.dag_id.clone();
+            let run_id = run.dag_run_id.clone();
+            move || {
+                let dag_id = dag_id.clone();
+                let run_id = run_id.clone();
+                let query = pending_query.clone();
+                async move {
+                    crate::data::server_fns::required_actions_scoped(dag_id, run_id, Some(query))
+                        .await
+                        .map_err(QueryError::from_server_fn)
+                }
+            }
+        },
+        QueryOptions {
+            refetch_interval: interval,
+            ..QueryOptions::default()
+        },
+    )?;
+    let pending_count = pending
+        .data
+        .as_ref()
+        .map(|data| data.total_entries.max(0) as usize)
+        .unwrap_or(0);
+    let review_label = shell.t_args(
+        "hitl",
+        "requiredActionCount",
+        &TranslateArgs::new().count(pending_count as f64),
+    );
     let conf = run.conf.clone().filter(|conf| {
         conf.as_object()
             .is_some_and(|object| !object.is_empty())
@@ -63,6 +104,24 @@ pub(crate) fn RunHeader(run: DagRunResponse) -> Element {
                     StateBadge { state, "{state_label}" }
                 }
                 div { class: "run-header-card__actions",
+                    if pending_count > 0 {
+                        Button {
+                            variant: ButtonVariant::Plain,
+                            size: ButtonSize::Sm,
+                            "data-testid": "needs-review-badge",
+                            aria_label: review_label.clone(),
+                            onclick: move |_| {
+                                if let Some(on_review) = on_review {
+                                    on_review.call(());
+                                }
+                            },
+                            StateBadge {
+                                state: Some(TaskState::AwaitingInput),
+                                size: BadgeSize::Md,
+                                "{pending_count}"
+                            }
+                        }
+                    }
                     ClearDagRunButton { run: run.clone() }
                     MarkDagRunButton { run: run.clone() }
                     DeleteDagRunButton { run: run.clone() }
@@ -134,19 +193,25 @@ pub(crate) fn RunHeader(run: DagRunResponse) -> Element {
     }
 }
 
-/// `formatElapsed(start, end)`: the API duration, or live elapsed seconds until now for a running
-/// run (`useDurationFormat.ts:51`).
-pub(super) fn format_elapsed(run: &DagRunResponse, language: &str) -> String {
-    let seconds = run.duration.or_else(|| {
-        let start = run.start_date.as_deref().and_then(airflow_ui_kit::parse_datetime)?;
-        let end = run
-            .end_date
-            .as_deref()
-            .and_then(airflow_ui_kit::parse_datetime)
-            .unwrap_or_else(chrono::Utc::now);
-        Some((end - start).num_milliseconds() as f64 / 1_000.0)
-    });
-    render_duration(seconds, language).unwrap_or_default()
+/// `formatElapsed(start, end)` (`useDurationFormat.ts:51`): elapsed time between the run's start
+/// and end dates, counting an absent end as still running against `now`.
+pub(super) fn format_elapsed(run: &DagRunResponse, now: DateTime<Utc>, language: &str) -> String {
+    let Some(start) = run
+        .start_date
+        .as_deref()
+        .and_then(airflow_ui_kit::parse_datetime)
+    else {
+        return String::new();
+    };
+    let end = match run.end_date.as_deref() {
+        Some(value) => match airflow_ui_kit::parse_datetime(value) {
+            Some(end) => end,
+            None => return String::new(),
+        },
+        None => now,
+    };
+    let seconds = (end - start).num_milliseconds() as f64 / 1_000.0;
+    render_duration(Some(seconds), language).unwrap_or_default()
 }
 
 #[component]
@@ -337,5 +402,64 @@ fn edit_icon() -> Element {
             path { d: "M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" }
             path { d: "M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(start_date: Option<&str>, end_date: Option<&str>) -> DagRunResponse {
+        DagRunResponse {
+            dag_run_id: "run".into(),
+            dag_id: "dag".into(),
+            logical_date: None,
+            queued_at: None,
+            start_date: start_date.map(str::to_string),
+            end_date: end_date.map(str::to_string),
+            duration: None,
+            data_interval_start: None,
+            data_interval_end: None,
+            run_after: None,
+            last_scheduling_decision: None,
+            run_type: "manual".into(),
+            state: None,
+            triggered_by: None,
+            triggering_user_name: None,
+            conf: None,
+            note: None,
+            dag_versions: Vec::new(),
+            bundle_version: None,
+            dag_display_name: "dag".into(),
+            partition_key: None,
+            partition_date: None,
+            team_name: None,
+        }
+    }
+
+    #[test]
+    fn the_elapsed_duration_uses_the_run_dates_and_the_given_now() {
+        let now = airflow_ui_kit::parse_datetime("2026-01-15T12:00:00Z").unwrap();
+        let running = run(Some("2026-01-15T11:00:05Z"), None);
+        assert_eq!(
+            format_elapsed(&running, now, "de"),
+            "59 Min., 55 Sek."
+        );
+        let mut completed = run(Some("2026-01-15T11:00:05Z"), Some("2026-01-15T11:00:35Z"));
+        completed.duration = Some(9_999.0);
+        assert_eq!(format_elapsed(&completed, now, "de"), "30 Sek.");
+        assert_eq!(format_elapsed(&run(None, None), now, "de"), "");
+        assert_eq!(
+            format_elapsed(&run(Some("not-a-date"), None), now, "de"),
+            ""
+        );
+        assert_eq!(
+            format_elapsed(
+                &run(Some("2026-01-15T11:00:05Z"), Some("not-a-date")),
+                now,
+                "de"
+            ),
+            ""
+        );
     }
 }

@@ -38,6 +38,33 @@ use crate::shell::use_shell;
 
 pub(crate) const HITL_REVIEW_CSS: &str = include_str!("hitl_review.css");
 
+/// The pending HITL query key and query string shared by the review modal and the run header chip.
+pub(crate) fn pending_review_key(dag_id: &str, run_id: &str) -> (CacheKey, String) {
+    let pairs = review_pairs(false);
+    let query = api_query(&pairs);
+    let key = CacheKey::new(HITL_DETAIL_LIST)
+        .params(pairs)
+        .param("dag_id", dag_id)
+        .param("dag_run_id", run_id);
+    (key, query)
+}
+
+/// `usePendingHitl`: poll only while a parked row still waits for an answer.
+pub(crate) fn pending_review_interval()
+-> Result<Option<RefetchInterval<HitlDetailCollection>>, RenderError> {
+    let auto_refresh = use_auto_refresh()?;
+    Ok(auto_refresh.base().map(|base| {
+        RefetchInterval::dynamic(move |data: Option<&HitlDetailCollection>| {
+            data.is_some_and(|data| {
+                data.hitl_details.iter().any(|detail| {
+                    !detail.response_received && is_pending(detail.task_instance.state.as_deref())
+                })
+            })
+            .then_some(base)
+        })
+    }))
+}
+
 /// `HITLReviewModal`: the pending/completed list and the selected action's response form.
 ///
 /// `run_id` is the exact run for the run deep link; the Dag deep link leaves it empty and the
@@ -54,24 +81,8 @@ pub(crate) fn HitlReviewModal(
         .filter(|run| !run.is_empty())
         .unwrap_or_else(|| "~".to_string());
 
-    let pending_pairs = review_pairs(false);
-    let pending_query_string = api_query(&pending_pairs);
-    let pending_key = CacheKey::new(HITL_DETAIL_LIST)
-        .params(pending_pairs)
-        .param("dag_id", &dag_id)
-        .param("dag_run_id", &scoped_run);
-    // `usePendingHitl`: poll only while a parked row still waits for an answer.
-    let auto_refresh = use_auto_refresh()?;
-    let interval = auto_refresh.base().map(|base| {
-        RefetchInterval::dynamic(move |data: Option<&HitlDetailCollection>| {
-            data.is_some_and(|data| {
-                data.hitl_details.iter().any(|detail| {
-                    !detail.response_received && is_pending(detail.task_instance.state.as_deref())
-                })
-            })
-            .then_some(base)
-        })
-    });
+    let (pending_key, pending_query_string) = pending_review_key(&dag_id, &scoped_run);
+    let interval = pending_review_interval()?;
     let pending = use_query(
         pending_key,
         {

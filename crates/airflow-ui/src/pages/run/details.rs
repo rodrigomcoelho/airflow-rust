@@ -62,7 +62,7 @@ pub(crate) fn RunDetailsTable(
         .conf
         .clone()
         .filter(|conf| conf.as_object().is_some_and(|object| !object.is_empty()));
-    let duration = super::header::format_elapsed(&run, &language);
+    let duration = super::header::format_elapsed(&run, shell.data.read().now(), &language);
 
     let time = |value: Option<String>| -> Element {
         rsx! { Time { datetime: value, timezone: timezone.clone() } }
