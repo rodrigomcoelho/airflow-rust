@@ -571,6 +571,11 @@ a.detail-crumb__naming:hover,
 }
 
 .detail-tab {
+  display: block;
+  text-decoration: none;
+}
+
+.detail-tab__inner {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -582,18 +587,16 @@ a.detail-crumb__naming:hover,
   color: var(--chakra-colors-fg-muted);
   font-size: var(--chakra-font-sizes-md);
   font-weight: var(--chakra-font-weights-medium);
-  text-decoration: none;
-  white-space: nowrap;
   transition: all 0.2s ease;
 }
 
-.detail-tab:hover { color: var(--chakra-colors-brand-solid); }
-.detail-tab--active {
+.detail-tab:hover .detail-tab__inner { color: var(--chakra-colors-brand-solid); }
+.detail-tab--active .detail-tab__inner {
   border-bottom-color: var(--chakra-colors-brand-solid);
   color: var(--chakra-colors-fg);
   font-weight: var(--chakra-font-weights-bold);
 }
-.detail-tab--active:hover { color: var(--chakra-colors-fg); }
+.detail-tab--active:hover .detail-tab__inner { color: var(--chakra-colors-fg); }
 .detail-tab__icon { width: 16px; height: 16px; object-fit: contain; }
 
 @media (max-width: 600px) {
