@@ -93,7 +93,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if let Some(response) = crate::auth::authorize(
         route,
         req.method().as_str(),
-        crate::auth::user_id(&req),
+        crate::auth::caller(&req),
         &params,
     )
     .await
@@ -158,13 +158,13 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 }
             };
         if dag_ids.is_empty() {
-            let Some(user) = crate::auth::user_id(&req) else {
+            let Some(caller) = crate::auth::caller(&req) else {
                 return json(
                     StatusCode::FORBIDDEN,
                     r#"{"detail":"Forbidden"}"#.to_string(),
                 );
             };
-            let allowed = airflow_fab::authorize::Permissions::load(&user)
+            let allowed = airflow_fab::authorize::Permissions::for_claims(&caller)
                 .await
                 .map(|permissions| permissions.has("can_read", "All Import Errors"))
                 .unwrap_or(false);
@@ -208,10 +208,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         // `requires_access_backfill` without an id reads the query dag
         // (`security.py:213-215,597-640`): GET RUN on it, list semantics for `~`.
-        let Some(user_id) = crate::auth::user_id(&req) else {
+        let Some(caller) = crate::auth::caller(&req) else {
             return forbidden();
         };
-        let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
+        let permissions = match airflow_fab::authorize::Permissions::for_claims(&caller).await {
             Ok(permissions) => permissions,
             Err(err) => {
                 return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
@@ -276,7 +276,8 @@ async fn backfill(
     } else {
         "GET"
     };
-    let user_id = crate::auth::user_id(&req);
+    let caller = crate::auth::caller(&req);
+    let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
     // The write routes list `action_logging()` before the access dependency
     // (`routes/public/backfills.py:174-181`): a 403/404/409 is audited too.
     if method == "PUT" {
@@ -291,10 +292,10 @@ async fn backfill(
         crate::action_log::record_parts(event, "PUT", &query, &params, b"", user_id.as_deref())
             .await;
     }
-    let Some(user_id) = user_id else {
+    let Some(caller) = caller else {
         return forbidden();
     };
-    let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
+    let permissions = match airflow_fab::authorize::Permissions::for_claims(&caller).await {
         Ok(permissions) => permissions,
         Err(err) => {
             return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));

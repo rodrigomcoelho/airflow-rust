@@ -354,6 +354,7 @@ step "api/permissions" permissions_ab
 step "api/warnings" warnings_ab
 step "api/favorites" favorites_ab
 step "api/ui" ui_ab
+step "api/dag-details" bash harness/api/dag-details.sh
 step "api/session" session_ab
 step "api/users" users_ab
 step "api/auth" auth_ab

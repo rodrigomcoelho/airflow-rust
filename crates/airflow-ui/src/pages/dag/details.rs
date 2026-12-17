@@ -245,7 +245,7 @@ fn copy_to_clipboard(value: &str) {
 }
 
 /// `RenderedJsonField` replacement: the JSON block with a copy button, like the reference's
-/// expanded field. The reference shows the serialized `default_args` envelope as-is.
+/// expanded field.
 #[component]
 fn JsonField(value: Value) -> Element {
     let shell = use_shell();
@@ -327,7 +327,7 @@ mod tests {
             "max_active_tasks": 16,
             "max_consecutive_failed_dag_runs": 3,
             "catchup": false,
-            "default_args": {"__var": {"owner": "airflow"}, "__type": "dict"},
+            "default_args": {"owner": "airflow"},
             "latest_dag_version": {
                 "id": "5f4c2b7a-0000-0000-0000-000000000001",
                 "version_number": 4,
@@ -374,12 +374,6 @@ mod tests {
         assert!(html.contains("canary"), "{html}");
         assert!(html.contains("PT1H"), "{html}");
         assert!(html.contains("2026-01-01 00:00:00"), "{html}");
-        // The API returns the serialized `default_args` envelope and the reference table shows it
-        // as-is; unwrapping here would diverge from the React page.
-        assert!(
-            html.contains("__var"),
-            "default args stay serialized: {html}"
-        );
         assert!(
             html.contains("Copy"),
             "the JSON field has a copy button: {html}"

@@ -246,6 +246,10 @@ pub async fn respond(
 /// A principal that is not a FAB row (a non-database auth manager) keeps its id, the same
 /// fallback `BaseUser.get_display_name` uses.
 pub async fn user_display_name(pool: &PgPool, user_id: &str) -> Result<String, ApiError> {
+    // A Simple username may be a number, which must not select the FAB account with that id.
+    if airflow_auth::simple::enabled() {
+        return Ok(user_id.to_string());
+    }
     let Ok(id) = user_id.parse::<i32>() else {
         return Ok(user_id.to_string());
     };

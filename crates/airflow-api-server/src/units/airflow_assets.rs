@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use airflow_auth::Claims;
 use axum::extract::Request;
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -44,7 +45,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if let Some(response) = crate::auth::authorize(
         route,
         req.method().as_str(),
-        crate::auth::user_id(&req),
+        crate::auth::caller(&req),
         &params,
     )
     .await
@@ -63,8 +64,8 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 r#"{"error":"API route not found"}"#.to_string(),
             );
         };
-        let permissions = match crate::auth::user_id(&req) {
-            Some(user) => airflow_fab::authorize::Permissions::load(&user).await,
+        let permissions = match crate::auth::caller(&req) {
+            Some(caller) => airflow_fab::authorize::Permissions::for_claims(&caller).await,
             None => {
                 return json(
                     StatusCode::FORBIDDEN,
@@ -167,7 +168,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(before) => before,
             Err(err) => return query_error(err),
         };
-        let readable = match readable_dags(crate::auth::user_id(&req)).await {
+        let readable = match readable_dags(crate::auth::caller(&req)).await {
             Ok(readable) => readable,
             Err(response) => return response,
         };
@@ -188,7 +189,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(id) => id,
             Err(_) => return int_error("asset_id", raw),
         };
-        let readable = match readable_dags(crate::auth::user_id(&req)).await {
+        let readable = match readable_dags(crate::auth::caller(&req)).await {
             Ok(readable) => readable,
             Err(response) => return response,
         };
@@ -263,14 +264,14 @@ fn int_error(field: &str, raw: &str) -> Response {
 }
 
 /// The caller's readable Dags (`ReadableDagsFilterDep`); `None` is the global `DAGs` read.
-async fn readable_dags(user: Option<String>) -> Result<Option<HashSet<String>>, Response> {
-    let Some(user) = user else {
+async fn readable_dags(caller: Option<Claims>) -> Result<Option<HashSet<String>>, Response> {
+    let Some(caller) = caller else {
         return Err(json(
             StatusCode::FORBIDDEN,
             r#"{"detail":"Forbidden"}"#.to_string(),
         ));
     };
-    airflow_fab::authorize::Permissions::load(&user)
+    airflow_fab::authorize::Permissions::for_claims(&caller)
         .await
         .map(|permissions| permissions.readable_dags())
         .map_err(|err| json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)))
