@@ -6,10 +6,11 @@
 //! parsing, sort key, dedupe and the source group).
 //!
 //! Only the shapes this hybrid can serve identically are native, and the route glue asks
-//! [`supported`] first: the task must have a local log file (single, not rotated), live outside a
-//! dynamic region, be finished (a running or deferred task reads the worker's log server), use one
-//! of the two built-in filename templates and not carry a continuation token. Everything else
-//! proxies (ADR-073). The native UI calls [`read`] without that check, so `read` also answers for
+//! [`supported`] first: the task must have a local log file (rotated or split files are
+//! interleaved), be finished (a running or deferred task reads the worker's log server), use one
+//! of the two built-in filename templates, not carry a continuation token and not depend on remote
+//! logging or a custom logging config. A dynamic region adds its loop position to the path.
+//! Everything else proxies (ADR-073). The native UI calls [`read`] without that check, so `read` also answers for
 //! a missing or split log; only the worker's log server stays out of reach.
 
 use std::path::{Path, PathBuf};
@@ -20,8 +21,9 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::dag_list::parse_datetime;
+use crate::query::QueryParamError;
+use crate::task_scope::MapIndex;
 
-const SENTINEL: Uuid = Uuid::from_u128(0);
 const DEFAULT_SORT_MILLIS: i128 = 946_684_800_000;
 const SORT_KEY_OFFSET: i128 = 10_000_000;
 const TEMPLATE_2: &str = "dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/\
@@ -44,6 +46,8 @@ struct RunInfo {
     region_id: Uuid,
     region_index: i32,
     updated_at: Option<DateTime<Utc>>,
+    /// `ti.dag_version_id or run.created_dag_version_id`, the Dag that classifies regions.
+    version: Option<Uuid>,
 }
 
 async fn load(
@@ -59,7 +63,8 @@ async fn load(
         r#"
         select dr.log_template_id, dr.logical_date, dr.run_after,
                ti.state, ti.hostname, ti.region_id::text as region_id, ti.region_index, ti.try_number,
-               ti.updated_at
+               ti.updated_at,
+               coalesce(ti.dag_version_id, dr.created_dag_version_id)::text as version
           from task_instance ti
           join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
          where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3
@@ -87,6 +92,9 @@ async fn load(
             .map_err(|err| sqlx::Error::Decode(Box::new(err)))?,
         region_index: row.try_get("region_index")?,
         updated_at: row.try_get("updated_at")?,
+        version: row
+            .try_get::<Option<String>, _>("version")?
+            .and_then(|id| Uuid::parse_str(&id).ok()),
     }))
 }
 
@@ -119,6 +127,7 @@ fn render(
     run_id: &str,
     task_id: &str,
     try_number: i32,
+    map_index: i32,
 ) -> String {
     if template == TEMPLATE_1 {
         let ts = info
@@ -128,12 +137,51 @@ fn render(
             .unwrap_or_default();
         return format!("{dag_id}/{task_id}/{ts}/{try_number}.log");
     }
-    let map_index = if info.region_index >= 0 {
-        format!("map_index={}/", info.region_index)
+    let map_index = if map_index >= 0 {
+        format!("map_index={map_index}/")
     } else {
         String::new()
     };
     format!("dag_id={dag_id}/run_id={run_id}/task_id={task_id}/{map_index}attempt={try_number}.log")
+}
+
+/// `render_task_log_filename` (`utils/log/task_log_address.py`): the pinned template, with the
+/// regional `log_position` inserted as the parent folder (no built-in template consumes it).
+async fn relative_path(
+    pool: &PgPool,
+    template: &str,
+    info: &RunInfo,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    try_number: i32,
+) -> Result<String, String> {
+    let (position, map_index) = crate::task_coordinates::log_address(
+        pool,
+        dag_id,
+        run_id,
+        task_id,
+        info.version,
+        info.region_id,
+        info.region_index,
+    )
+    .await?;
+    let filename = render(
+        template, info, dag_id, run_id, task_id, try_number, map_index,
+    );
+    Ok(with_position(&filename, &position))
+}
+
+/// `PurePosixPath(filename).parent / position / name`.
+fn with_position(filename: &str, position: &str) -> String {
+    if position.is_empty() {
+        return filename.to_string();
+    }
+    match filename.rsplit_once('/') {
+        Some((parent, name)) if !parent.is_empty() => format!("{parent}/{position}/{name}"),
+        Some((_, name)) => format!("/{position}/{name}"),
+        None => format!("{position}/{filename}"),
+    }
 }
 
 /// `_read_from_local` (`file_task_handler.py:852-889`), the matches by name, each with its resolved
@@ -199,6 +247,47 @@ fn query_value(query: &str, name: &str) -> Option<String> {
         .next_back()
 }
 
+/// The route's own pydantic errors, after the `TaskScopeDep` parameters: `try_number` (path) and
+/// `full_content` (query).
+pub fn route_errors(raw_try_number: &str, query: &str) -> Vec<QueryParamError> {
+    let mut errors = Vec::new();
+    match raw_try_number.parse::<i32>() {
+        Err(_) => errors.push(crate::query::path_int_parsing("try_number", raw_try_number)),
+        Ok(value) if value < 0 => {
+            let mut error = crate::query::greater_than_equal("try_number", raw_try_number, 0);
+            error.loc = Box::new(vec![json!("path"), json!("try_number")]);
+            errors.push(error);
+        }
+        Ok(_) => {}
+    }
+    if query_bool(query, "full_content").is_err() {
+        let raw = query_value(query, "full_content").unwrap_or_default();
+        errors.push(crate::query::bool_parsing("full_content", &raw));
+    }
+    errors
+}
+
+fn config_true(section: &str, key: &str) -> bool {
+    airflow_config::get(section, key).is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "true" | "t" | "1"
+        )
+    })
+}
+
+fn config_set(section: &str, key: &str) -> bool {
+    airflow_config::get(section, key).is_some_and(|value| !value.trim().is_empty())
+}
+
+/// Remote reads, a custom logging config and a custom timestamp parser run provider or user
+/// Python code, so those deployments keep the reference (ADR-073 follow-ups).
+fn config_supported() -> bool {
+    !config_true("logging", "remote_logging")
+        && !config_set("logging", "logging_config_class")
+        && !config_set("logging", "interleave_timestamp_parser")
+}
+
 /// Any `TaskScopeDep` parameter that needs the coordinate resolver.
 pub fn has_scope_param(query: &str) -> bool {
     ["region_id", "region_index", "map_index"]
@@ -214,29 +303,40 @@ pub async fn supported(
     raw_try_number: &str,
     query: &str,
 ) -> bool {
-    if query_value(query, "token").is_some() || has_scope_param(query) {
-        return false;
-    }
-    if query_bool(query, "full_content").is_err() {
+    if query_value(query, "token").is_some() || !config_supported() {
         return false;
     }
     let Ok(try_number) = raw_try_number.parse::<i32>() else {
         return true;
     };
-    if try_number < 0 {
+    if try_number < 0 || !route_errors(raw_try_number, query).is_empty() {
         return true;
     }
+    // A scope error is the route's own answer.
+    let Ok(scope) = crate::task_scope::parse(query, MapIndex::Query, &[]) else {
+        return true;
+    };
+    let Ok(scope) = crate::resolve_scope(dag_id, run_id, task_id, scope).await else {
+        return true;
+    };
     let Ok(pool) = crate::task_state_store::db().await else {
         return false;
     };
-    let info = match load(pool, dag_id, run_id, task_id, try_number, -1, None).await {
+    let info = match load(
+        pool,
+        dag_id,
+        run_id,
+        task_id,
+        try_number,
+        scope.region_index,
+        Some(scope.region_id),
+    )
+    .await
+    {
         Ok(Some(info)) => info,
         Ok(None) => return true,
         Err(_) => return false,
     };
-    if info.region_id != SENTINEL {
-        return false;
-    }
     if matches!(info.state.as_deref(), Some("running" | "deferred")) {
         return false;
     }
@@ -249,9 +349,13 @@ pub async fn supported(
     if !builtin_template(&filename) {
         return false;
     }
-    let relative = render(&filename, &info, dag_id, run_id, task_id, try_number);
-    let path = PathBuf::from(logs_folder()).join(relative);
-    matching_files(&path).len() == 1
+    let Ok(relative) =
+        relative_path(pool, &filename, &info, dag_id, run_id, task_id, try_number).await
+    else {
+        return false;
+    };
+    // No local file means the worker's log server, which is not native yet.
+    !matching_files(&PathBuf::from(logs_folder()).join(relative)).is_empty()
 }
 
 /// `remote_logging` decides whether `externalLogUrl` has a handler that can answer.
@@ -486,18 +590,6 @@ impl Errors {
         .to_string()
     }
 
-    pub fn query_int(field: &str, raw: &str) -> String {
-        json!({
-            "detail": [{
-                "type": "int_parsing",
-                "loc": ["query", field],
-                "msg": "Input should be a valid integer, unable to parse string as an integer",
-                "input": raw,
-            }]
-        })
-        .to_string()
-    }
-
     pub fn non_negative(field: &str, raw: &str) -> String {
         json!({
             "detail": [{
@@ -589,7 +681,9 @@ pub async fn read(
             json!({ "detail": "unsupported log template" }).to_string(),
         ));
     }
-    let relative = render(&filename, &info, dag_id, run_id, task_id, try_number);
+    let relative = relative_path(pool, &filename, &info, dag_id, run_id, task_id, try_number)
+        .await
+        .map_err(|err| (500, json!({ "detail": err }).to_string()))?;
     let path = PathBuf::from(logs_folder()).join(&relative);
     let (files, contents): (Vec<PathBuf>, Vec<String>) = matching_files(&path)
         .into_iter()
@@ -626,24 +720,6 @@ pub fn external(raw_try_number: &str) -> Result<(), (u16, String)> {
         return Err((422, Errors::positive("try_number", raw_try_number)));
     }
     Err((400, Errors::NO_EXTERNAL.to_string()))
-}
-
-/// The map_index query parameter of the route's `TaskScopeDep`; any region parameter is declined
-/// by [`supported`] and never reaches here.
-pub fn map_index(query: &str) -> Result<i32, (u16, String)> {
-    let Some(raw) = query_value(query, "map_index") else {
-        return Ok(-1);
-    };
-    let parsed = raw
-        .parse::<i32>()
-        .map_err(|_| (422, Errors::query_int("map_index", &raw)))?;
-    if parsed < -1 {
-        return Err((
-            422,
-            json!({ "detail": "map_index must be greater than or equal to -1" }).to_string(),
-        ));
-    }
-    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -721,6 +797,32 @@ mod tests {
             .collect();
         assert_eq!(events, ["plain", "a", "b", "c"]);
         assert_eq!(parsed[0].timestamp, None);
+    }
+
+    #[test]
+    fn the_log_position_becomes_the_parent_folder() {
+        assert_eq!(with_position("a/b/attempt=1.log", ""), "a/b/attempt=1.log");
+        assert_eq!(
+            with_position("a/b/attempt=1.log", "pass=1/map=2"),
+            "a/b/pass=1/map=2/attempt=1.log"
+        );
+        assert_eq!(
+            with_position("attempt=1.log", "pass=0"),
+            "pass=0/attempt=1.log"
+        );
+    }
+
+    #[test]
+    fn route_errors_follow_the_path_then_the_query() {
+        assert!(route_errors("1", "full_content=true").is_empty());
+        let errors: Vec<Value> = route_errors("-1", "full_content=maybe")
+            .iter()
+            .map(QueryParamError::to_json)
+            .collect();
+        assert_eq!(errors[0]["loc"], json!(["path", "try_number"]));
+        assert_eq!(errors[0]["type"], "greater_than_equal");
+        assert_eq!(errors[1]["loc"], json!(["query", "full_content"]));
+        assert_eq!(route_errors("x", "")[0].kind, "int_parsing");
     }
 
     #[test]

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Task logs: the NDJSON and JSON bodies over a frozen log file, the no-log messages, the route's
-# 404/422/406 and the shapes the unit declines to the reference (token, running task, missing or
-# rotated file, custom template, region parameter).
+# 404/422/406, a rotated file, mapped and loop-region tries (real worker files under their
+# region address) and the shapes the unit declines to the reference (token, running task, missing
+# file, custom template).
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -39,6 +40,36 @@ done
 [ "$(psql_q "select count(*) from task_instance where run_id='logs_1' and task_id in ('bash','consume') and state='success'")" = "2" ] || {
   echo "the canary tasks did not finish" >&2; exit 1; }
 
+# Mapped and loop tries: the scheduler expands them and the worker writes each log under the
+# address 3.4.0 renders, so a native read proves the same path.
+run_example() {
+  # The log folder outlives db-reset: a rerun would append to the previous tries' files.
+  rm -rf "logs/dag_id=$1/run_id=$2"
+  psql_q "update dag set is_paused=false where dag_id='$1'" >/dev/null
+  curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
+    -d "{\"dag_run_id\":\"$2\",\"logical_date\":\"2026-11-19T00:00:00Z\"}" \
+    "http://localhost:8080/api/v2/dags/$1/dagRuns"
+  for _ in $(seq 1 120); do
+    [ "$(psql_q "select count(*) from task_instance where dag_id='$1' and run_id='$2' and task_id='$3' and state='success'")" -ge 3 ] && break
+    sleep 2
+  done
+  [ "$(psql_q "select count(*) from task_instance where dag_id='$1' and run_id='$2' and task_id='$3' and state='success'")" -ge 3 ] || {
+    echo "$1 did not finish" >&2; exit 1; }
+  # Keep each file where the worker put it, with frozen content so both modes read the same bytes.
+  find "logs/dag_id=$1/run_id=$2" -name 'attempt=*.log' | while read -r file; do
+    printf '{"timestamp":"2026-11-19T00:00:01Z","event":"%s"}\n' "${file#logs/}" > "$file"
+  done
+}
+run_example example_task_state_store_mapped mapped_1 process_table
+run_example fixed_task_loop loop_1 accumulate.increment
+MAPPED='/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/process_table'
+MAPPED_REGION="$(psql_q "select region_id from task_instance where dag_id='example_task_state_store_mapped'
+                           and run_id='mapped_1' and task_id='process_table' and region_index=1 limit 1")"
+LOOP='/api/v2/dags/fixed_task_loop/dagRuns/loop_1/taskInstances/accumulate.increment'
+LOOP_REGION="$(psql_q "select region_id from task_instance where dag_id='fixed_task_loop'
+                         and run_id='loop_1' and task_id='accumulate.increment' and region_index=1 limit 1")"
+[ -n "$MAPPED_REGION" ] && [ -n "$LOOP_REGION" ] || { echo "the example tries have no region" >&2; exit 1; }
+
 LOG='logs/dag_id=canary/run_id=logs_1/task_id=bash/attempt=1.log'
 cat > "$LOG" <<'EOF'
 {"timestamp":"2026-11-19T00:00:02.500000Z","level":"info","event":"second","z":1,"a":2,"ti_id":"fixture"}
@@ -69,7 +100,8 @@ miss() {
 }
 hit() {
   local accept="$1" url="$2"
-  printf '### %s [%s]\n' "$url" "$accept"
+  # Region ids change every run; the echoed URL names them generically.
+  printf '### %s [%s]\n' "$(printf '%s' "$url" | sed -E 's/region_id=[0-9a-f-]{36}/region_id=<region>/')" "$accept"
   if [ -n "$accept" ]; then
     curl -sS -o /tmp/logs-body.json -w 'status=%{http_code}\n' -H "Authorization: Bearer $REST" \
       -H "Accept: $accept" "$BASE$url"
@@ -94,11 +126,23 @@ hit() {
   hit '' "$TI/logs/1?full_content=true"
   hit '' "$TI/logs/1?full_content=maybe"
 
+  hit '' "$TI/logs/1?map_index=-2"
+  hit '' "$TI/logs/x?full_content=maybe&region_index=x"
+  hit '' "$TI/logs/1?region_index=0"
+
+  hit '' "$MAPPED/logs/1?map_index=0"
+  hit 'application/x-ndjson' "$MAPPED/logs/1?region_id=$MAPPED_REGION&region_index=1"
+  hit '' "$MAPPED/logs/1?map_index=99"
+  hit '' "$MAPPED/logs/1"
+  hit '' "$LOOP/logs/1?region_id=$LOOP_REGION&region_index=1"
+  hit 'application/x-ndjson' "$LOOP/logs/1?region_id=$LOOP_REGION&region_index=2"
+  hit '' "$LOOP/logs/1"
+
   miss bash skipped "$TI"
   miss consume upstream_failed '/api/v2/dags/canary/dagRuns/logs_1/taskInstances/consume'
 
   # Declined shapes keep the reference: a running task reads served logs, a missing file falls
-  # back to the worker, a rotated file is interleaved and a custom template is rendered by Jinja.
+  # back to the worker and a custom template is rendered by Jinja. A rotated file is native.
   psql_q "update task_instance set state='running' where dag_id='canary' and run_id='logs_1' and task_id='bash'" >/dev/null
   hit '' "$TI/logs/1"
   psql_q "update task_instance set state='success' where dag_id='canary' and run_id='logs_1' and task_id='bash'" >/dev/null

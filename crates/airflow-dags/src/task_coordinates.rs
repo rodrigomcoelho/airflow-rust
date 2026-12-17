@@ -464,6 +464,177 @@ pub async fn resolve_loop_iterations(pool: &PgPool, rows: &[LoopRow]) -> Result<
     Ok(compute_loop_iterations(rows, &classes, &regions_by_run))
 }
 
+/// `(node_id, parent_region_id, parent_region_index, forked_from_region_id)` of one region.
+type AddressRegion = (String, Option<Uuid>, Option<i32>, Option<Uuid>);
+
+/// The group ids of every loop task group (`SerializedLoopTaskGroup`), prefixed like
+/// `get_task_group_dict`.
+fn loop_groups(group: &Value, parent: Option<&Group>, out: &mut HashMap<String, &'static str>) {
+    let context = child_group(group, parent);
+    if group.get("loop").is_some_and(|value| !value.is_null())
+        && let Some(id) = &context.id
+    {
+        out.insert(id.clone(), "loop");
+    }
+    let Some(children) = group.get("children").and_then(Value::as_object) else {
+        return;
+    };
+    for child in children.values() {
+        if child.get(0).and_then(Value::as_str) == Some("taskgroup")
+            && let Some(value) = child.get(1)
+        {
+            loop_groups(value, Some(&context), out);
+        }
+    }
+}
+
+/// `_load_node_kinds` for one pinned Dag: loop groups, then mapped tasks (which win a clash).
+fn node_kinds(dag: &Value) -> HashMap<String, &'static str> {
+    let mut kinds = HashMap::new();
+    if let Some(group) = dag.get("task_group") {
+        loop_groups(group, None, &mut kinds);
+    }
+    for task in dag
+        .get("tasks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(var) = task.get("__var") else {
+            continue;
+        };
+        let flag = |key: &str| var.get(key).and_then(Value::as_bool) == Some(true);
+        if let Some(task_id) = var.get("task_id").and_then(Value::as_str)
+            && (flag("_is_mapped") || flag("_needs_expansion"))
+        {
+            kinds.insert(task_id.to_string(), "map");
+        }
+    }
+    kinds
+}
+
+/// `get_trajectory` (`models/dynamic_region.py:573-587`): 1 for the original, n + 1 for its n-th fork.
+fn trajectory(regions: &HashMap<Uuid, AddressRegion>, mut id: Uuid) -> Result<usize, String> {
+    let mut trajectory = 1;
+    let mut lineage = HashSet::new();
+    while let Some(forked) = regions
+        .get(&id)
+        .ok_or_else(|| format!("region {id} not found"))?
+        .3
+    {
+        if !lineage.insert(id) {
+            return Err("Cyclic region lineage".into());
+        }
+        id = forked;
+        trajectory += 1;
+    }
+    Ok(trajectory)
+}
+
+/// `region_log_position` (`utils/log/task_log_address.py`): the loop nesting and fork position of
+/// one coordinate, empty outside any loop.
+fn region_log_position(
+    regions: &HashMap<Uuid, AddressRegion>,
+    mut id: Uuid,
+    mut index: i32,
+    kinds: &HashMap<String, &'static str>,
+    task_id: &str,
+) -> Result<String, String> {
+    let mut frames = Vec::new();
+    let mut inside_loop = false;
+    while id != SENTINEL {
+        let region = regions
+            .get(&id)
+            .ok_or_else(|| format!("region {id} not found"))?;
+        let kind = kinds
+            .get(&region.0)
+            .copied()
+            .unwrap_or(if region.0 == task_id { "map" } else { "loop" });
+        let trajectory = trajectory(regions, id)?;
+        let suffix = if trajectory > 1 {
+            format!(".{trajectory}")
+        } else {
+            String::new()
+        };
+        let label = if kind == "loop" { "pass" } else { "map" };
+        inside_loop |= kind == "loop";
+        frames.push(format!("{label}={index}{suffix}"));
+        match (region.1, region.2) {
+            (Some(parent), Some(parent_index)) => (id, index) = (parent, parent_index),
+            _ => break,
+        }
+    }
+    frames.reverse();
+    Ok(if inside_loop {
+        frames.join("/")
+    } else {
+        String::new()
+    })
+}
+
+/// `prepare_task_log_contexts` for one try: the `log_position` and the `map_index` its filename
+/// renders. Only a region nested in another needs the pinned Dag to tell loops from maps.
+pub async fn log_address(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    version: Option<Uuid>,
+    region_id: Uuid,
+    region_index: i32,
+) -> Result<(String, i32), String> {
+    if region_id == SENTINEL {
+        return Ok((String::new(), region_index));
+    }
+    let rows = sqlx::query(
+        "select id::text as id, node_id, parent_region_id::text as parent_region_id, \
+         parent_region_index, forked_from_region_id::text as forked_from_region_id \
+         from dynamic_region where dag_id = $1 and run_id = $2",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    let mut regions = HashMap::new();
+    for row in &rows {
+        let text = |name: &str| {
+            row.try_get::<Option<String>, _>(name)
+                .map_err(|err| err.to_string())
+        };
+        regions.insert(
+            uuid_of(&text("id")?.unwrap_or_default()),
+            (
+                row.try_get("node_id").map_err(|err| err.to_string())?,
+                opt_uuid(text("parent_region_id")?),
+                row.try_get("parent_region_index")
+                    .map_err(|err| err.to_string())?,
+                opt_uuid(text("forked_from_region_id")?),
+            ),
+        );
+    }
+    let region = regions
+        .get(&region_id)
+        .ok_or_else(|| format!("region {region_id} not found"))?;
+    let kinds = match (region.1, version) {
+        (Some(_), Some(version)) => load_dags(pool, &[version.to_string()])
+            .await
+            .map_err(|err| err.to_string())?
+            .remove(&version)
+            .flatten()
+            .map(|dag| node_kinds(&dag.dag))
+            .unwrap_or_default(),
+        _ => HashMap::new(),
+    };
+    let map_index = if region.0 == task_id {
+        region_index
+    } else {
+        -1
+    };
+    let position = region_log_position(&regions, region_id, region_index, &kinds, task_id)?;
+    Ok((position, map_index))
+}
+
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
@@ -586,5 +757,31 @@ mod tests {
             compute_loop_iterations(&[row(nested, 1), row(SENTINEL, -1)], &[class.clone(), class], &regions_by_run),
             vec![Some(LoopIteration { loop_id: "body".into(), iteration: 3 }), None]
         );
+    }
+
+    #[test]
+    fn the_log_position_names_loop_passes_forks_and_nested_maps() {
+        let (outer, fork, inner) = (uuid(REGION), uuid(REGION2), Uuid::from_u128(3));
+        let mut regions: HashMap<Uuid, AddressRegion> = HashMap::from([
+            (outer, ("body".into(), None, None, None)),
+            (fork, ("body".into(), None, None, Some(outer))),
+        ]);
+        let none = HashMap::new();
+        assert_eq!(region_log_position(&regions, outer, 2, &none, "work").unwrap(), "pass=2");
+        assert_eq!(region_log_position(&regions, fork, 0, &none, "work").unwrap(), "pass=0.2");
+        // A mapped task alone in its region has no position; inside a loop pass it does.
+        regions.insert(inner, ("work".into(), Some(outer), Some(1), None));
+        assert_eq!(region_log_position(&regions, inner, 4, &none, "work").unwrap(), "pass=1/map=4");
+        let top = HashMap::from([(inner, ("work".to_string(), None, None, None))]);
+        assert_eq!(region_log_position(&top, inner, 4, &none, "work").unwrap(), "");
+        assert!(region_log_position(&regions, Uuid::from_u128(9), 0, &none, "work").is_err());
+    }
+
+    #[test]
+    fn node_kinds_read_loop_groups_and_mapped_tasks_from_the_pinned_dag() {
+        let dag = task_dag("work", true, true).dag;
+        let kinds = node_kinds(&dag);
+        assert_eq!(kinds.get("body"), Some(&"loop"));
+        assert_eq!(kinds.get("work"), Some(&"map"));
     }
 }
