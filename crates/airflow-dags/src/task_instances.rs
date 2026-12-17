@@ -398,7 +398,11 @@ pub(crate) fn operator_name(
 }
 
 const TI_FROM: &str = r#"
-        select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index as map_index,
+        select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id,
+               (case when ti.region_id = '00000000-0000-0000-0000-000000000000'::uuid
+                     or exists (select 1 from dynamic_region r where r.id = ti.region_id and r.node_id = ti.task_id)
+                     then ti.region_index else -1 end) as map_index,
+               ti.region_index as raw_region_index,
                ti.region_id::text as region_id,
                coalesce(ti.task_display_name, ti.task_id) as task_display_name,
                dr.logical_date, dr.run_after, ti.start_date, ti.end_date, ti.duration, ti.state,
@@ -433,10 +437,11 @@ async fn row_to_ti(
     let executor_config: Option<Vec<u8>> = row.try_get("executor_config")?;
     let region_id: String = row.try_get("region_id")?;
     let map_index: i32 = row.try_get("map_index")?;
+    let raw_region_index: i32 = row.try_get("raw_region_index")?;
     let (region_id, region_index) = if region_id == "00000000-0000-0000-0000-000000000000" {
         (None, None)
     } else {
-        (Some(region_id), Some(map_index))
+        (Some(region_id), Some(raw_region_index))
     };
     let operator: Option<String> = row.try_get("operator")?;
     let custom_operator_name: Option<String> = row.try_get("operator_name")?;
@@ -864,6 +869,51 @@ pub async fn dag_task_instance(
         .map_err(|err| err.to_string())
 }
 
+/// `TaskCoordinateResolver.has_regions` (`models/task_coordinates.py:526-537`): whether any live
+/// row of the task in the run sits in a dynamic region.
+async fn has_regions(dag_id: &str, run_id: &str, task_id: &str) -> Result<bool, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query_scalar(
+        "select exists (select 1 from task_instance where working_set and dag_id = $1 \
+         and run_id = $2 and task_id = $3 and region_id <> $4::uuid)",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(crate::task_scope::SENTINEL.to_string())
+    .fetch_one(pool)
+    .await
+    .map_err(|err| err.to_string())
+}
+
+/// Whether the task instance read needs the reference's dynamic region resolver.
+///
+/// Explicit `region_id`/`region_index`, the sentinel region and tasks without regional rows are
+/// addressed directly by the native reads; the resolver-dependent shapes stay proxied.
+pub async fn needs_reference(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    query: &str,
+    unmapped_detail: bool,
+) -> bool {
+    let mode = if unmapped_detail {
+        crate::task_scope::MapIndex::Ignored
+    } else {
+        crate::task_scope::MapIndex::QueryTwice
+    };
+    let Ok(scope) = crate::task_scope::parse(query, mode, &[]) else {
+        return false;
+    };
+    match (scope.region_id, scope.region_index) {
+        (Some(_), Some(_)) => false,
+        (Some(region_id), None) if region_id == crate::task_scope::SENTINEL => false,
+        (Some(_), None) | (None, _) => has_regions(dag_id, run_id, task_id).await.unwrap_or(true),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1111,6 +1161,13 @@ mod tests {
     fn order_allow_list() {
         assert!(parse_ti_params("order_by=map_index").is_ok());
         assert!(parse_ti_params("order_by=task_id").is_err());
+    }
+
+    #[test]
+    fn task_instances_serialize_the_public_map_index() {
+        let normalized = |sql: &str| sql.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(normalized(TI_FROM).contains(&normalized(crate::hitl::PUBLIC_MAP_INDEX)));
+        assert!(TI_FROM.contains("ti.region_index as raw_region_index"));
     }
 
     #[test]

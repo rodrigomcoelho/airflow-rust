@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # `GET .../taskInstances/{task}/listMapped`: the expansion rows with their public map index and
-# rendered map index, ordering/pagination, the two 404s and the shapes the unit proxies.
+# rendered map index, ordering/pagination, the two 404s, the shapes the unit proxies and the
+# public task-instance reads addressed by the real dynamic region the mapped expansion created.
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -48,8 +49,12 @@ psql_q "update dag_version set created_at='2026-11-19T00:00:00Z'
          where dag_id='example_task_state_store_mapped'" >/dev/null
 
 TI='/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/process_table'
+REGION="$(psql_q "select region_id from task_instance
+                    where dag_id='example_task_state_store_mapped' and run_id='mapped_1'
+                      and task_id='process_table' and region_index=0 limit 1")"
+[ -n "$REGION" ] || { echo "the mapped task has no dynamic region" >&2; exit 1; }
 hit() {
-  printf '### %s\n' "$1"
+  printf '### %s\n' "$(printf '%s' "$1" | sed -E 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<uuid>/g')"
   curl -sS -o /tmp/list-mapped-body.json -w 'status=%{http_code}\n' \
     -H "Authorization: Bearer $REST" "$BASE$1"
   sed -E 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<uuid>/g' \
@@ -69,5 +74,28 @@ hit() {
   hit "$TI/listMapped?limit=-1"
   hit '/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/get_tables/listMapped'
   hit '/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/nope/listMapped'
+
+  # The real dynamic region the 3.4.0 scheduler created for the mapped expansion.
+  hit "$TI?region_id=$REGION&region_index=0"
+  hit "$TI/0?region_id=$REGION&region_index=0"
+  hit "$TI/tries?map_index=0&region_id=$REGION&region_index=0"
+  hit "$TI/tries/1?map_index=0&region_id=$REGION&region_index=0"
+  hit "$TI/0/tries/1?region_id=$REGION&region_index=0"
+  hit "$TI/tries?map_index=0"
+  hit "$TI/tries/1?map_index=0"
+  hit "$TI/dependencies?region_id=$REGION&region_index=0"
+  hit "$TI/links?region_id=$REGION&region_index=0"
+  hit "$TI/logs/0?region_id=$REGION&region_index=0"
+  hit "$TI?region_index=0"
+  hit "$TI/tries/1?region_index=0"
+  hit "$TI/tries/1?region_id=nope"
+  hit "$TI/tries/1?region_id=$REGION&region_index=-2"
+  hit "$TI/tries/1?map_index=2&region_id=$REGION&region_index=0"
+  hit "$TI/tries?map_index=-2"
+  hit "$TI/tries?map_index=x"
+  hit "$TI/tries/1?map_index=x&region_id=nope&region_index=-2"
+  hit "$TI/tries/abc?map_index=x&region_id=nope&region_index=-2"
+  hit "$TI/logs/0?region_index=0"
+  hit "$TI/links?region_id=nope"
 } > /tmp/list-mapped-out.txt
 cat /tmp/list-mapped-out.txt

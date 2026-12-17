@@ -29,22 +29,6 @@ fn query_int(query: &str, name: &str) -> Result<Option<i32>, ()> {
     }
 }
 
-/// The tries route declares `map_index` twice (the route parameter and `TaskScopeDep`), so FastAPI
-/// validates it twice and repeats the error.
-fn query_int_error_twice(query: &str, name: &str) -> Response {
-    let raw = query_param(query, name).unwrap_or_default();
-    let error = serde_json::json!({
-        "type": "int_parsing",
-        "loc": ["query", name],
-        "msg": "Input should be a valid integer, unable to parse string as an integer",
-        "input": raw,
-    });
-    json(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        serde_json::json!({ "detail": [error.clone(), error] }).to_string(),
-    )
-}
-
 /// The pydantic answer for a non-integer query value.
 fn query_int_error(query: &str, name: &str) -> Response {
     let raw = query_param(query, name).unwrap_or_default();
@@ -291,6 +275,11 @@ fn api_error(err: airflow_dags::ApiError) -> Response {
     )
 }
 
+fn scope_error(err: airflow_dags::task_scope::Error) -> Response {
+    let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST);
+    json(status, err.body())
+}
+
 pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) -> Response {
     let (method, path) = route.split_once(' ').unwrap_or(("GET", route));
 
@@ -432,12 +421,24 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let query = req.uri().query().unwrap_or_default();
-        let map_index = match query_int(query, "map_index") {
-            Ok(value) => value.unwrap_or(-1),
-            Err(()) => return query_int_error_twice(query, "map_index"),
+        let scope = match airflow_dags::task_scope::parse(
+            query,
+            airflow_dags::task_scope::MapIndex::QueryTwice,
+            &[],
+        ) {
+            Ok(scope) => scope,
+            Err(err) => return scope_error(err),
         };
-        return match airflow_dags::task_instance_tries(dag_id, run_id, task_id, map_index, None)
-            .await
+        let map_index = scope.map_index;
+        let (region_id, region_index) = scope.resolved();
+        return match airflow_dags::task_instance_tries(
+            dag_id,
+            run_id,
+            task_id,
+            region_index,
+            Some(region_id),
+        )
+        .await
         {
             Ok(collection) if collection.total_entries == 0 => json(
                 StatusCode::NOT_FOUND,
@@ -464,32 +465,37 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 r#"{"error":"API route not found"}"#.to_string(),
             );
         };
-        let Ok(task_try_number) = raw_try.parse::<i32>() else {
-            return json(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                serde_json::json!({
-                    "detail": [{
-                        "type": "int_parsing",
-                        "loc": ["path", "task_try_number"],
-                        "msg": "Input should be a valid integer, unable to parse string as an integer",
-                        "input": raw_try,
-                    }]
-                })
-                .to_string(),
-            );
+        let mut route_errors = Vec::new();
+        let task_try_number = match raw_try.parse::<i32>() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                route_errors.push(airflow_dags::query::path_int_parsing(
+                    "task_try_number",
+                    raw_try,
+                ));
+                None
+            }
         };
         let query = req.uri().query().unwrap_or_default();
-        let map_index = match query_int(query, "map_index") {
-            Ok(value) => value.unwrap_or(-1),
-            Err(()) => return query_int_error_twice(query, "map_index"),
+        let scope = match airflow_dags::task_scope::parse(
+            query,
+            airflow_dags::task_scope::MapIndex::QueryTwice,
+            &route_errors,
+        ) {
+            Ok(scope) => scope,
+            Err(err) => return scope_error(err),
         };
+        let task_try_number =
+            task_try_number.expect("parsed scope only succeeds without route errors");
+        let map_index = scope.map_index;
+        let (region_id, region_index) = scope.resolved();
         return match airflow_dags::task_instance_try(
             dag_id,
             run_id,
             task_id,
             task_try_number,
-            map_index,
-            None,
+            region_index,
+            Some(region_id),
         )
         .await
         {
@@ -981,31 +987,34 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let query = req.uri().query().unwrap_or_default();
-        let map_index = match query_param(query, "map_index") {
-            None => None,
-            Some(raw) => match raw.parse::<i32>() {
-                Ok(index) => Some(index),
-                Err(_) => {
-                    return json(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        serde_json::json!({
-                            "detail": [{
-                                "type": "int_parsing",
-                                "loc": ["query", "map_index"],
-                                "msg": "Input should be a valid integer, unable to parse string as an integer",
-                                "input": raw,
-                            }]
-                        })
-                        .to_string(),
-                    );
-                }
-            },
+        let scope = match airflow_dags::task_scope::parse(
+            query,
+            airflow_dags::task_scope::MapIndex::Ignored,
+            &[],
+        ) {
+            Ok(scope) => scope,
+            Err(err) => return scope_error(err),
+        };
+        let (region_id, region_index) = scope.resolved();
+        let map_index = if region_id == airflow_dags::task_scope::SENTINEL && region_index == -1 {
+            None
+        } else {
+            Some(region_index)
         };
         return match airflow_dags::task_instances::dag_task_instance(
-            dag_id, run_id, task_id, map_index, None,
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+            Some(region_id),
         )
         .await
         {
+            Ok(Some(task_instance)) if task_instance.map_index != -1 => json(
+                StatusCode::NOT_FOUND,
+                r#"{"detail":"Task instance is mapped, add the map_index value to the URL"}"#
+                    .to_string(),
+            ),
             Ok(Some(task_instance)) => json(StatusCode::OK, task_instance.to_json()),
             Ok(None) => json(
                 StatusCode::NOT_FOUND,

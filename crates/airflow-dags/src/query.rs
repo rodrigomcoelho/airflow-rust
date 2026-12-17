@@ -106,6 +106,12 @@ pub fn int_parsing(field: &str, input: &str) -> QueryParamError {
     )
 }
 
+pub fn path_int_parsing(field: &str, input: &str) -> QueryParamError {
+    let mut error = int_parsing(field, input);
+    error.loc = Box::new(vec![json!("path"), json!(field)]);
+    error
+}
+
 pub fn float_parsing(field: &str, input: &str) -> QueryParamError {
     QueryParamError::new(
         field,
