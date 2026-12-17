@@ -34,7 +34,7 @@ impl Error {
         }
     }
 
-    fn invalid(errors: &[QueryParamError]) -> Self {
+    pub(crate) fn invalid(errors: &[QueryParamError]) -> Self {
         Error {
             status: 422,
             body: query::invalid_body(errors),

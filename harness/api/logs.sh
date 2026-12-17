@@ -129,10 +129,15 @@ hit() {
   hit '' "$TI/logs/1?map_index=-2"
   hit '' "$TI/logs/x?full_content=maybe&region_index=x"
   hit '' "$TI/logs/1?region_index=0"
+  # Once the scope parameters parse, the scope's own errors come before the route's.
+  hit '' "$TI/logs/x?map_index=-2"
+  hit '' "$TI/logs/1?map_index=-2&full_content=maybe"
+  hit '' "$TI/logs/x?region_index=0"
 
   hit '' "$MAPPED/logs/1?map_index=0"
   hit 'application/x-ndjson' "$MAPPED/logs/1?region_id=$MAPPED_REGION&region_index=1"
   hit '' "$MAPPED/logs/1?map_index=99"
+  hit '' "$MAPPED/logs/x?map_index=99"
   hit '' "$MAPPED/logs/1"
   hit '' "$LOOP/logs/1?region_id=$LOOP_REGION&region_index=1"
   hit 'application/x-ndjson' "$LOOP/logs/1?region_id=$LOOP_REGION&region_index=2"

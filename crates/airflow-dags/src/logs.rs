@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::dag_list::parse_datetime;
 use crate::query::QueryParamError;
+use crate::task_coordinates::ResolvedScope;
 use crate::task_scope::MapIndex;
 
 const DEFAULT_SORT_MILLIS: i128 = 946_684_800_000;
@@ -267,25 +268,51 @@ pub fn route_errors(raw_try_number: &str, query: &str) -> Vec<QueryParamError> {
     errors
 }
 
+/// `conf.getboolean`; a value the reference rejects counts as on, so it proxies.
 fn config_true(section: &str, key: &str) -> bool {
-    airflow_config::get(section, key).is_some_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "true" | "t" | "1"
-        )
-    })
+    airflow_config::get(section, key)
+        .is_some_and(|value| airflow_config::parse_bool(&value).unwrap_or(true))
 }
 
 fn config_set(section: &str, key: &str) -> bool {
     airflow_config::get(section, key).is_some_and(|value| !value.trim().is_empty())
 }
 
-/// Remote reads, a custom logging config and a custom timestamp parser run provider or user
-/// Python code, so those deployments keep the reference (ADR-073 follow-ups).
+/// Remote reads, a custom logging config or read handler and a custom timestamp parser run
+/// provider or user Python code, so those deployments keep the reference (ADR-073 follow-ups).
 fn config_supported() -> bool {
     !config_true("logging", "remote_logging")
         && !config_set("logging", "logging_config_class")
         && !config_set("logging", "interleave_timestamp_parser")
+        && airflow_config::get("logging", "task_log_reader")
+            .is_none_or(|value| value.trim() == "task")
+}
+
+/// The route's `TaskScopeDep`, in FastAPI's order: the dependency's own pydantic errors join the
+/// route's; once its parameters parse, its checks and the resolver answer first, then the route's
+/// errors (`try_number`, `full_content`).
+pub async fn scope(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    raw_try_number: &str,
+    query: &str,
+) -> Result<ResolvedScope, crate::task_scope::Error> {
+    let route = route_errors(raw_try_number, query);
+    let parsed = match crate::task_scope::parse(query, MapIndex::Query, &[]) {
+        Ok(parsed) => parsed,
+        Err(err) if err.body().starts_with(r#"{"detail":["#) => {
+            return Err(crate::task_scope::parse(query, MapIndex::Query, &route)
+                .err()
+                .unwrap_or(err));
+        }
+        Err(err) => return Err(err),
+    };
+    let resolved = crate::resolve_scope(dag_id, run_id, task_id, parsed).await?;
+    if !route.is_empty() {
+        return Err(crate::task_scope::Error::invalid(&route));
+    }
+    Ok(resolved)
 }
 
 /// Any `TaskScopeDep` parameter that needs the coordinate resolver.
@@ -309,14 +336,11 @@ pub async fn supported(
     let Ok(try_number) = raw_try_number.parse::<i32>() else {
         return true;
     };
-    if try_number < 0 || !route_errors(raw_try_number, query).is_empty() {
+    if try_number < 0 {
         return true;
     }
-    // A scope error is the route's own answer.
-    let Ok(scope) = crate::task_scope::parse(query, MapIndex::Query, &[]) else {
-        return true;
-    };
-    let Ok(scope) = crate::resolve_scope(dag_id, run_id, task_id, scope).await else {
+    // A scope or parameter error is the route's own answer.
+    let Ok(scope) = self::scope(dag_id, run_id, task_id, raw_try_number, query).await else {
         return true;
     };
     let Ok(pool) = crate::task_state_store::db().await else {
