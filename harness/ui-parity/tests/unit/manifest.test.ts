@@ -44,6 +44,39 @@ test("manifest rejects duplicate ids and paths", () => {
   );
 });
 
+test("manifest allows the same path in disjoint variants", () => {
+  const manifest = validateManifest({
+    ...base,
+    routes: [
+      { id: "RT-26-de", path: "/pools", ready: "main", themes: ["light"], locales: ["de"] },
+      { id: "RT-26-ar", path: "/pools", ready: "main", themes: ["light"], locales: ["ar"] },
+    ],
+  });
+  assert.equal(manifest.routes.length, 2);
+});
+
+test("manifest rejects overlapping variants and duplicate locales", () => {
+  assert.throws(
+    () =>
+      validateManifest({
+        ...base,
+        routes: [
+          { id: "RT-26-de", path: "/pools", ready: "main", themes: ["light"], locales: ["de"] },
+          { id: "RT-26-de-ar", path: "/pools", ready: "main", themes: ["light", "dark"], locales: ["de", "ar"] },
+        ],
+      }),
+    /duplicated/,
+  );
+  assert.throws(
+    () =>
+      validateManifest({
+        ...base,
+        routes: [{ ...base.routes[0], locales: ["de", "de"] }],
+      }),
+    /duplicates/,
+  );
+});
+
 test("manifest rejects unknown themes and bad paths", () => {
   assert.throws(
     () => validateManifest({ ...base, routes: [{ ...base.routes[0], themes: ["sepia"] }] }),

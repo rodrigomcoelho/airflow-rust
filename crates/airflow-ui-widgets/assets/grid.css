@@ -295,6 +295,21 @@
   text-decoration: none;
 }
 
+.airflow-grid__row-link--group {
+  display: block;
+  width: 100%;
+}
+
+.airflow-grid__row-group {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.airflow-grid__row-group .airflow-grid__row-label {
+  min-width: 0;
+}
+
 .airflow-grid__row-label {
   display: block;
   overflow: hidden;

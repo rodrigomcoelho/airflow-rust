@@ -88,6 +88,10 @@ function route(value: unknown, index: number): RouteSpec {
   if (new Set(themes).size !== themes.length) {
     throw new Error(`routes[${index}].themes has duplicates`);
   }
+  const locales = raw.locales === undefined ? DEFAULT_LOCALES : strings(raw.locales, `routes[${index}].locales`);
+  if (new Set(locales).size !== locales.length) {
+    throw new Error(`routes[${index}].locales has duplicates`);
+  }
 
   const maxDiffPixelRatio = raw.maxDiffPixelRatio ?? 0.001;
   if (typeof maxDiffPixelRatio !== "number" || maxDiffPixelRatio < 0 || maxDiffPixelRatio > 1) {
@@ -99,7 +103,7 @@ function route(value: unknown, index: number): RouteSpec {
     path,
     ready: string(raw.ready, `routes[${index}].ready`),
     themes,
-    locales: raw.locales === undefined ? DEFAULT_LOCALES : strings(raw.locales, `routes[${index}].locales`),
+    locales,
     fullPage: raw.fullPage === true,
     maxDiffPixelRatio,
     mask: raw.mask === undefined ? [] : strings(raw.mask, `routes[${index}].mask`),
@@ -122,16 +126,24 @@ export function validateManifest(value: unknown): Manifest {
 
   const routes = raw.routes.map(route);
   const seenIds = new Set<string>();
-  const seenPaths = new Set<string>();
+  const seenVariants = new Map<string, Set<string>>();
   for (const entry of routes) {
     if (seenIds.has(entry.id)) {
       throw new Error(`manifest route id is duplicated: ${entry.id}`);
     }
-    if (seenPaths.has(entry.path)) {
-      throw new Error(`manifest route path is duplicated: ${entry.path}`);
-    }
     seenIds.add(entry.id);
-    seenPaths.add(entry.path);
+    let seen = seenVariants.get(entry.path);
+    if (seen === undefined) {
+      seen = new Set<string>();
+      seenVariants.set(entry.path, seen);
+    }
+    for (const variant of routeVariants(entry)) {
+      const key = `${variant.theme} ${variant.locale}`;
+      if (seen.has(key)) {
+        throw new Error(`manifest route variant is duplicated: ${entry.path} ${key}`);
+      }
+      seen.add(key);
+    }
   }
   return { version: 1, now, routes };
 }
