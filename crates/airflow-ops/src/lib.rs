@@ -21,6 +21,6 @@ pub use jobs::{
 };
 pub use port::{
     EventLog, EventLogCollection, EventLogParams, ImportError, ImportErrorCollection, ListParams,
-    QueryError, event_log, event_logs, import_error, import_error_dag_ids, import_errors,
-    parse_event_log_params, parse_import_error_params,
+    QueryError, ReadScope, event_log, event_logs, import_error, import_error_dag_ids,
+    import_errors, parse_event_log_params, parse_import_error_params,
 };

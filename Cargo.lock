@@ -367,6 +367,7 @@ dependencies = [
  "airflow-dags",
  "airflow-db",
  "airflow-fab",
+ "airflow-ops",
  "airflow-ui-api",
  "airflow-ui-i18n",
  "airflow-ui-kit",

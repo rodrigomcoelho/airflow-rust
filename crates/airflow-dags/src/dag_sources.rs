@@ -5,6 +5,8 @@
 //! `core_api/datamodels/dag_sources.py:31-40` (field order) and
 //! `core_api/common/headers.py:26-46` (`Accept` negotiation).
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
@@ -48,15 +50,26 @@ pub fn negotiate(accept: Option<&str>) -> Result<Accept, ApiError> {
     ))
 }
 
+/// `REDACTED_SOURCE` (`routes/public/dag_sources.py:34`).
+const REDACTED_SOURCE: &str = "REDACTED - you do not have read permission on all Dags in the file";
+
+/// `readable_dags` is `None` for the global `DAGs` read; otherwise a file that also defines a Dag
+/// outside the set is redacted (`routes/public/dag_sources.py:78-99`).
 pub async fn source(
     pool: &PgPool,
     dag_id: &str,
     version_number: Option<i32>,
+    readable_dags: Option<&HashSet<String>>,
 ) -> Result<DagSource, ApiError> {
     let row = sqlx::query(
         r#"
         select v.version_number, coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
-               c.source_code, c.language
+               case when c.source_code is not null and exists (
+                        select 1 from dag o
+                        where o.relative_fileloc = d.relative_fileloc
+                          and o.bundle_name = d.bundle_name and not (o.dag_id = any($3)))
+                    then $4 else c.source_code end as source_code,
+               c.language
         from dag_version v
         join dag d on d.dag_id = v.dag_id
         left join dag_code c on c.dag_version_id = v.id
@@ -67,6 +80,8 @@ pub async fn source(
     )
     .bind(dag_id)
     .bind(version_number)
+    .bind(readable_dags.map(|ids| ids.iter().cloned().collect::<Vec<_>>()))
+    .bind(REDACTED_SOURCE)
     .fetch_optional(pool)
     .await
     .map_err(|err| ApiError::Internal(err.to_string()))?;
@@ -102,11 +117,15 @@ pub async fn source(
 }
 
 /// `GET /api/v2/dagSources/{dag_id}` for the front door.
-pub async fn dag_source(dag_id: &str, version_number: Option<i32>) -> Result<DagSource, ApiError> {
+pub async fn dag_source(
+    dag_id: &str,
+    version_number: Option<i32>,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<DagSource, ApiError> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
-    source(pool, dag_id, version_number).await
+    source(pool, dag_id, version_number, readable_dags).await
 }
 
 #[cfg(test)]

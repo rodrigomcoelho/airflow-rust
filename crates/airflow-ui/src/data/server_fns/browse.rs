@@ -1,8 +1,8 @@
 //! `/ui/api/deadlines` and `/ui/api/events` server functions (RT-29).
 //!
-//! Auth matches the routes the UI calls: `Audit Logs` for the event-log read
-//! (`routes/public/event_logs.py`, mapped in `units/permissions.rs`) and `DAGs` read for deadlines
-//! (`requires_access_dag(method="GET", access_entity=RUN)` in `routes/ui/deadlines.py`). Both reads
+//! Auth matches the routes the UI calls: `Audit Logs` plus a Dag read for the event-log read, whose
+//! rows are narrowed to the readable Dags (`routes/public/event_logs.py`), and `DAGs` read for
+//! deadlines (`requires_access_dag(method="GET", access_entity=RUN)` in `routes/ui/deadlines.py`). Both reads
 //! are native: events reuse `airflow-ops` through `airflow-api-core::ui::events`, deadlines run the
 //! query in `airflow-api-core::ui::deadlines`.
 
@@ -19,8 +19,21 @@ pub async fn event_logs(query: Option<String>) -> Result<EventLogCollection, Ser
     {
         use crate::data::auth;
 
-        auth::require("can_read", "Audit Logs").await?;
-        airflow_api_core::ui::events::event_logs(query.as_deref().unwrap_or_default())
+        let query = query.unwrap_or_default();
+        // `requires_access_event_log` also reads the Dag from the query string.
+        let params = airflow_ui_api::query::QueryParams::parse(&query);
+        let permissions = auth::require_dag_access(
+            "GET",
+            params.get_raw("dag_id").filter(|dag_id| !dag_id.is_empty()),
+            &[airflow_fab::authorize::Entity::AuditLog],
+        )
+        .await?;
+        let readable = permissions.readable_dags();
+        let scope = airflow_ops::ReadScope {
+            dag_ids: readable.as_ref(),
+            without_dag: permissions.has("can_read", "All Audit Logs"),
+        };
+        airflow_api_core::ui::events::event_logs(&query, scope)
             .await
             .map_err(crate::data::server_fns::api_error)
     }

@@ -67,7 +67,7 @@ jobs:
           esac
           ui_parity=true
           if [ -n "$base" ] && ! grep -qE \
-            '^(harness/ui-parity/|crates/airflow-ui[^/]*/|crates/airflow-api-server/|Dockerfile$|\.github/workflows/(ui-parity|image)\.yml$)' \
+            '^(harness/ui-parity/|crates/airflow-(ui[^/]*|api-server|api-core|dags|assets|ops|fab)/|Dockerfile$|\.github/workflows/(ui-parity|image)\.yml$)' \
             <<< "$(git diff --name-only "$base" HEAD)"; then
             ui_parity=false
           fi

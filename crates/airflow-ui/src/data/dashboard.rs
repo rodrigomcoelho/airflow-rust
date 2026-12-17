@@ -95,7 +95,13 @@ pub async fn import_errors(query: Option<String>) -> Result<ImportErrorCollectio
     {
         // `AccessView.IMPORT_ERRORS` maps to the `can_read` action on `ImportError` FAB.
         auth::require("can_read", "ImportError").await?;
-        airflow_api_core::ui::dashboard::import_errors(query.as_deref().unwrap_or_default())
+        let permissions = auth::permissions().await?;
+        let readable = permissions.readable_dags();
+        let scope = airflow_ops::ReadScope {
+            dag_ids: readable.as_ref(),
+            without_dag: permissions.has("can_read", "All Import Errors"),
+        };
+        airflow_api_core::ui::dashboard::import_errors(query.as_deref().unwrap_or_default(), scope)
             .await
             .map_err(api_error)
     }

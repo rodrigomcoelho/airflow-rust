@@ -235,10 +235,15 @@ pub async fn health() -> Result<HealthResponse, ApiError> {
 }
 
 /// `GET /api/v2/importErrors` with the same filters, through the domain implementation.
-pub async fn import_errors(query: &str) -> Result<ImportErrorCollection, ApiError> {
+///
+/// `scope` narrows the rows and the total to what the caller may read.
+pub async fn import_errors(
+    query: &str,
+    scope: airflow_ops::ReadScope<'_>,
+) -> Result<ImportErrorCollection, ApiError> {
     let params = airflow_ops::parse_import_error_params(query)
         .map_err(|error| ApiError::BadRequest(error.body()))?;
-    let collection = airflow_ops::import_errors(&params)
+    let collection = airflow_ops::import_errors(&params, scope)
         .await
         .map_err(ApiError::Internal)?;
     serde_json::from_value(

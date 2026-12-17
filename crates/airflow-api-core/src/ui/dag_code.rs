@@ -11,6 +11,8 @@
 //! `airflow-dags` owns the SQL, the version lookup and the diff engine; this module only parses the
 //! query the page sends and maps the domain errors onto the API statuses the pages already render.
 
+use std::collections::HashSet;
+
 use crate::error::ApiError;
 
 /// `GET /api/v2/dags/{dag_id}/dagVersions`.
@@ -47,8 +49,9 @@ pub async fn dag_versions(dag_id: &str, query: &str) -> Result<String, ApiError>
 pub async fn dag_source(
     dag_id: &str,
     version_number: Option<i32>,
+    readable_dags: Option<&HashSet<String>>,
 ) -> Result<Option<String>, ApiError> {
-    match airflow_dags::dag_source(dag_id, version_number).await {
+    match airflow_dags::dag_source(dag_id, version_number, readable_dags).await {
         Ok(source) => Ok(Some(source.to_json())),
         Err(airflow_dags::ApiError::NotFound(_) | airflow_dags::ApiError::NotFoundValue(_)) => {
             Ok(None)
