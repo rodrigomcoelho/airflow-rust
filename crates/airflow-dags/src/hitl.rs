@@ -20,9 +20,9 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::dag_list::{
-    Bind, Clause, bind_all, bind_all_scalar, clause as new_clause, isoformat_z, percent_decode,
-    render,
+    Bind, Clause, bind_all, bind_all_scalar, clause as new_clause, isoformat_z, render,
 };
+use crate::query::{self, QueryParamError};
 use crate::task_instance_history::TaskInstanceHistory;
 use crate::task_instances::TaskInstance;
 
@@ -142,19 +142,10 @@ impl ParamError {
         self.body.clone()
     }
 
-    fn invalid(loc: &str, kind: &str, message: &str, input: &str, ctx: Option<Value>) -> Self {
-        let mut error = json!({
-            "type": kind,
-            "loc": ["query", loc],
-            "msg": message,
-            "input": input,
-        });
-        if let Some(ctx) = ctx {
-            error["ctx"] = ctx;
-        }
+    fn validation(errors: &[QueryParamError]) -> Self {
         ParamError {
             status: 422,
-            body: json!({ "detail": [error] }).to_string(),
+            body: query::invalid_body(errors),
         }
     }
 
@@ -201,20 +192,31 @@ pub struct Address {
 /// `resolve_task_scope` (`services/public/task_coordinates.py:104-166`) for the path's `map_index`
 /// and the query's region pair. Unlike the collection, `region_index` has no lower bound here.
 pub fn address(map_index: i32, query: &str) -> Result<Address, ParamError> {
-    let pairs = collect_pairs(query);
-    let last = |name: &str| {
-        pairs
-            .iter()
-            .rev()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
+    let pairs = query::pairs(query);
+    let mut errors = Vec::new();
+    let region_id = match query::last(&pairs, "region_id") {
+        Some(value) => match uuid_value("region_id", value) {
+            Ok(id) => Some(id),
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        },
+        None => None,
     };
-    let region_id = last("region_id")
-        .map(|value| uuid_value("region_id", value))
-        .transpose()?;
-    let region_index = last("region_index")
-        .map(|value| int_value("region_index", value))
-        .transpose()?;
+    let region_index = match query::last(&pairs, "region_index") {
+        Some(value) => match int_value("region_index", value) {
+            Ok(index) => Some(index),
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        },
+        None => None,
+    };
+    if !errors.is_empty() {
+        return Err(ParamError::validation(&errors));
+    }
     match (region_id, region_index) {
         (None, Some(_)) => Err(ParamError::region()),
         (Some(_), Some(index)) if map_index != -1 && map_index != index => Err(ParamError {
@@ -362,69 +364,40 @@ fn bool_value(value: &str) -> Option<bool> {
     }
 }
 
-fn int_error(name: &'static str, value: &str) -> ParamError {
-    ParamError::invalid(
-        name,
-        "int_parsing",
-        "Input should be a valid integer, unable to parse string as an integer",
-        value,
-        None,
-    )
-}
-
-fn non_negative_error(name: &'static str, value: &str) -> ParamError {
-    ParamError::invalid(
-        name,
-        "greater_than_equal",
-        "Input should be greater than or equal to 0",
-        value,
-        Some(json!({ "ge": 0 })),
-    )
-}
-
-fn int_value(name: &'static str, value: &str) -> Result<i32, ParamError> {
-    value.parse::<i32>().map_err(|_| int_error(name, value))
+fn int_value(name: &'static str, value: &str) -> Result<i32, QueryParamError> {
+    value
+        .parse::<i32>()
+        .map_err(|_| query::int_parsing(name, value))
 }
 
 /// `pydantic_core`'s UUID parser, message for message (`urn:uuid:` and `{...}` accepted).
-fn uuid_value(name: &'static str, value: &str) -> Result<Uuid, ParamError> {
+fn uuid_value(name: &'static str, value: &str) -> Result<Uuid, QueryParamError> {
     crate::dag_list::parse_uuid(value).map_err(|error| {
-        ParamError::invalid(
+        QueryParamError::new(
             name,
-            "uuid_parsing",
-            &format!("Input should be a valid UUID, {error}"),
             value,
-            Some(json!({ "error": error })),
+            format!("Input should be a valid UUID, {error}"),
+            "uuid_parsing",
         )
+        .with_ctx(json!({ "error": error }))
     })
 }
 
-fn non_negative(name: &'static str, value: &str) -> Result<i64, ParamError> {
+fn non_negative(name: &'static str, value: &str) -> Result<i64, QueryParamError> {
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     match value.strip_prefix('-') {
-        Some(rest) if digits(rest) => Err(non_negative_error(name, value)),
-        Some(_) => Err(int_error(name, value)),
+        Some(rest) if digits(rest) => Err(query::greater_than_equal(name, value, 0)),
+        Some(_) => Err(query::int_parsing(name, value)),
         None if digits(value) => Ok(value
             .parse::<i128>()
             .unwrap_or(i128::MAX)
             .min(i64::MAX as i128) as i64),
-        None => Err(int_error(name, value)),
+        None => Err(query::int_parsing(name, value)),
     }
 }
 
-fn collect_pairs(query: &str) -> Vec<(String, String)> {
-    query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .map(|pair| {
-            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            (percent_decode(key), percent_decode(value))
-        })
-        .collect()
-}
-
 pub fn parse_params(query: &str) -> Result<ListParams, ParamError> {
-    let pairs = collect_pairs(query);
+    let pairs = query::pairs(query);
     let mut params = ListParams {
         order: Vec::new(),
         ..ListParams::default()
@@ -432,21 +405,37 @@ pub fn parse_params(query: &str) -> Result<ListParams, ParamError> {
     let mut states: Vec<String> = Vec::new();
     let mut responded_ids: Vec<String> = Vec::new();
     let mut responded_names: Vec<String> = Vec::new();
-    let mut region_id: Option<Uuid> = None;
-    let mut region_index: Option<i32> = None;
-    let last = |name: &str| -> Option<String> {
-        pairs
-            .iter()
-            .rev()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.clone())
-    };
+    // `state`'s transform raises inside its dependency, before pydantic reports query errors.
+    for (key, value) in &pairs {
+        if key == "state" {
+            if !STATE_VALUES.contains(&value.as_str())
+                && !matches!(value.as_str(), "none" | "no_status")
+            {
+                return Err(ParamError::state());
+            }
+            states.push(value.clone());
+        }
+        if key == "responded_by_user_id" {
+            responded_ids.push(value.clone());
+        }
+        if key == "responded_by_user_name" {
+            responded_names.push(value.clone());
+        }
+    }
+    let last = |name: &str| query::last(&pairs, name);
+    let mut errors = Vec::new();
 
     if let Some(value) = last("limit") {
-        params.limit = non_negative("limit", &value)?.min(100);
+        match non_negative("limit", value) {
+            Ok(parsed) => params.limit = parsed.min(100),
+            Err(error) => errors.push(error),
+        }
     }
     if let Some(value) = last("offset") {
-        params.offset = non_negative("offset", &value)?;
+        match non_negative("offset", value) {
+            Ok(parsed) => params.offset = parsed,
+            Err(error) => errors.push(error),
+        }
     }
     let order_values: Vec<String> = pairs
         .iter()
@@ -467,44 +456,93 @@ pub fn parse_params(query: &str) -> Result<ListParams, ParamError> {
             .collect()
     };
 
+    let map_index = match last("map_index") {
+        Some(value) => match int_value("map_index", value) {
+            Ok(index) => Some(index),
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        },
+        None => None,
+    };
+    let response_received = match last("response_received") {
+        Some(value) => match bool_value(value) {
+            Some(received) => Some(received),
+            None => {
+                errors.push(query::bool_parsing("response_received", value));
+                None
+            }
+        },
+        None => None,
+    };
+    let mut created_bounds: Vec<(&'static str, DateTime<Utc>)> = Vec::new();
+    for (key, comparison) in [
+        ("created_at_gte", ">="),
+        ("created_at_gt", ">"),
+        ("created_at_lte", "<="),
+        ("created_at_lt", "<"),
+    ] {
+        if let Some(value) = last(key) {
+            match crate::dag_list::parse_datetime(value) {
+                Some(parsed) => created_bounds.push((comparison, parsed)),
+                None => errors.push(query::datetime_from_date_parsing(key, value)),
+            }
+        }
+    }
+    let region_id = match last("region_id") {
+        Some(value) => match uuid_value("region_id", value) {
+            Ok(id) => Some(id),
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        },
+        None => None,
+    };
+    let region_index = match last("region_index") {
+        Some(value) => match int_value("region_index", value) {
+            Ok(index) if index >= -1 => Some(index),
+            Ok(_) => {
+                errors.push(query::greater_than_equal("region_index", value, -1));
+                None
+            }
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        },
+        None => None,
+    };
+    if !errors.is_empty() {
+        return Err(ParamError::validation(&errors));
+    }
+    if region_index.is_some() && region_id.is_none() {
+        return Err(ParamError::region());
+    }
+
     if let Some(value) = last("dag_id_pattern") {
-        let clause = search("ti.dag_id", &value);
+        let clause = search("ti.dag_id", value);
         push(&mut params.filters, clause.sql, clause.binds);
     }
     if let Some(value) = last("dag_id_prefix_pattern") {
-        let clause = prefix_search("ti.dag_id", &value);
+        let clause = prefix_search("ti.dag_id", value);
         push(&mut params.filters, clause.sql, clause.binds);
     }
     if let Some(value) = last("task_id").filter(|value| !value.is_empty()) {
         push(
             &mut params.filters,
             "ti.task_id = ?".to_string(),
-            vec![Bind::Text(value)],
+            vec![Bind::Text(value.to_string())],
         );
     }
     if let Some(value) = last("task_id_pattern") {
-        let clause = search("ti.task_id", &value);
+        let clause = search("ti.task_id", value);
         push(&mut params.filters, clause.sql, clause.binds);
     }
     if let Some(value) = last("task_id_prefix_pattern") {
-        let clause = prefix_search("ti.task_id", &value);
+        let clause = prefix_search("ti.task_id", value);
         push(&mut params.filters, clause.sql, clause.binds);
-    }
-    for (key, value) in &pairs {
-        if key == "state" {
-            if !STATE_VALUES.contains(&value.as_str())
-                && !matches!(value.as_str(), "none" | "no_status")
-            {
-                return Err(ParamError::state());
-            }
-            states.push(value.clone());
-        }
-        if key == "responded_by_user_id" {
-            responded_ids.push(value.clone());
-        }
-        if key == "responded_by_user_name" {
-            responded_names.push(value.clone());
-        }
     }
     if !states.is_empty() {
         let null = states
@@ -527,36 +565,20 @@ pub fn parse_params(query: &str) -> Result<ListParams, ParamError> {
         };
         push(&mut params.filters, sql, binds);
     }
-    if let Some(value) = last("map_index") {
-        let index = int_value("map_index", &value)?;
+    if let Some(index) = map_index {
         push(
             &mut params.filters,
             format!("{PUBLIC_MAP_INDEX} = ?"),
             vec![Bind::Int(index)],
         );
     }
-    if let Some(value) = last("response_received") {
-        match bool_value(&value) {
-            Some(true) => push(
-                &mut params.filters,
-                "h.responded_at is not null".to_string(),
-                Vec::new(),
-            ),
-            Some(false) => push(
-                &mut params.filters,
-                "h.responded_at is null".to_string(),
-                Vec::new(),
-            ),
-            None => {
-                return Err(ParamError::invalid(
-                    "response_received",
-                    "bool_parsing",
-                    "Input should be a valid boolean, unable to interpret input",
-                    &value,
-                    None,
-                ));
-            }
-        }
+    if let Some(received) = response_received {
+        let sql = if received {
+            "h.responded_at is not null"
+        } else {
+            "h.responded_at is null"
+        };
+        push(&mut params.filters, sql.to_string(), Vec::new());
     }
     if !responded_ids.is_empty() {
         push(
@@ -573,54 +595,19 @@ pub fn parse_params(query: &str) -> Result<ListParams, ParamError> {
         );
     }
     if let Some(value) = last("subject_search") {
-        let clause = search("h.subject", &value);
+        let clause = search("h.subject", value);
         push(&mut params.filters, clause.sql, clause.binds);
     }
     if let Some(value) = last("body_search") {
-        let clause = search("h.body", &value);
+        let clause = search("h.body", value);
         push(&mut params.filters, clause.sql, clause.binds);
     }
-    for (key, comparison) in [
-        ("created_at_gte", ">="),
-        ("created_at_gt", ">"),
-        ("created_at_lte", "<="),
-        ("created_at_lt", "<"),
-    ] {
-        if let Some(value) = last(key) {
-            let Some(parsed) = crate::dag_list::parse_datetime(&value) else {
-                return Err(ParamError::invalid(
-                    key,
-                    "datetime_from_date_parsing",
-                    "Input should be a valid datetime or date, input is too short",
-                    &value,
-                    Some(json!({ "error": "input is too short" })),
-                ));
-            };
-            push(
-                &mut params.filters,
-                format!("h.created_at {comparison} ?"),
-                vec![Bind::Timestamp(parsed)],
-            );
-        }
-    }
-    if let Some(value) = last("region_id") {
-        region_id = Some(uuid_value("region_id", &value)?);
-    }
-    if let Some(value) = last("region_index") {
-        let index = int_value("region_index", &value)?;
-        if index < -1 {
-            return Err(ParamError::invalid(
-                "region_index",
-                "greater_than_equal",
-                "Input should be greater than or equal to -1",
-                &value,
-                Some(json!({ "ge": -1 })),
-            ));
-        }
-        region_index = Some(index);
-    }
-    if region_index.is_some() && region_id.is_none() {
-        return Err(ParamError::region());
+    for (comparison, parsed) in created_bounds {
+        push(
+            &mut params.filters,
+            format!("h.created_at {comparison} ?"),
+            vec![Bind::Timestamp(parsed)],
+        );
     }
     if let Some(id) = region_id {
         push(
@@ -1072,6 +1059,75 @@ mod tests {
         assert_eq!(address(2, &text).unwrap_err().status(), 422);
         let below = format!("region_id={REGION}&region_index=-2");
         assert_eq!(parse_params(&below).unwrap_err().status(), 422);
+    }
+
+    #[test]
+    fn invalid_query_parameters_are_all_listed_in_declaration_order() {
+        let err = parse_params(
+            "limit=-1&offset=x&map_index=y&response_received=maybe&created_at_gte=nope\
+             &region_id=nope&region_index=x",
+        )
+        .expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        let body: Value = serde_json::from_str(&err.body()).expect("valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        let locs: Vec<&Value> = detail.iter().map(|error| &error["loc"][1]).collect();
+        assert_eq!(
+            locs,
+            vec![
+                &json!("limit"),
+                &json!("offset"),
+                &json!("map_index"),
+                &json!("response_received"),
+                &json!("created_at_gte"),
+                &json!("region_id"),
+                &json!("region_index"),
+            ]
+        );
+        assert_eq!(detail[4]["ctx"]["error"], "input is too short");
+        assert_eq!(detail[5]["type"], "uuid_parsing");
+        assert_eq!(detail[6]["type"], "int_parsing");
+    }
+
+    #[test]
+    fn state_transform_error_beats_validation_and_order_errors() {
+        let err = parse_params("limit=-1&state=bogus&order_by=nope").expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        assert_eq!(
+            err.body(),
+            format!(
+                r#"{{"detail":"Invalid value for state. Valid values are {}"}}"#,
+                STATE_VALUES.join(", ")
+            )
+        );
+    }
+
+    #[test]
+    fn region_requires_id_precedes_disallowed_order() {
+        let err = parse_params("order_by=nope&region_index=0").expect_err("invalid");
+        assert_eq!(err.status(), 400);
+        assert!(err.body().contains("region_index requires region_id"));
+
+        let err = parse_params("order_by=nope&region_index=x").expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        let body: Value = serde_json::from_str(&err.body()).expect("valid JSON");
+        assert_eq!(body["detail"][0]["loc"], json!(["query", "region_index"]));
+    }
+
+    #[test]
+    fn address_lists_both_invalid_region_parameters() {
+        let err = address(-1, "region_id=nope&region_index=x").expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        let body: Value = serde_json::from_str(&err.body()).expect("valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        assert_eq!(detail.len(), 2);
+        assert_eq!(detail[0]["loc"], json!(["query", "region_id"]));
+        assert_eq!(detail[0]["type"], "uuid_parsing");
+        assert_eq!(detail[1]["loc"], json!(["query", "region_index"]));
+        assert_eq!(detail[1]["type"], "int_parsing");
+
+        let err = address(-1, "region_index=x").expect_err("invalid");
+        assert_eq!(err.status(), 422);
     }
 
     #[test]

@@ -16,6 +16,9 @@ use sha1::{Digest, Sha1};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, Row};
 
+pub(crate) use crate::query::percent_decode;
+use crate::query::{self, QueryErrors, QueryParamError, int_parsing, last, pairs};
+
 /// The Dag row projection shared by the public list and the `/ui/dags` BFF.
 pub const DAG_SELECT: &str = r#"
         select dag_id, coalesce(dag_display_name, dag_id) as dag_display_name, is_paused, is_draining, is_stale, last_parsed_time,
@@ -109,17 +112,19 @@ impl DagCollection {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum ListError {
     /// 400: the ordering field is not in the allow-list.
     Disallowed(String),
-    /// 422 in the pydantic shape.
+    /// 422 in the pydantic shape (one plain query-field error).
     Invalid {
         field: String,
         input: String,
         message: String,
         kind: &'static str,
     },
+    /// 422 in the pydantic shape: every invalid query parameter, in declaration order.
+    InvalidMany(Vec<QueryParamError>),
     /// 422 with a route's own `detail` string, as the enum transforms answer it.
     Message(String),
     /// A query key this native route does not apply: the request must go to the reference
@@ -153,6 +158,7 @@ impl ListError {
                 }
                 serde_json::json!({ "detail": [error] }).to_string()
             }
+            ListError::InvalidMany(errors) => query::invalid_body(errors),
             ListError::Message(message) => {
                 serde_json::json!({ "detail": message }).to_string()
             }
@@ -166,9 +172,34 @@ impl ListError {
     pub fn status(&self) -> u16 {
         match self {
             ListError::Disallowed(_) | ListError::Unsupported(_) => 400,
-            ListError::Invalid { .. } | ListError::Message(_) => 422,
+            ListError::Invalid { .. } | ListError::InvalidMany(_) | ListError::Message(_) => 422,
         }
     }
+}
+
+/// One validation error keeps the legacy `Invalid` shape only when its body is byte-identical;
+/// extra locations, other `ctx` values and multiple errors use `InvalidMany`.
+pub(crate) fn validation_error(errors: Vec<QueryParamError>) -> ListError {
+    if errors.len() == 1 {
+        let error = &errors[0];
+        let legacy = error.at_plain_field()
+            && match error.kind {
+                "greater_than_equal" => {
+                    error.ctx.as_deref() == Some(&serde_json::json!({ "ge": 0 }))
+                }
+                _ => error.ctx.is_none(),
+            };
+        if legacy {
+            let error = errors.into_iter().next().expect("one error");
+            return ListError::Invalid {
+                field: error.field().to_string(),
+                input: error.input,
+                message: error.message,
+                kind: error.kind,
+            };
+        }
+    }
+    ListError::InvalidMany(errors)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,44 +235,78 @@ pub fn parse_params_allowing(query: &str, order_fields: &[&str]) -> Result<ListP
     parse_params_with(query, order_fields, &[])
 }
 
-pub fn parse_params_with(
+pub(crate) struct ParsedParams {
+    pub params: ListParams,
+    pub validation: Vec<QueryParamError>,
+    pub order_error: Option<String>,
+}
+
+pub(crate) fn parse_params_query(
     query: &str,
     order_fields: &[&str],
     filter_keys: &[&str],
-) -> Result<ListParams, ListError> {
+) -> Result<ParsedParams, ListError> {
+    let pairs = pairs(query);
     let mut params = ListParams::default();
-    for pair in query.split('&').filter(|p| !p.is_empty()) {
-        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = percent_decode(raw_key);
-        let value = percent_decode(raw_value);
-        match key.as_str() {
-            "limit" => {
-                let parsed = parse_non_negative("limit", &value)?;
-                params.limit = parsed.min(100) as i64;
-            }
-            "offset" => {
-                params.offset = parse_non_negative("offset", &value)?.min(i64::MAX as i128) as i64
-            }
+    let mut order_error = None;
+    for (raw_key, raw_value) in &pairs {
+        match raw_key.as_str() {
+            "limit" | "offset" => {}
             "order_by" => {
-                for requested in value.split(',') {
+                for requested in raw_value.split(',') {
                     let requested = requested.trim();
                     let (name, descending) = match requested.strip_prefix('-') {
                         Some(rest) => (rest, true),
                         None => (requested, false),
                     };
                     if !order_fields.contains(&name) {
-                        return Err(ListError::Disallowed(name.to_string()));
+                        if order_error.is_none() {
+                            order_error = Some(name.to_string());
+                        }
+                        continue;
                     }
                     params.order.push((name.to_string(), descending));
                 }
             }
             key if filter_keys.contains(&key) => {
-                params.filters.push((key.to_string(), value));
+                params.filters.push((raw_key.clone(), raw_value.clone()));
             }
             key => return Err(ListError::Unsupported(key.to_string())),
         }
     }
-    Ok(params)
+    let mut errors = QueryErrors::new();
+    if let Some(value) = last(&pairs, "limit") {
+        match parse_non_negative("limit", value) {
+            Ok(parsed) => params.limit = parsed.min(100) as i64,
+            Err(error) => errors.push(error),
+        }
+    }
+    if let Some(value) = last(&pairs, "offset") {
+        match parse_non_negative("offset", value) {
+            Ok(parsed) => params.offset = parsed.min(i64::MAX as i128) as i64,
+            Err(error) => errors.push(error),
+        }
+    }
+    Ok(ParsedParams {
+        params,
+        validation: errors.into_vec(),
+        order_error,
+    })
+}
+
+pub fn parse_params_with(
+    query: &str,
+    order_fields: &[&str],
+    filter_keys: &[&str],
+) -> Result<ListParams, ListError> {
+    let parsed = parse_params_query(query, order_fields, filter_keys)?;
+    if !parsed.validation.is_empty() {
+        return Err(validation_error(parsed.validation));
+    }
+    if let Some(name) = parsed.order_error {
+        return Err(ListError::Disallowed(name));
+    }
+    Ok(parsed.params)
 }
 
 /// The query keys each native list answer actually applies. A request naming anything else is not
@@ -371,61 +436,18 @@ pub(crate) fn bind_all_scalar<'q>(
 
 /// Python integers have no width: `limit=18446744073709551616` is parsed and clamped to 100, while
 /// `limit=-9223372036854775808` is a valid integer that fails `ge=0`.
-fn parse_non_negative(field: &'static str, value: &str) -> Result<i128, ListError> {
+fn parse_non_negative(field: &'static str, value: &str) -> Result<i128, QueryParamError> {
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    let negative = || ListError::Invalid {
-        field: field.to_string(),
-        input: value.to_string(),
-        message: "Input should be greater than or equal to 0".into(),
-        kind: "greater_than_equal",
-    };
 
     if let Some(rest) = value.strip_prefix('-') {
         if digits(rest) {
-            return Err(negative());
+            return Err(query::greater_than_equal(field, value, 0));
         }
     } else if digits(value) {
         return Ok(value.parse::<i128>().unwrap_or(i128::MAX));
     }
 
-    Err(ListError::Invalid {
-        field: field.to_string(),
-        input: value.to_string(),
-        message: "Input should be a valid integer, unable to parse string as an integer".into(),
-        kind: "int_parsing",
-    })
-}
-
-pub(crate) fn percent_decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' if i + 2 < bytes.len() => {
-                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-                match u8::from_str_radix(hex, 16) {
-                    Ok(byte) => {
-                        out.push(byte);
-                        i += 3;
-                    }
-                    Err(_) => {
-                        out.push(bytes[i]);
-                        i += 1;
-                    }
-                }
-            }
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            byte => {
-                out.push(byte);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    Err(int_parsing(field, value))
 }
 
 /// `AwareDatetime` parsing: RFC 3339, a bare date (midnight UTC) or a naive timestamp (UTC).
@@ -803,6 +825,37 @@ mod tests {
             err.body(),
             r#"{"detail":[{"type":"greater_than_equal","loc":["query","limit"],"msg":"Input should be greater than or equal to 0","input":"-1","ctx":{"ge":0}}]}"#
         );
+    }
+
+    #[test]
+    fn several_invalid_query_parameters_are_listed_in_order() {
+        let err = parse_params("offset=x&limit=-1").expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        let body: serde_json::Value =
+            serde_json::from_str(&err.body()).expect("the error body is valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        assert_eq!(detail.len(), 2);
+        assert_eq!(detail[0]["loc"], serde_json::json!(["query", "limit"]));
+        assert_eq!(detail[0]["type"], "greater_than_equal");
+        assert_eq!(detail[1]["loc"], serde_json::json!(["query", "offset"]));
+        assert_eq!(detail[1]["type"], "int_parsing");
+    }
+
+    #[test]
+    fn validation_errors_precede_disallowed_order_and_scalars_keep_the_last_value() {
+        let err = parse_params("order_by=nope&limit=-1").expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        assert_eq!(
+            parse_params("limit=-1&limit=5")
+                .expect("the last value wins")
+                .limit,
+            5
+        );
+        let err = parse_params("limit=5&limit=-1").expect_err("invalid");
+        let body: serde_json::Value =
+            serde_json::from_str(&err.body()).expect("the error body is valid JSON");
+        assert_eq!(body["detail"].as_array().expect("detail").len(), 1);
+        assert_eq!(body["detail"][0]["input"], "-1");
     }
 
     #[test]

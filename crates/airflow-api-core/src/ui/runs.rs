@@ -1231,9 +1231,9 @@ fn task_instance_from_row(
         scheduled_when: isoformat_z(row.try_get("scheduled_dttm")?),
         pid: row.try_get("pid")?,
         executor: row.try_get("executor")?,
-        executor_config: executor_config
-            .map(|_| "{}".to_string())
-            .unwrap_or_else(|| "{}".to_string()),
+        executor_config: airflow_dags::task_instances::executor_config_str(
+            executor_config.as_deref(),
+        ),
         note: row.try_get("note")?,
         rendered_map_index: row.try_get("rendered_map_index")?,
         rendered_fields: Some(
@@ -1256,7 +1256,7 @@ const TI_FROM: &str = r#"
                dr.logical_date, dr.run_after, ti.start_date, ti.end_date, ti.duration, ti.state,
                ti.try_number, ti.max_tries, ti.hostname, ti.unixname,
                ti.pool, ti.pool_slots, ti.queue, ti.priority_weight, ti.operator,
-               coalesce(ti.custom_operator_name, ti.operator) as operator_name, ti.queued_dttm, ti.scheduled_dttm, ti.pid,
+               coalesce(nullif(ti.custom_operator_name, ''), ti.operator) as operator_name, ti.queued_dttm, ti.scheduled_dttm, ti.pid,
                ti.executor, ti.executor_config, ti.retry_reason, ti.retry_at,
                ti.rendered_map_index,
                ti.dag_version_id::text as dag_version_id,

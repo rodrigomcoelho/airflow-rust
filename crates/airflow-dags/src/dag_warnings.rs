@@ -8,7 +8,8 @@
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
-use crate::dag_list::{ListError, ListParams, isoformat_z, parse_params_allowing, percent_decode};
+use crate::dag_list::{ListError, ListParams, isoformat_z, parse_params_query, percent_decode};
+use crate::query::{self, QueryParamError};
 
 const ORDER_FIELDS: [&str; 4] = ["dag_id", "warning_type", "message", "timestamp"];
 const WARNING_TYPES: [&str; 5] = [
@@ -44,44 +45,45 @@ impl DagWarningCollection {
 pub enum WarningError {
     List(ListError),
     Enum(String),
+    Invalid(Vec<QueryParamError>),
+}
+
+fn warning_type_errors(input: &str) -> [QueryParamError; 2] {
+    let expected = "'asset conflict', 'duplicate dag id', 'non-existent pool', 'runtime varying value' or 'task group cycle'";
+    let pattern = "^[a-z][a-z0-9_]*:[a-z0-9_.\\-]+$";
+    [
+        QueryParamError::new(
+            "warning_type",
+            input,
+            format!("Input should be {expected}"),
+            "enum",
+        )
+        .with_branch("str-enum[DagWarningType]")
+        .with_ctx(serde_json::json!({ "expected": expected })),
+        QueryParamError::new(
+            "warning_type",
+            input,
+            format!("String should match pattern '{pattern}'"),
+            "string_pattern_mismatch",
+        )
+        .with_branch("constrained-str")
+        .with_ctx(serde_json::json!({ "pattern": pattern })),
+    ]
 }
 
 impl WarningError {
     pub fn status(&self) -> u16 {
         match self {
             WarningError::List(err) => err.status(),
-            WarningError::Enum(_) => 422,
+            WarningError::Enum(_) | WarningError::Invalid(_) => 422,
         }
     }
 
     pub fn body(&self) -> String {
         match self {
             WarningError::List(err) => err.body(),
-            WarningError::Enum(input) => {
-                // The route accepts the enum or a tag-like string, so pydantic reports both
-                // branches (`loc` includes the union member names).
-                let expected = "'asset conflict', 'duplicate dag id', 'non-existent pool', 'runtime varying value' or 'task group cycle'";
-                let pattern = "^[a-z][a-z0-9_]*:[a-z0-9_.\\-]+$";
-                serde_json::json!({
-                    "detail": [
-                        {
-                            "type": "enum",
-                            "loc": ["query", "warning_type", "str-enum[DagWarningType]"],
-                            "msg": format!("Input should be {expected}"),
-                            "input": input,
-                            "ctx": {"expected": expected},
-                        },
-                        {
-                            "type": "string_pattern_mismatch",
-                            "loc": ["query", "warning_type", "constrained-str"],
-                            "msg": format!("String should match pattern '{pattern}'"),
-                            "input": input,
-                            "ctx": {"pattern": pattern},
-                        }
-                    ]
-                })
-                .to_string()
-            }
+            WarningError::Enum(input) => query::invalid_body(&warning_type_errors(input)),
+            WarningError::Invalid(errors) => query::invalid_body(errors),
         }
     }
 }
@@ -113,16 +115,24 @@ pub fn parse_warning_params(query: &str) -> Result<WarningParams, WarningError> 
             _ => {}
         }
     }
+    let parsed = parse_params_query(&base, &ORDER_FIELDS, &[]).map_err(WarningError::List)?;
+    let mut errors = Vec::new();
     if let Some(kind) = &warning_type
         && !WARNING_TYPES.contains(&kind.as_str())
     {
-        return Err(WarningError::Enum(kind.clone()));
+        errors.extend(warning_type_errors(kind));
     }
-    let list = parse_params_allowing(&base, &ORDER_FIELDS).map_err(WarningError::List)?;
+    errors.extend(parsed.validation);
+    if !errors.is_empty() {
+        return Err(WarningError::Invalid(errors));
+    }
+    if let Some(name) = parsed.order_error {
+        return Err(WarningError::List(ListError::Disallowed(name)));
+    }
     Ok(WarningParams {
         dag_id,
         warning_type,
-        list,
+        list: parsed.params,
     })
 }
 
@@ -206,6 +216,23 @@ async fn list_warnings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enum_and_pagination_errors_are_all_listed() {
+        let err = parse_warning_params("warning_type=nope&offset=x&limit=-1").unwrap_err();
+        assert_eq!(err.status(), 422);
+        let body: serde_json::Value = serde_json::from_str(&err.body()).expect("valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        assert_eq!(detail.len(), 4);
+        assert_eq!(
+            detail[0]["loc"],
+            serde_json::json!(["query", "warning_type", "str-enum[DagWarningType]"])
+        );
+        assert_eq!(detail[0]["type"], "enum");
+        assert_eq!(detail[1]["type"], "string_pattern_mismatch");
+        assert_eq!(detail[2]["loc"], serde_json::json!(["query", "limit"]));
+        assert_eq!(detail[3]["loc"], serde_json::json!(["query", "offset"]));
+    }
 
     #[test]
     fn enum_filter_is_validated() {

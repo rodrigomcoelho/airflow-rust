@@ -43,7 +43,7 @@ pub struct TaskInstanceHistory {
     pub scheduled_when: Option<String>,
     pub pid: Option<i32>,
     pub executor: Option<String>,
-    pub executor_config: Option<String>,
+    pub executor_config: String,
     pub dag_version: Option<DagVersion>,
     pub note: Option<String>,
     pub state_reason: Option<String>,
@@ -95,6 +95,8 @@ async fn history_from_row(
         None => None,
     };
     let executor_config: Option<Vec<u8>> = row.try_get("executor_config")?;
+    let operator: Option<String> = row.try_get("operator")?;
+    let custom_operator_name: Option<String> = row.try_get("operator_name")?;
     let region_id: String = row.try_get("region_id")?;
     let map_index: i32 = row.try_get("map_index")?;
     let (region_id, region_index) = if region_id == "00000000-0000-0000-0000-000000000000" {
@@ -125,14 +127,13 @@ async fn history_from_row(
         pool_slots: row.try_get("pool_slots")?,
         queue: row.try_get("queue")?,
         priority_weight: row.try_get("priority_weight")?,
-        operator: row.try_get("operator")?,
-        // The history datamodel exposes the custom name only, with no operator fallback.
-        operator_name: row.try_get("operator_name")?,
+        operator: operator.clone(),
+        operator_name: crate::task_instances::operator_name(custom_operator_name, operator),
         queued_when: isoformat_z(row.try_get("queued_dttm")?),
         scheduled_when: isoformat_z(row.try_get("scheduled_dttm")?),
         pid: row.try_get("pid")?,
         executor: row.try_get("executor")?,
-        executor_config: executor_config.map(|_| "{}".to_string()),
+        executor_config: crate::task_instances::executor_config_str(executor_config.as_deref()),
         dag_version,
         note: row.try_get("note")?,
         state_reason: row.try_get("retry_reason")?,
@@ -280,7 +281,7 @@ mod tests {
             scheduled_when: None,
             pid: None,
             executor: None,
-            executor_config: None,
+            executor_config: "None".into(),
             dag_version: None,
             note: None,
             state_reason: None,
@@ -288,6 +289,7 @@ mod tests {
         }
         .to_json();
         assert!(!body.contains("region_id"));
+        assert!(body.contains(r#""executor_config":"None""#));
         assert!(body.starts_with(r#"{"id":"id","task_id":"t","dag_id":"d","dag_run_id":"r""#));
     }
 }

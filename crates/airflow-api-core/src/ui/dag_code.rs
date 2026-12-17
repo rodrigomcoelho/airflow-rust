@@ -30,6 +30,7 @@ pub async fn dag_versions(dag_id: &str, query: &str) -> Result<String, ApiError>
             message,
             kind,
         },
+        airflow_dags::ListError::InvalidMany(errors) => crate::error::first_query_error(errors),
         other => ApiError::BadRequest(other.body()),
     })?;
     airflow_dags::dag_versions(dag_id, &params)
