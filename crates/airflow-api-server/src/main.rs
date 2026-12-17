@@ -1,6 +1,7 @@
 mod action_log;
 mod api_routes;
 mod auth;
+mod base_path;
 mod error;
 mod original;
 mod units;
@@ -15,7 +16,10 @@ async fn main() {
     original::report_fallbacks();
     units::init_ui();
     let original = original::Original::start().await;
-    let app = units::router().with_state(original.clone());
+    let app = base_path::mount(
+        units::router().with_state(original.clone()),
+        &base_path::root_path(),
+    );
     let port = std::env::var("PORT")
         .ok()
         .and_then(|p| p.parse().ok())

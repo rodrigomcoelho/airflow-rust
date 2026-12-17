@@ -2,7 +2,9 @@
 
 use axum::extract::Request;
 use axum::http::{StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{AppendHeaders, IntoResponse, Response};
+
+use crate::base_path::root_path;
 
 fn json(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
@@ -91,10 +93,28 @@ fn request_host(req: &Request) -> Option<String> {
         })
 }
 
-/// `is_safe_url`: a relative path, or an `http`/`https` URL whose host:port is this request's.
+/// `is_safe_url`: the target is on this host and, with a non-root base URL, at or below its path.
+fn safe_next(next: &str, host: Option<&str>, root: &str) -> bool {
+    if !same_host(next, host) {
+        return false;
+    }
+    if root == "/" {
+        return true;
+    }
+    // Joining resolves dot segments the way the browser will; the reference also checks the
+    // unquoted target, so an encoded slash cannot hide one.
+    let below_root = |target: &str| {
+        reqwest::Url::parse("http://host/")
+            .and_then(|base| base.join(target))
+            .is_ok_and(|url| format!("{}/", url.path()).starts_with(root))
+    };
+    below_root(next) && below_root(&super::decode(next))
+}
+
+/// A relative path, or an `http`/`https` URL whose host:port is this request's.
 /// Control characters and backslashes are rejected because URL parsers strip or translate them
 /// before deciding `//host` is an authority.
-fn safe_next(next: &str, host: Option<&str>) -> bool {
+fn same_host(next: &str, host: Option<&str>) -> bool {
     if next.chars().any(char::is_control) || next.contains('\\') {
         return false;
     }
@@ -136,34 +156,45 @@ fn encode_query(value: &str) -> String {
 pub async fn handle_api_login(req: Request) -> Response {
     let next = query_value(req.uri().query().unwrap_or_default(), "next");
     let host = request_host(&req);
+    let root = root_path();
     match next {
-        Some(next) if !safe_next(&next, host.as_deref()) => json(
+        Some(next) if !safe_next(&next, host.as_deref(), &root) => json(
             StatusCode::BAD_REQUEST,
             detail("Invalid or unsafe next URL"),
         ),
-        Some(next) => redirect(&format!("/auth/login/?{}", encode_query(&next))),
-        None => redirect("/auth/login/"),
+        Some(next) => redirect(&format!("{root}auth/login/?{}", encode_query(&next))),
+        None => redirect(&format!("{root}auth/login/")),
     }
 }
 
-fn clear_token_cookie() -> (header::HeaderName, String) {
+/// One cookie at the root path and, below a prefix, one for a stale token at `/`.
+fn clear_token_cookies(root: &str) -> Vec<(header::HeaderName, String)> {
     let expires = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT");
-    (
-        header::SET_COOKIE,
-        format!("_token=\"\"; expires={expires}; HttpOnly; Max-Age=0; Path=/; SameSite=lax"),
-    )
+    let mut paths = vec![root];
+    if root != "/" {
+        paths.push("/");
+    }
+    paths
+        .into_iter()
+        .map(|path| {
+            (
+                header::SET_COOKIE,
+                format!(
+                    "_token=\"\"; expires={expires}; HttpOnly; Max-Age=0; Path={path}; SameSite=lax"
+                ),
+            )
+        })
+        .collect()
 }
 
 /// `GET /api/v2/auth/logout` (`routes/public/auth.py:68-...`): revoke the presented credentials,
 /// clear the token and let the FAB logout view finish the redirect.
 pub async fn handle_api_logout(req: Request) -> Response {
     crate::auth::revoke_tokens(crate::auth::tokens(&req)).await;
+    let root = root_path();
     (
-        StatusCode::TEMPORARY_REDIRECT,
-        [
-            (header::LOCATION, "/auth/logout".to_string()),
-            clear_token_cookie(),
-        ],
+        AppendHeaders(clear_token_cookies(&root)),
+        redirect(&format!("{root}auth/logout")),
     )
         .into_response()
 }
@@ -259,18 +290,52 @@ mod tests {
 
     #[test]
     fn next_must_be_a_same_host_path() {
-        assert!(safe_next("/ui/dags?x=1", None));
-        assert!(safe_next("http://localhost:8080/", Some("localhost:8080")));
-        assert!(safe_next(
+        assert!(same_host("/ui/dags?x=1", None));
+        assert!(same_host("http://localhost:8080/", Some("localhost:8080")));
+        assert!(same_host(
             "https://localhost:8080/ui",
             Some("localhost:8080")
         ));
-        assert!(!safe_next("http://localhost:8081/", Some("localhost:8080")));
-        assert!(!safe_next("http://evil.example/", Some("localhost:8080")));
-        assert!(!safe_next("javascript:alert(1)", Some("localhost:8080")));
-        assert!(!safe_next("//evil.example/", Some("localhost:8080")));
-        assert!(!safe_next("/\\evil.example/", None));
-        assert!(!safe_next("/\t/evil.example/", None));
-        assert!(!safe_next("/ui/\r\nX-Injected: 1", None));
+        assert!(!same_host("http://localhost:8081/", Some("localhost:8080")));
+        assert!(!same_host("http://evil.example/", Some("localhost:8080")));
+        assert!(!same_host("javascript:alert(1)", Some("localhost:8080")));
+        assert!(!same_host("//evil.example/", Some("localhost:8080")));
+        assert!(!same_host("/\\evil.example/", None));
+        assert!(!same_host("/\t/evil.example/", None));
+        assert!(!same_host("/ui/\r\nX-Injected: 1", None));
+    }
+
+    #[test]
+    fn next_must_stay_under_the_root_path() {
+        let host = Some("localhost:8080");
+        assert!(safe_next("/airflow/dags?x=1", host, "/airflow/"));
+        assert!(safe_next("/airflow", host, "/airflow/"));
+        assert!(safe_next(
+            "http://localhost:8080/airflow/",
+            host,
+            "/airflow/"
+        ));
+        assert!(!safe_next("/dags", host, "/airflow/"));
+        assert!(!safe_next("/airflowish", host, "/airflow/"));
+        assert!(!safe_next("/airflow/../other", host, "/airflow/"));
+        assert!(!safe_next("/airflow/%2e%2e/other", host, "/airflow/"));
+        assert!(!safe_next("/airflow/..%2fother", host, "/airflow/"));
+        assert!(!safe_next("/airflow/%2e%2e%2fother", host, "/airflow/"));
+        assert!(safe_next("/dags", host, "/"));
+    }
+
+    #[test]
+    fn a_prefixed_logout_also_clears_the_cookie_at_the_root() {
+        let paths = |root: &str| -> Vec<String> {
+            clear_token_cookies(root)
+                .into_iter()
+                .filter_map(|(_, value)| {
+                    let path = value.split("; ").find(|part| part.starts_with("Path="))?;
+                    Some(path.to_string())
+                })
+                .collect()
+        };
+        assert_eq!(paths("/"), ["Path=/"]);
+        assert_eq!(paths("/airflow/"), ["Path=/airflow/", "Path=/"]);
     }
 }
