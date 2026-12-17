@@ -139,6 +139,20 @@ impl Original {
             let _ = child.wait();
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_base(base: String) -> Self {
+        Self {
+            base,
+            prefix: String::new(),
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("an HTTP client"),
+            child: Arc::new(Mutex::new(None)),
+        }
+    }
 }
 
 /// The reference's two `GET /api/...` catch-alls (`core_api/app.py:211-224`).

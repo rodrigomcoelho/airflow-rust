@@ -153,7 +153,7 @@ if [ "${QUICKSTART_UI_SMOKE:-0}" = "1" ]; then
   node "$SCRIPT_DIR/ui-smoke.mjs" "http://localhost:8080" || fail "headless browser check failed"
 fi
 
-# 11. Rust UI mode: the Dioxus namespaces answer and every page still falls back to React.
+# 11. Rust UI mode: the Dioxus namespaces answer and unauthenticated pages redirect to login.
 if [ "${QUICKSTART_RUST_UI_SMOKE:-1}" = "1" ]; then
   printf '%s\n' AIRFLOW__RUST_UI__MODE=rust >> .env
   docker compose up -d --force-recreate airflow-apiserver

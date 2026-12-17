@@ -466,6 +466,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_ui_alias_renders_the_rust_error_page() {
+        let app = router();
+        for path in ["/ui", "/ui/", "/ui/does/not/exist"] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .expect("render");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 2 << 20)
+                .await
+                .expect("body");
+            let body = String::from_utf8_lossy(&bytes);
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            assert!(body.contains("airflow-error-card"), "{path}: {body}");
+        }
+    }
+
+    #[tokio::test]
     async fn ssr_localizes_the_nav_and_mirrors_an_inferred_language() {
         let response = router()
             .oneshot(

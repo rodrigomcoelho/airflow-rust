@@ -7,8 +7,11 @@
 //!
 //! With `[rust_ui] mode = rust` (`AIRFLOW__RUST_UI__MODE`) the front door additionally serves the
 //! Dioxus UI: owned page prefixes go to the Dioxus router in-process, server functions live under
-//! `/ui/api/`, and the built client lives under `/static/rust-ui/`. Every other page keeps the
-//! React SPA exactly as in `react` mode; see `docs/research/ui-dioxus-fullstack.md` section 2.
+//! `/ui/api/`, and the built client lives under `/static/rust-ui/`. An unauthenticated owned page
+//! load redirects to `/api/v2/auth/login?next=...`, and `/ui` plus non-API `/ui/*` render the Rust
+//! error page (or redirect to login without a user) instead of the React shell. Every other page
+//! keeps the React SPA exactly as in `react` mode; see `docs/research/ui-dioxus-fullstack.md`
+//! section 2.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -197,12 +200,77 @@ pub(crate) fn api_path(path: &str) -> bool {
     })
 }
 
-/// Proxies when no dist is configured, otherwise answers from it.
-pub async fn ui_or_proxy(original: Original, req: axum::extract::Request) -> Response {
-    match dist() {
-        Some(dist) => index(&dist).await,
+/// `/ui` and non-API `/ui/*`: in rust mode render the Rust catch-all error page for a signed user,
+/// redirect an anonymous request to login, and proxy unsupported deployments; in react mode serve
+/// the React dist or proxy.
+pub async fn ui_or_proxy(original: Original, req: Request) -> Response {
+    let mode = mode();
+    let supported =
+        mode.is_rust() && environment_supported(&root_path(), airflow_config::multi_team());
+    let user = if mode.is_rust() {
+        auth::user_id(&req)
+    } else {
+        None
+    };
+    let dist = if mode.is_rust() { None } else { dist() };
+    let router = (mode.is_rust() && supported).then(server_router);
+    ui_or_proxy_with(
+        UiInputs {
+            mode,
+            supported,
+            user,
+            dist: dist.as_deref(),
+            router,
+        },
+        original,
+        req,
+    )
+    .await
+}
+
+struct UiInputs<'a> {
+    mode: Mode,
+    supported: bool,
+    user: Option<String>,
+    dist: Option<&'a str>,
+    router: Option<&'a axum::Router>,
+}
+
+async fn ui_or_proxy_with(inputs: UiInputs<'_>, original: Original, req: Request) -> Response {
+    if inputs.mode.is_rust() {
+        if !inputs.supported {
+            return crate::original::proxy(axum::extract::State(original), req).await;
+        }
+        if inputs.user.is_none() {
+            return redirect_to_login(&req);
+        }
+        return match inputs.router {
+            Some(router) => render(router, req).await,
+            None => not_found(),
+        };
+    }
+    match inputs.dist {
+        Some(dist) => index(dist).await,
         None => crate::original::proxy(axum::extract::State(original), req).await,
     }
+}
+
+/// Redirects a page request without a logged-in user the way the React interceptor does: the next
+/// hop is the API login route with `next=<path-and-query>`, which answers 307 to the FAB login page
+/// (`routes/public/auth.py:41-62`).
+fn redirect_to_login(req: &Request) -> Response {
+    let next = req
+        .uri()
+        .path_and_query()
+        .map_or("/", |path_and_query| path_and_query.as_str());
+    (
+        StatusCode::TEMPORARY_REDIRECT,
+        [(
+            header::LOCATION,
+            ::airflow_ui::data::login_redirect_url(next),
+        )],
+    )
+        .into_response()
 }
 
 pub async fn static_or_proxy(
@@ -210,11 +278,20 @@ pub async fn static_or_proxy(
     path: String,
     req: axum::extract::Request,
 ) -> Response {
+    static_or_proxy_with(dist().as_deref(), original, path, req).await
+}
+
+async fn static_or_proxy_with(
+    dist: Option<&str>,
+    original: Original,
+    path: String,
+    req: axum::extract::Request,
+) -> Response {
     if dynamic_translation_path(&path) {
         return crate::original::proxy(axum::extract::State(original), req).await;
     }
-    match dist() {
-        Some(dist) => static_file(Path::new(&dist), &path).await,
+    match dist {
+        Some(dist) => static_file(Path::new(dist), &path).await,
         None => crate::original::proxy(axum::extract::State(original), req).await,
     }
 }
@@ -246,24 +323,24 @@ pub fn mode() -> Mode {
     Mode::from_config(airflow_config::get("rust_ui", "mode").as_deref())
 }
 
-/// One Dioxus router for the process. Built only in `rust` mode so `react` mode keeps its
-/// startup and memory exactly as before.
-fn dioxus_router() -> Option<&'static axum::Router> {
-    static ROUTER: OnceLock<Option<axum::Router>> = OnceLock::new();
-    ROUTER
-        .get_or_init(|| mode().is_rust().then(::airflow_ui::server::router))
-        .as_ref()
+/// One Dioxus router for the process. Only built when `rust` mode needs it so `react` mode keeps
+/// its startup and memory exactly as before.
+fn server_router() -> &'static axum::Router {
+    static ROUTER: OnceLock<axum::Router> = OnceLock::new();
+    ROUTER.get_or_init(::airflow_ui::server::router)
 }
 
 /// Build the Dioxus router at startup to surface a broken `DIOXUS_PUBLIC_PATH` immediately.
 pub fn init() {
-    if mode().is_rust() && ::airflow_ui::server::assets_dir().is_none() {
-        eprintln!(
-            "airflow: [rust_ui] mode = rust but DIOXUS_PUBLIC_PATH does not contain the dx build; \
-             pages will render without hydration"
-        );
+    if mode().is_rust() {
+        if ::airflow_ui::server::assets_dir().is_none() {
+            eprintln!(
+                "airflow: [rust_ui] mode = rust but DIOXUS_PUBLIC_PATH does not contain the dx build; \
+                 pages will render without hydration"
+            );
+        }
+        let _ = server_router();
     }
-    let _ = dioxus_router();
 }
 
 async fn render(router: &axum::Router, req: Request) -> Response {
@@ -295,31 +372,79 @@ fn environment_supported(base_path: &str, multi_team: bool) -> bool {
     base_path == "/" && !multi_team
 }
 
-async fn capabilities_allow(user: Option<String>) -> bool {
-    environment_supported(&root_path(), airflow_config::multi_team())
-        && auth::reads_all_dags(user).await
+/// The root fallback: an owned page prefix is rendered by Dioxus when the deployment and the
+/// caller are supported, an anonymous owned page load redirects to login, and every other path
+/// keeps the original answer (the React SPA or a backend proxy).
+pub async fn page_or_proxy(original: Original, req: Request) -> Response {
+    let mode = mode();
+    let supported =
+        mode.is_rust() && environment_supported(&root_path(), airflow_config::multi_team());
+    let assets_dir = if mode.is_rust() && req.method() == Method::GET {
+        ::airflow_ui::server::assets_dir()
+    } else {
+        None
+    };
+    let user = if mode.is_rust() {
+        auth::user_id(&req)
+    } else {
+        None
+    };
+    let capability_allowed = mode.is_rust()
+        && req.method() == Method::GET
+        && ::airflow_ui::route_ownership::owned(req.uri().path())
+        && supported
+        && auth::reads_all_dags(user.clone()).await;
+    let router = (mode.is_rust() && supported).then(server_router);
+    page_or_proxy_with(
+        PageInputs {
+            mode,
+            supported,
+            user,
+            capability_allowed,
+            assets_dir: assets_dir.as_deref(),
+            router,
+        },
+        original,
+        req,
+    )
+    .await
 }
 
-/// The root fallback: an owned page prefix is rendered by Dioxus when the deployment and the
-/// caller are supported; every other path keeps the original answer (the React SPA or a
-/// backend proxy).
-pub async fn page_or_proxy(original: Original, req: Request) -> Response {
-    if mode().is_rust()
+struct PageInputs<'a> {
+    mode: Mode,
+    supported: bool,
+    user: Option<String>,
+    capability_allowed: bool,
+    assets_dir: Option<&'a Path>,
+    router: Option<&'a axum::Router>,
+}
+
+async fn page_or_proxy_with(inputs: PageInputs<'_>, original: Original, req: Request) -> Response {
+    if inputs.mode.is_rust()
         && req.method() == Method::GET
-        && let Some(dir) = ::airflow_ui::server::assets_dir()
-        && let Some(file) = dx_asset_file(&dir, req.uri().path())
+        && let Some(dir) = inputs.assets_dir
+        && let Some(file) = dx_asset_file(dir, req.uri().path())
     {
-        return static_file(&dir, &file).await;
+        return static_file(dir, &file).await;
     }
-    if mode().is_rust()
+    if inputs.mode.is_rust()
         && req.method() == Method::GET
         && ::airflow_ui::route_ownership::owned(req.uri().path())
     {
-        let user = auth::user_id(&req);
-        if capabilities_allow(user).await
-            && let Some(router) = dioxus_router()
-        {
-            return render(router, req).await;
+        match &inputs.user {
+            None => {
+                if inputs.supported {
+                    return redirect_to_login(&req);
+                }
+            }
+            Some(_) => {
+                if inputs.supported
+                    && inputs.capability_allowed
+                    && let Some(router) = inputs.router
+                {
+                    return render(router, req).await;
+                }
+            }
         }
     }
     crate::original::proxy(axum::extract::State(original), req).await
@@ -329,10 +454,8 @@ pub async fn page_or_proxy(original: Original, req: Request) -> Response {
 /// GET keeps today's answer (the SPA shell) and the other methods keep proxying.
 pub async fn ui_api_or_react(original: Original, req: Request) -> Response {
     if mode().is_rust() {
-        if let Some(router) = dioxus_router()
-            && ::airflow_ui::server::is_server_fn(req.method(), req.uri().path())
-        {
-            return render(router, req).await;
+        if ::airflow_ui::server::is_server_fn(req.method(), req.uri().path()) {
+            return render(server_router(), req).await;
         }
         return not_found();
     }
@@ -535,5 +658,450 @@ mod tests {
                 .expect("body");
             assert_eq!(bytes, expected, "{method} {uri}");
         }
+    }
+
+    use std::sync::{Arc, Mutex};
+
+    struct Stub {
+        original: Original,
+        hits: Arc<Mutex<Vec<String>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Stub {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl Stub {
+        async fn start() -> Self {
+            let hits = Arc::new(Mutex::new(Vec::new()));
+            let recorded = hits.clone();
+            let app = axum::Router::new().fallback(move |req: Request| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded
+                        .lock()
+                        .expect("hits")
+                        .push(format!("{} {}", req.method(), req.uri()));
+                    (StatusCode::OK, "stub-react-shell")
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            Self {
+                original: Original::for_base(format!("http://{addr}")),
+                hits,
+                server,
+            }
+        }
+
+        fn hits(&self) -> Vec<String> {
+            self.hits.lock().expect("hits").clone()
+        }
+    }
+
+    fn request(method: &str, uri: &str) -> Request {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .expect("request")
+    }
+
+    fn temp_tree(tag: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("airflow-ui-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, content) in files {
+            let path = root.join(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("fixture directories");
+            }
+            std::fs::write(path, content).expect("fixture file");
+        }
+        root
+    }
+
+    async fn response_text(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn location(response: &Response) -> String {
+        response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .expect("location")
+            .to_string()
+    }
+
+    fn next_target(location: &str) -> String {
+        let (path, query) = location.split_once('?').expect("login query");
+        assert_eq!(path, "/api/v2/auth/login");
+        form_urlencoded::parse(query.as_bytes())
+            .find_map(|(key, value)| (key == "next").then(|| value.into_owned()))
+            .expect("next parameter")
+    }
+
+    fn page_inputs<'a>(mode: Mode) -> PageInputs<'a> {
+        PageInputs {
+            mode,
+            supported: false,
+            user: None,
+            capability_allowed: false,
+            assets_dir: None,
+            router: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn rust_mode_owned_page_without_user_redirects_to_login() {
+        let stub = Stub::start().await;
+        let uri = "/dags/canary/runs/r?q=a+b&x=100%25&y=a%26b";
+        let response = page_or_proxy_with(
+            PageInputs {
+                mode: Mode::Rust,
+                supported: true,
+                user: None,
+                capability_allowed: false,
+                assets_dir: None,
+                router: None,
+            },
+            stub.original.clone(),
+            request("GET", uri),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(next_target(&location(&response)), uri);
+        assert!(
+            stub.hits().is_empty(),
+            "the original must not serve the page: {:?}",
+            stub.hits()
+        );
+    }
+
+    #[tokio::test]
+    async fn rust_mode_owned_page_without_user_proxies_when_deployment_is_unsupported() {
+        let stub = Stub::start().await;
+        let response = page_or_proxy_with(
+            PageInputs {
+                mode: Mode::Rust,
+                supported: false,
+                user: None,
+                capability_allowed: false,
+                assets_dir: None,
+                router: None,
+            },
+            stub.original.clone(),
+            request("GET", "/dags"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_text(response).await, "stub-react-shell");
+        assert_eq!(stub.hits(), ["GET /dags"]);
+    }
+
+    #[tokio::test]
+    async fn rust_mode_owned_page_with_denied_capability_stays_on_the_proxy() {
+        let stub = Stub::start().await;
+        let response = page_or_proxy_with(
+            PageInputs {
+                mode: Mode::Rust,
+                supported: true,
+                user: Some("1".into()),
+                capability_allowed: false,
+                assets_dir: None,
+                router: None,
+            },
+            stub.original.clone(),
+            request("GET", "/dags"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_text(response).await, "stub-react-shell");
+        assert_eq!(stub.hits(), ["GET /dags"]);
+    }
+
+    #[tokio::test]
+    async fn rust_mode_owned_page_with_allowed_capability_renders_dioxus() {
+        let stub = Stub::start().await;
+        let router =
+            axum::Router::new().fallback(|| async { (StatusCode::OK, "stub-dioxus-page") });
+        let response = page_or_proxy_with(
+            PageInputs {
+                mode: Mode::Rust,
+                supported: true,
+                user: Some("1".into()),
+                capability_allowed: true,
+                assets_dir: None,
+                router: Some(&router),
+            },
+            stub.original.clone(),
+            request("GET", "/dags"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_text(response).await, "stub-dioxus-page");
+        assert!(stub.hits().is_empty(), "{:?}", stub.hits());
+    }
+
+    #[tokio::test]
+    async fn react_mode_owned_page_without_user_proxies_the_react_shell() {
+        let stub = Stub::start().await;
+        let response = page_or_proxy_with(
+            page_inputs(Mode::React),
+            stub.original.clone(),
+            request("GET", "/dags"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_text(response).await, "stub-react-shell");
+        assert_eq!(stub.hits(), ["GET /dags"]);
+    }
+
+    #[tokio::test]
+    async fn rust_mode_owned_page_head_still_proxies() {
+        let stub = Stub::start().await;
+        let response = page_or_proxy_with(
+            PageInputs {
+                mode: Mode::Rust,
+                supported: true,
+                user: None,
+                capability_allowed: false,
+                assets_dir: None,
+                router: None,
+            },
+            stub.original.clone(),
+            request("HEAD", "/dags"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(stub.hits(), ["HEAD /dags"]);
+    }
+
+    #[tokio::test]
+    async fn rust_mode_serves_exact_dx_assets_before_the_auth_redirect() {
+        let dir = temp_tree(
+            "dx-unauth",
+            &[("assets/focus-trap-dxh123.js", "window.focusTrap = true;")],
+        );
+        let stub = Stub::start().await;
+        let response = page_or_proxy_with(
+            PageInputs {
+                mode: Mode::Rust,
+                supported: true,
+                user: None,
+                capability_allowed: false,
+                assets_dir: Some(&dir),
+                router: None,
+            },
+            stub.original.clone(),
+            request("GET", "/assets/focus-trap-dxh123.js"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_text(response).await, "window.focusTrap = true;");
+        assert!(stub.hits().is_empty(), "{:?}", stub.hits());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn rust_mode_ui_paths_without_user_redirect_to_login() {
+        let stub = Stub::start().await;
+        for uri in ["/ui", "/ui/", "/ui/does/not/exist?x=1"] {
+            let response = ui_or_proxy_with(
+                UiInputs {
+                    mode: Mode::Rust,
+                    supported: true,
+                    user: None,
+                    dist: None,
+                    router: None,
+                },
+                stub.original.clone(),
+                request("GET", uri),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{uri}");
+            assert_eq!(next_target(&location(&response)), uri, "{uri}");
+        }
+        let response = ui_or_proxy_with(
+            UiInputs {
+                mode: Mode::Rust,
+                supported: true,
+                user: None,
+                dist: None,
+                router: None,
+            },
+            stub.original.clone(),
+            request("HEAD", "/ui"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(next_target(&location(&response)), "/ui");
+        assert!(stub.hits().is_empty(), "{:?}", stub.hits());
+    }
+
+    #[tokio::test]
+    async fn rust_mode_ui_paths_render_the_rust_error_page() {
+        let stub = Stub::start().await;
+        let router = ::airflow_ui::server::router();
+        for uri in ["/ui", "/ui/", "/ui/does/not/exist"] {
+            let response = ui_or_proxy_with(
+                UiInputs {
+                    mode: Mode::Rust,
+                    supported: true,
+                    user: Some("1".into()),
+                    dist: None,
+                    router: Some(&router),
+                },
+                stub.original.clone(),
+                request("GET", uri),
+            )
+            .await;
+            let status = response.status();
+            let body = response_text(response).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert!(body.contains("airflow-error-card"), "{uri}: {body}");
+            assert!(!body.contains("stub-react-shell"), "{uri}: {body}");
+        }
+        assert!(stub.hits().is_empty(), "{:?}", stub.hits());
+    }
+
+    #[tokio::test]
+    async fn rust_mode_ui_with_signed_user_and_no_router_answers_404() {
+        let dir = temp_tree(
+            "rust-ui-no-router",
+            &[("index.html", "<div id=\"react-shell\"></div>")],
+        );
+        let stub = Stub::start().await;
+        let response = ui_or_proxy_with(
+            UiInputs {
+                mode: Mode::Rust,
+                supported: true,
+                user: Some("1".into()),
+                dist: dir.to_str(),
+                router: None,
+            },
+            stub.original.clone(),
+            request("GET", "/ui"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = response_text(response).await;
+        assert_eq!(body, r#"{"detail":"Not Found"}"#);
+        assert!(!body.contains("react-shell"));
+        assert!(stub.hits().is_empty(), "{:?}", stub.hits());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn rust_mode_ui_paths_proxy_when_deployment_is_unsupported() {
+        let stub = Stub::start().await;
+        for user in [None, Some("1".to_string())] {
+            let response = ui_or_proxy_with(
+                UiInputs {
+                    mode: Mode::Rust,
+                    supported: false,
+                    user,
+                    dist: Some("/unused-react-dist"),
+                    router: None,
+                },
+                stub.original.clone(),
+                request("GET", "/ui/does/not/exist"),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response_text(response).await, "stub-react-shell");
+        }
+        assert_eq!(
+            stub.hits(),
+            ["GET /ui/does/not/exist", "GET /ui/does/not/exist"]
+        );
+    }
+
+    #[tokio::test]
+    async fn react_mode_ui_paths_serve_the_react_index() {
+        let dir = temp_tree(
+            "react-index",
+            &[("index.html", "<!doctype html><div id=\"root\"></div>")],
+        );
+        let stub = Stub::start().await;
+        let dist = dir.to_str();
+        for uri in ["/ui", "/ui/does/not/exist"] {
+            let response = ui_or_proxy_with(
+                UiInputs {
+                    mode: Mode::React,
+                    supported: false,
+                    user: None,
+                    dist,
+                    router: None,
+                },
+                stub.original.clone(),
+                request("GET", uri),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            let body = response_text(response).await;
+            assert!(body.contains("<div id=\"root\"></div>"), "{uri}: {body}");
+        }
+        assert!(stub.hits().is_empty(), "{:?}", stub.hits());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn react_mode_ui_paths_proxy_when_no_dist_is_configured() {
+        let stub = Stub::start().await;
+        let response = ui_or_proxy_with(
+            UiInputs {
+                mode: Mode::React,
+                supported: false,
+                user: None,
+                dist: None,
+                router: None,
+            },
+            stub.original.clone(),
+            request("GET", "/ui"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_text(response).await, "stub-react-shell");
+        assert_eq!(stub.hits(), ["GET /ui"]);
+    }
+
+    #[tokio::test]
+    async fn static_files_stay_native_without_a_user_and_proxy_without_dist() {
+        let dir = temp_tree("static-file", &[("pin_32.png", "png-bytes")]);
+        let stub = Stub::start().await;
+        let response = static_or_proxy_with(
+            dir.to_str(),
+            stub.original.clone(),
+            "pin_32.png".into(),
+            request("GET", "/static/pin_32.png"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_text(response).await, "png-bytes");
+        assert!(stub.hits().is_empty(), "{:?}", stub.hits());
+
+        let response = static_or_proxy_with(
+            None,
+            stub.original.clone(),
+            "pin_32.png".into(),
+            request("GET", "/static/pin_32.png"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_text(response).await, "stub-react-shell");
+        assert_eq!(stub.hits(), ["GET /static/pin_32.png"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
