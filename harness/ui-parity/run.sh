@@ -3,6 +3,7 @@
 #
 #   bash harness/ui-parity/run.sh            # React baseline capture (always works)
 #   bash harness/ui-parity/run.sh parity     # React vs Rust for the manifest routes
+#   bash harness/ui-parity/run.sh teams      # React with SimpleAuthManager and two teams
 #   bash harness/ui-parity/run.sh --keep ... # keep containers and the database
 #
 # `parity` with an empty route manifest still passes: the parity spec reports 0 routes, while the
@@ -15,11 +16,17 @@ KEEP=0
 PLAYWRIGHT_ARGS=()
 for arg in "$@"; do
   case "$arg" in
-    react|parity) MODE="$arg" ;;
+    react|parity|teams) MODE="$arg" ;;
     --keep) KEEP=1 ;;
     *) PLAYWRIGHT_ARGS+=("$arg") ;;
   esac
 done
+
+# Before lib.sh, which picks the compose project and files from these.
+if [ "$MODE" = "teams" ]; then
+  export UI_PARITY_TEAMS=1
+  export UI_PARITY_PROJECT="${UI_PARITY_PROJECT:-airflow-ui-parity-teams}"
+fi
 
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/scripts/lib.sh"
@@ -58,6 +65,8 @@ if [ "$MODE" = "react" ]; then
   else
     ui_parity_playwright test tests/react-baseline.spec.ts "${PLAYWRIGHT_ARGS[@]}"
   fi
+elif [ "$MODE" = "teams" ]; then
+  ui_parity_playwright test tests/teams ${PLAYWRIGHT_ARGS[@]+"${PLAYWRIGHT_ARGS[@]}"}
 elif [ "${#PLAYWRIGHT_ARGS[@]}" -eq 0 ]; then
   ui_parity_playwright test
 else

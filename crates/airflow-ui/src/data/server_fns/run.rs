@@ -139,18 +139,24 @@ pub async fn upstream_asset_events(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
-        let body = airflow_api_core::ui::run::upstream_asset_events(&dag_id, &run_id)
-            .await
-            .map_err(server_fns::api_error)?
-            .ok_or_else(|| {
-                auth::server_error(
-                    404,
-                    format!(
-                        "The DagRun with dag_id: `{dag_id}` and run_id: `{run_id}` was not found"
-                    ),
-                )
-            })?;
+        auth::require("can_read", "Assets").await?;
+        let readable =
+            auth::require_dag_access("GET", Some(&dag_id), &[airflow_fab::authorize::Entity::Run])
+                .await?
+                .readable_dags();
+        let body = airflow_api_core::ui::run::upstream_asset_events(
+            &dag_id,
+            &run_id,
+            readable.as_ref(),
+        )
+        .await
+        .map_err(server_fns::api_error)?
+        .ok_or_else(|| {
+            auth::server_error(
+                404,
+                format!("The DagRun with dag_id: `{dag_id}` and run_id: `{run_id}` was not found"),
+            )
+        })?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
     }
     #[cfg(not(feature = "server"))]

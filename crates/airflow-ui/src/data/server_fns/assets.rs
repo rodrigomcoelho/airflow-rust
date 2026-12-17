@@ -26,7 +26,8 @@ pub async fn assets(query: Option<String>) -> Result<AssetCollection, ServerFnEr
     // (`routes/ui/assets.py:66-72`).
     auth::require("can_read", "Assets").await?;
     auth::require("can_read", "Asset Aliases").await?;
-    airflow_api_core::ui::assets::assets(query.as_deref().unwrap_or_default())
+    let readable = auth::permissions().await?.readable_dags();
+    airflow_api_core::ui::assets::assets(query.as_deref().unwrap_or_default(), readable.as_ref())
         .await
         .map_err(api_error)
 }
@@ -52,9 +53,6 @@ pub async fn create_asset_event(
 pub async fn materialize_asset(asset_id: i32) -> Result<String, ServerFnError> {
     auth::require_same_origin()?;
     let claims = auth::require("can_create", "Assets").await?;
-    let dag_id = airflow_api_core::ui::assets::materializing_dag(asset_id)
-        .await
-        .map_err(api_error)?;
     let user_id = claims
         .sub
         .clone()
@@ -62,6 +60,10 @@ pub async fn materialize_asset(asset_id: i32) -> Result<String, ServerFnError> {
     let permissions = airflow_fab::authorize::Permissions::load(&user_id)
         .await
         .map_err(|_| server_error(500, "Internal Server Error"))?;
+    let readable = permissions.readable_dags();
+    let dag_id = airflow_api_core::ui::assets::materializing_dag(asset_id, readable.as_ref())
+        .await
+        .map_err(api_error)?;
     if !airflow_fab::authorize::authorize_dag(
         &permissions,
         "POST",

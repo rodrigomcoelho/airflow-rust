@@ -1072,7 +1072,8 @@ pub async fn task_instance_asset_events(
 
         auth::require("can_read", "Assets").await?;
         let _ = (&dag_id, &run_id, &task_id);
-        let body = airflow_api_core::ui::detail::dag_asset_events(&query)
+        let readable = auth::permissions().await?.readable_dags();
+        let body = airflow_api_core::ui::detail::dag_asset_events(&query, readable.as_ref())
             .await
             .map_err(server_fns::api_error)?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))

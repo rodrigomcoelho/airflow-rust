@@ -26,6 +26,11 @@ pub struct Claims {
     pub jti: Option<String>,
     #[serde(default)]
     pub scope: Option<String>,
+    /// `SimpleAuthManager` tokens carry the user's role and teams; FAB ones do not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teams: Option<Vec<String>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -58,6 +63,16 @@ fn validate_clock(claims: &Claims, now: i64, leeway: i64) -> Result<(), AuthErro
     Ok(())
 }
 
+/// Compares secrets without stopping at the first different byte.
+pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
 fn audience_matches(claim: &Option<serde_json::Value>, expected: &str) -> bool {
     match claim {
         Some(serde_json::Value::String(value)) => value == expected,
@@ -73,6 +88,10 @@ pub const EXECUTION_AUDIENCE: &str = "urn:airflow.apache.org:task";
 #[derive(Serialize)]
 struct LoginClaims<'a> {
     sub: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    teams: Option<&'a [String]>,
     jti: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     iss: Option<String>,
@@ -100,6 +119,15 @@ pub fn login_token(sub: &str, now: i64) -> Result<String, AuthError> {
 
 /// `/ui/auth/token` picks the CLI TTL for `token_type=cli` (`routes/public/auth.py:80-95`).
 pub fn login_token_with_ttl(sub: &str, now: i64, ttl: i64) -> Result<String, AuthError> {
+    mint(sub, None, now, ttl)
+}
+
+pub(crate) fn mint(
+    sub: &str,
+    simple: Option<(&str, &[String])>,
+    now: i64,
+    ttl: i64,
+) -> Result<String, AuthError> {
     let secret =
         airflow_config::secret("api_auth", "jwt_secret").ok_or(AuthError::MissingSecret)?;
     let audience = configured_audience(DEFAULT_AUDIENCE);
@@ -107,8 +135,10 @@ pub fn login_token_with_ttl(sub: &str, now: i64, ttl: i64) -> Result<String, Aut
     header.kid = Some("not-used".to_string());
     let claims = LoginClaims {
         sub,
+        role: simple.map(|(role, _)| role),
+        teams: simple.map(|(_, teams)| teams),
         jti: uuid::Uuid::new_v4().simple().to_string(),
-        iss: airflow_config::get("api_auth", "jwt_issuer"),
+        iss: airflow_config::get("api_auth", "jwt_issuer").filter(|value| !value.is_empty()),
         aud: &audience,
         nbf: now,
         exp: now + ttl,
@@ -201,6 +231,8 @@ mod tests {
             aud: None,
             jti: None,
             scope: None,
+            role: None,
+            teams: None,
         }
     }
 
@@ -247,6 +279,23 @@ mod tests {
             .claims;
         assert_eq!(decoded["aud"], "unit-test-audience");
         assert!(verify(&minted).is_ok());
+        assert!(decoded.get("role").is_none() && decoded.get("teams").is_none());
+        assert_eq!(
+            crate::simple::User::from_claims(&verify(&minted).expect("verifies")),
+            None,
+            "a FAB token is not a Simple user"
+        );
+
+        for teams in [vec![], vec!["team_a".to_string()]] {
+            let user = crate::simple::User {
+                username: "viewer_a".into(),
+                role: "viewer".into(),
+                teams,
+            };
+            let claims = verify(&user.token(now, 600).expect("mints")).expect("verifies");
+            assert_eq!(claims.teams.as_ref(), Some(&user.teams));
+            assert_eq!(crate::simple::User::from_claims(&claims), Some(user));
+        }
 
         let header = jsonwebtoken::Header::new(Algorithm::HS512);
         let encode = |claims: &serde_json::Value| {

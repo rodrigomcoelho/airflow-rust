@@ -33,6 +33,8 @@
 //! Not ported, by decision: the readable-asset/readable-Dag filters (admin sees everything) and
 //! the secrets-masker redaction of `extra` (the seeded `extra` values carry no secret).
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, TimeZone, Utc};
 use serde::Serialize;
 use sqlx::postgres::PgRow;
@@ -911,7 +913,28 @@ pub(crate) fn isoformat_z_opt(value: Option<DateTime<Utc>>) -> Option<String> {
     value.map(isoformat_z)
 }
 
-pub async fn assets(pool: &PgPool, params: &AssetParams) -> Result<AssetCollection, sqlx::Error> {
+/// Whether the caller may see a Dag id; `None` is the global `DAGs` read.
+pub(crate) fn is_readable(readable_dags: Option<&HashSet<String>>, dag_id: &str) -> bool {
+    readable_dags.is_none_or(|ids| ids.contains(dag_id))
+}
+
+impl AssetParams {
+    /// Drops the `dag_ids` the caller cannot read, so the filter cannot probe for hidden Dags. The
+    /// reference does not narrow it.
+    pub fn keep_readable_dag_ids(&mut self, readable_dags: Option<&HashSet<String>>) {
+        if let Some(dag_ids) = &mut self.dag_ids {
+            dag_ids.retain(|dag_id| is_readable(readable_dags, dag_id));
+        }
+    }
+}
+
+/// The asset page. `readable_dags` narrows the nested Dag and task references; every asset stays
+/// listed because FAB has no per-asset grant.
+pub async fn assets(
+    pool: &PgPool,
+    params: &AssetParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<AssetCollection, sqlx::Error> {
     let (where_sql, binds) = asset_where(params);
 
     // The count keeps the last-event lateral because the timestamp range filters on it.
@@ -936,7 +959,7 @@ pub async fn assets(pool: &PgPool, params: &AssetParams) -> Result<AssetCollecti
         .await?;
 
     Ok(AssetCollection {
-        assets: hydrate(pool, &rows).await?,
+        assets: hydrate(pool, &rows, readable_dags).await?,
         total_entries,
     })
 }
@@ -961,7 +984,11 @@ const ASSET_COLUMNS: &str = r#"
 
 /// `AssetResponse.from_asset_row` (`datamodels/assets.py:113-156`): the nested lists are fetched in
 /// one query each for the whole page, then attached per row.
-async fn hydrate(pool: &PgPool, rows: &[PgRow]) -> Result<Vec<Asset>, sqlx::Error> {
+async fn hydrate(
+    pool: &PgPool,
+    rows: &[PgRow],
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<Vec<Asset>, sqlx::Error> {
     let mut ids = Vec::with_capacity(rows.len());
     for row in rows {
         ids.push(row.try_get::<i32, _>("id")?);
@@ -975,6 +1002,12 @@ async fn hydrate(pool: &PgPool, rows: &[PgRow]) -> Result<Vec<Asset>, sqlx::Erro
     let mut assets = Vec::with_capacity(rows.len());
     for row in rows {
         let id: i32 = row.try_get("id")?;
+        let mut scheduled_dags = scheduled.remove(&id).unwrap_or_default();
+        scheduled_dags.retain(|reference| is_readable(readable_dags, &reference.dag_id));
+        let mut producing_tasks = producing.remove(&id).unwrap_or_default();
+        producing_tasks.retain(|reference| is_readable(readable_dags, &reference.dag_id));
+        let mut consuming_tasks = consuming.remove(&id).unwrap_or_default();
+        consuming_tasks.retain(|reference| is_readable(readable_dags, &reference.dag_id));
         assets.push(Asset {
             id,
             name: row.try_get("name")?,
@@ -983,9 +1016,9 @@ async fn hydrate(pool: &PgPool, rows: &[PgRow]) -> Result<Vec<Asset>, sqlx::Erro
             extra: row.try_get("extra")?,
             created_at: isoformat_z(row.try_get("created_at")?),
             updated_at: isoformat_z(row.try_get("updated_at")?),
-            scheduled_dags: scheduled.remove(&id).unwrap_or_default(),
-            producing_tasks: producing.remove(&id).unwrap_or_default(),
-            consuming_tasks: consuming.remove(&id).unwrap_or_default(),
+            scheduled_dags,
+            producing_tasks,
+            consuming_tasks,
             aliases: aliases_by_asset.remove(&id).unwrap_or_default(),
             watchers: watchers_by_asset.remove(&id).unwrap_or_default(),
             last_asset_event: LastAssetEvent {
@@ -998,7 +1031,11 @@ async fn hydrate(pool: &PgPool, rows: &[PgRow]) -> Result<Vec<Asset>, sqlx::Erro
 }
 
 /// `GET /assets/{asset_id}` (`routes/public/assets.py:583-624`); `None` means the 404.
-pub async fn asset(pool: &PgPool, id: i32) -> Result<Option<Asset>, sqlx::Error> {
+pub async fn asset(
+    pool: &PgPool,
+    id: i32,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<Option<Asset>, sqlx::Error> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "select {ASSET_COLUMNS} {ASSET_FROM} where a.id = $1"
     )))
@@ -1008,7 +1045,7 @@ pub async fn asset(pool: &PgPool, id: i32) -> Result<Option<Asset>, sqlx::Error>
     let Some(row) = row else {
         return Ok(None);
     };
-    Ok(hydrate(pool, std::slice::from_ref(&row))
+    Ok(hydrate(pool, std::slice::from_ref(&row), readable_dags)
         .await?
         .into_iter()
         .next())
@@ -1021,23 +1058,25 @@ pub fn asset_not_found(asset_id: i32) -> String {
 
 /// `GET /assets/{asset_id}/queuedEvents` (`routes/public/assets.py:544-572`). No ORDER BY, LIMIT or
 /// OFFSET: the reference passes none to `paginated_select` (`common/db/common.py:180-199`).
+/// `readable_dags` (`None` is the global `DAGs` read) narrows the rows and the total.
 pub async fn queued_events(
     pool: &PgPool,
     asset_id: i32,
     before: Option<DateTime<Utc>>,
+    readable_dags: Option<&std::collections::HashSet<String>>,
 ) -> Result<QueuedEventCollection, sqlx::Error> {
-    let filter = if before.is_some() {
-        "and q.created_at < $2"
-    } else {
-        ""
-    };
+    let filter = "and ($2::timestamptz is null or q.created_at < $2) \
+                  and ($3::text[] is null or q.target_dag_id = any($3))";
+    let readable: Option<Vec<&str>> =
+        readable_dags.map(|ids| ids.iter().map(String::as_str).collect());
     let count_sql =
         format!("select count(*) from asset_dag_run_queue q where q.asset_id = $1 {filter}");
-    let mut count = sqlx::query(sqlx::AssertSqlSafe(count_sql)).bind(asset_id);
-    if let Some(before) = before {
-        count = count.bind(before);
-    }
-    let total_entries: i64 = count.fetch_one(pool).await?.try_get(0)?;
+    let total_entries: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql))
+        .bind(asset_id)
+        .bind(before)
+        .bind(&readable)
+        .fetch_one(pool)
+        .await?;
 
     let sql = format!(
         r#"select q.target_dag_id as dag_id, q.asset_id, q.created_at,
@@ -1046,11 +1085,12 @@ pub async fn queued_events(
            join dag d on d.dag_id = q.target_dag_id
            where q.asset_id = $1 {filter}"#
     );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(asset_id);
-    if let Some(before) = before {
-        query = query.bind(before);
-    }
-    let rows = query.fetch_all(pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(asset_id)
+        .bind(before)
+        .bind(&readable)
+        .fetch_all(pool)
+        .await?;
 
     let mut queued_events = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -1402,12 +1442,14 @@ async fn pool() -> Result<&'static PgPool, String> {
 
 pub async fn asset_list(params: &AssetParams) -> Result<AssetCollection, String> {
     let pool = pool().await?;
-    assets(pool, params).await.map_err(|err| err.to_string())
+    assets(pool, params, None)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 pub async fn asset_by_id(id: i32) -> Result<Option<Asset>, String> {
     let pool = pool().await?;
-    asset(pool, id).await.map_err(|err| err.to_string())
+    asset(pool, id, None).await.map_err(|err| err.to_string())
 }
 
 pub async fn alias_list(params: &ListParams) -> Result<AssetAliasCollection, String> {
@@ -1546,6 +1588,25 @@ mod tests {
         // `|` with only empty alternatives falls back to the whole value as one term.
         let params = parse_asset_params("name_pattern=%7C").expect("ok");
         assert_eq!(params.name_pattern, Some(vec!["|".to_string()]));
+    }
+
+    #[test]
+    fn unreadable_dag_ids_leave_the_filter_but_never_lift_it() {
+        let parse = || parse_asset_params("dag_ids=a,hidden").expect("parses");
+        let readable = HashSet::from(["a".to_string()]);
+
+        let mut params = parse();
+        params.keep_readable_dag_ids(Some(&readable));
+        assert_eq!(params.dag_ids, Some(vec!["a".to_string()]));
+
+        // Only hidden ids: the filter stays and matches nothing.
+        let mut params = parse();
+        params.keep_readable_dag_ids(Some(&HashSet::new()));
+        assert_eq!(params.dag_ids, Some(Vec::new()));
+
+        let mut params = parse();
+        params.keep_readable_dag_ids(None);
+        assert_eq!(params.dag_ids.map(|ids| ids.len()), Some(2));
     }
 
     #[test]
