@@ -641,8 +641,12 @@ impl TriggeredBy {
     }
 }
 
-/// FAB's `get_display_name()`: `"{first_name} {last_name}"` of the token's user.
+/// `get_display_name()`: FAB's `"{first_name} {last_name}"` of the token's user, or the Simple
+/// username.
 async fn display_name(pool: &PgPool, user_id: &str) -> Result<Option<String>, sqlx::Error> {
+    if airflow_auth::simple::enabled() {
+        return Ok(Some(user_id.to_string()));
+    }
     let Ok(id) = user_id.parse::<i32>() else {
         return Ok(None);
     };

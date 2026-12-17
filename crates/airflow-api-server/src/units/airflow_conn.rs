@@ -61,7 +61,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if let Some(response) = crate::auth::authorize(
         route,
         req.method().as_str(),
-        crate::auth::user_id(&req),
+        crate::auth::caller(&req),
         &params,
     )
     .await
@@ -150,7 +150,7 @@ pub async fn handle_write(
     if let Some(response) = crate::auth::authorize(
         route,
         req.method().as_str(),
-        crate::auth::user_id(&req),
+        crate::auth::caller(&req),
         &params,
     )
     .await
