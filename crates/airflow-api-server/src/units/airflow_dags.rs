@@ -430,13 +430,16 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Err(err) => return scope_error(err),
         };
         let map_index = scope.map_index;
-        let (region_id, region_index) = scope.resolved();
+        let resolved = match airflow_dags::resolve_scope(dag_id, run_id, task_id, scope).await {
+            Ok(resolved) => resolved,
+            Err(err) => return scope_error(err),
+        };
         return match airflow_dags::task_instance_tries(
             dag_id,
             run_id,
             task_id,
-            region_index,
-            Some(region_id),
+            resolved.region_index,
+            Some(resolved.region_id),
         )
         .await
         {
@@ -488,14 +491,17 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let task_try_number =
             task_try_number.expect("parsed scope only succeeds without route errors");
         let map_index = scope.map_index;
-        let (region_id, region_index) = scope.resolved();
+        let resolved = match airflow_dags::resolve_scope(dag_id, run_id, task_id, scope).await {
+            Ok(resolved) => resolved,
+            Err(err) => return scope_error(err),
+        };
         return match airflow_dags::task_instance_try(
             dag_id,
             run_id,
             task_id,
             task_try_number,
-            region_index,
-            Some(region_id),
+            resolved.region_index,
+            Some(resolved.region_id),
         )
         .await
         {
@@ -995,11 +1001,16 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(scope) => scope,
             Err(err) => return scope_error(err),
         };
-        let (region_id, region_index) = scope.resolved();
-        let map_index = if region_id == airflow_dags::task_scope::SENTINEL && region_index == -1 {
+        let resolved = match airflow_dags::resolve_scope(dag_id, run_id, task_id, scope).await {
+            Ok(resolved) => resolved,
+            Err(err) => return scope_error(err),
+        };
+        let map_index = if resolved.region_id == airflow_dags::task_scope::SENTINEL
+            && resolved.region_index == -1
+        {
             None
         } else {
-            Some(region_index)
+            Some(resolved.region_index)
         };
         // shortcut: the React UI fetches the region-less detail of a sentinel mapped task on the
         // aggregate page and expects 200; only explicit region coordinates answer the reference
@@ -1010,7 +1021,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             run_id,
             task_id,
             map_index,
-            Some(region_id),
+            Some(resolved.region_id),
         )
         .await
         {
