@@ -315,6 +315,11 @@ pub fn DetailsLayout(
     let mut direction = use_signal(|| airflow_ui_widgets::graph::Direction::Right);
     let mut pause_error = use_signal(|| None::<String>);
 
+    use_effect(use_reactive((&dag_id,), move |(dag_id,)| {
+        let mut direction = direction;
+        direction.set(crate::data::graph::stored_direction(&dag_id));
+    }));
+
     let write_filters = use_callback({
         let path = path.clone();
         move |next: DetailFilters| {
@@ -541,6 +546,7 @@ pub fn DetailsLayout(
     });
     let select_dag_id = dag_id.clone();
     let graph_dag_id = dag_id.clone();
+    let direction_dag_id = dag_id.clone();
     let graph_run_id = run_id.clone();
     let panel = rsx! {
         DetailMainPanel {
@@ -573,7 +579,10 @@ pub fn DetailsLayout(
             on_version_change: move |next| version.set(next),
             on_open_groups_change: move |next| open_groups.set(next),
             on_all_dependencies_change: move |next| all_dependencies.set(next),
-            on_direction_change: move |next| direction.set(next),
+            on_direction_change: move |next| {
+                direction.set(next);
+                crate::data::graph::persist_direction(&direction_dag_id, next);
+            },
             on_select: move |selection| match selection {
                 airflow_ui_widgets::grid::GridSelection::Run { run_id } => {
                     navigate.call(format!("/dags/{select_dag_id}/runs/{run_id}"));

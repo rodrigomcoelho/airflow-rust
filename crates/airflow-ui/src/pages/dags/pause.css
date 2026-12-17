@@ -44,6 +44,10 @@
   outline-offset: 2px;
 }
 
+.dags-switch-root[data-disabled="true"] {
+  cursor: not-allowed;
+}
+
 .dags-switch-input:disabled + .dags-switch {
   opacity: 0.5;
   cursor: not-allowed;

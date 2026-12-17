@@ -326,7 +326,12 @@ pub fn task_instance_default_path(tab: &str) -> &'static str {
 
 /// Decode one stored value; `None` when absent or not valid JSON (upstream falls back too).
 pub fn read<T: DeserializeOwned>(storage: &impl LocalStorage, key: StorageKey) -> Option<T> {
-    serde_json::from_str(&storage.get(key.as_str())?).ok()
+    read_key(storage, key.as_str())
+}
+
+/// Decode one arbitrary key the way `usehooks-ts` does; `None` when absent or not valid JSON.
+pub fn read_key<T: DeserializeOwned>(storage: &impl LocalStorage, key: &str) -> Option<T> {
+    serde_json::from_str(&storage.get(key)?).ok()
 }
 
 /// Encode and store one value the way `usehooks-ts` does.
@@ -335,8 +340,17 @@ pub fn write<T: Serialize>(
     key: StorageKey,
     value: &T,
 ) -> serde_json::Result<()> {
+    write_key(storage, key.as_str(), value)
+}
+
+/// Encode and store one arbitrary key the way `usehooks-ts` does.
+pub fn write_key<T: Serialize>(
+    storage: &mut impl LocalStorage,
+    key: &str,
+    value: &T,
+) -> serde_json::Result<()> {
     let encoded = serde_json::to_string(value)?;
-    storage.set(key.as_str(), &encoded);
+    storage.set(key, &encoded);
     Ok(())
 }
 
@@ -523,6 +537,12 @@ mod tests {
         assert_eq!(
             read::<String>(&storage, StorageKey::DefaultLandingPage),
             Some("dags".into())
+        );
+        write_key(&mut storage, "direction-canary", &"LEFT").unwrap();
+        assert_eq!(storage.get("direction-canary"), Some("\"LEFT\"".into()));
+        assert_eq!(
+            read_key::<String>(&storage, "direction-canary"),
+            Some("LEFT".into())
         );
     }
 

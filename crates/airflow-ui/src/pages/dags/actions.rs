@@ -185,6 +185,7 @@ pub(crate) fn PauseSwitch(
         label {
             class: "dags-switch-root",
             "data-testid": "toggle-pause",
+            "data-disabled": disabled,
             title: label.clone(),
             aria_label: label,
             input {
@@ -208,7 +209,8 @@ pub(crate) fn PauseSwitch(
 ///
 /// `requested` replaces the switch: the page draws its own [`PauseSwitch`] and sets the signal to
 /// the Dag id. The asset graph needs that, because a dialog inside its scaled nodes would be
-/// scaled and clipped too.
+/// scaled and clipped too. `on_pending_change` reports the mutation's pending state so that
+/// externally drawn switch can be disabled while saving.
 #[component]
 pub(crate) fn PauseToggle(
     dag_id: String,
@@ -217,6 +219,7 @@ pub(crate) fn PauseToggle(
     has_unfinished_runs: Option<bool>,
     confirm: bool,
     #[props(default)] requested: Option<Signal<Option<String>>>,
+    #[props(default)] on_pending_change: Option<EventHandler<bool>>,
 ) -> Element {
     let shell = use_shell();
     let toaster = use_context_or_default();
@@ -292,7 +295,20 @@ pub(crate) fn PauseToggle(
             on_toggle.call(());
         }
     });
-    let pending = matches!(toggle.state(), MutationState::Pending);
+    // Starts `true` so the first effect reports `false`, clearing any stale id left by a remount.
+    let reported_pending = use_signal(|| true);
+    use_effect(move || {
+        let Some(on_pending_change) = on_pending_change else {
+            return;
+        };
+        let next = toggle.is_pending();
+        let mut reported = reported_pending;
+        if *reported.peek() != next {
+            reported.set(next);
+            on_pending_change.call(next);
+        }
+    });
+    let pending = toggle.is_pending();
     rsx! {
         {
             let mut confirm_open = confirm_open;
@@ -750,5 +766,36 @@ fn hourglass_icon(size: u32) -> Element {
             fill: "currentColor",
             path { d: "M6 2v6h.01L6 8.01 10 12l-4 4 .01.01H6V22h12v-5.99h-.01L18 16l-4-4 4-3.99-.01-.01H18V2zm10 14.5V20H8v-3.5l4-4zm-4-5-4-4V4h8v3.5z" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PauseSwitch;
+    use crate::shell::preferences::Bootstrap;
+    use crate::shell::provide_shell;
+    use dioxus::prelude::*;
+
+    #[component]
+    fn DisabledSwitch() -> Element {
+        provide_shell(Bootstrap::default());
+        rsx! {
+            PauseSwitch {
+                display_name: "Canary".to_string(),
+                scheduling_state: "active".to_string(),
+                disabled: true,
+                on_toggle: move |_| {},
+            }
+        }
+    }
+
+    #[test]
+    fn a_disabled_switch_marks_the_root_and_input() {
+        let html = dioxus_ssr::render_element(rsx! {
+            DisabledSwitch {}
+        });
+        assert!(html.contains("data-disabled=true"), "{html}");
+        let input = html.split("<input").nth(1).unwrap_or_default();
+        assert!(input.contains("disabled=true"), "{html}");
     }
 }
