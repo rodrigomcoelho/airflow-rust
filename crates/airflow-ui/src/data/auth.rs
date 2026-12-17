@@ -129,6 +129,44 @@ pub async fn require_dag_read() -> Result<airflow_fab::authorize::Permissions, S
     Ok(permissions)
 }
 
+/// `requires_access_dag(method, access_entity, dag_id)` for every entity in `entities`.
+///
+/// `None` and `~` name no Dag: a read then needs any Dag read (`security.py:213-215`) and the
+/// caller must narrow the rows with `readable_dags()`. Call it before any database read, so an
+/// unreadable Dag and a missing one give the same 403.
+pub async fn require_dag_access(
+    method: &str,
+    dag_id: Option<&str>,
+    entities: &[airflow_fab::authorize::Entity],
+) -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
+    let permissions = permissions().await?;
+    if dag_access(&permissions, method, dag_id, entities) {
+        Ok(permissions)
+    } else {
+        Err(server_error(403, "Forbidden"))
+    }
+}
+
+/// The pure part of [`require_dag_access`]; an empty `entities` authorizes the Dag itself.
+fn dag_access(
+    permissions: &airflow_fab::authorize::Permissions,
+    method: &str,
+    dag_id: Option<&str>,
+    entities: &[airflow_fab::authorize::Entity],
+) -> bool {
+    use airflow_fab::authorize::{Entity, authorize_dag};
+
+    let dag_id = dag_id.filter(|dag_id| *dag_id != "~");
+    let entities = if entities.is_empty() {
+        &[Entity::None]
+    } else {
+        entities
+    };
+    entities
+        .iter()
+        .all(|entity| authorize_dag(permissions, method, dag_id, *entity))
+}
+
 /// Rejects a mutating request that a browser marks as cross-origin.
 ///
 /// SameSite=Lax already keeps the cookie off cross-site POSTs; this is the explicit check from
@@ -186,6 +224,41 @@ mod tests {
             builder = builder.header(*name, *value);
         }
         builder.body(()).unwrap().into_parts().0.headers
+    }
+
+    #[test]
+    fn dag_access_needs_every_entity_and_the_dag_itself() {
+        use airflow_fab::authorize::{Entity, Permissions};
+
+        let one_dag: Permissions = [
+            ("can_read", "DAG:a"),
+            ("can_read", "DAG Runs"),
+            ("can_read", "Task Instances"),
+        ]
+        .into_iter()
+        .collect();
+        let run_and_ti = [Entity::Run, Entity::TaskInstance];
+        assert!(dag_access(&one_dag, "GET", Some("a"), &[]));
+        assert!(dag_access(&one_dag, "GET", Some("a"), &run_and_ti));
+        assert!(!dag_access(&one_dag, "GET", Some("b"), &run_and_ti));
+        assert!(!dag_access(&one_dag, "GET", Some("b"), &[]));
+        assert!(!dag_access(
+            &one_dag,
+            "GET",
+            Some("a"),
+            &[Entity::Run, Entity::Xcom]
+        ));
+        assert!(!dag_access(&one_dag, "PUT", Some("a"), &[]));
+        // A wildcard read needs any Dag read; the caller narrows the rows.
+        assert!(dag_access(&one_dag, "GET", Some("~"), &[Entity::Run]));
+        assert!(dag_access(&one_dag, "GET", None, &[Entity::Run]));
+
+        let no_dag: Permissions = [("can_read", "DAG Runs")].into_iter().collect();
+        assert!(!dag_access(&no_dag, "GET", None, &[Entity::Run]));
+
+        let global: Permissions = [("can_read", "DAGs")].into_iter().collect();
+        assert!(dag_access(&global, "GET", Some("b"), &[]));
+        assert!(!dag_access(&global, "GET", Some("b"), &[Entity::Xcom]));
     }
 
     #[test]

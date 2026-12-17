@@ -60,6 +60,18 @@ pub struct Permissions {
     allowed: HashSet<(String, String)>,
 }
 
+/// Builds a set from `(action, resource)` pairs without a database.
+impl<'a> FromIterator<(&'a str, &'a str)> for Permissions {
+    fn from_iter<I: IntoIterator<Item = (&'a str, &'a str)>>(items: I) -> Self {
+        Permissions {
+            allowed: items
+                .into_iter()
+                .map(|(action, resource)| (action.to_string(), resource.to_string()))
+                .collect(),
+        }
+    }
+}
+
 impl Permissions {
     pub async fn load(user_id: &str) -> Result<Self, String> {
         let Ok(id) = user_id.parse::<i32>() else {
@@ -186,12 +198,7 @@ mod tests {
     use super::*;
 
     fn perms(items: &[(&str, &str)]) -> Permissions {
-        Permissions {
-            allowed: items
-                .iter()
-                .map(|(action, resource)| (action.to_string(), resource.to_string()))
-                .collect(),
-        }
+        items.iter().copied().collect()
     }
 
     #[test]

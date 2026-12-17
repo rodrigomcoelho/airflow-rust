@@ -186,7 +186,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     let query = req.uri().query().unwrap_or_default();
     let body = if route.ends_with("importErrors") {
         match airflow_ops::parse_import_error_params(query) {
-            Ok(params) => airflow_ops::import_errors(&params)
+            Ok(params) => airflow_ops::import_errors(&params, airflow_ops::ReadScope::ALL)
                 .await
                 .map(|errors| errors.to_json()),
             Err(err) => {
@@ -247,7 +247,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         }
     } else {
         match airflow_ops::parse_event_log_params(query) {
-            Ok(params) => airflow_ops::event_logs(&params)
+            Ok(params) => airflow_ops::event_logs(&params, airflow_ops::ReadScope::ALL)
                 .await
                 .map(|logs| logs.to_json()),
             Err(err) => {

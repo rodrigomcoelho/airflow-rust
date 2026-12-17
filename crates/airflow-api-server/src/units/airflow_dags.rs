@@ -536,7 +536,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(value) => value,
             Err(()) => return query_int_error(query, "version_number"),
         };
-        return match airflow_dags::dag_source(dag_id, version_number).await {
+        return match airflow_dags::dag_source(dag_id, version_number, None).await {
             Ok(source) => match accept {
                 airflow_dags::Accept::Json => json(StatusCode::OK, source.to_json()),
                 airflow_dags::Accept::Text => {
