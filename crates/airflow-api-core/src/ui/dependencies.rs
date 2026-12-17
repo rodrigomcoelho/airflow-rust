@@ -9,9 +9,9 @@
 //!   resolves the serialized asset keys to ids through the asset tables);
 //! - `airflow-core/src/airflow/serialization/definitions/assets.py` (`iter_dag_dependencies`).
 //!
-//! The native capability path (ADR-117) fans deployments with a restricted Dag read set or
-//! multi-team to React, so the caller sees every Dag and every asset: the reference's
-//! readable-Dag/readable-asset filters are `None`/all asset ids here.
+//! Both graphs take the caller's readable Dags (`None` is the global `DAGs` read) and apply them while
+//! they are built, so nothing is reached through an unreadable Dag. FAB has no per-asset grant: the
+//! readable assets are all asset ids.
 //!
 //! Named stand-ins:
 //! - Alias-produced assets have no static `TaskOutletAssetReference`; the reference recovers their
@@ -90,14 +90,23 @@ impl DependenciesQuery {
 }
 
 /// `GET /ui/dependencies`.
-pub async fn dependencies(query: &DependenciesQuery) -> Result<DependencyGraph, ApiError> {
+pub async fn dependencies(
+    query: &DependenciesQuery,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<DependencyGraph, ApiError> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
     match query.dependency_type {
-        DependencyType::Data => data_graph(pool, query.node_id.as_deref()).await,
-        DependencyType::Scheduling => scheduling_graph(pool, query.node_id.as_deref()).await,
+        DependencyType::Data => data_graph(pool, query.node_id.as_deref(), readable_dags).await,
+        DependencyType::Scheduling => {
+            scheduling_graph(pool, query.node_id.as_deref(), readable_dags).await
+        }
     }
+}
+
+fn is_readable(readable_dags: Option<&HashSet<String>>, dag_id: &str) -> bool {
+    readable_dags.is_none_or(|ids| ids.contains(dag_id))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -223,6 +232,7 @@ async fn all_asset_ids(pool: &PgPool) -> Result<BTreeSet<i32>, ApiError> {
 async fn scheduling_graph(
     pool: &PgPool,
     node_id: Option<&str>,
+    readable_dags: Option<&HashSet<String>>,
 ) -> Result<DependencyGraph, ApiError> {
     let rows = sqlx::query(
         "select distinct on (sd.dag_id) sd.dag_id, sd.data -> 'dag' as dag \
@@ -239,6 +249,9 @@ async fn scheduling_graph(
     let mut deps_by_dag: Vec<(String, Vec<SerializedDependency>)> = Vec::new();
     for row in rows {
         let dag_id: String = row.try_get("dag_id").map_err(internal)?;
+        if !is_readable(readable_dags, &dag_id) {
+            continue;
+        }
         let dag: Option<Value> = row.try_get("dag").map_err(internal)?;
         let deps = dag
             .as_ref()
@@ -259,7 +272,11 @@ async fn scheduling_graph(
 
     let resolved: Vec<(String, Vec<Dependency>)> = deps_by_dag
         .into_iter()
-        .map(|(dag_id, deps)| (dag_id, resolve_dependencies(&deps, &index)))
+        .map(|(dag_id, deps)| {
+            let mut deps = resolve_dependencies(&deps, &index);
+            deps.retain(|dep| dep.names_only(readable_dags));
+            (dag_id, deps)
+        })
         .collect();
     let mut graph = build_scheduling_graph(&resolved, &asset_expressions, &index);
 
@@ -438,6 +455,16 @@ fn unresolved(dep: &SerializedDependency) -> Dependency {
 }
 
 impl Dependency {
+    /// Whether every Dag named by an endpoint is readable. An endpoint equal to the dependency type
+    /// or holding a `:` is not a Dag id.
+    fn names_only(&self, readable_dags: Option<&HashSet<String>>) -> bool {
+        [&self.source, &self.target].into_iter().all(|endpoint| {
+            *endpoint == self.dependency_type
+                || endpoint.contains(':')
+                || is_readable(readable_dags, endpoint)
+        })
+    }
+
     fn node_id(&self) -> String {
         node_id(
             &self.dependency_type,
@@ -451,8 +478,11 @@ impl Dependency {
 fn node_id(dependency_type: &str, source: &str, target: &str, dependency_id: &str) -> String {
     if ASSET_UPSTREAM_DEPENDENCY_TYPES.contains(&dependency_type) {
         format!("{dependency_type}:{dependency_id}")
-    } else {
+    } else if dependency_id.is_empty() {
         format!("{dependency_type}:{source}:{target}")
+    } else {
+        // Two triggers between the same Dags stay two nodes (`dag_dependency.py:113-122`).
+        format!("{dependency_type}:{source}:{target}:{dependency_id}")
     }
 }
 
@@ -834,7 +864,12 @@ struct AssetRow {
     consuming_tasks: Vec<(String, String)>,
 }
 
-async fn load_assets(pool: &PgPool, ids: &BTreeSet<i32>) -> Result<Vec<AssetRow>, ApiError> {
+/// The assets with their references to readable Dags only.
+async fn load_assets(
+    pool: &PgPool,
+    ids: &BTreeSet<i32>,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<Vec<AssetRow>, ApiError> {
     let ids: Vec<i32> = ids.iter().copied().collect();
     let rows = sqlx::query("select id, name from asset where id = any($1) order by id")
         .bind(&ids)
@@ -883,6 +918,9 @@ async fn load_assets(pool: &PgPool, ids: &BTreeSet<i32>) -> Result<Vec<AssetRow>
             let asset_id: i32 = row.try_get("asset_id").map_err(internal)?;
             let dag_id: String = row.try_get("dag_id").map_err(internal)?;
             let task_id: String = row.try_get("task_id").map_err(internal)?;
+            if !is_readable(readable_dags, &dag_id) {
+                continue;
+            }
             if let Some(asset) = assets.get_mut(&asset_id) {
                 if into {
                     asset.producing_tasks.push((dag_id, task_id));
@@ -895,6 +933,9 @@ async fn load_assets(pool: &PgPool, ids: &BTreeSet<i32>) -> Result<Vec<AssetRow>
     for row in scheduled {
         let asset_id: i32 = row.try_get("asset_id").map_err(internal)?;
         let dag_id: String = row.try_get("dag_id").map_err(internal)?;
+        if !is_readable(readable_dags, &dag_id) {
+            continue;
+        }
         if let Some(asset) = assets.get_mut(&asset_id) {
             asset.scheduled_dags.push(dag_id);
         }
@@ -975,7 +1016,11 @@ fn task_node(dag_id: &str, task_id: &str) -> DependencyNode {
     }
 }
 
-async fn data_graph(pool: &PgPool, node_id: Option<&str>) -> Result<DependencyGraph, ApiError> {
+async fn data_graph(
+    pool: &PgPool,
+    node_id: Option<&str>,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<DependencyGraph, ApiError> {
     let Some(node_id) = node_id else {
         return Err(ApiError::BadRequest(
             "Data dependencies require an asset node_id (e.g., 'asset:123')".to_string(),
@@ -1007,7 +1052,17 @@ async fn data_graph(pool: &PgPool, node_id: Option<&str>) -> Result<DependencyGr
         if round.is_empty() {
             break;
         }
-        let assets = load_assets(pool, &round).await?;
+        let assets = load_assets(pool, &round, readable_dags).await?;
+        // An asset without a link to a readable Dag answers like a missing one.
+        if readable_dags.is_some()
+            && let [asset] = assets.as_slice()
+            && asset.id == asset_id
+            && asset.producing_tasks.is_empty()
+            && asset.consuming_tasks.is_empty()
+            && asset.scheduled_dags.is_empty()
+        {
+            break;
+        }
         let mut next: BTreeSet<i32> = BTreeSet::new();
         let mut pending_dags: BTreeSet<String> = BTreeSet::new();
         let mut triggering_by_dag: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -1215,6 +1270,27 @@ mod tests {
         assert_eq!(graph.edges.len(), 1);
         assert_eq!(graph.edges[0].source_id, "asset:1");
         assert_eq!(graph.edges[0].target_id, "dag:d");
+    }
+
+    #[test]
+    fn a_dependency_on_an_unreadable_dag_is_not_visible() {
+        let dep = |source: &str, target: &str, kind: &str| Dependency {
+            source: source.to_string(),
+            target: target.to_string(),
+            label: "label".to_string(),
+            dependency_type: kind.to_string(),
+            dependency_id: "1".to_string(),
+        };
+        let readable = HashSet::from(["mine".to_string()]);
+        let visible = |dep: &Dependency| dep.names_only(Some(&readable));
+
+        assert!(visible(&dep("asset", "mine", "asset")));
+        assert!(visible(&dep("mine", "asset", "asset")));
+        assert!(visible(&dep("asset-alias:a", "asset", "asset")));
+        assert!(visible(&dep("mine", "mine", "trigger")));
+        assert!(!visible(&dep("mine", "hidden", "trigger")));
+        assert!(!visible(&dep("hidden", "mine", "sensor")));
+        assert!(dep("hidden", "mine", "sensor").names_only(None));
     }
 
     #[test]
