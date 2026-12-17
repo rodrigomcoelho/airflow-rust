@@ -42,18 +42,22 @@ pub(crate) fn TaskInstanceRequiredActionsTab(
     });
     let try_number = selected_try();
 
+    let instance_map_index = i64::from(task_instance.map_index);
+    let instance_region = super::instance_region(&task_instance);
     let tries_query = use_query(
-        server::tries_key(&dag_id, &run_id, &task_id, map_index),
+        server::tries_key(&dag_id, &run_id, &task_id, instance_map_index, &instance_region),
         {
             let dag_id = dag_id.clone();
             let run_id = run_id.clone();
             let task_id = task_id.clone();
+            let region = instance_region.clone();
             move || {
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 let task_id = task_id.clone();
+                let region = region.clone();
                 async move {
-                    server::task_instance_tries(dag_id, run_id, task_id, map_index)
+                    server::task_instance_tries(dag_id, run_id, task_id, instance_map_index, region)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }

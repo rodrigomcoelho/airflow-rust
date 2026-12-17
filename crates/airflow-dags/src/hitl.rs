@@ -198,6 +198,13 @@ pub struct Address {
     region_index: i32,
 }
 
+impl Address {
+    /// The region and the index inside it.
+    pub fn parts(self) -> (Option<Uuid>, i32) {
+        (self.region_id, self.region_index)
+    }
+}
+
 /// `resolve_task_scope` (`services/public/task_coordinates.py:104-166`) for the path's `map_index`
 /// and the query's region pair. Unlike the collection, `region_index` has no lower bound here.
 pub fn address(map_index: i32, query: &str) -> Result<Address, ParamError> {

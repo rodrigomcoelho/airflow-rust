@@ -22,6 +22,7 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
+use uuid::Uuid;
 
 use crate::api_error::ApiError;
 use crate::dag_list::{
@@ -728,16 +729,10 @@ pub(crate) async fn version_by_id(
 }
 
 /// `map_index` addresses one expansion row; without it the query takes whichever row the task has.
-fn ti_by_id_sql(map_index: Option<i32>) -> String {
-    let map_index_filter = if map_index.is_some() {
-        "and ti.region_index = $4"
-    } else {
-        ""
-    };
-    format!(
-        "{TI_FROM} where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and ti.working_set {map_index_filter}"
-    )
-}
+/// `region_id` narrows the row to one region.
+const TI_BY_ID_FILTER: &str = "where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 \
+    and ti.working_set and ($4::int is null or ti.region_index = $4) \
+    and ($5::uuid is null or ti.region_id = $5::uuid)";
 
 /// One task instance of a run, or `None` (the route answers 404).
 pub async fn task_instance(
@@ -746,16 +741,16 @@ pub async fn task_instance(
     run_id: &str,
     task_id: &str,
     map_index: Option<i32>,
+    region_id: Option<Uuid>,
 ) -> Result<Option<TaskInstance>, sqlx::Error> {
-    let sql = ti_by_id_sql(map_index);
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!("{TI_FROM} {TI_BY_ID_FILTER}")))
         .bind(dag_id)
         .bind(run_id)
-        .bind(task_id);
-    if let Some(map_index) = map_index {
-        query = query.bind(map_index);
-    }
-    let row = query.fetch_optional(pool).await?;
+        .bind(task_id)
+        .bind(map_index)
+        .bind(region_id.map(|id| id.to_string()))
+        .fetch_optional(pool)
+        .await?;
     let Some(row) = row else { return Ok(None) };
     row_to_ti(pool, &row).await.map(Some)
 }
@@ -801,11 +796,12 @@ pub async fn dag_task_instance(
     run_id: &str,
     task_id: &str,
     map_index: Option<i32>,
+    region_id: Option<Uuid>,
 ) -> Result<Option<TaskInstance>, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    task_instance(pool, dag_id, run_id, task_id, map_index)
+    task_instance(pool, dag_id, run_id, task_id, map_index, region_id)
         .await
         .map_err(|err| err.to_string())
 }
@@ -988,10 +984,10 @@ mod tests {
     }
 
     #[test]
-    fn a_map_index_narrows_the_query_to_one_expansion_row() {
-        assert!(ti_by_id_sql(None).contains("and ti.working_set "));
-        assert!(!ti_by_id_sql(None).contains("ti.region_index = $4"));
-        assert!(ti_by_id_sql(Some(2)).contains("and ti.region_index = $4"));
+    fn the_single_row_query_narrows_only_by_the_given_coordinates() {
+        assert!(TI_BY_ID_FILTER.contains("and ti.working_set "));
+        assert!(TI_BY_ID_FILTER.contains("($4::int is null or ti.region_index = $4)"));
+        assert!(TI_BY_ID_FILTER.contains("($5::uuid is null or ti.region_id = $5::uuid)"));
     }
 
     #[test]

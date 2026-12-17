@@ -436,7 +436,9 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(value) => value.unwrap_or(-1),
             Err(()) => return query_int_error_twice(query, "map_index"),
         };
-        return match airflow_dags::task_instance_tries(dag_id, run_id, task_id, map_index).await {
+        return match airflow_dags::task_instance_tries(dag_id, run_id, task_id, map_index, None)
+            .await
+        {
             Ok(collection) if collection.total_entries == 0 => json(
                 StatusCode::NOT_FOUND,
                 format!(
@@ -487,6 +489,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             task_id,
             task_try_number,
             map_index,
+            None,
         )
         .await
         {
@@ -999,7 +1002,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             },
         };
         return match airflow_dags::task_instances::dag_task_instance(
-            dag_id, run_id, task_id, map_index,
+            dag_id, run_id, task_id, map_index, None,
         )
         .await
         {
@@ -1117,8 +1120,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 airflow_dags::logs::Errors::ACCEPT.to_string(),
             );
         };
-        return match airflow_dags::logs::read(dag_id, run_id, task_id, raw_try, map_index, ndjson)
-            .await
+        return match airflow_dags::logs::read(
+            dag_id, run_id, task_id, raw_try, map_index, None, ndjson,
+        )
+        .await
         {
             Ok(answer) => (
                 StatusCode::OK,
@@ -1550,7 +1555,9 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Err(_) => return path_int_error("map_index", raw),
             },
         };
-        return match airflow_dags::dependencies::read(dag_id, run_id, task_id, map_index).await {
+        return match airflow_dags::dependencies::read(dag_id, run_id, task_id, map_index, None)
+            .await
+        {
             Ok(Some(dependencies)) => json(StatusCode::OK, dependencies.to_json()),
             Ok(None) => json(
                 StatusCode::NOT_FOUND,

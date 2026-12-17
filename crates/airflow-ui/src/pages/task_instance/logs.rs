@@ -13,8 +13,8 @@
 //!   not persisted in `localStorage` yet (FND-19 owns the write side);
 //! - `external_log_name`/`show_external_log_redirect` are not exposed by `UiConfig`, so the
 //!   external-log link is not rendered;
-//! - loop coordinates (`region_id`/`region_index`) are not modelled, so a `?try_number` view keeps
-//!   the live instance's state, like the reference without those coordinates.
+//! - a `?try_number` view keeps the live instance's state, like the reference without region
+//!   coordinates; its archived-try view with them is not ported.
 
 use std::str::FromStr;
 
@@ -42,7 +42,6 @@ pub(crate) fn TaskInstanceLogsTab(
     dag_id: String,
     run_id: String,
     task_id: String,
-    map_index: i64,
     path: String,
     task_instance: TaskInstanceResponse,
 ) -> Element {
@@ -50,6 +49,8 @@ pub(crate) fn TaskInstanceLogsTab(
     let config = use_config()?;
     let timezone = shell.timezone();
 
+    let map_index = i64::from(task_instance.map_index);
+    let region = super::instance_region(&task_instance);
     let live_try = u32::try_from(task_instance.try_number).unwrap_or(0);
     let params = current_query();
     let requested_try = params
@@ -89,17 +90,19 @@ pub(crate) fn TaskInstanceLogsTab(
     };
 
     let logs_query = use_query(
-        server::logs_key(&dag_id, &run_id, &task_id, try_number, map_index),
+        server::logs_key(&dag_id, &run_id, &task_id, try_number, map_index, &region),
         {
             let dag_id = dag_id.clone();
             let run_id = run_id.clone();
             let task_id = task_id.clone();
+            let region = region.clone();
             move || {
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 let task_id = task_id.clone();
+                let region = region.clone();
                 async move {
-                    server::task_instance_logs(dag_id, run_id, task_id, try_number as i32, map_index)
+                    server::task_instance_logs(dag_id, run_id, task_id, try_number as i32, map_index, region)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -117,17 +120,19 @@ pub(crate) fn TaskInstanceLogsTab(
     )?;
 
     let tries_query = use_query(
-        server::tries_key(&dag_id, &run_id, &task_id, map_index),
+        server::tries_key(&dag_id, &run_id, &task_id, map_index, &region),
         {
             let dag_id = dag_id.clone();
             let run_id = run_id.clone();
             let task_id = task_id.clone();
+            let region = region.clone();
             move || {
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 let task_id = task_id.clone();
+                let region = region.clone();
                 async move {
-                    server::task_instance_tries(dag_id, run_id, task_id, map_index)
+                    server::task_instance_tries(dag_id, run_id, task_id, map_index, region)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -171,7 +176,10 @@ pub(crate) fn TaskInstanceLogsTab(
         .unwrap_or_default();
     let labels = logs_labels(&shell);
     let error = logs_query.error.as_ref().map(log_error);
-    let line_link = Some(format!("{path}?try_number={try_number}"));
+    let mut line_link = format!("{path}?try_number={try_number}");
+    if !region.is_empty() {
+        line_link = format!("{line_link}&{region}");
+    }
     let download_identity = LogDownloadIdentity {
         dag_id: dag_id.clone(),
         dag_run_id: run_id.clone(),
@@ -224,7 +232,7 @@ pub(crate) fn TaskInstanceLogsTab(
             task_state: state.and_then(TaskState::from_api),
             task_id: task_id.clone(),
             download_identity,
-            line_link,
+            line_link: Some(line_link),
             loading: logs_query.is_loading(),
             log_error: error,
             incomplete: pending_state && !pending_try,

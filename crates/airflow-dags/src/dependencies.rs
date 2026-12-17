@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
+use uuid::Uuid;
 
 use crate::dag_list::parse_datetime;
 
@@ -32,19 +33,20 @@ struct Info {
     is_paused: bool,
 }
 
+/// Without a region, `-1` is the sentinel region's row and a mapped index is taken from any region.
+fn region_filter(map_index: i32, region_id: Option<Uuid>) -> Option<Uuid> {
+    region_id.or_else(|| (map_index == -1).then(Uuid::nil))
+}
+
 async fn load(
     pool: &PgPool,
     dag_id: &str,
     run_id: &str,
     task_id: &str,
     map_index: i32,
+    region_id: Option<Uuid>,
 ) -> Result<Option<Info>, sqlx::Error> {
-    let region = if map_index == -1 {
-        format!(" and ti.region_id = '{SENTINEL}'::uuid")
-    } else {
-        String::new()
-    };
-    let sql = format!(
+    let row = sqlx::query(
         r#"
         select ti.state, ti.pool, ti.pool_slots, ti.dag_version_id::text as dag_version_id,
                dr.state as run_state, dr.logical_date, dr.created_dag_version_id::text as created_version_id,
@@ -54,17 +56,18 @@ async fn load(
           join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
           join dag d on d.dag_id = ti.dag_id
          where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3
-           and ti.region_index = $4 and ti.working_set{region}
+           and ti.region_index = $4 and ti.working_set
+           and ($5::uuid is null or ti.region_id = $5::uuid)
          order by ti.id limit 1
-        "#
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(task_id)
-        .bind(map_index)
-        .fetch_optional(pool)
-        .await?;
+        "#,
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(map_index)
+    .bind(region_filter(map_index, region_id).map(|id| id.to_string()))
+    .fetch_optional(pool)
+    .await?;
     let Some(row) = row else { return Ok(None) };
     Ok(Some(Info {
         state: row.try_get("state")?,
@@ -193,7 +196,7 @@ pub async fn supported(
     let Ok(pool) = crate::task_state_store::db().await else {
         return false;
     };
-    let info = match load(pool, dag_id, run_id, task_id, map_index).await {
+    let info = match load(pool, dag_id, run_id, task_id, map_index, None).await {
         Ok(Some(info)) => info,
         Ok(None) => return true,
         Err(_) => return false,
@@ -375,9 +378,10 @@ pub async fn read(
     run_id: &str,
     task_id: &str,
     map_index: i32,
+    region_id: Option<Uuid>,
 ) -> Result<Option<Collection>, String> {
     let pool = crate::task_state_store::db().await?;
-    let info = load(pool, dag_id, run_id, task_id, map_index)
+    let info = load(pool, dag_id, run_id, task_id, map_index, region_id)
         .await
         .map_err(|err| err.to_string())?;
     let Some(info) = info else { return Ok(None) };
@@ -406,6 +410,15 @@ pub async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_given_region_replaces_the_sentinel_default() {
+        let region = Uuid::from_u128(7);
+        assert_eq!(region_filter(-1, None), Some(Uuid::nil()));
+        assert_eq!(region_filter(2, None), None);
+        assert_eq!(region_filter(-1, Some(region)), Some(region));
+        assert_eq!(region_filter(2, Some(region)), Some(region));
+    }
     use serde_json::json;
 
     #[test]
