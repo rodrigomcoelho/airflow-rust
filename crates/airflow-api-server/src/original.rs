@@ -70,6 +70,19 @@ pub struct Original {
 }
 
 impl Original {
+    /// An already running original, for router tests.
+    #[cfg(test)]
+    pub fn at(base: String) -> Self {
+        Original {
+            base,
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("an HTTP client"),
+            child: Arc::new(Mutex::new(None)),
+        }
+    }
+
     pub async fn start() -> Self {
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())

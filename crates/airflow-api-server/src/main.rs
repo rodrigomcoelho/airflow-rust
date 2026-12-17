@@ -15,7 +15,7 @@ async fn main() {
     original::report_fallbacks();
     units::init_ui();
     let original = original::Original::start().await;
-    let app = units::router().with_state(original.clone());
+    let app = units::app(original.clone());
     let port = std::env::var("PORT")
         .ok()
         .and_then(|p| p.parse().ok())

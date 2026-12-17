@@ -6,6 +6,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::request::Parts;
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, patch, post, put};
 
@@ -84,6 +85,46 @@ fn decode(text: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
+/// The front door. With `[core] multi_team` on no native answer knows the caller's teams, so
+/// [`without_native_data`] guards every route; with it off the router is unchanged.
+pub fn app(original: Original) -> Router {
+    build_app(
+        original,
+        ::airflow_config::multi_team(),
+        airflow_ui::mode().is_rust(),
+    )
+}
+
+fn build_app(original: Original, multi_team: bool, rust_ui: bool) -> Router {
+    let app = router().with_state(original.clone());
+    if !multi_team {
+        return app;
+    }
+    app.layer(middleware::from_fn_with_state(
+        (original, rust_ui),
+        without_native_data,
+    ))
+}
+
+/// Native authorization is FAB's, which has no teams: the original answers everything except the
+/// UI shell and the static files, so a new native route is covered without being listed here. The
+/// Dioxus server functions have no original to fall back to and are not found.
+async fn without_native_data(
+    State((original, rust_ui)): State<(Original, bool)>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    if rust_ui && path.starts_with("/ui/api/") {
+        return airflow_ui::not_found();
+    }
+    let shell = path == "/ui" || path.starts_with("/ui/") && !path.starts_with("/ui/auth/");
+    if shell || path.starts_with("/static/") {
+        return next.run(req).await;
+    }
+    original::proxy(State(original), req).await
 }
 
 pub fn router() -> Router<Original> {
@@ -1947,25 +1988,13 @@ fn metadata_params(query: &str) -> Option<(Option<i64>, Option<i64>)> {
     Some((limit, offset))
 }
 
-fn metadata_multi_team() -> bool {
-    ::airflow_config::get("core", "multi_team").is_some_and(|value| {
-        matches!(
-            value.trim().to_lowercase().as_str(),
-            "true" | "t" | "1" | "yes" | "on"
-        )
-    })
-}
-
 async fn metadata_route(
     original: Original,
     req: Request,
     mode: &'static str,
     route: &'static str,
 ) -> Response {
-    if sent_to_original("AIRFLOW_METADATA")
-        || !::airflow_dags::metadata_native()
-        || metadata_multi_team()
-    {
+    if sent_to_original("AIRFLOW_METADATA") || !::airflow_dags::metadata_native() {
         return original::proxy(State(original), req).await;
     }
     if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
@@ -2056,6 +2085,87 @@ mod tests {
         assert!(hitl_wildcard_needs_proxy(Some("~")));
         assert!(!hitl_wildcard_needs_proxy(Some("canary")));
         assert!(!hitl_wildcard_needs_proxy(None));
+    }
+
+    async fn ask(app: Router, method: &str, path: &str) -> (u16, String) {
+        use tower::ServiceExt;
+
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.oneshot(request).await.expect("answer");
+        let status = response.status().as_u16();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// An original that answers every request with its method and path.
+    async fn echo_original() -> Original {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("address"));
+        let echo = Router::new().fallback(|req: Request| async move {
+            format!("original {} {}", req.method(), req.uri().path())
+        });
+        tokio::spawn(async move { axum::serve(listener, echo).await });
+        Original::at(base)
+    }
+
+    #[tokio::test]
+    async fn multi_team_sends_every_native_data_route_to_the_original() {
+        let original = echo_original().await;
+        for (method, path) in [
+            ("GET", "/api/v2/dags"),
+            ("GET", "/api/v2/dags/a/dagRuns/r/taskInstances"),
+            ("GET", "/api/v2/pools"),
+            ("POST", "/api/v2/variables"),
+            ("PATCH", "/api/v2/connections/c"),
+            ("DELETE", "/api/v2/pools/p"),
+            ("GET", "/api/v2/eventLogs"),
+            ("GET", "/api/v2/plugins"),
+            ("GET", "/api/v2/monitor/health"),
+            ("GET", "/ui/auth/me"),
+            ("POST", "/ui/auth/token"),
+            ("POST", "/auth/token"),
+            ("GET", "/ui/dags"),
+            ("GET", "/dags"),
+        ] {
+            for rust_ui in [false, true] {
+                let app = build_app(original.clone(), true, rust_ui);
+                assert_eq!(
+                    ask(app, method, path).await,
+                    (200, format!("original {method} {path}")),
+                    "rust_ui={rust_ui}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_team_hides_the_server_functions() {
+        let original = echo_original().await;
+        for (method, path) in [
+            ("GET", "/ui/api/dags"),
+            ("POST", "/ui/api/pools"),
+            ("GET", "/ui/api/grid/ti_summaries/a"),
+        ] {
+            let (status, _) = ask(build_app(original.clone(), true, true), method, path).await;
+            assert_eq!(status, 404, "{method} {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_multi_team_the_native_routes_answer() {
+        let app = build_app(echo_original().await, false, true);
+        assert_eq!(
+            ask(app, "GET", "/ui/auth/me").await,
+            (401, r#"{"detail":"Unauthorized"}"#.to_string())
+        );
     }
 
     #[test]
