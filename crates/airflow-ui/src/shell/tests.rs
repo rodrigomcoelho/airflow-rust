@@ -1,5 +1,6 @@
 //! SSR tests for the shell.
 
+#[cfg(feature = "server")]
 use std::rc::Rc;
 
 use chrono::{TimeZone, Utc};
@@ -319,6 +320,8 @@ fn error_page_renders_a_status_and_message() {
     assert!(message.contains("boom"));
 }
 
+// `App` awaits its shell server function during SSR; only the `server` build runs it in process.
+#[cfg(feature = "server")]
 #[component]
 fn RoutedApp(path: String) -> Element {
     dioxus::history::provide_history_context(Rc::new(
@@ -327,6 +330,7 @@ fn RoutedApp(path: String) -> Element {
     rsx! { crate::App {} }
 }
 
+#[cfg(feature = "server")]
 #[test]
 fn the_router_layout_wraps_every_page_in_the_shell() {
     let mut dom = VirtualDom::new_with_props(
