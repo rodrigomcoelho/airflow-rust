@@ -190,3 +190,5 @@ other canvases must be masked per route until they are pixel-comparable.
   (0 routes) and passes. When a route is added it builds the image from the PR, runs `run.sh parity`
   and uploads React, Rust and diff artifacts. The route count is the merged total of
   `routes/*.json`.
+- One more **parity** runner, in parallel with the shards, serves both UIs under `/airflow` and runs
+  the `@base-path` tests plus a few light routes. The selection is the job's `--grep`.
