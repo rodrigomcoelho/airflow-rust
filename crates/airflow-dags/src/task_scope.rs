@@ -72,6 +72,11 @@ impl Scope {
             (None, _) => (SENTINEL, self.map_index),
         }
     }
+
+    /// Whether the query carried an explicit region coordinate.
+    pub fn has_explicit_region(self) -> bool {
+        self.region_id.is_some() || self.region_index.is_some()
+    }
 }
 
 /// Validate the scope query parameters in FastAPI's order and apply the route's 400/422 rules.
@@ -201,6 +206,35 @@ mod tests {
         let scope = parse(&raw, MapIndex::Ignored, &[]).unwrap();
         assert_eq!(scope.map_index, -1);
         assert_eq!(scope.resolved(), (Uuid::parse_str(REGION).unwrap(), 3));
+        assert!(scope.has_explicit_region());
+        assert!(
+            !parse("", MapIndex::Ignored, &[])
+                .unwrap()
+                .has_explicit_region()
+        );
+    }
+
+    #[test]
+    fn only_an_explicit_region_query_targets_the_mapped_404() {
+        assert!(
+            !parse("", MapIndex::Ignored, &[])
+                .unwrap()
+                .has_explicit_region()
+        );
+        assert!(
+            !parse("map_index=0", MapIndex::Ignored, &[])
+                .unwrap()
+                .has_explicit_region()
+        );
+        assert!(
+            parse(
+                "region_id=11111111-1111-4111-8111-111111111111&region_index=0",
+                MapIndex::Ignored,
+                &[],
+            )
+            .unwrap()
+            .has_explicit_region()
+        );
     }
 
     #[test]

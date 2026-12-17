@@ -1001,6 +1001,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         } else {
             Some(region_index)
         };
+        // shortcut: the React UI fetches the region-less detail of a sentinel mapped task on the
+        // aggregate page and expects 200; only explicit region coordinates answer the reference
+        // mapped-row 404 until that UI quirk is gone.
+        let mapped_404 = scope.has_explicit_region();
         return match airflow_dags::task_instances::dag_task_instance(
             dag_id,
             run_id,
@@ -1010,7 +1014,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         )
         .await
         {
-            Ok(Some(task_instance)) if task_instance.map_index != -1 => json(
+            Ok(Some(task_instance)) if mapped_404 && task_instance.map_index != -1 => json(
                 StatusCode::NOT_FOUND,
                 r#"{"detail":"Task instance is mapped, add the map_index value to the URL"}"#
                     .to_string(),
