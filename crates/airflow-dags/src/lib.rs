@@ -24,6 +24,7 @@ pub mod metadata;
 pub mod parse;
 pub mod port;
 pub mod query;
+pub mod task_coordinates;
 pub mod task_instance_history;
 pub mod task_instance_patch;
 pub mod task_instances;
@@ -65,6 +66,7 @@ pub use extra_links::{
 };
 pub use metadata::{fetch as fetch_metadata, native as metadata_native};
 pub use port::{DagBundle, bundle_collection, bundles, dag_tags, tags};
+pub use task_coordinates::resolve_scope;
 pub use task_instance_history::{task_instance_tries, task_instance_try};
 pub use task_instance_patch::{patch_task_group, patch_task_instance};
 pub use task_instances::{

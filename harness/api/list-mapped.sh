@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # `GET .../taskInstances/{task}/listMapped`: the expansion rows with their public map index and
 # rendered map index, ordering/pagination, the two 404s, the shapes the unit proxies and the
-# public task-instance reads addressed by the real dynamic region the mapped expansion created.
+# public task-instance reads addressed by the real dynamic region the mapped expansion created,
+# including the native TaskCoordinateResolver outcomes (resolved, 400, 404, 409).
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -38,6 +39,21 @@ for _ in $(seq 1 120); do
 done
 [ "$(psql_q "select count(*) from task_instance where run_id='mapped_1' and task_id='process_table' and state='success'")" -ge 3 ] || {
   echo "the mapped task did not expand and finish" >&2; exit 1; }
+psql_q "update dag set is_paused=false where dag_id='fixed_task_loop'" >/dev/null
+curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
+  -d '{"dag_run_id":"loop_1","logical_date":"2026-11-19T00:00:00Z"}' \
+  'http://localhost:8080/api/v2/dags/fixed_task_loop/dagRuns'
+for _ in $(seq 1 120); do
+  [ "$(psql_q "select count(*) from task_instance where dag_id='fixed_task_loop' and run_id='loop_1' and task_id='accumulate.increment' and state='success'")" -ge 3 ] && break
+  sleep 2
+done
+[ "$(psql_q "select count(*) from task_instance where dag_id='fixed_task_loop' and run_id='loop_1' and task_id='accumulate.increment' and state='success'")" -ge 3 ] || {
+  echo "the loop task did not finish" >&2; exit 1; }
+LOOP_REGION="$(psql_q "select distinct region_id from task_instance
+                       where dag_id='fixed_task_loop' and run_id='loop_1'
+                         and task_id='accumulate.increment' limit 1")"
+LOOP='/api/v2/dags/fixed_task_loop/dagRuns/loop_1/taskInstances/accumulate.increment'
+
 psql_q "update task_instance set start_date='2026-11-19T00:00:01Z', end_date='2026-11-19T00:00:02Z',
                duration=1.0, queued_dttm='2026-11-19T00:00:00.5Z',
                scheduled_dttm='2026-11-19T00:00:00.4Z', pid=123, hostname='worker-host',
@@ -83,6 +99,14 @@ hit() {
   hit "$TI/0/tries/1?region_id=$REGION&region_index=0"
   hit "$TI/tries?map_index=0"
   hit "$TI/tries/1?map_index=0"
+  hit "$TI/tries?map_index=1"
+  hit "$TI/tries/1?map_index=1"
+  hit "$TI/tries?map_index=7"
+  hit "$TI/tries/1?map_index=7"
+  hit "$TI?region_id=$REGION"
+  hit "$TI/tries?region_id=$REGION"
+  hit "$LOOP"
+  hit "$LOOP?region_id=$LOOP_REGION"
   hit "$TI/dependencies?region_id=$REGION&region_index=0"
   hit "$TI/links?region_id=$REGION&region_index=0"
   hit "$TI/logs/0?region_id=$REGION&region_index=0"
@@ -97,5 +121,18 @@ hit() {
   hit "$TI/tries/abc?map_index=x&region_id=nope&region_index=-2"
   hit "$TI/logs/0?region_index=0"
   hit "$TI/links?region_id=nope"
+
+  # Two live top-level producers at index 0: the resolver rejects the ambiguous address.
+  DUP_REGION="$(psql_q "insert into dynamic_region
+      (id, dag_id, run_id, node_id, parent_region_id, parent_region_index,
+       forked_from_region_id, family_root_id, path, resumes_from_index, slot_key, created_at)
+      select id, 'example_task_state_store_mapped', 'mapped_1', 'process_table',
+             null, null, null, id, '\\x'::bytea, 0, null, now()
+        from (select gen_random_uuid() as id) r returning id")"
+  psql_q "update task_instance set region_id='$DUP_REGION', region_index=0
+           where dag_id='example_task_state_store_mapped' and run_id='mapped_1'
+             and task_id='process_table' and region_index=1" >/dev/null
+  hit "$TI/tries?map_index=0"
+  hit "$TI/tries/1?map_index=0"
 } > /tmp/list-mapped-out.txt
 cat /tmp/list-mapped-out.txt

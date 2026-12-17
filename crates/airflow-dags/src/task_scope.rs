@@ -1,9 +1,7 @@
 //! The `TaskScopeDep`/`UnmappedTaskScopeDep` query coordinates of the public task instance routes.
 //!
-//! Source: `services/public/task_coordinates.py:104-255`. The reference resolves dynamic regions
-//! through `TaskCoordinateResolver`; this port validates the same coordinates and addresses a
-//! region's stored `(region_id, region_index)` directly. The resolver-dependent shapes are
-//! proxied by the route glue until the resolver is ported.
+//! Source: `services/public/task_coordinates.py:208-255`. The query validation stays here; the
+//! `resolve_task_scope` rules and the `TaskCoordinateResolver` subset live in `task_coordinates`.
 
 use serde_json::json;
 use uuid::Uuid;
@@ -29,7 +27,7 @@ impl Error {
         self.body.clone()
     }
 
-    fn detail(status: u16, message: &str) -> Self {
+    pub(crate) fn detail(status: u16, message: &str) -> Self {
         Error {
             status,
             body: json!({ "detail": message }).to_string(),
@@ -64,15 +62,6 @@ pub struct Scope {
 }
 
 impl Scope {
-    /// The direct address a stored row uses when no dynamic resolution is needed.
-    pub fn resolved(self) -> (Uuid, i32) {
-        match (self.region_id, self.region_index) {
-            (Some(region_id), Some(region_index)) => (region_id, region_index),
-            (Some(region_id), None) => (region_id, self.map_index),
-            (None, _) => (SENTINEL, self.map_index),
-        }
-    }
-
     /// Whether the query carried an explicit region coordinate.
     pub fn has_explicit_region(self) -> bool {
         self.region_id.is_some() || self.region_index.is_some()
@@ -193,25 +182,18 @@ mod tests {
     }
 
     #[test]
-    fn direct_coordinates_resolve_the_region_and_index() {
-        let scope = parse("", MapIndex::Query, &[]).unwrap();
-        assert_eq!(scope.resolved(), (SENTINEL, -1));
-        let scope = parse("map_index=2", MapIndex::Query, &[]).unwrap();
-        assert_eq!(scope.resolved(), (SENTINEL, 2));
+    #[rustfmt::skip]
+    fn direct_coordinates_carry_the_region_and_index() {
+        let read = |q: &str, mode| { let s = parse(q, mode, &[]).unwrap(); (s.map_index, s.region_id, s.region_index) };
+        let region = Some(Uuid::parse_str(REGION).unwrap());
+        assert_eq!(read("", MapIndex::Query), (-1, None, None));
+        assert_eq!(read("map_index=2", MapIndex::Query), (2, None, None));
         let raw = format!("region_id={REGION}&region_index=3");
-        let scope = parse(&raw, MapIndex::Query, &[]).unwrap();
-        assert_eq!(scope.resolved(), (Uuid::parse_str(REGION).unwrap(), 3));
-        let scope = parse(&format!("region_id={REGION}"), MapIndex::Query, &[]).unwrap();
-        assert_eq!(scope.resolved(), (Uuid::parse_str(REGION).unwrap(), -1));
-        let scope = parse(&raw, MapIndex::Ignored, &[]).unwrap();
-        assert_eq!(scope.map_index, -1);
-        assert_eq!(scope.resolved(), (Uuid::parse_str(REGION).unwrap(), 3));
-        assert!(scope.has_explicit_region());
-        assert!(
-            !parse("", MapIndex::Ignored, &[])
-                .unwrap()
-                .has_explicit_region()
-        );
+        assert_eq!(read(&raw, MapIndex::Query), (-1, region, Some(3)));
+        assert_eq!(read(&format!("region_id={REGION}"), MapIndex::Query), (-1, region, None));
+        assert_eq!(read(&raw, MapIndex::Ignored), (-1, region, Some(3)));
+        assert!(parse(&raw, MapIndex::Query, &[]).unwrap().has_explicit_region());
+        assert!(!parse("", MapIndex::Ignored, &[]).unwrap().has_explicit_region());
     }
 
     #[test]
@@ -238,10 +220,10 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn unmapped_detail_ignores_map_index() {
         let scope = parse("map_index=x&map_index=-2", MapIndex::Ignored, &[]).unwrap();
-        assert_eq!(scope.map_index, -1);
-        assert_eq!(scope.resolved(), (SENTINEL, -1));
+        assert_eq!((scope.map_index, scope.region_id, scope.region_index), (-1, None, None));
     }
 
     #[test]
