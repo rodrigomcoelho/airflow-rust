@@ -46,18 +46,25 @@ pub(crate) fn TaskInstanceDetailsTab(
     let mut selected_try = use_signal(|| initial_try_number(live_try_number));
     let try_number = selected_try();
 
+    let region = super::region_query(&current_query());
+    // `TaskTrySelect` and `BlockingDeps` address the fetched instance, not the URL.
+    let instance_map_index = i64::from(task_instance.map_index);
+    let instance_region = super::instance_region(&task_instance);
+
     let try_query = use_query(
-        server::try_key(&dag_id, &run_id, &task_id, try_number, map_index),
+        server::try_key(&dag_id, &run_id, &task_id, try_number, map_index, &region),
         {
             let dag_id = dag_id.clone();
             let run_id = run_id.clone();
             let task_id = task_id.clone();
+            let region = region.clone();
             move || {
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 let task_id = task_id.clone();
+                let region = region.clone();
                 async move {
-                    server::task_instance_try(dag_id, run_id, task_id, try_number, map_index)
+                    server::task_instance_try(dag_id, run_id, task_id, try_number, map_index, region)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -68,17 +75,19 @@ pub(crate) fn TaskInstanceDetailsTab(
     let current_try = try_query.data.clone();
 
     let tries_query = use_query(
-        server::tries_key(&dag_id, &run_id, &task_id, map_index),
+        server::tries_key(&dag_id, &run_id, &task_id, instance_map_index, &instance_region),
         {
             let dag_id = dag_id.clone();
             let run_id = run_id.clone();
             let task_id = task_id.clone();
+            let region = instance_region.clone();
             move || {
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 let task_id = task_id.clone();
+                let region = region.clone();
                 async move {
-                    server::task_instance_tries(dag_id, run_id, task_id, map_index)
+                    server::task_instance_tries(dag_id, run_id, task_id, instance_map_index, region)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -91,17 +100,19 @@ pub(crate) fn TaskInstanceDetailsTab(
     )?;
 
     let links_query = use_query(
-        server::links_key(&dag_id, &run_id, &task_id, try_number, map_index),
+        server::links_key(&dag_id, &run_id, &task_id, try_number, map_index, &region),
         {
             let dag_id = dag_id.clone();
             let run_id = run_id.clone();
             let task_id = task_id.clone();
+            let region = region.clone();
             move || {
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 let task_id = task_id.clone();
+                let region = region.clone();
                 async move {
-                    server::task_instance_links(dag_id, run_id, task_id, try_number, map_index)
+                    server::task_instance_links(dag_id, run_id, task_id, try_number, map_index, region)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -115,17 +126,19 @@ pub(crate) fn TaskInstanceDetailsTab(
         None | Some("queued") | Some("scheduled")
     );
     let dependencies_query = use_query(
-        server::dependencies_key(&dag_id, &run_id, &task_id, map_index),
+        server::dependencies_key(&dag_id, &run_id, &task_id, instance_map_index, &instance_region),
         {
             let dag_id = dag_id.clone();
             let run_id = run_id.clone();
             let task_id = task_id.clone();
+            let region = instance_region.clone();
             move || {
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 let task_id = task_id.clone();
+                let region = region.clone();
                 async move {
-                    server::task_instance_dependencies(dag_id, run_id, task_id, map_index)
+                    server::task_instance_dependencies(dag_id, run_id, task_id, instance_map_index, region)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }

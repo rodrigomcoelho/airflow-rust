@@ -15,8 +15,11 @@
 //!
 //! Named stand-ins, owned by later units:
 //! - `?try_number` is read and written here but the URL contract (FND-19) still owns the full
-//!   query-key set; `region_id`/`region_index` only narrow the HITL reads and stay on the tab
-//!   links, so the header, tries and logs still address the row by `map_index`;
+//!   query-key set; `region_id`/`region_index` address the row in the header, try, link and HITL
+//!   reads and stay on the tab links. Tries, logs and dependencies follow the coordinates
+//!   of the fetched instance, like the reference;
+//! - with `try_number` next to both region coordinates the reference swaps the page for the
+//!   archived try (`useTaskInstanceView`); here the header keeps the live instance;
 //! - the mapped tab's count comes from the run's `ti_summaries`; the aggregate `/mapped` list and
 //!   its Details tab live in `mapped_list`;
 //! - like the reference, the required actions tab's visibility and count follow one map index only
@@ -39,6 +42,7 @@ use dioxus::document::Title;
 use dioxus::prelude::*;
 
 use airflow_ui_api::QueryParams;
+use airflow_ui_api::dto::runs::TaskInstanceResponse;
 use airflow_ui_i18n::TranslateArgs;
 
 use crate::Route;
@@ -529,6 +533,18 @@ fn region_query(params: &QueryParams) -> String {
     region.to_query_string()
 }
 
+/// The region coordinates of a fetched instance, as a query string; empty in the sentinel region.
+fn instance_region(task_instance: &TaskInstanceResponse) -> String {
+    let mut region = QueryParams::default();
+    if let (Some(region_id), Some(region_index)) =
+        (&task_instance.region_id, task_instance.region_index)
+    {
+        region.set_raw("region_id", region_id.clone());
+        region.set_raw("region_index", region_index.to_string());
+    }
+    region.to_query_string()
+}
+
 /// `useRequiredActionTabs`'s `exact`: both region coordinates are in the URL.
 fn is_exact(params: &QueryParams) -> bool {
     ["region_id", "region_index"]
@@ -620,18 +636,22 @@ fn TaskInstancePage(
         .unwrap_or(50);
     let mapped = map_index >= 0;
 
+    let params = current_query();
+    let region = region_query(&params);
     let instance_query = use_query(
-        server::task_instance_key(&dag_id, &run_id, &task_id, map_index),
+        server::task_instance_key(&dag_id, &run_id, &task_id, map_index, &region),
         {
             let dag_id = dag_id.clone();
             let run_id = run_id.clone();
             let task_id = task_id.clone();
+            let region = region.clone();
             move || {
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 let task_id = task_id.clone();
+                let region = region.clone();
                 async move {
-                    server::task_instance(dag_id, run_id, task_id, map_index)
+                    server::task_instance(dag_id, run_id, task_id, map_index, region)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -641,7 +661,6 @@ fn TaskInstancePage(
     )?;
     let task_instance = instance_query.data.clone();
 
-    let params = current_query();
     let hitl_scope = hitl_scope(&params, map_index);
     let hitl_query = use_query(
         server::hitl_key(&dag_id, &run_id, &task_id, &hitl_scope),
@@ -718,7 +737,6 @@ fn TaskInstancePage(
     );
     // `TaskInstance.tsx`'s `coordinateSearch`: a tab change keeps the coordinate. It follows
     // `visible_tabs`, which matches on the bare path.
-    let region = region_query(&params);
     if !region.is_empty() {
         for tab in &mut tabs {
             tab.href = format!("{}?{region}", tab.href);
@@ -759,7 +777,6 @@ fn TaskInstancePage(
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),
                 task_id: task_id.clone(),
-                map_index,
                 path: current_path.clone(),
                 task_instance: instance.clone(),
             }
@@ -1134,6 +1151,25 @@ mod tests {
     }
 
     #[test]
+    fn the_reads_keep_regions_apart() {
+        let mut instance: TaskInstanceResponse = serde_json::from_value(serde_json::json!({
+            "id": "1", "task_id": "t", "dag_id": "d", "dag_run_id": "r", "map_index": 3,
+            "try_number": 1, "max_tries": 0, "in_loop": false, "task_display_name": "t", "dag_display_name": "d",
+            "pool": "p", "pool_slots": 1, "run_after": "2026-01-15T00:00:00Z"
+        }))
+        .expect("instance");
+        assert_eq!(instance_region(&instance), "");
+        instance.region_id = Some("g".into());
+        instance.region_index = Some(3);
+        let region = instance_region(&instance);
+        assert_eq!(region, "region_id=g&region_index=3");
+        assert_ne!(
+            server::tries_key("d", "r", "t", 3, ""),
+            server::tries_key("d", "r", "t", 3, &region)
+        );
+    }
+
+    #[test]
     fn an_empty_required_actions_page_keeps_only_an_exact_coordinate() {
         let target = |query: &str, map_index| {
             empty_hitl_target(&QueryParams::parse(query), "d", "r", "t", map_index)
@@ -1291,12 +1327,12 @@ mod server_tests {
         // fail path extraction: the front door's `is_server_fn` matcher and the macro's extractor
         // have to agree on the route shape.
         for uri in [
-            "/ui/api/task_instance/canary/scheduled__1/extract?map_index=-1",
-            "/ui/api/task_instance/canary/scheduled__1/extract/tries?map_index=-1",
-            "/ui/api/task_instance/canary/scheduled__1/extract/try/1?map_index=-1",
-            "/ui/api/task_instance/canary/scheduled__1/extract/dependencies?map_index=-1",
-            "/ui/api/task_instance/canary/scheduled__1/extract/links?try_number=1&map_index=-1",
-            "/ui/api/task_instance/canary/scheduled__1/extract/logs/1?map_index=-1",
+            "/ui/api/task_instance/canary/scheduled__1/extract?map_index=-1&region=",
+            "/ui/api/task_instance/canary/scheduled__1/extract/tries?map_index=-1&region=",
+            "/ui/api/task_instance/canary/scheduled__1/extract/try/1?map_index=-1&region=",
+            "/ui/api/task_instance/canary/scheduled__1/extract/dependencies?map_index=-1&region=",
+            "/ui/api/task_instance/canary/scheduled__1/extract/links?try_number=1&map_index=-1&region=",
+            "/ui/api/task_instance/canary/scheduled__1/extract/logs/1?map_index=-1&region=",
             "/ui/api/task_instance/canary/scheduled__1/extract/xcom_entries?query=limit%3D50",
             "/ui/api/task_instance/canary/scheduled__1/extract/xcom_entry?key=return_value&map_index=-1",
             "/ui/api/task_instance/canary/scheduled__1/extract/state_store?query=limit%3D50",

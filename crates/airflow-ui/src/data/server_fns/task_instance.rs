@@ -109,20 +109,34 @@ pub struct TaskLinks {
     pub extra_links: BTreeMap<String, Option<String>>,
 }
 
-pub fn task_instance_key(dag_id: &str, run_id: &str, task_id: &str, map_index: i64) -> QueryKey {
+pub fn task_instance_key(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i64,
+    region: &str,
+) -> QueryKey {
     QueryKey::new(TASK_INSTANCE)
         .param("dag_id", dag_id)
         .param("dag_run_id", run_id)
         .param("task_id", task_id)
         .param("map_index", map_index)
+        .param("region", region)
 }
 
-pub fn tries_key(dag_id: &str, run_id: &str, task_id: &str, map_index: i64) -> QueryKey {
+pub fn tries_key(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i64,
+    region: &str,
+) -> QueryKey {
     QueryKey::new(TASK_INSTANCE_TRIES)
         .param("dag_id", dag_id)
         .param("dag_run_id", run_id)
         .param("task_id", task_id)
         .param("map_index", map_index)
+        .param("region", region)
 }
 
 pub fn try_key(
@@ -131,6 +145,7 @@ pub fn try_key(
     task_id: &str,
     try_number: i32,
     map_index: i64,
+    region: &str,
 ) -> QueryKey {
     QueryKey::new(TASK_INSTANCE_TRY)
         .param("dag_id", dag_id)
@@ -138,14 +153,22 @@ pub fn try_key(
         .param("task_id", task_id)
         .param("try_number", try_number)
         .param("map_index", map_index)
+        .param("region", region)
 }
 
-pub fn dependencies_key(dag_id: &str, run_id: &str, task_id: &str, map_index: i64) -> QueryKey {
+pub fn dependencies_key(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i64,
+    region: &str,
+) -> QueryKey {
     QueryKey::new(TASK_INSTANCE_DEPENDENCIES)
         .param("dag_id", dag_id)
         .param("dag_run_id", run_id)
         .param("task_id", task_id)
         .param("map_index", map_index)
+        .param("region", region)
 }
 
 pub fn hitl_key(dag_id: &str, run_id: &str, task_id: &str, query: &str) -> QueryKey {
@@ -162,6 +185,7 @@ pub fn links_key(
     task_id: &str,
     try_number: i32,
     map_index: i64,
+    region: &str,
 ) -> QueryKey {
     QueryKey::new(TASK_INSTANCE_LINKS)
         .param("dag_id", dag_id)
@@ -169,6 +193,7 @@ pub fn links_key(
         .param("task_id", task_id)
         .param("try_number", try_number)
         .param("map_index", map_index)
+        .param("region", region)
 }
 
 pub fn logs_key(
@@ -177,6 +202,7 @@ pub fn logs_key(
     task_id: &str,
     try_number: u32,
     map_index: i64,
+    region: &str,
 ) -> QueryKey {
     QueryKey::new(TASK_INSTANCE_LOGS)
         .param("dag_id", dag_id)
@@ -184,15 +210,17 @@ pub fn logs_key(
         .param("task_id", task_id)
         .param("try_number", try_number)
         .param("map_index", map_index)
+        .param("region", region)
 }
 
 /// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}`.
-#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}?map_index")]
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}?map_index&region")]
 pub async fn task_instance(
     dag_id: String,
     run_id: String,
     task_id: String,
     map_index: i64,
+    region: String,
 ) -> Result<TaskInstanceResponse, ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -200,7 +228,7 @@ pub async fn task_instance(
 
         auth::require("can_read", "DAGs").await?;
         let body = airflow_api_core::ui::detail::task_instance_record(
-            &dag_id, &run_id, &task_id, map_index as i32,
+            &dag_id, &run_id, &task_id, map_index as i32, &region,
         )
         .await
         .map_err(server_fns::api_error)?
@@ -221,12 +249,13 @@ pub async fn task_instance(
 }
 
 /// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries`.
-#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/tries?map_index")]
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/tries?map_index&region")]
 pub async fn task_instance_tries(
     dag_id: String,
     run_id: String,
     task_id: String,
     map_index: i64,
+    region: String,
 ) -> Result<TaskTryCollection, ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -238,6 +267,7 @@ pub async fn task_instance_tries(
             &run_id,
             &task_id,
             map_index as i32,
+            &region,
         )
         .await
         .map_err(server_fns::api_error)?;
@@ -250,13 +280,14 @@ pub async fn task_instance_tries(
 }
 
 /// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{try_number}`.
-#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/try/{try_number}?map_index")]
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/try/{try_number}?map_index&region")]
 pub async fn task_instance_try(
     dag_id: String,
     run_id: String,
     task_id: String,
     try_number: i32,
     map_index: i64,
+    region: String,
 ) -> Result<TaskTry, ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -269,6 +300,7 @@ pub async fn task_instance_try(
             &task_id,
             try_number,
             map_index as i32,
+            &region,
         )
         .await
         .map_err(server_fns::api_error)?
@@ -287,12 +319,13 @@ pub async fn task_instance_try(
 }
 
 /// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dependencies`.
-#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/dependencies?map_index")]
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/dependencies?map_index&region")]
 pub async fn task_instance_dependencies(
     dag_id: String,
     run_id: String,
     task_id: String,
     map_index: i64,
+    region: String,
 ) -> Result<TaskDependencies, ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -304,6 +337,7 @@ pub async fn task_instance_dependencies(
             &run_id,
             &task_id,
             map_index as i32,
+            &region,
         )
         .await
         .map_err(server_fns::api_error)?
@@ -377,13 +411,14 @@ pub async fn task_instance_hitl(
 }
 
 /// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/links`.
-#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/links?try_number&map_index")]
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/links?try_number&map_index&region")]
 pub async fn task_instance_links(
     dag_id: String,
     run_id: String,
     task_id: String,
     try_number: i32,
     map_index: i64,
+    region: String,
 ) -> Result<TaskLinks, ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -396,6 +431,7 @@ pub async fn task_instance_links(
             &task_id,
             try_number,
             map_index as i32,
+            &region,
         )
         .await
         .map_err(server_fns::api_error)?;
@@ -426,13 +462,14 @@ pub async fn task_instance_links(
 ///
 /// The log body is JSON (`{"content": [...], "continuation_token": null}`) and is parsed by
 /// `airflow-ui-widgets::logs::parse_content`, which also accepts the reference's NDJSON shape.
-#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/logs/{try_number}?map_index")]
+#[get("/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/logs/{try_number}?map_index&region")]
 pub async fn task_instance_logs(
     dag_id: String,
     run_id: String,
     task_id: String,
     try_number: i32,
     map_index: i64,
+    region: String,
 ) -> Result<String, ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -445,6 +482,7 @@ pub async fn task_instance_logs(
             &task_id,
             try_number,
             map_index as i32,
+            &region,
         )
         .await
         .map_err(server_fns::api_error)

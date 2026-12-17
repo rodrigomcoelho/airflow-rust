@@ -27,6 +27,7 @@
 
 use airflow_dags::ListError;
 use airflow_ui_api::dto::grid::GridTISummaries;
+use uuid::Uuid;
 
 use crate::error::ApiError;
 
@@ -164,6 +165,17 @@ pub async fn trigger_dag(
     .map_err(write_error)
 }
 
+/// The region and stored index a task-instance read addresses. `region` is the query string with
+/// the URL's `region_id`/`region_index`; empty leaves each read its own default region.
+fn region_scope(map_index: i32, region: &str) -> Result<(Option<Uuid>, i32), ApiError> {
+    if region.is_empty() {
+        return Ok((None, map_index));
+    }
+    airflow_dags::hitl::address(map_index, region)
+        .map(|address| address.parts())
+        .map_err(super::hitl::param_error)
+}
+
 /// One task instance, for the RT-13 header and the RT-15 details tab.
 ///
 /// The route behind the reference `getMappedTaskInstance` (`routes/public/task_instances.py:162`):
@@ -173,11 +185,19 @@ pub async fn task_instance_record(
     run_id: &str,
     task_id: &str,
     map_index: i32,
+    region: &str,
 ) -> Result<Option<String>, ApiError> {
-    airflow_dags::task_instances::dag_task_instance(dag_id, run_id, task_id, Some(map_index))
-        .await
-        .map(|record| record.map(|instance| instance.to_json()))
-        .map_err(ApiError::Internal)
+    let (region_id, map_index) = region_scope(map_index, region)?;
+    airflow_dags::task_instances::dag_task_instance(
+        dag_id,
+        run_id,
+        task_id,
+        Some(map_index),
+        region_id,
+    )
+    .await
+    .map(|record| record.map(|instance| instance.to_json()))
+    .map_err(ApiError::Internal)
 }
 
 /// `GET …/taskInstances/{task_id}/tries` (`routes/public/task_instances.py:433`).
@@ -186,8 +206,10 @@ pub async fn task_instance_tries(
     run_id: &str,
     task_id: &str,
     map_index: i32,
+    region: &str,
 ) -> Result<String, ApiError> {
-    airflow_dags::task_instance_tries(dag_id, run_id, task_id, map_index)
+    let (region_id, map_index) = region_scope(map_index, region)?;
+    airflow_dags::task_instance_tries(dag_id, run_id, task_id, map_index, region_id)
         .await
         .map(|collection| collection.to_json())
         .map_err(ApiError::Internal)
@@ -200,8 +222,10 @@ pub async fn task_instance_try(
     task_id: &str,
     try_number: i32,
     map_index: i32,
+    region: &str,
 ) -> Result<Option<String>, ApiError> {
-    airflow_dags::task_instance_try(dag_id, run_id, task_id, try_number, map_index)
+    let (region_id, map_index) = region_scope(map_index, region)?;
+    airflow_dags::task_instance_try(dag_id, run_id, task_id, try_number, map_index, region_id)
         .await
         .map(|record| record.map(|instance| instance.to_json()))
         .map_err(ApiError::Internal)
@@ -218,13 +242,16 @@ pub async fn task_instance_logs(
     task_id: &str,
     try_number: i32,
     map_index: i32,
+    region: &str,
 ) -> Result<String, ApiError> {
+    let (region_id, map_index) = region_scope(map_index, region)?;
     airflow_dags::logs::read(
         dag_id,
         run_id,
         task_id,
         &try_number.to_string(),
         map_index,
+        region_id,
         false,
     )
     .await
@@ -249,8 +276,10 @@ pub async fn task_instance_dependencies(
     run_id: &str,
     task_id: &str,
     map_index: i32,
+    region: &str,
 ) -> Result<Option<String>, ApiError> {
-    airflow_dags::dependencies::read(dag_id, run_id, task_id, map_index)
+    let (region_id, map_index) = region_scope(map_index, region)?;
+    airflow_dags::dependencies::read(dag_id, run_id, task_id, map_index, region_id)
         .await
         .map(|collection| {
             collection.map(|collection| {
@@ -272,14 +301,22 @@ pub async fn task_instance_extra_links(
     task_id: &str,
     try_number: i32,
     map_index: i32,
+    region: &str,
 ) -> Result<Option<String>, ApiError> {
     if !airflow_dags::extra_links::native() {
         return Ok(None);
     }
-    let query = form_urlencoded::Serializer::new(String::new())
+    let (region_id, map_index) = region_scope(map_index, region)?;
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    query
         .append_pair("try_number", &try_number.to_string())
-        .append_pair("map_index", &map_index.to_string())
-        .finish();
+        .append_pair("map_index", &map_index.to_string());
+    if let Some(region_id) = region_id {
+        query
+            .append_pair("region_id", &region_id.to_string())
+            .append_pair("region_index", &map_index.to_string());
+    }
+    let query = query.finish();
     let params = airflow_dags::parse_extra_links_query(&query).map_err(write_error)?;
     airflow_dags::extra_links(dag_id, run_id, task_id, &params)
         .await
@@ -391,5 +428,33 @@ fn list_error(error: ListError) -> ApiError {
         ListError::InvalidMany(errors) => crate::error::first_query_error(errors),
         ListError::Message(message) => ApiError::BadRequest(message),
         other => ApiError::BadRequest(other.body()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REGION: &str = "11111111-1111-4111-8111-111111111111";
+
+    #[test]
+    fn a_region_coordinate_selects_the_region_and_its_index() {
+        let region = Some(Uuid::parse_str(REGION).unwrap());
+        assert_eq!(region_scope(2, "").unwrap(), (None, 2));
+        assert_eq!(region_scope(-1, "").unwrap(), (None, -1));
+        let pair = format!("region_id={REGION}&region_index=3");
+        assert_eq!(region_scope(-1, &pair).unwrap(), (region, 3));
+        assert_eq!(region_scope(3, &pair).unwrap(), (region, 3));
+        assert_eq!(
+            region_scope(2, &format!("region_id={REGION}")).unwrap(),
+            (region, 2)
+        );
+        let status = |map_index, query: &str| match region_scope(map_index, query) {
+            Err(ApiError::Response { status, .. }) => status,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(status(2, &pair), 400);
+        assert_eq!(status(2, "region_index=2"), 400);
+        assert_eq!(status(2, "region_id=nope"), 422);
     }
 }

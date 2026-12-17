@@ -51,6 +51,7 @@ async fn load(
     task_id: &str,
     try_number: i32,
     map_index: i32,
+    region_id: Option<Uuid>,
 ) -> Result<Option<RunInfo>, sqlx::Error> {
     let row = sqlx::query(
         r#"
@@ -61,6 +62,7 @@ async fn load(
           join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
          where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3
            and ti.try_number = $4 and ti.region_index = $5
+           and ($6::uuid is null or ti.region_id = $6::uuid)
          order by ti.id limit 1
         "#,
     )
@@ -69,6 +71,7 @@ async fn load(
     .bind(task_id)
     .bind(try_number)
     .bind(map_index)
+    .bind(region_id.map(|id| id.to_string()))
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else { return Ok(None) };
@@ -220,7 +223,7 @@ pub async fn supported(
     let Ok(pool) = crate::task_state_store::db().await else {
         return false;
     };
-    let info = match load(pool, dag_id, run_id, task_id, try_number, -1).await {
+    let info = match load(pool, dag_id, run_id, task_id, try_number, -1, None).await {
         Ok(Some(info)) => info,
         Ok(None) => return true,
         Err(_) => return false,
@@ -520,6 +523,7 @@ pub async fn read(
     task_id: &str,
     raw_try_number: &str,
     map_index: i32,
+    region_id: Option<Uuid>,
     ndjson: bool,
 ) -> Result<Answer, (u16, String)> {
     let Ok(try_number) = raw_try_number.parse::<i32>() else {
@@ -531,10 +535,12 @@ pub async fn read(
     let pool = crate::task_state_store::db()
         .await
         .map_err(|err| (500, json!({ "detail": err }).to_string()))?;
-    let info = load(pool, dag_id, run_id, task_id, try_number, map_index)
-        .await
-        .map_err(|err| (500, json!({ "detail": err.to_string() }).to_string()))?
-        .ok_or((404, Errors::NOT_FOUND.to_string()))?;
+    let info = load(
+        pool, dag_id, run_id, task_id, try_number, map_index, region_id,
+    )
+    .await
+    .map_err(|err| (500, json!({ "detail": err.to_string() }).to_string()))?
+    .ok_or((404, Errors::NOT_FOUND.to_string()))?;
     if try_number == 0 {
         let messages = no_log_messages(&info);
         return Ok(if ndjson {

@@ -8,6 +8,7 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
+use uuid::Uuid;
 
 use crate::dag_versions::DagVersion;
 
@@ -161,17 +162,19 @@ fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
     crate::dag_list::isoformat_z(value)
 }
 
-/// All attempts of a task in a run (`include_all_attempts`), ordered by `try_number`.
+/// All attempts of a task in a run (`include_all_attempts`), ordered by `try_number`. No region is
+/// the sentinel one.
 pub async fn tries(
     pool: &PgPool,
     dag_id: &str,
     run_id: &str,
     task_id: &str,
     map_index: i32,
+    region_id: Option<Uuid>,
 ) -> Result<Vec<TaskInstanceHistory>, sqlx::Error> {
     let sql = format!(
         "{HISTORY_SELECT} where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 \
-         and ti.region_index = $4 and ti.region_id = '00000000-0000-0000-0000-000000000000'::uuid \
+         and ti.region_index = $4 and ti.region_id = $5::uuid \
          order by ti.try_number"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -179,6 +182,7 @@ pub async fn tries(
         .bind(run_id)
         .bind(task_id)
         .bind(map_index)
+        .bind(region_id.unwrap_or_default().to_string())
         .fetch_all(pool)
         .await?;
     let mut history = Vec::with_capacity(rows.len());
@@ -195,11 +199,11 @@ pub async fn try_number(
     task_id: &str,
     try_number: i32,
     map_index: i32,
+    region_id: Option<Uuid>,
 ) -> Result<Option<TaskInstanceHistory>, sqlx::Error> {
     let sql = format!(
         "{HISTORY_SELECT} where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 \
-         and ti.try_number = $4 and ti.region_index = $5 \
-         and ti.region_id = '00000000-0000-0000-0000-000000000000'::uuid"
+         and ti.try_number = $4 and ti.region_index = $5 and ti.region_id = $6::uuid"
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(dag_id)
@@ -207,6 +211,7 @@ pub async fn try_number(
         .bind(task_id)
         .bind(try_number)
         .bind(map_index)
+        .bind(region_id.unwrap_or_default().to_string())
         .fetch_optional(pool)
         .await?;
     let Some(row) = row else { return Ok(None) };
@@ -218,11 +223,12 @@ pub async fn task_instance_tries(
     run_id: &str,
     task_id: &str,
     map_index: i32,
+    region_id: Option<Uuid>,
 ) -> Result<TaskInstanceHistoryCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    let task_instances = tries(pool, dag_id, run_id, task_id, map_index)
+    let task_instances = tries(pool, dag_id, run_id, task_id, map_index, region_id)
         .await
         .map_err(|err| err.to_string())?;
     Ok(TaskInstanceHistoryCollection {
@@ -237,13 +243,22 @@ pub async fn task_instance_try(
     task_id: &str,
     task_try_number: i32,
     map_index: i32,
+    region_id: Option<Uuid>,
 ) -> Result<Option<TaskInstanceHistory>, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    try_number(pool, dag_id, run_id, task_id, task_try_number, map_index)
-        .await
-        .map_err(|err| err.to_string())
+    try_number(
+        pool,
+        dag_id,
+        run_id,
+        task_id,
+        task_try_number,
+        map_index,
+        region_id,
+    )
+    .await
+    .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
