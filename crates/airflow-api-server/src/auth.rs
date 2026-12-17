@@ -8,13 +8,18 @@ use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-pub fn unauthorized() -> Response {
+fn rejected(status: u16, detail: &str) -> Response {
     (
-        StatusCode::UNAUTHORIZED,
+        StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED),
         [(header::CONTENT_TYPE, "application/json")],
-        r#"{"detail":"Not authenticated"}"#,
+        format!(r#"{{"detail":"{detail}"}}"#),
     )
         .into_response()
+}
+
+/// A token that is revoked or names no usable account (`base_auth_manager.py:157-174`).
+pub fn invalid_token() -> Response {
+    rejected(403, "Invalid JWT token")
 }
 
 pub fn token(req: &Request) -> Option<String> {
@@ -22,7 +27,7 @@ pub fn token(req: &Request) -> Option<String> {
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(airflow_auth::bearer)
     {
         return Some(token.to_string());
     }
@@ -31,6 +36,7 @@ pub fn token(req: &Request) -> Option<String> {
         .split(';')
         .filter_map(|cookie| cookie.trim().split_once('='))
         .find_map(|(name, value)| (name == "_token").then(|| value.to_string()))
+        .filter(|token| !token.is_empty())
 }
 
 /// Every distinct credential on the request, bearer first (`collect_request_tokens`): logout ends
@@ -40,7 +46,7 @@ pub fn tokens(req: &Request) -> Vec<String> {
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(airflow_auth::bearer)
         .map(str::to_string);
     let cookie = req
         .headers()
@@ -70,18 +76,24 @@ async fn revoked(claims: &airflow_auth::Claims) -> bool {
 
 /// `None` means the request may proceed.
 pub async fn require(token: Option<String>) -> Option<Response> {
+    claims(token).await.err()
+}
+
+/// The verified, non-revoked claims of the request's token, or the reference's refusal.
+pub async fn claims(token: Option<String>) -> Result<airflow_auth::Claims, Response> {
     // Fail closed: no token is a rejection, never "allowed".
     let Some(token) = token else {
-        return Some(unauthorized());
+        return Err(rejected(401, "Not authenticated"));
     };
-    let claims = match airflow_auth::verify(&token) {
-        Ok(claims) => claims,
-        Err(err) => {
-            eprintln!("airflow: rejected token: {}", err.message());
-            return Some(unauthorized());
-        }
-    };
-    revoked(&claims).await.then(unauthorized)
+    let claims = airflow_auth::verify(&token).map_err(|err| {
+        eprintln!("airflow: rejected token: {}", err.message());
+        let (status, detail) = err.rejection();
+        rejected(status, detail)
+    })?;
+    if revoked(&claims).await {
+        return Err(invalid_token());
+    }
+    Ok(claims)
 }
 
 /// `POST /api/v2/auth/logout` and `/auth/logout`: persist the `jti` of every valid credential so
@@ -171,12 +183,6 @@ fn forbidden() -> Response {
         .into_response()
 }
 
-/// The verified, non-revoked claims of the request's Bearer token or `_token` cookie.
-pub async fn claims(token: Option<String>) -> Option<airflow_auth::Claims> {
-    let claims = airflow_auth::verify(&token?).ok()?;
-    (!revoked(&claims).await).then_some(claims)
-}
-
 /// The verified token's `sub`, for endpoints that scope data to the caller.
 pub fn user_id(req: &Request) -> Option<String> {
     let token = token(req)?;
@@ -225,6 +231,13 @@ mod tests {
             .body(Body::empty())
             .expect("request");
         assert_eq!(token(&request).as_deref(), Some("abc"));
+
+        let request = Request::builder()
+            .header(header::AUTHORIZATION, "Bearer ")
+            .header(header::COOKIE, "_token=")
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(token(&request), None);
 
         let request = Request::builder()
             .header(header::COOKIE, "a=1; _token=xyz; b=2")
