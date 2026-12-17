@@ -62,7 +62,7 @@ use crate::shell::use_shell;
 
 use asset_events::TaskInstanceAssetEventsTab;
 use details::TaskInstanceDetailsTab;
-use header::TaskInstanceHeader;
+use header::{TaskInstanceHeader, TaskInstanceHistoryHeader};
 use logs::TaskInstanceLogsTab;
 use rendered_templates::TaskInstanceRenderedTemplatesTab;
 use required_actions::TaskInstanceRequiredActionsTab;
@@ -552,6 +552,128 @@ fn is_exact(params: &QueryParams) -> bool {
         .all(|key| params.get_raw(key).is_some())
 }
 
+/// `isExactTryView` (`useTaskInstanceView.ts:28-31`): the archived-try view needs the try number
+/// and both region coordinates.
+pub(super) fn is_exact_try_view(params: &QueryParams) -> bool {
+    ["try_number", "region_id", "region_index"]
+        .iter()
+        .all(|key| params.get_raw(key).is_some())
+}
+
+fn exact_try_number(params: &QueryParams) -> Option<i32> {
+    if !is_exact_try_view(params) {
+        return None;
+    }
+    params
+        .get_raw("try_number")
+        .and_then(|value| value.parse::<i32>().ok())
+}
+
+/// The archived try header and tabs read the try details record, not the live row.
+fn history_instance(
+    history: &server::TaskTry,
+    live: Option<&TaskInstanceResponse>,
+) -> TaskInstanceResponse {
+    let map_index = live
+        .map(server::effective_map_index)
+        .unwrap_or(history.map_index);
+    TaskInstanceResponse {
+        id: history.id.clone(),
+        task_id: history.task_id.clone(),
+        dag_id: history.dag_id.clone(),
+        dag_run_id: history.dag_run_id.clone(),
+        map_index,
+        region_id: history.region_id.clone(),
+        region_index: history.region_index,
+        in_loop: false,
+        loop_iteration: None,
+        logical_date: None,
+        run_after: None,
+        start_date: history.start_date.clone(),
+        end_date: history.end_date.clone(),
+        duration: history.duration,
+        state: history.state.clone(),
+        try_number: history.try_number,
+        max_tries: history.max_tries,
+        task_display_name: history
+            .task_display_name
+            .clone()
+            .unwrap_or_else(|| history.task_id.clone()),
+        dag_display_name: history
+            .dag_display_name
+            .clone()
+            .unwrap_or_else(|| history.dag_id.clone()),
+        hostname: history.hostname.clone(),
+        unixname: history.unixname.clone(),
+        pool: history.pool.clone().unwrap_or_default(),
+        pool_slots: 0,
+        queue: history.queue.clone(),
+        priority_weight: history.priority_weight,
+        operator: None,
+        operator_name: history.operator_name.clone(),
+        queued_when: history.queued_when.clone(),
+        scheduled_when: history.scheduled_when.clone(),
+        pid: history.pid,
+        executor: None,
+        executor_config: history
+            .executor_config
+            .clone()
+            .unwrap_or_else(|| "None".to_string()),
+        note: history.note.clone(),
+        rendered_map_index: live.and_then(|instance| instance.rendered_map_index.clone()),
+        rendered_fields: None,
+        trigger: None,
+        triggerer_job: None,
+        dag_version: history.dag_version.clone(),
+        team_name: None,
+        state_reason: history.state_reason.clone(),
+        retry_at: history.retry_at.clone(),
+    }
+}
+
+/// `TaskInstance.tsx:109-114`: an archived try replaces the whole page with its logs route, keeping
+/// the current query.
+fn historical_redirect_target(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i64,
+    params: &QueryParams,
+) -> String {
+    let target = format!(
+        "{}/logs",
+        task_instance_path(dag_id, run_id, task_id, map_index)
+    );
+    let query = params.to_query_string();
+    if query.is_empty() {
+        target
+    } else {
+        format!("{target}?{query}")
+    }
+}
+
+/// `trySearch`: the region coordinates and the selected try, kept by the logs, details and
+/// required-actions tabs only.
+fn try_search(params: &QueryParams) -> String {
+    let mut search = QueryParams::default();
+    for key in ["region_id", "region_index", "try_number"] {
+        if let Some(value) = params.get_raw(key) {
+            search.set_raw(key, value.to_string());
+        }
+    }
+    search.to_query_string()
+}
+
+fn is_archived_tab(tab: TaskInstanceTab) -> bool {
+    matches!(
+        tab,
+        TaskInstanceTab::Default
+            | TaskInstanceTab::Logs
+            | TaskInstanceTab::Details
+            | TaskInstanceTab::RequiredActions
+    )
+}
+
 /// `useRequiredActionTabs`: the list is narrowed to one task instance only with both region
 /// coordinates; otherwise the whole task answers, on a mapped URL too.
 fn hitl_scope(params: &QueryParams, map_index: i64) -> String {
@@ -638,6 +760,7 @@ fn TaskInstancePage(
 
     let params = current_query();
     let region = region_query(&params);
+    let exact_try = exact_try_number(&params);
     let instance_query = use_query(
         server::task_instance_key(&dag_id, &run_id, &task_id, map_index, &region),
         {
@@ -659,7 +782,91 @@ fn TaskInstancePage(
         },
         QueryOptions::default(),
     )?;
-    let task_instance = instance_query.data.clone();
+    let live_data = instance_query.data.as_ref().map(|instance| {
+        let mut instance = instance.clone();
+        instance.map_index = server::effective_map_index(&instance);
+        instance
+    });
+
+    // `useTaskInstanceView`: with `try_number` next to both region coordinates, read the archived
+    // try with the same region coordinates and let it replace the live row once both have settled.
+    let try_query = use_query(
+        server::try_key(
+            &dag_id,
+            &run_id,
+            &task_id,
+            exact_try.unwrap_or(0),
+            map_index,
+            &region,
+        ),
+        {
+            let dag_id = dag_id.clone();
+            let run_id = run_id.clone();
+            let task_id = task_id.clone();
+            let region = region.clone();
+            move || {
+                let dag_id = dag_id.clone();
+                let run_id = run_id.clone();
+                let task_id = task_id.clone();
+                let region = region.clone();
+                async move {
+                    server::task_instance_try(
+                        dag_id,
+                        run_id,
+                        task_id,
+                        exact_try.unwrap_or(1),
+                        map_index,
+                        region,
+                    )
+                    .await
+                    .map_err(QueryError::from_server_fn)
+                }
+            }
+        },
+        QueryOptions {
+            enabled: exact_try.is_some(),
+            ..QueryOptions::default()
+        },
+    )?;
+    let history_data = try_query.data.clone();
+    let live_settled = live_data.is_some() || instance_query.error.is_some();
+    let historical = exact_try.is_some()
+        && history_data.is_some()
+        && live_settled
+        && !instance_query.is_placeholder_data
+        && match (&live_data, &history_data) {
+            (Some(live), Some(history)) => {
+                live.id != history.id || live.try_number != history.try_number
+            }
+            (None, Some(_)) => true,
+            _ => false,
+        };
+    let historical_try = if historical {
+        history_data.clone()
+    } else {
+        None
+    };
+    let task_instance: Option<TaskInstanceResponse> = if historical {
+        historical_try
+            .as_ref()
+            .map(|history| history_instance(history, live_data.as_ref()))
+    } else if exact_try.is_some() && history_data.is_none() {
+        None
+    } else {
+        live_data.clone()
+    };
+    let live_task_instance: Option<TaskInstanceResponse> = if historical
+        || (exact_try.is_some() && history_data.is_none())
+    {
+        None
+    } else {
+        live_data.clone()
+    };
+    let view_loading = if exact_try.is_some() {
+        instance_query.is_loading() || try_query.is_loading()
+    } else {
+        instance_query.is_loading()
+    };
 
     let hitl_scope = hitl_scope(&params, map_index);
     let hitl_query = use_query(
@@ -716,6 +923,18 @@ fn TaskInstancePage(
 
     // After the last suspending read. `navigate(...)` pushes in the reference, so this does too.
     let navigator = use_navigator();
+    let historical_leave = historical && !is_archived_tab(tab);
+    use_effect(use_reactive(
+        (&historical_leave, &dag_id, &run_id, &task_id, &map_index),
+        move |(leave, dag_id, run_id, task_id, map_index)| {
+            if leave {
+                let params = current_query();
+                navigator.replace(historical_redirect_target(
+                    &dag_id, &run_id, &task_id, map_index, &params,
+                ));
+            }
+        },
+    ));
     let leave = tab == TaskInstanceTab::RequiredActions && hitl_is_empty(&hitl_query);
     use_effect(use_reactive(
         (&leave, &dag_id, &run_id, &task_id, &map_index),
@@ -730,16 +949,36 @@ fn TaskInstancePage(
     ));
 
     let title = format!("{task_id} - {instance_name}");
+    let base_path = task_instance_path(&dag_id, &run_id, &task_id, map_index);
     let mut tabs = visible_tabs(
         &shell,
         task_instance_tabs(&shell, &dag_id, &run_id, &task_id, map_index, mapped_count),
         hitl_query.data.as_ref(),
     );
-    // `TaskInstance.tsx`'s `coordinateSearch`: a tab change keeps the coordinate. It follows
-    // `visible_tabs`, which matches on the bare path.
-    if !region.is_empty() {
-        for tab in &mut tabs {
-            tab.href = format!("{}?{region}", tab.href);
+    if historical {
+        let details_href = format!("{base_path}/details");
+        let required_actions_href = format!("{base_path}/required_actions");
+        tabs.retain(|tab| {
+            tab.href == base_path
+                || tab.href == details_href
+                || tab.href == required_actions_href
+        });
+    }
+    // `TaskInstance.tsx`'s `coordinateSearch`: a tab change keeps the region coordinates; logs,
+    // details and required actions also keep the selected try.
+    let region_search = region.clone();
+    let tab_try_search = try_search(&params);
+    for tab in &mut tabs {
+        let keeps_try = tab.href == base_path
+            || tab.href == format!("{base_path}/details")
+            || tab.href == format!("{base_path}/required_actions");
+        let search = if keeps_try {
+            &tab_try_search
+        } else {
+            &region_search
+        };
+        if !search.is_empty() {
+            tab.href = format!("{}?{search}", tab.href);
         }
     }
     let current_path = match (tab, plugin_page.as_deref()) {
@@ -753,45 +992,56 @@ fn TaskInstancePage(
         ),
         _ => tab.path(&dag_id, &run_id, &task_id, map_index),
     };
-    let header = match (&task_instance, instance_query.is_loading()) {
-        (Some(instance), _) => Some(rsx! { TaskInstanceHeader { task_instance: instance.clone() } }),
-        (None, true) => None,
-        (None, false) => {
-            let model = shell.t("common", "taskInstance_one");
-            Some(rsx! {
-                h1 { class: "ti-missing",
-                    {
-                        shell.t_args(
-                            "common",
-                            "noItemsFound",
-                            &TranslateArgs::new().var("modelName", model.as_str()),
-                        )
-                    }
+    let header = if historical {
+        task_instance.as_ref().map(|instance| {
+            rsx! { TaskInstanceHistoryHeader { task_instance: instance.clone() } }
+        })
+    } else if let Some(instance) = &task_instance {
+        Some(rsx! { TaskInstanceHeader { task_instance: instance.clone() } })
+    } else if view_loading {
+        None
+    } else {
+        let model = shell.t("common", "taskInstance_one");
+        Some(rsx! {
+            h1 { class: "ti-missing",
+                {
+                    shell.t_args(
+                        "common",
+                        "noItemsFound",
+                        &TranslateArgs::new().var("modelName", model.as_str()),
+                    )
                 }
-            })
-        }
+            }
+        })
     };
-    let content = match (tab, &task_instance) {
-        (TaskInstanceTab::Default | TaskInstanceTab::Logs, Some(instance)) => rsx! {
-            TaskInstanceLogsTab {
-                dag_id: dag_id.clone(),
-                run_id: run_id.clone(),
-                task_id: task_id.clone(),
-                path: current_path.clone(),
-                task_instance: instance.clone(),
-            }
-        },
-        (TaskInstanceTab::Default | TaskInstanceTab::Logs, None) => rsx! {},
-        (TaskInstanceTab::Details, Some(instance)) => rsx! {
-            TaskInstanceDetailsTab {
-                dag_id: dag_id.clone(),
-                run_id: run_id.clone(),
-                task_id: task_id.clone(),
-                map_index,
-                path: current_path.clone(),
-                task_instance: instance.clone(),
-            }
-        },
+    let content = if historical_leave {
+        rsx! {}
+    } else {
+        match (tab, &task_instance) {
+            (TaskInstanceTab::Default | TaskInstanceTab::Logs, Some(instance)) => rsx! {
+                TaskInstanceLogsTab {
+                    dag_id: dag_id.clone(),
+                    run_id: run_id.clone(),
+                    task_id: task_id.clone(),
+                    path: current_path.clone(),
+                    task_instance: instance.clone(),
+                    historical,
+                }
+            },
+            (TaskInstanceTab::Default | TaskInstanceTab::Logs, None) => rsx! {},
+            (TaskInstanceTab::Details, Some(instance)) => rsx! {
+                TaskInstanceDetailsTab {
+                    dag_id: dag_id.clone(),
+                    run_id: run_id.clone(),
+                    task_id: task_id.clone(),
+                    map_index,
+                    path: current_path.clone(),
+                    task_instance: instance.clone(),
+                    live_task_instance: live_task_instance.clone(),
+                    historical_try: historical_try.clone(),
+                    historical,
+                }
+            },
         (TaskInstanceTab::XCom, _) => rsx! {
             TaskInstanceXComTab {
                 dag_id: dag_id.clone(),
@@ -825,14 +1075,17 @@ fn TaskInstancePage(
                 fallback_page_limit,
             }
         },
-        (TaskInstanceTab::RequiredActions, Some(instance)) => rsx! {
-            TaskInstanceRequiredActionsTab {
-                dag_id: dag_id.clone(),
-                run_id: run_id.clone(),
-                task_id: task_id.clone(),
-                map_index,
-                path: current_path.clone(),
-                task_instance: instance.clone(),
+        (TaskInstanceTab::RequiredActions, Some(instance)) => {
+            let live = live_data.as_ref().unwrap_or(instance);
+            rsx! {
+                TaskInstanceRequiredActionsTab {
+                    dag_id: dag_id.clone(),
+                    run_id: run_id.clone(),
+                    task_id: task_id.clone(),
+                    map_index,
+                    path: current_path.clone(),
+                    task_instance: live.clone(),
+                }
             }
         },
         (TaskInstanceTab::Events, _) => rsx! {
@@ -870,6 +1123,7 @@ fn TaskInstancePage(
         (TaskInstanceTab::Details, None)
         | (TaskInstanceTab::RenderedTemplates, None)
         | (TaskInstanceTab::RequiredActions, None) => rsx! {},
+        }
     };
     // The mapped route has no `plugin_prefix` shape; pass its base so the shell keeps the map
     // level. Its full task-instance record stays the one the page header already fetched.
@@ -898,7 +1152,11 @@ fn TaskInstancePage(
                 is_mapped_route: mapped,
                 tabs,
                 current_path,
-                plugin_destination: "task_instance".to_string(),
+                plugin_destination: if historical {
+                    String::new()
+                } else {
+                    "task_instance".to_string()
+                },
                 plugin_base,
                 plugin_search: region,
                 plugin_context,
@@ -1148,6 +1406,80 @@ mod tests {
             region_query(&QueryParams::parse("try_number=2&region_id=r")),
             "region_id=r"
         );
+    }
+
+    #[test]
+    fn the_archived_try_view_needs_a_try_number_and_both_region_coordinates() {
+        for (query, expected) in [
+            ("try_number=2&region_id=r&region_index=1", true),
+            ("try_number=2&region_id=r", false),
+            ("try_number=2&region_index=1", false),
+            ("region_id=r&region_index=1", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                is_exact_try_view(&QueryParams::parse(query)),
+                expected,
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_archived_try_view_reads_and_links_keep_the_region() {
+        let params = QueryParams::parse("region_id=g&region_index=1&try_number=2&log_level=error");
+        assert_eq!(exact_try_number(&params), Some(2));
+        assert_eq!(try_search(&params), "region_id=g&region_index=1&try_number=2");
+        assert_eq!(
+            historical_redirect_target("d", "r", "t", 1, &params),
+            "/dags/d/runs/r/tasks/t/mapped/1/logs?region_id=g&region_index=1&try_number=2&log_level=error"
+        );
+        assert_ne!(
+            server::try_key("d", "r", "t", 2, 1, ""),
+            server::try_key("d", "r", "t", 2, 1, "region_id=g&region_index=1")
+        );
+    }
+
+    #[test]
+    fn an_archived_loop_pass_keeps_the_public_map_index_of_the_live_row() {
+        let history: server::TaskTry = serde_json::from_value(serde_json::json!({
+            "id": "retained",
+            "task_id": "t",
+            "dag_id": "d",
+            "dag_run_id": "r",
+            "map_index": 1,
+            "region_id": "11111111-1111-4111-8111-111111111111",
+            "region_index": 1,
+            "try_number": 2,
+            "max_tries": 2,
+            "state": "success"
+        }))
+        .expect("history");
+        let live: TaskInstanceResponse = serde_json::from_value(serde_json::json!({
+            "id": "live",
+            "task_id": "t",
+            "dag_id": "d",
+            "dag_run_id": "r",
+            "map_index": 2,
+            "region_id": "11111111-1111-4111-8111-111111111111",
+            "region_index": 2,
+            "in_loop": false,
+            "try_number": 3,
+            "max_tries": 2,
+            "task_display_name": "t",
+            "dag_display_name": "d",
+            "pool": "default_pool",
+            "pool_slots": 1,
+            "executor_config": "{}",
+            "rendered_map_index": null,
+            "state": "running"
+        }))
+        .expect("live");
+        assert_eq!(server::effective_map_index(&live), -1);
+        let converted = history_instance(&history, Some(&live));
+        assert_eq!(converted.map_index, -1);
+        assert_eq!(converted.try_number, 2);
+        assert_eq!(converted.id, "retained");
     }
 
     #[test]

@@ -38,15 +38,24 @@ pub(crate) fn TaskInstanceDetailsTab(
     map_index: i64,
     path: String,
     task_instance: TaskInstanceResponse,
+    #[props(default)] live_task_instance: Option<TaskInstanceResponse>,
+    #[props(default)] historical_try: Option<server::TaskTry>,
+    #[props(default)] historical: bool,
 ) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
     let language = shell.language();
-    let live_try_number = task_instance.try_number;
-    let mut selected_try = use_signal(|| initial_try_number(live_try_number));
+    let selected_try_number = task_instance.try_number;
+    let live_try_number = live_task_instance
+        .as_ref()
+        .map(|instance| instance.try_number)
+        .unwrap_or(selected_try_number);
+    let mut selected_try = use_signal(|| initial_try_number(selected_try_number));
     let try_number = selected_try();
 
-    let region = super::region_query(&current_query());
+    let params = current_query();
+    let region = super::region_query(&params);
+    let inspect_history = super::is_exact_try_view(&params);
     // `TaskTrySelect` and `BlockingDeps` address the fetched instance, not the URL.
     let instance_map_index = i64::from(task_instance.map_index);
     let instance_region = super::instance_region(&task_instance);
@@ -70,7 +79,10 @@ pub(crate) fn TaskInstanceDetailsTab(
                 }
             }
         },
-        QueryOptions::default(),
+        QueryOptions {
+            enabled: !historical,
+            ..QueryOptions::default()
+        },
     )?;
     let current_try = try_query.data.clone();
 
@@ -94,7 +106,7 @@ pub(crate) fn TaskInstanceDetailsTab(
             }
         },
         QueryOptions {
-            enabled: live_try_number > 1 || try_number != live_try_number,
+            enabled: inspect_history || selected_try_number > 1,
             ..QueryOptions::default()
         },
     )?;
@@ -118,13 +130,18 @@ pub(crate) fn TaskInstanceDetailsTab(
                 }
             }
         },
-        QueryOptions::default(),
+        QueryOptions {
+            enabled: !historical,
+            ..QueryOptions::default()
+        },
     )?;
 
-    let pending = matches!(
-        task_instance.state.as_deref(),
-        None | Some("queued") | Some("scheduled")
-    );
+    let live = live_task_instance.as_ref().unwrap_or(&task_instance);
+    let pending = !historical
+        && matches!(
+            live.state.as_deref(),
+            None | Some("queued") | Some("scheduled")
+        );
     let dependencies_query = use_query(
         server::dependencies_key(&dag_id, &run_id, &task_id, instance_map_index, &instance_region),
         {
@@ -156,11 +173,11 @@ pub(crate) fn TaskInstanceDetailsTab(
             tries.insert(try_instance.try_number, try_instance.state.clone());
         }
     }
-    tries.insert(live_try_number, task_instance.state.clone());
+    tries.insert(selected_try_number, task_instance.state.clone());
 
     let select_try = use_callback(move |next: i32| {
         let mut params = current_query();
-        if next == live_try_number {
+        if !historical && next == live_try_number {
             params.remove_raw(TRY_NUMBER_KEY);
         } else {
             params.set_raw(TRY_NUMBER_KEY, next.to_string());
@@ -169,7 +186,11 @@ pub(crate) fn TaskInstanceDetailsTab(
         selected_try.set(next);
     });
 
-    let try_text = current_try.as_ref();
+    let try_text = if historical {
+        historical_try.as_ref()
+    } else {
+        current_try.as_ref()
+    };
     let try_state = try_text
         .and_then(|instance| instance.state.as_deref())
         .and_then(TaskState::from_api);
@@ -183,7 +204,15 @@ pub(crate) fn TaskInstanceDetailsTab(
                 .filter(|reason| !reason.is_empty())
         })
         .map(str::to_string);
-    let trigger = trigger_without_kwargs(task_instance.trigger.as_ref());
+    let trigger = trigger_without_kwargs(live.trigger.as_ref());
+    let live_dag_version = if historical {
+        live_task_instance
+            .as_ref()
+            .and_then(|instance| instance.dag_version.clone())
+    } else {
+        task_instance.dag_version.clone()
+    };
+    let displayed_map_index = server::effective_map_index(&task_instance);
     let value = |value: Option<&Value>| value_text(value);
 
     rsx! {
@@ -207,7 +236,9 @@ pub(crate) fn TaskInstanceDetailsTab(
                     }
                 }
             }
-            if let Some(links) = links_query.data.as_ref().filter(|links| !links.extra_links.is_empty()) {
+            if !historical
+                && let Some(links) = links_query.data.as_ref().filter(|links| !links.extra_links.is_empty())
+            {
                 div { class: "ti-links",
                     h3 { class: "ti-details__heading", {shell.t("dag", "extraLinks")} }
                     div { class: "ti-links__buttons",
@@ -225,7 +256,12 @@ pub(crate) fn TaskInstanceDetailsTab(
                     }
                 }
             }
-            if let Some(dependencies) = dependencies_query.data.as_ref().filter(|dependencies| !dependencies.dependencies.is_empty()) {
+            if !historical
+                && let Some(dependencies) = dependencies_query
+                    .data
+                    .as_ref()
+                    .filter(|dependencies| !dependencies.dependencies.is_empty())
+            {
                 div { class: "ti-dependencies",
                     h3 { class: "ti-details__heading", {shell.t("dag", "blockingDeps.title")} }
                     table { class: "ti-table",
@@ -270,7 +306,7 @@ pub(crate) fn TaskInstanceDetailsTab(
                         }
                     }
                     Row { label: shell.t("common", "mapIndex"),
-                        {try_text.map(|instance| instance.map_index.to_string()).unwrap_or_default()}
+                        {try_text.map(|_| displayed_map_index.to_string()).unwrap_or_default()}
                     }
                     Row { label: shell.t("common", "task.operator"),
                         {try_text.and_then(|instance| instance.operator_name.clone()).unwrap_or_default()}
@@ -308,7 +344,7 @@ pub(crate) fn TaskInstanceDetailsTab(
                         }
                     }
                     Row { label: shell.t("common", "taskInstance.dagVersion"),
-                        if let Some(version) = try_text.and_then(|instance| instance.dag_version.clone()) {
+                        if let Some(version) = live_dag_version.clone() {
                             DagVersionDetails { version, timezone: timezone.clone() }
                         }
                     }
@@ -361,11 +397,13 @@ pub(crate) fn TaskInstanceDetailsTab(
                         Row { label: shell.t("common", "dagId"),
                             {text_value(try_text.map(|instance| instance.dag_id.as_str()))}
                         }
-                        Row { label: shell.t("common", "taskInstance.trigger"),
-                            {value(trigger.as_ref())}
-                        }
-                        Row { label: shell.t("common", "taskInstance.triggerer.job"),
-                            {value(task_instance.triggerer_job.as_ref())}
+                        if !historical {
+                            Row { label: shell.t("common", "taskInstance.trigger"),
+                                {value(trigger.as_ref())}
+                            }
+                            Row { label: shell.t("common", "taskInstance.triggerer.job"),
+                                {value(live.triggerer_job.as_ref())}
+                            }
                         }
                     }
                 }
