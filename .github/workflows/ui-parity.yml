@@ -82,15 +82,15 @@ jobs:
           retention-days: 14
 
   parity:
-    name: Route parity (${{ matrix.shard }}/2)
+    name: Route parity (${{ matrix.shard }}/4)
     # A manual run only refreshes the React baseline; dispatch "Build the image" for full parity.
     if: inputs.build-artifacts != ''
-    # Two runners split the tests one by one (`--fully-parallel` only sets the shard granularity:
+    # Four runners split the tests one by one (`--fully-parallel` only sets the shard granularity:
     # each runner still uses the config's single worker).
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -145,7 +145,7 @@ jobs:
         if: steps.manifest.outputs.count != '0'
         env:
           UI_PARITY_IMAGE: rust-airflow:ci
-        run: bash harness/ui-parity/run.sh parity --fully-parallel --shard=${{ matrix.shard }}/2
+        run: bash harness/ui-parity/run.sh parity --fully-parallel --shard=${{ matrix.shard }}/4
 
       - name: Upload the parity artifacts
         if: always() && steps.manifest.outputs.count != '0'
