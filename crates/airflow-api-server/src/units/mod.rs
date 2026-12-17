@@ -22,7 +22,7 @@ mod airflow_ops;
 mod airflow_ui;
 mod airflow_version;
 pub mod permissions;
-mod simple_auth;
+pub(crate) mod simple_auth;
 
 /// Build the Dioxus router at startup when `[rust_ui] mode = rust`, so a missing or malformed
 /// `DIOXUS_PUBLIC_PATH` fails before the listener opens instead of on the first page request.
@@ -101,12 +101,31 @@ pub fn app(original: Original) -> Router {
 fn build_app(original: Original, multi_team: bool, rust_ui: bool) -> Router {
     let app = router().with_state(original.clone());
     if !multi_team {
-        return app;
+        if !::airflow_auth::simple::enabled() {
+            return app;
+        }
+        return app.layer(middleware::from_fn_with_state(original, without_team_rows));
     }
     app.layer(middleware::from_fn_with_state(
         (original, rust_ui),
         without_native_data,
     ))
+}
+
+/// shortcut: no native list filters by team, so while teams exist a Simple user who is not an admin
+/// gets the original's API answers; drop this with [`without_native_data`].
+async fn without_team_rows(State(original): State<Original>, req: Request, next: Next) -> Response {
+    if req.uri().path().starts_with("/api/v2/")
+        && let Some(user) = crate::auth::caller(&req)
+            .as_ref()
+            .and_then(::airflow_auth::simple::User::from_claims)
+        && ::airflow_fab::authorize::team_restricted(&user)
+            .await
+            .unwrap_or(true)
+    {
+        return original::proxy(State(original), req).await;
+    }
+    next.run(req).await
 }
 
 /// Native authorization is FAB's, which has no teams: the original answers everything except the
@@ -463,7 +482,7 @@ async fn require_unfiltered(
     req: Request,
     extra: Option<&str>,
 ) -> Result<Request, Response> {
-    if crate::auth::reads_everything(crate::auth::user_id(&req), extra).await {
+    if crate::auth::reads_everything(crate::auth::caller(&req), extra).await {
         return Ok(req);
     }
     Err(original::proxy(State(original), req).await)
@@ -491,7 +510,7 @@ async fn route_9(State(original): State<Original>, req: Request) -> Response {
     // The wildcard must apply the reference's readable-Dag filter; only a global reader gets the
     // native unfiltered page.
     if params.get("dag_id").map(String::as_str) == Some("~")
-        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+        && !crate::auth::reads_everything(crate::auth::caller(&req), None).await
     {
         return original::proxy(State(original), req).await;
     }
@@ -573,7 +592,7 @@ async fn route_14(State(original): State<Original>, req: Request) -> Response {
         req.uri().path(),
     );
     if params.get("dag_id").map(String::as_str) == Some("~")
-        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+        && !crate::auth::reads_everything(crate::auth::caller(&req), None).await
     {
         return original::proxy(State(original), req).await;
     }
@@ -592,7 +611,7 @@ async fn route_15(State(original): State<Original>, req: Request) -> Response {
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
     if params.get("dag_id").map(String::as_str) == Some("~")
-        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+        && !crate::auth::reads_everything(crate::auth::caller(&req), None).await
     {
         return original::proxy(State(original), req).await;
     }
@@ -647,7 +666,7 @@ async fn route_19(State(original): State<Original>, req: Request) -> Response {
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagVersions", req.uri().path());
     if params.get("dag_id").map(String::as_str) == Some("~")
-        && !crate::auth::reads_everything(crate::auth::user_id(&req), None).await
+        && !crate::auth::reads_everything(crate::auth::caller(&req), None).await
     {
         return original::proxy(State(original), req).await;
     }
@@ -1177,7 +1196,7 @@ async fn route_67(State(original): State<Original>, req: Request) -> Response {
     // `dag_id=~` asks for every Dag's HITL rows; the reference narrows them with the caller's
     // readable Dag ids (`ReadableTIFilterDep`, `hitl.py:400-470`), so a non-global reader proxies.
     if hitl_wildcard_needs_proxy(params.get("dag_id").map(String::as_str))
-        && !crate::auth::reads_all_dags(crate::auth::user_id(&req)).await
+        && !crate::auth::reads_all_dags(crate::auth::caller(&req)).await
     {
         return original::proxy(State(original), req).await;
     }
@@ -1543,13 +1562,7 @@ async fn route_88(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_ASSETS") {
         return original::proxy(State(original), req).await;
     }
-    let global_dags = match crate::auth::user_id(&req) {
-        Some(user) => ::airflow_fab::authorize::Permissions::load(&user)
-            .await
-            .map(|permissions| permissions.has("can_read", "DAGs"))
-            .unwrap_or(false),
-        None => false,
-    };
+    let global_dags = crate::auth::reads_all_dags(crate::auth::caller(&req)).await;
     if !global_dags {
         // A per-Dag reader sees only the created runs of the Dags it can read; that narrowing is
         // still the reference's.
@@ -1572,13 +1585,7 @@ async fn route_89(State(original): State<Original>, req: Request) -> Response {
     }
     let query = req.uri().query().unwrap_or_default().to_string();
     let supported = ::airflow_assets::upstream_events::asset_events_supported(&query);
-    let global_dags = match crate::auth::user_id(&req) {
-        Some(user) => ::airflow_fab::authorize::Permissions::load(&user)
-            .await
-            .map(|permissions| permissions.has("can_read", "DAGs"))
-            .unwrap_or(false),
-        None => false,
-    };
+    let global_dags = crate::auth::reads_all_dags(crate::auth::caller(&req)).await;
     if !supported || !global_dags {
         return original::proxy(State(original), req).await;
     }
@@ -1589,13 +1596,7 @@ async fn route_90(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
-    let global_dags = match crate::auth::user_id(&req) {
-        Some(user) => ::airflow_fab::authorize::Permissions::load(&user)
-            .await
-            .map(|permissions| permissions.has("can_read", "DAGs"))
-            .unwrap_or(false),
-        None => false,
-    };
+    let global_dags = crate::auth::reads_all_dags(crate::auth::caller(&req)).await;
     if !global_dags {
         return original::proxy(State(original), req).await;
     }
@@ -1856,7 +1857,8 @@ async fn route_102(State(original): State<Original>, req: Request) -> Response {
     if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
-    let user_id = crate::auth::user_id(&req);
+    let caller = crate::auth::caller(&req);
+    let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
     let (parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, 1 << 20).await {
         Ok(bytes) => bytes,
@@ -1870,7 +1872,7 @@ async fn route_102(State(original): State<Original>, req: Request) -> Response {
     let Some(create) = ::airflow_ops::parse_create_backfill(&bytes) else {
         return original::proxy(State(original), rebuild(&parts, bytes)).await;
     };
-    if let Some(response) = authorize_backfill_body(&create.dag_id, user_id.as_deref()).await {
+    if let Some(response) = authorize_backfill_body(&create.dag_id, caller.as_ref()).await {
         return response;
     }
     let user_name = crate::action_log::user_display_name(user_id.as_deref())
@@ -1908,7 +1910,7 @@ async fn route_103(State(original): State<Original>, req: Request) -> Response {
     if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
-    let user_id = crate::auth::user_id(&req);
+    let caller = crate::auth::caller(&req);
     let (parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, 1 << 20).await {
         Ok(bytes) => bytes,
@@ -1922,7 +1924,7 @@ async fn route_103(State(original): State<Original>, req: Request) -> Response {
     let Some(create) = ::airflow_ops::parse_create_backfill(&bytes) else {
         return original::proxy(State(original), rebuild(&parts, bytes)).await;
     };
-    if let Some(response) = authorize_backfill_body(&create.dag_id, user_id.as_deref()).await {
+    if let Some(response) = authorize_backfill_body(&create.dag_id, caller.as_ref()).await {
         return response;
     }
     match ::airflow_ops::dry_run_backfill(&create).await {
@@ -1939,14 +1941,17 @@ async fn route_103(State(original): State<Original>, req: Request) -> Response {
 }
 
 /// `requires_access_backfill(method="POST")`: RUN on the Dag named in the body.
-async fn authorize_backfill_body(dag_id: &str, user_id: Option<&str>) -> Option<Response> {
-    let Some(user_id) = user_id else {
+async fn authorize_backfill_body(
+    dag_id: &str,
+    caller: Option<&::airflow_auth::Claims>,
+) -> Option<Response> {
+    let Some(caller) = caller else {
         return Some(json_response(
             axum::http::StatusCode::FORBIDDEN,
             r#"{"detail":"Forbidden"}"#.to_string(),
         ));
     };
-    let permissions = match ::airflow_fab::authorize::Permissions::load(user_id).await {
+    let permissions = match ::airflow_fab::authorize::Permissions::for_claims(caller).await {
         Ok(permissions) => permissions,
         Err(err) => {
             return Some(json_response(
@@ -2039,7 +2044,7 @@ async fn metadata_route(
     if let Some(response) = crate::auth::authorize(
         route,
         req.method().as_str(),
-        crate::auth::user_id(&req),
+        crate::auth::caller(&req),
         &HashMap::new(),
     )
     .await

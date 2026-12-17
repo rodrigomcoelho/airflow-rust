@@ -298,7 +298,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if let Some(response) = crate::auth::authorize(
         route,
         req.method().as_str(),
-        crate::auth::user_id(&req),
+        crate::auth::caller(&req),
         &params,
     )
     .await
@@ -795,7 +795,8 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             airflow_dags::TriggeredBy::RestApi
         };
         let raw_query = req.uri().query().unwrap_or_default().to_string();
-        let user = crate::auth::user_id(&req);
+        let caller = crate::auth::caller(&req);
+        let user = caller.as_ref().and_then(|caller| caller.sub.clone());
         let body = match axum::body::to_bytes(req.into_body(), BODY_LIMIT).await {
             Ok(body) => body,
             Err(_) => {
@@ -817,13 +818,13 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         // `dag_run.py:834-843`: draining edits the Dag, so it needs the Dag edit permission on top
         // of the run-create one.
         if airflow_dags::dags_write::requests_drain(&body) {
-            let Some(user_id) = user.as_deref() else {
+            let Some(caller) = &caller else {
                 return json(
                     StatusCode::FORBIDDEN,
                     r#"{"detail":"Forbidden"}"#.to_string(),
                 );
             };
-            let permissions = match airflow_fab::authorize::Permissions::load(user_id).await {
+            let permissions = match airflow_fab::authorize::Permissions::for_claims(caller).await {
                 Ok(permissions) => permissions,
                 Err(err) => {
                     return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
@@ -890,8 +891,8 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         // `values_status`: the diff discloses values only to a caller who may read the Dag's code
         // (`dag_versions.py:108-112`).
-        let include_values = match crate::auth::user_id(&req) {
-            Some(user_id) => match airflow_fab::authorize::Permissions::load(&user_id).await {
+        let include_values = match crate::auth::caller(&req) {
+            Some(caller) => match airflow_fab::authorize::Permissions::for_claims(&caller).await {
                 Ok(permissions) => airflow_fab::authorize::authorize_dag(
                     &permissions,
                     "GET",
@@ -1234,7 +1235,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let query = req.uri().query().unwrap_or_default().to_string();
-        let user_id = crate::auth::user_id(&req);
+        let caller = crate::auth::caller(&req);
         let body = match axum::body::to_bytes(req.into_body(), BODY_LIMIT).await {
             Ok(body) => body,
             Err(_) => {
@@ -1245,13 +1246,13 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             }
         };
         // `requires_access_dag_run_clear_bulk` runs before the handler's 400s (`security.py:1141`).
-        let Some(user_id) = user_id else {
+        let Some(caller) = caller else {
             return json(
                 StatusCode::FORBIDDEN,
                 r#"{"detail":"Forbidden"}"#.to_string(),
             );
         };
-        let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
+        let permissions = match airflow_fab::authorize::Permissions::for_claims(&caller).await {
             Ok(permissions) => permissions,
             Err(err) => {
                 return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
@@ -1276,10 +1277,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             &query,
             &params,
             &body,
-            Some(&user_id),
+            caller.sub.as_deref(),
         )
         .await;
-        return match airflow_dags::bulk_clear(dag_id, &body, Some(&user_id)).await {
+        return match airflow_dags::bulk_clear(dag_id, &body, caller.sub.as_deref()).await {
             Ok(runs) => json(StatusCode::OK, runs),
             Err(err) => api_error(err),
         };
@@ -1338,7 +1339,8 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             return path_int_error("asset_id", raw_id);
         };
         let query = req.uri().query().unwrap_or_default().to_string();
-        let user_id = crate::auth::user_id(&req);
+        let caller = crate::auth::caller(&req);
+        let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
         let body = match axum::body::to_bytes(req.into_body(), BODY_LIMIT).await {
             Ok(body) => body,
             Err(_) => {
@@ -1378,13 +1380,13 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 );
             }
         };
-        let Some(user_id) = user_id else {
+        let Some(caller) = caller else {
             return json(
                 StatusCode::FORBIDDEN,
                 r#"{"detail":"Forbidden"}"#.to_string(),
             );
         };
-        let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
+        let permissions = match airflow_fab::authorize::Permissions::for_claims(&caller).await {
             Ok(permissions) => permissions,
             Err(err) => {
                 return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
@@ -1427,7 +1429,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             &body,
             airflow_dags::TriggeredBy::RestApi,
             airflow_dags::RunKind::AssetMaterialization,
-            Some(&user_id),
+            user_id.as_deref(),
         )
         .await
         {
@@ -1456,14 +1458,13 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 r#"{"detail":"File not found"}"#.to_string(),
             );
         };
-        let user_id = crate::auth::user_id(&req);
-        let Some(user_id) = user_id else {
+        let Some(caller) = crate::auth::caller(&req) else {
             return json(
                 StatusCode::FORBIDDEN,
                 r#"{"detail":"Forbidden"}"#.to_string(),
             );
         };
-        let permissions = match airflow_fab::authorize::Permissions::load(&user_id).await {
+        let permissions = match airflow_fab::authorize::Permissions::for_claims(&caller).await {
             Ok(permissions) => permissions,
             Err(err) => {
                 return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
@@ -1525,7 +1526,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             req.uri().query().unwrap_or_default(),
             &logged,
             b"",
-            Some(&user_id),
+            caller.sub.as_deref(),
         )
         .await;
         return match airflow_dags::parse::insert(pool, &payload).await {
@@ -1999,7 +2000,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             dag_id,
             run_id,
             req.uri().query().unwrap_or_default(),
-            crate::auth::user_id(&req),
+            crate::auth::caller(&req),
         )
         .await;
     }
@@ -2111,7 +2112,7 @@ async fn dag_run_wait_response(
     dag_id: &str,
     run_id: &str,
     query: &str,
-    user: Option<String>,
+    caller: Option<airflow_auth::Claims>,
 ) -> Response {
     let Some(raw_interval) = query_param(query, "interval") else {
         return wait_interval_error("missing", "Field required", serde_json::Value::Null, None);
@@ -2139,13 +2140,13 @@ async fn dag_run_wait_response(
     let values = urlencoded_values(query, "result");
     let result_task_ids = (!values.is_empty()).then_some(values);
     if result_task_ids.is_some() {
-        let Some(user) = user.as_deref() else {
+        let Some(caller) = &caller else {
             return json(
                 StatusCode::FORBIDDEN,
                 r#"{"detail":"Forbidden"}"#.to_string(),
             );
         };
-        match airflow_fab::authorize::Permissions::load(user).await {
+        match airflow_fab::authorize::Permissions::for_claims(caller).await {
             Ok(permissions) => {
                 if !permissions.has("can_read", "XComs") {
                     return json(

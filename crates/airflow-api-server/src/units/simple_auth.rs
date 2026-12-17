@@ -107,6 +107,11 @@ fn all_admins_only() -> Option<Response> {
     })
 }
 
+/// `create_token_all_admins`: the token every request without one carries under `all_admins`.
+pub fn anonymous_admin_token() -> Option<String> {
+    User::anonymous_admin().token(now(), expiration(false)).ok()
+}
+
 /// `GET /auth/token`.
 pub fn handle_all_admins_token() -> Response {
     all_admins_only().unwrap_or_else(|| created(&User::anonymous_admin(), false))
