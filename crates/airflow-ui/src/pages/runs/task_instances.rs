@@ -30,7 +30,7 @@ use crate::shell::{DagsLayout, ShellContext, filter_bar_labels, table_labels, us
 
 use super::actions::{
     BulkClearTaskInstancesButton, BulkDeleteTaskInstancesButton, BulkMarkTaskInstancesButton,
-    ClearTaskInstanceButton, DeleteTaskInstanceButton, MarkTaskInstanceButton, PageToasterProvider,
+    ClearTaskInstanceButton, DeleteTaskInstanceButton, MarkTaskInstanceButton,
     TaskInstanceNoteButton,
 };
 use super::cells;
@@ -517,7 +517,6 @@ pub(crate) fn TaskInstancesTable(
         style { dangerous_inner_html: crate::plugins::PLUGIN_HOST_CSS }
         PageChrome { embedded,
             div { class: "runs-page", style: "display:contents",
-                PageToasterProvider {
                     if let Some(error) = error {
                         airflow_ui_kit::ErrorAlert { error }
                     }
@@ -565,7 +564,6 @@ pub(crate) fn TaskInstancesTable(
                             on_close: move |_| selected.set(Vec::new()),
                         }
                     }
-                }
             }
         }
     }

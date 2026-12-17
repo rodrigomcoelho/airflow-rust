@@ -28,7 +28,7 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns::asset as asset_api;
 use crate::detail::panel::settings_icon;
-use crate::pages::dags::actions::{DagsToasterProvider, PAUSE_CSS, PauseSwitch, PauseToggle};
+use crate::pages::dags::actions::{PAUSE_CSS, PauseSwitch, PauseToggle};
 use crate::shell::icons::dag_icon;
 use crate::shell::{ColorMode, use_shell};
 
@@ -207,14 +207,12 @@ pub(crate) fn AssetGraphPanel(
                 }
             }
             // Outside the canvas: its transform would scale and clip the dialogs.
-            DagsToasterProvider {
-                for dag_id in dag_ids {
-                    GraphDagPause {
-                        key: "{dag_id}",
-                        dag_id: dag_id.clone(),
-                        requested: pause_requested,
-                        pending: pause_pending,
-                    }
+            for dag_id in dag_ids {
+                GraphDagPause {
+                    key: "{dag_id}",
+                    dag_id: dag_id.clone(),
+                    requested: pause_requested,
+                    pending: pause_pending,
                 }
             }
             if let Some(error) = graph_query.error.clone().filter(|error| error.status != Some(404)) {

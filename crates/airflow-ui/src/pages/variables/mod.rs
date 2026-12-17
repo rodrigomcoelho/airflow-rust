@@ -14,7 +14,6 @@ mod form;
 mod icons;
 mod import;
 mod query;
-mod toast;
 
 use airflow_ui_api::TableState;
 use airflow_ui_api::dto::admin::{VariableCollection, VariableResponse};
@@ -31,7 +30,6 @@ use delete::{BulkDeleteVariablesButton, DeleteVariableButton};
 use form::{AddVariableButton, EditVariableButton};
 use import::ImportVariablesButton;
 use query::{VariablesUrlState, current_query, page_url, push_url, replace_url};
-use toast::VariablesToasterProvider;
 
 use crate::Route;
 use crate::data::config::use_config;
@@ -52,8 +50,7 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
 
 const VARIABLES_CSS: &str = include_str!("variables.css");
 
-/// The page. The content is wrapped in the page's toast queue because the shell does not own a
-/// global toaster yet (FND-05 leaves the queue to the consumer).
+/// The page.
 #[component]
 pub(crate) fn VariablesPage() -> Element {
     let shell = use_shell();
@@ -167,7 +164,6 @@ pub(crate) fn VariablesPage() -> Element {
         // `display: contents` scopes the page recipes without adding a box between the shell's
         // main column and the DataTable.
         div { class: "variables-page", style: "display:contents",
-        VariablesToasterProvider {
             if let Some(error) = error {
                 airflow_ui_kit::ErrorAlert { error }
             }
@@ -253,7 +249,6 @@ pub(crate) fn VariablesPage() -> Element {
                     label: close_label,
                 }
             }
-        }
         }
     }
 }

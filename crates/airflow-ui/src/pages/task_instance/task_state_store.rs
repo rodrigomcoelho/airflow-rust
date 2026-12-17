@@ -24,8 +24,7 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query, use_query_client};
 use crate::data::server_fns::task_instance as server;
 use crate::detail::query::{current_query, replace_url};
-use crate::pages::runs::PageToaster;
-use crate::shell::{table_labels, use_shell};
+use crate::shell::{table_labels, use_shell, use_toaster};
 
 /// The tab.
 #[component]
@@ -323,6 +322,7 @@ fn TaskStateStoreModal(
 ) -> Element {
     let shell = use_shell();
     let client = use_query_client();
+    let toaster = use_toaster();
     let is_edit = editor.is_edit;
     let mut key = use_signal(|| editor.key.clone());
     let mut raw_value = use_signal(|| {
@@ -416,10 +416,14 @@ fn TaskStateStoreModal(
                         client.invalidate(server::TASK_STATE_STORE);
                         client.invalidate(server::TASK_STATE_STORE_ENTRY);
                         on_close.call(());
-                        push_toast(ToastKind::Success, success_title, success_description);
+                        toaster.push(ToastKind::Success, success_title, success_description);
                     }
                     Err(error) => {
-                        push_toast(ToastKind::Error, error_title, error.to_string())
+                        let error = QueryError::from_server_fn(error);
+                        client.observe_mutation_failure(&error);
+                        if error.status != Some(403) {
+                            toaster.push(ToastKind::Error, error_title, error.message);
+                        }
                     }
                 }
             });
@@ -538,11 +542,25 @@ fn DeleteTaskStateStoreButton(
 ) -> Element {
     let shell = use_shell();
     let client = use_query_client();
+    let toaster = use_toaster();
     let label = shell.t("dag", "taskStateStore.delete");
     let warning = shell.t("dag", "taskStateStore.deleteWarning");
-    let success_title = shell.t("common", "toaster.delete.success.title");
-    let success_description = shell.t("common", "toaster.delete.success.description");
-    let error_title = shell.t("common", "toaster.delete.error");
+    let resource_name = shell.t("dag", "taskStateStore.title");
+    let success_title = shell.t_args(
+        "common",
+        "toaster.delete.success.title",
+        &TranslateArgs::new().var("resourceName", resource_name.as_str()),
+    );
+    let success_description = shell.t_args(
+        "common",
+        "toaster.delete.success.description",
+        &TranslateArgs::new().var("resourceName", resource_name.as_str()),
+    );
+    let error_title = shell.t_args(
+        "common",
+        "toaster.delete.error",
+        &TranslateArgs::new().var("resourceName", resource_name.as_str()),
+    );
     let confirm = move |_| {
         let request = server::TaskStateStoreDelete {
             dag_id: dag_id.clone(),
@@ -560,9 +578,15 @@ fn DeleteTaskStateStoreButton(
                 Ok(()) => {
                     client.invalidate(server::TASK_STATE_STORE);
                     on_close.call(());
-                    push_toast(ToastKind::Success, success_title, success_description);
+                    toaster.push(ToastKind::Success, success_title, success_description);
                 }
-                Err(error) => push_toast(ToastKind::Error, error_title, error.to_string()),
+                Err(error) => {
+                    let error = QueryError::from_server_fn(error);
+                    client.observe_mutation_failure(&error);
+                    if error.status != Some(403) {
+                        toaster.push(ToastKind::Error, error_title, error.message);
+                    }
+                }
             }
         });
     };
@@ -594,11 +618,25 @@ fn ClearAllTaskStateStoreButton(
 ) -> Element {
     let shell = use_shell();
     let client = use_query_client();
+    let toaster = use_toaster();
     let label = shell.t("dag", "taskStateStore.clearAll.title");
     let warning = shell.t("dag", "taskStateStore.clearAll.warning");
-    let success_title = shell.t("common", "toaster.delete.success.title");
-    let success_description = shell.t("common", "toaster.delete.success.description");
-    let error_title = shell.t("common", "toaster.delete.error");
+    let resource_name = shell.t("dag", "taskStateStore.clearAll.resource");
+    let success_title = shell.t_args(
+        "common",
+        "toaster.delete.success.title",
+        &TranslateArgs::new().var("resourceName", resource_name.as_str()),
+    );
+    let success_description = shell.t_args(
+        "common",
+        "toaster.delete.success.description",
+        &TranslateArgs::new().var("resourceName", resource_name.as_str()),
+    );
+    let error_title = shell.t_args(
+        "common",
+        "toaster.delete.error",
+        &TranslateArgs::new().var("resourceName", resource_name.as_str()),
+    );
     let confirm = move |_| {
         let request = server::TaskStateStoreDelete {
             dag_id: dag_id.clone(),
@@ -616,9 +654,15 @@ fn ClearAllTaskStateStoreButton(
                 Ok(()) => {
                     client.invalidate(server::TASK_STATE_STORE);
                     on_close.call(());
-                    push_toast(ToastKind::Success, success_title, success_description);
+                    toaster.push(ToastKind::Success, success_title, success_description);
                 }
-                Err(error) => push_toast(ToastKind::Error, error_title, error.to_string()),
+                Err(error) => {
+                    let error = QueryError::from_server_fn(error);
+                    client.observe_mutation_failure(&error);
+                    if error.status != Some(403) {
+                        toaster.push(ToastKind::Error, error_title, error.message);
+                    }
+                }
             }
         });
     };
@@ -637,11 +681,6 @@ fn ClearAllTaskStateStoreButton(
             p { "{warning}" }
         }
     }
-}
-
-fn push_toast(kind: ToastKind, title: String, description: String) {
-    let toaster = try_consume_context::<PageToaster>().unwrap_or_else(PageToaster::new);
-    toaster.push(kind, title, description);
 }
 
 fn plus_icon() -> Element {

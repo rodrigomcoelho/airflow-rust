@@ -34,7 +34,7 @@ use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns::asset as asset_api;
-use crate::pages::assets::{AssetsToasterProvider, CreateAssetEventModal};
+use crate::pages::assets::CreateAssetEventModal;
 use crate::plugins::applies_to::AppliesToContext;
 use crate::plugins::catalog::PluginCatalog;
 use crate::plugins::tabs::{PluginTab, plugin_tabs};
@@ -174,7 +174,6 @@ pub(crate) fn AssetPage(
         Title { "{title}" }
         style { dangerous_inner_html: ASSET_CSS }
         div { class: "asset-page",
-            AssetsToasterProvider {
                 div { class: "asset-page__top",
                     nav {
                         class: "asset-crumb-row",
@@ -310,7 +309,6 @@ pub(crate) fn AssetPage(
                     }
                 }
             }
-        }
     }
 }
 

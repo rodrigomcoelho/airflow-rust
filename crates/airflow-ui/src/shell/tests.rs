@@ -348,6 +348,47 @@ fn global_toaster_renders_a_pushed_error_toast() {
     assert!(html.contains("airflow-toast-close"), "{html}");
 }
 
+#[component]
+fn TitleOnlyToastProbe() -> Element {
+    let toaster = use_toaster();
+    use_hook(move || {
+        toaster.push(ToastKind::Success, "Saved", "");
+    });
+    rsx! { ShellToasterViewport {} }
+}
+
+#[test]
+fn an_empty_description_renders_no_description_line() {
+    let html = dioxus_ssr::render_element(rsx! { TitleOnlyToastProbe {} });
+    assert!(html.contains("Saved"), "{html}");
+    assert!(html.contains(r#"data-type="success""#), "{html}");
+    assert!(!html.contains("airflow-toast-description"), "{html}");
+}
+
+#[component]
+fn ForbiddenNoticeProbe() -> Element {
+    let client = crate::data::use_query_client();
+    if client.forbidden_notice().is_none() {
+        client.observe_mutation_failure(&crate::data::error::QueryError::from_status(
+            403,
+            "Forbidden",
+        ));
+    }
+    rsx! { ShellToasterViewport {} }
+}
+
+#[test]
+fn a_mutation_403_renders_the_single_forbidden_error_toast() {
+    let html = render_fixture("en", "UTC", data(), rsx! { ForbiddenNoticeProbe {} });
+    assert!(html.contains("Access Denied"), "{html}");
+    assert!(
+        html.contains("You do not have permission to perform this action."),
+        "{html}"
+    );
+    assert!(html.contains(r#"data-type="error""#), "{html}");
+    assert_eq!(html.matches(r#"data-testid="toast""#).count(), 1, "{html}");
+}
+
 // `App` awaits its shell server function during SSR; only the `server` build runs it in process.
 #[cfg(feature = "server")]
 #[component]

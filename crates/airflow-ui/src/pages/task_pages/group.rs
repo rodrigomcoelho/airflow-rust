@@ -169,7 +169,6 @@ pub(crate) fn GroupTaskInstancePage(
         style { dangerous_inner_html: super::TASK_PAGES_CSS }
         style { dangerous_inner_html: super::TIME_RANGE_CSS }
         style { dangerous_inner_html: airflow_ui_widgets::markdown::MARKDOWN_CSS }
-        super::super::runs::PageToasterProvider {
             div { class: "tp-page tp-group-page", style: "display: contents",
             DetailsLayout {
                 dag_id: dag_id.clone(),
@@ -194,7 +193,6 @@ pub(crate) fn GroupTaskInstancePage(
                         },
                     }
                 }
-            }
             }
         }
     }

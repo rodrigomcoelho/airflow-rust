@@ -17,10 +17,9 @@ use crate::data::operations::VARIABLE_LIST;
 use crate::data::server_fns::{
     self, BulkOnExistence, VariableBody, VariableBulkAction, VariableBulkBody, VariableBulkResponse,
 };
-use crate::shell::use_shell;
+use crate::shell::{use_shell, use_toaster};
 
 use super::icons::{fi_upload_cloud, lu_file_up};
-use super::toast::use_toaster_or_default;
 
 /// The add-import action and its dialog.
 #[component]
@@ -65,7 +64,7 @@ fn on_existence(value: &str) -> BulkOnExistence {
 #[component]
 fn ImportVariablesForm(on_done: EventHandler<()>) -> Element {
     let shell = use_shell();
-    let toaster = use_toaster_or_default();
+    let toaster = use_toaster();
     let mut conflict = use_signal(|| "fail".to_string());
     let mut file_name = use_signal(String::new);
     let mut file_size = use_signal(|| 0u64);

@@ -6,8 +6,7 @@
 use airflow_ui_api::dto::admin::PoolResponse;
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::{
-    ApiError, Button, ButtonSize, ButtonVariant, Dialog, ErrorAlert, Palette, Toast, ToastKind,
-    Toaster,
+    ApiError, Button, ButtonSize, ButtonVariant, Dialog, ErrorAlert, Palette, ToastKind,
 };
 use dioxus::prelude::*;
 
@@ -15,72 +14,10 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, use_mutation};
 use crate::data::operations::POOL_LIST;
 use crate::data::server_fns::{self, PoolBody, PoolUpdate};
-use crate::shell::use_shell;
+use crate::shell::{use_shell, use_toaster};
 
 /// The minimum accepted slots value; `-1` means unlimited (`PoolForm.tsx:50`).
 const POOL_SLOTS_MIN: i64 = -1;
-
-/// The page's toast queue. The shell does not own one yet (FND-05 leaves the queue to the page);
-/// success closes the dialog the same way `useAddPool` does, so the user needs the confirmation.
-#[derive(Clone, Copy)]
-pub(crate) struct PoolsToaster {
-    toasts: Signal<Vec<Toast>>,
-    next_id: Signal<u64>,
-}
-
-impl PoolsToaster {
-    pub(crate) fn new() -> Self {
-        Self {
-            toasts: Signal::new(Vec::new()),
-            next_id: Signal::new(1),
-        }
-    }
-
-    pub(crate) fn push(&self, kind: ToastKind, title: String, description: String) {
-        let id = *self.next_id.peek();
-        let mut next_id = self.next_id;
-        next_id.set(id + 1);
-        let mut toasts = self.toasts;
-        toasts
-            .write()
-            .push(Toast::new(id, kind, title).description(description));
-        spawn(async move {
-            dismiss_after().await;
-            toasts.write().retain(|toast| toast.id != id);
-        });
-    }
-
-    fn toasts(&self) -> Vec<Toast> {
-        self.toasts.read().clone()
-    }
-
-    fn close(&self, id: u64) {
-        let mut toasts = self.toasts;
-        toasts.write().retain(|toast| toast.id != id);
-    }
-}
-
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
-async fn dismiss_after() {
-    gloo_timers::future::TimeoutFuture::new(5_000).await;
-}
-
-#[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-async fn dismiss_after() {
-    std::future::pending::<()>().await;
-}
-
-/// Provides the page toast queue and renders the viewport.
-#[component]
-pub(crate) fn PoolsToasterProvider(children: Element) -> Element {
-    let toaster = use_context_provider(PoolsToaster::new);
-    let toasts = toaster.toasts();
-    let close = move |id: u64| toaster.close(id);
-    rsx! {
-        {children}
-        Toaster { toasts, on_close: close }
-    }
-}
 
 /// The per-row edit action and its dialog.
 #[component]
@@ -109,7 +46,7 @@ pub(crate) fn EditPoolDialog(pool: PoolResponse, label: String) -> Element {
 #[component]
 pub(crate) fn DeletePoolDialog(pool_name: String, label: String) -> Element {
     let shell = use_shell();
-    let toaster = use_context_or_default();
+    let toaster = use_toaster();
     let mut open = use_signal(|| false);
     let mut open_for_success = open;
     let name = pool_name.clone();
@@ -149,11 +86,13 @@ pub(crate) fn DeletePoolDialog(pool_name: String, label: String) -> Element {
                 open_for_success.set(false);
             })),
             on_error: Some(EventHandler::new(move |error: QueryError| {
-                toaster.push(
-                    ToastKind::Error,
-                    delete_error.clone(),
-                    error.message.clone(),
-                );
+                if error.status != Some(403) {
+                    toaster.push(
+                        ToastKind::Error,
+                        delete_error.clone(),
+                        error.message.clone(),
+                    );
+                }
             })),
         },
     );
@@ -227,15 +166,11 @@ pub(crate) fn AddPoolButton() -> Element {
     }
 }
 
-fn use_context_or_default() -> PoolsToaster {
-    try_consume_context::<PoolsToaster>().unwrap_or_else(PoolsToaster::new)
-}
-
 /// The dialog body, field rules and save/reset footer (`PoolForm.tsx:52-183`).
 #[component]
 fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element {
     let shell = use_shell();
-    let toaster = use_context_or_default();
+    let toaster = use_toaster();
     let initial_name = initial
         .as_ref()
         .map(|pool| pool.name.clone())

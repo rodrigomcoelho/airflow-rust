@@ -40,7 +40,7 @@ use crate::detail::model::NavTab;
 use crate::pages::browse::events::EventsTable;
 use crate::pages::dag::CodeTab;
 use crate::pages::hitl::HitlReviewModal;
-use crate::pages::runs::{PageToasterProvider, RUNS_CSS, TaskInstancesTable};
+use crate::pages::runs::{RUNS_CSS, TaskInstancesTable};
 use crate::shell::use_shell;
 
 use asset_events::AssetEventsTab;
@@ -246,8 +246,7 @@ pub(crate) fn RunPage(
     rsx! {
         Title { "{run_id} - {instance_name}" }
         style { dangerous_inner_html: "{RUN_CSS}\n{RUNS_CSS}" }
-        PageToasterProvider {
-            DetailsLayout {
+        DetailsLayout {
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),
                 tabs,
@@ -311,7 +310,6 @@ pub(crate) fn RunPage(
                     }
                 }
             }
-        }
         if review_open() {
             HitlReviewModal {
                 dag_id: dag_id.clone(),

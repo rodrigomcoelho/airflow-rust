@@ -22,15 +22,14 @@ use airflow_ui_api::dto::runs::{
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::{
     ApiError, Button, ButtonVariant, Dialog, DialogSize, ErrorAlert, Palette, StateBadge,
-    TaskState, Time, Toast, ToastKind, Toaster,
+    TaskState, Time, ToastKind,
 };
 use dioxus::prelude::*;
 
 use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, use_mutation};
 use crate::data::runs_server as server;
-use crate::shell::ShellContext;
-use crate::shell::use_shell;
+use crate::shell::{ShellContext, ShellToaster, use_shell, use_toaster};
 
 use super::cells;
 use super::filters::{DAG_RUN_LIST, TASK_INSTANCE_LIST, dag_run_key, task_instance_key};
@@ -38,72 +37,8 @@ use super::icons;
 
 const MAX_NOTE_LENGTH: usize = 1000;
 
-/// The page's toast queue; the shell does not own a global toaster yet (FND-05).
-#[derive(Clone, Copy)]
-pub(crate) struct PageToaster {
-    toasts: Signal<Vec<Toast>>,
-    next_id: Signal<u64>,
-}
-
-impl PageToaster {
-    pub(crate) fn new() -> Self {
-        Self {
-            toasts: Signal::new(Vec::new()),
-            next_id: Signal::new(1),
-        }
-    }
-
-    pub(crate) fn push(&self, kind: ToastKind, title: String, description: String) {
-        let id = *self.next_id.peek();
-        let mut next_id = self.next_id;
-        next_id.set(id + 1);
-        let mut toasts = self.toasts;
-        toasts
-            .write()
-            .push(Toast::new(id, kind, title).description(description));
-        spawn(async move {
-            dismiss_after().await;
-            toasts.write().retain(|toast| toast.id != id);
-        });
-    }
-
-    fn toasts(&self) -> Vec<Toast> {
-        self.toasts.read().clone()
-    }
-
-    fn close(&self, id: u64) {
-        let mut toasts = self.toasts;
-        toasts.write().retain(|toast| toast.id != id);
-    }
-}
-
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
-async fn dismiss_after() {
-    gloo_timers::future::TimeoutFuture::new(5_000).await;
-}
-
-#[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-async fn dismiss_after() {
-    std::future::pending::<()>().await;
-}
-
-#[component]
-pub(crate) fn PageToasterProvider(children: Element) -> Element {
-    let toaster = use_context_provider(PageToaster::new);
-    let toasts = toaster.toasts();
-    let close = move |id: u64| toaster.close(id);
-    rsx! {
-        {children}
-        Toaster { toasts, on_close: close }
-    }
-}
-
-fn use_toaster() -> PageToaster {
-    try_consume_context::<PageToaster>().unwrap_or_else(PageToaster::new)
-}
-
 fn push_bulk_toast(
-    toaster: &PageToaster,
+    toaster: &ShellToaster,
     shell: &ShellContext,
     kind: BulkToast,
     action: &BulkActionResponse,
@@ -274,16 +209,6 @@ pub(crate) fn DagRunNoteButton(run: DagRunResponse) -> Element {
         shell.t("common", "note.add")
     };
     let resource_name = shell.t("common", "dagRun_one");
-    let success_title = shell.t_args(
-        "common",
-        "toaster.update.success.title",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
-    let success_description = shell.t_args(
-        "common",
-        "toaster.update.success.description",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
     let error_title_key = "toaster.update.error";
     let error_title = shell.t_args(
         "common",
@@ -310,14 +235,11 @@ pub(crate) fn DagRunNoteButton(run: DagRunResponse) -> Element {
             invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST],
             on_success: Some(EventHandler::new(move |_| {
                 open_for_success.set(false);
-                toaster.push(
-                    ToastKind::Success,
-                    success_title.clone(),
-                    success_description.clone(),
-                );
             })),
-            on_error: Some(EventHandler::new(move |_| {
-                toaster.push(ToastKind::Error, error_title.clone(), String::new());
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                if error.status != Some(403) {
+                    toaster.push(ToastKind::Error, error_title.clone(), error.message);
+                }
             })),
         },
     );
@@ -352,16 +274,6 @@ pub(crate) fn TaskInstanceNoteButton(ti: TaskInstanceResponse) -> Element {
         shell.t("common", "note.add")
     };
     let resource_name = shell.t("common", "taskInstance_one");
-    let success_title = shell.t_args(
-        "common",
-        "toaster.update.success.title",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
-    let success_description = shell.t_args(
-        "common",
-        "toaster.update.success.description",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
     let error_title = shell.t_args(
         "common",
         "toaster.update.error",
@@ -397,14 +309,11 @@ pub(crate) fn TaskInstanceNoteButton(ti: TaskInstanceResponse) -> Element {
             invalidate: vec![TASK_INSTANCE_LIST, DAG_RUN_LIST],
             on_success: Some(EventHandler::new(move |_| {
                 open_for_success.set(false);
-                toaster.push(
-                    ToastKind::Success,
-                    success_title.clone(),
-                    success_description.clone(),
-                );
             })),
-            on_error: Some(EventHandler::new(move |_| {
-                toaster.push(ToastKind::Error, error_title.clone(), String::new());
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                if error.status != Some(403) {
+                    toaster.push(ToastKind::Error, error_title.clone(), error.message);
+                }
             })),
         },
     );
@@ -508,19 +417,19 @@ pub(crate) fn DeleteDagRunButton(run: DagRunResponse) -> Element {
     );
     let type_name = shell.t("common", "dagRun_one");
     let success_title = shell.t_args(
-        "common",
-        "toaster.delete.success.title",
-        &TranslateArgs::new().var("resourceName", &type_name),
+        "dags",
+        "runAndTaskActions.delete.success.title",
+        &TranslateArgs::new().var("type", &type_name),
     );
     let success_description = shell.t_args(
-        "common",
-        "toaster.delete.success.description",
-        &TranslateArgs::new().var("resourceName", &type_name),
+        "dags",
+        "runAndTaskActions.delete.success.description",
+        &TranslateArgs::new().var("type", &type_name),
     );
     let error_title = shell.t_args(
-        "common",
-        "toaster.delete.error",
-        &TranslateArgs::new().var("resourceName", &type_name),
+        "dags",
+        "runAndTaskActions.delete.error",
+        &TranslateArgs::new().var("type", &type_name),
     );
     let dag_id = run.dag_id.clone();
     let run_id = run.dag_run_id.clone();
@@ -558,8 +467,10 @@ pub(crate) fn DeleteDagRunButton(run: DagRunResponse) -> Element {
                     );
                 }
             })),
-            on_error: Some(EventHandler::new(move |_| {
-                toaster.push(ToastKind::Error, error_title.clone(), String::new());
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                if error.status != Some(403) {
+                    toaster.push(ToastKind::Error, error_title.clone(), error.message);
+                }
             })),
         },
     );
@@ -617,19 +528,19 @@ pub(crate) fn DeleteTaskInstanceButton(ti: TaskInstanceResponse) -> Element {
     );
     let type_name = shell.t("common", "taskInstance_one");
     let success_title = shell.t_args(
-        "common",
-        "toaster.delete.success.title",
-        &TranslateArgs::new().var("resourceName", &type_name),
+        "dags",
+        "runAndTaskActions.delete.success.title",
+        &TranslateArgs::new().var("type", &type_name),
     );
     let success_description = shell.t_args(
-        "common",
-        "toaster.delete.success.description",
-        &TranslateArgs::new().var("resourceName", &type_name),
+        "dags",
+        "runAndTaskActions.delete.success.description",
+        &TranslateArgs::new().var("type", &type_name),
     );
     let error_title = shell.t_args(
-        "common",
-        "toaster.delete.error",
-        &TranslateArgs::new().var("resourceName", &type_name),
+        "dags",
+        "runAndTaskActions.delete.error",
+        &TranslateArgs::new().var("type", &type_name),
     );
     let entity = TaskInstanceEntity {
         dag_id: ti.dag_id.clone(),
@@ -675,8 +586,10 @@ pub(crate) fn DeleteTaskInstanceButton(ti: TaskInstanceResponse) -> Element {
                     );
                 }
             })),
-            on_error: Some(EventHandler::new(move |_| {
-                toaster.push(ToastKind::Error, error_title.clone(), String::new());
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                if error.status != Some(403) {
+                    toaster.push(ToastKind::Error, error_title.clone(), error.message);
+                }
             })),
         },
     );
@@ -830,16 +743,6 @@ pub(crate) fn MarkDagRunButton(run: DagRunResponse) -> Element {
         &TranslateArgs::new().var("type", &shell.t("common", "dagRun_one")),
     );
     let resource_name = shell.t("common", "dagRun_one");
-    let success_title = shell.t_args(
-        "common",
-        "toaster.update.success.title",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
-    let success_description = shell.t_args(
-        "common",
-        "toaster.update.success.description",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
     let error_title = shell.t_args(
         "common",
         "toaster.update.error",
@@ -865,14 +768,11 @@ pub(crate) fn MarkDagRunButton(run: DagRunResponse) -> Element {
             invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST],
             on_success: Some(EventHandler::new(move |_| {
                 open_for_success.set(false);
-                toaster.push(
-                    ToastKind::Success,
-                    success_title.clone(),
-                    success_description.clone(),
-                );
             })),
-            on_error: Some(EventHandler::new(move |_| {
-                toaster.push(ToastKind::Error, error_title.clone(), String::new());
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                if error.status != Some(403) {
+                    toaster.push(ToastKind::Error, error_title.clone(), error.message);
+                }
             })),
         },
     );
@@ -932,16 +832,6 @@ pub(crate) fn MarkTaskInstanceButton(ti: TaskInstanceResponse) -> Element {
         &TranslateArgs::new().var("type", &shell.t("common", "taskInstance_one")),
     );
     let resource_name = shell.t("common", "taskInstance_one");
-    let success_title = shell.t_args(
-        "common",
-        "toaster.update.success.title",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
-    let success_description = shell.t_args(
-        "common",
-        "toaster.update.success.description",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
     let error_title = shell.t_args(
         "common",
         "toaster.update.error",
@@ -987,15 +877,12 @@ pub(crate) fn MarkTaskInstanceButton(ti: TaskInstanceResponse) -> Element {
                     .is_some_and(|action| !action.errors.is_empty());
                 if !failed {
                     open_for_success.set(false);
-                    toaster.push(
-                        ToastKind::Success,
-                        success_title.clone(),
-                        success_description.clone(),
-                    );
                 }
             })),
-            on_error: Some(EventHandler::new(move |_| {
-                toaster.push(ToastKind::Error, error_title.clone(), String::new());
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                if error.status != Some(403) {
+                    toaster.push(ToastKind::Error, error_title.clone(), error.message);
+                }
             })),
         },
     );
@@ -1058,7 +945,6 @@ fn clear_row_dialog(
     open: bool,
     title: String,
     pending: bool,
-    error: Option<QueryError>,
     on_confirm: EventHandler<()>,
     on_close: EventHandler<()>,
 ) -> Element {
@@ -1089,7 +975,6 @@ fn clear_row_dialog(
                 }
             },
             p { "{body}" }
-            ActionErrors { error }
         }
     }
 }
@@ -1111,24 +996,10 @@ pub(crate) fn ClearDagRunButton(run: DagRunResponse) -> Element {
         "runAndTaskActions.clear.title",
         &TranslateArgs::new().var("type", &shell.t("common", "dagRun_one")),
     );
-    let resource_name = shell.t("common", "dagRun_one");
-    let success_title = shell.t_args(
-        "common",
-        "toaster.bulkClear.success.title",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
-    let success_description = shell.t_args(
-        "common",
-        "toaster.bulkClear.success.description",
-        &TranslateArgs::new()
-            .count(1.0)
-            .var("keys", &cells::dag_run_href(&run))
-            .var("resourceName", &resource_name),
-    );
     let error_title = shell.t_args(
-        "common",
-        "toaster.bulkClear.error",
-        &TranslateArgs::new().var("resourceName", &resource_name),
+        "dags",
+        "runAndTaskActions.clear.error",
+        &TranslateArgs::new().var("type", &shell.t("common", "dagRun_one")),
     );
     let request = DagRunClearRequest {
         dag_runs: vec![DagRunRef {
@@ -1154,14 +1025,11 @@ pub(crate) fn ClearDagRunButton(run: DagRunResponse) -> Element {
             invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST],
             on_success: Some(EventHandler::new(move |_| {
                 open_for_success.set(false);
-                toaster.push(
-                    ToastKind::Success,
-                    success_title.clone(),
-                    success_description.clone(),
-                );
             })),
-            on_error: Some(EventHandler::new(move |_| {
-                toaster.push(ToastKind::Error, error_title.clone(), String::new());
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                if error.status != Some(403) {
+                    toaster.push(ToastKind::Error, error_title.clone(), error.message);
+                }
             })),
         },
     );
@@ -1173,7 +1041,6 @@ pub(crate) fn ClearDagRunButton(run: DagRunResponse) -> Element {
             open(),
             title,
             clear.is_pending(),
-            clear.error(),
             EventHandler::new(move |_| clear.mutate().call(())),
             EventHandler::new(move |_| open.set(false)),
         )}
@@ -1197,24 +1064,10 @@ pub(crate) fn ClearTaskInstanceButton(ti: TaskInstanceResponse) -> Element {
         "runAndTaskActions.clear.title",
         &TranslateArgs::new().var("type", &shell.t("common", "taskInstance_one")),
     );
-    let resource_name = shell.t("common", "taskInstance_one");
-    let success_title = shell.t_args(
-        "common",
-        "toaster.bulkClear.success.title",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
-    let success_description = shell.t_args(
-        "common",
-        "toaster.bulkClear.success.description",
-        &TranslateArgs::new()
-            .count(1.0)
-            .var("keys", &cells::task_instance_href(&ti))
-            .var("resourceName", &resource_name),
-    );
     let error_title = shell.t_args(
-        "common",
-        "toaster.bulkClear.error",
-        &TranslateArgs::new().var("resourceName", &resource_name),
+        "dags",
+        "runAndTaskActions.clear.error",
+        &TranslateArgs::new().var("type", &shell.t("common", "taskInstance_one")),
     );
     let request = TaskInstanceClearRequest {
         task_instances: vec![TaskInstanceClearTarget {
@@ -1247,14 +1100,11 @@ pub(crate) fn ClearTaskInstanceButton(ti: TaskInstanceResponse) -> Element {
             invalidate: vec![TASK_INSTANCE_LIST, DAG_RUN_LIST],
             on_success: Some(EventHandler::new(move |_| {
                 open_for_success.set(false);
-                toaster.push(
-                    ToastKind::Success,
-                    success_title.clone(),
-                    success_description.clone(),
-                );
             })),
-            on_error: Some(EventHandler::new(move |_| {
-                toaster.push(ToastKind::Error, error_title.clone(), String::new());
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                if error.status != Some(403) {
+                    toaster.push(ToastKind::Error, error_title.clone(), error.message);
+                }
             })),
         },
     );
@@ -1266,7 +1116,6 @@ pub(crate) fn ClearTaskInstanceButton(ti: TaskInstanceResponse) -> Element {
             open(),
             title,
             clear.is_pending(),
-            clear.error(),
             EventHandler::new(move |_| clear.mutate().call(())),
             EventHandler::new(move |_| open.set(false)),
         )}
@@ -1401,13 +1250,12 @@ pub(crate) fn BulkClearDagRunsButton(
         "toaster.bulkClear.success.title",
         &TranslateArgs::new().var("resourceName", &resource_name),
     );
-    let error_title = shell.t_args(
-        "common",
-        "toaster.bulkClear.error",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
     let keys: Vec<String> = selected.iter().map(dag_run_key).collect();
-    let keys_text = keys.join(", ");
+    let keys_text = selected
+        .iter()
+        .map(|run| run.dag_run_id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     let success_description = shell.t_args(
         "common",
         "toaster.bulkClear.success.description",
@@ -1462,10 +1310,7 @@ pub(crate) fn BulkClearDagRunsButton(
                     on_deselect.call(confirm_keys.clone());
                 }
             })),
-            on_error: Some(EventHandler::new({
-                let error_title = error_title.clone();
-                move |_| toaster.push(ToastKind::Error, error_title.clone(), String::new())
-            })),
+            on_error: None,
         },
     );
 
@@ -1617,11 +1462,6 @@ pub(crate) fn BulkMarkDagRunsButton(
     let mut state = use_signal(|| TaskState::Success);
     let mut note = use_signal(String::new);
     let resource_name = shell.t("common", "dagRun_other");
-    let error_title = shell.t_args(
-        "common",
-        "toaster.bulkUpdate.error",
-        &TranslateArgs::new().var("resourceName", &resource_name),
-    );
     let entities: Vec<airflow_ui_api::dto::runs::DagRunEntity> = selected
         .iter()
         .map(|run| airflow_ui_api::dto::runs::DagRunEntity {
@@ -1671,10 +1511,7 @@ pub(crate) fn BulkMarkDagRunsButton(
                     open.set(false);
                 }
             })),
-            on_error: Some(EventHandler::new({
-                let error_title = error_title.clone();
-                move |_| toaster.push(ToastKind::Error, error_title.clone(), String::new())
-            })),
+            on_error: None,
         },
     );
     let label = shell.t_args(
@@ -1789,14 +1626,7 @@ pub(crate) fn BulkDeleteDagRunsButton(
                     open.set(false);
                 }
             })),
-            on_error: Some(EventHandler::new({
-                let error_title = shell.t_args(
-                    "common",
-                    "toaster.bulkDelete.error",
-                    &TranslateArgs::new().var("resourceName", &resource_name),
-                );
-                move |_| toaster.push(ToastKind::Error, error_title.clone(), String::new())
-            })),
+            on_error: None,
         },
     );
     let label = shell.t_args(
@@ -1921,14 +1751,6 @@ pub(crate) fn BulkClearTaskInstancesButton(
             region_index: ti.region_index,
         })
         .collect();
-    let success_description = shell.t_args(
-        "common",
-        "toaster.bulkClear.success.description",
-        &TranslateArgs::new()
-            .count(selected.len() as f64)
-            .var("keys", &keys.join(", "))
-            .var("resourceName", &resource_name),
-    );
     let clear = use_mutation(
         {
             let targets = targets.clone();
@@ -1955,28 +1777,24 @@ pub(crate) fn BulkClearTaskInstancesButton(
             invalidate: vec![TASK_INSTANCE_LIST, DAG_RUN_LIST],
             on_success: Some(EventHandler::new({
                 let keys = keys.clone();
-                let success_title = shell.t_args(
-                    "common",
-                    "toaster.bulkClear.success.title",
-                    &TranslateArgs::new().var("resourceName", &resource_name),
-                );
                 move |_| {
                     open.set(false);
-                    toaster.push(
-                        ToastKind::Success,
-                        success_title.clone(),
-                        success_description.clone(),
-                    );
                     on_deselect.call(keys.clone());
                 }
             })),
-            on_error: Some(EventHandler::new({
-                let error_title = shell.t_args(
-                    "common",
-                    "toaster.bulkClear.error",
-                    &TranslateArgs::new().var("resourceName", &resource_name),
-                );
-                move |_| toaster.push(ToastKind::Error, error_title.clone(), String::new())
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                if error.status != Some(403) {
+                    toaster.push(
+                        ToastKind::Error,
+                        shell.t_args(
+                            "dags",
+                            "runAndTaskActions.clear.error",
+                            &TranslateArgs::new()
+                                .var("type", &shell.t("common", "taskInstance_one")),
+                        ),
+                        error.message,
+                    );
+                }
             })),
         },
     );
@@ -2036,7 +1854,6 @@ pub(crate) fn BulkClearTaskInstancesButton(
                 value: "{note}",
                 oninput: move |event| note.set(event.value()),
             }
-            ActionErrors { error: clear.error() }
         }
     }
 }
@@ -2115,14 +1932,7 @@ pub(crate) fn BulkMarkTaskInstancesButton(
                     open.set(false);
                 }
             })),
-            on_error: Some(EventHandler::new({
-                let error_title = shell.t_args(
-                    "common",
-                    "toaster.bulkUpdate.error",
-                    &TranslateArgs::new().var("resourceName", &resource_name),
-                );
-                move |_| toaster.push(ToastKind::Error, error_title.clone(), String::new())
-            })),
+            on_error: None,
         },
     );
     let label = shell.t_args(
@@ -2260,14 +2070,7 @@ pub(crate) fn BulkDeleteTaskInstancesButton(
                     open.set(false);
                 }
             })),
-            on_error: Some(EventHandler::new({
-                let error_title = shell.t_args(
-                    "common",
-                    "toaster.bulkDelete.error",
-                    &TranslateArgs::new().var("resourceName", &resource_name),
-                );
-                move |_| toaster.push(ToastKind::Error, error_title.clone(), String::new())
-            })),
+            on_error: None,
         },
     );
     let label = shell.t_args(

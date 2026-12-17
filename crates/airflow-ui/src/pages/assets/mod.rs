@@ -35,9 +35,7 @@ use airflow_ui_kit::{
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
-pub(crate) use modal::{
-    AssetsToasterProvider, CreateAssetEventButton, CreateAssetEventModal, push_toast,
-};
+pub(crate) use modal::{CreateAssetEventButton, CreateAssetEventModal};
 use query::{AssetsUrlState, current_query, page_url, push_url, replace_url};
 
 use crate::Route;
@@ -259,7 +257,6 @@ pub(crate) fn AssetsPage() -> Element {
         Title { "{title}" }
         style { dangerous_inner_html: ASSETS_CSS }
         div { class: "assets-page", style: "display:contents",
-            AssetsToasterProvider {
                 DataTable {
                 columns,
                 rows,
@@ -314,7 +311,6 @@ pub(crate) fn AssetsPage() -> Element {
                 },
                 }
             }
-        }
     }
 }
 

@@ -13,10 +13,9 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, use_mutation};
 use crate::data::operations::VARIABLE_LIST;
 use crate::data::server_fns::{self, VariableBody, VariableUpdate};
-use crate::shell::use_shell;
+use crate::shell::{use_shell, use_toaster};
 
 use super::icons::{fi_edit, fi_save, md_add};
-use super::toast::use_toaster_or_default;
 
 /// `VariableBody` of the form, before the empty-string to `undefined` conversion.
 #[derive(Clone, Debug, PartialEq)]
@@ -105,7 +104,7 @@ pub(crate) fn AddVariableButton(disabled: bool) -> Element {
 #[component]
 fn VariableForm(initial: Option<VariableResponse>, on_done: EventHandler<()>) -> Element {
     let shell = use_shell();
-    let toaster = use_toaster_or_default();
+    let toaster = use_toaster();
     let initial_body = match &initial {
         Some(variable) => FormBody {
             key: variable.key.clone(),
