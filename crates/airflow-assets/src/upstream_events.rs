@@ -4,12 +4,14 @@
 //! order by event id, the 404), `core_api/services/public/assets.py:31-71` (the readable-Dag
 //! narrowing and the triggering flag) and `core_api/datamodels/assets.py:181-230` (field order).
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, TimeZone, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
-use crate::port::isoformat_z_opt;
+use crate::port::{is_readable, isoformat_z_opt};
 
 /// The event columns the serializer reads, shared by the per-run and the filtered list routes.
 const EVENT_COLUMNS: &str = r#"e.id, e.asset_id, a.uri, a.name, a."group", e.extra,
@@ -114,10 +116,12 @@ async fn triggering_events(
     Ok(map)
 }
 
+/// `readable_dags` is `None` for the global `DAGs` read; see [`asset_events`].
 pub async fn upstream_events(
     pool: &PgPool,
     dag_id: &str,
     run_id: &str,
+    readable_dags: Option<&HashSet<String>>,
 ) -> Result<Option<Collection>, sqlx::Error> {
     let run_pk: Option<i32> =
         sqlx::query_scalar("select id from dag_run where dag_id = $1 and run_id = $2")
@@ -128,33 +132,46 @@ pub async fn upstream_events(
     let Some(run_pk) = run_pk else {
         return Ok(None);
     };
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let mut query = QueryBuilder::new(format!(
         "select {EVENT_COLUMNS} from asset_event e \
          join dagrun_asset_event d on d.event_id = e.id \
          join asset a on a.id = e.asset_id \
-         where d.dag_run_id = $1 order by e.id"
-    )))
-    .bind(run_pk)
-    .fetch_all(pool)
-    .await?;
-    let asset_events = finish(pool, &rows).await?;
+         where d.dag_run_id = "
+    ));
+    query.push_bind(run_pk);
+    push_readable(&mut query, readable_dags);
+    query.push(" order by e.id");
+    let rows = query.build().fetch_all(pool).await?;
+    let asset_events = finish(pool, &rows, readable_dags).await?;
     Ok(Some(Collection {
         total_entries: asset_events.len() as i64,
         asset_events,
     }))
 }
 
-/// Serialize event rows: their created runs (ordered by PK) and the triggering flag.
+/// `PermittedAssetEventFilter` (`core_api/security.py:341-355`): events of the readable Dags, plus
+/// the ones without a source Dag (created through the API or by a watcher).
+fn push_readable(qb: &mut QueryBuilder<Postgres>, readable_dags: Option<&HashSet<String>>) {
+    if let Some(ids) = readable_dags {
+        qb.push(" and (e.source_dag_id is null or e.source_dag_id = any(")
+            .push_bind(ids.iter().cloned().collect::<Vec<_>>())
+            .push("))");
+    }
+}
+
+/// Serialize event rows: their created runs (ordered by PK, readable Dags only) and the triggering
+/// flag.
 async fn finish(
     pool: &PgPool,
     rows: &[sqlx::postgres::PgRow],
+    readable_dags: Option<&HashSet<String>>,
 ) -> Result<Vec<AssetEvent>, sqlx::Error> {
     let mut created_pks: Vec<i32> = Vec::new();
     let mut created_by_event: std::collections::HashMap<i32, Vec<sqlx::postgres::PgRow>> =
         std::collections::HashMap::new();
     for event in rows {
         let event_id: i32 = event.try_get("id")?;
-        let runs = sqlx::query(
+        let created = sqlx::query(
             r#"
             select dr.id, dr.dag_id, dr.run_id, dr.logical_date, dr.start_date, dr.end_date,
                    dr.state, dr.data_interval_start, dr.data_interval_end, dr.partition_key
@@ -167,8 +184,12 @@ async fn finish(
         .bind(event_id)
         .fetch_all(pool)
         .await?;
-        for run in &runs {
-            created_pks.push(run.try_get("id")?);
+        let mut runs = Vec::with_capacity(created.len());
+        for run in created {
+            if is_readable(readable_dags, run.try_get("dag_id")?) {
+                created_pks.push(run.try_get("id")?);
+                runs.push(run);
+            }
         }
         created_by_event.insert(event_id, runs);
     }
@@ -655,17 +676,25 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, params: &Params) {
     }
 }
 
-pub async fn asset_events(pool: &PgPool, params: &Params) -> Result<Collection, sqlx::Error> {
+/// The filtered event list. `readable_dags` narrows the rows, the total and the created runs;
+/// `None` is the global `DAGs` read.
+pub async fn asset_events(
+    pool: &PgPool,
+    params: &Params,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<Collection, sqlx::Error> {
     let mut count = QueryBuilder::new(
         "select count(*) from asset_event e join asset a on a.id = e.asset_id where true",
     );
     push_filters(&mut count, params);
+    push_readable(&mut count, readable_dags);
     let total_entries: i64 = count.build_query_scalar().fetch_one(pool).await?;
 
     let mut list = QueryBuilder::new(format!(
         "select {EVENT_COLUMNS} from asset_event e join asset a on a.id = e.asset_id where true"
     ));
     push_filters(&mut list, params);
+    push_readable(&mut list, readable_dags);
     list.push(" order by ")
         .push(order_clause(&params.order))
         .push(" limit ")
@@ -673,7 +702,7 @@ pub async fn asset_events(pool: &PgPool, params: &Params) -> Result<Collection, 
         .push(" offset ")
         .push_bind(params.offset);
     let rows = list.build().fetch_all(pool).await?;
-    let asset_events = finish(pool, &rows).await?;
+    let asset_events = finish(pool, &rows, readable_dags).await?;
     Ok(Collection {
         total_entries,
         asset_events,

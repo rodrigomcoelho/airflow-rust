@@ -11,6 +11,8 @@
 //! `airflow-assets` owns the SQL and the wire types; this module maps query errors and converts
 //! the serialized collection into the DTO both UI builds share.
 
+use std::collections::HashSet;
+
 use airflow_assets::{CreateEventError, QueryError};
 use airflow_ui_api::dto::assets::{
     AssetCollection, AssetEventResponse, AssetResponse, CreateAssetEventBody,
@@ -21,9 +23,14 @@ use serde::de::DeserializeOwned;
 use crate::error::ApiError;
 
 /// `GET /api/v2/assets/{asset_id}` (`routes/public/assets.py:610-616`).
-pub async fn asset(asset_id: i32) -> Result<AssetResponse, ApiError> {
+///
+/// `readable_dags` narrows the nested Dag and task references.
+pub async fn asset(
+    asset_id: i32,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<AssetResponse, ApiError> {
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
-    let found = airflow_assets::asset(pool, asset_id)
+    let found = airflow_assets::asset(pool, asset_id, readable_dags)
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))?;
     match found {
@@ -37,15 +44,24 @@ pub async fn asset(asset_id: i32) -> Result<AssetResponse, ApiError> {
 
 /// `GET /api/v2/assets/events?asset_id=…` (`routes/public/assets.py:294-388`): the asset detail's
 /// events tab reuses the Dag panel's read, which already ports this route's filters.
-pub async fn asset_events(query: &str) -> Result<String, ApiError> {
-    super::detail::dag_asset_events(query).await
+pub async fn asset_events(
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<String, ApiError> {
+    super::detail::dag_asset_events(query, readable_dags).await
 }
 
 /// `GET /ui/assets` with the reference filters and ordering.
-pub async fn assets(query: &str) -> Result<AssetCollection, ApiError> {
-    let params = airflow_assets::parse_ui_asset_params(query).map_err(query_error)?;
+///
+/// `readable_dags` narrows the `dag_ids` filter and the nested Dag and task references.
+pub async fn assets(
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<AssetCollection, ApiError> {
+    let mut params = airflow_assets::parse_ui_asset_params(query).map_err(query_error)?;
+    params.keep_readable_dag_ids(readable_dags);
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
-    let collection = airflow_assets::assets(pool, &params)
+    let collection = airflow_assets::assets(pool, &params, readable_dags)
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))?;
     convert(collection)
@@ -100,11 +116,23 @@ pub async fn create_asset_event(
 }
 
 /// The Dag a materialization request triggers (`routes/public/assets.py:451-470`): exactly one
-/// producer, otherwise 404/409.
-pub async fn materializing_dag(asset_id: i32) -> Result<String, ApiError> {
+/// producer, otherwise 404/409. A producer the caller cannot read answers a plain 403: the
+/// reference names the Dag there.
+pub async fn materializing_dag(
+    asset_id: i32,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<String, ApiError> {
     let dag_ids = airflow_dags::dags_write::materializing_dags(asset_id)
         .await
         .map_err(write_error)?;
+    if let Some(readable) = readable_dags
+        && !dag_ids.iter().all(|dag_id| readable.contains(dag_id))
+    {
+        return Err(ApiError::Response {
+            status: 403,
+            message: "Forbidden".to_string(),
+        });
+    }
     match dag_ids.as_slice() {
         [] => Err(ApiError::Response {
             status: 404,
@@ -203,7 +231,12 @@ fn db_unavailable() -> ApiError {
 }
 
 /// `GET /assets/{asset_id}/state-store`: the tab's page of entries.
-pub async fn asset_state_store(query: &str) -> Result<String, ApiError> {
+///
+/// The writer is dropped when its Dag is not in `readable_dags`; the reference returns it.
+pub async fn asset_state_store(
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<String, ApiError> {
     use airflow_assets::state_store;
 
     let asset_id = state_store_asset_id(query)?;
@@ -218,10 +251,20 @@ pub async fn asset_state_store(query: &str) -> Result<String, ApiError> {
             message: format!("Asset with id {asset_id} not found"),
         });
     }
-    state_store::list(pool, asset_id, limit, offset)
+    let mut collection = state_store::list(pool, asset_id, limit, offset)
         .await
-        .map(|collection| collection.to_json())
-        .map_err(|error| ApiError::Internal(error.to_string()))
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    if let Some(readable) = readable_dags {
+        for entry in &mut collection.asset_state_store {
+            entry.last_updated_by.take_if(|writer| {
+                writer
+                    .dag_id
+                    .as_ref()
+                    .is_some_and(|dag_id| !readable.contains(dag_id))
+            });
+        }
+    }
+    Ok(collection.to_json())
 }
 
 /// `PUT /assets/{asset_id}/state-store/{key}`: create or overwrite one entry.

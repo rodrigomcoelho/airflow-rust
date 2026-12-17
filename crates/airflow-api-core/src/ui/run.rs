@@ -11,7 +11,7 @@
 //! The run record itself reuses `airflow-dags`, which owns the SQL and the REST shape; this
 //! module only adds the two UI-only reads the run page mounts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 
@@ -75,9 +75,13 @@ pub async fn dag_run_stats(dag_id: &str, run_id: &str) -> Result<Option<String>,
 }
 
 /// `GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/upstreamAssetEvents`.
-pub async fn upstream_asset_events(dag_id: &str, run_id: &str) -> Result<Option<String>, ApiError> {
+pub async fn upstream_asset_events(
+    dag_id: &str,
+    run_id: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<Option<String>, ApiError> {
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
-    airflow_assets::upstream_events::upstream_events(pool, dag_id, run_id)
+    airflow_assets::upstream_events::upstream_events(pool, dag_id, run_id, readable_dags)
         .await
         .map(|collection| collection.map(|events| events.to_json()))
         .map_err(|error| ApiError::Internal(error.to_string()))

@@ -478,11 +478,14 @@ fn isoformat(value: DateTime<Utc>) -> String {
 }
 
 /// `/api/v2/assets/events` through the native asset-event implementation.
-pub async fn asset_events(query: &str) -> Result<AssetEventCollection, ApiError> {
+pub async fn asset_events(
+    query: &str,
+    readable: Option<&HashSet<String>>,
+) -> Result<AssetEventCollection, ApiError> {
     let params = airflow_assets::upstream_events::parse(query)
         .map_err(|error| ApiError::BadRequest(error.body))?;
     let pool = pool().await?;
-    let collection = airflow_assets::upstream_events::asset_events(pool, &params)
+    let collection = airflow_assets::upstream_events::asset_events(pool, &params, readable)
         .await
         .map_err(|err| ApiError::Internal(err.to_string()))?;
     serde_json::from_value(
