@@ -39,6 +39,31 @@ impl Direction {
             Self::Down => "DOWN",
         }
     }
+
+    /// Reads the stored layout direction: `direction-<graphId>` over `default_graph_direction`,
+    /// then `RIGHT` (`DirectionDropdown.tsx`, `useDefaultGraphDirection`).
+    pub fn stored(storage: &impl airflow_ui_api::LocalStorage, graph_id: &str) -> Self {
+        airflow_ui_api::storage::read_key(
+            storage,
+            &airflow_ui_api::storage::direction_key(graph_id),
+        )
+        .or_else(|| {
+            airflow_ui_api::storage::read(
+                storage,
+                airflow_ui_api::StorageKey::DefaultGraphDirection,
+            )
+        })
+        .unwrap_or_default()
+    }
+
+    /// Persists one graph's direction with the `useLocalStorage` JSON encoding.
+    pub fn persist(self, storage: &mut impl airflow_ui_api::LocalStorage, graph_id: &str) {
+        let _ = airflow_ui_api::storage::write_key(
+            storage,
+            &airflow_ui_api::storage::direction_key(graph_id),
+            &self,
+        );
+    }
 }
 
 /// Layout inputs that affect the result and therefore the cache key.
@@ -229,5 +254,31 @@ impl GraphLayout {
             *counts.entry(node.depth).or_insert(0) += 1;
         }
         counts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Direction;
+    use airflow_ui_api::{LocalStorage, MemoryStorage};
+
+    #[test]
+    fn direction_reads_the_per_graph_key_then_the_global_default() {
+        let mut storage = MemoryStorage::new();
+        assert_eq!(Direction::stored(&storage, "920001"), Direction::Right);
+        storage.insert("default_graph_direction", "\"DOWN\"");
+        assert_eq!(Direction::stored(&storage, "920001"), Direction::Down);
+        storage.insert("direction-920001", "\"LEFT\"");
+        assert_eq!(Direction::stored(&storage, "920001"), Direction::Left);
+        storage.insert("direction-920001", "not json");
+        assert_eq!(Direction::stored(&storage, "920001"), Direction::Down);
+    }
+
+    #[test]
+    fn direction_persists_json_to_the_per_graph_key() {
+        let mut storage = MemoryStorage::new();
+        Direction::Up.persist(&mut storage, "920001");
+        assert_eq!(storage.get("direction-920001").as_deref(), Some("\"UP\""));
+        assert_eq!(storage.get("default_graph_direction"), None);
     }
 }

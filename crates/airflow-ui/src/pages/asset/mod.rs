@@ -14,9 +14,8 @@
 //! `airflow-api-core` (ADR-118). The mutation dialogs and the state store writes live in
 //! `state_store_modal`.
 //!
-//! Stand-ins: the user's stored graph direction is not ported (the direction starts at `Right`);
-//! the graph downloads as SVG instead of PNG (ADR-111); the state store value editor is a textarea
-//! instead of Monaco.
+//! Stand-ins: the graph downloads as SVG instead of PNG (ADR-111); the state store value editor is
+//! a textarea instead of Monaco.
 
 pub(crate) mod events;
 mod graph;
