@@ -354,9 +354,11 @@ step "api/permissions" permissions_ab
 step "api/warnings" warnings_ab
 step "api/favorites" favorites_ab
 step "api/ui" ui_ab
+step "api/dag-details" bash harness/api/dag-details.sh
 step "api/session" session_ab
 step "api/users" users_ab
 step "api/auth" auth_ab
+step "api/token" bash harness/api/token.sh
 step "api/writes" writes_ab
 step "api/task-instance-dry-run" task_instance_dry_run_ab
 step "api/dag-run-wait" dag_run_wait_ab

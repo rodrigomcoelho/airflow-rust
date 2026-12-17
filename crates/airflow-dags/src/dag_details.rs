@@ -8,7 +8,7 @@
 //! `is_favorite`, `active_runs_count`, `latest_dag_version` and `concurrency`, which are queries
 //! or a computed property (`max_active_tasks`).
 
-use chrono::{TimeZone, Utc};
+use chrono::DateTime;
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Row};
 
@@ -17,27 +17,79 @@ use crate::dag_versions::DagVersion;
 
 /// Serialized Dags store datetimes as epoch seconds and `timedelta` as seconds.
 pub(crate) fn epoch_to_iso(value: &Value) -> Option<String> {
-    let seconds = value.as_f64()?;
-    let dt = Utc.timestamp_opt(seconds as i64, 0).single()?;
+    let dt = DateTime::from_timestamp_micros(micros(value.as_f64()?))?;
     crate::dag_list::isoformat_z(Some(dt))
 }
 
-/// `timedelta` renders as an ISO 8601 duration, e.g. 3600 -> "PT1H".
+fn micros(seconds: f64) -> i64 {
+    (seconds * 1e6).round() as i64
+}
+
+/// Pydantic's ISO 8601 duration: years of 365 days, then days, e.g. 90000.5 -> "P1DT1H0.5S".
 fn duration_to_iso(seconds: f64) -> String {
-    let total = seconds as i64;
-    let (hours, rest) = (total / 3600, total % 3600);
-    let (minutes, secs) = (rest / 60, rest % 60);
-    let mut out = String::from("PT");
-    if hours > 0 {
-        out.push_str(&format!("{hours}H"));
+    let total = micros(seconds);
+    let (secs, fraction) = (
+        total.unsigned_abs() / 1_000_000,
+        total.unsigned_abs() % 1_000_000,
+    );
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    let part = |amount: u64, unit: &str| match amount {
+        0 => String::new(),
+        _ => format!("{amount}{unit}"),
+    };
+    let date = part(days / 365, "Y") + &part(days % 365, "D");
+    let mut time = part(rest / 3600, "H") + &part(rest % 3600 / 60, "M");
+    if fraction > 0 {
+        let fraction = format!("{fraction:06}");
+        time += &format!("{}.{}S", rest % 60, fraction.trim_end_matches('0'));
+    } else {
+        time += &part(rest % 60, "S");
     }
-    if minutes > 0 {
-        out.push_str(&format!("{minutes}M"));
+    if date.is_empty() && time.is_empty() {
+        time = "0S".into();
     }
-    if secs > 0 || out == "PT" {
-        out.push_str(&format!("{secs}S"));
+    let sign = if total < 0 { "-" } else { "" };
+    let separator = if time.is_empty() { "" } else { "T" };
+    format!("{sign}P{date}{separator}{time}")
+}
+
+/// `BaseSerialization.deserialize` followed by the JSON the API gives each value.
+/// shortcut: a type the reference cannot render (asset, timezone, relativedelta: it answers 500)
+/// keeps its stored form; match the 500 if a client ever depends on it.
+fn decode(value: &Value) -> Value {
+    if let Value::Array(items) = value {
+        return items.iter().map(decode).collect();
     }
-    out
+    let (Some(kind), Some(var)) = (
+        value.get("__type").and_then(Value::as_str),
+        value.get("__var"),
+    ) else {
+        return value.clone();
+    };
+    let decoded = match (kind, var) {
+        ("dict", Value::Object(map)) => Some(
+            map.iter()
+                .map(|(key, value)| (key.clone(), decode(value)))
+                .collect(),
+        ),
+        ("set" | "tuple", Value::Array(_)) => Some(decode(var)),
+        ("datetime", _) => epoch_to_iso(var).map(Value::String),
+        ("timedelta", _) => var.as_f64().map(|seconds| json!(duration_to_iso(seconds))),
+        _ => None,
+    };
+    decoded.unwrap_or_else(|| value.clone())
+}
+
+/// `DAGDetailsResponse.get_default_args`: a Kubernetes pod override is named, not rendered.
+/// shortcut: only a `V1Pod` is named; extend if another object is ever used as a pod override.
+fn default_args(serialized: &Value) -> Value {
+    let mut args = decode(serialized);
+    if let Some(pod) = args.pointer_mut("/executor_config/pod_override")
+        && pod.get("__type").and_then(Value::as_str) == Some("k8s.V1Pod")
+    {
+        *pod = json!("kubernetes.client.models.v1_pod.V1Pod");
+    }
+    args
 }
 
 /// `inspect.cleandoc`, applied by the Dag's `doc_md` property: expand tabs, drop the common
@@ -230,8 +282,7 @@ pub async fn details(
         "default_args".into(),
         dag_json
             .get("default_args")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
+            .map_or_else(|| json!({}), default_args),
     );
     fields.insert("rerun_with_latest_version".into(), Value::Null);
     fields.insert(
@@ -300,6 +351,33 @@ mod tests {
         assert_eq!(duration_to_iso(3600.0), "PT1H");
         assert_eq!(duration_to_iso(90.0), "PT1M30S");
         assert_eq!(duration_to_iso(0.0), "PT0S");
+        assert_eq!(duration_to_iso(86400.0), "P1D");
+        assert_eq!(duration_to_iso(63072001.25), "P2YT1.25S");
+        assert_eq!(duration_to_iso(-90000.25), "-P1DT1H0.25S");
+        assert_eq!(duration_to_iso(0.000001), "PT0.000001S");
+    }
+
+    #[test]
+    fn default_args_are_decoded() {
+        let stored = json!({"__type": "dict", "__var": {
+            "owner": "a",
+            "pair": {"__type": "tuple", "__var": [1, {"__type": "timedelta", "__var": 300.0}]},
+            "start_date": {"__type": "datetime", "__var": 1767323045.678},
+            "executor_config": {"__type": "dict", "__var": {
+                "pod_override": {"__type": "k8s.V1Pod", "__var": {"metadata": {}}}
+            }},
+            "tz": {"__type": "timezone", "__var": "UTC"},
+        }});
+        assert_eq!(
+            default_args(&stored),
+            json!({
+                "owner": "a",
+                "pair": [1, "PT5M"],
+                "start_date": "2026-01-02T03:04:05.678000Z",
+                "executor_config": {"pod_override": "kubernetes.client.models.v1_pod.V1Pod"},
+                "tz": {"__type": "timezone", "__var": "UTC"},
+            })
+        );
     }
 
     #[test]

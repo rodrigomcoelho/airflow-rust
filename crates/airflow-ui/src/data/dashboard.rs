@@ -174,8 +174,9 @@ pub async fn asset_events(query: Option<String>) -> Result<AssetEventCollection,
 pub async fn hitl_pending() -> Result<HitlPending, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        auth::require("can_read", "HITL Detail").await?;
-        let permissions = auth::permissions().await?;
+        let permissions =
+            auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::HitlDetail])
+                .await?;
         let readable = permissions.readable_dags();
         airflow_api_core::ui::dashboard::pending_hitl_count(readable.as_ref())
             .await

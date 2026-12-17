@@ -3,10 +3,80 @@
 //! Sources: `fab_auth_manager.py:456-514` (`is_authorized_dag`), `:786-805`
 //! (`_is_authorized`), `:832-848` (list DAGs), `:851-875` (method/action and access-entity
 //! resources), `airflow/security/permissions.py:34-70` (resource names).
+//!
+//! A `SimpleAuthManager` role becomes the same kind of set ([`Permissions::for_claims`]), so every
+//! check below serves both managers.
 
 use std::collections::HashSet;
 
+use airflow_auth::Claims;
+use airflow_auth::simple::{self, User};
 use sqlx::Row;
+
+const WRITES: [&str; 3] = ["can_create", "can_edit", "can_delete"];
+
+/// `SimpleAuthManagerRole` in `order`; the `is_authorized_*` methods compare against a minimum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Role {
+    Viewer,
+    User,
+    Op,
+    Admin,
+}
+
+impl Role {
+    /// Case-insensitive like `SimpleAuthManagerRole[role.upper()]`; an unknown role has no rights.
+    fn parse(role: &str) -> Option<Self> {
+        match role.to_ascii_lowercase().as_str() {
+            "viewer" => Some(Role::Viewer),
+            "user" => Some(Role::User),
+            "op" => Some(Role::Op),
+            "admin" => Some(Role::Admin),
+            _ => None,
+        }
+    }
+}
+
+/// The resources whose rows belong to a team, besides the Dags.
+const TEAM_OWNED: [&str; 3] = ["Connections", "Pools", "Variables"];
+
+/// `(resources, minimum role to read, minimum role to write)` of `simple_auth_manager.py:244-396`;
+/// a view has no write.
+const SIMPLE_ROLES: &[(&[&str], Role, Option<Role>)] = &[
+    (
+        &[
+            "DAGs",
+            "Audit Logs",
+            "DAG Code",
+            "DAG Dependencies",
+            "DAG Runs",
+            "DAG Versions",
+            "DAG Warnings",
+            "HITL Detail",
+            "Task Instances",
+            "Task Logs",
+            "XComs",
+        ],
+        Role::Viewer,
+        Some(Role::User),
+    ),
+    (
+        &["Asset Aliases", "Assets", "Configurations", "Pools"],
+        Role::Viewer,
+        Some(Role::Op),
+    ),
+    (&["Connections", "Variables"], Role::Op, Some(Role::Op)),
+    (
+        &["ImportError", "Jobs", "Plugins", "Providers"],
+        Role::Viewer,
+        None,
+    ),
+    (
+        &["All Audit Logs", "All Import Errors", "All Reparses"],
+        Role::Admin,
+        None,
+    ),
+];
 
 /// `DagAccessEntity` members we serve, with their FAB resource types (`_MAP_...:131-147`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +125,7 @@ pub fn action(method: &str) -> &'static str {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Permissions {
     allowed: HashSet<(String, String)>,
 }
@@ -73,6 +143,70 @@ impl<'a> FromIterator<(&'a str, &'a str)> for Permissions {
 }
 
 impl Permissions {
+    /// The permissions of a verified token's user under the configured auth manager.
+    pub async fn for_claims(claims: &Claims) -> Result<Self, String> {
+        if !simple::enabled() {
+            return match claims.sub.as_deref() {
+                Some(user_id) => Self::load(user_id).await,
+                None => Ok(Permissions::default()),
+            };
+        }
+        let Some(user) = User::from_claims(claims) else {
+            return Ok(Permissions::default());
+        };
+        let mut permissions = Self::for_role(&user.role);
+        if team_restricted(&user).await? {
+            permissions.restrict_to_dags(&team_dags(&user.teams).await?);
+            // shortcut: nothing scopes these rows to a team yet, so a team user has no native access;
+            // drop this when their reads filter by team.
+            permissions
+                .allowed
+                .retain(|(_, resource)| !TEAM_OWNED.contains(&resource.as_str()));
+        }
+        Ok(permissions)
+    }
+
+    fn for_role(role: &str) -> Self {
+        let Some(role) = Role::parse(role) else {
+            return Permissions::default();
+        };
+        let mut allowed = HashSet::new();
+        for (resources, read, write) in SIMPLE_ROLES {
+            for resource in *resources {
+                if role >= *read {
+                    allowed.insert(("can_read".to_string(), resource.to_string()));
+                }
+                if write.is_some_and(|write| role >= write) {
+                    allowed.extend(WRITES.map(|act| (act.to_string(), resource.to_string())));
+                }
+            }
+        }
+        Permissions { allowed }
+    }
+
+    /// Intersects the Dag grants with `dags`: a global grant becomes one grant per Dag of the set,
+    /// and a per-Dag grant outside it is dropped.
+    fn restrict_to_dags(&mut self, dags: &HashSet<String>) {
+        let (grants, mut allowed): (HashSet<_>, HashSet<_>) =
+            self.allowed.drain().partition(|(_, resource)| {
+                resource == "DAGs"
+                    || resource.starts_with("DAG:")
+                    || resource.starts_with("DAG Run:")
+            });
+        for (act, resource) in grants {
+            if resource == "DAGs" {
+                allowed.extend(dags.iter().map(|dag| (act.clone(), format!("DAG:{dag}"))));
+            } else if resource
+                .split_once(':')
+                .is_some_and(|(_, dag)| dags.contains(dag))
+            {
+                allowed.insert((act, resource));
+            }
+        }
+        self.allowed = allowed;
+    }
+
+    /// The FAB permissions of an account id.
     pub async fn load(user_id: &str) -> Result<Self, String> {
         // A Simple username may be a number, which must not select the FAB account with that id.
         if airflow_auth::simple::enabled() {
@@ -148,6 +282,39 @@ impl Permissions {
     }
 }
 
+/// Whether another team may own rows this user must not see. `_is_authorized` compares the teams
+/// without reading `[core] multi_team`, so rows left from a multi-team setup stay hidden.
+pub async fn team_restricted(user: &User) -> Result<bool, String> {
+    if user.is_admin() {
+        return Ok(false);
+    }
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query_scalar("select exists(select 1 from team)")
+        .fetch_one(pool)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+/// The Dags a member of `teams` may see: those of its teams and those without a team
+/// (`DagModel.get_team_name`, `models/dag.py:900`; a bundle has at most one team).
+async fn team_dags(teams: &[String]) -> Result<HashSet<String>, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let dags: Vec<String> = sqlx::query_scalar(
+        "select d.dag_id from dag d
+           left join dag_bundle_team t on t.dag_bundle_name = d.bundle_name
+          where t.team_name is null or t.team_name = any($1)",
+    )
+    .bind(teams)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(dags.into_iter().collect())
+}
+
 /// `is_authorized_dag` (`:456-514`).
 pub fn authorize_dag(
     permissions: &Permissions,
@@ -203,6 +370,68 @@ mod tests {
 
     fn perms(items: &[(&str, &str)]) -> Permissions {
         items.iter().copied().collect()
+    }
+
+    #[test]
+    fn simple_roles_grant_what_each_minimum_allows() {
+        // (resource, first role that reads, first role that writes) with 4 for "never".
+        for (resource, read, write) in [
+            ("DAGs", 0, 1),
+            ("XComs", 0, 1),
+            ("Pools", 0, 2),
+            ("Assets", 0, 2),
+            ("Connections", 2, 2),
+            ("Variables", 2, 2),
+            ("Jobs", 0, 4),
+            ("All Import Errors", 3, 4),
+            ("All Audit Logs", 3, 4),
+            ("All Reparses", 3, 4),
+            ("Unlisted", 4, 4),
+        ] {
+            for (order, role) in ["viewer", "User", "OP", "admin"].iter().enumerate() {
+                let permissions = Permissions::for_role(role);
+                assert_eq!(
+                    permissions.has("can_read", resource),
+                    order >= read,
+                    "{role} {resource}"
+                );
+                for act in WRITES {
+                    assert_eq!(
+                        permissions.has(act, resource),
+                        order >= write,
+                        "{role} {act} {resource}"
+                    );
+                }
+            }
+        }
+        assert!(Permissions::for_role("superuser").allowed.is_empty());
+    }
+
+    #[test]
+    fn a_team_restriction_intersects_the_dag_grants() {
+        let dags = HashSet::from(["ours".to_string(), "shared".to_string()]);
+        let mut user = Permissions::for_role("user");
+        user.restrict_to_dags(&dags);
+        assert_eq!(user.readable_dags(), Some(dags.clone()));
+        assert!(authorize_dag(&user, "POST", Some("ours"), Entity::Run));
+        assert!(authorize_dag(&user, "DELETE", Some("ours"), Entity::None));
+        for method in ["GET", "POST", "PUT", "DELETE"] {
+            for entity in [Entity::None, Entity::Run, Entity::Xcom] {
+                assert!(!authorize_dag(&user, method, Some("theirs"), entity));
+            }
+        }
+
+        let mut granted = perms(&[
+            ("can_read", "DAG:ours"),
+            ("can_read", "DAG:theirs"),
+            ("can_read", "DAG Run:theirs"),
+            ("can_read", "DAG Runs"),
+        ]);
+        granted.restrict_to_dags(&dags);
+        assert_eq!(
+            granted,
+            perms(&[("can_read", "DAG:ours"), ("can_read", "DAG Runs")])
+        );
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //!
 //! `GET /api/v2/dags/~/dagRuns/~/taskInstances/~/xcomEntries` is native in
 //! `airflow-api-core::ui::xcoms`; the task-instance shape of the same route stays in
-//! `ui::task_instance::xcom_entries`. Auth mirrors the REST route: a global `DAGs` read or any
-//! per-Dag read, then the query is scoped to the caller's readable Dag ids like
+//! `ui::task_instance::xcom_entries`. Auth mirrors the REST route: the `XComs` read and any Dag
+//! read, then the query is scoped to the caller's readable Dag ids like
 //! `ReadableXcomFilter`.
 
 #[cfg(feature = "server")]
@@ -19,7 +19,7 @@ pub(crate) async fn xcoms(query: Option<String>) -> Result<TaskXComCollection, S
     {
         use crate::data::{auth, server_fns};
 
-        let permissions = auth::require_dag_read().await?;
+        let permissions = auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::Xcom]).await?;
         let readable = permissions.readable_dags();
         let body =
             airflow_api_core::ui::xcoms::entries(query.as_deref().unwrap_or_default(), readable.as_ref())

@@ -100,8 +100,8 @@ fn grid_error(status: StatusCode, detail: &str) -> Response {
         .into_response()
 }
 
-/// The permission the reference UI API applies to a Dag read (`is_authorized_dag`): the FAB
-/// `DAGs` read or a `DAG:{dag_id}` grant. The raw route does not go through `FullstackContext`,
+/// The permission the reference UI API applies to this read: the task instance and run reads of the
+/// Dag. The raw route does not go through `FullstackContext`,
 /// so it verifies the same cookie/Bearer token directly.
 async fn authorize_grid_reader(headers: &HeaderMap, dag_id: &str) -> Result<(), Response> {
     use airflow_fab::authorize::{Entity, Permissions, authorize_dag};
@@ -110,17 +110,23 @@ async fn authorize_grid_reader(headers: &HeaderMap, dag_id: &str) -> Result<(), 
     let Some(token) = crate::data::auth::token_from_headers(headers) else {
         return Err(unauthorized());
     };
-    let claims = airflow_auth::verify(&token).map_err(|_| unauthorized())?;
-    if let Some(jti) = claims.jti.as_deref()
-        && airflow_db::revoked(jti).await.unwrap_or(true)
-    {
-        return Err(unauthorized());
-    }
+    let claims = crate::data::auth::verified(&token)
+        .await
+        .map_err(|(status, detail)| {
+            grid_error(
+                StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED),
+                detail,
+            )
+        })?;
     let user = claims.sub.as_deref().ok_or_else(unauthorized)?;
     let permissions = Permissions::load(user)
         .await
         .map_err(|_| grid_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))?;
-    if !authorize_dag(&permissions, "GET", Some(dag_id), Entity::None) {
+    // `requires_access_dag` for the task instances and the runs (`routes/ui/grid.py`).
+    if ![Entity::TaskInstance, Entity::Run]
+        .into_iter()
+        .all(|entity| authorize_dag(&permissions, "GET", Some(dag_id), entity))
+    {
         return Err(grid_error(StatusCode::FORBIDDEN, "Forbidden"));
     }
     Ok(())
@@ -426,9 +432,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unauthenticated_server_function_answers_401_and_clears_the_cookie() {
+    async fn an_invalid_cookie_answers_403_and_is_cleared() {
+        // Sets the secret: without one every token answers 401.
+        valid_token();
         let response = response_with_cookie("/ui/api/pools", Some("_token=not.a.jwt")).await;
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let cookies = set_cookies(&response);
         assert!(
             cookies

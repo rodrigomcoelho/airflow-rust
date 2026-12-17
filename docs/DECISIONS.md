@@ -2108,6 +2108,13 @@ referência rejeita conta como ligado. O suporte nativo depende de um auth manag
 autorização Rust é a do FAB, que na 3.4.0 não implementa `_get_teams`, e o api-server Python com
 FAB e `multi_team` falha na inicialização com `NotImplementedError`. Os compatíveis são o
 SimpleAuthManager (só desenvolvimento) e o Keycloak (`core-concepts/multi-team.rst`).
+Update (2026-12-17, `[api] base_url` com path): a UI Rust atende sob o path e esse caso sai do
+fallback. O base path é lido em runtime, não o compile-time do Dioxus: o front door tira o prefixo
+antes de rotear, reescreve os URLs `/static/rust-ui/` do `<head>` e dos `.js`, e informa o path ao
+cliente em `<meta name="airflow-base-path">`. No app, `airflow-ui::base_path` envolve o history e o
+document, as server functions usam o path no URL do servidor e os links crus passam por `with_base`.
+Com `base_url` na raiz nada disso é instalado e a resposta não muda. Isso também vale para o
+"cai no React" da ADR-116. Continuam no fallback os grants por DAG e o `core.multi_team`.
 
 ## ADR-118: Cada PR de página porta os endpoints `/ui/*` que usa para `airflow-api-core`
 

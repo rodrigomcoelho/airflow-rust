@@ -226,12 +226,13 @@ pub async fn handle_api_logout(req: Request) -> Response {
 
 /// `GET /ui/auth/me` (`routes/ui/auth.py:56-72`): the authenticated user's identity.
 pub async fn handle_me(req: Request) -> Response {
-    let Some(claims) = crate::auth::claims(crate::auth::token(&req)).await else {
-        return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
+    let claims = match crate::auth::claims(crate::auth::token(&req)).await {
+        Ok(claims) => claims,
+        Err(response) => return response,
     };
     if simple::enabled() {
         let Some(user) = User::from_claims(&claims) else {
-            return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
+            return crate::auth::invalid_token();
         };
         return match simple_auth::teams(&user).await {
             Ok(teams) => json(
@@ -247,7 +248,7 @@ pub async fn handle_me(req: Request) -> Response {
         };
     }
     let Some(sub) = claims.sub else {
-        return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
+        return crate::auth::invalid_token();
     };
     match airflow_fab::username(&sub).await {
         Ok(Some(username)) => json(
@@ -258,28 +259,29 @@ pub async fn handle_me(req: Request) -> Response {
                 serde_json::to_string(&username).unwrap_or_default()
             ),
         ),
-        Ok(None) => json(StatusCode::UNAUTHORIZED, detail("Unauthorized")),
+        Ok(None) => crate::auth::invalid_token(),
         Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
     }
 }
 
 /// `POST /ui/auth/token` (`routes/ui/auth.py:75-101`): mint an API/CLI token for the caller.
 pub async fn handle_ui_token(req: Request) -> Response {
-    let Some(claims) = crate::auth::claims(crate::auth::token(&req)).await else {
-        return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
+    let claims = match crate::auth::claims(crate::auth::token(&req)).await {
+        Ok(claims) => claims,
+        Err(response) => return response,
     };
     let Some(sub) = claims.sub.clone() else {
-        return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
+        return crate::auth::invalid_token();
     };
     let simple_user = User::from_claims(&claims).filter(|_| simple::enabled());
     if simple::enabled() {
         if simple_user.is_none() {
-            return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
+            return crate::auth::invalid_token();
         }
     } else {
         match airflow_fab::username(&sub).await {
             Ok(Some(_)) => {}
-            Ok(None) => return json(StatusCode::UNAUTHORIZED, detail("Unauthorized")),
+            Ok(None) => return crate::auth::invalid_token(),
             Err(err) => return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         }
     }

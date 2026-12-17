@@ -98,7 +98,12 @@ pub async fn structure_data(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag(
+            "GET",
+            &dag_id,
+            &[auth::Entity::None, auth::Entity::TaskInstance],
+        )
+        .await?;
         let parsed = airflow_api_core::ui::structure::StructureQuery::parse(&query)
             .map_err(server_fns::api_error)?;
         let body = airflow_api_core::ui::structure::structure_data_native(&dag_id, &parsed)

@@ -20,6 +20,7 @@ use dioxus::prelude::ServerFnError;
 use dioxus::server::axum::http::{HeaderMap, header};
 
 use airflow_auth::Claims;
+pub use airflow_fab::authorize::Entity;
 
 /// The authenticated user resolved by [`crate::data::middleware::refresh_jwt`].
 #[derive(Clone, Debug)]
@@ -38,16 +39,17 @@ fn unauthenticated() -> ServerFnError {
     server_error(401, "Not authenticated")
 }
 
-/// `auth.rs::token`: `Authorization: Bearer` first, then the `_token` cookie.
-pub fn token_from_headers(headers: &HeaderMap) -> Option<String> {
-    if let Some(token) = headers
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-    {
-        return Some(token.to_string());
-    }
-    cookie_token(headers)
+        .and_then(airflow_auth::bearer)
+        .map(str::to_string)
+}
+
+/// `auth.rs::token`: `Authorization: Bearer` first, then the `_token` cookie.
+pub fn token_from_headers(headers: &HeaderMap) -> Option<String> {
+    bearer_token(headers).or_else(|| cookie_token(headers).filter(|token| !token.is_empty()))
 }
 
 /// The `_token` cookie alone, as the refresh middleware reads it (`refresh_token.py:70-75`).
@@ -67,29 +69,36 @@ fn request_headers() -> Result<HeaderMap, ServerFnError> {
     Ok(context.parts_mut().headers.clone())
 }
 
-async fn verify_token(token: String) -> Result<Claims, ServerFnError> {
-    let claims = airflow_auth::verify(&token).map_err(|_| unauthenticated())?;
+/// The verified, non-revoked claims of a token, or the reference's status and `detail`
+/// (`core_api/security.py:124-133`).
+pub(crate) async fn verified(token: &str) -> Result<Claims, (u16, &'static str)> {
+    let claims = airflow_auth::verify(token).map_err(|err| err.rejection())?;
     if let Some(jti) = claims.jti.as_deref() {
-        // Fail closed on a lookup failure, like the REST front door (`auth.rs:68-73`).
+        // Fail closed on a lookup failure, like the REST front door (`auth.rs::revoked`).
         if airflow_db::revoked(jti).await.unwrap_or(true) {
-            return Err(unauthenticated());
+            return Err((403, "Invalid JWT token"));
         }
     }
     Ok(claims)
 }
 
-/// The verified, non-revoked claims of the request. The middleware extension wins; without it
-/// (a direct test or a mount that skipped the layer) the same verification runs here.
+/// The verified, non-revoked claims of the request. A Bearer token wins over the cookie the
+/// middleware verified (`core_api/security.py:156-170`); without the middleware (a direct test or
+/// a mount that skipped the layer) the cookie is verified here.
 pub async fn claims() -> Result<Claims, ServerFnError> {
     let Some(context) = FullstackContext::current() else {
         return Err(unauthenticated());
     };
-    if let Some(user) = context.extension::<CurrentUser>() {
+    let headers = context.parts_mut().headers.clone();
+    if bearer_token(&headers).is_none()
+        && let Some(user) = context.extension::<CurrentUser>()
+    {
         return Ok(user.0);
     }
-    let headers = context.parts_mut().headers.clone();
     let token = token_from_headers(&headers).ok_or_else(unauthenticated)?;
-    verify_token(token).await
+    verified(&token)
+        .await
+        .map_err(|(code, message)| server_error(code, message))
 }
 
 /// `requires_authenticated()`: a valid principal is enough (`routes/ui/config.py:44-49`).
@@ -145,6 +154,20 @@ pub async fn require_dag_access(
     } else {
         Err(server_error(403, "Forbidden"))
     }
+}
+
+/// [`require_dag_access`] for a function about one Dag. The core reads take `~` as every Dag, so it
+/// passes with the global read only.
+pub async fn require_one_dag(
+    method: &str,
+    dag_id: &str,
+    entities: &[Entity],
+) -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
+    let permissions = require_dag_access(method, Some(dag_id), entities).await?;
+    if dag_id == "~" && permissions.readable_dags().is_some() {
+        return Err(server_error(403, "Forbidden"));
+    }
+    Ok(permissions)
 }
 
 /// The pure part of [`require_dag_access`]; an empty `entities` authorizes the Dag itself.

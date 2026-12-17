@@ -293,16 +293,10 @@ fn HeaderActions(
     );
 
     let parse = use_mutation(
-        {
-            let dag_id = dag_id.clone();
-            move |file_token: String| {
-                let dag_id = dag_id.clone();
-                async move {
-                    fns::parse_dag(dag_id, file_token)
-                        .await
-                        .map_err(QueryError::from_server_fn)
-                }
-            }
+        |file_token: String| async move {
+            fns::parse_dag(file_token)
+                .await
+                .map_err(QueryError::from_server_fn)
         },
         MutationOptions {
             invalidate: HEADER_INVALIDATE.to_vec(),

@@ -238,7 +238,9 @@ pub async fn dag_details(dag_id: String) -> Result<DagDetails, ServerFnError> {
     {
         use crate::data::{auth, server_fns};
 
-        let claims = auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[]).await?;
+
+        let claims = auth::claims().await?;
         let body = airflow_api_core::ui::detail::dag_details(&dag_id, claims.sub.as_deref())
             .await
             .map_err(server_fns::api_error)?
@@ -260,10 +262,23 @@ pub async fn dags(query: Option<String>) -> Result<UiDagCollection, ServerFnErro
     {
         use crate::data::{auth, server_fns};
 
-        let claims = auth::require("can_read", "DAGs").await?;
+        let readable = auth::require_dag_access(
+            "GET",
+            None,
+            &[
+                airflow_fab::authorize::Entity::None,
+                airflow_fab::authorize::Entity::Run,
+                airflow_fab::authorize::Entity::HitlDetail,
+                airflow_fab::authorize::Entity::TaskInstance,
+            ],
+        )
+        .await?
+        .readable_dags();
+        let claims = auth::claims().await?;
         let body = airflow_api_core::ui::detail::dags(
             query.as_deref().unwrap_or_default(),
             claims.sub.as_deref(),
+            readable.as_ref(),
         )
         .await
         .map_err(server_fns::api_error)?;
@@ -285,7 +300,7 @@ pub async fn dag_runs(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Run]).await?;
         let body =
             airflow_api_core::ui::detail::dag_runs(&dag_id, query.as_deref().unwrap_or_default())
                 .await
@@ -305,7 +320,7 @@ pub async fn dag_run(dag_id: String, run_id: String) -> Result<DagRunSummary, Se
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Run]).await?;
         let body = airflow_api_core::ui::detail::dag_run(&dag_id, &run_id)
             .await
             .map_err(server_fns::api_error)?
@@ -332,7 +347,7 @@ pub async fn task(dag_id: String, task_id: String) -> Result<TaskSummary, Server
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Task]).await?;
         let body = airflow_api_core::ui::detail::task(&dag_id, &task_id)
             .await
             .map_err(server_fns::api_error)?
@@ -372,7 +387,7 @@ pub async fn mapped_instances(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
         let body =
             airflow_api_core::ui::task_pages::mapped_instances(&dag_id, &run_id, &task_id, &query)
                 .await
@@ -398,7 +413,7 @@ pub async fn task_instance(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
         let body = airflow_api_core::ui::detail::task_instance_record(
             &dag_id,
             &run_id,
@@ -432,7 +447,7 @@ pub async fn patch_dag(dag_id: String, body: Value) -> Result<DagDetails, Server
         use crate::data::{auth, server_fns};
 
         auth::require_same_origin()?;
-        auth::require("can_edit", "DAGs").await?;
+        auth::require_dag_access("PUT", Some(&dag_id), &[]).await?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| auth::server_error(400, "Invalid request body"))?;
         let response = airflow_api_core::ui::detail::patch_dag(&dag_id, &bytes, None)
@@ -455,12 +470,16 @@ pub async fn trigger_dag(dag_id: String, body: Value) -> Result<DagRunSummary, S
         use crate::data::{auth, server_fns};
 
         auth::require_same_origin()?;
-        let claims = auth::require("can_create", "DAGs").await?;
+        // Creating a run needs the Dag edit grant too, so `drain_dag` asks for nothing more.
+        auth::require_dag_access(
+            "POST",
+            Some(&dag_id),
+            &[airflow_fab::authorize::Entity::Run],
+        )
+        .await?;
+        let claims = auth::claims().await?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| auth::server_error(400, "Invalid request body"))?;
-        if airflow_dags::dags_write::requests_drain(&bytes) {
-            auth::require("can_edit", "DAGs").await?;
-        }
         let response =
             airflow_api_core::ui::detail::trigger_dag(&dag_id, &bytes, claims.sub.as_deref())
                 .await
@@ -484,7 +503,12 @@ pub async fn grid_summaries(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag(
+            "GET",
+            &dag_id,
+            &[auth::Entity::TaskInstance, auth::Entity::Run],
+        )
+        .await?;
         let run_ids: Vec<String> = run_ids
             .split('\n')
             .filter(|run_id| !run_id.is_empty())

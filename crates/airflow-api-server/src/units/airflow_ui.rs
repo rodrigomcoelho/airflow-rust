@@ -205,8 +205,7 @@ pub(crate) fn api_path(path: &str) -> bool {
 /// the React dist or proxy.
 pub async fn ui_or_proxy(original: Original, req: Request) -> Response {
     let mode = mode();
-    let supported =
-        mode.is_rust() && environment_supported(&root_path(), airflow_config::multi_team());
+    let supported = mode.is_rust() && environment_supported(airflow_config::multi_team());
     let user = if mode.is_rust() {
         auth::user_id(&req)
     } else {
@@ -245,7 +244,7 @@ async fn ui_or_proxy_with(inputs: UiInputs<'_>, original: Original, req: Request
             return redirect_to_login(&req);
         }
         return match inputs.router {
-            Some(router) => render(router, req).await,
+            Some(router) => under_base_path(render(router, req).await, &root_path()).await,
             None => not_found(),
         };
     }
@@ -257,7 +256,7 @@ async fn ui_or_proxy_with(inputs: UiInputs<'_>, original: Original, req: Request
 
 /// Redirects a page request without a logged-in user the way the React interceptor does: the next
 /// hop is the API login route with `next=<path-and-query>`, which answers 307 to the FAB login page
-/// (`routes/public/auth.py:41-62`).
+/// (`routes/public/auth.py:41-62`). The front door stripped the base path, so `next` gets it back.
 fn redirect_to_login(req: &Request) -> Response {
     let next = req
         .uri()
@@ -267,7 +266,7 @@ fn redirect_to_login(req: &Request) -> Response {
         StatusCode::TEMPORARY_REDIRECT,
         [(
             header::LOCATION,
-            ::airflow_ui::data::login_redirect_url(next),
+            ::airflow_ui::data::login_redirect_url(&::airflow_ui::base_path::with_base(next)),
         )],
     )
         .into_response()
@@ -332,6 +331,7 @@ fn server_router() -> &'static axum::Router {
 
 /// Build the Dioxus router at startup to surface a broken `DIOXUS_PUBLIC_PATH` immediately.
 pub fn init() {
+    ::airflow_ui::base_path::set_base_path(&root_path());
     if mode().is_rust() {
         if ::airflow_ui::server::assets_dir().is_none() {
             eprintln!(
@@ -358,18 +358,76 @@ async fn render(router: &axum::Router, req: Request) -> Response {
     })
 }
 
+/// Point a rendered page or a `dx` script at the deployment root. The build writes absolute
+/// `/static/rust-ui/` URLs because it cannot know `[api] base_url`. In a page only the
+/// `<head>` and the module script that `dx` puts in the body are rewritten; the rest of the body is
+/// user data. The root deployment is returned as it is.
+async fn under_base_path(response: Response, root: &str) -> Response {
+    let content_type = response.headers().get(header::CONTENT_TYPE);
+    let is = |kind: &str| {
+        content_type
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with(kind))
+    };
+    let html = is("text/html");
+    if root == "/" || !(html || is("text/javascript")) {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let text = match axum::body::to_bytes(body, usize::MAX).await {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) => {
+            eprintln!("airflow: the Dioxus UI failed to render: {error}");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Dioxus UI render failed").into_response();
+        }
+    };
+    parts.headers.remove(header::CONTENT_LENGTH);
+    let text = if html {
+        page_under_root(&text, root)
+    } else {
+        assets_under_root(&text, root)
+    };
+    Response::from_parts(parts, text.into())
+}
+
+/// How `dx` starts the tag that loads the client, up to its URL.
+const MODULE_SCRIPT: &str = r#"<script type="module" async src=""#;
+
+fn assets_under_root(text: &str, root: &str) -> String {
+    text.replace("\"/static/rust-ui/", &format!("\"{root}static/rust-ui/"))
+        .replace("'/static/rust-ui/", &format!("'{root}static/rust-ui/"))
+}
+
+fn page_under_root(page: &str, root: &str) -> String {
+    let Some((head, body)) = page.split_once("</head>") else {
+        return page.to_string();
+    };
+    let content = root
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;");
+    format!(
+        "{}<meta name=\"{}\" content=\"{content}\" /></head>{}",
+        assets_under_root(head, root),
+        ::airflow_ui::base_path::META_NAME,
+        body.replace(
+            &format!("{MODULE_SCRIPT}/static/rust-ui/"),
+            &format!("{MODULE_SCRIPT}{root}static/rust-ui/"),
+        ),
+    )
+}
+
 /// The capability gate from `docs/research/ui-dioxus-fullstack.md` sections 3.5 and 4.4: a
 /// deployment the Dioxus UI cannot represent correctly stays on React.
 ///
-/// - a non-root `[api] base_url` needs a runtime base path Dioxus 0.7 does not have;
 /// - `core.multi_team` needs a team-aware auth manager, and native authorization is FAB's, which
 ///   has no teams. `units::app` also keeps the data routes and server functions off in that case;
 /// - a user without the global `DAGs` read has per-Dag grants, and native lists would leak or
 ///   omit rows until the filtering is ported. This check is applied to every owned page while the
 ///   manifest is empty; the unit that owns a non-DAG page can narrow it to the DAG-scoped
 ///   families if that page's native authorization is already exact.
-fn environment_supported(base_path: &str, multi_team: bool) -> bool {
-    base_path == "/" && !multi_team
+fn environment_supported(multi_team: bool) -> bool {
+    !multi_team
 }
 
 /// The root fallback: an owned page prefix is rendered by Dioxus when the deployment and the
@@ -377,23 +435,26 @@ fn environment_supported(base_path: &str, multi_team: bool) -> bool {
 /// keeps the original answer (the React SPA or a backend proxy).
 pub async fn page_or_proxy(original: Original, req: Request) -> Response {
     let mode = mode();
-    let supported =
-        mode.is_rust() && environment_supported(&root_path(), airflow_config::multi_team());
+    let supported = mode.is_rust() && environment_supported(airflow_config::multi_team());
     let assets_dir = if mode.is_rust() && req.method() == Method::GET {
         ::airflow_ui::server::assets_dir()
     } else {
         None
     };
-    let user = if mode.is_rust() {
-        auth::user_id(&req)
+    let caller = if mode.is_rust() {
+        auth::caller(&req)
     } else {
         None
     };
+    let user = caller.as_ref().and_then(|caller| caller.sub.clone());
+    // shortcut: the server functions only know FAB permissions, so a Simple user keeps the original
+    // pages; drop this when they load the permissions from the claims too.
     let capability_allowed = mode.is_rust()
+        && !airflow_auth::simple::enabled()
         && req.method() == Method::GET
         && ::airflow_ui::route_ownership::owned(req.uri().path())
         && supported
-        && auth::reads_all_dags(user.clone()).await;
+        && auth::reads_all_dags(caller).await;
     let router = (mode.is_rust() && supported).then(server_router);
     page_or_proxy_with(
         PageInputs {
@@ -442,7 +503,7 @@ async fn page_or_proxy_with(inputs: PageInputs<'_>, original: Original, req: Req
                     && inputs.capability_allowed
                     && let Some(router) = inputs.router
                 {
-                    return render(router, req).await;
+                    return under_base_path(render(router, req).await, &root_path()).await;
                 }
             }
         }
@@ -476,7 +537,7 @@ pub async fn dioxus_asset_or_react(original: Original, path: String, req: Reques
         if path == "index.html" {
             return not_found();
         }
-        return static_file(&dir, &path).await;
+        return under_base_path(static_file(&dir, &path).await, &root_path()).await;
     }
     static_or_proxy(original, format!("rust-ui/{path}"), req).await
 }
@@ -576,12 +637,35 @@ mod tests {
         assert_eq!(Mode::from_config(Some("rus")), Mode::React);
     }
 
+    #[tokio::test]
+    async fn a_base_path_rewrites_the_page_head_and_the_scripts() {
+        let send = |kind: &'static str, body: &'static str, root: &'static str| async move {
+            let response = ([(header::CONTENT_TYPE, kind)], body).into_response();
+            let response = under_base_path(response, root).await;
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .expect("body");
+            String::from_utf8(bytes.to_vec()).expect("utf-8")
+        };
+        let page = r#"<head><link href="/static/rust-ui/a.js"></head><body><img src="/static/rust-ui/user.png"><script type="module" async src="/static/rust-ui/a.js"></script></body>"#;
+        let script = r#"init("/static/rust-ui/a.wasm")"#;
+
+        assert_eq!(send("text/html; charset=utf-8", page, "/").await, page);
+        assert_eq!(
+            send("text/html; charset=utf-8", page, "/airflow/").await,
+            r#"<head><link href="/airflow/static/rust-ui/a.js"><meta name="airflow-base-path" content="/airflow/" /></head><body><img src="/static/rust-ui/user.png"><script type="module" async src="/airflow/static/rust-ui/a.js"></script></body>"#
+        );
+        assert_eq!(
+            send("text/javascript; charset=utf-8", script, "/airflow/").await,
+            r#"init("/airflow/static/rust-ui/a.wasm")"#
+        );
+        assert_eq!(send("text/css", script, "/airflow/").await, script);
+    }
+
     #[test]
     fn unsupported_deployments_stay_on_react() {
-        assert!(environment_supported("/", false));
-        assert!(!environment_supported("/airflow", false));
-        assert!(!environment_supported("/", true));
-        assert!(!environment_supported("/airflow", true));
+        assert!(environment_supported(false));
+        assert!(!environment_supported(true));
     }
 
     #[tokio::test]

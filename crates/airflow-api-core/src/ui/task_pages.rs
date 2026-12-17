@@ -91,7 +91,7 @@ pub async fn task_hitl_scoped(dag_id: &str, run_id: &str, query: &str) -> Result
     let params = airflow_dags::hitl::parse_params(query)
         .map_err(|error| ApiError::BadRequest(error.body()))?;
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
-    airflow_dags::hitl::details(pool, dag_id, run_id, &params)
+    airflow_dags::hitl::details(pool, dag_id, run_id, &params, None)
         .await
         .map(|collection| collection.to_json())
         .map_err(|error| ApiError::Internal(error.to_string()))

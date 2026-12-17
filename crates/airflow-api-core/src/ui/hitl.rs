@@ -38,9 +38,13 @@ const FORBIDDEN_KEYS: [&str; 8] = [
 ];
 
 /// `GET /api/v2/dags/~/dagRuns/~/hitlDetails` with the page's filters.
-pub async fn details(pool: &PgPool, query: &str) -> Result<HitlDetailCollection, ApiError> {
+pub async fn details(
+    pool: &PgPool,
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<HitlDetailCollection, ApiError> {
     let params = airflow_dags::hitl::parse_params(query).map_err(param_error)?;
-    let collection = airflow_dags::hitl::details(pool, "~", "~", &params).await?;
+    let collection = airflow_dags::hitl::details(pool, "~", "~", &params, readable_dags).await?;
     // The domain serializer and the UI DTO share their wire names; one round trip keeps a single
     // field list instead of a field-by-field copy (proved by the DTO test).
     let value =
@@ -246,6 +250,10 @@ pub async fn respond(
 /// A principal that is not a FAB row (a non-database auth manager) keeps its id, the same
 /// fallback `BaseUser.get_display_name` uses.
 pub async fn user_display_name(pool: &PgPool, user_id: &str) -> Result<String, ApiError> {
+    // A Simple username may be a number, which must not select the FAB account with that id.
+    if airflow_auth::simple::enabled() {
+        return Ok(user_id.to_string());
+    }
     let Ok(id) = user_id.parse::<i32>() else {
         return Ok(user_id.to_string());
     };

@@ -17,6 +17,8 @@ fn main() {
     #[cfg(all(feature = "web", not(feature = "server")))]
     {
         install_panic_hook();
+        #[cfg(target_arch = "wasm32")]
+        airflow_ui::base_path::init_client();
         dioxus::launch(airflow_ui::App);
     }
 

@@ -33,6 +33,7 @@ name = "airflow-api-core"
 version = "0.1.1"
 dependencies = [
  "airflow-assets",
+ "airflow-auth",
  "airflow-config",
  "airflow-conn",
  "airflow-dags",
@@ -180,6 +181,7 @@ dependencies = [
 name = "airflow-dags"
 version = "0.1.1"
 dependencies = [
+ "airflow-auth",
  "airflow-config",
  "airflow-daghash",
  "airflow-db",

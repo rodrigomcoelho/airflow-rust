@@ -43,7 +43,7 @@ pub async fn task_instances(
     {
         use crate::data::auth;
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
         let body = airflow_api_core::ui::task_pages::task_instances(&dag_id, &run_id, &query)
             .await
             .map_err(crate::data::server_fns::api_error)?;
@@ -71,8 +71,7 @@ pub async fn task_hitl(
     {
         use crate::data::auth;
 
-        auth::require("can_read", "DAGs").await?;
-        auth::require("can_read", "HITL Detail").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
         let body = airflow_api_core::ui::task_pages::task_hitl(
             &dag_id,
             query.as_deref().unwrap_or_default(),

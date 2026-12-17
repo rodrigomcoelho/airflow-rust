@@ -9,8 +9,7 @@
 //! (`limit` clamp, repeated `state`/`run_type`, 422 shapes), so the server function does not
 //! re-declare 19 parameters that would drift from it.
 //!
-//! Authorization is the Rust UI capability: a caller needs the global `DAGs` read, the same
-//! premise `capabilities_allow` uses to serve a native page at all (`airflow_ui.rs`).
+//! Both reads need the Dag's task instance and run reads, like the reference routes.
 
 use dioxus::prelude::*;
 
@@ -19,7 +18,15 @@ use airflow_ui_api::dto::grid::{GridNode, GridRun};
 /// `GET /ui/grid/runs/{dag_id}` (`GridService.getGridRuns`).
 #[get("/ui/api/grid/runs/{dag_id}?query")]
 pub async fn grid_runs(dag_id: String, query: String) -> Result<Vec<GridRun>, ServerFnError> {
-    crate::data::auth::require("can_read", "DAGs").await?;
+    crate::data::auth::require_one_dag(
+        "GET",
+        &dag_id,
+        &[
+            crate::data::auth::Entity::TaskInstance,
+            crate::data::auth::Entity::Run,
+        ],
+    )
+    .await?;
     let parsed = airflow_api_core::ui::grid::GridQuery::parse(&query).map_err(api_error)?;
     let body = airflow_api_core::ui::grid::grid_runs_native(&dag_id, &parsed)
         .await
@@ -30,7 +37,15 @@ pub async fn grid_runs(dag_id: String, query: String) -> Result<Vec<GridRun>, Se
 /// `GET /ui/grid/structure/{dag_id}` (`GridService.getDagStructure`).
 #[get("/ui/api/grid/structure/{dag_id}?query")]
 pub async fn grid_structure(dag_id: String, query: String) -> Result<Vec<GridNode>, ServerFnError> {
-    crate::data::auth::require("can_read", "DAGs").await?;
+    crate::data::auth::require_one_dag(
+        "GET",
+        &dag_id,
+        &[
+            crate::data::auth::Entity::TaskInstance,
+            crate::data::auth::Entity::Run,
+        ],
+    )
+    .await?;
     let parsed = airflow_api_core::ui::grid::GridQuery::parse(&query).map_err(api_error)?;
     let body = airflow_api_core::ui::grid::grid_structure_native(&dag_id, &parsed)
         .await

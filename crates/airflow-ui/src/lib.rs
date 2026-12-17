@@ -7,6 +7,7 @@
 //! `asset!()`, which would emit `/assets/...`.
 
 pub mod app;
+pub mod base_path;
 pub mod data;
 pub mod detail;
 pub mod pages;

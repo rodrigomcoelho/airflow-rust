@@ -21,6 +21,8 @@ use airflow_ui_api::dto::dags::{
 use crate::data::auth;
 #[cfg(feature = "server")]
 use crate::data::auth::server_error;
+#[cfg(feature = "server")]
+use airflow_fab::authorize::{Entity, authorize_dag};
 
 /// `DAGPatchBody` (`datamodels/dags.py:164-181`): exactly one of the two fields.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -35,7 +37,8 @@ pub struct DagPatchBody {
 /// `GET /ui/dags` with the page's query string.
 #[get("/ui/api/dags?query")]
 pub async fn dags(query: Option<String>) -> Result<UiDagCollection, ServerFnError> {
-    let claims = auth::require("can_read", "DAGs").await?;
+    let readable = auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::None, airflow_fab::authorize::Entity::Run, airflow_fab::authorize::Entity::HitlDetail, airflow_fab::authorize::Entity::TaskInstance]).await?.readable_dags();
+    let claims = auth::claims().await?;
     let Some(pool) = airflow_db::pool().await else {
         return Err(server_error(500, "Internal Server Error"));
     };
@@ -43,7 +46,7 @@ pub async fn dags(query: Option<String>) -> Result<UiDagCollection, ServerFnErro
         pool,
         query.as_deref().unwrap_or_default(),
         claims.sub.as_deref(),
-        None,
+        readable.as_ref(),
         None,
     )
     .await
@@ -54,11 +57,11 @@ pub async fn dags(query: Option<String>) -> Result<UiDagCollection, ServerFnErro
 /// `GET /ui/dags/folders`.
 #[get("/ui/api/dags/folders")]
 pub async fn dag_folders() -> Result<DagFolderCollection, ServerFnError> {
-    auth::require("can_read", "DAGs").await?;
+    let readable = auth::require_dag_access("GET", None, &[]).await?.readable_dags();
     let Some(pool) = airflow_db::pool().await else {
         return Err(server_error(500, "Internal Server Error"));
     };
-    let folders = airflow_api_core::ui::dags::folders(pool, None)
+    let folders = airflow_api_core::ui::dags::folders(pool, readable.as_ref())
         .await
         .map_err(api_error)?;
     Ok(folders)
@@ -69,14 +72,14 @@ pub async fn dag_folders() -> Result<DagFolderCollection, ServerFnError> {
 pub async fn dag_timetable_types(
     query: Option<String>,
 ) -> Result<DagTimetableTypeCollection, ServerFnError> {
-    auth::require("can_read", "DAGs").await?;
+    let readable = auth::require_dag_access("GET", None, &[]).await?.readable_dags();
     let Some(pool) = airflow_db::pool().await else {
         return Err(server_error(500, "Internal Server Error"));
     };
     let types = airflow_api_core::ui::dags::timetable_types(
         pool,
         query.as_deref().unwrap_or_default(),
-        None,
+        readable.as_ref(),
     )
     .await
     .map_err(api_error)?;
@@ -88,15 +91,14 @@ pub async fn dag_timetable_types(
 pub async fn dag_run_state_counts(
     query: Option<String>,
 ) -> Result<DagRunStateCountsCollection, ServerFnError> {
-    auth::require("can_read", "DAGs").await?;
-    auth::require("can_read", "DAG Runs").await?;
+    let readable = auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::Run]).await?.readable_dags();
     let Some(pool) = airflow_db::pool().await else {
         return Err(server_error(500, "Internal Server Error"));
     };
     let counts = airflow_api_core::ui::dags::run_state_counts(
         pool,
         query.as_deref().unwrap_or_default(),
-        None,
+        readable.as_ref(),
     )
     .await
     .map_err(api_error)?;
@@ -108,15 +110,14 @@ pub async fn dag_run_state_counts(
 pub async fn dag_recent_task_state_counts(
     query: Option<String>,
 ) -> Result<DagRecentTaskStateCountsCollection, ServerFnError> {
-    auth::require("can_read", "DAGs").await?;
-    auth::require("can_read", "Task Instances").await?;
+    let readable = auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::TaskInstance]).await?.readable_dags();
     let Some(pool) = airflow_db::pool().await else {
         return Err(server_error(500, "Internal Server Error"));
     };
     let counts = airflow_api_core::ui::dags::recent_task_state_counts(
         pool,
         query.as_deref().unwrap_or_default(),
-        None,
+        readable.as_ref(),
     )
     .await
     .map_err(api_error)?;
@@ -130,7 +131,7 @@ pub async fn patch_dag(
     body: DagPatchBody,
 ) -> Result<serde_json::Value, ServerFnError> {
     auth::require_same_origin()?;
-    auth::require("can_edit", "DAGs").await?;
+    auth::require_dag_access("PUT", Some(&dag_id), &[]).await?;
     let bytes =
         serde_json::to_vec(&body).map_err(|_| server_error(500, "Internal Server Error"))?;
     let dag = airflow_dags::patch_dag(&dag_id, &bytes, None)
@@ -143,7 +144,8 @@ pub async fn patch_dag(
 #[post("/ui/api/dags/favorite?dag_id")]
 pub async fn favorite_dag(dag_id: String) -> Result<(), ServerFnError> {
     auth::require_same_origin()?;
-    let claims = auth::require("can_read", "DAGs").await?;
+    auth::require_dag_access("GET", Some(&dag_id), &[]).await?;
+    let claims = auth::claims().await?;
     set_favorite(&dag_id, claims.sub.as_deref(), true).await
 }
 
@@ -151,7 +153,8 @@ pub async fn favorite_dag(dag_id: String) -> Result<(), ServerFnError> {
 #[post("/ui/api/dags/unfavorite?dag_id")]
 pub async fn unfavorite_dag(dag_id: String) -> Result<(), ServerFnError> {
     auth::require_same_origin()?;
-    let claims = auth::require("can_read", "DAGs").await?;
+    auth::require_dag_access("GET", Some(&dag_id), &[]).await?;
+    let claims = auth::claims().await?;
     set_favorite(&dag_id, claims.sub.as_deref(), false).await
 }
 
@@ -162,9 +165,8 @@ pub async fn trigger_dag(
     body: serde_json::Value,
 ) -> Result<serde_json::Value, ServerFnError> {
     auth::require_same_origin()?;
-    auth::require("can_create", "DAG Runs").await?;
-    auth::require("can_edit", "DAGs").await?;
-    let claims = auth::require("can_read", "DAGs").await?;
+    auth::require_dag_access("POST", Some(&dag_id), &[Entity::Run]).await?;
+    let claims = auth::claims().await?;
     let bytes =
         serde_json::to_vec(&body).map_err(|_| server_error(500, "Internal Server Error"))?;
     let run = airflow_dags::create_dag_run(
@@ -183,7 +185,7 @@ pub async fn trigger_dag(
 #[delete("/ui/api/dags?dag_id")]
 pub async fn delete_dag(dag_id: String) -> Result<(), ServerFnError> {
     auth::require_same_origin()?;
-    auth::require("can_delete", "DAGs").await?;
+    auth::require_dag_access("DELETE", Some(&dag_id), &[]).await?;
     airflow_dags::delete_dag(&dag_id)
         .await
         .map_err(|error| match error {
@@ -198,24 +200,13 @@ pub async fn delete_dag(dag_id: String) -> Result<(), ServerFnError> {
 }
 
 /// `PUT /api/v2/parseDagFile/{file_token}` for the header's reparse action.
-#[post("/ui/api/dags/parse?dag_id&file_token")]
-pub async fn parse_dag(dag_id: String, file_token: String) -> Result<(), ServerFnError> {
+///
+/// `requires_access_dag_from_file_token` (`core_api/security.py:231-290`): the Dags of the signed
+/// file decide, never a Dag id from the request.
+#[post("/ui/api/dags/parse?file_token")]
+pub async fn parse_dag(file_token: String) -> Result<(), ServerFnError> {
     auth::require_same_origin()?;
-    let claims = auth::require("can_edit", "DAGs").await?;
-    let Some(user_id) = claims.sub.as_deref() else {
-        return Err(server_error(401, "Not authenticated"));
-    };
-    let permissions = airflow_fab::authorize::Permissions::load(user_id)
-        .await
-        .map_err(|_| server_error(500, "Internal Server Error"))?;
-    if !airflow_fab::authorize::authorize_dag(
-        &permissions,
-        "PUT",
-        Some(&dag_id),
-        airflow_fab::authorize::Entity::None,
-    ) {
-        return Err(server_error(403, "Forbidden"));
-    }
+    let permissions = auth::permissions().await?;
     let Some(secret) = airflow_config::secret("api", "secret_key") else {
         return Err(server_error(500, "Internal Server Error"));
     };
@@ -225,6 +216,29 @@ pub async fn parse_dag(dag_id: String, file_token: String) -> Result<(), ServerF
     let Some(pool) = airflow_db::pool().await else {
         return Err(server_error(500, "Internal Server Error"));
     };
+    let internal = |_| server_error(500, "Internal Server Error");
+    let dag_ids = airflow_dags::parse::dag_ids(pool, &payload)
+        .await
+        .map_err(internal)?;
+    if dag_ids.is_empty() {
+        if !permissions.has("can_read", "All Reparses") {
+            return Err(server_error(
+                403,
+                "You do not have permission to reparse files with no registered Dag",
+            ));
+        }
+        if !airflow_dags::parse::has_import_error(pool, &payload)
+            .await
+            .map_err(internal)?
+        {
+            return Err(server_error(404, "File not found"));
+        }
+    } else if !dag_ids
+        .iter()
+        .all(|dag_id| authorize_dag(&permissions, "PUT", Some(dag_id), Entity::None))
+    {
+        return Err(server_error(403, "Forbidden"));
+    }
     airflow_dags::parse::insert(pool, &payload)
         .await
         .map_err(|_| server_error(500, "Internal Server Error"))?;

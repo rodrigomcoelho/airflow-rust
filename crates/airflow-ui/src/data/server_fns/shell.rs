@@ -49,9 +49,9 @@ pub async fn generate_token(token_type: String) -> Result<GenerateTokenResponse,
     let claims = auth::authenticated().await?;
     let sub = claims
         .sub
-        .ok_or_else(|| auth::server_error(401, "Unauthorized"))?;
+        .ok_or_else(|| auth::server_error(403, "Invalid JWT token"))?;
     if !matches!(airflow_fab::username(&sub).await, Ok(Some(_))) {
-        return Err(auth::server_error(401, "Unauthorized"));
+        return Err(auth::server_error(403, "Invalid JWT token"));
     }
     let (option, default) = match token_type.as_str() {
         "api" => ("jwt_expiration_time", 86_400),

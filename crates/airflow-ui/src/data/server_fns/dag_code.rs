@@ -123,7 +123,7 @@ pub async fn dag_versions(
 ) -> Result<DagVersionCollection, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        crate::data::auth::require_dag_access("GET", Some(&dag_id), &[Entity::Version]).await?;
+        crate::data::auth::require_one_dag("GET", &dag_id, &[Entity::Version]).await?;
         let body = airflow_api_core::ui::dag_code::dag_versions(&dag_id, &query)
             .await
             .map_err(crate::data::server_fns::api_error)?;
@@ -145,7 +145,7 @@ pub async fn dag_source(
     #[cfg(feature = "server")]
     {
         let permissions =
-            crate::data::auth::require_dag_access("GET", Some(&dag_id), &[Entity::Code]).await?;
+            crate::data::auth::require_one_dag("GET", &dag_id, &[Entity::Code]).await?;
         let readable = permissions.readable_dags();
         let body =
             airflow_api_core::ui::dag_code::dag_source(&dag_id, version_number, readable.as_ref())
@@ -173,7 +173,7 @@ pub async fn dag_version_diff(
     #[cfg(feature = "server")]
     {
         let permissions =
-            crate::data::auth::require_dag_access("GET", Some(&dag_id), &[Entity::Version]).await?;
+            crate::data::auth::require_one_dag("GET", &dag_id, &[Entity::Version]).await?;
         // `values_status`: the diff discloses values only to a caller who may read the Dag code.
         let include_values =
             airflow_fab::authorize::authorize_dag(&permissions, "GET", Some(&dag_id), Entity::Code);

@@ -1,8 +1,8 @@
 //! `/ui/api/deadlines` and `/ui/api/events` server functions (RT-29).
 //!
 //! Auth matches the routes the UI calls: `Audit Logs` plus a Dag read for the event-log read, whose
-//! rows are narrowed to the readable Dags (`routes/public/event_logs.py`), and `DAGs` read for
-//! deadlines (`requires_access_dag(method="GET", access_entity=RUN)` in `routes/ui/deadlines.py`). Both reads
+//! rows are narrowed to the readable Dags (`routes/public/event_logs.py`), and the run read for
+//! deadlines, narrowed the same way (`requires_access_dag(method="GET", access_entity=RUN)` in `routes/ui/deadlines.py`). Both reads
 //! are native: events reuse `airflow-ops` through `airflow-api-core::ui::events`, deadlines run the
 //! query in `airflow-api-core::ui::deadlines`.
 
@@ -50,8 +50,16 @@ pub async fn deadlines(query: Option<String>) -> Result<DeadlineCollection, Serv
     {
         use crate::data::auth;
 
-        auth::require("can_read", "DAGs").await?;
-        airflow_api_core::ui::deadlines::deadlines(query.as_deref().unwrap_or_default())
+        let query = query.unwrap_or_default();
+        let params = airflow_ui_api::query::QueryParams::parse(&query);
+        let readable = auth::require_dag_access(
+            "GET",
+            params.get_raw("dag_id").filter(|dag_id| !dag_id.is_empty()),
+            &[airflow_fab::authorize::Entity::Run],
+        )
+        .await?
+        .readable_dags();
+        airflow_api_core::ui::deadlines::deadlines(&query, readable.as_ref())
             .await
             .map_err(crate::data::server_fns::api_error)
     }

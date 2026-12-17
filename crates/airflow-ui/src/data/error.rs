@@ -102,10 +102,7 @@ impl QueryError {
     /// Polling is pointless for a blocked permission failure or a bad credential: the next
     /// request would be aborted by the request interceptor, or would redirect to the login page.
     pub fn stops_polling(&self) -> bool {
-        matches!(
-            self.kind,
-            QueryErrorKind::Blocked | QueryErrorKind::Unauthorized
-        ) || self.blocks_url()
+        self.kind == QueryErrorKind::Blocked || auth_reaction(self) != AuthReaction::None
     }
 
     /// Whether the auth manager says the credential itself is bad.
@@ -209,6 +206,7 @@ mod tests {
     fn blocked_queries_stop_polling() {
         assert!(QueryError::blocked().stops_polling());
         assert!(QueryError::from_status(401, "Unauthorized").stops_polling());
+        assert!(QueryError::from_status(403, "Invalid JWT token").stops_polling());
         // The permission 403 is the one that just entered the blocklist.
         assert!(QueryError::from_status(403, "Forbidden").stops_polling());
         // Other 403s keep polling, like the reference interceptor.

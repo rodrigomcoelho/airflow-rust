@@ -1,6 +1,6 @@
 //! Bearer/cookie token check for the API routes this front door answers natively.
 //!
-//! The tokens are FAB's: `Authorization: Bearer <jwt>` or the `_token` cookie, HS512 signed with
+//! The tokens are the auth manager's: `Authorization: Bearer <jwt>` or the `_token` cookie, HS512 signed with
 //! `[api_auth] jwt_secret`. Signature and claim validation live in `airflow-auth`; this module
 //! extracts the credential and rejects a `jti` recorded by a logout.
 
@@ -8,21 +8,31 @@ use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-pub fn unauthorized() -> Response {
+use airflow_auth::{Claims, simple};
+
+fn rejected(status: u16, detail: &str) -> Response {
     (
-        StatusCode::UNAUTHORIZED,
+        StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED),
         [(header::CONTENT_TYPE, "application/json")],
-        r#"{"detail":"Not authenticated"}"#,
+        format!(r#"{{"detail":"{detail}"}}"#),
     )
         .into_response()
 }
 
+/// A token that is revoked or names no usable account (`base_auth_manager.py:157-174`).
+pub fn invalid_token() -> Response {
+    rejected(403, "Invalid JWT token")
+}
+
 pub fn token(req: &Request) -> Option<String> {
-    if let Some(token) = req
-        .headers()
-        .get(header::AUTHORIZATION)
+    let authorization = req.headers().get(header::AUTHORIZATION);
+    // `SimpleAllAdminMiddleware` adds its header after the caller's, so it wins over the cookie only.
+    if authorization.is_none() && simple::enabled() && simple::all_admins() {
+        return crate::units::simple_auth::anonymous_admin_token();
+    }
+    if let Some(token) = authorization
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(airflow_auth::bearer)
     {
         return Some(token.to_string());
     }
@@ -31,6 +41,7 @@ pub fn token(req: &Request) -> Option<String> {
         .split(';')
         .filter_map(|cookie| cookie.trim().split_once('='))
         .find_map(|(name, value)| (name == "_token").then(|| value.to_string()))
+        .filter(|token| !token.is_empty())
 }
 
 /// Every distinct credential on the request, bearer first (`collect_request_tokens`): logout ends
@@ -40,7 +51,7 @@ pub fn tokens(req: &Request) -> Vec<String> {
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(airflow_auth::bearer)
         .map(str::to_string);
     let cookie = req
         .headers()
@@ -61,7 +72,7 @@ pub fn tokens(req: &Request) -> Vec<String> {
     tokens
 }
 
-async fn revoked(claims: &airflow_auth::Claims) -> bool {
+async fn revoked(claims: &Claims) -> bool {
     match claims.jti.as_deref() {
         Some(jti) => airflow_db::revoked(jti).await.unwrap_or(true),
         None => false,
@@ -70,18 +81,24 @@ async fn revoked(claims: &airflow_auth::Claims) -> bool {
 
 /// `None` means the request may proceed.
 pub async fn require(token: Option<String>) -> Option<Response> {
+    claims(token).await.err()
+}
+
+/// The verified, non-revoked claims of the request's token, or the reference's refusal.
+pub async fn claims(token: Option<String>) -> Result<airflow_auth::Claims, Response> {
     // Fail closed: no token is a rejection, never "allowed".
     let Some(token) = token else {
-        return Some(unauthorized());
+        return Err(rejected(401, "Not authenticated"));
     };
-    let claims = match airflow_auth::verify(&token) {
-        Ok(claims) => claims,
-        Err(err) => {
-            eprintln!("airflow: rejected token: {}", err.message());
-            return Some(unauthorized());
-        }
-    };
-    revoked(&claims).await.then(unauthorized)
+    let claims = airflow_auth::verify(&token).map_err(|err| {
+        eprintln!("airflow: rejected token: {}", err.message());
+        let (status, detail) = err.rejection();
+        rejected(status, detail)
+    })?;
+    if revoked(&claims).await {
+        return Err(invalid_token());
+    }
+    Ok(claims)
 }
 
 /// `POST /api/v2/auth/logout` and `/auth/logout`: persist the `jti` of every valid credential so
@@ -98,13 +115,13 @@ pub async fn revoke_tokens(tokens: Vec<String>) {
     }
 }
 
-/// `requires_access_*` for the route: authentication first, then the FAB `(action, resource)`
+/// `requires_access_*` for the route: authentication first, then the `(action, resource)`
 /// permission of the token's user. Public routes skip both; a denied request is a 403
 /// `{"detail":"Forbidden"}`, like the reference (`security.py` + `FabAuthManager`).
 pub async fn authorize(
     route: &str,
     method: &str,
-    user: Option<String>,
+    caller: Option<Claims>,
     params: &std::collections::HashMap<String, String>,
 ) -> Option<Response> {
     let need = crate::units::permissions::need(route);
@@ -128,10 +145,10 @@ pub async fn authorize(
         }
         _ => None,
     };
-    let Some(user) = user else {
+    let Some(caller) = caller else {
         return Some(forbidden());
     };
-    let permissions = match airflow_fab::authorize::Permissions::load(&user).await {
+    let permissions = match airflow_fab::authorize::Permissions::for_claims(&caller).await {
         Ok(permissions) => permissions,
         Err(err) => {
             return Some(
@@ -171,33 +188,31 @@ fn forbidden() -> Response {
         .into_response()
 }
 
-/// The verified, non-revoked claims of the request's Bearer token or `_token` cookie.
-pub async fn claims(token: Option<String>) -> Option<airflow_auth::Claims> {
-    let claims = airflow_auth::verify(&token?).ok()?;
-    (!revoked(&claims).await).then_some(claims)
+/// The verified token's claims, for the permission checks.
+pub fn caller(req: &Request) -> Option<Claims> {
+    airflow_auth::verify(&token(req)?).ok()
 }
 
 /// The verified token's `sub`, for endpoints that scope data to the caller.
 pub fn user_id(req: &Request) -> Option<String> {
-    let token = token(req)?;
-    airflow_auth::verify(&token).ok()?.sub
+    caller(req)?.sub
 }
 
 /// Whether the caller can read every Dag: with the global `DAGs` read the reference's `readable_*`
 /// filters are empty, so a native list answer is byte-identical. A caller with only per-Dag grants
 /// must be proxied, because those routes filter (or per-Dag authorize) rows the port cannot.
-pub async fn reads_all_dags(user: Option<String>) -> bool {
-    reads_everything(user, None).await
+pub async fn reads_all_dags(caller: Option<Claims>) -> bool {
+    reads_everything(caller, None).await
 }
 
 /// Whether the caller's answer is the reference's unfiltered one: the global `DAGs` read empties the
 /// `readable_*` filters, and `extra` names the view some of those filters additionally require for
 /// rows that belong to no Dag (`All Import Errors`, `All Audit Logs`).
-pub async fn reads_everything(user: Option<String>, extra: Option<&str>) -> bool {
-    let Some(user) = user else {
+pub async fn reads_everything(caller: Option<Claims>, extra: Option<&str>) -> bool {
+    let Some(caller) = caller else {
         return false;
     };
-    airflow_fab::authorize::Permissions::load(&user)
+    airflow_fab::authorize::Permissions::for_claims(&caller)
         .await
         .map(|permissions| {
             permissions.has("can_read", "DAGs")
@@ -227,6 +242,13 @@ mod tests {
         assert_eq!(token(&request).as_deref(), Some("abc"));
 
         let request = Request::builder()
+            .header(header::AUTHORIZATION, "Bearer ")
+            .header(header::COOKIE, "_token=")
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(token(&request), None);
+
+        let request = Request::builder()
             .header(header::COOKIE, "a=1; _token=xyz; b=2")
             .body(Body::empty())
             .expect("request");
@@ -254,8 +276,12 @@ mod tests {
     async fn unreadable_dag_scope_fails_closed() {
         assert!(!reads_all_dags(None).await);
         assert!(!reads_everything(None, Some("All Audit Logs")).await);
-        assert!(!reads_all_dags(Some("not-a-user-id".into())).await);
-        assert!(!reads_everything(Some("not-a-user-id".into()), Some("All Import Errors")).await);
+        let caller: Claims = serde_json::from_value(serde_json::json!({
+            "sub": "not-a-user-id", "exp": 0, "iat": 0
+        }))
+        .expect("claims");
+        assert!(!reads_all_dags(Some(caller.clone())).await);
+        assert!(!reads_everything(Some(caller), Some("All Import Errors")).await);
     }
 }
 

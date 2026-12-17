@@ -36,6 +36,7 @@ pub struct Claims {
 #[derive(Debug, PartialEq, Eq)]
 pub enum AuthError {
     MissingSecret,
+    Expired,
     Invalid(String),
 }
 
@@ -43,9 +44,27 @@ impl AuthError {
     pub fn message(&self) -> String {
         match self {
             AuthError::MissingSecret => "JWT secret is not configured".to_string(),
+            AuthError::Expired => "token expired".to_string(),
             AuthError::Invalid(err) => err.clone(),
         }
     }
+
+    /// The status and `detail` of `resolve_user_from_token` (`core_api/security.py:124-133`).
+    pub fn rejection(&self) -> (u16, &'static str) {
+        match self {
+            AuthError::MissingSecret => (401, "Not authenticated"),
+            AuthError::Expired => (401, "Token Expired"),
+            AuthError::Invalid(_) => (403, "Invalid JWT token"),
+        }
+    }
+}
+
+/// The credential of an `Authorization: Bearer` header; the scheme ignores case and an empty
+/// credential counts as none, like FastAPI's `HTTPBearer`.
+pub fn bearer(header: &str) -> Option<&str> {
+    let (scheme, credential) = header.split_once(' ')?;
+    let credential = credential.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !credential.is_empty()).then_some(credential)
 }
 
 /// PyJWT's `nbf`/`iat` check (`auth/tokens.py:342`): a `nbf` (when present) or `iat` up to
@@ -151,8 +170,14 @@ pub(crate) fn mint(
 
 /// Verifies signature, required claims, expiry and audience; `iss` only when configured. `nbf` is
 /// required, like `JWTValidator.required_claims` for the REST surface (`auth/tokens.py:277`).
+///
+/// A token without `sub` names no user: `deserialize_user` refuses it as invalid.
 pub fn verify(token: &str) -> Result<Claims, AuthError> {
-    verify_with(token, "api_auth", DEFAULT_AUDIENCE, true)
+    let claims = verify_with(token, "api_auth", DEFAULT_AUDIENCE, true)?;
+    if claims.sub.as_deref().unwrap_or_default().is_empty() {
+        return Err(AuthError::Invalid("missing sub".into()));
+    }
+    Ok(claims)
 }
 
 /// The Execution API surface uses `[execution_api] jwt_audience`, not the REST one
@@ -199,7 +224,10 @@ fn verify_with(
     let key = DecodingKey::from_secret(secret.as_bytes())
         .map_err(|err| AuthError::Invalid(err.to_string()))?;
     let claims = decode::<Claims>(token, &key, &validation)
-        .map_err(|err| AuthError::Invalid(err.to_string()))?
+        .map_err(|err| match err.kind() {
+            jsonwebtoken::errors::ErrorKind::ExpiredSignature => AuthError::Expired,
+            _ => AuthError::Invalid(err.to_string()),
+        })?
         .claims;
 
     validate_clock(
@@ -243,6 +271,15 @@ mod tests {
         assert!(validate_clock(&claims(now, Some(now + 30)), now, 10).is_err());
         assert!(validate_clock(&claims(now + 5, None), now, 10).is_ok());
         assert!(validate_clock(&claims(now + 30, None), now, 10).is_err());
+    }
+
+    #[test]
+    fn bearer_follows_the_http_scheme_rules() {
+        assert_eq!(bearer("Bearer abc"), Some("abc"));
+        assert_eq!(bearer("bearer  abc "), Some("abc"));
+        for header in ["Bearer ", "Bearer", "Basic abc", "abc", ""] {
+            assert_eq!(bearer(header), None, "{header:?}");
+        }
     }
 
     #[test]
@@ -318,6 +355,18 @@ mod tests {
             "the REST surface requires nbf"
         );
 
+        let without_sub = serde_json::json!({
+            "exp": now + 600,
+            "iat": now,
+            "nbf": now,
+            "iss": "unit-test-issuer",
+            "aud": "unit-test-audience",
+        });
+        assert!(matches!(
+            verify(&encode(&without_sub)),
+            Err(AuthError::Invalid(_))
+        ));
+
         let without_iss = serde_json::json!({
             "sub": "1",
             "exp": now + 600,
@@ -328,6 +377,13 @@ mod tests {
         assert!(
             verify(&encode(&without_iss)).is_err(),
             "a configured issuer must be present"
+        );
+
+        let expired = login_token_with_ttl("1", now - 1200, 600).expect("mints");
+        assert_eq!(verify(&expired), Err(AuthError::Expired));
+        assert_eq!(
+            verify("not.a.token").expect_err("refused").rejection(),
+            (403, "Invalid JWT token")
         );
 
         let execution = serde_json::json!({

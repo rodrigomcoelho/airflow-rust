@@ -32,6 +32,9 @@ ui_parity_compose() {
     profiles+=(--profile rust)
   fi
   local files=(-f "$HERE/compose.yaml")
+  if [ -n "${UI_PARITY_BASE_PATH:-}" ]; then
+    files+=(-f "$HERE/compose.base-path.yaml")
+  fi
   if [ "${UI_PARITY_TEAMS:-0}" = "1" ]; then
     files+=(-f "$HERE/compose.teams.yaml")
   fi

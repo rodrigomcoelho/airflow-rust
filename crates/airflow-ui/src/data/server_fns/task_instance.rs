@@ -247,7 +247,7 @@ pub async fn task_instance(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
         let body = airflow_api_core::ui::detail::task_instance_record(
             &dag_id, &run_id, &task_id, map_index as i32, &region,
         )
@@ -285,7 +285,7 @@ pub async fn task_instance_tries(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
         let body = airflow_api_core::ui::detail::task_instance_tries(
             &dag_id,
             &run_id,
@@ -317,7 +317,7 @@ pub async fn task_instance_try(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
         let body = airflow_api_core::ui::detail::task_instance_try(
             &dag_id,
             &run_id,
@@ -355,7 +355,7 @@ pub async fn task_instance_dependencies(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
         let body = airflow_api_core::ui::detail::task_instance_dependencies(
             &dag_id,
             &run_id,
@@ -386,7 +386,7 @@ pub async fn task_instance_hitl(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
         let body =
             airflow_api_core::ui::detail::task_instance_hitl(&dag_id, &run_id, &task_id, &query)
                 .await
@@ -448,7 +448,7 @@ pub async fn task_instance_links(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
         let body = airflow_api_core::ui::detail::task_instance_extra_links(
             &dag_id,
             &run_id,
@@ -499,7 +499,7 @@ pub async fn task_instance_logs(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskLogs]).await?;
         airflow_api_core::ui::detail::task_instance_logs(
             &dag_id,
             &run_id,
@@ -758,7 +758,7 @@ pub async fn task_instance_xcom_entries(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Xcom]).await?;
         let body =
             airflow_api_core::ui::task_instance::xcom_entries(&dag_id, &run_id, &task_id, &query)
                 .await
@@ -784,7 +784,7 @@ pub async fn task_instance_xcom_entry(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Xcom]).await?;
         let body = airflow_api_core::ui::task_instance::xcom_entry(
             &dag_id, &run_id, &task_id, &key, map_index,
         )
@@ -928,7 +928,7 @@ pub async fn task_instance_state_store(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
         let body = airflow_api_core::ui::task_instance::task_state_store_list(
             &dag_id, &run_id, &task_id, &query,
         )
@@ -1044,8 +1044,7 @@ pub async fn task_instance_hitl_try(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
-        auth::require("can_read", "HITL Detail").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
         let body = airflow_api_core::ui::task_instance::task_instance_hitl_try(
             &dag_id, &run_id, &task_id, map_index, try_number, &query,
         )

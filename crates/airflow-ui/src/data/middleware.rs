@@ -11,9 +11,7 @@
 //! (`refresh_token.py:97-145`).
 //!
 //! The same rules are applied here to the whole Dioxus router (SSR pages and server functions), so
-//! a page render and its server functions see one verified principal. The cookie path is the
-//! deployment root: a non-root `[api] base_url` keeps the React UI (ADR-117), so there is no
-//! root-path cleanup cookie to emit.
+//! a page render and its server functions see one verified principal.
 
 use dioxus::server::axum::extract::Request;
 use dioxus::server::axum::http::header;
@@ -33,9 +31,23 @@ pub const UNAUTHENTICATED_PATHS: &[&str] = &[
 /// `skip_path_prefixes=(f"{_STATIC_URL_PATH}/",)` (`core_api/app.py:307-309`).
 pub const SKIP_PREFIXES: &[&str] = &["/static/"];
 
-/// `_token=; Max-Age=0` at the deployment root (`refresh_token.py:115-145`).
-pub const CLEAR_TOKEN_COOKIE: &str =
-    "_token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Max-Age=0; Path=/; SameSite=lax";
+/// `_token=; Max-Age=0` at the deployment root and, below a base path, also at `/`, where an older
+/// deployment may have left a token (`refresh_token.py:115-145`).
+fn clear_token_cookies(base: &str) -> Vec<String> {
+    let mut paths = vec![format!("{base}/")];
+    if !base.is_empty() {
+        paths.push("/".to_string());
+    }
+    paths
+        .iter()
+        .map(|path| {
+            format!(
+                "_token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Max-Age=0; \
+                 Path={path}; SameSite=lax"
+            )
+        })
+        .collect()
+}
 
 fn is_skipped(path: &str) -> bool {
     UNAUTHENTICATED_PATHS.contains(&path)
@@ -71,9 +83,11 @@ pub async fn refresh_jwt(mut request: Request, next: Next) -> Response {
 
     let mut response = next.run(request).await;
     if clear && !sets_token_cookie(&response) {
-        response
-            .headers_mut()
-            .append(header::SET_COOKIE, CLEAR_TOKEN_COOKIE.parse().unwrap());
+        for cookie in clear_token_cookies(airflow_ui_api::base_path()) {
+            if let Ok(cookie) = cookie.parse() {
+                response.headers_mut().append(header::SET_COOKIE, cookie);
+            }
+        }
     }
     response
 }
@@ -92,6 +106,20 @@ fn sets_token_cookie(response: &Response) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bad_token_is_cleared_at_the_base_path_and_at_the_root() {
+        assert_eq!(
+            clear_token_cookies(""),
+            [
+                "_token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Max-Age=0; Path=/; SameSite=lax"
+            ]
+        );
+        let prefixed = clear_token_cookies("/airflow");
+        assert_eq!(prefixed.len(), 2);
+        assert!(prefixed[0].contains("Path=/airflow/;"));
+        assert!(prefixed[1].contains("Path=/;"));
+    }
 
     #[test]
     fn health_version_and_static_are_skipped() {
