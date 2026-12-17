@@ -90,7 +90,9 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
             }
         };
-        return match airflow_assets::upstream_events::upstream_events(pool, dag_id, run_id).await {
+        return match airflow_assets::upstream_events::upstream_events(pool, dag_id, run_id, None)
+            .await
+        {
             Ok(Some(events)) => json(StatusCode::OK, events.to_json()),
             Ok(None) => json(
                 StatusCode::NOT_FOUND,
@@ -118,7 +120,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
             }
         };
-        return match airflow_assets::upstream_events::asset_events(pool, &params).await {
+        return match airflow_assets::upstream_events::asset_events(pool, &params, None).await {
             Ok(events) => json(StatusCode::OK, events.to_json()),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };

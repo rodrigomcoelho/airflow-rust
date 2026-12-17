@@ -25,6 +25,8 @@
 //! `/dagRuns/~/taskInstances` list the Overview filters, and `/api/v2/assets/events` narrowed by
 //! `source_dag_id`.
 
+use std::collections::HashSet;
+
 use airflow_dags::ListError;
 use airflow_ui_api::dto::grid::GridTISummaries;
 use uuid::Uuid;
@@ -366,7 +368,12 @@ pub async fn dag_task_instances(dag_id: &str, query: &str) -> Result<String, Api
 ///
 /// The supported query keys are the reference's; a value the native route does not parse is a
 /// 400, never a silently dropped filter (`asset_events_supported`).
-pub async fn dag_asset_events(query: &str) -> Result<String, ApiError> {
+///
+/// `readable_dags` narrows the rows, the total and the created runs.
+pub async fn dag_asset_events(
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<String, ApiError> {
     if !airflow_assets::upstream_events::asset_events_supported(query) {
         return Err(ApiError::BadRequest(
             "Unsupported asset event filter".to_string(),
@@ -389,7 +396,7 @@ pub async fn dag_asset_events(query: &str) -> Result<String, ApiError> {
         }
     })?;
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
-    airflow_assets::upstream_events::asset_events(pool, &params)
+    airflow_assets::upstream_events::asset_events(pool, &params, readable_dags)
         .await
         .map(|collection| collection.to_json())
         .map_err(|error| ApiError::Internal(error.to_string()))

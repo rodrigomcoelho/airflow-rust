@@ -196,7 +196,10 @@ pub async fn asset_events(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require("can_read", "Assets").await?;
+        let readable = auth::require_dag_access("GET", Some(&dag_id), &[])
+            .await?
+            .readable_dags();
         // The panel is the Dag's own events: the scope is not a caller-supplied filter.
         let mut pairs: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes())
             .filter(|(key, _)| key.as_ref() != "source_dag_id")
@@ -206,7 +209,7 @@ pub async fn asset_events(
         let query = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(pairs)
             .finish();
-        let body = airflow_api_core::ui::detail::dag_asset_events(&query)
+        let body = airflow_api_core::ui::detail::dag_asset_events(&query, readable.as_ref())
             .await
             .map_err(server_fns::api_error)?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))

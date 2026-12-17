@@ -107,8 +107,11 @@ pub async fn asset(
     {
         use crate::data::{auth, server_fns};
 
+        // `get_asset` embeds the aliases, so it requires both resources.
         auth::require("can_read", "Assets").await?;
-        airflow_api_core::ui::assets::asset(asset_id)
+        auth::require("can_read", "Asset Aliases").await?;
+        let readable = auth::permissions().await?.readable_dags();
+        airflow_api_core::ui::assets::asset(asset_id, readable.as_ref())
             .await
             .map_err(server_fns::api_error)
     }
@@ -128,7 +131,8 @@ pub async fn asset_events(
         use crate::data::{auth, server_fns};
 
         auth::require("can_read", "Assets").await?;
-        let body = airflow_api_core::ui::assets::asset_events(&query)
+        let readable = auth::permissions().await?.readable_dags();
+        let body = airflow_api_core::ui::assets::asset_events(&query, readable.as_ref())
             .await
             .map_err(server_fns::api_error)?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
@@ -185,7 +189,8 @@ pub async fn asset_state_store(query: String) -> Result<AssetStateStoreCollectio
         use crate::data::{auth, server_fns};
 
         auth::require("can_read", "Assets").await?;
-        let body = airflow_api_core::ui::assets::asset_state_store(&query)
+        let readable = auth::permissions().await?.readable_dags();
+        let body = airflow_api_core::ui::assets::asset_state_store(&query, readable.as_ref())
             .await
             .map_err(server_fns::api_error)?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))

@@ -155,9 +155,13 @@ pub async fn asset_events(query: Option<String>) -> Result<AssetEventCollection,
     #[cfg(feature = "server")]
     {
         auth::require("can_read", "Assets").await?;
-        airflow_api_core::ui::dashboard::asset_events(query.as_deref().unwrap_or_default())
-            .await
-            .map_err(api_error)
+        let readable = auth::permissions().await?.readable_dags();
+        airflow_api_core::ui::dashboard::asset_events(
+            query.as_deref().unwrap_or_default(),
+            readable.as_ref(),
+        )
+        .await
+        .map_err(api_error)
     }
     #[cfg(not(feature = "server"))]
     {
