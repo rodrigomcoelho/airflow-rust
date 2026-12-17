@@ -27,6 +27,7 @@ pub mod query;
 pub mod task_instance_history;
 pub mod task_instance_patch;
 pub mod task_instances;
+pub mod task_scope;
 pub mod task_state_store;
 pub mod tasks;
 pub mod xcoms;

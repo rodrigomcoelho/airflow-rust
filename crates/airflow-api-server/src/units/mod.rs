@@ -460,16 +460,37 @@ async fn route_9(State(original): State<Original>, req: Request) -> Response {
     .await
 }
 
+async fn task_instance_needs_reference(
+    params: &HashMap<String, String>,
+    query: &str,
+    unmapped_detail: bool,
+) -> bool {
+    let (Some(dag_id), Some(run_id), Some(task_id)) = (
+        params.get("dag_id"),
+        params.get("dag_run_id"),
+        params.get("task_id"),
+    ) else {
+        return false;
+    };
+    ::airflow_dags::task_instances::needs_reference(dag_id, run_id, task_id, query, unmapped_detail)
+        .await
+}
+
 async fn route_10(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+        req.uri().path(),
+    );
+    let query = req.uri().query().unwrap_or_default().to_string();
+    if task_instance_needs_reference(&params, &query, true).await {
+        return original::proxy(State(original), req).await;
+    }
     airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
-        path_params(
-            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
-            req.uri().path(),
-        ),
+        params,
         req,
     )
     .await
@@ -479,12 +500,17 @@ async fn route_11(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries",
+        req.uri().path(),
+    );
+    let query = req.uri().query().unwrap_or_default().to_string();
+    if task_instance_needs_reference(&params, &query, false).await {
+        return original::proxy(State(original), req).await;
+    }
     airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries",
-        path_params(
-            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries",
-            req.uri().path(),
-        ),
+        params,
         req,
     )
     .await
@@ -494,7 +520,20 @@ async fn route_12(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{task_try_number}", path_params("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{task_try_number}", req.uri().path()), req).await
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{task_try_number}",
+        req.uri().path(),
+    );
+    let query = req.uri().query().unwrap_or_default().to_string();
+    if task_instance_needs_reference(&params, &query, false).await {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{task_try_number}",
+        params,
+        req,
+    )
+    .await
 }
 
 async fn route_13(State(original): State<Original>, req: Request) -> Response {

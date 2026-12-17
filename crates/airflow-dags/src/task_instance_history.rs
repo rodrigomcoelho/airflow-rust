@@ -70,7 +70,11 @@ impl TaskInstanceHistory {
 }
 
 const HISTORY_SELECT: &str = r#"
-    select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index as map_index,
+    select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id,
+           (case when ti.region_id = '00000000-0000-0000-0000-000000000000'::uuid
+                 or exists (select 1 from dynamic_region r where r.id = ti.region_id and r.node_id = ti.task_id)
+                 then ti.region_index else -1 end) as map_index,
+           ti.region_index as raw_region_index,
            ti.region_id::text as region_id,
            coalesce(ti.task_display_name, ti.task_id) as task_display_name,
            ti.start_date, ti.end_date, ti.duration, ti.state, ti.try_number, ti.max_tries,
@@ -100,10 +104,11 @@ async fn history_from_row(
     let custom_operator_name: Option<String> = row.try_get("operator_name")?;
     let region_id: String = row.try_get("region_id")?;
     let map_index: i32 = row.try_get("map_index")?;
+    let raw_region_index: i32 = row.try_get("raw_region_index")?;
     let (region_id, region_index) = if region_id == "00000000-0000-0000-0000-000000000000" {
         (None, None)
     } else {
-        (Some(region_id), Some(map_index))
+        (Some(region_id), Some(raw_region_index))
     };
     Ok(TaskInstanceHistory {
         id: row.try_get("id")?,
@@ -264,6 +269,13 @@ pub async fn task_instance_try(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_query_uses_the_public_map_index() {
+        let normalized = |sql: &str| sql.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(normalized(HISTORY_SELECT).contains(&normalized(crate::hitl::PUBLIC_MAP_INDEX)));
+        assert!(HISTORY_SELECT.contains("ti.region_index as raw_region_index"));
+    }
 
     #[test]
     fn history_body_has_no_region_fields() {

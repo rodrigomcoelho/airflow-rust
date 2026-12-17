@@ -53,22 +53,14 @@ fn int_error(name: &str, raw: &str, kind: &str) -> Value {
     error
 }
 
-fn uuid_error(name: &str, raw: &str) -> Value {
+fn uuid_error(name: &str, raw: &str, error: &str) -> Value {
     json!({
         "type": "uuid_parsing",
         "loc": ["query", name],
-        "msg": "Input should be a valid UUID, invalid input",
+        "msg": format!("Input should be a valid UUID, {error}"),
         "input": raw,
+        "ctx": { "error": error },
     })
-}
-
-fn is_uuid(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.len() == 36
-        && bytes.iter().enumerate().all(|(index, byte)| match index {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            _ => byte.is_ascii_hexdigit(),
-        })
 }
 
 /// The query pydantic validates before the route runs (`_task_scope` + `TryNumberDep`), in
@@ -78,19 +70,19 @@ pub fn parse_query(query: &str) -> Result<Params, ApiError> {
     let last = |name: &str| crate::query::last(&pairs, name);
     let mut errors = Vec::new();
     let mut map_index = -1;
+    let mut map_index_below_minus_one = false;
     if let Some(raw) = last("map_index") {
         match raw.parse::<i32>() {
             Ok(value) if value >= -1 => map_index = value,
-            Ok(_) => errors.push(int_error("map_index", raw, "ge")),
+            Ok(_) => map_index_below_minus_one = true,
             Err(_) => errors.push(int_error("map_index", raw, "int")),
         }
     }
     let mut region_id = None;
     if let Some(raw) = last("region_id") {
-        if is_uuid(raw) {
-            region_id = Some(raw.to_string());
-        } else {
-            errors.push(uuid_error("region_id", raw));
+        match crate::dag_list::parse_uuid(raw) {
+            Ok(_) => region_id = Some(raw.to_string()),
+            Err(error) => errors.push(uuid_error("region_id", raw, &error)),
         }
     }
     let mut region_index = None;
@@ -110,6 +102,11 @@ pub fn parse_query(query: &str) -> Result<Params, ApiError> {
     }
     if !errors.is_empty() {
         return Err(ApiError::Unprocessable(Value::Array(errors)));
+    }
+    if map_index_below_minus_one {
+        return Err(ApiError::Unprocessable(Value::String(
+            "map_index must be greater than or equal to -1".to_string(),
+        )));
     }
     Ok(Params {
         try_number,
@@ -224,6 +221,23 @@ mod tests {
         assert!(error.body().contains("greater_than_equal"));
         let error = parse_query("region_id=nope").expect_err("uuid");
         assert_eq!(error.status(), 422);
-        assert!(error.body().contains("uuid_parsing"));
+        let body: Value = serde_json::from_str(&error.body()).expect("valid JSON");
+        assert_eq!(body["detail"][0]["type"], "uuid_parsing");
+        assert_eq!(
+            body["detail"][0]["ctx"]["error"],
+            "invalid character: found `n` at 0"
+        );
+        // `_task_scope` raises the plain 422 after pydantic validation.
+        let error = parse_query("map_index=-2").expect_err("map_index");
+        assert_eq!(error.status(), 422);
+        assert_eq!(
+            error.body(),
+            r#"{"detail":"map_index must be greater than or equal to -1"}"#
+        );
+        // A pydantic error is reported before the plain map_index check.
+        let error = parse_query("map_index=-2&try_number=x").expect_err("try_number");
+        assert_eq!(error.status(), 422);
+        assert!(error.body().contains("\"type\":\"int_parsing\""));
+        assert!(!error.body().contains("map_index must"));
     }
 }
