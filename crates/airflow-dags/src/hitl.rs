@@ -13,6 +13,8 @@
 //! by `region_index` (sentinel-only for `-1`) instead of resolving a dynamic region. `teams` is
 //! not implemented (multi-team is off, ADR-031).
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -710,8 +712,20 @@ const FROM: &str = " from hitl_detail h \
      join task_instance ti on ti.id = h.ti_id \
      join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id";
 
-fn where_clause(dag_id: &str, run_id: &str, params: &ListParams) -> (String, Vec<Bind>) {
+fn where_clause(
+    dag_id: &str,
+    run_id: &str,
+    params: &ListParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> (String, Vec<Bind>) {
     let mut filters: Vec<Clause> = Vec::new();
+    if let Some(ids) = readable_dags {
+        push(
+            &mut filters,
+            "ti.dag_id = any(?)".to_string(),
+            vec![Bind::Texts(ids.iter().cloned().collect())],
+        );
+    }
     if dag_id != "~" {
         push(
             &mut filters,
@@ -923,13 +937,15 @@ pub async fn detail_try(
     }
 }
 
+/// `readable_dags` narrows the rows and the total; `None` is the global `DAGs` read.
 pub async fn details(
     pool: &PgPool,
     dag_id: &str,
     run_id: &str,
     params: &ListParams,
+    readable_dags: Option<&HashSet<String>>,
 ) -> Result<Collection<TaskInstance>, sqlx::Error> {
-    let (where_sql, binds) = where_clause(dag_id, run_id, params);
+    let (where_sql, binds) = where_clause(dag_id, run_id, params, readable_dags);
     let count_sql = format!("select count(*){FROM}{where_sql}");
     let count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
     let total_entries = bind_all_scalar(count, &binds).fetch_one(pool).await?;
@@ -962,7 +978,7 @@ pub async fn hitl_details(
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    details(pool, dag_id, run_id, params)
+    details(pool, dag_id, run_id, params, None)
         .await
         .map_err(|err| err.to_string())
 }

@@ -8,6 +8,8 @@
 //! kept so the same function serves the run page later. `team_name` is always null: `core.multi_team`
 //! deployments fall back to React (ADR-117), so `teams` is rejected loudly instead of ignored.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Utc};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
@@ -231,8 +233,12 @@ const SELECT: &str = "select d.id::text as id, d.deadline_time, d.missed, d.crea
      left join deadline_alert a on a.id = d.deadline_alert_id";
 
 /// `GET /ui/dags/{dag_id}/dagRuns/{dag_run_id}/deadlines` with the page's filters, ordering and
-/// pagination.
-pub async fn deadlines(query: &str) -> Result<DeadlineCollection, ApiError> {
+/// pagination. `readable_dags` narrows the rows, the total and the run lookup, so a hidden Dag answers
+/// like a missing one; `None` is the global `DAGs` read.
+pub async fn deadlines(
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<DeadlineCollection, ApiError> {
     let params = DeadlineListParams::parse(query)?;
     let (dag_id, dag_run_id) = params.dag_filter();
     let pool = airflow_db::pool()
@@ -245,7 +251,7 @@ pub async fn deadlines(query: &str) -> Result<DeadlineCollection, ApiError> {
                 .bind(dag_run_id)
                 .fetch_optional(pool)
                 .await?;
-        if exists.is_none() {
+        if exists.is_none() || readable_dags.is_some_and(|ids| !ids.contains(dag_id)) {
             return Err(ApiError::Response {
                 status: 404,
                 message: format!(
@@ -254,7 +260,7 @@ pub async fn deadlines(query: &str) -> Result<DeadlineCollection, ApiError> {
             });
         }
     }
-    deadline_collection(pool, &params, dag_id, dag_run_id).await
+    deadline_collection(pool, &params, dag_id, dag_run_id, readable_dags).await
 }
 
 async fn deadline_collection(
@@ -262,6 +268,7 @@ async fn deadline_collection(
     params: &DeadlineListParams,
     dag_id: Option<&str>,
     dag_run_id: Option<&str>,
+    readable_dags: Option<&HashSet<String>>,
 ) -> Result<DeadlineCollection, ApiError> {
     let total_entries: i64 = {
         let mut count: QueryBuilder<Postgres> = QueryBuilder::new(
@@ -270,7 +277,7 @@ async fn deadline_collection(
              join callback c on c.id = d.callback_id \
              left join deadline_alert a on a.id = d.deadline_alert_id",
         );
-        push_filters(&mut count, params, dag_id, dag_run_id);
+        push_filters(&mut count, params, dag_id, dag_run_id, readable_dags);
         count
             .build_query_scalar()
             .fetch_one(pool)
@@ -279,7 +286,7 @@ async fn deadline_collection(
     };
 
     let mut select: QueryBuilder<Postgres> = QueryBuilder::new(SELECT);
-    push_filters(&mut select, params, dag_id, dag_run_id);
+    push_filters(&mut select, params, dag_id, dag_run_id, readable_dags);
     select.push(" order by ");
     for (index, (column, desc)) in order_terms(&params.order_by).iter().enumerate() {
         if index > 0 {
@@ -307,8 +314,15 @@ fn push_filters(
     params: &DeadlineListParams,
     dag_id: Option<&str>,
     dag_run_id: Option<&str>,
+    readable_dags: Option<&HashSet<String>>,
 ) {
     builder.push(" where true");
+    if let Some(ids) = readable_dags {
+        builder
+            .push(" and dr.dag_id = any(")
+            .push_bind(ids.iter().cloned().collect::<Vec<_>>())
+            .push(")");
+    }
     if let Some(dag_id) = dag_id {
         builder
             .push(" and dr.dag_id = ")

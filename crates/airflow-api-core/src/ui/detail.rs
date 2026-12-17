@@ -62,14 +62,17 @@ pub async fn dag_runs(dag_id: &str, query: &str) -> Result<String, ApiError> {
 
 /// `GET /ui/dags` with the reference filters (`routes/ui/dags.py:98`).
 ///
-/// `readable_dags` is `None`: the native capability path (ADR-117) sends deployments with
-/// per-Dag grants to React, so the native UI only ever serves the global `DAGs` read.
-pub async fn dags(query: &str, user_id: Option<&str>) -> Result<String, ApiError> {
+/// `readable_dags` narrows the rows and the total; `None` is the global `DAGs` read.
+pub async fn dags(
+    query: &str,
+    user_id: Option<&str>,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<String, ApiError> {
     let collection = super::dags::list(
         airflow_db::pool().await.ok_or_else(db_unavailable)?,
         query,
         user_id,
-        None,
+        readable_dags,
         None,
     )
     .await?;

@@ -35,7 +35,8 @@ pub struct DagPatchBody {
 /// `GET /ui/dags` with the page's query string.
 #[get("/ui/api/dags?query")]
 pub async fn dags(query: Option<String>) -> Result<UiDagCollection, ServerFnError> {
-    let claims = auth::require("can_read", "DAGs").await?;
+    let readable = auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::None, airflow_fab::authorize::Entity::Run, airflow_fab::authorize::Entity::HitlDetail, airflow_fab::authorize::Entity::TaskInstance]).await?.readable_dags();
+    let claims = auth::claims().await?;
     let Some(pool) = airflow_db::pool().await else {
         return Err(server_error(500, "Internal Server Error"));
     };
@@ -43,7 +44,7 @@ pub async fn dags(query: Option<String>) -> Result<UiDagCollection, ServerFnErro
         pool,
         query.as_deref().unwrap_or_default(),
         claims.sub.as_deref(),
-        None,
+        readable.as_ref(),
         None,
     )
     .await
@@ -54,11 +55,11 @@ pub async fn dags(query: Option<String>) -> Result<UiDagCollection, ServerFnErro
 /// `GET /ui/dags/folders`.
 #[get("/ui/api/dags/folders")]
 pub async fn dag_folders() -> Result<DagFolderCollection, ServerFnError> {
-    auth::require("can_read", "DAGs").await?;
+    let readable = auth::require_dag_access("GET", None, &[]).await?.readable_dags();
     let Some(pool) = airflow_db::pool().await else {
         return Err(server_error(500, "Internal Server Error"));
     };
-    let folders = airflow_api_core::ui::dags::folders(pool, None)
+    let folders = airflow_api_core::ui::dags::folders(pool, readable.as_ref())
         .await
         .map_err(api_error)?;
     Ok(folders)
@@ -69,14 +70,14 @@ pub async fn dag_folders() -> Result<DagFolderCollection, ServerFnError> {
 pub async fn dag_timetable_types(
     query: Option<String>,
 ) -> Result<DagTimetableTypeCollection, ServerFnError> {
-    auth::require("can_read", "DAGs").await?;
+    let readable = auth::require_dag_access("GET", None, &[]).await?.readable_dags();
     let Some(pool) = airflow_db::pool().await else {
         return Err(server_error(500, "Internal Server Error"));
     };
     let types = airflow_api_core::ui::dags::timetable_types(
         pool,
         query.as_deref().unwrap_or_default(),
-        None,
+        readable.as_ref(),
     )
     .await
     .map_err(api_error)?;
@@ -88,15 +89,14 @@ pub async fn dag_timetable_types(
 pub async fn dag_run_state_counts(
     query: Option<String>,
 ) -> Result<DagRunStateCountsCollection, ServerFnError> {
-    auth::require("can_read", "DAGs").await?;
-    auth::require("can_read", "DAG Runs").await?;
+    let readable = auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::Run]).await?.readable_dags();
     let Some(pool) = airflow_db::pool().await else {
         return Err(server_error(500, "Internal Server Error"));
     };
     let counts = airflow_api_core::ui::dags::run_state_counts(
         pool,
         query.as_deref().unwrap_or_default(),
-        None,
+        readable.as_ref(),
     )
     .await
     .map_err(api_error)?;
@@ -108,15 +108,14 @@ pub async fn dag_run_state_counts(
 pub async fn dag_recent_task_state_counts(
     query: Option<String>,
 ) -> Result<DagRecentTaskStateCountsCollection, ServerFnError> {
-    auth::require("can_read", "DAGs").await?;
-    auth::require("can_read", "Task Instances").await?;
+    let readable = auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::TaskInstance]).await?.readable_dags();
     let Some(pool) = airflow_db::pool().await else {
         return Err(server_error(500, "Internal Server Error"));
     };
     let counts = airflow_api_core::ui::dags::recent_task_state_counts(
         pool,
         query.as_deref().unwrap_or_default(),
-        None,
+        readable.as_ref(),
     )
     .await
     .map_err(api_error)?;

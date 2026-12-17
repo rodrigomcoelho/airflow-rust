@@ -8,6 +8,8 @@
 //! `total_entries` from the same WHERE clause. `team_names` comes from the `job_team` association;
 //! the Rust UI only runs with `core.multi_team` off (ADR-117), where the list is empty.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
@@ -155,19 +157,29 @@ fn order_terms(order_by: &[String]) -> Vec<(&str, bool)> {
 }
 
 /// `GET /api/v2/jobs` with the page's filters, ordering and pagination.
-pub async fn jobs(query: &str) -> Result<JobCollection, ApiError> {
+///
+/// `readable_dags` drops the jobs of other Dags from the rows and the total; the reference lists every
+/// job to a `Jobs` reader. `None` is the global `DAGs` read.
+pub async fn jobs(
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<JobCollection, ApiError> {
     let params = JobListParams::parse(query)?;
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| ApiError::Internal("database unavailable".into()))?;
-    let collection = job_collection(pool, &params).await?;
+    let collection = job_collection(pool, &params, readable_dags).await?;
     Ok(collection)
 }
 
-async fn job_collection(pool: &PgPool, params: &JobListParams) -> Result<JobCollection, ApiError> {
+async fn job_collection(
+    pool: &PgPool,
+    params: &JobListParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<JobCollection, ApiError> {
     let total_entries: i64 = {
         let mut count: QueryBuilder<Postgres> = QueryBuilder::new("select count(*) from job j");
-        push_filters(&mut count, params);
+        push_filters(&mut count, params, readable_dags);
         count
             .build_query_scalar()
             .fetch_one(pool)
@@ -176,14 +188,14 @@ async fn job_collection(pool: &PgPool, params: &JobListParams) -> Result<JobColl
     };
 
     let mut select: QueryBuilder<Postgres> = QueryBuilder::new(
-        "select j.id, j.dag_id, j.state, j.job_type, j.start_date, j.end_date, \
+        "select j.id::bigint as id, j.dag_id, j.state, j.job_type, j.start_date, j.end_date, \
          j.latest_heartbeat, j.executor_class, j.hostname, j.unixname, j.bundle_names, \
          d.dag_display_name, \
          coalesce((select jsonb_agg(t.team_name) from job_team t where t.job_id = j.id), '[]'::jsonb) \
          as team_names \
          from job j left join dag d on d.dag_id = j.dag_id",
     );
-    push_filters(&mut select, params);
+    push_filters(&mut select, params, readable_dags);
     select.push(" order by ");
     for (index, (column, desc)) in order_terms(&params.order_by).iter().enumerate() {
         if index > 0 {
@@ -206,8 +218,18 @@ async fn job_collection(pool: &PgPool, params: &JobListParams) -> Result<JobColl
     })
 }
 
-fn push_filters(builder: &mut QueryBuilder<Postgres>, params: &JobListParams) {
+fn push_filters(
+    builder: &mut QueryBuilder<Postgres>,
+    params: &JobListParams,
+    readable_dags: Option<&HashSet<String>>,
+) {
     builder.push(" where true");
+    if let Some(ids) = readable_dags {
+        builder
+            .push(" and (j.dag_id is null or j.dag_id = any(")
+            .push_bind(ids.iter().cloned().collect::<Vec<_>>())
+            .push("))");
+    }
     for (column, value) in [
         ("j.state", &params.job_state),
         ("j.job_type", &params.job_type),

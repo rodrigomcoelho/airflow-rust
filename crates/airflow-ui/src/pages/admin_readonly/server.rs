@@ -139,7 +139,8 @@ pub async fn jobs_page(query: Option<String>) -> Result<JobCollection, ServerFnE
         use crate::data::auth;
 
         auth::require("can_read", "Jobs").await?;
-        airflow_api_core::jobs::jobs(query.as_deref().unwrap_or_default())
+        let readable = auth::permissions().await?.readable_dags();
+        airflow_api_core::jobs::jobs(query.as_deref().unwrap_or_default(), readable.as_ref())
             .await
             .map_err(crate::data::server_fns::api_error)
     }

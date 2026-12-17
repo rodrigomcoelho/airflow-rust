@@ -24,16 +24,20 @@ pub async fn required_actions(
     {
         use crate::data::auth;
 
-        // shortcut: the collection is not scoped to per-Dag grants; a caller without the global
-        // read keeps the React page. Add `ReadableTIFilter` scoping when multi-team lands.
-        auth::require("can_read", "DAGs").await?;
-        auth::require("can_read", "HITL Detail").await?;
+        let readable =
+            auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::HitlDetail])
+                .await?
+                .readable_dags();
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| auth::server_error(500, "Internal Server Error"))?;
-        airflow_api_core::ui::hitl::details(pool, query.as_deref().unwrap_or_default())
-            .await
-            .map_err(crate::data::server_fns::api_error)
+        airflow_api_core::ui::hitl::details(
+            pool,
+            query.as_deref().unwrap_or_default(),
+            readable.as_ref(),
+        )
+        .await
+        .map_err(crate::data::server_fns::api_error)
     }
     #[cfg(not(feature = "server"))]
     {

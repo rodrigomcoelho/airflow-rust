@@ -260,10 +260,23 @@ pub async fn dags(query: Option<String>) -> Result<UiDagCollection, ServerFnErro
     {
         use crate::data::{auth, server_fns};
 
-        let claims = auth::require("can_read", "DAGs").await?;
+        let readable = auth::require_dag_access(
+            "GET",
+            None,
+            &[
+                airflow_fab::authorize::Entity::None,
+                airflow_fab::authorize::Entity::Run,
+                airflow_fab::authorize::Entity::HitlDetail,
+                airflow_fab::authorize::Entity::TaskInstance,
+            ],
+        )
+        .await?
+        .readable_dags();
+        let claims = auth::claims().await?;
         let body = airflow_api_core::ui::detail::dags(
             query.as_deref().unwrap_or_default(),
             claims.sub.as_deref(),
+            readable.as_ref(),
         )
         .await
         .map_err(server_fns::api_error)?;

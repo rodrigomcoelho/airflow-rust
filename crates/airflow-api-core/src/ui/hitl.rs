@@ -38,9 +38,13 @@ const FORBIDDEN_KEYS: [&str; 8] = [
 ];
 
 /// `GET /api/v2/dags/~/dagRuns/~/hitlDetails` with the page's filters.
-pub async fn details(pool: &PgPool, query: &str) -> Result<HitlDetailCollection, ApiError> {
+pub async fn details(
+    pool: &PgPool,
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<HitlDetailCollection, ApiError> {
     let params = airflow_dags::hitl::parse_params(query).map_err(param_error)?;
-    let collection = airflow_dags::hitl::details(pool, "~", "~", &params).await?;
+    let collection = airflow_dags::hitl::details(pool, "~", "~", &params, readable_dags).await?;
     // The domain serializer and the UI DTO share their wire names; one round trip keeps a single
     // field list instead of a field-by-field copy (proved by the DTO test).
     let value =
