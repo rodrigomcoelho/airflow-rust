@@ -34,9 +34,10 @@ pub fn owned_by(prefixes: &[&str], path: &str) -> bool {
 /// Whether every segment of `pattern` matches the leading segments of `path`.
 ///
 /// An empty pattern (the root prefix `/`) owns every path, and the pattern may end before the
-/// path does; that is the prefix rule. `:param` matches exactly one non-empty segment.
+/// path does; that is the prefix rule. `:param` matches exactly one non-empty segment; a numeric
+/// parameter (`NUMERIC_PARAMS`) must parse, like [`route_matches`].
 fn prefix_matches(pattern: &str, path: &str) -> bool {
-    if pattern.is_empty() {
+    if pattern.is_empty() || pattern == path {
         return true;
     }
     let mut pattern = pattern.split('/');
@@ -44,12 +45,15 @@ fn prefix_matches(pattern: &str, path: &str) -> bool {
     loop {
         match pattern.next() {
             None => return true,
-            Some(segment) if segment.starts_with(':') => match path.next() {
-                Some(actual) if !actual.is_empty() => {}
-                _ => return false,
-            },
             Some(segment) => {
-                if path.next() != Some(segment) {
+                if let Some(name) = segment.strip_prefix(':') {
+                    let Some(actual) = path.next().filter(|actual| !actual.is_empty()) else {
+                        return false;
+                    };
+                    if NUMERIC_PARAMS.contains(&name) && actual.parse::<i32>().is_err() {
+                        return false;
+                    }
+                } else if path.next() != Some(segment) {
                     return false;
                 }
             }
@@ -206,6 +210,22 @@ mod tests {
             &["/dags/:dag_id/runs/:run_id/plugin"],
             "/dags/canary/runs/plugin"
         ));
+        assert!(owned_by(
+            &["/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/plugin"],
+            "/dags/canary/runs/manual__1/tasks/extract/mapped/0/plugin/review"
+        ));
+        assert!(owned_by(
+            &["/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/plugin"],
+            "/dags/canary/runs/manual__1/tasks/extract/mapped/0/plugin/review/deep/"
+        ));
+        assert!(!owned_by(
+            &["/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/plugin"],
+            "/dags/canary/runs/manual__1/tasks/extract/mapped/details/plugin/review"
+        ));
+        assert!(!owned_by(
+            &["/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/plugin"],
+            "/dags/canary/runs/manual__1/tasks/extract/mapped/not-a-number/plugin/review"
+        ));
     }
 
     #[test]
@@ -263,6 +283,14 @@ mod tests {
         assert!(owned("/dags/d/runs/r/tasks/t/mapped"));
         assert!(owned("/dags/d/runs/r/tasks/t/mapped/details"));
         assert!(!owned("/dags/d/runs/r/tasks/t/mapped/not-a-number"));
+        // The mapped plugin subtree keeps the numeric rule too.
+        assert!(owned("/dags/d/runs/r/tasks/t/mapped/0/plugin/review/deep"));
+        assert!(!owned(
+            "/dags/d/runs/r/tasks/t/mapped/details/plugin/review"
+        ));
+        assert!(!owned(
+            "/dags/d/runs/r/tasks/t/mapped/not-a-number/plugin/review"
+        ));
     }
 
     #[test]

@@ -21,8 +21,6 @@
 //!   its Details tab live in `mapped_list`;
 //! - like the reference, the required actions tab's visibility and count follow one map index only
 //!   when the URL carries both region coordinates; a plain mapped URL reads the whole task;
-//! - a plugin tab owns one `plugin/:page` level so `:map_index` keeps its numeric-only ownership
-//!   rule; a nested plugin path stays on React;
 //! - the log display toggles are not persisted in `localStorage` yet (FND-19 owns the write side);
 //! - loop iterations, team and plugin actions are not surfaced (no native capability yet).
 
@@ -69,10 +67,13 @@ use xcom::TaskInstanceXComTab;
 const TASK_INSTANCE_CSS: &str = include_str!("task_instance.css");
 
 /// The shell and its tabs.
-/// The index route renders the Logs tab, the reference default. The mapped plugin shape is an
-/// exact `:page` route (not a prefix) so `:map_index` keeps its numeric-only rule; the non-mapped
-/// plugin subtree is a prefix so a nav plugin's nested path stays inside the shell.
-pub(crate) const OWNED_PREFIXES: &[&str] = &["/dags/:dag_id/runs/:run_id/tasks/:task_id/plugin"];
+/// The index route renders the Logs tab, the reference default. Both plugin subtrees are prefixes
+/// so a nav plugin's nested path stays inside the shell; the route-ownership matcher keeps
+/// `:map_index` numeric-only.
+pub(crate) const OWNED_PREFIXES: &[&str] = &[
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/plugin",
+    "/dags/:dag_id/runs/:run_id/tasks/:task_id/plugin",
+];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/:task_id",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/asset_events",
@@ -87,7 +88,6 @@ pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/details",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/events",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/logs",
-    "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/plugin/:page",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/rendered_templates",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/required_actions",
     "/dags/:dag_id/runs/:run_id/tasks/:task_id/mapped/:map_index/task-state-store",
@@ -1055,12 +1055,13 @@ mod tests {
             "/dags/etl/runs/run/tasks/extract/mapped/0/asset_events",
             "/dags/etl/runs/run/tasks/extract/mapped/0/required_actions",
             "/dags/etl/runs/run/tasks/extract/mapped/0/plugin/review",
+            "/dags/etl/runs/run/tasks/extract/mapped/0/plugin/review/deep",
         ] {
             assert!(crate::route_ownership::owned(path), "{path}");
         }
         for path in [
             "/dags/etl/runs/run/tasks/extract/mapped/not-a-number/logs",
-            "/dags/etl/runs/run/tasks/extract/mapped/0/plugin/review/deep",
+            "/dags/etl/runs/run/tasks/extract/mapped/details/plugin/review",
         ] {
             assert!(!crate::route_ownership::owned(path), "{path}");
         }
@@ -1129,6 +1130,7 @@ mod server_tests {
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/asset_events",
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/required_actions",
             "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/plugin/no-such-plugin",
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/plugin/no-such-plugin/deep",
             "/dags/canary/runs/scheduled__1/tasks/extract/plugin/no-such-plugin",
             "/dags/canary/runs/scheduled__1/tasks/extract/xcom",
             "/dags/canary/runs/scheduled__1/tasks/extract/task-state-store",
@@ -1173,6 +1175,28 @@ mod server_tests {
             // Without a token every data server function answers 401; the shell still renders.
             assert!(body.contains("401"), "{path}: {body}");
         }
+    }
+
+    /// A nested mapped plugin path mounts the shared plugin host inside the mapped shell.
+    #[tokio::test]
+    async fn a_nested_mapped_plugin_path_renders_inside_the_mapped_shell() {
+        let path =
+            "/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/plugin/no-such-plugin/deep";
+        let (status, content_type, body) = get(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(content_type.starts_with("text/html"), "{path}: {content_type}");
+        assert!(
+            body.contains(r#"data-testid="details-panel""#),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains(r#"href="/dags/canary/runs/scheduled__1/tasks/extract/mapped/0/details""#),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains("airflow-plugin-progress"),
+            "{path}: {body}"
+        );
     }
 
     #[tokio::test]
