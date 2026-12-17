@@ -158,7 +158,7 @@ fn AssetEventCard(event: AssetEventRow, timezone: String) -> Element {
             div { class: "run-asset-event__asset",
                 {database_icon()}
                 a {
-                    href: format!("/assets/{}", event.asset_id),
+                    href: airflow_ui_api::with_base(format!("/assets/{}", event.asset_id)),
                     title: "URI: {uri}",
                     "{name}"
                 }
@@ -169,7 +169,7 @@ fn AssetEventCard(event: AssetEventRow, timezone: String) -> Element {
                     "{source}"
                 } else {
                     a {
-                        href: format!(
+                        href: airflow_ui_api::with_base(format!(
                             "/dags/{}/runs/{}/tasks/{}{}",
                             event.source_dag_id.clone().unwrap_or_default(),
                             event.source_run_id.clone().unwrap_or_default(),
@@ -179,7 +179,7 @@ fn AssetEventCard(event: AssetEventRow, timezone: String) -> Element {
                             } else {
                                 String::new()
                             },
-                        ),
+                        )),
                         "{event.source_dag_id.clone().unwrap_or_default()}"
                     }
                 }

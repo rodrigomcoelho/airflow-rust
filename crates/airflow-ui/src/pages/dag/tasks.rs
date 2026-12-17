@@ -175,7 +175,7 @@ pub(crate) fn TasksTab(dag_id: String) -> Element {
                     rsx! {
                         a {
                             class: "dag-task-card__title",
-                            href: format!("/dags/{dag_id}/tasks/{}", task.task_id),
+                            href: airflow_ui_api::with_base(format!("/dags/{dag_id}/tasks/{}", task.task_id)),
                             // `TruncatedText.tsx`: the clamped box keeps the reference column width and
                             // the block line inside the cell (the body-text gate compares line shape).
                             p {

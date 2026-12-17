@@ -29,7 +29,7 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
                         a {
                             key: "{tab.href}",
                             class: if active { "detail-tab detail-tab--active" } else { "detail-tab" },
-                            href: tab.href.clone(),
+                            href: airflow_ui_api::with_base(&tab.href),
                             title: label.clone(),
                             "aria-current": if active { "page" },
                             span { class: "detail-tab__box",

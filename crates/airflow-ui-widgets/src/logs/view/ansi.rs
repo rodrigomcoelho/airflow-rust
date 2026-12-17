@@ -143,7 +143,7 @@ pub fn StructuredRow(
                     class: "airflow-logs__line-number",
                     "data-copy-exclude": "true",
                     id: "{number}",
-                    href,
+                    href: airflow_ui_api::with_base(&href),
                     "{number}"
                 }
             }

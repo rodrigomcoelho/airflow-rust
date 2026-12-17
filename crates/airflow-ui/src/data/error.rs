@@ -146,7 +146,7 @@ pub fn login_redirect_url(next: &str) -> String {
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("next", next)
         .finish();
-    format!("/api/v2/auth/login?{query}")
+    airflow_ui_api::with_base(format!("/api/v2/auth/login?{query}"))
 }
 
 #[cfg(test)]

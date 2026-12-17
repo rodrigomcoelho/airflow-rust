@@ -50,7 +50,7 @@ pub(crate) fn DagCard(
                         a {
                             class: "dags-link dags-card-title",
                             "data-testid": "dag-id",
-                            href: "/dags/{dag.dag_id}",
+                            href: airflow_ui_api::with_base(format!("/dags/{}", dag.dag_id)),
                             "{dag.dag_display_name}"
                         }
                     }
@@ -71,7 +71,7 @@ pub(crate) fn DagCard(
                     if let Some(run) = latest_run {
                         a {
                             class: "dags-link",
-                            href: "/dags/{run.dag_id}/runs/{run.run_id}",
+                            href: airflow_ui_api::with_base(format!("/dags/{}/runs/{}", run.dag_id, run.run_id)),
                             DagRunInfo {
                                 run_after: run.run_after.clone(),
                                 state: Some(run.state.clone()),
@@ -162,7 +162,7 @@ pub(crate) fn DagTags(tags: Vec<DagTag>, current: QueryParams) -> Element {
                 for (index, tag) in visible.iter().enumerate() {
                     a {
                         class: if selected.contains(&tag.name) { "dags-link dags-tag dags-tag--selected" } else { "dags-link dags-tag" },
-                        href: tag_url(&current, &tag.name),
+                        href: airflow_ui_api::with_base(tag_url(&current, &tag.name)),
                         "{tag.name}"
                     }
                     if index + 1 < visible.len() || remaining > 0 {
@@ -360,7 +360,7 @@ pub(crate) fn DagRunStateCounts(
                     rsx! {
                         a {
                             class: "dags-state-count",
-                            href: "/dags/{dag_id}/runs?state={state}",
+                            href: airflow_ui_api::with_base(format!("/dags/{dag_id}/runs?state={state}")),
                             aria_label: label,
                             "data-testid": "run-state-count-{state}-{dag_id}",
                             StateBadge {
@@ -400,7 +400,7 @@ fn RecentRuns(runs: Vec<DagRunLight>) -> Element {
                         a {
                             class: "dags-recent-run",
                             "data-testid": "recent-run",
-                            href: "/dags/{run.dag_id}/runs/{run.run_id}/",
+                            href: airflow_ui_api::with_base(format!("/dags/{}/runs/{}/", run.dag_id, run.run_id)),
                             div {
                                 class: "dags-recent-run-bar",
                                 style: "height:{height}px;background:{color}",
@@ -455,7 +455,7 @@ pub(crate) fn RecentTaskStateCounts(
                     rsx! {
                         a {
                             class: "dags-recent-task-count",
-                            href: format!("/task_instances?dag_id_pattern={dag_id}&run_id_pattern={run_ids}&task_state={filter}"),
+                            href: airflow_ui_api::with_base(format!("/task_instances?dag_id_pattern={dag_id}&run_id_pattern={run_ids}&task_state={filter}")),
                             aria_label: label,
                             "data-testid": "recent-task-state-count-{state}-{dag_id}",
                             StateBadge {

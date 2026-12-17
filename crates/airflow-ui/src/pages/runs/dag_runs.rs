@@ -112,11 +112,11 @@ fn cells_for(
     let plugin_entity = serde_json::to_value(run).unwrap_or(Value::Null);
     let mut cells = Vec::with_capacity(14);
     if !hide_dag {
-        cells.push(rsx! { a { href: dag_href, {truncated(run.dag_display_name.clone())} } });
+        cells.push(rsx! { a { href: airflow_ui_api::with_base(&dag_href), {truncated(run.dag_display_name.clone())} } });
     }
     cells.extend([
-        rsx! { a { class: "runs-strong-link", href: run_href.clone(), {truncated(run.dag_run_id.clone())} } },
-        rsx! { a { class: "runs-strong-link", href: run_href.clone(), Time { datetime: run.run_after.clone(), timezone: timezone.clone() } } },
+        rsx! { a { class: "runs-strong-link", href: airflow_ui_api::with_base(&run_href), {truncated(run.dag_run_id.clone())} } },
+        rsx! { a { class: "runs-strong-link", href: airflow_ui_api::with_base(&run_href), Time { datetime: run.run_after.clone(), timezone: timezone.clone() } } },
         rsx! { Time { datetime: run.logical_date.clone(), timezone: timezone.clone() } },
         rsx! { {state} },
         rsx! { {run_type} },

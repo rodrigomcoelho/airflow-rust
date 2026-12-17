@@ -114,7 +114,7 @@ pub(crate) fn PoolBarCard(pool: PoolResponse) -> Element {
                         } else {
                             a {
                                 key: "{slot.kind}",
-                                href: slot.href.clone(),
+                                href: airflow_ui_api::with_base(&slot.href),
                                 class: "pools-bar-slot pools-bar-slot--{slot.kind}",
                                 style: "flex:{slot.flex};",
                                 title: slot.label(&shell),

@@ -232,9 +232,9 @@ fn write_history(path: &str, params: &QueryParams, push: bool) {
         {
             let state = &wasm_bindgen::JsValue::NULL;
             let _ = if push {
-                history.push_state_with_url(state, "", Some(&url))
+                history.push_state_with_url(state, "", Some(&airflow_ui_api::with_base(&url)))
             } else {
-                history.replace_state_with_url(state, "", Some(&url))
+                history.replace_state_with_url(state, "", Some(&airflow_ui_api::with_base(&url)))
             };
         }
     }

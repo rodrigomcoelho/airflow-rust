@@ -368,7 +368,7 @@ fn row(asset: &AssetResponse, timezone: &str) -> DataTableRow {
         id.to_string(),
         vec![
             rsx! {
-                a { class: "assets-name-link", href: "/assets/{id}", "{asset.name}" }
+                a { class: "assets-name-link", href: airflow_ui_api::with_base(format!("/assets/{id}")), "{asset.name}" }
             },
             rsx! {
                 Time { datetime: last_event, timezone: timezone.clone() }
@@ -483,7 +483,7 @@ fn DependenciesPopover(dependencies: Vec<Dependency>, kind: DependencyKind) -> E
                 div { class: "assets-popover-content", role: "dialog", aria_label: label.clone(),
                     for dependency in dependencies {
                         div { key: "{dependency.key()}", class: "assets-popover-row",
-                            a { href: dependency.href(), "{dependency.label()}" }
+                            a { href: airflow_ui_api::with_base(dependency.href()), "{dependency.label()}" }
                         }
                     }
                 }

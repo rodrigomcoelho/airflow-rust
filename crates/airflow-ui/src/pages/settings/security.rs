@@ -31,6 +31,9 @@ pub(super) fn security_target<'a>(
 }
 
 /// The framed entry point: the deep link from the splat, or the menu item's href.
+///
+/// The splat is the frame's full pathname, base path included (`useIframeSync`), so it is not
+/// prefixed again.
 pub(super) fn initial_src(rest: &[String], href: &str) -> String {
     if rest.is_empty() {
         href.to_string()
@@ -60,7 +63,7 @@ pub(crate) fn SecurityPage(page: String, rest: Vec<String>) -> Element {
         if let Some(target) = target {
             SecurityFrame {
                 base_path: format!("/security/{page}"),
-                src: initial_src(&rest, &target.href),
+                src: initial_src(&rest, &airflow_ui_api::with_base(&target.href)),
                 deep_link,
                 title: target.text.clone(),
             }
@@ -121,6 +124,8 @@ fn spawn_frame_sync(
 ) {
     // JSON is valid JavaScript: a path becomes a quoted string and `None` becomes `null`.
     let base = serde_json::to_string(&base_path).unwrap_or_else(|_| "\"\"".to_string());
+    let allowed =
+        serde_json::to_string(&airflow_ui_api::with_base("/auth/")).unwrap_or_else(|_| "\"\"".to_string());
     let entry = serde_json::to_string(&deep_link).unwrap_or_else(|_| "null".to_string());
     let script = format!(
         r#"(function () {{
@@ -137,7 +142,7 @@ fn spawn_frame_sync(
       return;
     }}
     if (!href || href === 'about:blank') return;
-    if (!pathname.startsWith('/auth/')) {{
+    if (!pathname.startsWith({allowed})) {{
       if (redirecting) return;
       redirecting = true;
       frame.src = 'about:blank';

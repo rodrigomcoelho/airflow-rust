@@ -69,7 +69,7 @@ pub fn plugin_tabs(
 pub fn PluginTabs(
     tabs: Vec<PluginTab>,
     #[props(default)] prefix: String,
-    #[props(default = "/".to_string())] base_path: String,
+    #[props(default = airflow_ui_api::base_path().to_string())] base_path: String,
     #[props(default)] current_path: String,
     #[props(default)] dark: bool,
 ) -> Element {
@@ -81,7 +81,7 @@ pub fn PluginTabs(
             for tab in tabs {
                 {
                     let href = tab.href(&prefix, &base_path);
-                    let active = same_path(&href, &current_path);
+                    let active = same_path(&tab.href(&prefix, "/"), &current_path);
                     rsx! {
                         a {
                             class: if active { "airflow-plugin-tab airflow-plugin-tab--active" } else { "airflow-plugin-tab" },

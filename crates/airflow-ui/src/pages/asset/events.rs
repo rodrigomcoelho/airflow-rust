@@ -391,7 +391,7 @@ pub(crate) fn AssetEventCard(
                 div { class: "asset-event__asset",
                     {database_icon()}
                     a {
-                        href: format!("/assets/{}", row.asset_id),
+                        href: airflow_ui_api::with_base(format!("/assets/{}", row.asset_id)),
                         title: row.uri.clone().unwrap_or_default(),
                         {row.name.clone().unwrap_or_default()}
                     }
@@ -403,7 +403,7 @@ pub(crate) fn AssetEventCard(
                     "{source}"
                 } else {
                     a {
-                        href: format!(
+                        href: airflow_ui_api::with_base(format!(
                             "/dags/{}/runs/{}/tasks/{}{}",
                             row.source_dag_id.clone().unwrap_or_default(),
                             row.source_run_id.clone().unwrap_or_default(),
@@ -413,7 +413,7 @@ pub(crate) fn AssetEventCard(
                             } else {
                                 String::new()
                             }
-                        ),
+                        )),
                         div { "{row.source_dag_id.clone().unwrap_or_default()}" }
                     }
                 }
@@ -479,7 +479,7 @@ fn RunGroup(runs: Vec<AssetEventDagRun>, prefix: String) -> Element {
                         .as_deref()
                         .and_then(airflow_ui_kit::TaskState::from_api),
                 }
-                a { href: format!("/dags/{}/runs/{}", run.dag_id, run.run_id), "{run.dag_id}" }
+                a { href: airflow_ui_api::with_base(format!("/dags/{}/runs/{}", run.dag_id, run.run_id)), "{run.dag_id}" }
             }
         };
     }
@@ -502,7 +502,7 @@ fn RunGroup(runs: Vec<AssetEventDagRun>, prefix: String) -> Element {
                             .as_deref()
                             .and_then(airflow_ui_kit::TaskState::from_api),
                     }
-                    a { href: format!("/dags/{}/runs/{}", run.dag_id, run.run_id), "{run.dag_id}" }
+                    a { href: airflow_ui_api::with_base(format!("/dags/{}/runs/{}", run.dag_id, run.run_id)), "{run.dag_id}" }
                 }
             }
         }

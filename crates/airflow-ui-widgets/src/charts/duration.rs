@@ -266,7 +266,7 @@ pub fn DurationChart(props: DurationChartProps) -> Element {
                         if let Some(href) = &entry.href {
                             rsx! {
                                 a {
-                                    href: "{href}",
+                                    href: airflow_ui_api::with_base(href),
                                     onclick: move |event: Event<MouseData>| {
                                         if let Some(handler) = on_bar_click {
                                             event.prevent_default();

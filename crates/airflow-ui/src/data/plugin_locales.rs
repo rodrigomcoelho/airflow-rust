@@ -54,7 +54,7 @@ pub async fn fetch_bundles(language: &str, version: Option<&str>) -> PluginResou
 /// Runs one same-origin `fetch` in the browser; `None` for a non-2xx response or any error.
 #[cfg(target_arch = "wasm32")]
 async fn fetch_text(url: &str) -> Option<String> {
-    let url = serde_json::to_string(url).ok()?;
+    let url = serde_json::to_string(&airflow_ui_api::with_base(url)).ok()?;
     dioxus::document::eval(&format!(
         "const response = await fetch({url});\
          if (!response.ok) throw new Error('HTTP ' + response.status);\

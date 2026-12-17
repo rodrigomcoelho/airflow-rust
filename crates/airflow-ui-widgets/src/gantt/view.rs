@@ -275,7 +275,7 @@ pub fn GanttTimeline(props: GanttTimelineProps) -> Element {
                                                             if let Some(href) = href {
                                                                 a {
                                                                     class: "airflow-gantt__bar-link",
-                                                                    href: "{href}",
+                                                                    href: airflow_ui_api::with_base(&href),
                                                                     onclick: move |_| {
                                                                         if let Some(handler) = on_segment_click {
                                                                             handler.call(click_item.clone());

@@ -71,7 +71,7 @@ pub(crate) fn NeedsReviewBadge(count: usize) -> Element {
         a {
             class: "dags-needs-review",
             "data-testid": "needs-review-badge",
-            href: "/required_actions?response_received=false",
+            href: airflow_ui_api::with_base("/required_actions?response_received=false"),
             aria_label: label,
             StateBadge {
                 state: None,

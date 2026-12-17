@@ -107,7 +107,7 @@ pub(crate) fn PoolSummary(pools: Option<Vec<PoolResponse>>, loading: bool) -> El
                     h2 { class: "dashboard-section-title", "{shell.t(\"dashboard\", \"poolSlots\")}" }
                 }
                 if has_pools_access {
-                    a { class: "dashboard-pool-manage", href: "/pools",
+                    a { class: "dashboard-pool-manage", href: airflow_ui_api::with_base("/pools"),
                         "{shell.t(\"dashboard\", \"managePools\")}"
                     }
                 }

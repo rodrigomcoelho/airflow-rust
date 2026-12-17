@@ -15,6 +15,7 @@
 //! - `airflow-core/src/airflow/api_fastapi/core_api/openapi/*.yaml` — response DTOs.
 
 pub mod aliases;
+pub mod base_path;
 pub mod dto;
 pub mod endpoints;
 pub mod query;
@@ -22,6 +23,7 @@ pub mod sentinel;
 pub mod storage;
 
 pub use aliases::{REDIRECTS, RedirectRule, redirect_for};
+pub use base_path::{base_path, set_base_path, with_base};
 pub use query::{QueryKey, QueryParams, Sort, TableDefaults, TableState};
 pub use sentinel::{ALL, NO_MAP_INDEX, or_all};
 pub use storage::{

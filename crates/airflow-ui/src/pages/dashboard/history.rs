@@ -246,7 +246,7 @@ fn MetricSection(
         div { class: "dashboard-metric",
             div { class: "dashboard-metric-row",
                 div { class: "dashboard-metric-label-group",
-                    a { class: "dashboard-metric-badge-link", href,
+                    a { class: "dashboard-metric-badge-link", href: airflow_ui_api::with_base(&href),
                         StateBadge {
                             state: task_state,
                             size: BadgeSize::Md,

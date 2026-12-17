@@ -279,11 +279,11 @@ pub(crate) fn RequiredActionsTable(
                         }
                     }
                 },
-                rsx! { a { class: "required-actions-strong-link", href: task_href.clone(), TruncatedText { text: detail.subject.clone() } } },
-                rsx! { a { href: dag_href, TruncatedText { text: ti.dag_display_name.clone() } } },
-                rsx! { a { href: run_href, TruncatedText { text: ti.dag_run_id.clone() } } },
+                rsx! { a { class: "required-actions-strong-link", href: airflow_ui_api::with_base(&task_href), TruncatedText { text: detail.subject.clone() } } },
+                rsx! { a { href: airflow_ui_api::with_base(&dag_href), TruncatedText { text: ti.dag_display_name.clone() } } },
+                rsx! { a { href: airflow_ui_api::with_base(&run_href), TruncatedText { text: ti.dag_run_id.clone() } } },
                 rsx! { Time { datetime: ti.run_after.clone(), timezone: timezone.clone() } },
-                rsx! { a { class: "required-actions-strong-link", href: task_href, TruncatedText { text: ti.task_display_name.clone() } } },
+                rsx! { a { class: "required-actions-strong-link", href: airflow_ui_api::with_base(&task_href), TruncatedText { text: ti.task_display_name.clone() } } },
                 rsx! { TruncatedText { text: ti.rendered_map_index.clone().unwrap_or_default() } },
                 rsx! { TruncatedText { text: ti.operator.clone().unwrap_or_default() } },
                 rsx! { Time { datetime: detail.created_at.clone(), timezone: timezone.clone() } },
@@ -405,7 +405,7 @@ fn RequiredActionReview(
                     SummaryRow { label: shell.t("common", "mapIndex"), value: rsx! { "{mapped}" } }
                     SummaryRow {
                         label: shell.t("common", "taskId"),
-                        value: rsx! { a { href: task_href, "{ti.task_id}" } },
+                        value: rsx! { a { href: airflow_ui_api::with_base(&task_href), "{ti.task_id}" } },
                     }
                     SummaryRow {
                         label: shell.t("common", "table.createdAt"),

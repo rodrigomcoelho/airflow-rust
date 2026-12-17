@@ -167,10 +167,10 @@ pub(crate) fn RunHeader(
                         value: rsx! {
                             a {
                                 class: "run-header-card__link",
-                                href: format!(
+                                href: airflow_ui_api::with_base(format!(
                                     "/dag_runs?triggering_user_name_pattern={}",
                                     form_urlencoded::byte_serialize(user.as_bytes()).collect::<String>()
-                                ),
+                                )),
                                 "{user}"
                             }
                         },

@@ -176,7 +176,7 @@ fn AssetEventCard(event: AssetEvent) -> Element {
             }
             div { class: "dashboard-asset-name-row",
                 span { class: "dashboard-asset-icon", aria_hidden: "true", {fi_database("1em")} }
-                a { class: "dashboard-link dashboard-asset-name", href: "/assets/{event.asset_id}",
+                a { class: "dashboard-link dashboard-asset-name", href: airflow_ui_api::with_base(format!("/assets/{}", event.asset_id)),
                     "{event.name.clone().unwrap_or_default()}"
                 }
             }
@@ -185,7 +185,7 @@ fn AssetEventCard(event: AssetEvent) -> Element {
                 if let Some(source) = source {
                     "{source}"
                 } else if let Some(href) = task_href {
-                    a { class: "dashboard-link", href: "{href}",
+                    a { class: "dashboard-link", href: airflow_ui_api::with_base(&href),
                         "{event.source_dag_id.clone().unwrap_or_default()}"
                     }
                 }
@@ -220,7 +220,7 @@ fn DagRunGroup(runs: Vec<DagRunAssetReference>, prefix: String) -> Element {
                     state: TaskState::from_api(&run.state),
                     show_icon: true,
                 }
-                a { class: "dashboard-asset-run-link", href: "/dags/{run.dag_id}/runs/{run.run_id}",
+                a { class: "dashboard-asset-run-link", href: airflow_ui_api::with_base(format!("/dags/{}/runs/{}", run.dag_id, run.run_id)),
                     "{run.dag_id}"
                 }
             }
