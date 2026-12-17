@@ -74,6 +74,10 @@ impl<'a> FromIterator<(&'a str, &'a str)> for Permissions {
 
 impl Permissions {
     pub async fn load(user_id: &str) -> Result<Self, String> {
+        // A Simple username may be a number, which must not select the FAB account with that id.
+        if airflow_auth::simple::enabled() {
+            return Ok(Permissions::default());
+        }
         let Ok(id) = user_id.parse::<i32>() else {
             return Ok(Permissions::default());
         };

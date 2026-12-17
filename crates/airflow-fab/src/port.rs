@@ -1,6 +1,7 @@
 //! Werkzeug password hashes (`werkzeug/security.py:36-146`) and FAB's DB login
 //! (`providers/fab/auth_manager/security_manager/override.py:1641-1665,1740-1770`).
 
+use airflow_auth::constant_time_eq;
 use pbkdf2::pbkdf2_hmac;
 use scrypt::{Params, scrypt};
 use sha2::Sha256;
@@ -72,15 +73,6 @@ pub fn verify_password(stored: &str, password: &str) -> bool {
         _ => return false,
     };
     constant_time_eq(computed.as_bytes(), expected.as_bytes())
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(right)
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0
 }
 
 /// The login form's CSRF token: `timestamp.hmac`, valid for an hour. The form is ours, so the
@@ -287,6 +279,10 @@ pub async fn create_user(
 
 /// The user behind a verified token's `sub`, for `/ui/auth/me`; inactive or missing is `None`.
 pub async fn username(user_id: &str) -> Result<Option<String>, String> {
+    // A Simple username may be a number, which must not select the FAB account with that id.
+    if airflow_auth::simple::enabled() {
+        return Ok(None);
+    }
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;

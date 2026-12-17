@@ -157,11 +157,17 @@ fn is_dry_run(event: &str, body: &Option<Map<String, Value>>) -> bool {
         .unwrap_or(true)
 }
 
-/// The user's `(username, display_name)` from the FAB table.
+/// The user's `(username, display_name)`: the FAB row, or the Simple username itself for both
+/// (`simple/user.py:39`, `models/base_user.py:39`).
 async fn owner(
     pool: &sqlx::PgPool,
     user_id: Option<&str>,
 ) -> Result<(Option<String>, Option<String>), sqlx::Error> {
+    if airflow_auth::simple::enabled()
+        && let Some(name) = user_id
+    {
+        return Ok((Some(name.to_string()), Some(name.to_string())));
+    }
     let Some(id) = user_id.and_then(|value| value.parse::<i32>().ok()) else {
         return Ok((Some("anonymous".to_string()), None));
     };
