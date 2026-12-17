@@ -23,7 +23,9 @@ pub struct TaskInstanceHistory {
     pub region_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region_index: Option<i32>,
-    pub loop_iteration: Option<i32>,
+    pub loop_iteration: Option<crate::task_coordinates::LoopIteration>,
+    #[serde(skip)]
+    pub(crate) dag_version_id: Option<Uuid>,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub duration: Option<f64>,
@@ -95,6 +97,9 @@ async fn history_from_row(
     row: &sqlx::postgres::PgRow,
 ) -> Result<TaskInstanceHistory, sqlx::Error> {
     let dag_version_id: Option<String> = row.try_get("dag_version_id")?;
+    let raw_dag_version_id = dag_version_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok());
     let dag_version = match dag_version_id {
         Some(id) => crate::task_instances::version_by_id(pool, &id).await?,
         None => None,
@@ -119,6 +124,7 @@ async fn history_from_row(
         region_id,
         region_index,
         loop_iteration: None,
+        dag_version_id: raw_dag_version_id,
         start_date: isoformat_z(row.try_get("start_date")?),
         end_date: isoformat_z(row.try_get("end_date")?),
         duration: row.try_get("duration")?,
@@ -147,6 +153,27 @@ async fn history_from_row(
     })
 }
 
+async fn enrich(pool: &PgPool, items: &mut [TaskInstanceHistory]) -> Result<(), sqlx::Error> {
+    let rows: Vec<crate::task_coordinates::LoopRow> = items
+        .iter()
+        .map(|item| {
+            crate::task_coordinates::LoopRow::new(
+                &item.dag_id,
+                &item.dag_run_id,
+                &item.task_id,
+                item.dag_version_id,
+                item.region_id.as_deref(),
+                item.region_index,
+            )
+        })
+        .collect();
+    let iterations = crate::task_coordinates::resolve_loop_iterations(pool, &rows).await?;
+    for (item, iteration) in items.iter_mut().zip(iterations) {
+        item.loop_iteration = iteration;
+    }
+    Ok(())
+}
+
 /// One attempt by id, archived included (the try route reads all attempts).
 pub(crate) async fn by_id(
     pool: &PgPool,
@@ -158,7 +185,11 @@ pub(crate) async fn by_id(
         .fetch_optional(pool)
         .await?;
     match row {
-        Some(row) => history_from_row(pool, &row).await.map(Some),
+        Some(row) => {
+            let mut history = history_from_row(pool, &row).await?;
+            enrich(pool, std::slice::from_mut(&mut history)).await?;
+            Ok(Some(history))
+        }
         None => Ok(None),
     }
 }
@@ -194,6 +225,7 @@ pub async fn tries(
     for row in &rows {
         history.push(history_from_row(pool, row).await?);
     }
+    enrich(pool, &mut history).await?;
     Ok(history)
 }
 
@@ -220,7 +252,9 @@ pub async fn try_number(
         .fetch_optional(pool)
         .await?;
     let Some(row) = row else { return Ok(None) };
-    history_from_row(pool, &row).await.map(Some)
+    let mut history = history_from_row(pool, &row).await?;
+    enrich(pool, std::slice::from_mut(&mut history)).await?;
+    Ok(Some(history))
 }
 
 pub async fn task_instance_tries(
@@ -288,6 +322,7 @@ mod tests {
             region_id: None,
             region_index: None,
             loop_iteration: None,
+            dag_version_id: None,
             start_date: None,
             end_date: None,
             duration: None,

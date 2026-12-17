@@ -63,6 +63,15 @@ psql_q "update dag_run set run_after='2026-11-19T00:00:00.000001Z'
          where dag_id='example_task_state_store_mapped' and run_id='mapped_1'" >/dev/null
 psql_q "update dag_version set created_at='2026-11-19T00:00:00Z'
          where dag_id='example_task_state_store_mapped'" >/dev/null
+psql_q "update task_instance set start_date='2026-11-19T00:00:01Z', end_date='2026-11-19T00:00:02Z',
+               duration=1.0, queued_dttm='2026-11-19T00:00:00.5Z',
+               scheduled_dttm='2026-11-19T00:00:00.4Z', pid=123, hostname='worker-host',
+               unixname='default'
+         where dag_id='fixed_task_loop' and run_id='loop_1'" >/dev/null
+psql_q "update dag_run set run_after='2026-11-19T00:00:00.000001Z'
+         where dag_id='fixed_task_loop' and run_id='loop_1'" >/dev/null
+psql_q "update dag_version set created_at='2026-11-19T00:00:00Z'
+         where dag_id='fixed_task_loop'" >/dev/null
 
 TI='/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/process_table'
 REGION="$(psql_q "select region_id from task_instance
@@ -107,6 +116,9 @@ hit() {
   hit "$TI/tries?region_id=$REGION"
   hit "$LOOP"
   hit "$LOOP?region_id=$LOOP_REGION"
+  hit "$LOOP?region_id=$LOOP_REGION&region_index=2"
+  hit "$LOOP/tries?region_id=$LOOP_REGION&region_index=2"
+  hit "$LOOP/tries/1?region_id=$LOOP_REGION&region_index=2"
   hit "$TI/dependencies?region_id=$REGION&region_index=0"
   hit "$TI/links?region_id=$REGION&region_index=0"
   hit "$TI/logs/0?region_id=$REGION&region_index=0"

@@ -30,6 +30,7 @@ use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use serde_json::{Value, json};
 use sqlx::postgres::{PgArguments, Postgres};
 use sqlx::{PgPool, Row};
+use uuid::Uuid;
 
 use crate::error::ApiError;
 
@@ -1205,8 +1206,6 @@ fn task_instance_from_row(
         map_index,
         region_id,
         region_index,
-        // shortcut: loop metadata needs the serialized Dag's loop nodes; the global list
-        // renders it only when a row carries one, and the fixture Dags have none.
         in_loop: false,
         loop_iteration: None::<LoopIterationResponse>,
         logical_date: isoformat_z(row.try_get("logical_date")?),
@@ -1331,10 +1330,31 @@ pub async fn list_task_instances(
         .bind(parsed.page.offset)
         .fetch_all(pool)
         .await?;
-    let task_instances = rows
-        .iter()
-        .map(task_instance_from_row)
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut task_instances = Vec::with_capacity(rows.len());
+    let mut loop_rows = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let response = task_instance_from_row(row)?;
+        let raw_version: Option<String> = row.try_get("dag_version_id")?;
+        loop_rows.push(airflow_dags::task_coordinates::LoopRow::new(
+            &response.dag_id,
+            &response.dag_run_id,
+            &response.task_id,
+            raw_version.and_then(|id| Uuid::parse_str(&id).ok()),
+            response.region_id.as_deref(),
+            response.region_index,
+        ));
+        task_instances.push(response);
+    }
+    let iterations = airflow_dags::task_coordinates::resolve_loop_iterations(pool, &loop_rows)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    for (response, iteration) in task_instances.iter_mut().zip(iterations) {
+        response.in_loop = iteration.is_some();
+        response.loop_iteration = iteration.map(|iteration| LoopIterationResponse {
+            loop_id: iteration.loop_id,
+            iteration: iteration.iteration,
+        });
+    }
 
     let (total_entries, total_entries_limit, next_cursor, previous_cursor) =
         parsed.page.page_fields(total);

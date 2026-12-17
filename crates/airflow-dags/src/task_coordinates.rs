@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -17,6 +18,13 @@ use crate::task_scope::{Error, SENTINEL, Scope};
 pub struct ResolvedScope {
     pub region_id: Uuid,
     pub region_index: i32,
+}
+
+/// `LoopIterationResponse` (`datamodels/task_instances.py:53-57`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LoopIteration {
+    pub loop_id: String,
+    pub iteration: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -310,17 +318,22 @@ async fn load_snapshot(pool: &PgPool, dag_id: &str, run_id: &str, task_id: &str)
     }
     let versions: Vec<String> = rows.iter().filter_map(|row| row.0).chain(created)
         .map(|v| v.to_string()).collect::<HashSet<_>>().into_iter().collect();
+    let dags = load_dags(pool, &versions).await?;
+    Ok(Snapshot { dag_id: dag_id.into(), run_id: run_id.into(), task_id: task_id.into(), created, rows, regions, dags })
+}
+
+#[rustfmt::skip]
+async fn load_dags(pool: &PgPool, versions: &[String]) -> Result<HashMap<Uuid, Option<Dag>>, sqlx::Error> {
     let mut dags = HashMap::new();
-    if !versions.is_empty() {
-        let dag_rows = sqlx::query("select dag_version_id::text as id, data from serialized_dag where dag_version_id = any($1::uuid[])")
-            .bind(&versions).fetch_all(pool).await?;
-        for row in &dag_rows {
-            if let Ok(id) = Uuid::parse_str(&row.try_get::<String, _>("id")?) {
-                dags.insert(id, Dag::parse(&row.try_get::<Value, _>("data")?));
-            }
+    if versions.is_empty() { return Ok(dags); }
+    let dag_rows = sqlx::query("select dag_version_id::text as id, data from serialized_dag where dag_version_id = any($1::uuid[])")
+        .bind(versions).fetch_all(pool).await?;
+    for row in &dag_rows {
+        if let Ok(id) = Uuid::parse_str(&row.try_get::<String, _>("id")?) {
+            dags.insert(id, Dag::parse(&row.try_get::<Value, _>("data")?));
         }
     }
-    Ok(Snapshot { dag_id: dag_id.into(), run_id: run_id.into(), task_id: task_id.into(), created, rows, regions, dags })
+    Ok(dags)
 }
 
 /// `resolve_task_scope` (`services/public/task_coordinates.py:147-205`).
@@ -331,6 +344,124 @@ pub async fn resolve_scope(dag_id: &str, run_id: &str, task_id: &str, scope: Sco
     let snapshot = load_snapshot(pool, dag_id, run_id, task_id).await
         .map_err(|error| Error::detail(500, &error.to_string()))?;
     resolve_with_snapshot(&snapshot, scope)
+}
+
+/// One stored task row for loop metadata (`get_loop_iteration`).
+#[derive(Debug, Clone)]
+pub struct LoopRow {
+    pub dag_id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub dag_version_id: Option<Uuid>,
+    pub region_id: Uuid,
+    pub region_index: i32,
+}
+
+impl LoopRow {
+    #[rustfmt::skip]
+    pub fn new(dag_id: &str, run_id: &str, task_id: &str, dag_version_id: Option<Uuid>, region_id: Option<&str>, region_index: Option<i32>) -> Self {
+        LoopRow {
+            dag_id: dag_id.to_string(),
+            run_id: run_id.to_string(),
+            task_id: task_id.to_string(),
+            dag_version_id,
+            region_id: region_id.and_then(|id| Uuid::parse_str(id).ok()).unwrap_or(SENTINEL),
+            region_index: region_index.unwrap_or(-1),
+        }
+    }
+}
+
+type LoopRegion = (String, Option<Uuid>, Option<i32>);
+
+#[rustfmt::skip]
+fn loop_position(regions: &HashMap<Uuid, LoopRegion>, mut id: Uuid, mut index: i32, loop_id: &str) -> Option<i32> {
+    let mut seen = HashSet::new();
+    while id != SENTINEL {
+        if !seen.insert(id) { return None; }
+        let region = regions.get(&id)?;
+        if region.0 == loop_id { return Some(index); }
+        match (region.1, region.2) {
+            (Some(parent), Some(parent_index)) => (id, index) = (parent, parent_index),
+            _ => break,
+        }
+    }
+    None
+}
+
+#[rustfmt::skip]
+fn compute_loop_iterations(rows: &[LoopRow], classes: &[Option<Class>], regions_by_run: &HashMap<(String, String), HashMap<Uuid, LoopRegion>>) -> Vec<Option<LoopIteration>> {
+    rows.iter().zip(classes).map(|(row, class)| {
+        if row.region_id == SENTINEL { return None; }
+        let loop_id = class.as_ref()?.1.as_ref()?;
+        let regions = regions_by_run.get(&(row.dag_id.clone(), row.run_id.clone()))?;
+        let iteration = loop_position(regions, row.region_id, row.region_index, loop_id)?;
+        Some(LoopIteration { loop_id: loop_id.clone(), iteration })
+    }).collect()
+}
+
+#[rustfmt::skip]
+async fn load_ancestry(pool: &PgPool, pending: &HashMap<Uuid, (String, String)>) -> Result<HashMap<(String, String), HashMap<Uuid, LoopRegion>>, sqlx::Error> {
+    let mut out: HashMap<(String, String), HashMap<Uuid, LoopRegion>> = HashMap::new();
+    let mut remaining = pending.clone();
+    let mut queried = HashSet::new();
+    while !remaining.is_empty() {
+        let ids: Vec<String> = remaining.keys().map(Uuid::to_string).collect();
+        queried.extend(remaining.keys().copied());
+        let rows = sqlx::query("select id::text as id, dag_id, run_id, node_id, parent_region_id::text as parent_region_id, parent_region_index from dynamic_region where id = any($1::uuid[])")
+            .bind(&ids).fetch_all(pool).await?;
+        let mut next = HashMap::new();
+        for row in &rows {
+            let id = uuid_of(&row.try_get::<String, _>("id")?);
+            let Some((expected_dag, expected_run)) = remaining.get(&id) else { continue; };
+            let dag_id: String = row.try_get("dag_id")?;
+            let run_id: String = row.try_get("run_id")?;
+            if &dag_id != expected_dag || &run_id != expected_run { continue; }
+            let parent = opt_uuid(row.try_get("parent_region_id")?);
+            let key = (dag_id, run_id);
+            out.entry(key.clone()).or_default().insert(
+                id,
+                (row.try_get("node_id")?, parent, row.try_get("parent_region_index")?),
+            );
+            if let Some(parent) = parent && !queried.contains(&parent) {
+                queried.insert(parent);
+                next.insert(parent, key);
+            }
+        }
+        remaining = next;
+    }
+    Ok(out)
+}
+
+/// `TaskCoordinateResolver.get_loop_iteration` for a batch of rows.
+/// shortcut: corrupted ancestry returns `None` instead of the reference's error; upgrade when such rows reach the API.
+#[rustfmt::skip]
+pub async fn resolve_loop_iterations(pool: &PgPool, rows: &[LoopRow]) -> Result<Vec<Option<LoopIteration>>, sqlx::Error> {
+    if rows.is_empty() { return Ok(Vec::new()); }
+    let versions: Vec<String> = rows.iter().filter(|r| r.region_id != SENTINEL).filter_map(|r| r.dag_version_id).map(|v| v.to_string())
+        .collect::<HashSet<_>>().into_iter().collect();
+    let dags = load_dags(pool, &versions).await?;
+    let legacy_keys: Vec<(String, String, String)> = rows.iter()
+        .filter(|r| r.dag_version_id.is_none() && r.region_id != SENTINEL)
+        .map(|r| (r.dag_id.clone(), r.run_id.clone(), r.task_id.clone()))
+        .collect::<HashSet<_>>().into_iter().collect();
+    let mut legacy = HashMap::new();
+    for (dag_id, run_id, task_id) in legacy_keys {
+        let snapshot = load_snapshot(pool, &dag_id, &run_id, &task_id).await?;
+        legacy.insert((dag_id, run_id, task_id), snapshot.producer_task(None).ok());
+    }
+    let classes: Vec<Option<Class>> = rows.iter().map(|row| match row.dag_version_id {
+        Some(version) => dags.get(&version).and_then(Option::as_ref)
+            .filter(|dag| dag.id == row.dag_id).and_then(|dag| dag.classification(&row.task_id)),
+        None => legacy.get(&(row.dag_id.clone(), row.run_id.clone(), row.task_id.clone())).cloned().flatten(),
+    }).collect();
+    let mut pending: HashMap<Uuid, (String, String)> = HashMap::new();
+    for (row, class) in rows.iter().zip(&classes) {
+        if row.region_id != SENTINEL && class.as_ref().is_some_and(|c| c.1.is_some()) {
+            pending.insert(row.region_id, (row.dag_id.clone(), row.run_id.clone()));
+        }
+    }
+    let regions_by_run = load_ancestry(pool, &pending).await?;
+    Ok(compute_loop_iterations(rows, &classes, &regions_by_run))
 }
 
 #[cfg(test)]
@@ -433,5 +564,27 @@ mod tests {
                                vec![(Some(version), region, 0)], Some((region, "work")));
         assert_eq!(outcome(resolve_with_snapshot(&present, scope(7, None, None))),
                    (404, json!({"detail": "Task instance not found for selected coordinates"})));
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn loop_metadata_walks_region_ancestry_to_the_loop_pass() {
+        let version = Uuid::from_u128(1);
+        let loop_region = uuid(REGION);
+        let nested = uuid(REGION2);
+        let class = Some((false, Some("body".to_string())));
+        let regions = HashMap::from([
+            (loop_region, ("body".to_string(), None, None)),
+            (nested, ("body.work".to_string(), Some(loop_region), Some(3))),
+        ]);
+        let regions_by_run = HashMap::from([(("d".to_string(), "run".to_string()), regions)]);
+        let row = |region_id, region_index| LoopRow {
+            dag_id: "d".into(), run_id: "run".into(), task_id: "body.work".into(),
+            dag_version_id: Some(version), region_id, region_index,
+        };
+        assert_eq!(
+            compute_loop_iterations(&[row(nested, 1), row(SENTINEL, -1)], &[class.clone(), class], &regions_by_run),
+            vec![Some(LoopIteration { loop_id: "body".into(), iteration: 3 }), None]
+        );
     }
 }
