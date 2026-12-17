@@ -9,7 +9,8 @@
 //! [`supported`] first: the task must have a local log file (single, not rotated), live outside a
 //! dynamic region, be finished (a running or deferred task reads the worker's log server), use one
 //! of the two built-in filename templates and not carry a continuation token. Everything else
-//! proxies (ADR-073).
+//! proxies (ADR-073). The native UI calls [`read`] without that check, so `read` also answers for
+//! a missing or split log; only the worker's log server stays out of reach.
 
 use std::path::{Path, PathBuf};
 
@@ -39,6 +40,7 @@ struct RunInfo {
     logical_date: Option<DateTime<Utc>>,
     run_after: Option<DateTime<Utc>>,
     state: Option<String>,
+    hostname: Option<String>,
     region_id: Uuid,
     region_index: i32,
     updated_at: Option<DateTime<Utc>>,
@@ -56,7 +58,7 @@ async fn load(
     let row = sqlx::query(
         r#"
         select dr.log_template_id, dr.logical_date, dr.run_after,
-               ti.state, ti.region_id::text as region_id, ti.region_index, ti.try_number,
+               ti.state, ti.hostname, ti.region_id::text as region_id, ti.region_index, ti.try_number,
                ti.updated_at
           from task_instance ti
           join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
@@ -80,6 +82,7 @@ async fn load(
         logical_date: row.try_get("logical_date")?,
         run_after: row.try_get("run_after")?,
         state: row.try_get("state")?,
+        hostname: row.try_get("hostname")?,
         region_id: Uuid::parse_str(&row.try_get::<String, _>("region_id")?)
             .map_err(|err| sqlx::Error::Decode(Box::new(err)))?,
         region_index: row.try_get("region_index")?,
@@ -133,14 +136,15 @@ fn render(
     format!("dag_id={dag_id}/run_id={run_id}/task_id={task_id}/{map_index}attempt={try_number}.log")
 }
 
-/// `_read_from_local` (`file_task_handler.py:852-889`): a rotated log is read only when its
+/// `_read_from_local` (`file_task_handler.py:852-889`), the matches by name, each with its resolved
+/// path: a rotated log is read only when its
 /// resolved path stays inside the base log folder, so a symlink planted in the folder cannot make
 /// the API disclose a file elsewhere on the host.
-fn matching_files(path: &Path) -> Vec<PathBuf> {
+fn matching_files(path: &Path) -> Vec<(PathBuf, PathBuf)> {
     matching_files_in(Path::new(&logs_folder()), path)
 }
 
-fn matching_files_in(base: &Path, path: &Path) -> Vec<PathBuf> {
+fn matching_files_in(base: &Path, path: &Path) -> Vec<(PathBuf, PathBuf)> {
     let (Some(parent), Some(name)) = (
         path.parent(),
         path.file_name().and_then(|name| name.to_str()),
@@ -153,7 +157,7 @@ fn matching_files_in(base: &Path, path: &Path) -> Vec<PathBuf> {
     let Ok(base) = std::fs::canonicalize(base) else {
         return Vec::new();
     };
-    let mut files: Vec<PathBuf> = entries
+    let mut files: Vec<(PathBuf, PathBuf)> = entries
         .flatten()
         .map(|entry| entry.path())
         .filter(|candidate| {
@@ -162,8 +166,10 @@ fn matching_files_in(base: &Path, path: &Path) -> Vec<PathBuf> {
                 .and_then(|file| file.to_str())
                 .is_some_and(|file| file.starts_with(name))
         })
-        .filter_map(|candidate| std::fs::canonicalize(candidate).ok())
-        .filter(|resolved| resolved.starts_with(&base))
+        .filter_map(|candidate| {
+            let resolved = std::fs::canonicalize(&candidate).ok()?;
+            resolved.starts_with(&base).then_some((candidate, resolved))
+        })
         .collect();
     files.sort();
     files
@@ -252,6 +258,23 @@ pub async fn supported(
 pub fn external_supported() -> bool {
     airflow_config::get("logging", "remote_logging")
         .is_none_or(|value| !value.trim().eq_ignore_ascii_case("true"))
+}
+
+/// The source line of a try without a local log (`file_task_handler.py:630-640, 890-907`). The
+/// reference asks the worker's log server once the try has run; the native reader does not
+/// (ADR-073), so it says that instead of reporting an empty log.
+fn served_logs_source(info: &RunInfo) -> Option<&'static str> {
+    match info.state.as_deref() {
+        None | Some("scheduled" | "queued" | "restarting" | "awaiting_input") => None,
+        _ if info.hostname.as_deref().unwrap_or_default().is_empty() => Some(
+            "Could not read served logs: Hostname not available for worker. \
+             Please check your `hostname_callable` configuration.",
+        ),
+        _ => Some(
+            "Could not read served logs: there is no log file in the local log folder, and this \
+             page does not read logs from the worker.",
+        ),
+    }
 }
 
 /// `get_no_log_state_message` (`log_reader.py:65-95`).
@@ -368,39 +391,43 @@ fn line_timestamp(line: &str) -> Option<DateTime<Utc>> {
     parse_datetime(token)
 }
 
-/// Parse, sort by `_create_sort_key` and dedupe (`file_task_handler.py:180-390`).
-fn messages(content: &str) -> Vec<Message> {
+/// Parse, sort by `_create_sort_key` and dedupe (`file_task_handler.py:180-390`). The line
+/// index and the sticky timestamp start over in each file.
+fn messages<T: AsRef<str>>(contents: &[T]) -> Vec<Message> {
     let mut parsed: Vec<(i128, Message)> = Vec::new();
-    let mut running: Option<DateTime<Utc>> = None;
-    let mut next: Option<DateTime<Utc>> = None;
-    for (index, line) in content.split('\n').enumerate() {
-        if line.is_empty() {
-            continue;
+    for content in contents {
+        let mut running: Option<DateTime<Utc>> = None;
+        let mut next: Option<DateTime<Utc>> = None;
+        for (index, line) in content.as_ref().split('\n').enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let message = match structured(line) {
+                Some(message) => {
+                    if let Some(timestamp) = message.timestamp {
+                        running = Some(timestamp);
+                    }
+                    message
+                }
+                None => {
+                    if let Some(timestamp) = line_timestamp(line) {
+                        next = Some(timestamp);
+                    }
+                    if next.is_some() {
+                        running = next;
+                    }
+                    Message {
+                        timestamp: next,
+                        timestamp_set: true,
+                        event: line.to_string(),
+                        extras: Vec::new(),
+                    }
+                }
+            };
+            let millis =
+                running.map_or(DEFAULT_SORT_MILLIS, |when| when.timestamp_millis() as i128);
+            parsed.push((millis * SORT_KEY_OFFSET + index as i128, message));
         }
-        let message = match structured(line) {
-            Some(message) => {
-                if let Some(timestamp) = message.timestamp {
-                    running = Some(timestamp);
-                }
-                message
-            }
-            None => {
-                if let Some(timestamp) = line_timestamp(line) {
-                    next = Some(timestamp);
-                }
-                if next.is_some() {
-                    running = next;
-                }
-                Message {
-                    timestamp: next,
-                    timestamp_set: true,
-                    event: line.to_string(),
-                    extras: Vec::new(),
-                }
-            }
-        };
-        let millis = running.map_or(DEFAULT_SORT_MILLIS, |when| when.timestamp_millis() as i128);
-        parsed.push((millis * SORT_KEY_OFFSET + index as i128, message));
     }
     parsed.sort_by_key(|(key, _)| *key);
     let mut out: Vec<Message> = Vec::with_capacity(parsed.len());
@@ -564,22 +591,25 @@ pub async fn read(
     }
     let relative = render(&filename, &info, dag_id, run_id, task_id, try_number);
     let path = PathBuf::from(logs_folder()).join(&relative);
-    let files = matching_files(&path);
-    let Some(file) = files.first().filter(|_| files.len() == 1) else {
-        return Err((500, json!({ "detail": "log file not found" }).to_string()));
-    };
-    let content = std::fs::read_to_string(file)
-        .map_err(|err| (500, json!({ "detail": err.to_string() }).to_string()))?;
-    let mut messages = vec![
-        Message::header("::group::Log message source details"),
-        Message::header(
-            &PathBuf::from(display_folder())
-                .join(&relative)
-                .to_string_lossy(),
-        ),
-        Message::header("::endgroup::"),
-    ];
-    messages.extend(self::messages(&content));
+    let (files, contents): (Vec<PathBuf>, Vec<String>) = matching_files(&path)
+        .into_iter()
+        .filter_map(|(file, resolved)| {
+            let content = std::fs::read(resolved).ok()?;
+            Some((file, String::from_utf8_lossy(&content).into_owned()))
+        })
+        .unzip();
+    let shown = PathBuf::from(display_folder()).join(&relative);
+    let mut messages = vec![Message::header("::group::Log message source details")];
+    messages.extend(files.iter().filter_map(|file| {
+        Some(Message::header(
+            &shown.with_file_name(file.file_name()?).to_string_lossy(),
+        ))
+    }));
+    if files.is_empty() {
+        messages.extend(served_logs_source(&info).map(Message::header));
+    }
+    messages.push(Message::header("::endgroup::"));
+    messages.extend(self::messages(&contents));
     Ok(if ndjson {
         Answer::ndjson(&messages)
     } else {
@@ -649,7 +679,7 @@ mod tests {
 
     #[test]
     fn a_plain_line_takes_the_sticky_timestamp() {
-        let parsed = messages("[2026-11-19T00:00:01Z] first\nplain second\n");
+        let parsed = messages(&["[2026-11-19T00:00:01Z] first\nplain second\n"]);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].event, "[2026-11-19T00:00:01Z] first");
         assert_eq!(parsed[1].timestamp, parsed[0].timestamp);
@@ -658,23 +688,39 @@ mod tests {
 
     #[test]
     fn the_sort_key_reorders_out_of_order_timestamps() {
-        let parsed = messages(
+        let parsed = messages(&[
             "{\"timestamp\":\"2026-11-19T00:00:02Z\",\"event\":\"late\"}\n\
              {\"timestamp\":\"2026-11-19T00:00:01Z\",\"event\":\"early\"}\n",
-        );
+        ]);
         assert_eq!(parsed[0].event, "early");
         assert_eq!(parsed[1].event, "late");
     }
 
     #[test]
     fn identical_timestamped_neighbours_are_deduped_but_null_ones_are_not() {
-        let parsed = messages("{}\n{}\n");
+        let parsed = messages(&["{}\n{}\n"]);
         assert_eq!(parsed.len(), 2);
         let parsed = messages(
-            "{\"timestamp\":\"2026-11-19T00:00:01Z\",\"event\":\"x\"}\n\
-             {\"timestamp\":\"2026-11-19T00:00:01Z\",\"event\":\"x\"}\n",
+            &["{\"timestamp\":\"2026-11-19T00:00:01Z\",\"event\":\"x\"}\n\
+             {\"timestamp\":\"2026-11-19T00:00:01Z\",\"event\":\"x\"}\n"],
         );
         assert_eq!(parsed.len(), 1);
+    }
+
+    #[test]
+    fn split_logs_interleave_and_restart_the_sticky_timestamp() {
+        let parsed = messages(&[
+            "{\"timestamp\":\"2026-11-19T00:00:01Z\",\"event\":\"a\"}\n\
+             {\"timestamp\":\"2026-11-19T00:00:03Z\",\"event\":\"c\"}\n",
+            "plain\n{\"timestamp\":\"2026-11-19T00:00:02Z\",\"event\":\"b\"}\n\
+             {\"timestamp\":\"2026-11-19T00:00:03Z\",\"event\":\"c\"}\n",
+        ]);
+        let events: Vec<&str> = parsed
+            .iter()
+            .map(|message| message.event.as_str())
+            .collect();
+        assert_eq!(events, ["plain", "a", "b", "c"]);
+        assert_eq!(parsed[0].timestamp, None);
     }
 
     #[test]
