@@ -81,6 +81,9 @@ pub fn DetailsLayout(
     /// the `plugin_prefix` family (the task and mapped task-instance shells).
     #[props(default)]
     plugin_base: Option<String>,
+    /// The query string plugin tab links keep (the region coordinates of a task instance).
+    #[props(default)]
+    plugin_search: String,
     #[props(default)] plugin_context: AppliesToContext,
     #[props(default)] header: Option<Element>,
     #[props(default)] current_path: Option<String>,
@@ -533,7 +536,11 @@ pub fn DetailsLayout(
                 tab.icon.clone()
             };
             let name = tab.name.clone();
-            tabs.push(NavTab::new(name, tab.href(&prefix, "/")).with_icon(icon));
+            let mut href = tab.href(&prefix, "/");
+            if !plugin_search.is_empty() {
+                href = format!("{href}?{plugin_search}");
+            }
+            tabs.push(NavTab::new(name, href).with_icon(icon));
         }
     }
 
