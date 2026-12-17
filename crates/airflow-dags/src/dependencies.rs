@@ -410,6 +410,7 @@ pub async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_given_region_replaces_the_sentinel_default() {
@@ -419,7 +420,6 @@ mod tests {
         assert_eq!(region_filter(-1, Some(region)), Some(region));
         assert_eq!(region_filter(2, Some(region)), Some(region));
     }
-    use serde_json::json;
 
     #[test]
     fn a_task_without_the_optional_fields_is_supported_shape() {

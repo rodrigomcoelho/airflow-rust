@@ -13,9 +13,70 @@
 
 use dioxus::prelude::*;
 
-use airflow_ui_widgets::graph::GraphStructure;
+use airflow_ui_widgets::graph::{Direction, GraphStructure};
 
 use crate::data::key::QueryKey;
+
+/// Reads a graph's stored layout direction in the browser; outside it the default stands.
+pub(crate) fn stored_direction(graph_id: &str) -> Direction {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        Direction::stored(&browser_storage(), graph_id)
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    {
+        let _ = graph_id;
+        Direction::default()
+    }
+}
+
+/// Persists a graph's layout direction (`direction-<graphId>`), like `DirectionDropdown`.
+pub(crate) fn persist_direction(graph_id: &str, direction: Direction) {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        let mut storage = browser_storage();
+        direction.persist(&mut storage, graph_id);
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    {
+        let _ = (graph_id, direction);
+    }
+}
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+fn browser_storage() -> impl airflow_ui_api::LocalStorage {
+    struct BrowserStorage;
+
+    impl airflow_ui_api::LocalStorage for BrowserStorage {
+        fn get(&self, key: &str) -> Option<String> {
+            web_sys::window()?
+                .local_storage()
+                .ok()
+                .flatten()?
+                .get_item(key)
+                .ok()
+                .flatten()
+        }
+
+        fn set(&mut self, key: &str, value: &str) {
+            if let Some(storage) =
+                web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+            {
+                let _ = storage.set_item(key, value);
+            }
+        }
+
+        fn remove(&mut self, key: &str) {
+            if let Some(storage) =
+                web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+            {
+                let _ = storage.remove_item(key);
+            }
+        }
+    }
+
+    BrowserStorage
+}
 
 /// Generated operation name, used for cache identity.
 pub const STRUCTURE: &str = "StructureServiceStructureData";

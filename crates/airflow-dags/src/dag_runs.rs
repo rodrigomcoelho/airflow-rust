@@ -15,9 +15,10 @@ use sqlx::{PgPool, Row};
 
 use crate::dag_list::{
     Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, clause, parse_datetime,
-    parse_params_with, render,
+    parse_params_query, render, validation_error,
 };
 use crate::dag_versions::DagVersion;
+use crate::query::{QueryParamError, datetime_from_date_parsing};
 
 const ORDER_FIELDS: [&str; 13] = [
     "dag_run_id",
@@ -127,13 +128,56 @@ pub struct DagRunListParams {
 }
 
 pub fn parse_run_params(query: &str) -> Result<DagRunListParams, ListError> {
-    let list = parse_params_with(query, &ORDER_FIELDS, APPLIED_KEYS)?;
-    let clauses = filter_clauses(&list.filters)?;
-    Ok(DagRunListParams { list, clauses })
+    let parsed = parse_params_query(query, &ORDER_FIELDS, APPLIED_KEYS)?;
+    validate_transforms(&parsed.params.filters)?;
+    let mut filter_errors = Vec::new();
+    let clauses = filter_clauses(&parsed.params.filters, &mut filter_errors);
+    let mut validation = parsed.validation;
+    validation.extend(filter_errors);
+    if !validation.is_empty() {
+        return Err(validation_error(validation));
+    }
+    if let Some(name) = parsed.order_error {
+        return Err(ListError::Disallowed(name));
+    }
+    Ok(DagRunListParams {
+        list: parsed.params,
+        clauses,
+    })
+}
+
+/// The enum transforms raise an HTTPException inside their dependency callable, before pydantic
+/// reports the accumulated query errors; `run_type` is declared before `state`.
+fn validate_transforms(filters: &[(String, String)]) -> Result<(), ListError> {
+    for run_type in filters
+        .iter()
+        .filter(|(key, _)| key == "run_type")
+        .map(|(_, value)| value.as_str())
+    {
+        if !matches!(run_type, "none") && !RUN_TYPES.contains(&run_type) {
+            return Err(ListError::Message(format!(
+                "Invalid value for run type. Valid values are {}",
+                RUN_TYPES.join(", ")
+            )));
+        }
+    }
+    for state in filters
+        .iter()
+        .filter(|(key, _)| key == "state")
+        .map(|(_, value)| value.as_str())
+    {
+        if !matches!(state, "none") && !STATES.contains(&state) {
+            return Err(ListError::Message(format!(
+                "Invalid value for state. Valid values are {}",
+                STATES.join(", ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The filter values, converted and validated exactly as the route's FastAPI dependencies do.
-fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError> {
+fn filter_clauses(filters: &[(String, String)], errors: &mut Vec<QueryParamError>) -> Vec<Clause> {
     let last = |name: &str| {
         filters
             .iter()
@@ -155,12 +199,7 @@ fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError
             match state {
                 "none" => null = true,
                 state if STATES.contains(&state) => values.push(state.to_string()),
-                _ => {
-                    return Err(ListError::Message(format!(
-                        "Invalid value for state. Valid values are {}",
-                        STATES.join(", ")
-                    )));
-                }
+                _ => {}
             }
         }
         let sql = match (null, values.is_empty()) {
@@ -188,12 +227,7 @@ fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError
             match run_type {
                 "none" => null = true,
                 run_type if RUN_TYPES.contains(&run_type) => values.push(run_type.to_string()),
-                _ => {
-                    return Err(ListError::Message(format!(
-                        "Invalid value for run type. Valid values are {}",
-                        RUN_TYPES.join(", ")
-                    )));
-                }
+                _ => {}
             }
         }
         let sql = match (null, values.is_empty()) {
@@ -222,7 +256,8 @@ fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError
             let key = format!("{name}_{suffix}");
             let Some(raw) = last(&key) else { continue };
             let Some(value) = parse_datetime(raw) else {
-                return Err(datetime_error(key, raw));
+                errors.push(datetime_from_date_parsing(&key, raw));
+                continue;
             };
             let open_run = if end_date_null {
                 " and dr.end_date is null"
@@ -246,21 +281,7 @@ fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError
         }
     }
 
-    Ok(clauses)
-}
-
-fn datetime_error(field: String, value: &str) -> ListError {
-    let too_short = value.len() < 10;
-    ListError::Invalid {
-        field,
-        input: value.to_string(),
-        message: if too_short {
-            "Input should be a valid datetime or date, input is too short".to_string()
-        } else {
-            "Input should be a valid datetime or date, invalid character in year".to_string()
-        },
-        kind: "datetime_from_date_parsing",
-    }
+    clauses
 }
 
 /// The `to_replace` entries of the route's `SortParam`: `duration` is the model's expression, not
@@ -678,6 +699,40 @@ mod tests {
             params.clauses[0].binds,
             vec![Bind::Texts(vec!["failed".into()])]
         );
+    }
+
+    #[test]
+    fn invalid_query_parameters_are_all_listed_in_declaration_order() {
+        let err = parse_run_params("logical_date_lte=nope&limit=-1&run_after_gte=bad&offset=x")
+            .expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        let body: serde_json::Value =
+            serde_json::from_str(&err.body()).expect("the error body is valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        let locs: Vec<&serde_json::Value> = detail.iter().map(|error| &error["loc"][1]).collect();
+        assert_eq!(
+            locs,
+            vec![
+                &serde_json::json!("limit"),
+                &serde_json::json!("offset"),
+                &serde_json::json!("run_after_gte"),
+                &serde_json::json!("logical_date_lte"),
+            ]
+        );
+        assert_eq!(detail[2]["ctx"]["error"], "input is too short");
+    }
+
+    #[test]
+    fn transform_errors_short_circuit_pydantic_errors() {
+        let err = parse_run_params("run_type=bogus&state=bogus&limit=-1&order_by=nope")
+            .expect_err("invalid");
+        assert_eq!(
+            err.body(),
+            r#"{"detail":"Invalid value for run type. Valid values are backfill, scheduled, manual, operator_triggered, asset_triggered, asset_materialization"}"#
+        );
+        let err = parse_run_params("state=bogus&limit=-1").expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        assert!(err.body().contains("Invalid value for state."));
     }
 
     #[test]

@@ -8,8 +8,9 @@
 //! The page draws the asset and Dag nodes (`components/Graph/{AssetNode,DagNode}.tsx`) so they can
 //! link inside the app and pause a Dag.
 //!
-//! Stand-ins: the direction starts at `Right` instead of the user's stored default
-//! (`useDefaultGraphDirection`), and the download is an SVG, not a PNG (ADR-111).
+//! The direction follows the per-graph `direction-<assetId>` key, falling back to
+//! `default_graph_direction` (`DirectionDropdown.tsx`, `AssetGraph.tsx`). Stand-in: the download is
+//! an SVG, not a PNG (ADR-111).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -58,6 +59,11 @@ pub(crate) fn AssetGraphPanel(
     let mut direction = use_signal(|| Direction::Right);
     let mut options_open = use_signal(|| false);
 
+    use_effect(use_reactive((&asset_id,), move |(asset_id,)| {
+        let mut direction = direction;
+        direction.set(crate::data::graph::stored_direction(&asset_id));
+    }));
+
     let node_id = format!("asset:{asset_id}");
     let active = dependency_type();
     let query = if active == DependencyKind::Data {
@@ -94,12 +100,14 @@ pub(crate) fn AssetGraphPanel(
     .unwrap_or_default();
     let selected = Some(node_id.clone());
     let mut pause_requested = use_signal(|| None::<String>);
+    let pause_pending = use_signal(BTreeSet::<String>::new);
     let selected_asset = node_id.clone();
     let page_node = use_callback(move |node: LayoutNode| match node.node_type {
         NodeType::Dag => rsx! {
             GraphDagNode {
                 dag_id: node.label.clone(),
                 on_toggle: move |dag_id| pause_requested.set(Some(dag_id)),
+                pending: pause_pending,
             }
         },
         _ => rsx! {
@@ -170,9 +178,13 @@ pub(crate) fn AssetGraphPanel(
                                         r#type: "button",
                                         class: if direction() == value { "asset-graph-direction asset-graph-direction--active" } else { "asset-graph-direction" },
                                         "aria-pressed": direction() == value,
-                                        onclick: move |_| {
-                                            direction.set(value);
-                                            options_open.set(false);
+                                        onclick: {
+                                            let asset_id = asset_id.clone();
+                                            move |_| {
+                                                direction.set(value);
+                                                crate::data::graph::persist_direction(&asset_id, value);
+                                                options_open.set(false);
+                                            }
                                         },
                                         "{label}"
                                     }
@@ -197,7 +209,12 @@ pub(crate) fn AssetGraphPanel(
             // Outside the canvas: its transform would scale and clip the dialogs.
             DagsToasterProvider {
                 for dag_id in dag_ids {
-                    GraphDagPause { key: "{dag_id}", dag_id: dag_id.clone(), requested: pause_requested }
+                    GraphDagPause {
+                        key: "{dag_id}",
+                        dag_id: dag_id.clone(),
+                        requested: pause_requested,
+                        pending: pause_pending,
+                    }
                 }
             }
             if let Some(error) = graph_query.error.clone().filter(|error| error.status != Some(404)) {
@@ -270,8 +287,13 @@ fn GraphAssetNode(asset_id: String, label: String, selected: bool) -> Element {
 
 /// `DagNode.tsx`. The team line never renders: multi-team deployments use the React UI.
 #[component]
-fn GraphDagNode(dag_id: String, on_toggle: EventHandler<String>) -> Element {
+fn GraphDagNode(
+    dag_id: String,
+    on_toggle: EventHandler<String>,
+    pending: Signal<BTreeSet<String>>,
+) -> Element {
     let (dag, _) = use_graph_dag(&dag_id)?;
+    let is_pending = pending.read().contains(&dag_id);
     let display_name = dag
         .as_ref()
         .map_or_else(|| dag_id.clone(), |dag| dag.dag_display_name.clone());
@@ -282,7 +304,7 @@ fn GraphDagNode(dag_id: String, on_toggle: EventHandler<String>) -> Element {
                 PauseSwitch {
                     display_name: display_name.clone(),
                     scheduling_state: dag.as_ref().map(|dag| dag.scheduling_state.clone()).unwrap_or_default(),
-                    disabled: dag.is_none(),
+                    disabled: dag.is_none() || is_pending,
                     on_toggle: {
                         let dag_id = dag_id.clone();
                         move |_| on_toggle.call(dag_id.clone())
@@ -296,12 +318,18 @@ fn GraphDagNode(dag_id: String, on_toggle: EventHandler<String>) -> Element {
 
 /// The dialogs and the mutation behind one node's pause switch.
 #[component]
-fn GraphDagPause(dag_id: String, requested: Signal<Option<String>>) -> Element {
+fn GraphDagPause(
+    dag_id: String,
+    requested: Signal<Option<String>>,
+    pending: Signal<BTreeSet<String>>,
+) -> Element {
     let config = use_config()?;
     let (dag, has_unfinished_runs) = use_graph_dag(&dag_id)?;
     let Some(dag) = dag else {
         return rsx! {};
     };
+    let mut pending_set = pending;
+    let pending_id = dag_id.clone();
     rsx! {
         PauseToggle {
             dag_id,
@@ -313,6 +341,13 @@ fn GraphDagPause(dag_id: String, requested: Signal<Option<String>>) -> Element {
                 .as_ref()
                 .is_some_and(|config| config.require_confirmation_dag_change),
             requested,
+            on_pending_change: move |is_pending| {
+                if is_pending {
+                    pending_set.write().insert(pending_id.clone());
+                } else {
+                    pending_set.write().remove(&pending_id);
+                }
+            },
         }
     }
 }

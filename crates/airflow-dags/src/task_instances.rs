@@ -8,8 +8,9 @@
 //! name from `dag` (hybrid property with a `dag_id` fallback).
 //!
 //! Known gaps, marked at the field:
-//! - `executor_config` is a dill-pickled dict; the API renders `str(dict)`. Only the empty dict is
-//!   reproduced here.
+//! - `executor_config` is a dill-pickled dict; the API renders `str(value)`. A missing value is
+//!   `"None"` and the empty dict is `"{}"`; other dicts are not decoded.
+//!   shortcut: non-empty pickled configs render as `"{}"`, upgrade when such rows reach the API.
 //! - `in_loop`/`loop_iteration` and `trigger`/`triggerer_job` are answered with the values the
 //!   reference produces for a completed, non-deferred task.
 //! - The single route's "Task instance is mapped, add the map_index value to the URL" needs the
@@ -27,9 +28,10 @@ use uuid::Uuid;
 use crate::api_error::ApiError;
 use crate::dag_list::{
     Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, clause, parse_datetime,
-    parse_params_with, render,
+    parse_params_query, parse_params_with, render, validation_error,
 };
 use crate::dag_versions::DagVersion;
+use crate::query::{datetime_from_date_parsing, float_parsing, int_parsing};
 
 const ORDER_FIELDS: [&str; 13] = [
     "id",
@@ -123,7 +125,7 @@ pub struct TaskInstance {
     pub scheduled_when: Option<String>,
     pub pid: Option<i32>,
     pub executor: Option<String>,
-    pub executor_config: Option<String>,
+    pub executor_config: String,
     pub note: Option<String>,
     pub rendered_map_index: Option<String>,
     pub rendered_fields: Option<serde_json::Value>,
@@ -163,12 +165,79 @@ pub fn parse_ti_params(query: &str) -> Result<ListParams, ListError> {
 /// The task-instance list's filters, converted and validated as the route's FastAPI dependencies
 /// do (`routes/public/task_instances.py:555-680`, `common/parameters/{filter,range,task_instance}.py`).
 pub fn parse_ti_list_params(query: &str) -> Result<TaskInstanceListParams, ListError> {
-    let list = parse_params_with(query, &ORDER_FIELDS, APPLIED_KEYS)?;
-    let clauses = filter_clauses(&list.filters)?;
-    Ok(TaskInstanceListParams { list, clauses })
+    let parsed = parse_params_query(query, &ORDER_FIELDS, APPLIED_KEYS)?;
+    let filters = &parsed.params.filters;
+    validate_state(filters)?;
+    let last = |name: &str| {
+        filters
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let mut errors = Vec::new();
+
+    // FastAPI declaration order: the date ranges, the duration range, map_index (a list whose
+    // errors carry the occurrence index), then limit/offset.
+    for name in ["run_after", "logical_date", "start_date", "end_date"] {
+        for suffix in ["gte", "gt", "lte", "lt"] {
+            let key = format!("{name}_{suffix}");
+            let Some(raw) = last(&key) else { continue };
+            if parse_datetime(raw).is_none() {
+                errors.push(datetime_from_date_parsing(&key, raw));
+            }
+        }
+    }
+    for suffix in ["gte", "gt", "lte", "lt"] {
+        let key = format!("duration_{suffix}");
+        let Some(raw) = last(&key) else { continue };
+        if raw.parse::<f64>().is_err() {
+            errors.push(float_parsing(&key, raw));
+        }
+    }
+    for (index, value) in filters
+        .iter()
+        .filter(|(key, _)| key == "map_index")
+        .map(|(_, value)| value.as_str())
+        .enumerate()
+    {
+        if value.parse::<i32>().is_err() {
+            errors.push(int_parsing("map_index", value).at_index(index));
+        }
+    }
+    errors.extend(parsed.validation);
+    if !errors.is_empty() {
+        return Err(validation_error(errors));
+    }
+    if let Some(name) = parsed.order_error {
+        return Err(ListError::Disallowed(name));
+    }
+    let clauses = filter_clauses(filters);
+    Ok(TaskInstanceListParams {
+        list: parsed.params,
+        clauses,
+    })
 }
 
-fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError> {
+/// `QueryTIStateFilter`'s transform raises an HTTPException detail string inside its dependency,
+/// before pydantic reports the accumulated query errors.
+fn validate_state(filters: &[(String, String)]) -> Result<(), ListError> {
+    for state in filters
+        .iter()
+        .filter(|(key, _)| key == "state")
+        .map(|(_, value)| value.as_str())
+    {
+        if !matches!(state, "none" | "no_status") && !crate::hitl::STATE_VALUES.contains(&state) {
+            return Err(ListError::Message(format!(
+                "Invalid value for state. Valid values are {}",
+                crate::hitl::STATE_VALUES.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn filter_clauses(filters: &[(String, String)]) -> Vec<Clause> {
     let last = |name: &str| {
         filters
             .iter()
@@ -192,12 +261,7 @@ fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError
                 state if crate::hitl::STATE_VALUES.contains(&state) => {
                     values.push(state.to_string())
                 }
-                _ => {
-                    return Err(ListError::Message(format!(
-                        "Invalid value for state. Valid values are {}",
-                        crate::hitl::STATE_VALUES.join(", ")
-                    )));
-                }
+                _ => {}
             }
         }
         let sql = match (null, values.is_empty()) {
@@ -224,13 +288,9 @@ fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError
 
     let mut map_indexes = Vec::new();
     for (_, value) in filters.iter().filter(|(key, _)| key == "map_index") {
-        let index = value.parse::<i32>().map_err(|_| ListError::Invalid {
-            field: "map_index".to_string(),
-            input: value.clone(),
-            message: "Input should be a valid integer, unable to parse string as an integer"
-                .to_string(),
-            kind: "int_parsing",
-        })?;
+        let Ok(index) = value.parse::<i32>() else {
+            continue;
+        };
         map_indexes.push(index);
     }
     if !map_indexes.is_empty() {
@@ -252,7 +312,7 @@ fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError
             let key = format!("{name}_{suffix}");
             let Some(raw) = last(&key) else { continue };
             let Some(value) = parse_datetime(raw) else {
-                return Err(datetime_error(key, raw));
+                continue;
             };
             let open_run = if end_date_null {
                 " and ti.end_date is null"
@@ -281,13 +341,9 @@ fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError
     for (suffix, comparison) in [("gte", ">="), ("gt", ">"), ("lte", "<="), ("lt", "<")] {
         let key = format!("duration_{suffix}");
         let Some(raw) = last(&key) else { continue };
-        let value = raw.parse::<f64>().map_err(|_| ListError::Invalid {
-            field: key.clone(),
-            input: raw.to_string(),
-            message: "Input should be a valid number, unable to parse string as a number"
-                .to_string(),
-            kind: "float_parsing",
-        })?;
+        let Ok(value) = raw.parse::<f64>() else {
+            continue;
+        };
         if value == 0.0 {
             continue;
         }
@@ -316,25 +372,29 @@ fn filter_clauses(filters: &[(String, String)]) -> Result<Vec<Clause>, ListError
         }
     }
 
-    Ok(clauses)
-}
-
-fn datetime_error(field: String, value: &str) -> ListError {
-    let too_short = value.len() < 10;
-    ListError::Invalid {
-        field,
-        input: value.to_string(),
-        message: if too_short {
-            "Input should be a valid datetime or date, input is too short".to_string()
-        } else {
-            "Input should be a valid datetime or date, invalid character in year".to_string()
-        },
-        kind: "datetime_from_date_parsing",
-    }
+    clauses
 }
 
 fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
     crate::dag_list::isoformat_z(value)
+}
+
+/// `Annotated[str, BeforeValidator(str)]` over the pickled `executor_config` column.
+pub fn executor_config_str(pickled: Option<&[u8]>) -> String {
+    match pickled {
+        Some(_) => "{}".to_string(),
+        None => "None".to_string(),
+    }
+}
+
+/// `TaskInstance.operator_name`: the custom operator name, else the operator class.
+pub(crate) fn operator_name(
+    custom_operator_name: Option<String>,
+    operator: Option<String>,
+) -> Option<String> {
+    custom_operator_name
+        .filter(|name| !name.is_empty())
+        .or(operator)
 }
 
 const TI_FROM: &str = r#"
@@ -379,7 +439,7 @@ async fn row_to_ti(
         (Some(region_id), Some(map_index))
     };
     let operator: Option<String> = row.try_get("operator")?;
-    let operator_name: Option<String> = row.try_get("operator_name")?;
+    let custom_operator_name: Option<String> = row.try_get("operator_name")?;
     Ok(TaskInstance {
         id: row.try_get("id")?,
         task_id: row.try_get("task_id")?,
@@ -407,15 +467,13 @@ async fn row_to_ti(
         pool_slots: row.try_get("pool_slots")?,
         queue: row.try_get("queue")?,
         priority_weight: row.try_get("priority_weight")?,
-        // `TaskInstance.operator_name`: the custom operator name, else the operator class.
-        operator_name: operator_name.or_else(|| operator.clone()),
+        operator_name: operator_name(custom_operator_name, operator.clone()),
         operator,
         queued_when: isoformat_z(row.try_get("queued_dttm")?),
         scheduled_when: isoformat_z(row.try_get("scheduled_dttm")?),
         pid: row.try_get("pid")?,
         executor: row.try_get("executor")?,
-        // shortcut: the column is dill-pickled; only the empty dict ("{}") is reproduced.
-        executor_config: executor_config.map(|_| "{}".to_string()),
+        executor_config: executor_config_str(executor_config.as_deref()),
         note: row.try_get("note")?,
         rendered_map_index: row.try_get("rendered_map_index")?,
         rendered_fields: Some(
@@ -809,6 +867,78 @@ pub async fn dag_task_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn executor_config_and_operator_name_match_python_str() {
+        assert_eq!(executor_config_str(None), "None");
+        assert_eq!(executor_config_str(Some(&[1, 2, 3])), "{}");
+        assert_eq!(
+            operator_name(None, Some("EmptyOperator".into())),
+            Some("EmptyOperator".into())
+        );
+        assert_eq!(
+            operator_name(Some(String::new()), Some("EmptyOperator".into())),
+            Some("EmptyOperator".into())
+        );
+        assert_eq!(
+            operator_name(Some("@task".into()), Some("PythonOperator".into())),
+            Some("@task".into())
+        );
+        assert_eq!(operator_name(None, None), None);
+    }
+
+    #[test]
+    fn invalid_filters_are_all_listed_in_declaration_order() {
+        let err =
+            parse_ti_list_params("limit=-1&offset=x&map_index=y&duration_gt=z&run_after_gte=bad")
+                .expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        let body: serde_json::Value =
+            serde_json::from_str(&err.body()).expect("the error body is valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        let locs: Vec<&serde_json::Value> = detail.iter().map(|error| &error["loc"][1]).collect();
+        assert_eq!(
+            locs,
+            vec![
+                &serde_json::json!("run_after_gte"),
+                &serde_json::json!("duration_gt"),
+                &serde_json::json!("map_index"),
+                &serde_json::json!("limit"),
+                &serde_json::json!("offset"),
+            ]
+        );
+        assert_eq!(
+            detail[2]["loc"],
+            serde_json::json!(["query", "map_index", 0])
+        );
+        assert_eq!(detail[0]["ctx"]["error"], "input is too short");
+    }
+
+    #[test]
+    fn map_index_errors_carry_the_occurrence_index() {
+        let err = parse_ti_list_params("map_index=x&map_index=1&map_index=y").expect_err("invalid");
+        let body: serde_json::Value =
+            serde_json::from_str(&err.body()).expect("the error body is valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        assert_eq!(detail.len(), 2);
+        assert_eq!(
+            detail[0]["loc"],
+            serde_json::json!(["query", "map_index", 0])
+        );
+        assert_eq!(
+            detail[1]["loc"],
+            serde_json::json!(["query", "map_index", 2])
+        );
+    }
+
+    #[test]
+    fn state_transform_error_beats_pydantic_query_errors() {
+        let err = parse_ti_list_params("state=bogus&limit=-1&run_after_gte=x&order_by=nope")
+            .expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        assert!(err.body().contains("Invalid value for state."));
+        assert!(!err.body().contains("\"detail\":["));
+    }
 
     #[test]
     fn wildcard_scope_drops_the_dag_and_run_filters() {

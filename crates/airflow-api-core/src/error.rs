@@ -126,6 +126,18 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
+pub(crate) fn first_query_error(errors: Vec<airflow_dags::query::QueryParamError>) -> ApiError {
+    let Some(first) = errors.into_iter().next() else {
+        return ApiError::Internal("empty query validation errors".to_string());
+    };
+    ApiError::Invalid {
+        field: first.field().to_string(),
+        input: first.input,
+        message: first.message,
+        kind: first.kind,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

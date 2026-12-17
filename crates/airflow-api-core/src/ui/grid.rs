@@ -204,6 +204,7 @@ fn list_error(error: ListError) -> ApiError {
             message,
             kind,
         },
+        ListError::InvalidMany(errors) => crate::error::first_query_error(errors),
         ListError::Message(message) => ApiError::BadRequest(message),
         other => ApiError::BadRequest(other.body()),
     }

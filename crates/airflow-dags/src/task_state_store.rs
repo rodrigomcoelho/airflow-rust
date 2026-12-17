@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::dag_list::{isoformat_z, parse_uuid, percent_decode};
+use crate::dag_list::{isoformat_z, parse_uuid};
+use crate::query::{self, QueryParamError};
 
 const SENTINEL: Uuid = Uuid::from_u128(0);
 const DEFAULT_RETENTION_DAYS: i64 = 30;
@@ -57,37 +58,10 @@ impl Error {
         }
     }
 
-    fn with_ctx(mut self, ctx: Value) -> Self {
-        if let Ok(mut body) = serde_json::from_str::<Value>(&self.body) {
-            body["detail"][0]["ctx"] = ctx;
-            self.body = body.to_string();
-        }
-        self
-    }
-
-    fn query_int(name: &'static str, value: &str) -> Self {
-        Error::field(
-            422,
-            "int_parsing",
-            &["query", name],
-            "Input should be a valid integer, unable to parse string as an integer",
-            json!(value),
-        )
-    }
-
-    fn uuid_query(name: &'static str, value: &str, error: String) -> Self {
+    fn invalid(errors: &[QueryParamError]) -> Self {
         Error {
             status: 422,
-            body: json!({
-                "detail": [{
-                    "type": "uuid_parsing",
-                    "loc": ["query", name],
-                    "msg": format!("Input should be a valid UUID, {error}"),
-                    "input": value,
-                    "ctx": {"error": error},
-                }]
-            })
-            .to_string(),
+            body: query::invalid_body(errors),
         }
     }
 
@@ -147,59 +121,63 @@ pub struct Scope {
     pub region_index: i32,
 }
 
-fn last(query: &str, name: &str) -> Option<String> {
-    query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .filter_map(|pair| {
-            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            (percent_decode(key) == name).then(|| percent_decode(value))
-        })
-        .next_back()
-}
-
-fn int(value: &str, name: &'static str) -> Result<i32, Error> {
-    value
-        .parse::<i32>()
-        .map_err(|_| Error::query_int(name, value))
-}
-
 /// `_task_scope` (`task_state_store.py` + `services/public/task_coordinates.py:214-255`): the
 /// `map_index`/region pair; the region is only resolved against the task's definition by the
 /// reference, which this port does not port (ADR-072).
 pub fn scope(dag_id: &str, run_id: &str, task_id: &str, query: &str) -> Result<Scope, Error> {
-    let map_index = match last(query, "map_index") {
-        Some(value) => int(&value, "map_index")?,
+    let pairs = query::pairs(query);
+    let mut errors = Vec::new();
+    let map_index = match query::last(&pairs, "map_index") {
+        Some(value) => match value.parse::<i32>() {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                errors.push(query::int_parsing("map_index", value));
+                -1
+            }
+        },
         None => -1,
     };
+    let region_id = match query::last(&pairs, "region_id") {
+        Some(value) => match parse_uuid(value) {
+            Ok(id) => Some(id),
+            Err(error) => {
+                errors.push(
+                    QueryParamError::new(
+                        "region_id",
+                        value,
+                        format!("Input should be a valid UUID, {error}"),
+                        "uuid_parsing",
+                    )
+                    .with_ctx(json!({ "error": error })),
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    let region_index = match query::last(&pairs, "region_index") {
+        Some(value) => match value.parse::<i32>() {
+            Ok(parsed) if parsed >= -1 => Some(parsed),
+            Ok(_) => {
+                errors.push(query::greater_than_equal("region_index", value, -1));
+                None
+            }
+            Err(_) => {
+                errors.push(query::int_parsing("region_index", value));
+                None
+            }
+        },
+        None => None,
+    };
+    if !errors.is_empty() {
+        return Err(Error::invalid(&errors));
+    }
     if map_index < -1 {
         return Err(Error::detail(
             422,
             "map_index must be greater than or equal to -1",
         ));
     }
-    let region_id = last(query, "region_id")
-        .map(|value| {
-            parse_uuid(&value).map_err(|error| Error::uuid_query("region_id", &value, error))
-        })
-        .transpose()?;
-    let region_index = match last(query, "region_index") {
-        Some(value) => {
-            let parsed = int(&value, "region_index")?;
-            if parsed < -1 {
-                return Err(Error::field(
-                    422,
-                    "greater_than_equal",
-                    &["query", "region_index"],
-                    "Input should be greater than or equal to -1",
-                    json!(value),
-                )
-                .with_ctx(json!({ "ge": -1 })));
-            }
-            Some(parsed)
-        }
-        None => None,
-    };
     let Some(region_id) = region_id else {
         if region_index.is_some() {
             return Err(Error::detail(400, "region_index requires region_id"));
@@ -235,51 +213,47 @@ pub fn scope(dag_id: &str, run_id: &str, task_id: &str, query: &str) -> Result<S
 
 /// `QueryLimit`/`QueryOffset` on the list route.
 pub fn page(query: &str) -> Result<(i64, i64), Error> {
-    let limit = match last(query, "limit") {
-        Some(value) => {
-            let parsed = value
-                .parse::<i128>()
-                .map_err(|_| Error::query_int("limit", &value))?;
-            if parsed < 0 {
-                return Err(Error::field(
-                    422,
-                    "greater_than_equal",
-                    &["query", "limit"],
-                    "Input should be greater than or equal to 0",
-                    json!(value),
-                )
-                .with_ctx(json!({ "ge": 0 })));
+    let pairs = query::pairs(query);
+    let mut errors = Vec::new();
+    let limit = match query::last(&pairs, "limit") {
+        Some(value) => match value.parse::<i128>() {
+            Ok(parsed) if parsed >= 0 => parsed.min(100) as i64,
+            Ok(_) => {
+                errors.push(query::greater_than_equal("limit", value, 0));
+                50
             }
-            parsed.min(100) as i64
-        }
+            Err(_) => {
+                errors.push(query::int_parsing("limit", value));
+                50
+            }
+        },
         None => 50,
     };
-    let offset = match last(query, "offset") {
-        Some(value) => {
-            let parsed = value
-                .parse::<i128>()
-                .map_err(|_| Error::query_int("offset", &value))?;
-            if parsed < 0 {
-                return Err(Error::field(
-                    422,
-                    "greater_than_equal",
-                    &["query", "offset"],
-                    "Input should be greater than or equal to 0",
-                    json!(value),
-                )
-                .with_ctx(json!({ "ge": 0 })));
+    let offset = match query::last(&pairs, "offset") {
+        Some(value) => match value.parse::<i128>() {
+            Ok(parsed) if parsed >= 0 => parsed.min(i64::MAX as i128) as i64,
+            Ok(_) => {
+                errors.push(query::greater_than_equal("offset", value, 0));
+                0
             }
-            parsed.min(i64::MAX as i128) as i64
-        }
+            Err(_) => {
+                errors.push(query::int_parsing("offset", value));
+                0
+            }
+        },
         None => 0,
     };
+    if !errors.is_empty() {
+        return Err(Error::invalid(&errors));
+    }
     Ok((limit, offset))
 }
 
 /// `all_map_indices: bool = Query(False)`, declared by five chained dependencies, so an invalid
 /// value repeats the same error five times (`task_state_store.py:142-160`).
 pub fn all_map_indices(query: &str) -> Result<bool, Error> {
-    let Some(value) = last(query, "all_map_indices") else {
+    let pairs = query::pairs(query);
+    let Some(value) = query::last(&pairs, "all_map_indices") else {
         return Ok(false);
     };
     let parsed = match value.to_ascii_lowercase().as_str() {
@@ -290,7 +264,7 @@ pub fn all_map_indices(query: &str) -> Result<bool, Error> {
                 "type": "bool_parsing",
                 "loc": ["query", "all_map_indices"],
                 "msg": "Input should be a valid boolean, unable to interpret input",
-                "input": value,
+                "input": value.to_string(),
             });
             return Err(Error {
                 status: 422,
@@ -804,6 +778,39 @@ mod tests {
         let err = scope("d", "r", "t", "region_index=0").unwrap_err();
         assert_eq!(err.status(), 400);
         assert!(err.body().contains("region_index requires region_id"));
+    }
+
+    #[test]
+    fn invalid_scope_parameters_are_all_listed() {
+        let err = scope("d", "r", "t", "map_index=x&region_id=nope&region_index=-2").unwrap_err();
+        assert_eq!(err.status(), 422);
+        let body: Value = serde_json::from_str(&err.body()).expect("valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        let locs: Vec<&Value> = detail.iter().map(|error| &error["loc"][1]).collect();
+        assert_eq!(
+            locs,
+            vec![
+                &json!("map_index"),
+                &json!("region_id"),
+                &json!("region_index"),
+            ]
+        );
+        assert_eq!(detail[2]["ctx"]["ge"], -1);
+
+        let err = scope("d", "r", "t", "map_index=-2&region_id=nope").unwrap_err();
+        assert_eq!(err.status(), 422);
+        assert!(err.body().contains("\"type\":\"uuid_parsing\""));
+    }
+
+    #[test]
+    fn invalid_page_parameters_are_all_listed() {
+        let err = page("limit=-1&offset=x").unwrap_err();
+        assert_eq!(err.status(), 422);
+        let body: Value = serde_json::from_str(&err.body()).expect("valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        assert_eq!(detail.len(), 2);
+        assert_eq!(detail[0]["loc"], json!(["query", "limit"]));
+        assert_eq!(detail[1]["loc"], json!(["query", "offset"]));
     }
 
     #[test]
