@@ -25,7 +25,7 @@
 //! - like the reference, the required actions tab's visibility and count follow one map index only
 //!   when the URL carries both region coordinates; a plain mapped URL reads the whole task;
 //! - the log display toggles are not persisted in `localStorage` yet (FND-19 owns the write side);
-//! - loop iterations, team and plugin actions are not surfaced (no native capability yet).
+//! - the loop iteration stat/row, team and plugin actions are not surfaced yet.
 
 mod asset_events;
 mod code;
@@ -585,8 +585,8 @@ fn history_instance(
         map_index,
         region_id: history.region_id.clone(),
         region_index: history.region_index,
-        in_loop: false,
-        loop_iteration: None,
+        in_loop: history.loop_iteration.is_some(),
+        loop_iteration: history.loop_iteration.clone(),
         logical_date: None,
         run_after: None,
         start_date: history.start_date.clone(),
@@ -1448,6 +1448,7 @@ mod tests {
             "map_index": 1,
             "region_id": "11111111-1111-4111-8111-111111111111",
             "region_index": 1,
+            "loop_iteration": {"loop_id": "body", "iteration": 2},
             "try_number": 2,
             "max_tries": 2,
             "state": "success"
@@ -1478,6 +1479,11 @@ mod tests {
         assert_eq!(converted.map_index, -1);
         assert_eq!(converted.try_number, 2);
         assert_eq!(converted.id, "retained");
+        assert!(converted.in_loop);
+        assert_eq!(
+            converted.loop_iteration.map(|iteration| (iteration.loop_id, iteration.iteration)),
+            Some(("body".to_string(), 2))
+        );
     }
 
     #[test]

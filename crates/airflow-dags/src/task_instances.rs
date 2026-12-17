@@ -11,8 +11,9 @@
 //! - `executor_config` is a dill-pickled dict; the API renders `str(value)`. A missing value is
 //!   `"None"` and the empty dict is `"{}"`; other dicts are not decoded.
 //!   shortcut: non-empty pickled configs render as `"{}"`, upgrade when such rows reach the API.
-//! - `in_loop`/`loop_iteration` and `trigger`/`triggerer_job` are answered with the values the
-//!   reference produces for a completed, non-deferred task.
+//! - `in_loop`/`loop_iteration` come from the serialized Dag's loop tree and `dynamic_region`
+//!   ancestry; `trigger`/`triggerer_job` are answered with the values the reference produces for
+//!   a completed, non-deferred task.
 //! - The single route's "Task instance is mapped, add the map_index value to the URL" needs the
 //!   serialized Dag; here a row is selected by `region_index` alone.
 //!
@@ -102,7 +103,9 @@ pub struct TaskInstance {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region_index: Option<i32>,
     pub in_loop: bool,
-    pub loop_iteration: Option<i32>,
+    pub loop_iteration: Option<crate::task_coordinates::LoopIteration>,
+    #[serde(skip)]
+    pub(crate) dag_version_id: Option<Uuid>,
     pub logical_date: Option<String>,
     pub run_after: Option<String>,
     pub start_date: Option<String>,
@@ -430,6 +433,9 @@ async fn row_to_ti(
     row: &sqlx::postgres::PgRow,
 ) -> Result<TaskInstance, sqlx::Error> {
     let dag_version_id: Option<String> = row.try_get("dag_version_id")?;
+    let raw_dag_version_id = dag_version_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok());
     let dag_version = match dag_version_id {
         Some(id) => version_by_id(pool, &id).await?,
         None => None,
@@ -453,9 +459,9 @@ async fn row_to_ti(
         map_index,
         region_id,
         region_index,
-        // shortcut: loop metadata needs the serialized Dag's loop nodes; false/null today.
         in_loop: false,
         loop_iteration: None,
+        dag_version_id: raw_dag_version_id,
         logical_date: isoformat_z(row.try_get("logical_date")?),
         run_after: isoformat_z(row.try_get("run_after")?),
         start_date: isoformat_z(row.try_get("start_date")?),
@@ -493,6 +499,28 @@ async fn row_to_ti(
         state_reason: row.try_get("retry_reason")?,
         retry_at: isoformat_z(row.try_get("retry_at")?),
     })
+}
+
+async fn enrich(pool: &PgPool, instances: &mut [TaskInstance]) -> Result<(), sqlx::Error> {
+    let rows: Vec<crate::task_coordinates::LoopRow> = instances
+        .iter()
+        .map(|instance| {
+            crate::task_coordinates::LoopRow::new(
+                &instance.dag_id,
+                &instance.dag_run_id,
+                &instance.task_id,
+                instance.dag_version_id,
+                instance.region_id.as_deref(),
+                instance.region_index,
+            )
+        })
+        .collect();
+    let iterations = crate::task_coordinates::resolve_loop_iterations(pool, &rows).await?;
+    for (instance, iteration) in instances.iter_mut().zip(iterations) {
+        instance.in_loop = iteration.is_some();
+        instance.loop_iteration = iteration;
+    }
+    Ok(())
 }
 
 /// The order of `listMapped`: the public map index is the default, and the expressions the
@@ -651,6 +679,9 @@ pub async fn mapped_task_instances(
                 .map_err(|err| ApiError::Internal(err.to_string()))?,
         );
     }
+    enrich(pool, &mut task_instances)
+        .await
+        .map_err(|err| ApiError::Internal(err.to_string()))?;
     Ok(TaskInstanceCollection {
         task_instances,
         total_entries: total,
@@ -668,7 +699,11 @@ pub(crate) async fn by_id(pool: &PgPool, id: &str) -> Result<Option<TaskInstance
         .fetch_optional(pool)
         .await?;
     match row {
-        Some(row) => row_to_ti(pool, &row).await.map(Some),
+        Some(row) => {
+            let mut instance = row_to_ti(pool, &row).await?;
+            enrich(pool, std::slice::from_mut(&mut instance)).await?;
+            Ok(Some(instance))
+        }
         None => Ok(None),
     }
 }
@@ -693,6 +728,7 @@ pub async fn by_ids(pool: &PgPool, ids: &[String]) -> Result<TaskInstanceCollect
     for row in &rows {
         task_instances.push(row_to_ti(pool, row).await?);
     }
+    enrich(pool, &mut task_instances).await?;
     let total = task_instances.len() as i64;
     Ok(TaskInstanceCollection {
         task_instances,
@@ -762,6 +798,7 @@ pub async fn task_instances(
     for row in &rows {
         task_instances.push(row_to_ti(pool, row).await?);
     }
+    enrich(pool, &mut task_instances).await?;
 
     Ok(TaskInstanceCollection {
         task_instances,
@@ -815,7 +852,9 @@ pub async fn task_instance(
         .fetch_optional(pool)
         .await?;
     let Some(row) = row else { return Ok(None) };
-    row_to_ti(pool, &row).await.map(Some)
+    let mut instance = row_to_ti(pool, &row).await?;
+    enrich(pool, std::slice::from_mut(&mut instance)).await?;
+    Ok(Some(instance))
 }
 
 /// The task ids of a task group in the Dag's latest serialized version.
