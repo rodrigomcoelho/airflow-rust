@@ -30,7 +30,7 @@ pub fn dist() -> Option<String> {
     Path::new(&path).is_dir().then_some(path)
 }
 
-fn not_found() -> Response {
+pub fn not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
         [(header::CONTENT_TYPE, "application/json")],
@@ -285,7 +285,8 @@ async fn render(router: &axum::Router, req: Request) -> Response {
 /// deployment the Dioxus UI cannot represent correctly stays on React.
 ///
 /// - a non-root `[api] base_url` needs a runtime base path Dioxus 0.7 does not have;
-/// - `core.multi_team` changes visibility in ways the native pages do not implement yet;
+/// - `core.multi_team` needs a team-aware auth manager, and native authorization is FAB's, which
+///   has no teams. `units::app` also keeps the data routes and server functions off in that case;
 /// - a user without the global `DAGs` read has per-Dag grants, and native lists would leak or
 ///   omit rows until the filtering is ported. This check is applied to every owned page while the
 ///   manifest is empty; the unit that owns a non-DAG page can narrow it to the DAG-scoped
@@ -294,13 +295,9 @@ fn environment_supported(base_path: &str, multi_team: bool) -> bool {
     base_path == "/" && !multi_team
 }
 
-fn multi_team() -> bool {
-    airflow_config::get("core", "multi_team")
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true") || value.trim() == "1")
-}
-
 async fn capabilities_allow(user: Option<String>) -> bool {
-    environment_supported(&root_path(), multi_team()) && auth::reads_all_dags(user).await
+    environment_supported(&root_path(), airflow_config::multi_team())
+        && auth::reads_all_dags(user).await
 }
 
 /// The root fallback: an owned page prefix is rendered by Dioxus when the deployment and the

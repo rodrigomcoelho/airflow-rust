@@ -73,7 +73,7 @@ impl UiConfig {
             instance_name: airflow_config::get("api", "instance_name")
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| "Airflow".to_string()),
-            multi_team: config_bool("core", "multi_team", false),
+            multi_team: airflow_config::multi_team(),
             dashboard_alert: dashboard_alerts(),
             test_connection: airflow_config::get("core", "test_connection")
                 .unwrap_or_else(|| "Disabled".to_string()),

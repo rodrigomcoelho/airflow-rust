@@ -16,10 +16,7 @@ async fn main() {
     original::report_fallbacks();
     units::init_ui();
     let original = original::Original::start().await;
-    let app = base_path::mount(
-        units::router().with_state(original.clone()),
-        &base_path::root_path(),
-    );
+    let app = base_path::mount(units::app(original.clone()), &base_path::root_path());
     let port = std::env::var("PORT")
         .ok()
         .and_then(|p| p.parse().ok())

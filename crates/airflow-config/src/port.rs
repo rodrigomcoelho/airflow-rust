@@ -119,6 +119,24 @@ pub fn get(section: &str, key: &str) -> Option<String> {
     }
 }
 
+/// `conf.getboolean` (`airflow_shared/configuration/parser.py`): `t`/`true`/`1` and
+/// `f`/`false`/`0`, in any case and with an inline `#` comment. Any other value is `None`; the
+/// reference raises for it.
+pub fn parse_bool(value: &str) -> Option<bool> {
+    let value = value.split('#').next().unwrap_or_default();
+    match value.trim().to_lowercase().as_str() {
+        "t" | "true" | "1" => Some(true),
+        "f" | "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// `[core] multi_team`. A value the reference rejects counts as on, so a typo cannot turn off the
+/// team isolation that depends on it.
+pub fn multi_team() -> bool {
+    get("core", "multi_team").is_some_and(|value| parse_bool(&value).unwrap_or(true))
+}
+
 /// A configured secret, or `None` when the option is missing, empty or still the value the config
 /// template leaves in place. Upstream expands those placeholders to a generated or empty value;
 /// returning the literal would make the secret a public constant.
@@ -180,6 +198,19 @@ mod tests {
     #[test]
     fn names_are_lowered_like_python() {
         assert!(missing_line("İstanbul", "executor").contains("[i̇stanbul/executor]"));
+    }
+
+    #[test]
+    fn booleans_parse_like_the_reference() {
+        for value in ["t", "T", "true", " True ", "1", "true # on"] {
+            assert_eq!(parse_bool(value), Some(true), "{value:?}");
+        }
+        for value in ["f", "false", "FALSE", "0", "false # true"] {
+            assert_eq!(parse_bool(value), Some(false), "{value:?}");
+        }
+        for value in ["", "yes", "y", "on", "no", "off", "# true"] {
+            assert_eq!(parse_bool(value), None, "{value:?}");
+        }
     }
 
     #[test]
