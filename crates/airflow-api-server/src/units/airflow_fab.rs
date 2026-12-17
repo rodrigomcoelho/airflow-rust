@@ -4,13 +4,16 @@ use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Response};
 
+use airflow_auth::simple::{self, User};
+
+use super::simple_auth;
 use crate::base_path::root_path;
 
-fn json(status: StatusCode, body: String) -> Response {
+pub(super) fn json(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
-fn detail(message: &str) -> String {
+pub(super) fn detail(message: &str) -> String {
     format!(
         r#"{{"detail":{}}}"#,
         serde_json::to_string(message).unwrap_or_default()
@@ -66,7 +69,7 @@ fn redirect(location: &str) -> Response {
         .into_response()
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
@@ -76,7 +79,7 @@ fn now() -> i64 {
 /// The host (with port) the request was addressed to. The `Host` header is what the browser used
 /// and what `request.base_url` reflects in the reference; `[api] base_url` covers a proxy that
 /// rewrites it.
-fn request_host(req: &Request) -> Option<String> {
+pub(super) fn request_host(req: &Request) -> Option<String> {
     req.headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
@@ -94,7 +97,7 @@ fn request_host(req: &Request) -> Option<String> {
 }
 
 /// `is_safe_url`: the target is on this host and, with a non-root base URL, at or below its path.
-fn safe_next(next: &str, host: Option<&str>, root: &str) -> bool {
+pub(super) fn safe_next(next: &str, host: Option<&str>, root: &str) -> bool {
     if !same_host(next, host) {
         return false;
     }
@@ -140,7 +143,7 @@ fn same_host(next: &str, host: Option<&str>) -> bool {
         && target.port_or_known_default() == base.port_or_known_default()
 }
 
-fn query_value(query: &str, name: &str) -> Option<String> {
+pub(super) fn query_value(query: &str, name: &str) -> Option<String> {
     form_urlencoded::parse(query.as_bytes())
         .find(|(key, _)| key == name)
         .map(|(_, value)| value.into_owned())
@@ -152,18 +155,35 @@ fn encode_query(value: &str) -> String {
         .finish()
 }
 
-/// `GET /api/v2/auth/login` (`routes/public/auth.py:41-62`): 307 to the FAB login page.
+/// The `[api_auth]` lifetime of a UI/API token, or of a CLI one.
+pub(super) fn expiration(cli: bool) -> i64 {
+    let (key, default) = if cli {
+        ("jwt_cli_expiration_time", 3600)
+    } else {
+        ("jwt_expiration_time", 86_400)
+    };
+    airflow_config::get("api_auth", key)
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(default)
+}
+
+/// `GET /api/v2/auth/login` (`routes/public/auth.py:41-62`): 307 to the auth manager's login page.
 pub async fn handle_api_login(req: Request) -> Response {
     let next = query_value(req.uri().query().unwrap_or_default(), "next");
     let host = request_host(&req);
     let root = root_path();
+    let login = if simple::enabled() {
+        simple_auth::login_url(&root)
+    } else {
+        format!("{root}auth/login/")
+    };
     match next {
         Some(next) if !safe_next(&next, host.as_deref(), &root) => json(
             StatusCode::BAD_REQUEST,
             detail("Invalid or unsafe next URL"),
         ),
-        Some(next) => redirect(&format!("{root}auth/login/?{}", encode_query(&next))),
-        None => redirect(&format!("{root}auth/login/")),
+        Some(next) => redirect(&format!("{login}?{}", encode_query(&next))),
+        None => redirect(&login),
     }
 }
 
@@ -188,13 +208,18 @@ fn clear_token_cookies(root: &str) -> Vec<(header::HeaderName, String)> {
 }
 
 /// `GET /api/v2/auth/logout` (`routes/public/auth.py:68-...`): revoke the presented credentials,
-/// clear the token and let the FAB logout view finish the redirect.
+/// clear the token and let the FAB logout view finish the redirect. Simple has no logout view.
 pub async fn handle_api_logout(req: Request) -> Response {
     crate::auth::revoke_tokens(crate::auth::tokens(&req)).await;
     let root = root_path();
+    let location = if simple::enabled() {
+        simple_auth::login_url(&root)
+    } else {
+        format!("{root}auth/logout")
+    };
     (
         AppendHeaders(clear_token_cookies(&root)),
-        redirect(&format!("{root}auth/logout")),
+        redirect(&location),
     )
         .into_response()
 }
@@ -204,6 +229,23 @@ pub async fn handle_me(req: Request) -> Response {
     let Some(claims) = crate::auth::claims(crate::auth::token(&req)).await else {
         return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
     };
+    if simple::enabled() {
+        let Some(user) = User::from_claims(&claims) else {
+            return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
+        };
+        return match simple_auth::teams(&user).await {
+            Ok(teams) => json(
+                StatusCode::OK,
+                serde_json::json!({
+                    "id": user.username,
+                    "username": user.username,
+                    "teams": teams,
+                })
+                .to_string(),
+            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+        };
+    }
     let Some(sub) = claims.sub else {
         return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
     };
@@ -226,13 +268,20 @@ pub async fn handle_ui_token(req: Request) -> Response {
     let Some(claims) = crate::auth::claims(crate::auth::token(&req)).await else {
         return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
     };
-    let Some(sub) = claims.sub else {
+    let Some(sub) = claims.sub.clone() else {
         return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
     };
-    match airflow_fab::username(&sub).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return json(StatusCode::UNAUTHORIZED, detail("Unauthorized")),
-        Err(err) => return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+    let simple_user = User::from_claims(&claims).filter(|_| simple::enabled());
+    if simple::enabled() {
+        if simple_user.is_none() {
+            return json(StatusCode::UNAUTHORIZED, detail("Unauthorized"));
+        }
+    } else {
+        match airflow_fab::username(&sub).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return json(StatusCode::UNAUTHORIZED, detail("Unauthorized")),
+            Err(err) => return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+        }
     }
     let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
         Ok(body) => body,
@@ -260,16 +309,12 @@ pub async fn handle_ui_token(req: Request) -> Response {
             }
         }
     };
-    let ttl = if token_type == "cli" {
-        airflow_config::get("api_auth", "jwt_cli_expiration_time")
-            .and_then(|value| value.trim().parse::<i64>().ok())
-            .unwrap_or(3600)
-    } else {
-        airflow_config::get("api_auth", "jwt_expiration_time")
-            .and_then(|value| value.trim().parse::<i64>().ok())
-            .unwrap_or(86_400)
+    let ttl = expiration(token_type == "cli");
+    let minted = match &simple_user {
+        Some(user) => user.token(now(), ttl),
+        None => airflow_auth::login_token_with_ttl(&sub, now(), ttl),
     };
-    match airflow_auth::login_token_with_ttl(&sub, now(), ttl) {
+    match minted {
         Ok(token) => json(
             StatusCode::OK,
             format!(

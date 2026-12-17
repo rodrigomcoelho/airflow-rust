@@ -13,6 +13,7 @@ name = "airflow_fab"
 path = "src/lib.rs"
 
 [dependencies]
+airflow-auth = { workspace = true }
 airflow-config = { workspace = true }
 airflow-db = { workspace = true }
 getrandom = { workspace = true }

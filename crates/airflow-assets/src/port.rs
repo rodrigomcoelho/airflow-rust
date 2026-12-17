@@ -1058,23 +1058,25 @@ pub fn asset_not_found(asset_id: i32) -> String {
 
 /// `GET /assets/{asset_id}/queuedEvents` (`routes/public/assets.py:544-572`). No ORDER BY, LIMIT or
 /// OFFSET: the reference passes none to `paginated_select` (`common/db/common.py:180-199`).
+/// `readable_dags` (`None` is the global `DAGs` read) narrows the rows and the total.
 pub async fn queued_events(
     pool: &PgPool,
     asset_id: i32,
     before: Option<DateTime<Utc>>,
+    readable_dags: Option<&std::collections::HashSet<String>>,
 ) -> Result<QueuedEventCollection, sqlx::Error> {
-    let filter = if before.is_some() {
-        "and q.created_at < $2"
-    } else {
-        ""
-    };
+    let filter = "and ($2::timestamptz is null or q.created_at < $2) \
+                  and ($3::text[] is null or q.target_dag_id = any($3))";
+    let readable: Option<Vec<&str>> =
+        readable_dags.map(|ids| ids.iter().map(String::as_str).collect());
     let count_sql =
         format!("select count(*) from asset_dag_run_queue q where q.asset_id = $1 {filter}");
-    let mut count = sqlx::query(sqlx::AssertSqlSafe(count_sql)).bind(asset_id);
-    if let Some(before) = before {
-        count = count.bind(before);
-    }
-    let total_entries: i64 = count.fetch_one(pool).await?.try_get(0)?;
+    let total_entries: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql))
+        .bind(asset_id)
+        .bind(before)
+        .bind(&readable)
+        .fetch_one(pool)
+        .await?;
 
     let sql = format!(
         r#"select q.target_dag_id as dag_id, q.asset_id, q.created_at,
@@ -1083,11 +1085,12 @@ pub async fn queued_events(
            join dag d on d.dag_id = q.target_dag_id
            where q.asset_id = $1 {filter}"#
     );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(asset_id);
-    if let Some(before) = before {
-        query = query.bind(before);
-    }
-    let rows = query.fetch_all(pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(asset_id)
+        .bind(before)
+        .bind(&readable)
+        .fetch_all(pool)
+        .await?;
 
     let mut queued_events = Vec::with_capacity(rows.len());
     for row in &rows {

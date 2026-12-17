@@ -35,6 +35,9 @@ ui_parity_compose() {
   if [ -n "${UI_PARITY_BASE_PATH:-}" ]; then
     files+=(-f "$HERE/compose.base-path.yaml")
   fi
+  if [ "${UI_PARITY_TEAMS:-0}" = "1" ]; then
+    files+=(-f "$HERE/compose.teams.yaml")
+  fi
   docker compose -p "$PROJECT" "${files[@]}" "${profiles[@]}" "$@"
 }
 

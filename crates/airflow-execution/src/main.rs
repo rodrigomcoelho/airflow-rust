@@ -1754,6 +1754,8 @@ mod tests {
             aud: None,
             scope: None,
             jti: None,
+            role: None,
+            teams: None,
         }
     }
 

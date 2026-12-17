@@ -88,6 +88,9 @@ done
 
 ui_parity_psql -f - < "$work/serialized.sql" >/dev/null
 ui_parity_psql -f - < "$work/code.sql" >/dev/null
+if [ "${UI_PARITY_TEAMS:-0}" = "1" ]; then
+  ui_parity_psql -f - < "$HERE/fixtures/teams.sql" >/dev/null
+fi
 
 read -r dags runs instances logs < <(ui_parity_psql -A -t -F ' ' -c "
   select (select count(*) from dag where dag_id like 'ui_parity_%'),

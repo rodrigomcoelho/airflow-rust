@@ -18,6 +18,7 @@ npx playwright install --with-deps chromium
 
 bash ../../harness/ui-parity/run.sh            # React baseline on both themes/locales
 bash ../../harness/ui-parity/run.sh parity     # React vs Rust for every route in the manifest
+bash ../../harness/ui-parity/run.sh teams      # React with SimpleAuthManager and two teams
 bash ../../harness/ui-parity/run.sh --keep     # keep the stack for inspection
 ```
 
@@ -143,6 +144,18 @@ users, a second Dag in the healthy Dag's file, three import errors, one audit ro
 this for every spec in `tests/access`; a new filtered read adds its spec there. No id of an unreadable
 fixture Dag may appear in the body.
 
+## Teams
+
+FAB has no multi-team support, so the default stack cannot show a team. `run.sh teams` starts the
+same fixtures on `apache/airflow:3.4.0` with SimpleAuthManager and `core.multi_team`
+(`compose.teams.yaml`), and `fixtures/teams.sql` splits the rows between `team_a` and `team_b`.
+`tests/teams/teams.spec.ts` then checks the reference as an admin and as `team_a_op`, an `op` of
+`team_a`: team columns, the Dag list filter, the team field of the forms, the rows each list hides and
+the 403s. 3.4.0 does not scope `/jobs` to the caller's teams.
+
+Only React runs here. `core.multi_team` still keeps the Rust UI's native data off, so the Rust half
+joins this stack when that gate is removed. Both stacks use port 8080: stop a kept one first.
+
 ## Contracts with the fullstack unit
 
 1. **Rust marker.** The Dioxus `index.html` emits `<meta name="airflow-ui" content="rust">`, so the
@@ -172,7 +185,7 @@ other canvases must be masked per route until they are pixel-comparable.
 
 - **react-baseline** runs on `ubuntu-latest` and `ubuntu-24.04-arm` with the published multi-arch
   image, executes `run.sh react`, and uploads the React artifacts. This is the always-on proof that
-  baseline capture works on both architectures.
+  baseline capture works on both architectures. The amd64 job also runs `run.sh teams`.
 - **parity** runs on `ubuntu-latest`; with an empty manifest it runs the manifest unit test
   (0 routes) and passes. When a route is added it builds the image from the PR, runs `run.sh parity`
   and uploads React, Rust and diff artifacts. The route count is the merged total of
