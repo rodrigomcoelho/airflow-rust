@@ -432,7 +432,7 @@ pub async fn patch_dag(dag_id: String, body: Value) -> Result<DagDetails, Server
         use crate::data::{auth, server_fns};
 
         auth::require_same_origin()?;
-        auth::require("can_edit", "DAGs").await?;
+        auth::require_dag_access("PUT", Some(&dag_id), &[]).await?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| auth::server_error(400, "Invalid request body"))?;
         let response = airflow_api_core::ui::detail::patch_dag(&dag_id, &bytes, None)
@@ -455,12 +455,16 @@ pub async fn trigger_dag(dag_id: String, body: Value) -> Result<DagRunSummary, S
         use crate::data::{auth, server_fns};
 
         auth::require_same_origin()?;
-        let claims = auth::require("can_create", "DAGs").await?;
+        // Creating a run needs the Dag edit grant too, so `drain_dag` asks for nothing more.
+        auth::require_dag_access(
+            "POST",
+            Some(&dag_id),
+            &[airflow_fab::authorize::Entity::Run],
+        )
+        .await?;
+        let claims = auth::claims().await?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| auth::server_error(400, "Invalid request body"))?;
-        if airflow_dags::dags_write::requests_drain(&bytes) {
-            auth::require("can_edit", "DAGs").await?;
-        }
         let response =
             airflow_api_core::ui::detail::trigger_dag(&dag_id, &bytes, claims.sub.as_deref())
                 .await
