@@ -292,7 +292,6 @@ pub fn TokenGenerationModal(
     #[props(default)] on_generate: Option<EventHandler<TokenKind>>,
     #[props(default)] generated: Option<GeneratedToken>,
     #[props(default)] pending: bool,
-    #[props(default)] error: Option<String>,
 ) -> Element {
     let shell = use_shell();
     let title = shell.t("common", "tokenGeneration.title");
@@ -335,9 +334,6 @@ pub fn TokenGenerationModal(
                             },
                             {shell.t("common", "tokenGeneration.generate")}
                         }
-                    }
-                    if let Some(error) = error {
-                        p { class: "airflow-form-error", "{error}" }
                     }
                 }
             }

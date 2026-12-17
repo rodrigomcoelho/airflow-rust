@@ -538,9 +538,3 @@ select {
   color: var(--chakra-colors-fg-muted);
   font-size: var(--chakra-font-sizes-sm);
 }
-
-.airflow-form-error {
-  margin: 0;
-  color: var(--chakra-colors-fg-error);
-  font-size: var(--chakra-font-sizes-sm);
-}
