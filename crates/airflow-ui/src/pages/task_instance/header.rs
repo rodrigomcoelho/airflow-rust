@@ -21,11 +21,13 @@ use airflow_ui_kit::{
     Button, ButtonSize, ButtonVariant, Dialog, DialogSize, StateBadge, TaskState, Time,
     format_datetime, parse_datetime, render_duration,
 };
+use airflow_ui_widgets::markdown::{MARKDOWN_CSS, Markdown};
 
 use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, use_mutation};
 use crate::data::runs_server as server;
 use crate::data::server_fns::TASK_INSTANCE;
+use crate::data::server_fns::task_instance::effective_map_index;
 use crate::shell::use_shell;
 
 const MAX_REASON_LENGTH: usize = 64;
@@ -42,7 +44,7 @@ pub(crate) fn TaskInstanceHeader(task_instance: TaskInstanceResponse) -> Element
         .as_deref()
         .map(|state| shell.t("common", &format!("states.{state}")))
         .unwrap_or_default();
-    let map_display = (task_instance.map_index > -1).then(|| {
+    let map_display = (effective_map_index(&task_instance) > -1).then(|| {
         task_instance
             .rendered_map_index
             .clone()
@@ -231,6 +233,71 @@ pub(crate) fn TaskInstanceHeader(task_instance: TaskInstanceResponse) -> Element
                 oninput: move |event| draft.set(event.value()),
             }
         }
+        }
+    }
+}
+
+/// The archived-try header: `HistoryHeader` (`Header.tsx:50-76`) shows the selected try's state,
+/// try number, start/end dates and note, with no live-only actions or stats.
+#[component]
+pub(crate) fn TaskInstanceHistoryHeader(task_instance: TaskInstanceResponse) -> Element {
+    let shell = use_shell();
+    let timezone = shell.timezone();
+    let state = task_instance.state.as_deref().and_then(TaskState::from_api);
+    let state_label = task_instance
+        .state
+        .as_deref()
+        .map(|state| shell.t("common", &format!("states.{state}")))
+        .unwrap_or_default();
+    let title = if task_instance.map_index >= 0 {
+        format!("{} [{}]", task_instance.task_display_name, task_instance.map_index)
+    } else {
+        task_instance.task_display_name.clone()
+    };
+    let type_label = shell.t("common", "taskInstance_one");
+    let note = task_instance.note.clone().unwrap_or_default();
+
+    rsx! {
+        div { class: "ti-header",
+            section { class: "ti-header-card", "data-testid": "header-card",
+                div { class: "ti-header-card__top",
+                    div { class: "ti-header-card__identity",
+                        span { class: "ti-header-card__icon", aria_hidden: "true", {task_icon()} }
+                        div { class: "ti-header-card__name",
+                            div { class: "ti-header-card__type", "{type_label}" }
+                            h2 { class: "ti-header-card__title", "{title}" }
+                        }
+                        StateBadge { state, children: Some(rsx! { "{state_label}" }) }
+                    }
+                }
+                div { class: "ti-header-card__stats",
+                    Stat { label: shell.t("common", "tryNumber"), value: rsx! { "{task_instance.try_number}" } }
+                    Stat { label: shell.t("common", "startDate"),
+                        value: rsx! {
+                            Time {
+                                datetime: task_instance.start_date.clone(),
+                                timezone: timezone.clone(),
+                            }
+                        }
+                    }
+                    Stat { label: shell.t("common", "endDate"),
+                        value: rsx! {
+                            Time {
+                                datetime: task_instance.end_date.clone(),
+                                timezone: timezone.clone(),
+                            }
+                        }
+                    }
+                }
+            }
+            if !note.is_empty() {
+                style { dangerous_inner_html: MARKDOWN_CSS }
+                Markdown {
+                    source: note,
+                    dark: shell.color_mode() == crate::shell::ColorMode::Dark,
+                    copy_label: shell.t("components", "clipboard.copy"),
+                }
+            }
         }
     }
 }
@@ -535,5 +602,57 @@ mod tests {
         });
         assert!(html.contains("Extract [alpha]"), "{html}");
         assert!(html.contains("Map Index"), "{html}");
+    }
+
+    #[test]
+    fn a_loop_pass_in_a_dynamic_region_hides_its_map_index() {
+        let html = crate::pages::runs::test_support::render_with_shell(rsx! {
+            TaskInstanceHeader {
+                task_instance: task_instance(json!({
+                    "map_index": 1,
+                    "region_id": "11111111-1111-4111-8111-111111111111",
+                    "region_index": 1,
+                    "rendered_map_index": null
+                }))
+            }
+        });
+        assert!(html.contains("Extract"), "{html}");
+        assert!(!html.contains("Extract [1]"), "{html}");
+        assert!(!html.contains("Map Index"), "{html}");
+    }
+
+    #[test]
+    fn a_dynamic_region_mapped_row_keeps_its_rendered_index() {
+        let html = crate::pages::runs::test_support::render_with_shell(rsx! {
+            TaskInstanceHeader {
+                task_instance: task_instance(json!({
+                    "map_index": 2,
+                    "region_id": "11111111-1111-4111-8111-111111111111",
+                    "region_index": 2,
+                    "rendered_map_index": "gamma"
+                }))
+            }
+        });
+        assert!(html.contains("Extract [gamma]"), "{html}");
+        assert!(html.contains("Map Index"), "{html}");
+    }
+
+    #[test]
+    fn the_history_header_shows_the_selected_try_and_note_without_live_actions() {
+        let html = crate::pages::runs::test_support::render_with_shell(rsx! {
+            TaskInstanceHistoryHeader {
+                task_instance: task_instance(json!({
+                    "id": "retained-id",
+                    "map_index": -1,
+                    "try_number": 2,
+                    "state": "success",
+                    "note": "Investigating this pass"
+                }))
+            }
+        });
+        assert!(html.contains("Extract"), "{html}");
+        assert!(html.contains("Try Number"), "{html}");
+        assert!(html.contains("Investigating this pass"), "{html}");
+        assert!(!html.contains("Add a note"), "{html}");
     }
 }

@@ -202,12 +202,19 @@ pub fn task_key(dag_id: &str, task_id: &str) -> QueryKey {
         .param("task_id", task_id)
 }
 
-pub fn task_instance_key(dag_id: &str, run_id: &str, task_id: &str, map_index: i64) -> QueryKey {
+pub fn task_instance_key(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i64,
+    region: &str,
+) -> QueryKey {
     QueryKey::new(TASK_INSTANCE)
         .param("dag_id", dag_id)
         .param("dag_run_id", run_id)
         .param("task_id", task_id)
         .param("map_index", map_index)
+        .param("region", region)
 }
 
 pub fn grid_summaries_key(dag_id: &str, run_ids: &str) -> QueryKey {
@@ -378,30 +385,37 @@ pub async fn mapped_instances(
     }
 }
 
-/// One task instance for the breadcrumb state badge.
-#[get("/ui/api/detail/dag/{dag_id}/run/{run_id}/task/{task_id}/instance?map_index")]
+/// One task instance for the breadcrumb state badge, addressed by the URL's region coordinates.
+#[get("/ui/api/detail/dag/{dag_id}/run/{run_id}/task/{task_id}/instance?map_index&region")]
 pub async fn task_instance(
     dag_id: String,
     run_id: String,
     task_id: String,
     map_index: i64,
+    region: String,
 ) -> Result<TaskInstanceSummary, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::data::{auth, server_fns};
 
         auth::require("can_read", "DAGs").await?;
-        let body = airflow_api_core::ui::detail::task_instance(&dag_id, &run_id, &task_id, map_index)
-            .await
-            .map_err(server_fns::api_error)?
-            .ok_or_else(|| {
-                auth::server_error(
-                    404,
-                    format!(
-                        "The Task Instance with dag_id: `{dag_id}`, run_id: `{run_id}`, task_id: `{task_id}` and map_index: `{map_index}` was not found"
-                    ),
-                )
-            })?;
+        let body = airflow_api_core::ui::detail::task_instance_record(
+            &dag_id,
+            &run_id,
+            &task_id,
+            map_index as i32,
+            &region,
+        )
+        .await
+        .map_err(server_fns::api_error)?
+        .ok_or_else(|| {
+            auth::server_error(
+                404,
+                format!(
+                    "The Task Instance with dag_id: `{dag_id}`, run_id: `{run_id}`, task_id: `{task_id}` and map_index: `{map_index}` was not found"
+                ),
+            )
+        })?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
     }
     #[cfg(not(feature = "server"))]

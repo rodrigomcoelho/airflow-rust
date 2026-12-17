@@ -97,6 +97,9 @@ pub fn DetailsLayout(
         .is_some_and(|config| config.require_confirmation_dag_change);
     let route_path = use_route::<crate::Route>().to_string();
     let path = current_path.unwrap_or(route_path);
+    let url_query = current_query();
+    let region = region_query(&url_query);
+    let current_region_id = url_query.get_raw("region_id").map(str::to_string);
 
     let dag_query = use_query(
         detail::dag_details_key(&dag_id),
@@ -190,17 +193,20 @@ pub fn DetailsLayout(
             run_id.as_deref().unwrap_or_default(),
             task_id.as_deref().unwrap_or_default(),
             parsed_map_index,
+            &region,
         ),
         {
             let dag_id = dag_id.clone();
             let run_id = run_id.clone();
             let task_id = task_id.clone();
+            let region = region.clone();
             move || {
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone().unwrap_or_default();
                 let task_id = task_id.clone().unwrap_or_default();
+                let region = region.clone();
                 async move {
-                    detail::task_instance(dag_id, run_id, task_id, parsed_map_index)
+                    detail::task_instance(dag_id, run_id, task_id, parsed_map_index, region)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -254,23 +260,13 @@ pub fn DetailsLayout(
         .data
         .as_ref()
         .map(|collection| {
-            collection
-                .task_instances
-                .iter()
-                .map(|instance| SwitchOption {
-                    label: instance
-                        .rendered_map_index
-                        .clone()
-                        .unwrap_or_else(|| instance.map_index.to_string()),
-                    state: instance.state.clone(),
-                    href: format!(
-                        "/dags/{dag_id}/runs/{run}/tasks/{task}/mapped/{index}",
-                        run = run_id.as_deref().unwrap_or_default(),
-                        task = task_id.as_deref().unwrap_or_default(),
-                        index = instance.map_index
-                    ),
-                })
-                .collect::<Vec<_>>()
+            map_index_options(
+                &dag_id,
+                run_id.as_deref().unwrap_or_default(),
+                task_id.as_deref().unwrap_or_default(),
+                &collection.task_instances,
+                current_region_id.as_deref(),
+            )
         })
         .unwrap_or_default();
 
@@ -662,6 +658,70 @@ pub fn DetailsLayout(
     }
 }
 
+/// The region coordinates the URL carries, as a query string (`useTaskInstanceCoordinates`).
+fn region_query(params: &airflow_ui_api::QueryParams) -> String {
+    let mut region = airflow_ui_api::QueryParams::default();
+    for key in ["region_id", "region_index"] {
+        if let Some(value) = params.get_raw(key) {
+            region.set_raw(key, value.to_string());
+        }
+    }
+    region.to_query_string()
+}
+
+/// `buildMapIndexOptions` (`searchOptions.ts:78-100`): one option per index, preferring the row
+/// in the pass the URL is looking at, and each option links with its own region coordinates.
+fn map_index_options(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    instances: &[airflow_ui_api::dto::runs::TaskInstanceResponse],
+    current_region_id: Option<&str>,
+) -> Vec<SwitchOption> {
+    let mut per_index: Vec<(i64, &airflow_ui_api::dto::runs::TaskInstanceResponse)> = Vec::new();
+    for instance in instances {
+        let index = i64::from(instance.map_index);
+        let in_current_region = instance.region_id.as_deref() == current_region_id;
+        if let Some((_, kept)) = per_index
+            .iter_mut()
+            .find(|(kept_index, _)| *kept_index == index)
+        {
+            let kept_in_current_region = kept.region_id.as_deref() == current_region_id;
+            if !kept_in_current_region && in_current_region {
+                *kept = instance;
+            }
+        } else {
+            per_index.push((index, instance));
+        }
+    }
+    per_index
+        .into_iter()
+        .map(|(_, instance)| {
+            let mut href = format!(
+                "/dags/{dag_id}/runs/{run_id}/tasks/{task_id}/mapped/{}",
+                instance.map_index
+            );
+            if let (Some(region_id), Some(region_index)) =
+                (&instance.region_id, instance.region_index)
+            {
+                let mut region = airflow_ui_api::QueryParams::default();
+                region.set_raw("region_id", region_id.clone());
+                region.set_raw("region_index", region_index.to_string());
+                href.push('?');
+                href.push_str(&region.to_query_string());
+            }
+            SwitchOption {
+                label: instance
+                    .rendered_map_index
+                    .clone()
+                    .unwrap_or_else(|| instance.map_index.to_string()),
+                state: instance.state.clone(),
+                href,
+            }
+        })
+        .collect()
+}
+
 fn query_error(error: &QueryError) -> ApiError {
     ApiError {
         status: error.status.unwrap_or(0),
@@ -903,6 +963,73 @@ mod tests {
         assert_eq!(
             plugin_prefix("etl", Some("run"), Some("task")),
             "/dags/etl/runs/run/tasks/task"
+        );
+    }
+
+    #[test]
+    fn map_index_options_dedupe_and_keep_the_selected_region() {
+        use airflow_ui_api::dto::runs::TaskInstanceResponse;
+        let inst =
+            |map_index, region_id: Option<&str>, region_index: Option<i32>| TaskInstanceResponse {
+                id: format!("{map_index}-{region_id:?}"),
+                task_id: "t".into(),
+                dag_id: "d".into(),
+                dag_run_id: "r".into(),
+                map_index,
+                region_id: region_id.map(str::to_string),
+                region_index,
+                in_loop: false,
+                loop_iteration: None,
+                logical_date: None,
+                run_after: None,
+                start_date: None,
+                end_date: None,
+                duration: None,
+                state: Some("success".into()),
+                try_number: 1,
+                max_tries: 0,
+                task_display_name: "t".into(),
+                dag_display_name: "d".into(),
+                hostname: None,
+                unixname: None,
+                pool: "p".into(),
+                pool_slots: 1,
+                queue: None,
+                priority_weight: None,
+                operator: None,
+                operator_name: None,
+                queued_when: None,
+                scheduled_when: None,
+                pid: None,
+                executor: None,
+                executor_config: "{}".into(),
+                note: None,
+                rendered_map_index: None,
+                rendered_fields: None,
+                trigger: None,
+                triggerer_job: None,
+                dag_version: None,
+                team_name: None,
+                state_reason: None,
+                retry_at: None,
+            };
+        let instances = vec![
+            inst(0, Some("a"), Some(0)),
+            inst(0, Some("b"), Some(0)),
+            inst(1, None, None),
+            inst(2, Some("b"), Some(2)),
+        ];
+        let options = map_index_options("d", "r", "t", &instances, Some("b"));
+        assert_eq!(options.len(), 3);
+        assert_eq!(options[0].label, "0");
+        assert_eq!(
+            options[0].href,
+            "/dags/d/runs/r/tasks/t/mapped/0?region_id=b&region_index=0"
+        );
+        assert_eq!(options[1].href, "/dags/d/runs/r/tasks/t/mapped/1");
+        assert_eq!(
+            options[2].href,
+            "/dags/d/runs/r/tasks/t/mapped/2?region_id=b&region_index=2"
         );
     }
 }

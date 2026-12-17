@@ -37,6 +37,10 @@ pub struct TaskTry {
     #[serde(default)]
     pub map_index: i32,
     #[serde(default)]
+    pub region_id: Option<String>,
+    #[serde(default)]
+    pub region_index: Option<i32>,
+    #[serde(default)]
     pub start_date: Option<String>,
     #[serde(default)]
     pub end_date: Option<String>,
@@ -70,6 +74,8 @@ pub struct TaskTry {
     pub pid: Option<i32>,
     #[serde(default)]
     pub executor_config: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
     #[serde(default)]
     pub dag_version: Option<DagVersionResponse>,
     #[serde(default)]
@@ -107,6 +113,20 @@ pub struct TaskDependencies {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskLinks {
     pub extra_links: BTreeMap<String, Option<String>>,
+}
+
+/// The public `map_index` the reference exposes. A row in a loop pass sits in a dynamic region
+/// that belongs to the loop, not to the task's own expansion, so the record stores its iteration
+/// index while the public API reports `-1` (`public_map_index_expression`).
+pub fn effective_map_index(instance: &TaskInstanceResponse) -> i32 {
+    if instance.map_index > -1
+        && instance.region_id.is_some()
+        && instance.rendered_map_index.is_none()
+    {
+        -1
+    } else {
+        instance.map_index
+    }
 }
 
 pub fn task_instance_key(
@@ -240,7 +260,10 @@ pub async fn task_instance(
                 ),
             )
         })?;
-        serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
+        let mut instance: TaskInstanceResponse = serde_json::from_str(&body)
+            .map_err(|_| auth::server_error(500, "Internal Server Error"))?;
+        instance.map_index = effective_map_index(&instance);
+        Ok(instance)
     }
     #[cfg(not(feature = "server"))]
     {
