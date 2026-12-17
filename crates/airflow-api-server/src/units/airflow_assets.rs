@@ -1,6 +1,6 @@
 //! Glue from the front door to `airflow-assets`: the asset and asset-alias read endpoints.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::Request;
 use axum::http::{Method, StatusCode, header};
@@ -165,7 +165,11 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(before) => before,
             Err(err) => return query_error(err),
         };
-        return match queued_events(id, before).await {
+        let readable = match readable_dags(crate::auth::user_id(&req)).await {
+            Ok(readable) => readable,
+            Err(response) => return response,
+        };
+        return match queued_events(id, before, readable.as_ref()).await {
             Ok(body) => json(StatusCode::OK, body),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
@@ -182,11 +186,27 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(id) => id,
             Err(_) => return int_error("asset_id", raw),
         };
+        let readable = match readable_dags(crate::auth::user_id(&req)).await {
+            Ok(readable) => readable,
+            Err(response) => return response,
+        };
         return match airflow_assets::asset_by_id(id).await {
-            Ok(Some(asset)) => json(
-                StatusCode::OK,
-                serde_json::to_string(&asset).unwrap_or_default(),
-            ),
+            Ok(Some(mut asset)) => {
+                // FAB has no per-asset grant: the asset stays, its unreadable Dags do not.
+                if let Some(ids) = &readable {
+                    asset.scheduled_dags.retain(|row| ids.contains(&row.dag_id));
+                    asset
+                        .producing_tasks
+                        .retain(|row| ids.contains(&row.dag_id));
+                    asset
+                        .consuming_tasks
+                        .retain(|row| ids.contains(&row.dag_id));
+                }
+                json(
+                    StatusCode::OK,
+                    serde_json::to_string(&asset).unwrap_or_default(),
+                )
+            }
             Ok(None) => json(StatusCode::NOT_FOUND, airflow_assets::asset_not_found(id)),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
@@ -240,14 +260,29 @@ fn int_error(field: &str, raw: &str) -> Response {
     )
 }
 
+/// The caller's readable Dags (`ReadableDagsFilterDep`); `None` is the global `DAGs` read.
+async fn readable_dags(user: Option<String>) -> Result<Option<HashSet<String>>, Response> {
+    let Some(user) = user else {
+        return Err(json(
+            StatusCode::FORBIDDEN,
+            r#"{"detail":"Forbidden"}"#.to_string(),
+        ));
+    };
+    airflow_fab::authorize::Permissions::load(&user)
+        .await
+        .map(|permissions| permissions.readable_dags())
+        .map_err(|err| json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)))
+}
+
 async fn queued_events(
     id: i32,
     before: Option<chrono::DateTime<chrono::Utc>>,
+    readable_dags: Option<&HashSet<String>>,
 ) -> Result<String, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    airflow_assets::queued_events(pool, id, before)
+    airflow_assets::queued_events(pool, id, before, readable_dags)
         .await
         .map(|events| events.to_json())
         .map_err(|err| err.to_string())
