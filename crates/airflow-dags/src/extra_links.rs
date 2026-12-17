@@ -28,14 +28,6 @@ pub struct Params {
     pub region_index: Option<i32>,
 }
 
-fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-    query
-        .split('&')
-        .filter_map(|pair| pair.split_once('='))
-        .find(|(key, _)| *key == name)
-        .map(|(_, value)| value)
-}
-
 fn int_error(name: &str, raw: &str, kind: &str) -> Value {
     let (error, message, ctx) = match kind {
         "ge" => (
@@ -79,18 +71,14 @@ fn is_uuid(text: &str) -> bool {
         })
 }
 
-/// The query pydantic validates before the route runs (`_task_scope` + `TryNumberDep`).
+/// The query pydantic validates before the route runs (`_task_scope` + `TryNumberDep`), in
+/// declaration order: `map_index`, `region_id`, `region_index`, then `try_number`.
 pub fn parse_query(query: &str) -> Result<Params, ApiError> {
+    let pairs = crate::query::pairs(query);
+    let last = |name: &str| crate::query::last(&pairs, name);
     let mut errors = Vec::new();
-    let mut try_number = None;
-    if let Some(raw) = query_param(query, "try_number") {
-        match raw.parse::<i32>() {
-            Ok(value) => try_number = Some(value),
-            Err(_) => errors.push(int_error("try_number", raw, "int")),
-        }
-    }
     let mut map_index = -1;
-    if let Some(raw) = query_param(query, "map_index") {
+    if let Some(raw) = last("map_index") {
         match raw.parse::<i32>() {
             Ok(value) if value >= -1 => map_index = value,
             Ok(_) => errors.push(int_error("map_index", raw, "ge")),
@@ -98,7 +86,7 @@ pub fn parse_query(query: &str) -> Result<Params, ApiError> {
         }
     }
     let mut region_id = None;
-    if let Some(raw) = query_param(query, "region_id") {
+    if let Some(raw) = last("region_id") {
         if is_uuid(raw) {
             region_id = Some(raw.to_string());
         } else {
@@ -106,11 +94,18 @@ pub fn parse_query(query: &str) -> Result<Params, ApiError> {
         }
     }
     let mut region_index = None;
-    if let Some(raw) = query_param(query, "region_index") {
+    if let Some(raw) = last("region_index") {
         match raw.parse::<i32>() {
             Ok(value) if value >= -1 => region_index = Some(value),
             Ok(_) => errors.push(int_error("region_index", raw, "ge")),
             Err(_) => errors.push(int_error("region_index", raw, "int")),
+        }
+    }
+    let mut try_number = None;
+    if let Some(raw) = last("try_number") {
+        match raw.parse::<i32>() {
+            Ok(value) => try_number = Some(value),
+            Err(_) => errors.push(int_error("try_number", raw, "int")),
         }
     }
     if !errors.is_empty() {
@@ -200,6 +195,25 @@ fn detail_string(detail: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_query_parameters_are_listed_in_declaration_order() {
+        let error =
+            parse_query("try_number=x&region_index=y&region_id=nope&map_index=x").unwrap_err();
+        assert_eq!(error.status(), 422);
+        let body: Value = serde_json::from_str(&error.body()).expect("valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        let locs: Vec<&Value> = detail.iter().map(|item| &item["loc"][1]).collect();
+        assert_eq!(
+            locs,
+            vec![
+                &json!("map_index"),
+                &json!("region_id"),
+                &json!("region_index"),
+                &json!("try_number"),
+            ]
+        );
+    }
 
     #[test]
     fn the_scope_parameters_are_validated_like_pydantic() {
