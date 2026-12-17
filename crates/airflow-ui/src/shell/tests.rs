@@ -6,6 +6,8 @@ use std::rc::Rc;
 use chrono::{TimeZone, Utc};
 use dioxus::prelude::*;
 
+use airflow_ui_kit::ToastKind;
+
 use crate::shell::context::{provide_shell_with, use_shell};
 use crate::shell::error_page::{ErrorPage, RouteError};
 use crate::shell::layout::{DagsLayoutView, DagsNav};
@@ -13,6 +15,7 @@ use crate::shell::modals::{LanguageSelector, TimezoneSelector};
 use crate::shell::model::{CurrentUser, ExtraMenuItem, NavItem, ShellData};
 use crate::shell::nav::Nav;
 use crate::shell::preferences::Bootstrap;
+use crate::shell::{ShellToasterViewport, use_toaster};
 
 fn data() -> ShellData {
     ShellData {
@@ -320,6 +323,31 @@ fn error_page_renders_a_status_and_message() {
     assert!(message.contains("boom"));
 }
 
+#[component]
+fn GlobalToasterProbe() -> Element {
+    let toaster = use_toaster();
+    use_hook(move || {
+        toaster.push(
+            ToastKind::Error,
+            "Token Generation Failed",
+            "The token request was rejected",
+        );
+    });
+    rsx! { ShellToasterViewport {} }
+}
+
+#[test]
+fn global_toaster_renders_a_pushed_error_toast() {
+    let html = dioxus_ssr::render_element(rsx! { GlobalToasterProbe {} });
+    assert!(html.contains("airflow-toaster"), "{html}");
+    assert!(html.contains(r#"data-testid="toast""#), "{html}");
+    assert!(html.contains(r#"data-type="error""#), "{html}");
+    assert!(html.contains(r#"role="alert""#), "{html}");
+    assert!(html.contains("Token Generation Failed"), "{html}");
+    assert!(html.contains("The token request was rejected"), "{html}");
+    assert!(html.contains("airflow-toast-close"), "{html}");
+}
+
 // `App` awaits its shell server function during SSR; only the `server` build runs it in process.
 #[cfg(feature = "server")]
 #[component]
@@ -345,6 +373,10 @@ fn the_router_layout_wraps_every_page_in_the_shell() {
     assert!(html.contains("airflow-nav"), "{html}");
     assert!(html.contains(r#"data-testid="nav-sidebar""#));
     assert!(html.contains(r#"data-testid="main-content""#));
+    assert!(
+        html.contains(r#"class="airflow-toaster""#),
+        "the app root mounts the global toaster"
+    );
     assert!(
         html.contains("Variables"),
         "the placeholder page renders inside the outlet"

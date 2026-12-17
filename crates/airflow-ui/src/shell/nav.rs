@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
 
 use airflow_ui_i18n::TranslateArgs;
-use airflow_ui_kit::Tooltip;
+use airflow_ui_kit::{ToastKind, Tooltip};
 
 use crate::data::{MutationOptions, QueryError, server_fns, use_mutation};
 use crate::plugins::PluginCatalog;
@@ -33,6 +33,7 @@ use crate::shell::model::{
     item_category, plugin_nav_items, security_items,
 };
 use crate::shell::preferences::{ColorMode, ThemePreference, timezone_offset, timezone_tooltip};
+use crate::shell::use_toaster;
 
 /// The sidebar. `current_path` is the matched route's path; a page rendered outside the router
 /// (tests, future embedded shells) passes the path it is rendering.
@@ -561,26 +562,31 @@ fn UserMenu(#[props(default)] plugins: Vec<NavItem>) -> Element {
     let mut language_open = use_signal(|| false);
     let mut logout_open = use_signal(|| false);
     let mut token_open = use_signal(|| false);
-    // `useAuthLinksServiceGenerateToken` (`TokenGenerationModal.tsx:55-68`); the error shows in the
-    // modal because the shell has no global toaster yet.
+    let toaster = use_toaster();
+    let error_title = shell.t("common", "tokenGeneration.errorTitle");
+    let error_description = shell.t("common", "tokenGeneration.errorDescription");
+    // `useAuthLinksServiceGenerateToken` (`TokenGenerationModal.tsx:55-68`) toasts failures.
     let token = use_mutation(
         |kind: TokenKind| async move {
             server_fns::generate_token(kind.as_str().to_string())
                 .await
                 .map_err(QueryError::from_server_fn)
         },
-        MutationOptions::default(),
+        MutationOptions {
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                let description = if error.message.is_empty() {
+                    error_description.clone()
+                } else {
+                    error.message
+                };
+                toaster.push(ToastKind::Error, error_title.clone(), description);
+            })),
+            ..Default::default()
+        },
     );
     let generated = token.data().map(|response| GeneratedToken {
         access_token: response.access_token,
         expires_in_seconds: Some(response.expires_in_seconds),
-    });
-    let token_error = token.error().map(|error| {
-        if error.message.is_empty() {
-            shell.t("common", "tokenGeneration.errorDescription")
-        } else {
-            error.message
-        }
     });
 
     rsx! {
@@ -611,7 +617,6 @@ fn UserMenu(#[props(default)] plugins: Vec<NavItem>) -> Element {
             on_generate: Some(EventHandler::new(move |kind| token.mutate().call(kind))),
             generated,
             pending: token.is_pending(),
-            error: token_error,
         }
     }
 }

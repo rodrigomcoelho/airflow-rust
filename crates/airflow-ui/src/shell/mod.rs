@@ -17,6 +17,7 @@ pub mod modals;
 pub mod model;
 pub mod nav;
 pub mod preferences;
+mod toaster;
 
 pub use context::{ShellContext, provide_shell, provide_shell_with, use_shell};
 pub use error_page::{ErrorPage, RouteError};
@@ -32,6 +33,7 @@ pub use model::{
 };
 pub use nav::Nav;
 pub use preferences::{Bootstrap, ColorMode, ThemePreference, bootstrap};
+pub(crate) use toaster::{ShellToaster, ShellToasterViewport, use_toaster};
 
 #[cfg(test)]
 mod tests;
