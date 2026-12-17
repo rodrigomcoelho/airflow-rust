@@ -346,7 +346,7 @@ pub async fn task_instances_clear(
         for target in &request.task_instances {
             require_dag(
                 &permissions,
-                "POST",
+                "PUT",
                 &target.dag_id,
                 airflow_fab::authorize::Entity::TaskInstance,
             )?;
