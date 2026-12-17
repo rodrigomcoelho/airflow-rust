@@ -15,8 +15,8 @@
 //!
 //! Named stand-ins, owned by later units:
 //! - `?try_number` is read and written here but the URL contract (FND-19) still owns the full
-//!   query-key set; `region_id`/`region_index` only narrow the HITL reads and stay on the standard
-//!   tab links, so the header, tries and logs still address the row by `map_index`;
+//!   query-key set; `region_id`/`region_index` only narrow the HITL reads and stay on the tab
+//!   links, so the header, tries and logs still address the row by `map_index`;
 //! - the mapped tab's count comes from the run's `ti_summaries`; the aggregate `/mapped` list and
 //!   its Details tab live in `mapped_list`;
 //! - like the reference, the required actions tab's visibility and count follow one map index only
@@ -46,6 +46,7 @@ use airflow_ui_i18n::TranslateArgs;
 use crate::Route;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
+use crate::data::QueryResult;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns::task_instance as server;
 use crate::detail::DetailsLayout;
@@ -528,16 +529,49 @@ fn region_query(params: &QueryParams) -> String {
     region.to_query_string()
 }
 
+/// `useRequiredActionTabs`'s `exact`: both region coordinates are in the URL.
+fn is_exact(params: &QueryParams) -> bool {
+    ["region_id", "region_index"]
+        .iter()
+        .all(|key| params.get_raw(key).is_some())
+}
+
 /// `useRequiredActionTabs`: the list is narrowed to one task instance only with both region
 /// coordinates; otherwise the whole task answers, on a mapped URL too.
 fn hitl_scope(params: &QueryParams, map_index: i64) -> String {
-    let exact = ["region_id", "region_index"]
-        .iter()
-        .all(|key| params.get_raw(key).is_some());
-    if exact {
+    if is_exact(params) {
         format!("map_index={map_index}&{}", region_query(params))
     } else {
         String::new()
+    }
+}
+
+/// `useRequiredActionTabs`: the HITL read answered with nothing, or failed for good. An error with
+/// a fetch in flight is a server-side failure the client is still retrying.
+fn hitl_is_empty(hitl: &QueryResult<server::TaskHitl>) -> bool {
+    match &hitl.data {
+        Some(data) => data.total_entries == 0,
+        None => hitl.error.is_some() && !hitl.is_fetching,
+    }
+}
+
+/// Where `autoRedirect` sends an empty Required Actions page: the same instance with its query for
+/// an exact coordinate, otherwise the task without its map index.
+fn empty_hitl_target(
+    params: &QueryParams,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i64,
+) -> String {
+    if is_exact(params) {
+        format!(
+            "{}?{}",
+            task_instance_path(dag_id, run_id, task_id, map_index),
+            params.to_query_string()
+        )
+    } else {
+        task_instance_path(dag_id, run_id, task_id, -1)
     }
 }
 
@@ -660,6 +694,21 @@ fn TaskInstancePage(
         .and_then(|ti| ti.child_states.as_ref())
         .map(|states| states.values().sum())
         .unwrap_or(0);
+
+    // After the last suspending read. `navigate(...)` pushes in the reference, so this does too.
+    let navigator = use_navigator();
+    let leave = tab == TaskInstanceTab::RequiredActions && hitl_is_empty(&hitl_query);
+    use_effect(use_reactive(
+        (&leave, &dag_id, &run_id, &task_id, &map_index),
+        move |(leave, dag_id, run_id, task_id, map_index)| {
+            if leave {
+                let params = current_query();
+                navigator.push(empty_hitl_target(
+                    &params, &dag_id, &run_id, &task_id, map_index,
+                ));
+            }
+        },
+    ));
 
     let title = format!("{task_id} - {instance_name}");
     let mut tabs = visible_tabs(
@@ -834,6 +883,7 @@ fn TaskInstancePage(
                 current_path,
                 plugin_destination: "task_instance".to_string(),
                 plugin_base,
+                plugin_search: region,
                 plugin_context,
                 header,
                 {content}
@@ -1083,6 +1133,42 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_required_actions_page_keeps_only_an_exact_coordinate() {
+        let target = |query: &str, map_index| {
+            empty_hitl_target(&QueryParams::parse(query), "d", "r", "t", map_index)
+        };
+        assert_eq!(
+            target("region_id=g&region_index=0&try_number=2", 0),
+            "/dags/d/runs/r/tasks/t/mapped/0?region_id=g&region_index=0&try_number=2"
+        );
+        assert_eq!(
+            target("region_id=g&region_index=0", -1),
+            "/dags/d/runs/r/tasks/t?region_id=g&region_index=0"
+        );
+        assert_eq!(target("try_number=2", 0), "/dags/d/runs/r/tasks/t");
+        assert_eq!(target("region_id=g", 0), "/dags/d/runs/r/tasks/t");
+    }
+
+    #[test]
+    fn the_required_actions_page_waits_for_the_read_to_settle() {
+        let mut hitl = QueryResult::idle(server::hitl_key("d", "r", "t", ""));
+        assert!(!hitl_is_empty(&hitl));
+        hitl.error = Some(QueryError::from_status(500, "down"));
+        hitl.is_fetching = true;
+        assert!(!hitl_is_empty(&hitl), "a retry is in flight");
+        hitl.is_fetching = false;
+        assert!(hitl_is_empty(&hitl));
+        let data = |total_entries| server::TaskHitl {
+            total_entries,
+            pending_actions: 0,
+        };
+        hitl.data = Some(data(1));
+        assert!(!hitl_is_empty(&hitl));
+        hitl.data = Some(data(0));
+        assert!(hitl_is_empty(&hitl));
+    }
+
+    #[test]
     fn the_tab_strip_follows_the_upstream_order() {
         let segments: Vec<&str> = TAB_SEGMENTS.iter().map(|(_, segment)| *segment).collect();
         assert_eq!(
@@ -1309,7 +1395,7 @@ mod plugin_context_tests {
         }
     }
 
-    async fn render_mapped(tags: &[&str]) -> String {
+    async fn render_mapped(tags: &[&str], query: &str) -> String {
         let dag = dag(tags);
         let plugins = plugin();
         let app = move || {
@@ -1318,7 +1404,7 @@ mod plugin_context_tests {
             }
         };
         let path = format!(
-            "/dags/{DAG_ID}/runs/{RUN_ID}/tasks/{TASK_ID}/mapped/{MAP_INDEX}/plugin/no-such-plugin"
+            "/dags/{DAG_ID}/runs/{RUN_ID}/tasks/{TASK_ID}/mapped/{MAP_INDEX}/plugin/no-such-plugin{query}"
         );
         let response = axum::Router::new()
             .serve_api_application(ServeConfig::new(), app)
@@ -1339,10 +1425,19 @@ mod plugin_context_tests {
         let href = format!(
             r#"href="/dags/{DAG_ID}/runs/{RUN_ID}/tasks/{TASK_ID}/mapped/{MAP_INDEX}/plugin/{TAB_ROUTE}""#
         );
-        let other = render_mapped(&["sales"]).await;
+        let other = render_mapped(&["sales"], "").await;
         assert!(other.contains(r#"data-testid="details-panel""#), "{other}");
         assert!(!other.contains(&href), "{other}");
-        let matching = render_mapped(&["fixture"]).await;
+        let matching = render_mapped(&["fixture"], "").await;
         assert!(matching.contains(&href), "{matching}");
+    }
+
+    #[tokio::test]
+    async fn the_mapped_plugin_tab_keeps_the_region_coordinates() {
+        let body = render_mapped(&["fixture"], "?region_id=g&region_index=1&try_number=2").await;
+        let tab = format!("/mapped/{MAP_INDEX}/plugin/{TAB_ROUTE}?region_id=g");
+        let (_, rest) = body.split_once(&tab).unwrap_or_else(|| panic!("{body}"));
+        let search = rest.split('"').next().unwrap_or_default();
+        assert!(search.ends_with("region_index=1"), "{search}");
     }
 }
