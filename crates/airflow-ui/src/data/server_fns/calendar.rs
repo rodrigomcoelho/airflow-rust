@@ -45,7 +45,12 @@ pub async fn calendar(
     {
         use crate::data::auth;
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag(
+            "GET",
+            &dag_id,
+            &[auth::Entity::TaskInstance, auth::Entity::Run],
+        )
+        .await?;
         airflow_api_core::ui::calendar::calendar(&dag_id, query.as_deref().unwrap_or_default())
             .await
             .map_err(crate::data::server_fns::api_error)
@@ -66,7 +71,7 @@ pub async fn calendar_deadlines(
     {
         use crate::data::auth;
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Run]).await?;
         airflow_api_core::ui::calendar::calendar_deadlines(
             &dag_id,
             query.as_deref().unwrap_or_default(),

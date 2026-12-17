@@ -52,8 +52,7 @@ pub async fn required_actions_scoped(
     {
         use crate::data::auth;
 
-        auth::require("can_read", "DAGs").await?;
-        auth::require("can_read", "HITL Detail").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
         let body = airflow_api_core::ui::task_pages::task_hitl_scoped(
             &dag_id,
             &run_id,

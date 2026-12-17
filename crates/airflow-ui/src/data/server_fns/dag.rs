@@ -152,7 +152,7 @@ pub async fn tasks(dag_id: String) -> Result<TaskCollection, ServerFnError> {
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Task]).await?;
         let body = airflow_api_core::ui::detail::dag_tasks(&dag_id)
             .await
             .map_err(server_fns::api_error)?;
@@ -174,7 +174,7 @@ pub async fn task_instances(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
         let body = airflow_api_core::ui::detail::dag_task_instances(&dag_id, &query)
             .await
             .map_err(server_fns::api_error)?;
