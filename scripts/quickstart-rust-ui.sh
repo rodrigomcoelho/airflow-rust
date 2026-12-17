@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Rust-mode smoke: boots on an already-running quick start stack and proves the Dioxus integration
-# without any migrated page. The ownership manifest is empty in this foundation, so every UI page
-# must still be the React SPA; `/ui/api/*` and `/static/rust-ui/*` are the new namespaces.
+# Rust-mode smoke: boots on an already-running quick start stack and proves the Dioxus integration.
+# Unauthenticated page requests and `/ui` redirect to login instead of serving the React shell;
+# `/ui/api/*` and `/static/rust-ui/*` are the new namespaces.
 #
 #   bash scripts/quickstart-rust-ui.sh http://localhost:8080
 set -euo pipefail
@@ -48,16 +48,22 @@ PAGES=(
 )
 
 for page in "${PAGES[@]}"; do
-  status=$(curl -s -o "$TMP/page.html" -w '%{http_code}' "$BASE$page")
-  [ "$status" = "200" ] || fail "GET $page returned $status"
-  grep -q '<div id="root"' "$TMP/page.html" || fail "GET $page did not serve the React shell"
+  result=$(curl -s -o "$TMP/page.html" -w '%{http_code}|%{redirect_url}' "$BASE$page")
+  case "$result" in
+    "307|$BASE/api/v2/auth/login?next="*) ;;
+    *) fail "GET $page returned ${result%%|*} (${result#*|}) instead of the login redirect" ;;
+  esac
 done
-echo "rust UI smoke: ${#PAGES[@]} pages still fall back to the React SPA"
+echo "rust UI smoke: ${#PAGES[@]} pages redirect unauthenticated requests to login"
 
 # The UI BFF keeps precedence over the page fallback (401 unauthenticated, never the SPA).
 status=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/ui/config")
 [ "$status" = "401" ] || fail "GET /ui/config returned $status instead of 401"
-curl -fsS "$BASE/ui" | grep -q '<div id="root"' || fail "/ui did not serve the React shell"
+result=$(curl -s -o /dev/null -w '%{http_code}|%{redirect_url}' "$BASE/ui")
+case "$result" in
+  "307|$BASE/api/v2/auth/login?next=%2Fui"*) ;;
+  *) fail "/ui returned ${result%%|*} (${result#*|}) instead of the login redirect" ;;
+esac
 
 # Dioxus server functions answer under /ui/api/.
 health=$(curl -fsS "$BASE/ui/api/health") || fail "GET /ui/api/health failed"
