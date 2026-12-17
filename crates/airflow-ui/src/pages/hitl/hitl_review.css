@@ -159,6 +159,14 @@
   color: var(--chakra-colors-fg-error);
 }
 
+/* The scrolling layer drops LCD text on transparent backgrounds; paint the dialog surface behind
+ * the table so Linux Chromium keeps the reference's subpixel glyphs. */
+.hitl-review__list-surface {
+  width: 100%;
+  min-width: max-content;
+  background: var(--chakra-colors-bg);
+}
+
 .hitl-review__table {
   width: 100%;
   min-width: max-content;

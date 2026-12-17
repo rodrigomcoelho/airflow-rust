@@ -348,53 +348,55 @@ fn ReviewList(
                 } else if error {
                     p { class: "hitl-review__list-status hitl-review__list-status--error", "{shell.t(\"hitl\", \"review.list.loadError\")}" }
                 } else {
-                    table { class: "hitl-review__table",
-                        thead {
-                            tr {
-                                th { class: "hitl-review__dag", "{shell.t(\"common\", \"dagId\")}" }
-                                th { class: "hitl-review__run", "{shell.t(\"common\", \"dagRun_one\")}" }
-                                th { class: "hitl-review__map", "{shell.t(\"common\", \"mapIndex\")}" }
-                                th { "{shell.t(\"common\", \"taskId\")}" }
-                                th { class: "hitl-review__created", "{shell.t(\"common\", \"table.createdAt\")}" }
+                    div { class: "hitl-review__list-surface",
+                        table { class: "hitl-review__table",
+                            thead {
+                                tr {
+                                    th { class: "hitl-review__dag", "{shell.t(\"common\", \"dagId\")}" }
+                                    th { class: "hitl-review__run", "{shell.t(\"common\", \"dagRun_one\")}" }
+                                    th { class: "hitl-review__map", "{shell.t(\"common\", \"mapIndex\")}" }
+                                    th { "{shell.t(\"common\", \"taskId\")}" }
+                                    th { class: "hitl-review__created", "{shell.t(\"common\", \"table.createdAt\")}" }
+                                }
                             }
-                        }
-                        tbody {
-                            for (index, detail) in details.iter().enumerate() {
-                                {
-                                    let ti = detail.task_instance.clone();
-                                    let is_selected = selected.as_deref() == Some(ti.id.as_str());
-                                    let group = if group_index(&details, index).is_multiple_of(2) {
-                                        "hitl-review__cell--green"
-                                    } else {
-                                        "hitl-review__cell--purple"
-                                    };
-                                    let map_index = ti
-                                        .rendered_map_index
-                                        .clone()
-                                        .or_else(|| (ti.map_index >= 0).then(|| ti.map_index.to_string()))
-                                        .unwrap_or_default();
-                                    let row_detail = detail.clone();
-                                    let key_detail = detail.clone();
-                                    rsx! {
-                                        tr {
-                                            key: "{ti.id}",
-                                            class: "hitl-review__row",
-                                            tabindex: "0",
-                                            "aria-pressed": is_selected,
-                                            onclick: move |_| on_select.call(row_detail.clone()),
-                                            onkeydown: move |event: KeyboardEvent| {
-                                                if event.key() == Key::Enter
-                                                    || event.key() == Key::Character(" ".to_string())
-                                                {
-                                                    event.prevent_default();
-                                                    on_select.call(key_detail.clone());
-                                                }
-                                            },
-                                            td { class: "hitl-review__cell hitl-review__cell--group {group}", "{ti.dag_id}" }
-                                            td { Time { datetime: ti.run_after.clone(), timezone: timezone.clone() } }
-                                            td { "{map_index}" }
-                                            td { "{ti.task_id}" }
-                                            td { Time { datetime: detail.created_at.clone(), timezone: timezone.clone() } }
+                            tbody {
+                                for (index, detail) in details.iter().enumerate() {
+                                    {
+                                        let ti = detail.task_instance.clone();
+                                        let is_selected = selected.as_deref() == Some(ti.id.as_str());
+                                        let group = if group_index(&details, index).is_multiple_of(2) {
+                                            "hitl-review__cell--green"
+                                        } else {
+                                            "hitl-review__cell--purple"
+                                        };
+                                        let map_index = ti
+                                            .rendered_map_index
+                                            .clone()
+                                            .or_else(|| (ti.map_index >= 0).then(|| ti.map_index.to_string()))
+                                            .unwrap_or_default();
+                                        let row_detail = detail.clone();
+                                        let key_detail = detail.clone();
+                                        rsx! {
+                                            tr {
+                                                key: "{ti.id}",
+                                                class: "hitl-review__row",
+                                                tabindex: "0",
+                                                "aria-pressed": is_selected,
+                                                onclick: move |_| on_select.call(row_detail.clone()),
+                                                onkeydown: move |event: KeyboardEvent| {
+                                                    if event.key() == Key::Enter
+                                                        || event.key() == Key::Character(" ".to_string())
+                                                    {
+                                                        event.prevent_default();
+                                                        on_select.call(key_detail.clone());
+                                                    }
+                                                },
+                                                td { class: "hitl-review__cell hitl-review__cell--group {group}", "{ti.dag_id}" }
+                                                td { Time { datetime: ti.run_after.clone(), timezone: timezone.clone() } }
+                                                td { "{map_index}" }
+                                                td { "{ti.task_id}" }
+                                                td { Time { datetime: detail.created_at.clone(), timezone: timezone.clone() } }
+                                            }
                                         }
                                     }
                                 }
@@ -515,8 +517,8 @@ fn info_icon() -> Element {
             class: "airflow-icon",
             "aria-hidden": "true",
             "focusable": "false",
-            width: "16",
-            height: "16",
+            width: "1em",
+            height: "1em",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
