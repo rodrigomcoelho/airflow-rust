@@ -306,12 +306,12 @@ impl Route {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::str::FromStr;
 
     /// `router.tsx` literal routes, with one representative value per dynamic segment.
-    const ROUTES: &[&str] = &[
+    pub(crate) const ROUTES: &[&str] = &[
         "/",
         "/home",
         "/required_actions",

@@ -299,4 +299,128 @@ mod tests {
         assert!(!route_matches("/dags", "/dags/canary"));
         assert!(!route_matches("/dags", "/dagsx"));
     }
+
+    /// Every concrete page URL of the Airflow 3.4.0 React router, expanded from
+    /// `router.tsx` at `apache/airflow@3.4.0` (commit
+    /// `619a787ac81e8b7c8a9102fc78e3f0b00625d04e`). The first field is the upstream route path
+    /// (`TaskInstanceTab` enum entries and index routes expanded per family); the second is the
+    /// concrete URL the front door sees. Legacy `required_actions` aliases, the landing redirect
+    /// source and the task-instance default-tab index are already rows of this table.
+    #[rustfmt::skip]
+    const UI_ROUTES: &[(&str, &str)] = &[
+        // BaseLayout root and direct children: router.tsx:103-207.
+        ("/ (LandingPage index)", "/"),
+        ("home", "/home"),
+        ("required_actions", "/required_actions"),
+        ("dags", "/dags"),
+        ("dag_runs", "/dag_runs"),
+        ("task_instances", "/task_instances"),
+        ("assets", "/assets"),
+        ("configs", "/configs"),
+        ("settings", "/settings"),
+        // Asset family: router.tsx:150-158.
+        ("assets/:assetId (AssetEvents index)", "/assets/asset:1"),
+        ("assets/:assetId/asset-state-store", "/assets/asset:1/asset-state-store"),
+        ("assets/:assetId/plugin/:page/*", "/assets/asset:1/plugin/plugin-page/extra/deep"),
+        // Dag bundles and root browse/admin pages: router.tsx:159-207.
+        ("dag_bundles", "/dag_bundles"),
+        ("dag_bundles/:bundleName", "/dag_bundles/main"),
+        ("deadlines", "/deadlines"),
+        ("events", "/events"),
+        ("xcoms", "/xcoms"),
+        ("variables", "/variables"),
+        ("pools", "/pools"),
+        ("providers", "/providers"),
+        ("plugins", "/plugins"),
+        ("security/:page/*", "/security/roles/any/deep"),
+        ("connections", "/connections"),
+        ("jobs", "/jobs"),
+        ("plugin/:page/*", "/plugin/plugin-page/extra/deep"),
+        // Dag family: router.tsx:208-243.
+        ("dags/:dagId (Overview index)", "/dags/dag:1"),
+        ("dags/:dagId/runs", "/dags/dag:1/runs"),
+        ("dags/:dagId/tasks", "/dags/dag:1/tasks"),
+        ("dags/:dagId/calendar", "/dags/dag:1/calendar"),
+        ("dags/:dagId/required_actions (legacy alias)", "/dags/dag:1/required_actions"),
+        ("dags/:dagId/backfills", "/dags/dag:1/backfills"),
+        ("dags/:dagId/backfills/:backfillId", "/dags/dag:1/backfills/backfill:1"),
+        ("dags/:dagId/events", "/dags/dag:1/events"),
+        ("dags/:dagId/code", "/dags/dag:1/code"),
+        ("dags/:dagId/versions", "/dags/dag:1/versions"),
+        ("dags/:dagId/details", "/dags/dag:1/details"),
+        ("dags/:dagId/plugin/:page/*", "/dags/dag:1/plugin/plugin-page/extra/deep"),
+        // Dag run family: router.tsx:244-259.
+        ("dags/:dagId/runs/:runId (TaskInstances index)", "/dags/dag:1/runs/run:1"),
+        ("dags/:dagId/runs/:runId/required_actions (legacy alias)", "/dags/dag:1/runs/run:1/required_actions"),
+        ("dags/:dagId/runs/:runId/events", "/dags/dag:1/runs/run:1/events"),
+        ("dags/:dagId/runs/:runId/code", "/dags/dag:1/runs/run:1/code"),
+        ("dags/:dagId/runs/:runId/details", "/dags/dag:1/runs/run:1/details"),
+        ("dags/:dagId/runs/:runId/asset_events", "/dags/dag:1/runs/run:1/asset_events"),
+        ("dags/:dagId/runs/:runId/callbacks", "/dags/dag:1/runs/run:1/callbacks"),
+        ("dags/:dagId/runs/:runId/plugin/:page/*", "/dags/dag:1/runs/run:1/plugin/plugin-page/extra/deep"),
+        // Task-instance family, normal path: router.tsx:88-101 + 260-264.
+        ("dags/:dagId/runs/:runId/tasks/:taskId (TaskInstanceTab index)", "/dags/dag:1/runs/run:1/tasks/task:1"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/logs (TaskInstanceTab.Logs)", "/dags/dag:1/runs/run:1/tasks/task:1/logs"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/events (TaskInstanceTab.Events)", "/dags/dag:1/runs/run:1/tasks/task:1/events"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/xcom (TaskInstanceTab.XCom)", "/dags/dag:1/runs/run:1/tasks/task:1/xcom"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/task-state-store (TaskInstanceTab.TaskStateStore)", "/dags/dag:1/runs/run:1/tasks/task:1/task-state-store"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/code (TaskInstanceTab.Code)", "/dags/dag:1/runs/run:1/tasks/task:1/code"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/details (TaskInstanceTab.Details)", "/dags/dag:1/runs/run:1/tasks/task:1/details"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/rendered_templates (TaskInstanceTab.RenderedTemplates)", "/dags/dag:1/runs/run:1/tasks/task:1/rendered_templates"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/task_instances (TaskInstanceTab.TaskInstances)", "/dags/dag:1/runs/run:1/tasks/task:1/task_instances"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/asset_events (TaskInstanceTab.AssetEvents)", "/dags/dag:1/runs/run:1/tasks/task:1/asset_events"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/required_actions (TaskInstanceTab.RequiredActions)", "/dags/dag:1/runs/run:1/tasks/task:1/required_actions"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/plugin/:page/*", "/dags/dag:1/runs/run:1/tasks/task:1/plugin/plugin-page/extra/deep"),
+        // Mapped aggregate family: router.tsx:265-272.
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped (TaskInstances index)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/details", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/details"),
+        // Group task-instance family: router.tsx:273-280.
+        ("dags/:dagId/runs/:runId/tasks/group/:groupId (GroupTaskInstances index)", "/dags/dag:1/runs/run:1/tasks/group/group:1"),
+        ("dags/:dagId/runs/:runId/tasks/group/:groupId/iterations", "/dags/dag:1/runs/run:1/tasks/group/group:1/iterations"),
+        // Task group family: router.tsx:281-290.
+        ("dags/:dagId/tasks/group/:groupId (TaskOverview index)", "/dags/dag:1/tasks/group/group:1"),
+        ("dags/:dagId/tasks/group/:groupId/task_instances", "/dags/dag:1/tasks/group/group:1/task_instances"),
+        ("dags/:dagId/tasks/group/:groupId/required_actions", "/dags/dag:1/tasks/group/group:1/required_actions"),
+        ("dags/:dagId/tasks/group/:groupId/plugin/:page/*", "/dags/dag:1/tasks/group/group:1/plugin/plugin-page/extra/deep"),
+        // Task-instance family, mapped-index path: router.tsx:88-101 + 291-295.
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex (TaskInstanceTab index)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex/logs (TaskInstanceTab.Logs)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0/logs"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex/events (TaskInstanceTab.Events)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0/events"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex/xcom (TaskInstanceTab.XCom)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0/xcom"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex/task-state-store (TaskInstanceTab.TaskStateStore)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0/task-state-store"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex/code (TaskInstanceTab.Code)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0/code"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex/details (TaskInstanceTab.Details)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0/details"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex/rendered_templates (TaskInstanceTab.RenderedTemplates)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0/rendered_templates"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex/task_instances (TaskInstanceTab.TaskInstances)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0/task_instances"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex/asset_events (TaskInstanceTab.AssetEvents)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0/asset_events"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex/required_actions (TaskInstanceTab.RequiredActions)", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0/required_actions"),
+        ("dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex/plugin/:page/*", "/dags/dag:1/runs/run:1/tasks/task:1/mapped/0/plugin/plugin-page/extra/deep"),
+        // Task family: router.tsx:296-306.
+        ("dags/:dagId/tasks/:taskId (TaskOverview index)", "/dags/dag:1/tasks/task:1"),
+        ("dags/:dagId/tasks/:taskId/task_instances", "/dags/dag:1/tasks/task:1/task_instances"),
+        ("dags/:dagId/tasks/:taskId/required_actions", "/dags/dag:1/tasks/task:1/required_actions"),
+        ("dags/:dagId/tasks/:taskId/events", "/dags/dag:1/tasks/task:1/events"),
+        ("dags/:dagId/tasks/:taskId/plugin/:page/*", "/dags/dag:1/tasks/task:1/plugin/plugin-page/extra/deep"),
+    ];
+
+    #[test]
+    fn every_airflow_3_4_ui_route_is_owned_by_the_rust_ui() {
+        // Keep the ownership examples in lockstep with the frozen route table fixture.
+        let examples: Vec<&str> = UI_ROUTES.iter().map(|(_, url)| *url).collect();
+        assert_eq!(examples.as_slice(), crate::routes::tests::ROUTES);
+        for (route, url) in UI_ROUTES {
+            assert!(owned(url), "{route} ({url}) is not owned by the Rust UI");
+        }
+    }
+
+    #[test]
+    fn unknown_children_of_owned_prefixes_use_the_rust_error_page() {
+        // Upstream `path: "*"` (router.tsx:307-310) is RT-34: unknown children of owned prefixes
+        // render the Rust error page, while unowned top-level URLs keep proxying to the reference
+        // because they may be backend prefixes such as `/pluginsv2` or `/health`.
+        assert!(owned("/pools/no-such-page"));
+        assert!(owned("/configs/no-such-page"));
+        assert!(!owned("/no-such-page"));
+        assert!(!owned("/pluginsv2"));
+    }
 }
