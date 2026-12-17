@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use tower::ServiceExt;
 
 use crate::auth;
+use crate::base_path::root_path;
 use crate::original::Original;
 
 /// `RUST_UI_DIST` when it exists; `None` keeps the original as the answer.
@@ -79,7 +80,7 @@ pub async fn index(dist: &str) -> Response {
         Ok(template) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            render_index(&template, &base_path()),
+            render_index(&template, &root_path()),
         )
             .into_response(),
         Err(_) => not_found(),
@@ -105,22 +106,6 @@ fn render_index(template: &str, base: &str) -> String {
         _ => template.to_string(),
     };
     rendered.replace("{{ backend_server_base_url }}", base)
-}
-
-/// `request.base_url.path`: the path of `[api] base_url` when configured, else `/`.
-fn base_path() -> String {
-    let Some(base_url) = airflow_config::get("api", "base_url").filter(|value| !value.is_empty())
-    else {
-        return "/".to_string();
-    };
-    let Some(scheme) = base_url.find("://") else {
-        return "/".to_string();
-    };
-    base_url[scheme + 3..]
-        .find('/')
-        .map(|slash| base_url[scheme + 3 + slash..].to_string())
-        .filter(|path| !path.is_empty())
-        .unwrap_or_else(|| "/".to_string())
 }
 
 pub async fn static_file(dist: &Path, raw: &str) -> Response {
@@ -311,7 +296,7 @@ fn environment_supported(base_path: &str, multi_team: bool) -> bool {
 }
 
 async fn capabilities_allow(user: Option<String>) -> bool {
-    environment_supported(&base_path(), airflow_config::multi_team())
+    environment_supported(&root_path(), airflow_config::multi_team())
         && auth::reads_all_dags(user).await
 }
 

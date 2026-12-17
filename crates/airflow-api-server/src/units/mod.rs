@@ -2103,22 +2103,22 @@ mod tests {
         (status, String::from_utf8_lossy(&body).into_owned())
     }
 
-    /// An original that answers every request with its method and path.
-    async fn echo_original() -> Original {
+    /// An original under `root` that answers every request with its method and path.
+    async fn echo_original(root: &str) -> Original {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
-        let base = format!("http://{}", listener.local_addr().expect("address"));
+        let port = listener.local_addr().expect("address").port();
         let echo = Router::new().fallback(|req: Request| async move {
             format!("original {} {}", req.method(), req.uri().path())
         });
         tokio::spawn(async move { axum::serve(listener, echo).await });
-        Original::at(base)
+        Original::stub(port, root)
     }
 
     #[tokio::test]
     async fn multi_team_sends_every_native_data_route_to_the_original() {
-        let original = echo_original().await;
+        let original = echo_original("/").await;
         for (method, path) in [
             ("GET", "/api/v2/dags"),
             ("GET", "/api/v2/dags/a/dagRuns/r/taskInstances"),
@@ -2148,7 +2148,7 @@ mod tests {
 
     #[tokio::test]
     async fn multi_team_hides_the_server_functions() {
-        let original = echo_original().await;
+        let original = echo_original("/").await;
         for (method, path) in [
             ("GET", "/ui/api/dags"),
             ("POST", "/ui/api/pools"),
@@ -2160,8 +2160,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn multi_team_also_guards_paths_under_the_base_url() {
+        let original = echo_original("/airflow/").await;
+        let app = crate::base_path::mount(build_app(original, true, true), "/airflow/");
+        for path in ["/api/v2/dags", "/api/v2/version", "/ui/auth/me"] {
+            let prefixed = format!("/airflow{path}");
+            let answer = (200, format!("original GET {prefixed}"));
+            assert_eq!(ask(app.clone(), "GET", &prefixed).await, answer);
+            assert_eq!(ask(app.clone(), "GET", path).await, answer);
+        }
+        let (status, _) = ask(app, "GET", "/airflow/ui/api/dags").await;
+        assert_eq!(status, 404);
+    }
+
+    #[tokio::test]
     async fn without_multi_team_the_native_routes_answer() {
-        let app = build_app(echo_original().await, false, true);
+        let app = build_app(echo_original("/").await, false, true);
         assert_eq!(
             ask(app, "GET", "/ui/auth/me").await,
             (401, r#"{"detail":"Unauthorized"}"#.to_string())

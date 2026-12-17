@@ -65,24 +65,14 @@ pub fn report_fallbacks() {
 #[derive(Clone)]
 pub struct Original {
     base: String,
+    /// The `[api] base_url` path without its last slash. The front door routes without it, but the
+    /// original must see it: FAB's WSGI mount derives `PATH_INFO` from the full path.
+    prefix: String,
     client: reqwest::Client,
     child: Arc<Mutex<Option<Child>>>,
 }
 
 impl Original {
-    /// An already running original, for router tests.
-    #[cfg(test)]
-    pub fn at(base: String) -> Self {
-        Original {
-            base,
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .build()
-                .expect("an HTTP client"),
-            child: Arc::new(Mutex::new(None)),
-        }
-    }
-
     pub async fn start() -> Self {
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
@@ -122,8 +112,22 @@ impl Original {
             .expect("an HTTP client");
         Original {
             base: format!("http://127.0.0.1:{port}"),
+            prefix: crate::base_path::root_path()
+                .trim_end_matches('/')
+                .to_string(),
             client,
             child: Arc::new(Mutex::new(Some(child))),
+        }
+    }
+
+    /// An original that is already listening on `port`.
+    #[cfg(test)]
+    pub fn stub(port: u16, root: &str) -> Self {
+        Original {
+            base: format!("http://127.0.0.1:{port}"),
+            prefix: root.trim_end_matches('/').to_string(),
+            client: reqwest::Client::new(),
+            child: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -242,7 +246,10 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
     };
     let mut request = original
         .client
-        .request(parts.method, format!("{}{target}", original.base))
+        .request(
+            parts.method,
+            format!("{}{}{target}", original.base, original.prefix),
+        )
         .body(body);
     for (name, value) in &parts.headers {
         // The body was read and reframed by `body(...)`, so the client's framing headers are stale;
