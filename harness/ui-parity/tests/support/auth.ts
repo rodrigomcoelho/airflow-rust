@@ -16,7 +16,7 @@ export async function loginState(browser: Browser, baseURL: string): Promise<Sto
   const context = await browser.newContext({ baseURL });
   try {
     const page = await context.newPage();
-    await page.goto("/", { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await page.goto(`${baseURL}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
 
     // Unauthenticated `/` redirects to FAB's login page, but the redirect may not have completed
     // when `domcontentloaded` fires. Wait for the login box; a target with auth disabled simply

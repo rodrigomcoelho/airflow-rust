@@ -48,6 +48,6 @@ escrever código.
 | BFF | endpoints `/ui/*` que a UI React consome e que devolvem linhas enriquecidas (latest runs, contadores, props de plugin) que `/api/v2` não tem | `airflow-api-core` |
 | React island | runtime React 19 + Chakra 3 carregado sob demanda para `react_apps` inline e actions React de plugin; o único JS permanente da UI Rust | `airflow-ui-plugins` |
 | Route family | shell mais todas as tabs navegáveis de uma entidade (Dag, Run, Task Instance, Task, Asset); é a unidade de migração e de gate | família de rotas (RT-xx) |
-| Fallback rate | fração de requests de UI entregues ao React por rota não portada ou por capability não suportada (grants por DAG, `base_url` não-root, multi-team) | `fallback_rate` |
+| Fallback rate | fração de requests de UI entregues ao React por rota não portada ou por capability não suportada (grants por DAG, multi-team) | `fallback_rate` |
 | Fixture mode | modo do api-server que serve um dataset fixo e determinístico (relógio e locale congelados) para o gate Playwright e o diff visual | `--ui-fixtures` |
 | Capability fallback | decisão do dispatcher de servir o React quando a configuração ou a permissão do usuário ainda não é suportada nativamente | `ui_dispatcher` |

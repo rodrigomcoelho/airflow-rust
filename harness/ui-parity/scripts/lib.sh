@@ -31,7 +31,11 @@ ui_parity_compose() {
   if [ "${UI_PARITY_WITH_RUST:-0}" = "1" ]; then
     profiles+=(--profile rust)
   fi
-  docker compose -p "$PROJECT" -f "$HERE/compose.yaml" "${profiles[@]}" "$@"
+  local files=(-f "$HERE/compose.yaml")
+  if [ -n "${UI_PARITY_BASE_PATH:-}" ]; then
+    files+=(-f "$HERE/compose.base-path.yaml")
+  fi
+  docker compose -p "$PROJECT" "${files[@]}" "${profiles[@]}" "$@"
 }
 
 ui_parity_psql() {

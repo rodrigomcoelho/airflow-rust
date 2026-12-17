@@ -22,6 +22,7 @@ use crate::shell;
 /// browser, so both sides render the same tree before hydration (ADR-119).
 #[component]
 pub fn App() -> Element {
+    use_hook(crate::base_path::provide);
     use_context_provider(QueryClient::new);
     use_context_provider(shell::ShellToaster::new);
     let loaded = use_server_future(|| async { server_fns::shell().await.unwrap_or_default() })?;

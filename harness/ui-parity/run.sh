@@ -45,9 +45,10 @@ teardown() {
 }
 trap teardown EXIT
 
+export UI_PARITY_REACT_URL="${UI_PARITY_REACT_URL:-http://localhost:8080${UI_PARITY_BASE_PATH:-}}"
 if [ "$MODE" = "parity" ]; then
   export UI_PARITY_WITH_RUST=1
-  export UI_PARITY_RUST_URL="${UI_PARITY_RUST_URL:-http://localhost:8081}"
+  export UI_PARITY_RUST_URL="${UI_PARITY_RUST_URL:-http://localhost:8081${UI_PARITY_BASE_PATH:-}}"
 fi
 
 bash "$HERE/scripts/stack-up.sh"

@@ -31,6 +31,14 @@ waits for `/api/v2/monitor/health`. Url overrides: `UI_PARITY_REACT_URL` (defaul
 runner refuses to compare unless the Rust page identifies itself (see contracts below). Nothing is
 gated on a comparison until at least one route is listed.
 
+To compare both UIs below a path, as with `[api] base_url = https://host/airflow/`, set
+`UI_PARITY_BASE_PATH` (no trailing slash). The upstream and access specs assume the root, so select
+the parity spec:
+
+```sh
+UI_PARITY_BASE_PATH=/airflow bash ../../harness/ui-parity/run.sh parity tests/parity.spec.ts --grep "RT-26|RT-01"
+```
+
 `node --test` covers the pure comparison code:
 
 ```sh

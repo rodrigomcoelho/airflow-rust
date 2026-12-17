@@ -1,0 +1,9 @@
+# Serve both UIs below a path, like `[api] base_url = https://host/airflow/`. `scripts/lib.sh` adds
+# this file when `UI_PARITY_BASE_PATH` is set.
+services:
+  airflow-apiserver:
+    environment:
+      AIRFLOW__API__BASE_URL: http://localhost:8080${UI_PARITY_BASE_PATH:?}/
+  airflow-apiserver-rust:
+    environment:
+      AIRFLOW__API__BASE_URL: http://localhost:8081${UI_PARITY_BASE_PATH:?}/

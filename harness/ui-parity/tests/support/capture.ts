@@ -260,7 +260,7 @@ export async function capture(
       localStorage.setItem("timezone", JSON.stringify("UTC"));
     }, { theme: variant.theme, locale: variant.locale });
 
-    await page.goto(route.path, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await page.goto(`${baseURL}${route.path}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await page.locator(route.ready).first().waitFor({ state: "visible", timeout: 60_000 });
 
     await page.waitForLoadState("networkidle", { timeout: 60_000 });
