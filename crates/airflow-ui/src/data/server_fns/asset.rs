@@ -154,10 +154,13 @@ pub async fn dependencies(
         use crate::data::{auth, server_fns};
 
         // `requires_access_dag("GET", DagAccessEntity.DEPENDENCIES)`.
-        auth::require("can_read", "DAGs").await?;
+        let readable =
+            auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::Dependencies])
+                .await?
+                .readable_dags();
         let query = airflow_api_core::ui::dependencies::DependenciesQuery::parse(&query)
             .map_err(server_fns::api_error)?;
-        match airflow_api_core::ui::dependencies::dependencies(&query).await {
+        match airflow_api_core::ui::dependencies::dependencies(&query, readable.as_ref()).await {
             Ok(graph) => Ok(graph),
             Err(airflow_api_core::ApiError::Response { status: 404, .. })
                 if query.dependency_type
