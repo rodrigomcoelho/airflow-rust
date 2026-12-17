@@ -6,9 +6,10 @@ import { REACT_UI_URL, RUST_UI_URL } from "../support/env.ts";
 
 const run = encodeURIComponent("scheduled__2026-01-15T06:00:00+00:00");
 const region = "map_index=-1&region=";
+const diff = "base_version_number=1&target_version_number=1";
 const callback = "00000000-0000-4000-8000-00000000ffff";
 
-/** `[native path, reference path]` for one Dag id; the sub-resource is the one the reference asks. */
+/** `[native path, reference path]` for one Dag id. */
 const reads = (dag: string): [string, string][] => {
   const ti = `/api/v2/dags/${dag}/dagRuns/${run}/taskInstances/load`;
   const native = `task_instance/${dag}/${run}/load`;
@@ -46,6 +47,12 @@ const reads = (dag: string): [string, string][] => {
     [`${native}/hitl_try?map_index=-1&try_number=1&query=`, `${ti}/-1/hitlDetails/tries/1`],
     [`task_pages/task_instances/${dag}/${run}?query=`, `/api/v2/dags/${dag}/dagRuns/${run}/taskInstances`],
     [`task_pages/hitl/${dag}`, `/api/v2/dags/${dag}/dagRuns/~/hitlDetails`],
+    [`dag_code/${dag}/versions?query=`, `/api/v2/dags/${dag}/dagVersions`],
+    [`dag_code/${dag}/source`, `/api/v2/dagSources/${dag}`],
+    [
+      `dag_code/${dag}/versions/diff?query=${encodeURIComponent(diff)}`,
+      `/api/v2/dags/${dag}/dagVersions/diff?${diff}`,
+    ],
     [`required_actions/${dag}/${run}`, `/api/v2/dags/${dag}/dagRuns/${run}/hitlDetails`],
   ];
 };
@@ -53,7 +60,7 @@ const name = ([path]: [string, string]) => path.split("?")[0].replace(run, "RUN"
 
 test.describe("single Dag reads with one readable Dag", () => {
   withRestrictedUsers(
-    ["DAG Runs", "Tasks", "Task Instances", "Task Logs", "XComs", "HITL Detail"].map((resource) => [
+    ["DAG Runs", "DAG Versions", "Task Instances", "Task Logs", "XComs", "HITL Detail"].map((resource) => [
       "can_read",
       resource,
     ]),
