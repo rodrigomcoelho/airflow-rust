@@ -9,8 +9,10 @@
 //! Both envelopes are `<family> + total_entries` in declaration order, with `total_entries` counted
 //! before `limit`/`offset` (`common/db/common.py:126-150`).
 //!
-//! Not ported, by decision: the permission filters (`ReadableEventLogsFilter`, the readable-Dag
-//! join and the stacktrace redaction) live in the glue (ADR-027).
+//! The lists take the caller's [`ReadScope`]: the readable-Dag filters and the stacktrace redaction
+//! run in SQL, so hidden rows leave the count too. The glue decides the scope (ADR-027).
+
+use std::collections::HashSet;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde::Serialize;
@@ -73,6 +75,10 @@ const EVENT_LOG_SELECT: &str = r#"
 /// `select(Log).where(Log.dttm.is_not(None))` is the base statement of both routes
 /// (`routes/public/event_logs.py:213-221`); filters are appended to this prefix.
 const EVENT_LOG_WHERE: &str = "where l.dttm is not null";
+
+/// `REDACTED_STACKTRACE` (`routes/public/import_error.py`).
+const REDACTED_STACKTRACE: &str =
+    "REDACTED - you do not have read permission on all Dags in the file";
 
 /// `import_error` row plus the computed `file_token` (`datamodels/import_error.py:28-44`).
 #[derive(Debug, Serialize)]
@@ -220,11 +226,38 @@ pub struct ListParams {
     pub order: Vec<(&'static str, bool)>,
 }
 
+/// The rows a caller may read: `PermittedEventLogFilter` (`core_api/security.py`) and the per-file
+/// rule of `routes/public/import_error.py:168-323`.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadScope<'a> {
+    /// The readable Dag ids; `None` is the global `DAGs` read.
+    pub dag_ids: Option<&'a HashSet<String>>,
+    /// Rows that belong to no Dag (`All Audit Logs`, `All Import Errors`).
+    pub without_dag: bool,
+}
+
+impl ReadScope<'_> {
+    /// For a caller the route already proved reads everything.
+    pub const ALL: ReadScope<'static> = ReadScope {
+        dag_ids: None,
+        without_dag: true,
+    };
+
+    fn ids(&self) -> Option<Vec<String>> {
+        self.dag_ids.map(|ids| ids.iter().cloned().collect())
+    }
+}
+
 /// One resolved `GET /eventLogs` filter. Values are validated at parse time, so building the query
 /// only picks placeholders. Order follows the route's `filters=[...]`
 /// (`routes/public/event_logs.py:234-264`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogFilter {
+    /// `PermittedEventLogFilter`: the readable Dags (`None` is every Dag) plus the rows without one.
+    Readable {
+        dag_ids: Option<Vec<String>>,
+        without_dag: bool,
+    },
     /// `FilterParam` EQUAL on a text column (`common/parameters/filter.py:148-149`).
     Equal(&'static str, String),
     /// EQUAL on an `integer` column.
@@ -656,6 +689,17 @@ fn event_log_where(filters: &[LogFilter]) -> (String, Vec<Bind>) {
     out.finish()
 }
 
+/// The caller's scope, `and`-joined so hidden rows leave the count and the pages alike.
+fn scope_filter(scope: ReadScope<'_>) -> Option<LogFilter> {
+    if scope.dag_ids.is_none() && scope.without_dag {
+        return None;
+    }
+    Some(LogFilter::Readable {
+        dag_ids: scope.ids(),
+        without_dag: scope.without_dag,
+    })
+}
+
 fn render_filter(filter: &LogFilter, out: &mut Where) {
     match filter {
         LogFilter::Equal(column, value) => {
@@ -673,6 +717,20 @@ fn render_filter(filter: &LogFilter, out: &mut Where) {
         LogFilter::In(column, values) => {
             let placeholder = out.bind(Bind::Texts(values.clone()));
             out.clause(format!("l.{column} = any({placeholder})"));
+        }
+        LogFilter::Readable {
+            dag_ids,
+            without_dag,
+        } => {
+            let readable = match dag_ids {
+                Some(ids) => format!("l.dag_id = any({})", out.bind(Bind::Texts(ids.clone()))),
+                None => "l.dag_id is not null".to_string(),
+            };
+            let mut clauses = vec![readable];
+            if *without_dag {
+                clauses.push("l.dag_id is null".to_string());
+            }
+            out.clause(or_group(clauses));
         }
         LogFilter::NotIn(column, values) => {
             let placeholder = out.bind(Bind::Texts(values.clone()));
@@ -945,9 +1003,12 @@ async fn pool() -> Result<&'static PgPool, String> {
         .ok_or_else(|| "database unavailable".to_string())
 }
 
-pub async fn import_errors(params: &ListParams) -> Result<ImportErrorCollection, String> {
+pub async fn import_errors(
+    params: &ListParams,
+    scope: ReadScope<'_>,
+) -> Result<ImportErrorCollection, String> {
     let pool = pool().await?;
-    list_import_errors(pool, params)
+    list_import_errors(pool, params, scope)
         .await
         .map_err(|err| err.to_string())
 }
@@ -1002,32 +1063,58 @@ pub async fn import_error_dag_ids(
     .map_err(|err| err.to_string())
 }
 
-pub async fn event_logs(params: &EventLogParams) -> Result<EventLogCollection, String> {
+pub async fn event_logs(
+    params: &EventLogParams,
+    scope: ReadScope<'_>,
+) -> Result<EventLogCollection, String> {
     let pool = pool().await?;
-    list_event_logs(pool, params)
+    list_event_logs(pool, params, scope)
         .await
         .map_err(|err| err.to_string())
 }
 
-/// Every import error, ordered and paginated. The original also keeps only the rows whose file the
-/// user may read and redacts the stacktrace of partially readable files
-/// (`routes/public/import_error.py:168-323`); that authorization input is the glue's (ADR-027).
+/// The Dags registered for the import error's file; a null bundle matches none, like the reference.
+const IMPORT_ERROR_FILE_DAG: &str = "select 1 from dag d \
+     where d.relative_fileloc = e.filename and d.bundle_name = e.bundle_name";
+
+/// `$1` is the readable Dag ids (null reads every Dag), `$2` the read of files without a Dag.
+fn import_error_where() -> String {
+    format!(
+        "where exists ({IMPORT_ERROR_FILE_DAG} and ($1::text[] is null or d.dag_id = any($1))) \
+         or ($2 and not exists ({IMPORT_ERROR_FILE_DAG}))"
+    )
+}
+
+/// The import errors the caller may see, ordered and paginated; the stacktrace is redacted when the
+/// file also defines a Dag the caller cannot read (`routes/public/import_error.py:168-323`).
 async fn list_import_errors(
     pool: &PgPool,
     params: &ListParams,
+    scope: ReadScope<'_>,
 ) -> Result<ImportErrorCollection, sqlx::Error> {
-    let total_entries: i64 = sqlx::query_scalar("select count(*) from import_error")
+    let readable = scope.ids();
+    let where_sql = import_error_where();
+    let count_sql = format!("select count(*) from import_error e {where_sql}");
+    let total_entries: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql))
+        .bind(&readable)
+        .bind(scope.without_dag)
         .fetch_one(pool)
         .await?;
 
+    // Ordering by `stacktrace` resolves to the redacted output column, so it reveals nothing.
     let sql = format!(
-        r#"select id, "timestamp", filename, source_reference, bundle_name, stacktrace
-           from import_error
+        r#"select e.id, e."timestamp", e.filename, e.source_reference, e.bundle_name,
+                  case when exists ({IMPORT_ERROR_FILE_DAG} and not (d.dag_id = any($1)))
+                       then '{REDACTED_STACKTRACE}' else e.stacktrace end as stacktrace
+           from import_error e
+           {where_sql}
            order by {}
-           limit $1 offset $2"#,
+           limit $3 offset $4"#,
         order_clause(&params.order)
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(&readable)
+        .bind(scope.without_dag)
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)
@@ -1067,8 +1154,11 @@ fn import_error_from_row(
 async fn list_event_logs(
     pool: &PgPool,
     params: &EventLogParams,
+    scope: ReadScope<'_>,
 ) -> Result<EventLogCollection, sqlx::Error> {
-    let (where_sql, binds) = event_log_where(&params.filters);
+    let mut filters = params.filters.clone();
+    filters.extend(scope_filter(scope));
+    let (where_sql, binds) = event_log_where(&filters);
 
     let count_sql = format!("select count(*) from log l {EVENT_LOG_WHERE}{where_sql}");
     let total_entries: i64 = apply_binds(sqlx::query(sqlx::AssertSqlSafe(count_sql)), &binds)
@@ -1246,6 +1336,56 @@ mod tests {
                 .expect("ok")
                 .limit,
             1
+        );
+    }
+
+    #[test]
+    fn event_log_scope_hides_other_dags_and_rows_without_a_dag() {
+        let sql = |scope| {
+            let filters: Vec<_> = scope_filter(scope).into_iter().collect();
+            event_log_where(&filters)
+        };
+        let none = HashSet::new();
+        let one = HashSet::from(["a".to_string()]);
+
+        assert_eq!(sql(ReadScope::ALL), (String::new(), Vec::new()));
+        assert_eq!(
+            sql(ReadScope {
+                dag_ids: Some(&one),
+                without_dag: false
+            }),
+            (
+                " and l.dag_id = any($1)".to_string(),
+                vec![Bind::Texts(vec!["a".into()])]
+            )
+        );
+        assert_eq!(
+            sql(ReadScope {
+                dag_ids: Some(&one),
+                without_dag: true
+            })
+            .0,
+            " and (l.dag_id = any($1) or l.dag_id is null)"
+        );
+        // No grant at all still filters: an empty list matches nothing.
+        assert_eq!(
+            sql(ReadScope {
+                dag_ids: Some(&none),
+                without_dag: false
+            }),
+            (
+                " and l.dag_id = any($1)".to_string(),
+                vec![Bind::Texts(Vec::new())]
+            )
+        );
+        // The global `DAGs` read does not include the rows without a Dag.
+        assert_eq!(
+            sql(ReadScope {
+                dag_ids: None,
+                without_dag: false
+            })
+            .0,
+            " and l.dag_id is not null"
         );
     }
 

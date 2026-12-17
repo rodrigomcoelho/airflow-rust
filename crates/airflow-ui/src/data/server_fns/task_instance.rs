@@ -6,15 +6,14 @@
 //!   links and the blocking dependencies.
 //!
 //! Every read calls `airflow-api-core` in process (ADR-118) with the caller's `DAGs` read. Loop
-//! context is not ported (ADR: loops are not a native capability yet), so `loop_iteration` is not
-//! surfaced here; the UI DTO keeps it for the wire shape.
+//! metadata (`loop_iteration`/`in_loop`) comes from `airflow-dags`' coordinate resolver.
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-use airflow_ui_api::dto::runs::{DagVersionResponse, TaskInstanceResponse};
+use airflow_ui_api::dto::runs::{DagVersionResponse, LoopIterationResponse, TaskInstanceResponse};
 
 use crate::data::key::QueryKey;
 
@@ -40,6 +39,8 @@ pub struct TaskTry {
     pub region_id: Option<String>,
     #[serde(default)]
     pub region_index: Option<i32>,
+    #[serde(default)]
+    pub loop_iteration: Option<LoopIterationResponse>,
     #[serde(default)]
     pub start_date: Option<String>,
     #[serde(default)]

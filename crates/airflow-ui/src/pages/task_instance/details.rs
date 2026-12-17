@@ -12,7 +12,7 @@
 //!   (FND-19) still owns the complete key set;
 //! - `RenderedJsonField` renders a pretty-printed block instead of the expandable tree (same
 //!   stand-in as RT-11);
-//! - loop iterations and the team column need capabilities the native API does not expose yet.
+//! - the loop iteration row and the team column are not surfaced yet.
 
 use std::collections::BTreeMap;
 

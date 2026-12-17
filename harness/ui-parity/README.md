@@ -126,6 +126,14 @@ They skip while the unit is unowned, so an empty manifest is green. The read-onl
 mutation-driven cases (trigger, HITL submission) stay in the upstream suite because they mutate the
 shared fixture database.
 
+## Per-Dag grants
+
+`tests/access/grants.spec.ts` calls `/ui/api` as users who cannot read every Dag and compares the rows
+with what the reference REST API answers to the same user. It loads `fixtures/restricted-up.sql` (two
+users, a second Dag in the healthy Dag's file, three import errors, one audit row) and removes it with
+`restricted-down.sql`, so the captured pages never show those rows. A new filtered read adds its case
+there; no id of an unreadable fixture Dag may appear in the body.
+
 ## Contracts with the fullstack unit
 
 1. **Rust marker.** The Dioxus `index.html` emits `<meta name="airflow-ui" content="rust">`, so the

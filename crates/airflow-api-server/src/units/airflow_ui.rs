@@ -22,6 +22,7 @@ use axum::response::{IntoResponse, Response};
 use tower::ServiceExt;
 
 use crate::auth;
+use crate::base_path::root_path;
 use crate::original::Original;
 
 /// `RUST_UI_DIST` when it exists; `None` keeps the original as the answer.
@@ -32,7 +33,7 @@ pub fn dist() -> Option<String> {
     Path::new(&path).is_dir().then_some(path)
 }
 
-fn not_found() -> Response {
+pub fn not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
         [(header::CONTENT_TYPE, "application/json")],
@@ -82,7 +83,7 @@ pub async fn index(dist: &str) -> Response {
         Ok(template) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            render_index(&template, &base_path()),
+            render_index(&template, &root_path()),
         )
             .into_response(),
         Err(_) => not_found(),
@@ -108,22 +109,6 @@ fn render_index(template: &str, base: &str) -> String {
         _ => template.to_string(),
     };
     rendered.replace("{{ backend_server_base_url }}", base)
-}
-
-/// `request.base_url.path`: the path of `[api] base_url` when configured, else `/`.
-fn base_path() -> String {
-    let Some(base_url) = airflow_config::get("api", "base_url").filter(|value| !value.is_empty())
-    else {
-        return "/".to_string();
-    };
-    let Some(scheme) = base_url.find("://") else {
-        return "/".to_string();
-    };
-    base_url[scheme + 3..]
-        .find('/')
-        .map(|slash| base_url[scheme + 3 + slash..].to_string())
-        .filter(|path| !path.is_empty())
-        .unwrap_or_else(|| "/".to_string())
 }
 
 pub async fn static_file(dist: &Path, raw: &str) -> Response {
@@ -220,7 +205,8 @@ pub(crate) fn api_path(path: &str) -> bool {
 /// the React dist or proxy.
 pub async fn ui_or_proxy(original: Original, req: Request) -> Response {
     let mode = mode();
-    let supported = mode.is_rust() && environment_supported(&base_path(), multi_team());
+    let supported =
+        mode.is_rust() && environment_supported(&root_path(), airflow_config::multi_team());
     let user = if mode.is_rust() {
         auth::user_id(&req)
     } else {
@@ -376,7 +362,8 @@ async fn render(router: &axum::Router, req: Request) -> Response {
 /// deployment the Dioxus UI cannot represent correctly stays on React.
 ///
 /// - a non-root `[api] base_url` needs a runtime base path Dioxus 0.7 does not have;
-/// - `core.multi_team` changes visibility in ways the native pages do not implement yet;
+/// - `core.multi_team` needs a team-aware auth manager, and native authorization is FAB's, which
+///   has no teams. `units::app` also keeps the data routes and server functions off in that case;
 /// - a user without the global `DAGs` read has per-Dag grants, and native lists would leak or
 ///   omit rows until the filtering is ported. This check is applied to every owned page while the
 ///   manifest is empty; the unit that owns a non-DAG page can narrow it to the DAG-scoped
@@ -385,17 +372,13 @@ fn environment_supported(base_path: &str, multi_team: bool) -> bool {
     base_path == "/" && !multi_team
 }
 
-fn multi_team() -> bool {
-    airflow_config::get("core", "multi_team")
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true") || value.trim() == "1")
-}
-
 /// The root fallback: an owned page prefix is rendered by Dioxus when the deployment and the
 /// caller are supported, an anonymous owned page load redirects to login, and every other path
 /// keeps the original answer (the React SPA or a backend proxy).
 pub async fn page_or_proxy(original: Original, req: Request) -> Response {
     let mode = mode();
-    let supported = mode.is_rust() && environment_supported(&base_path(), multi_team());
+    let supported =
+        mode.is_rust() && environment_supported(&root_path(), airflow_config::multi_team());
     let assets_dir = if mode.is_rust() && req.method() == Method::GET {
         ::airflow_ui::server::assets_dir()
     } else {

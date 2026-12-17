@@ -11,9 +11,14 @@ use airflow_ui_api::dto::browse::{EventLogCollection, EventLogResponse};
 use crate::error::ApiError;
 
 /// `GET /api/v2/eventLogs` with the page's filters, ordering and pagination.
-pub async fn event_logs(query: &str) -> Result<EventLogCollection, ApiError> {
+///
+/// `scope` narrows the rows and the total to what the caller may read.
+pub async fn event_logs(
+    query: &str,
+    scope: airflow_ops::ReadScope<'_>,
+) -> Result<EventLogCollection, ApiError> {
     let params = airflow_ops::parse_event_log_params(query).map_err(query_error)?;
-    let logs = airflow_ops::event_logs(&params)
+    let logs = airflow_ops::event_logs(&params, scope)
         .await
         .map_err(ApiError::Internal)?;
     Ok(EventLogCollection {

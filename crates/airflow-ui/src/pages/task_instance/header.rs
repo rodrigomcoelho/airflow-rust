@@ -7,7 +7,7 @@
 //!
 //! Named stand-ins, owned by later units:
 //! - the note preview and its markdown editor are not ported (the list action still edits notes);
-//! - loop iterations and the team stat need capabilities the native API does not expose yet;
+//! - the loop iteration stat and the team stat are not surfaced yet;
 //! - plugin actions stay with the plugin host until a page uses them.
 
 use chrono::{DateTime, Utc};

@@ -123,7 +123,7 @@ pub async fn dag_versions(
 ) -> Result<DagVersionCollection, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        require_entity(&dag_id, Entity::Version).await?;
+        crate::data::auth::require_dag_access("GET", Some(&dag_id), &[Entity::Version]).await?;
         let body = airflow_api_core::ui::dag_code::dag_versions(&dag_id, &query)
             .await
             .map_err(crate::data::server_fns::api_error)?;
@@ -144,10 +144,13 @@ pub async fn dag_source(
 ) -> Result<Option<DagSourceRow>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        require_entity(&dag_id, Entity::Code).await?;
-        let body = airflow_api_core::ui::dag_code::dag_source(&dag_id, version_number)
-            .await
-            .map_err(crate::data::server_fns::api_error)?;
+        let permissions =
+            crate::data::auth::require_dag_access("GET", Some(&dag_id), &[Entity::Code]).await?;
+        let readable = permissions.readable_dags();
+        let body =
+            airflow_api_core::ui::dag_code::dag_source(&dag_id, version_number, readable.as_ref())
+                .await
+                .map_err(crate::data::server_fns::api_error)?;
         match body {
             Some(body) => serde_json::from_str(&body)
                 .map(Some)
@@ -169,7 +172,8 @@ pub async fn dag_version_diff(
 ) -> Result<DagVersionDiff, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        let permissions = require_entity(&dag_id, Entity::Version).await?;
+        let permissions =
+            crate::data::auth::require_dag_access("GET", Some(&dag_id), &[Entity::Version]).await?;
         // `values_status`: the diff discloses values only to a caller who may read the Dag code.
         let include_values =
             airflow_fab::authorize::authorize_dag(&permissions, "GET", Some(&dag_id), Entity::Code);
@@ -188,20 +192,6 @@ pub async fn dag_version_diff(
 
 #[cfg(feature = "server")]
 use airflow_fab::authorize::Entity;
-
-/// Authenticates and requires the FAB entity read on this Dag, like the REST route table.
-#[cfg(feature = "server")]
-async fn require_entity(
-    dag_id: &str,
-    entity: Entity,
-) -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
-    let permissions = crate::data::auth::require_dag_read().await?;
-    if airflow_fab::authorize::authorize_dag(&permissions, "GET", Some(dag_id), entity) {
-        Ok(permissions)
-    } else {
-        Err(crate::data::auth::server_error(403, "Forbidden"))
-    }
-}
 
 #[cfg(all(test, feature = "server"))]
 mod tests {

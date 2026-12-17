@@ -25,8 +25,7 @@ pub struct DagVersionResponse {
     pub bundle_url: Option<String>,
 }
 
-/// `LoopIterationResponse`; the loop machinery is not ported, so the field is present for the
-/// wire shape and stays `None`.
+/// `LoopIterationResponse`: the loop pass a task instance ran in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoopIterationResponse {
     pub loop_id: String,

@@ -1,7 +1,7 @@
 name: UI parity
 
 # Pull requests and main pushes run this from the image workflow, which applies the paths filter
-# (harness/ui-parity, the UI and api-server crates, the Dockerfile and this file) and passes the
+# (harness/ui-parity, the crates that serve the UI, the Dockerfile and this file) and passes the
 # image it built.
 on:
   workflow_call:

@@ -2095,6 +2095,15 @@ Decision: o dispatcher cai no React para: usuários com grants por DAG, `[api] b
 rota.
 Consequences: o dispatcher avalia a capability por request (ou cacheia por sessão); esses casos
 entram na taxa de fallback; cada suporte nativo remove uma linha do fallback e ganha teste próprio.
+Update (2026-12-17, `core.multi_team`): o fallback vale para o front door inteiro, não só para as
+páginas. Com `multi_team` ligado, toda rota de dados nativa (`/api/v2/*`, `/ui/auth/*`, `/auth/token`)
+vai ao Python, as server functions (`/ui/api/*`) respondem 404 no modo `rust`, e só o shell React e
+os arquivos estáticos continuam nativos. A regra é negar por padrão (`units::app`): rota nativa nova
+já nasce coberta. O valor é lido como o `conf.getboolean` (`t`/`true`/`1`); um valor que a
+referência rejeita conta como ligado. O suporte nativo depende de um auth manager com times: a
+autorização Rust é a do FAB, que na 3.4.0 não implementa `_get_teams`, e o api-server Python com
+FAB e `multi_team` falha na inicialização com `NotImplementedError`. Os compatíveis são o
+SimpleAuthManager (só desenvolvimento) e o Keycloak (`core-concepts/multi-team.rst`).
 
 ## ADR-118: Cada PR de página porta os endpoints `/ui/*` que usa para `airflow-api-core`
 

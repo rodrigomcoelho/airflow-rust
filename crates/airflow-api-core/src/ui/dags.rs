@@ -902,7 +902,7 @@ async fn asset_expressions(
 }
 
 async fn team_names(pool: &PgPool, ids: &[String]) -> Result<HashMap<String, String>, sqlx::Error> {
-    if !multi_team_enabled() || ids.is_empty() {
+    if !airflow_config::multi_team() || ids.is_empty() {
         return Ok(HashMap::new());
     }
     let rows = sqlx::query(
@@ -918,17 +918,6 @@ async fn team_names(pool: &PgPool, ids: &[String]) -> Result<HashMap<String, Str
         names.insert(row.try_get("dag_id")?, row.try_get("team_name")?);
     }
     Ok(names)
-}
-
-fn multi_team_enabled() -> bool {
-    airflow_config::get("core", "multi_team")
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "1" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
 }
 
 /// Build the response from already fetched rows. Kept separate so the golden test can exercise
