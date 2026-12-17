@@ -1242,6 +1242,10 @@ mensagens de `try_number=0` (skipped/upstream_failed), 404/422/406, e os decline
 arquivo ausente, rotacionado, template custom, `map_index`). Abertos: streaming/continuação de task
 em execução, rotação/interleave de arquivos, renderização de templates Jinja customizados e
 regiões.
+Update (2026-12-17): a página de logs da UI nativa não passa pelo proxy, então o leitor também
+responde 200 para arquivo ausente, vazio ou dividido (`harness/ui-parity/tests/access/task-logs.spec.ts`).
+O log server do worker continua fora: sem arquivo local, o grupo de fontes diz isso em vez do erro de
+conexão do reference.
 
 ## ADR-074: Dependências da task instance no Core API
 
