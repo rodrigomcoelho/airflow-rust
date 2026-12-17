@@ -137,6 +137,22 @@ async fn latest_version(pool: &PgPool, dag_id: &str) -> Result<Option<DagVersion
     }))
 }
 
+/// Latest serialized Dag root (`data`, including `client_defaults`) for a Dag.
+pub(crate) async fn latest_serialized_dag(
+    pool: &PgPool,
+    dag_id: &str,
+) -> Result<Option<Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        "select sd.data from serialized_dag sd \
+         join dag_version v on v.id = sd.dag_version_id \
+         where sd.dag_id = $1 \
+         order by v.version_number desc, sd.created_at desc limit 1",
+    )
+    .bind(dag_id)
+    .fetch_optional(pool)
+    .await
+}
+
 pub async fn details(
     pool: &PgPool,
     dag_id: &str,
@@ -152,11 +168,9 @@ pub async fn details(
         other => return Ok(Some(other.to_string())),
     };
 
-    let serialized: Option<Value> =
-        sqlx::query_scalar("select data->'dag' from serialized_dag where dag_id = $1")
-            .bind(dag_id)
-            .fetch_optional(pool)
-            .await?;
+    let serialized = latest_serialized_dag(pool, dag_id)
+        .await?
+        .and_then(|data| data.get("dag").cloned());
     // Pydantic serialises computed fields after the subclass fields, so the two base computed
     // ones are moved to the end (after the extras) and `concurrency` follows them.
     let is_backfillable = fields
