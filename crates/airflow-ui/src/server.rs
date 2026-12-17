@@ -100,8 +100,8 @@ fn grid_error(status: StatusCode, detail: &str) -> Response {
         .into_response()
 }
 
-/// The permission the reference UI API applies to a Dag read (`is_authorized_dag`): the FAB
-/// `DAGs` read or a `DAG:{dag_id}` grant. The raw route does not go through `FullstackContext`,
+/// The permission the reference UI API applies to this read: the task instance and run reads of the
+/// Dag. The raw route does not go through `FullstackContext`,
 /// so it verifies the same cookie/Bearer token directly.
 async fn authorize_grid_reader(headers: &HeaderMap, dag_id: &str) -> Result<(), Response> {
     use airflow_fab::authorize::{Entity, Permissions, authorize_dag};
@@ -120,7 +120,11 @@ async fn authorize_grid_reader(headers: &HeaderMap, dag_id: &str) -> Result<(), 
     let permissions = Permissions::load(user)
         .await
         .map_err(|_| grid_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))?;
-    if !authorize_dag(&permissions, "GET", Some(dag_id), Entity::None) {
+    // `requires_access_dag` for the task instances and the runs (`routes/ui/grid.py`).
+    if ![Entity::TaskInstance, Entity::Run]
+        .into_iter()
+        .all(|entity| authorize_dag(&permissions, "GET", Some(dag_id), entity))
+    {
         return Err(grid_error(StatusCode::FORBIDDEN, "Forbidden"));
     }
     Ok(())

@@ -82,7 +82,7 @@ pub async fn dag_run(dag_id: String, run_id: String) -> Result<DagRunResponse, S
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Run]).await?;
         let body = airflow_api_core::ui::run::dag_run(&dag_id, &run_id)
             .await
             .map_err(server_fns::api_error)?
@@ -109,7 +109,7 @@ pub async fn dag_run_stats(dag_id: String, run_id: String) -> Result<DagRunStats
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Run]).await?;
         let body = airflow_api_core::ui::run::dag_run_stats(&dag_id, &run_id)
             .await
             .map_err(server_fns::api_error)?
@@ -176,7 +176,7 @@ pub async fn callback_logs(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require("can_read", "DAGs").await?;
+        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskLogs]).await?;
         let lines = airflow_api_core::ui::run::callback_logs(&dag_id, &run_id, &callback_id)
             .await
             .map_err(server_fns::api_error)?

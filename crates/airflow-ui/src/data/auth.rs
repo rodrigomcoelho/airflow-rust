@@ -20,6 +20,7 @@ use dioxus::prelude::ServerFnError;
 use dioxus::server::axum::http::{HeaderMap, header};
 
 use airflow_auth::Claims;
+pub use airflow_fab::authorize::Entity;
 
 /// The authenticated user resolved by [`crate::data::middleware::refresh_jwt`].
 #[derive(Clone, Debug)]
@@ -145,6 +146,20 @@ pub async fn require_dag_access(
     } else {
         Err(server_error(403, "Forbidden"))
     }
+}
+
+/// [`require_dag_access`] for a function about one Dag. The core reads take `~` as every Dag, so it
+/// passes with the global read only.
+pub async fn require_one_dag(
+    method: &str,
+    dag_id: &str,
+    entities: &[Entity],
+) -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
+    let permissions = require_dag_access(method, Some(dag_id), entities).await?;
+    if dag_id == "~" && permissions.readable_dags().is_some() {
+        return Err(server_error(403, "Forbidden"));
+    }
+    Ok(permissions)
 }
 
 /// The pure part of [`require_dag_access`]; an empty `entities` authorizes the Dag itself.
