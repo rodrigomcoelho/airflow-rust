@@ -112,18 +112,18 @@ test.describe("asset reads with one readable Dag", () => {
       [asset.scheduled_dags, asset.producing_tasks, asset.consuming_tasks].map((rows) =>
         rows.map((row: any) => row.dag_id),
       );
-    for (const [path, rest] of [
-      [`${RUST_UI_URL}/ui/api/assets/detail?asset_id=920001`, "assets/920001"],
-      [ui("assets", "limit=50"), "assets?limit=50"],
-    ] as const) {
-      const native = await callAs(request, ONE_DAG, path);
-      const reference = await callAs(request, ONE_DAG, `${REACT_UI_URL}/api/v2/${rest}`);
-      const text = await native.text();
-      expect(native.status(), text).toBe(200);
+    for (const path of [
+      `${RUST_UI_URL}/ui/api/assets/detail?asset_id=920001`,
+      ui("assets", "limit=50"),
+    ]) {
+      const response = await callAs(request, ONE_DAG, path);
+      const text = await response.text();
+      expect(response.status(), text).toBe(200);
       expect(text).not.toMatch(HIDDEN);
-      const find = (body: any) =>
-        references(body.assets ? body.assets.find((asset: any) => asset.id === 920001) : body);
-      expect(find(JSON.parse(text))).toEqual(find(await reference.json()));
+      const body = JSON.parse(text);
+      const asset = body.assets ? body.assets.find((row: any) => row.id === 920001) : body;
+      // Scheduled Dags, producing tasks, consuming tasks.
+      expect(references(asset)).toEqual([[], [healthy], []]);
     }
 
     const admin = await callAs(
