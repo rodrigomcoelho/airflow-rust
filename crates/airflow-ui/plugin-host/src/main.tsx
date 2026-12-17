@@ -164,8 +164,13 @@ function usePluginComponent(bundleUrl: string, name: string): PluginComponent | 
   return component;
 }
 
+/** The route without the deployment's base path, as the React UI's router reports it. */
 function routerEntry(): string {
-  return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const base = (document.querySelector<HTMLMetaElement>('meta[name="airflow-base-path"]')?.content ?? "")
+    .replace(/\/+$/, "");
+  const { pathname } = window.location;
+  const route = base !== "" && `${pathname}/`.startsWith(`${base}/`) ? pathname.slice(base.length) || "/" : pathname;
+  return `${route}${window.location.search}${window.location.hash}`;
 }
 
 function PluginSurface({

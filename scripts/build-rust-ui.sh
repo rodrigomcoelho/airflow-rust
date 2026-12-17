@@ -50,4 +50,10 @@ grep -q '/static/rust-ui/' "$PUBLIC/index.html" || {
   exit 1
 }
 
+# `units::airflow_ui::MODULE_SCRIPT` rewrites this exact tag when `[api] base_url` has a path.
+grep -q '<script type="module" async src="/static/rust-ui/' "$PUBLIC/index.html" || {
+  echo "airflow-ui: dx changed the module script tag; update MODULE_SCRIPT in the front door" >&2
+  exit 1
+}
+
 echo "rust UI assets: $PUBLIC"
