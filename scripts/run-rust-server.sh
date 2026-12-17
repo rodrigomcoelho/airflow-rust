@@ -10,6 +10,8 @@ if [ -f .env ]; then set -a; . ./.env; set +a; fi
 
 export AIRFLOW_HOME="${AIRFLOW_HOME:-/opt/airflow}"
 export AIRFLOW_CONFIG="${AIRFLOW_CONFIG:-$PWD/config/airflow.cfg}"
+# The reference stack logs in with FAB; the config default is the Simple auth manager.
+export AIRFLOW__CORE__AUTH_MANAGER="${AIRFLOW__CORE__AUTH_MANAGER:-airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager}"
 export AIRFLOW__API_AUTH__JWT_SECRET="${AIRFLOW__API_AUTH__JWT_SECRET:-rust-airflow-dev-jwt-secret-1f4b8c2e}"
 export AIRFLOW__API_AUTH__JWT_ISSUER="${AIRFLOW__API_AUTH__JWT_ISSUER:-airflow}"
 export AIRFLOW__CORE__FERNET_KEY="${FERNET_KEY:-}"
