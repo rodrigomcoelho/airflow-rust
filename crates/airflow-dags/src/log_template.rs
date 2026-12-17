@@ -46,13 +46,20 @@ pub fn render(template: &str, context: &Context) -> Result<String, String> {
     Ok(with_position(&filename, context.log_position))
 }
 
-/// `PurePosixPath(filename).parent / position / name`.
+/// `str(PurePosixPath(filename).parent / position / PurePosixPath(filename).name)`: pathlib
+/// drops empty and `.` parts.
 fn with_position(filename: &str, position: &str) -> String {
-    match filename.rsplit_once('/') {
-        Some((parent, name)) if !parent.is_empty() => format!("{parent}/{position}/{name}"),
-        Some((_, name)) => format!("/{position}/{name}"),
-        None => format!("{position}/{filename}"),
+    let root = if filename.starts_with('/') { "/" } else { "" };
+    let mut parts: Vec<&str> = filename
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    let name = parts.pop().unwrap_or_default();
+    parts.push(position);
+    if !name.is_empty() {
+        parts.push(name);
     }
+    format!("{root}{}", parts.join("/"))
 }
 
 /// A `ti` attribute as Jinja sees it: timestamps print like Python's `str(datetime)`.
@@ -101,6 +108,34 @@ fn jinja(template: &str, context: &Context) -> Result<(String, bool), String> {
         .flatten()
         .map(|(key, value)| (key.clone(), attribute(value)))
         .collect();
+    // The `TaskInstance` properties a row does not hold (`models/taskinstance.py:1425-1443`).
+    let column = |name: &str| context.ti.get(name).filter(|value| !value.is_null());
+    let region_index = context
+        .ti
+        .get("region_index")
+        .and_then(Json::as_i64)
+        .unwrap_or(-1);
+    let rendered = column("rendered_map_index")
+        .map(attribute)
+        .unwrap_or_else(|| {
+            if region_index >= 0 {
+                Value::from(region_index.to_string())
+            } else {
+                Value::from(())
+            }
+        });
+    let display = column("task_display_name")
+        .or(column("task_id"))
+        .map(attribute)
+        .unwrap_or_default();
+    let operator = column("custom_operator_name")
+        .filter(|name| name.as_str() != Some(""))
+        .or(column("operator"))
+        .map(attribute)
+        .unwrap_or_default();
+    ti.insert("rendered_map_index".into(), rendered);
+    ti.insert("task_display_name".into(), display);
+    ti.insert("operator_name".into(), operator);
     ti.insert("map_index".into(), Value::from(context.map_index));
     let values = BTreeMap::from([
         ("ti", Value::from(ti)),
@@ -120,6 +155,9 @@ fn format_fields(template: &str) -> Result<Vec<String>, String> {
         match next {
             '{' => {
                 let field: String = chars.by_ref().take_while(|c| *c != '}').collect();
+                if !template.contains(&format!("{{{field}}}")) {
+                    return Err("Single '{' encountered in format string".into());
+                }
                 if field.is_empty() || !field.chars().all(|c| c.is_alphanumeric() || c == '_') {
                     return Err(format!("unsupported format field {{{field}}}"));
                 }
@@ -232,6 +270,23 @@ attempt={{ try_number|default(ti.try_number) }}.log";
     }
 
     #[test]
+    fn computed_properties_and_pathlib_parts_follow_python() {
+        let ti = json!({"task_id": "t", "task_display_name": null, "rendered_map_index": null,
+                        "region_index": 3, "operator": "BashOperator", "custom_operator_name": ""});
+        assert_eq!(
+            render(
+                "{{ ti.task_display_name }}/{{ ti.rendered_map_index }}/{{ ti.operator_name }}.log",
+                &context(&ti, -1, "")
+            )
+            .unwrap(),
+            "t/3/BashOperator.log"
+        );
+        assert_eq!(with_position("a//./b/x.log", "pass=1"), "a/b/pass=1/x.log");
+        assert_eq!(with_position("/x.log", "pass=1"), "/pass=1/x.log");
+        assert_eq!(with_position("x.log", "pass=1"), "pass=1/x.log");
+    }
+
+    #[test]
     fn a_template_that_uses_log_position_places_it_itself() {
         let ti = ti();
         assert_eq!(
@@ -267,5 +322,6 @@ attempt={{ try_number|default(ti.try_number) }}.log";
         assert!(!supported("{dag_id!r}/{try_number:03d}.log"));
         assert!(render("{nope}.log", &context(&ti, -1, "")).is_err());
         assert!(render("a}b.log", &context(&ti, -1, "")).is_err());
+        assert!(!supported("{dag_id.log"));
     }
 }
