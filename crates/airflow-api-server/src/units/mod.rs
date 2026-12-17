@@ -22,6 +22,7 @@ mod airflow_ops;
 mod airflow_ui;
 mod airflow_version;
 pub mod permissions;
+mod simple_auth;
 
 /// Build the Dioxus router at startup when `[rust_ui] mode = rust`, so a missing or malformed
 /// `DIOXUS_PUBLIC_PATH` fails before the listener opens instead of on the first page request.
@@ -134,7 +135,9 @@ pub fn router() -> Router<Original> {
         .route("/ui/api/{*path}", any(route_111))
         .route("/static/{*path}", get(route_61).fallback(original::proxy))
         .route("/static/rust-ui/{*path}", get(route_112).fallback(original::proxy))
-        .route("/auth/token", post(route_51).fallback(original::proxy))
+        .route("/auth/token", get(route_114).post(route_51).fallback(original::proxy))
+        .route("/auth/token/cli", post(route_115).fallback(original::proxy))
+        .route("/auth/token/login", get(route_116).fallback(original::proxy))
         .route("/ui/auth/me", get(route_57).fallback(original::proxy))
         .route("/ui/auth/token", post(route_58).fallback(original::proxy))
         .route("/api/v2/auth/login", get(route_52).fallback(original::proxy))
@@ -989,7 +992,36 @@ async fn route_51(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_FAB") {
         return original::proxy(State(original), req).await;
     }
+    if ::airflow_auth::simple::enabled() {
+        return simple_auth::handle_token(original, req, false).await;
+    }
     airflow_fab::handle_login(req).await
+}
+
+/// The three routes below are `SimpleAuthManager`'s; another manager's belong to the original.
+fn simple_auth_native() -> bool {
+    ::airflow_auth::simple::enabled() && !sent_to_original("AIRFLOW_FAB")
+}
+
+async fn route_114(State(original): State<Original>, req: Request) -> Response {
+    if !simple_auth_native() {
+        return original::proxy(State(original), req).await;
+    }
+    simple_auth::handle_all_admins_token()
+}
+
+async fn route_115(State(original): State<Original>, req: Request) -> Response {
+    if !simple_auth_native() {
+        return original::proxy(State(original), req).await;
+    }
+    simple_auth::handle_token(original, req, true).await
+}
+
+async fn route_116(State(original): State<Original>, req: Request) -> Response {
+    if !simple_auth_native() {
+        return original::proxy(State(original), req).await;
+    }
+    simple_auth::handle_all_admins_login(&req)
 }
 
 async fn route_52(State(original): State<Original>, req: Request) -> Response {

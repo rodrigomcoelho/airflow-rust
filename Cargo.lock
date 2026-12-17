@@ -252,6 +252,7 @@ dependencies = [
 name = "airflow-fab"
 version = "0.1.1"
 dependencies = [
+ "airflow-auth",
  "airflow-config",
  "airflow-db",
  "getrandom 0.4.4",
