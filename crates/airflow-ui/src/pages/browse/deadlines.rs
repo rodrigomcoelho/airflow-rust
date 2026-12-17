@@ -294,7 +294,7 @@ fn order_by(table: &TableState) -> String {
 #[component]
 fn DeadlineLink(href: String, text: String) -> Element {
     rsx! {
-        a { class: "browse-link", href, TruncatedText { text } }
+        a { class: "browse-link", href: airflow_ui_api::with_base(&href), TruncatedText { text } }
     }
 }
 

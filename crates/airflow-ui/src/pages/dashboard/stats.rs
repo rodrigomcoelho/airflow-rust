@@ -169,7 +169,7 @@ fn StatsCard(
         "dashboard-stats-link"
     };
     rsx! {
-        a { class, href: "{href}",
+        a { class, href: airflow_ui_api::with_base(&href),
             div { class: "dashboard-stats-card", "data-testid": "stats-card",
                 StateBadge {
                     state,

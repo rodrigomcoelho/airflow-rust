@@ -97,7 +97,7 @@ pub(crate) fn DashboardPage(#[props(default)] landing: bool) -> Element {
             .and_then(|storage| storage.get_item("default_landing_page").ok().flatten())
             .is_some_and(|value| value.trim_matches('"') == "dags");
         if dags && let Some(window) = web_sys::window() {
-            let _ = window.location().replace("/dags");
+            let _ = window.location().replace(&airflow_ui_api::with_base("/dags"));
         }
     });
     let config = crate::data::config::use_config()?;

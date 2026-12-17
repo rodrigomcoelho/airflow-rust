@@ -260,7 +260,7 @@ pub fn NavButton(
     match href {
         Some(href) => rsx! {
             a {
-                href,
+                href: airflow_ui_api::with_base(&href),
                 class,
                 "aria-label": label,
                 onclick: move |event| {
@@ -318,7 +318,7 @@ fn Logo(
     rsx! {
         a {
             class: "airflow-nav-logo",
-            href: "/",
+            href: airflow_ui_api::with_base("/"),
             title,
             if let Some(source) = source.filter(|_| !failed()) {
                 img {
@@ -423,7 +423,7 @@ fn NavMenuLink(link: NavLink) -> Element {
         a {
             class: "airflow-nav-menu-item",
             role: "menuitem",
-            href: link.href,
+            href: airflow_ui_api::with_base(&link.href),
             ..attrs,
             span { class: "airflow-nav-menu-item-label", "{link.label}" }
             if link.external {
@@ -440,7 +440,7 @@ fn SecurityMenuEntry(item: SecurityItem) -> Element {
         a {
             class: "airflow-nav-menu-item",
             role: "menuitem",
-            href: item.href,
+            href: airflow_ui_api::with_base(&item.href),
             "aria-label": item.text,
             span { class: "airflow-nav-menu-item-label", "{item.label}" }
         }
@@ -457,7 +457,7 @@ fn PluginMenuEntry(item: NavItem, dark: bool) -> Element {
             a {
                 class: "airflow-nav-menu-item",
                 role: "menuitem",
-                href: route,
+                href: airflow_ui_api::with_base(&route),
                 "aria-label": label,
                 {icon}
                 span { class: "airflow-nav-menu-item-label", "{item.name}" }
@@ -675,7 +675,7 @@ fn UserMenuPanel(
         a {
             class: "airflow-nav-menu-item",
             role: "menuitem",
-            href: "/settings",
+            href: airflow_ui_api::with_base("/settings"),
             span { class: "airflow-nav-menu-item-icon", {fi_settings(16)} }
             span { class: "airflow-nav-menu-item-label", "{settings}" }
         }

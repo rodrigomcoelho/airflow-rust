@@ -367,7 +367,10 @@ pub fn apply_document_attributes(language: &str, direction: &str, mode: ColorMod
 /// `LogoutModal.onConfirm`: replace the document with the API logout redirect.
 pub fn logout() {
     #[cfg(target_arch = "wasm32")]
-    let _ = dioxus::document::eval("window.location.replace('/api/v2/auth/logout');");
+    let _ = dioxus::document::eval(&format!(
+        "window.location.replace('{}');",
+        airflow_ui_api::with_base("/api/v2/auth/logout")
+    ));
 }
 
 #[cfg(target_arch = "wasm32")]

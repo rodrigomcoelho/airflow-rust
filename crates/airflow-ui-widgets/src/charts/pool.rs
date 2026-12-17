@@ -226,7 +226,7 @@ pub fn PoolBar(props: PoolBarProps) -> Element {
                                 a {
                                     class: "airflow-pool-bar__segment",
                                     style: "flex:{flex_value}",
-                                    href: "{href}",
+                                    href: airflow_ui_api::with_base(&href),
                                     {content}
                                 }
                             }

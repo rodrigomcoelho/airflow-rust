@@ -145,7 +145,7 @@ pub fn Iframe(
     external_view: ExternalView,
     #[props(default)] params: PluginParams,
     #[props(default = DEFAULT_SANDBOX.to_string())] sandbox: String,
-    #[props(default = "/".to_string())] base_path: String,
+    #[props(default = airflow_ui_api::base_path().to_string())] base_path: String,
 ) -> Element {
     let is_nav_view = external_view
         .destination

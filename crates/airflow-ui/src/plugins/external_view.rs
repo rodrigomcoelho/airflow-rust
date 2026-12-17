@@ -31,7 +31,7 @@ pub const LEGACY_FAB_HREF: &str = "/pluginsv2/";
 pub fn legacy_fab_view(label: &str) -> ExternalView {
     ExternalView {
         name: label.to_string(),
-        href: LEGACY_FAB_HREF.to_string(),
+        href: airflow_ui_api::with_base(LEGACY_FAB_HREF),
         url_route: Some(LEGACY_FAB_PAGE.to_string()),
         destination: Some(ExternalViewDestination::Nav),
         ..Default::default()
@@ -81,7 +81,7 @@ pub fn ExternalViewPage(
     #[props(default)] params: PluginParams,
     #[props(default)] props: PluginProps,
     #[props(default)] theme: Option<Value>,
-    #[props(default = "/".to_string())] base_path: String,
+    #[props(default = airflow_ui_api::base_path().to_string())] base_path: String,
 ) -> Element {
     let catalog = try_consume_context::<PluginCatalog>();
     let plugins = plugins

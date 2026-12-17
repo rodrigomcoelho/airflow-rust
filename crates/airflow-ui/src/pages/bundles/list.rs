@@ -128,7 +128,7 @@ pub(crate) fn BundlesPage() -> Element {
                 bundle.name.clone(),
                 vec![
                     rsx! {
-                        a { class: "dag-bundle-link", href, "{name}" }
+                        a { class: "dag-bundle-link", href: airflow_ui_api::with_base(&href), "{name}" }
                     },
                     rsx! {
                         DagBundleVersion {

@@ -170,31 +170,31 @@ fn cells_for(
     let task_href = cells::task_instance_href(ti);
     let mut cells = Vec::new();
     if !hide_dag {
-        cells.push(rsx! { a { href: dag_href, {truncated(ti.dag_display_name.clone())} } });
+        cells.push(rsx! { a { href: airflow_ui_api::with_base(&dag_href), {truncated(ti.dag_display_name.clone())} } });
     }
     if !hide_run {
         // The run cell links to the task instance on a task route, like `TaskInstances.tsx:143`.
         cells.push(if hide_task {
             rsx! {
-                a { class: "runs-strong-link", href: task_href.clone(),
+                a { class: "runs-strong-link", href: airflow_ui_api::with_base(&task_href),
                     Time { datetime: ti.run_after.clone(), timezone: timezone.clone() }
                 }
             }
         } else {
             rsx! { Time { datetime: ti.run_after.clone(), timezone: timezone.clone() } }
         });
-        cells.push(rsx! { a { href: run_href, {truncated(ti.dag_run_id.clone())} } });
+        cells.push(rsx! { a { href: airflow_ui_api::with_base(&run_href), {truncated(ti.dag_run_id.clone())} } });
     }
     if !hide_task {
         cells.push(
-            rsx! { a { class: "runs-strong-link", href: task_href.clone(), {truncated(ti.task_display_name.clone())} } },
+            rsx! { a { class: "runs-strong-link", href: airflow_ui_api::with_base(&task_href), {truncated(ti.task_display_name.clone())} } },
         );
     }
     cells.push(if ti.map_index >= 0 {
         rsx! {
             a {
                 class: "runs-strong-link",
-                href: task_href.clone(),
+                href: airflow_ui_api::with_base(&task_href),
                 "{ti.rendered_map_index.clone().unwrap_or_else(|| ti.map_index.to_string())}"
             }
         }
@@ -220,7 +220,7 @@ fn cells_for(
     cells.push(rsx! { {cells::state_badge(shell, ti.state.as_deref(), None)} });
     cells.push(if link_start_date {
         rsx! {
-            a { class: "runs-strong-link", href: task_href.clone(),
+            a { class: "runs-strong-link", href: airflow_ui_api::with_base(&task_href),
                 Time { datetime: ti.start_date.clone(), timezone: timezone.clone() }
             }
         }

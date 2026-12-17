@@ -285,7 +285,11 @@ pub fn replace_url(path: &str, params: &QueryParams) {
     if let Some(window) = web_sys::window()
         && let Ok(history) = window.history()
     {
-        let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&url));
+        let _ = history.replace_state_with_url(
+            &wasm_bindgen::JsValue::NULL,
+            "",
+            Some(&airflow_ui_api::with_base(&url)),
+        );
     }
 }
 

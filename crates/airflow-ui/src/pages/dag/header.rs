@@ -163,7 +163,7 @@ pub(crate) fn DagHeader(
                         value: rsx! {
                             a {
                                 class: "dag-header-stat__run",
-                                href: format!("/dags/{}/runs/{}", latest.dag_id, latest.dag_run_id),
+                                href: airflow_ui_api::with_base(format!("/dags/{}/runs/{}", latest.dag_id, latest.dag_run_id)),
                                 div { class: "dag-header-stat__run-trigger",
                                     Time {
                                         datetime: latest.run_after.clone(),
@@ -439,7 +439,10 @@ fn HeaderActions(
 fn go_to_dags() {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
-        let _ = dioxus::document::eval("window.location.assign('/dags');");
+        let _ = dioxus::document::eval(&format!(
+        "window.location.assign('{}');",
+        airflow_ui_api::with_base("/dags")
+    ));
     }
 }
 
@@ -490,19 +493,19 @@ fn LimitedList(items: Vec<String>, kind: String) -> Element {
             }
             div { class: "dag-header-list__items",
                 for (index, item) in shown.iter().enumerate() {
-                    a { href: href(item), "{item}" }
+                    a { href: airflow_ui_api::with_base(href(item)), "{item}" }
                     if index + 1 < shown.len() || (!rest.is_empty() && index + 1 == shown.len()) {
                         span { class: "dag-header-list__separator", ", " }
                     }
                 }
                 if rest.len() == 1 {
-                    a { href: href(&rest[0]), "{rest[0]}" }
+                    a { href: airflow_ui_api::with_base(href(&rest[0])), "{rest[0]}" }
                 } else if !rest.is_empty() {
                     details { class: "dag-header-list__more",
                         summary { "+{rest.len()}" }
                         div { class: "dag-header-list__popup",
                             for item in rest {
-                                a { href: href(&item), "{item}" }
+                                a { href: airflow_ui_api::with_base(href(&item)), "{item}" }
                             }
                         }
                     }

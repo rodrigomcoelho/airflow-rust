@@ -244,7 +244,7 @@ fn LastUpdatedBy(#[props(default)] writer: Option<AssetStateStoreWriter>) -> Ele
         };
         return rsx! {
             div { class: "asset-store-writer",
-                a { class: "asset-store-writer__task", href, "{task_id}" }
+                a { class: "asset-store-writer__task", href: airflow_ui_api::with_base(&href), "{task_id}" }
                 span { class: "asset-store-writer__dag", "{dag_id}" }
             }
         };

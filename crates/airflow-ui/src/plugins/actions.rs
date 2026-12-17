@@ -200,7 +200,7 @@ pub fn PluginActions(
     /// without it, but an absolute same-origin link is classified as external.
     #[props(default)]
     origin: Option<String>,
-    #[props(default = "/".to_string())] base_path: String,
+    #[props(default = airflow_ui_api::base_path().to_string())] base_path: String,
     #[props(default)] current_path: Option<String>,
     #[props(default)] current_search: Option<String>,
 ) -> Element {

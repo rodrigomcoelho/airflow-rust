@@ -102,7 +102,7 @@ pub fn DagsNav(current_path: String) -> Element {
         div { class: "airflow-nav-tabs",
             for (href, key) in tabs {
                 a {
-                    href,
+                    href: airflow_ui_api::with_base(href),
                     class: if same_path(href, &current_path) {
                         "airflow-nav-tab airflow-nav-tab--active"
                     } else {

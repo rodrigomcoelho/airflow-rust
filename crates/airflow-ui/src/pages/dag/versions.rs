@@ -646,7 +646,7 @@ fn replace_url(path: &str, params: &QueryParams) {
             let _ = history.replace_state_with_url(
                 &wasm_bindgen::JsValue::NULL,
                 "",
-                Some(&url),
+                Some(&airflow_ui_api::with_base(&url)),
             );
         }
     }

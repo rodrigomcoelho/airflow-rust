@@ -65,7 +65,7 @@ fn FavoriteDagCard(dag_id: String, dag_name: String, latest_runs: Vec<DagRunLigh
             } else {
                 RecentRuns { latest_runs }
             }
-            a { class: "dashboard-favorite-link", href: "/dags/{dag_id}",
+            a { class: "dashboard-favorite-link", href: airflow_ui_api::with_base(format!("/dags/{dag_id}")),
                 p { "{dag_name}" }
             }
         }
@@ -105,7 +105,7 @@ fn RecentRuns(latest_runs: Vec<DagRunLight>) -> Element {
                         a {
                             class: "dashboard-recent-run",
                             "data-testid": "recent-run",
-                            href: "/dags/{run.dag_id}/runs/{run.run_id}/",
+                            href: airflow_ui_api::with_base(format!("/dags/{}/runs/{}/", run.dag_id, run.run_id)),
                             title: "{title}",
                             style: "height:{height}px;background:var(--chakra-colors-{palette.as_str()}-solid)",
                             StateIcon { state }

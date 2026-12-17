@@ -204,7 +204,7 @@ pub(crate) fn TaskOverview(dag_id: String, task_id: Option<String>, group_id: Op
             }
             div { class: "tp-overview__trends",
                 a {
-                    href: format!("{base}/task_instances?state=failed"),
+                    href: airflow_ui_api::with_base(format!("{base}/task_instances?state=failed")),
                     div {
                         class: if failed_count == 0 {
                             "tp-trend tp-trend--green"

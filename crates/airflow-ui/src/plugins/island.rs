@@ -95,7 +95,7 @@ fn json_value<T: Serialize>(value: &T) -> String {
 pub fn mount_script(element_id: &str, payload: &IslandMountPayload) -> String {
     let element = json_string(element_id);
     let payload = json_value(payload);
-    let island = json_string(ISLAND_URL);
+    let island = json_string(&airflow_ui_api::with_base(ISLAND_URL));
     format!(
         "(async () => {{\
            try {{\
@@ -116,7 +116,7 @@ pub fn unmount_script(element_id: &str) -> String {
 pub fn open_action_script(trigger_id: &str, payload: &IslandActionPayload) -> String {
     let trigger = json_string(trigger_id);
     let payload = json_value(payload);
-    let island = json_string(ISLAND_URL);
+    let island = json_string(&airflow_ui_api::with_base(ISLAND_URL));
     format!(
         "(async () => {{\
            try {{\

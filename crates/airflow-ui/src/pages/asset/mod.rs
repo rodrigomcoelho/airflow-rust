@@ -498,7 +498,7 @@ fn PopoverList(items: Vec<Dependency>, kind: DependencyKind) -> Element {
         .map(|item| {
             rsx! {
                 div { key: "{item.key()}", class: "asset-popover-row",
-                    a { href: item.href(), "{item.label()}" }
+                    a { href: airflow_ui_api::with_base(item.href()), "{item.label()}" }
                 }
             }
         })
@@ -629,7 +629,7 @@ fn AssetTabStrip(
                 a {
                     key: "{tab.path(&asset_id)}",
                     class: if current == tab { "asset-tab asset-tab--active" } else { "asset-tab" },
-                    href: tab.path(&asset_id),
+                    href: airflow_ui_api::with_base(tab.path(&asset_id)),
                     title: tab.label(&shell),
                     "aria-current": if current == tab { "page" },
                     span { class: "asset-tab__icon", aria_hidden: "true", {tab_icon(icon)} }
@@ -646,7 +646,7 @@ fn AssetTabStrip(
                     } else {
                         "asset-tab"
                     },
-                    href: format!("/assets/{asset_id}/plugin/{}", plugin.route),
+                    href: airflow_ui_api::with_base(format!("/assets/{asset_id}/plugin/{}", plugin.route)),
                     title: "{plugin.name}",
                     span { class: "asset-tab__icon", aria_hidden: "true",
                         if let Some(icon) = plugin_icon(&plugin, dark) {

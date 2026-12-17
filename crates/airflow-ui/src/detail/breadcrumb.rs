@@ -107,7 +107,7 @@ pub fn Breadcrumb(
                                     a {
                                         class: "detail-crumb__naming",
                                         class: if switcher.is_some() { "detail-crumb__naming--switcher" },
-                                        href,
+                                        href: airflow_ui_api::with_base(&href),
                                         CrumbStack {
                                             caption: crumb.caption.clone(),
                                             value: crumb.value.clone(),

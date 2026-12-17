@@ -76,5 +76,8 @@ fn navigate_back() {
 
 fn navigate_home() {
     #[cfg(target_arch = "wasm32")]
-    let _ = dioxus::document::eval("window.location.assign('/');");
+    let _ = dioxus::document::eval(&format!(
+        "window.location.assign('{}');",
+        airflow_ui_api::with_base("/")
+    ));
 }

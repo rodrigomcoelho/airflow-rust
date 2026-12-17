@@ -160,7 +160,7 @@ pub(crate) fn BackfillsTab(dag_id: String) -> Element {
                     rsx! {
                         a {
                             class: "airflow-button airflow-button--plain airflow-button--sm backfills-link",
-                            href: detail_href,
+                            href: airflow_ui_api::with_base(&detail_href),
                             style: Palette::Brand.css_vars(),
                             aria_label: shell
                                 .t_args(
@@ -571,7 +571,7 @@ fn run_cell(row: &BackfillDagRunResponse) -> Element {
         return muted_dash();
     };
     rsx! {
-        a { class: "backfills-run-link", href: format!("/dags/{}/runs/{run_id}", row.dag_id), "{run_id}" }
+        a { class: "backfills-run-link", href: airflow_ui_api::with_base(format!("/dags/{}/runs/{run_id}", row.dag_id)), "{run_id}" }
     }
 }
 

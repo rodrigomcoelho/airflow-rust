@@ -226,7 +226,7 @@ pub(crate) fn HitlReviewModal(
                     div { class: "hitl-review__actions",
                         a {
                             class: "airflow-button airflow-button--outline airflow-button--sm",
-                            href: "/required_actions?response_received=false",
+                            href: airflow_ui_api::with_base("/required_actions?response_received=false"),
                             "{view_all}"
                         }
                         div { class: "hitl-review__toggle",
@@ -457,7 +457,7 @@ fn ReviewDetail(
                     SummaryRow { label: shell.t("common", "dagRunId"), "{ti.dag_run_id}" }
                     SummaryRow { label: shell.t("common", "mapIndex"), "{mapped}" }
                     SummaryRow { label: shell.t("common", "taskId"),
-                        a { href: task_href, "{ti.task_id}" }
+                        a { href: airflow_ui_api::with_base(&task_href), "{ti.task_id}" }
                     }
                     SummaryRow { label: shell.t("common", "table.createdAt"),
                         p {

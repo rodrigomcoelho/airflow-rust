@@ -188,20 +188,20 @@ pub(crate) fn XComsPage() -> Element {
             DataTableRow::new(row_id, vec![
                 rsx! { "{entry.key}" },
                 rsx! {
-                    a { class: "xcoms-link xcoms-link--strong", href: dag_href, "{entry.dag_display_name}" }
+                    a { class: "xcoms-link xcoms-link--strong", href: airflow_ui_api::with_base(&dag_href), "{entry.dag_display_name}" }
                 },
                 rsx! {
-                    a { class: "xcoms-link xcoms-link--strong", href: run_href.clone(),
+                    a { class: "xcoms-link xcoms-link--strong", href: airflow_ui_api::with_base(&run_href),
                         TruncatedText { text: entry.run_id.clone() }
                     }
                 },
                 rsx! {
-                    a { class: "xcoms-link xcoms-link--strong", href: run_href,
+                    a { class: "xcoms-link xcoms-link--strong", href: airflow_ui_api::with_base(&run_href),
                         Time { datetime: entry.run_after.clone(), timezone: timezone.clone() }
                     }
                 },
                 rsx! {
-                    a { class: "xcoms-link xcoms-link--strong", href: task_href,
+                    a { class: "xcoms-link xcoms-link--strong", href: airflow_ui_api::with_base(&task_href),
                         TruncatedText { text: entry.task_display_name.clone() }
                     }
                 },

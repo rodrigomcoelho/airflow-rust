@@ -602,7 +602,7 @@ fn RunBar(
                 content: tooltip,
                 a {
                     class: "airflow-grid__bar-button",
-                    href: "{href}",
+                    href: airflow_ui_api::with_base(&href),
                     onclick: click,
                     div {
                         class: "airflow-grid__bar-fill",
@@ -820,7 +820,7 @@ fn TaskNameRow(
             onpointerenter: enter,
             a {
                 class: if is_group { "airflow-grid__row-link airflow-grid__row-link--group" } else { "airflow-grid__row-link" },
-                href: "{row_href}",
+                href: airflow_ui_api::with_base(&row_href),
                 "data-testid": "{task_id}",
                 "data-group-id": if is_group { Some(task_id.clone()) },
                 onclick: click,
@@ -1122,7 +1122,7 @@ fn TaskCell(
                         class: if stacked { "airflow-grid__badge-frame--stacked" },
                         a {
                             class: "airflow-grid__cell-link",
-                            href: "{href}",
+                            href: airflow_ui_api::with_base(&href),
                             id: grid_cell_id(&run_id, &task_id),
                             "data-testid": "grid-{run_id}-{task_id}",
                             onclick: click,

@@ -229,7 +229,7 @@ pub fn LoopHistoryChart(props: LoopHistoryChartProps) -> Element {
                         if let Some(href) = href {
                             rsx! {
                                 a {
-                                    href: "{href}",
+                                    href: airflow_ui_api::with_base(&href),
                                     onclick: move |event: Event<MouseData>| {
                                         if let Some(handler) = on_run_click {
                                             event.prevent_default();

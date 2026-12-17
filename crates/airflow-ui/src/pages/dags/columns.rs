@@ -117,7 +117,7 @@ pub(crate) fn row(
         rsx! {
             a {
                 class: "dags-link dags-name-cell",
-                href: "/dags/{dag.dag_id}",
+                href: airflow_ui_api::with_base(format!("/dags/{}", dag.dag_id)),
                 "{dag.dag_display_name}"
             }
         },
@@ -147,7 +147,7 @@ pub(crate) fn row(
             if let Some(run) = latest {
                 a {
                     class: "dags-link",
-                    href: "/dags/{run.dag_id}/runs/{run.run_id}",
+                    href: airflow_ui_api::with_base(format!("/dags/{}/runs/{}", run.dag_id, run.run_id)),
                     DagRunInfo {
                         run_after: run.run_after,
                         state: Some(run.state),
@@ -183,7 +183,7 @@ pub(crate) fn row(
     if multi_team {
         cells.push(rsx! {
             if let Some(team) = dag.team_name.clone() {
-                a { class: "dags-link", href: "/dags?teams={team}", "{team}" }
+                a { class: "dags-link", href: airflow_ui_api::with_base(format!("/dags?teams={team}")), "{team}" }
             }
         });
     }

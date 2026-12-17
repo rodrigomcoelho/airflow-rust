@@ -1215,7 +1215,7 @@ fn calendar_cell(
             } else {
                 format!("/dags/{dag_id}/runs?start_date_gte={start_date}&sort=start_date")
             };
-            rsx! { a { class: "calendar-cell__link", href: "{href}", {cell} } }
+            rsx! { a { class: "calendar-cell__link", href: airflow_ui_api::with_base(&href), {cell} } }
         }
         _ => cell,
     };

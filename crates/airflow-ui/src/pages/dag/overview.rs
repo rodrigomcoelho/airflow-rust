@@ -407,7 +407,7 @@ fn TrendButton(
     rsx! {
         // `TrendCountButton.tsx` is a bare `<a>` around the HStack; the test id lives on the div.
         a {
-            href,
+            href: airflow_ui_api::with_base(&href),
             div {
                 class: "airflow-trend-count {palette}",
                 "data-testid": "trend-count-button",
@@ -520,7 +520,7 @@ fn AssetEventCard(event: AssetEventRow, timezone: String) -> Element {
             div { class: "dag-asset-event__asset",
                 {database_icon()}
                 a {
-                    href: format!("/assets/{}", event.asset_id),
+                    href: airflow_ui_api::with_base(format!("/assets/{}", event.asset_id)),
                     title: format!(
                         "{}: {}\n{}: {}",
                         shell.t("dashboard", "group"),
@@ -537,7 +537,7 @@ fn AssetEventCard(event: AssetEventRow, timezone: String) -> Element {
                     "{source}"
                 } else {
                     a {
-                        href: format!(
+                        href: airflow_ui_api::with_base(format!(
                             "/dags/{}/runs/{}/tasks/{}{}",
                             event.source_dag_id.clone().unwrap_or_default(),
                             event.source_run_id.clone().unwrap_or_default(),
@@ -547,7 +547,7 @@ fn AssetEventCard(event: AssetEventRow, timezone: String) -> Element {
                             } else {
                                 String::new()
                             }
-                        ),
+                        )),
                         {event.source_dag_id.clone().unwrap_or_default()}
                     }
                 }
@@ -605,7 +605,7 @@ fn RunGroup(runs: Vec<crate::data::server_fns::AssetEventDagRun>, prefix: String
                 StateBadge {
                     state: run.state.as_deref().and_then(TaskState::from_api),
                 }
-                a { href: format!("/dags/{}/runs/{}", run.dag_id, run.run_id), "{run.dag_id}" }
+                a { href: airflow_ui_api::with_base(format!("/dags/{}/runs/{}", run.dag_id, run.run_id)), "{run.dag_id}" }
             }
         };
     }
@@ -623,7 +623,7 @@ fn RunGroup(runs: Vec<crate::data::server_fns::AssetEventDagRun>, prefix: String
             for run in runs {
                 div {
                     StateBadge { state: run.state.as_deref().and_then(TaskState::from_api) }
-                    a { href: format!("/dags/{}/runs/{}", run.dag_id, run.run_id), "{run.dag_id}" }
+                    a { href: airflow_ui_api::with_base(format!("/dags/{}/runs/{}", run.dag_id, run.run_id)), "{run.dag_id}" }
                 }
             }
         }
