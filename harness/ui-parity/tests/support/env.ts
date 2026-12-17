@@ -21,6 +21,9 @@ export const CREDENTIALS = {
   password: process.env.UI_PARITY_PASSWORD ?? "airflow",
 };
 
+/** `run.sh teams`: SimpleAuthManager and two teams instead of FAB. */
+export const TEAMS = process.env.UI_PARITY_TEAMS === "1";
+
 export const FIXTURE_NOW = process.env.UI_PARITY_NOW ?? "2026-01-15T12:00:00.000Z";
 
 export const UI_TARGETS = ["react", "rust"] as const;

@@ -188,9 +188,10 @@ export async function capture(
   target: UiTarget,
   route: RouteSpec,
   variant: RouteVariant,
+  username?: string,
 ): Promise<Capture> {
   const baseURL = uiUrl(target);
-  const storageState = await loginState(browser, baseURL);
+  const storageState = await loginState(browser, baseURL, username);
   const context = await browser.newContext({
     baseURL,
     storageState,
