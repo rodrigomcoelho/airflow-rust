@@ -14,16 +14,15 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, use_mutation};
 use crate::data::operations::VARIABLE_LIST;
 use crate::data::server_fns::{self, VariableBulkAction, VariableBulkBody, VariableBulkResponse};
-use crate::shell::use_shell;
+use crate::shell::{use_shell, use_toaster};
 
 use super::icons::fi_trash;
-use super::toast::use_toaster_or_default;
 
 /// The per-row delete action and its confirmation.
 #[component]
 pub(crate) fn DeleteVariableButton(delete_key: String, disabled: bool) -> Element {
     let shell = use_shell();
-    let toaster = use_toaster_or_default();
+    let toaster = use_toaster();
     let label = shell.t("admin", "variables.delete.title");
     let mut open = use_signal(|| false);
     let mut open_signal = open;
@@ -64,11 +63,13 @@ pub(crate) fn DeleteVariableButton(delete_key: String, disabled: bool) -> Elemen
                 open_signal.set(false);
             })),
             on_error: Some(EventHandler::new(move |error: QueryError| {
-                toaster.push(
-                    ToastKind::Error,
-                    delete_error.clone(),
-                    error.message.clone(),
-                );
+                if error.status != Some(403) {
+                    toaster.push(
+                        ToastKind::Error,
+                        delete_error.clone(),
+                        error.message.clone(),
+                    );
+                }
             })),
         },
     );
@@ -140,7 +141,7 @@ pub(crate) fn BulkDeleteVariablesButton(
     clear_selections: EventHandler<()>,
 ) -> Element {
     let shell = use_shell();
-    let toaster = use_toaster_or_default();
+    let toaster = use_toaster();
     let mut open = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let label = shell.t("admin", "deleteActions.button");

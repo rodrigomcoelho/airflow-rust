@@ -19,7 +19,7 @@ use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::state::TaskState;
 use airflow_ui_kit::{
     Button, ButtonSize, ButtonVariant, ConfirmationModal, Dialog, Palette, StateBadge, Time,
-    ToastKind, Toaster, format_number,
+    ToastKind, format_number,
 };
 use airflow_ui_widgets::markdown::{MARKDOWN_CSS, Markdown};
 
@@ -27,9 +27,8 @@ use crate::data::detail::{self, DagDetails, DagRunSummary};
 use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, MutationState, use_mutation};
 use crate::data::operations::{DAG_LIST, DAG_RECENT_TASK_STATE_COUNTS, DAG_RUN_STATE_COUNTS};
-use crate::pages::dags::actions::use_context_or_default;
 use crate::pages::dags::fns;
-use crate::shell::use_shell;
+use crate::shell::{use_shell, use_toaster};
 
 const MAX_ITEMS: usize = 3;
 
@@ -269,7 +268,7 @@ fn HeaderActions(
     file_token: Option<String>,
 ) -> Element {
     let shell = use_shell();
-    let toaster = use_context_or_default();
+    let toaster = use_toaster();
     let mut delete_open = use_signal(|| false);
 
     let favorite = use_mutation(
@@ -289,9 +288,6 @@ fn HeaderActions(
         },
         MutationOptions {
             invalidate: HEADER_INVALIDATE.to_vec(),
-            on_error: Some(EventHandler::new(move |error: QueryError| {
-                toaster.push(ToastKind::Error, shell.t("common", "error.title"), error.message);
-            })),
             ..MutationOptions::default()
         },
     );
@@ -318,7 +314,13 @@ fn HeaderActions(
                 );
             })),
             on_error: Some(EventHandler::new(move |error: QueryError| {
-                toaster.push(ToastKind::Error, shell.t("common", "error.title"), error.message);
+                if error.status != Some(403) {
+                    toaster.push(
+                        ToastKind::Error,
+                        shell.t("dag", "parse.toaster.error.title"),
+                        error.message,
+                    );
+                }
             })),
         },
     );
@@ -337,9 +339,36 @@ fn HeaderActions(
         },
         MutationOptions {
             invalidate: HEADER_INVALIDATE.to_vec(),
-            on_success: Some(EventHandler::new(move |_| go_to_dags())),
+            on_success: Some(EventHandler::new(move |_| {
+                let resource = shell.t("common", "dag_one");
+                toaster.push(
+                    ToastKind::Success,
+                    shell.t_args(
+                        "common",
+                        "toaster.delete.success.title",
+                        &TranslateArgs::new().var("resourceName", &resource),
+                    ),
+                    shell.t_args(
+                        "common",
+                        "toaster.delete.success.description",
+                        &TranslateArgs::new().var("resourceName", &resource),
+                    ),
+                );
+                go_to_dags();
+            })),
             on_error: Some(EventHandler::new(move |error: QueryError| {
-                toaster.push(ToastKind::Error, shell.t("common", "error.title"), error.message);
+                if error.status != Some(403) {
+                    let resource = shell.t("common", "dag_one");
+                    toaster.push(
+                        ToastKind::Error,
+                        shell.t_args(
+                            "common",
+                            "toaster.delete.error",
+                            &TranslateArgs::new().var("resourceName", &resource),
+                        ),
+                        error.message,
+                    );
+                }
             })),
         },
     );
@@ -358,8 +387,6 @@ fn HeaderActions(
     let favorite_pending = matches!(favorite.state(), MutationState::Pending);
     let parse_pending = matches!(parse.state(), MutationState::Pending);
     let delete_pending = matches!(delete.state(), MutationState::Pending);
-    let toasts = toaster.toasts();
-    let close_toast = move |id: u64| toaster.close(id);
 
     rsx! {
         Button {
@@ -404,9 +431,6 @@ fn HeaderActions(
             if delete_pending {
                 span { class: "dags-delete-pending", "{display_name}" }
             }
-        }
-        if !toasts.is_empty() {
-            Toaster { toasts, on_close: close_toast }
         }
     }
 }

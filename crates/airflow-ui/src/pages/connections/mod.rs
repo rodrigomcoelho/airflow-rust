@@ -24,9 +24,8 @@ use dioxus::document::Title;
 use dioxus::prelude::*;
 
 use form::{
-    AddConnectionButton, ConnectionsToasterProvider, DeleteConnectionButton,
-    DeleteConnectionsButton, DuplicateConnectionButton, EditConnectionButton, MetaErrorToast,
-    TestConnectionButton,
+    AddConnectionButton, DeleteConnectionButton, DeleteConnectionsButton,
+    DuplicateConnectionButton, EditConnectionButton, MetaErrorToast, TestConnectionButton,
 };
 use query::{ConnectionsUrlState, current_query, page_url, push_url, replace_url};
 
@@ -51,8 +50,7 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
 
 const CONNECTIONS_CSS: &str = include_str!("connections.css");
 
-/// The page. The content is wrapped in the page's toast queue because the shell does not own a
-/// global toaster yet (FND-05 leaves the queue to the consumer).
+/// The page.
 #[component]
 pub(crate) fn ConnectionsPage() -> Element {
     let shell = use_shell();
@@ -253,9 +251,8 @@ pub(crate) fn ConnectionsPage() -> Element {
         // `display: contents` scopes the page recipes without adding a box between the shell's
         // main column and the DataTable.
         div { class: "connections-page", style: "display:contents",
-            ConnectionsToasterProvider {
-                MetaErrorToast { error: meta_error, title: meta_error_title }
-                DataTable {
+            MetaErrorToast { error: meta_error, title: meta_error_title }
+            DataTable {
                     columns,
                     rows,
                     error_message: error.map(|error| rsx! { ErrorAlert { error } }),
@@ -304,7 +301,6 @@ pub(crate) fn ConnectionsPage() -> Element {
                         on_close: move |_| selected.set(Vec::new()),
                     }
                 }
-            }
         }
     }
 }

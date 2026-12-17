@@ -1142,7 +1142,6 @@ fn TaskInstancePage(
     rsx! {
         Title { "{title}" }
         style { dangerous_inner_html: "{TASK_INSTANCE_CSS}\n{ASSET_CSS}\n{REQUIRED_ACTIONS_CSS}" }
-        super::runs::PageToasterProvider {
             div { class: "ti-page", style: "display:contents",
             DetailsLayout {
                 dag_id: dag_id.clone(),
@@ -1162,7 +1161,6 @@ fn TaskInstancePage(
                 plugin_context,
                 header,
                 {content}
-            }
             }
         }
     }

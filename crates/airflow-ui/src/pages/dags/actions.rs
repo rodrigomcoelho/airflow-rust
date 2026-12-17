@@ -8,7 +8,7 @@
 use airflow_ui_api::dto::dags::UiDag;
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::{
-    ApiError, ConfirmationModal, Dialog, ErrorAlert, Palette, StateBadge, Toast, ToastKind, Toaster,
+    ApiError, ConfirmationModal, Dialog, ErrorAlert, Palette, StateBadge, ToastKind,
 };
 use chrono::{NaiveDateTime, Utc};
 use dioxus::prelude::*;
@@ -17,7 +17,7 @@ use crate::data::detail::DAG_DETAILS;
 use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, MutationState, use_mutation};
 use crate::data::operations::{DAG_LIST, DAG_RECENT_TASK_STATE_COUNTS, DAG_RUN_STATE_COUNTS};
-use crate::shell::use_shell;
+use crate::shell::{use_shell, use_toaster};
 
 use super::fns;
 
@@ -27,71 +27,6 @@ const INVALIDATE: [&str; 4] = [
     DAG_RECENT_TASK_STATE_COUNTS,
     DAG_DETAILS,
 ];
-
-/// The page's toast queue. The shell does not own one yet (FND-05 leaves it to the page).
-#[derive(Clone, Copy)]
-pub(crate) struct DagsToaster {
-    toasts: Signal<Vec<Toast>>,
-    next_id: Signal<u64>,
-}
-
-impl DagsToaster {
-    pub(crate) fn new() -> Self {
-        Self {
-            toasts: Signal::new(Vec::new()),
-            next_id: Signal::new(1),
-        }
-    }
-
-    pub(crate) fn push(&self, kind: ToastKind, title: String, description: String) {
-        let id = *self.next_id.peek();
-        let mut next_id = self.next_id;
-        next_id.set(id + 1);
-        let mut toasts = self.toasts;
-        toasts
-            .write()
-            .push(Toast::new(id, kind, title).description(description));
-        spawn(async move {
-            dismiss_after().await;
-            toasts.write().retain(|toast| toast.id != id);
-        });
-    }
-
-    pub(crate) fn toasts(&self) -> Vec<Toast> {
-        self.toasts.read().clone()
-    }
-
-    pub(crate) fn close(&self, id: u64) {
-        let mut toasts = self.toasts;
-        toasts.write().retain(|toast| toast.id != id);
-    }
-}
-
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
-async fn dismiss_after() {
-    gloo_timers::future::TimeoutFuture::new(5_000).await;
-}
-
-#[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-async fn dismiss_after() {
-    std::future::pending::<()>().await;
-}
-
-/// Provides the page toast queue and renders the viewport.
-pub(crate) fn use_context_or_default() -> DagsToaster {
-    try_consume_context().unwrap_or_else(|| use_context_provider(DagsToaster::new))
-}
-
-#[component]
-pub(crate) fn DagsToasterProvider(children: Element) -> Element {
-    let toaster = use_context_provider(DagsToaster::new);
-    let toasts = toaster.toasts();
-    let close = move |id: u64| toaster.close(id);
-    rsx! {
-        {children}
-        Toaster { toasts, on_close: close }
-    }
-}
 
 /// `DagCardActions.tsx`: review, pause, trigger, favorite, delete and plugin actions.
 #[component]
@@ -222,7 +157,7 @@ pub(crate) fn PauseToggle(
     #[props(default)] on_pending_change: Option<EventHandler<bool>>,
 ) -> Element {
     let shell = use_shell();
-    let toaster = use_context_or_default();
+    let toaster = use_toaster();
     let mut confirm_open = use_signal(|| false);
     let choice_open = use_signal(|| false);
     let mut pending_state = use_signal(|| "paused".to_string());
@@ -247,16 +182,13 @@ pub(crate) fn PauseToggle(
         MutationOptions {
             invalidate: INVALIDATE.to_vec(),
             on_error: Some(EventHandler::new(move |error: QueryError| {
-                let error = ApiError {
-                    status: error.status.unwrap_or(0),
-                    message: error.message.clone(),
-                    detail: None,
-                };
-                toaster.push(
-                    ToastKind::Error,
-                    shell.t("common", "error.title"),
-                    error.message,
-                );
+                if error.status != Some(403) {
+                    toaster.push(
+                        ToastKind::Error,
+                        shell.t("common", "error.title"),
+                        error.message,
+                    );
+                }
             })),
             ..MutationOptions::default()
         },
@@ -371,7 +303,6 @@ pub(crate) fn PauseToggle(
 #[component]
 pub(crate) fn FavoriteButton(dag_id: String, is_favorite: bool) -> Element {
     let shell = use_shell();
-    let toaster = use_context_or_default();
     let id = dag_id.clone();
     let toggle = use_mutation(
         move |favorite: bool| {
@@ -390,13 +321,6 @@ pub(crate) fn FavoriteButton(dag_id: String, is_favorite: bool) -> Element {
         },
         MutationOptions {
             invalidate: INVALIDATE.to_vec(),
-            on_error: Some(EventHandler::new(move |error: QueryError| {
-                toaster.push(
-                    ToastKind::Error,
-                    shell.t("common", "error.title"),
-                    error.message,
-                );
-            })),
             ..MutationOptions::default()
         },
     );
@@ -426,7 +350,7 @@ pub(crate) fn FavoriteButton(dag_id: String, is_favorite: bool) -> Element {
 #[component]
 pub(crate) fn DeleteButton(dag_id: String, display_name: String) -> Element {
     let shell = use_shell();
-    let toaster = use_context_or_default();
+    let toaster = use_toaster();
     let mut open = use_signal(|| false);
     let id = dag_id.clone();
     let name = display_name.clone();
@@ -458,11 +382,18 @@ pub(crate) fn DeleteButton(dag_id: String, display_name: String) -> Element {
                 );
             })),
             on_error: Some(EventHandler::new(move |error: QueryError| {
-                toaster.push(
-                    ToastKind::Error,
-                    shell.t("common", "error.title"),
-                    error.message,
-                );
+                if error.status != Some(403) {
+                    let resource = shell.t("common", "dag_one");
+                    toaster.push(
+                        ToastKind::Error,
+                        shell.t_args(
+                            "common",
+                            "toaster.delete.error",
+                            &TranslateArgs::new().var("resourceName", &resource),
+                        ),
+                        error.message,
+                    );
+                }
             })),
         },
     );
@@ -494,7 +425,7 @@ pub(crate) fn DeleteButton(dag_id: String, display_name: String) -> Element {
 #[component]
 pub(crate) fn TriggerButton(dag_id: String, display_name: String, disabled: bool) -> Element {
     let shell = use_shell();
-    let toaster = use_context_or_default();
+    let toaster = use_toaster();
     let mut open = use_signal(|| false);
     let id = dag_id.clone();
     let trigger = use_mutation(
@@ -520,11 +451,13 @@ pub(crate) fn TriggerButton(dag_id: String, display_name: String, disabled: bool
                 }
             })),
             on_error: Some(EventHandler::new(move |error: QueryError| {
-                toaster.push(
-                    ToastKind::Error,
-                    shell.t("components", "triggerDag.toaster.error.title"),
-                    error.message,
-                );
+                if error.status != Some(403) {
+                    toaster.push(
+                        ToastKind::Error,
+                        shell.t("components", "triggerDag.toaster.error.title"),
+                        error.message,
+                    );
+                }
             })),
         },
     );

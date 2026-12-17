@@ -21,7 +21,7 @@ use dioxus::document::Title;
 use dioxus::prelude::*;
 
 pub(crate) use card::PoolBarCard;
-use form::{AddPoolButton, PoolsToasterProvider};
+use form::AddPoolButton;
 use query::{PoolsUrlState, current_query, page_url, push_url, replace_url};
 
 use crate::Route;
@@ -43,8 +43,7 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
 
 const POOLS_CSS: &str = include_str!("pools.css");
 
-/// The page. The content is wrapped in the page's toast queue because the shell does not own a
-/// global toaster yet (FND-05 leaves the queue to the consumer).
+/// The page.
 #[component]
 pub(crate) fn PoolsPage() -> Element {
     let shell = use_shell();
@@ -194,7 +193,6 @@ pub(crate) fn PoolsPage() -> Element {
         // `display: contents` scopes the page recipes without adding a box between the shell's
         // main column and the DataTable.
         div { class: "pools-page", style: "display:contents",
-        PoolsToasterProvider {
             if let Some(error) = error {
                 airflow_ui_kit::ErrorAlert { error }
             }
@@ -260,7 +258,6 @@ pub(crate) fn PoolsPage() -> Element {
                 },
                 primary_actions: rsx! { AddPoolButton {} },
             }
-        }
         }
     }
 }

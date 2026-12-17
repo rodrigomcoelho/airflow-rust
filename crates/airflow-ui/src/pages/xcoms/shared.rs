@@ -16,9 +16,8 @@ use serde_json::Value;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query, use_query_client};
 use crate::data::server_fns::task_instance as server;
-use crate::pages::runs::PageToaster;
 use crate::pages::runs::json_preview;
-use crate::shell::use_shell;
+use crate::shell::{use_shell, use_toaster};
 
 /// The per-entry value read (`XComEntry.tsx`): text or a compact/pretty JSON block, plus a copy
 /// control; a refused read becomes the reference's status marker.
@@ -205,6 +204,7 @@ pub(crate) fn XComModal(
 ) -> Element {
     let shell = use_shell();
     let client = use_query_client();
+    let toaster = use_toaster();
     let is_edit = editor.is_edit;
     let mut key = use_signal(|| editor.key.clone());
     let mut raw_value = use_signal(String::new);
@@ -319,9 +319,13 @@ pub(crate) fn XComModal(
                         client.invalidate(server::TASK_INSTANCE_XCOM);
                         client.invalidate(server::TASK_INSTANCE_XCOM_ENTRY);
                         on_close.call(());
-                        push_toast(ToastKind::Success, success_title, success_description);
+                        toaster.push(ToastKind::Success, success_title, success_description);
                     }
-                    Err(_) => push_toast(ToastKind::Error, error_title, error_description),
+                    Err(error) => {
+                        let error = QueryError::from_server_fn(error);
+                        client.observe_mutation_failure(&error);
+                        toaster.push(ToastKind::Error, error_title, error_description);
+                    }
                 }
             });
         }
@@ -383,6 +387,7 @@ pub(crate) fn DeleteXComButton(
 ) -> Element {
     let shell = use_shell();
     let client = use_query_client();
+    let toaster = use_toaster();
     let label = shell.t("browse", "xcom.delete.title");
     let warning = shell.t("browse", "xcom.delete.warning");
     let success_title = shell.t("browse", "xcom.delete.successTitle");
@@ -407,9 +412,13 @@ pub(crate) fn DeleteXComButton(
                 Ok(()) => {
                     client.invalidate(server::TASK_INSTANCE_XCOM);
                     on_close.call(());
-                    push_toast(ToastKind::Success, success_title, success_description);
+                    toaster.push(ToastKind::Success, success_title, success_description);
                 }
-                Err(_) => push_toast(ToastKind::Error, error_title, error_description),
+                Err(error) => {
+                    let error = QueryError::from_server_fn(error);
+                    client.observe_mutation_failure(&error);
+                    toaster.push(ToastKind::Error, error_title, error_description);
+                }
             }
         });
     };
@@ -428,11 +437,6 @@ pub(crate) fn DeleteXComButton(
             p { "{warning}" }
         }
     }
-}
-
-pub(crate) fn push_toast(kind: ToastKind, title: String, description: String) {
-    let toaster = try_consume_context::<PageToaster>().unwrap_or_else(PageToaster::new);
-    toaster.push(kind, title, description);
 }
 
 pub(crate) fn plus_icon() -> Element {

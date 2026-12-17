@@ -13,8 +13,7 @@ use airflow_ui_kit::forms::{
     ConnectionTypes, FormLabels, FormState, ParamsSpec, StandardFieldChange, StandardFieldSpec,
 };
 use airflow_ui_kit::{
-    ApiError, Button, ButtonSize, ButtonVariant, Dialog, ErrorAlert, Palette, Toast, ToastKind,
-    Toaster,
+    ApiError, Button, ButtonSize, ButtonVariant, Dialog, ErrorAlert, Palette, ToastKind,
 };
 use dioxus::prelude::*;
 use serde_json::Value;
@@ -23,84 +22,18 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, use_mutation};
 use crate::data::operations::CONNECTION_LIST;
 use crate::data::server_fns::{self, BulkDeleteBody, ConnectionBody, ConnectionUpdateBody};
-use crate::shell::use_shell;
+use crate::shell::{use_shell, use_toaster};
 
 /// The placeholder the API returns instead of a stored secret (`datamodels/connections.py:26`).
 const REDACTED: &str = "***";
 
-/// The page's toast queue, copied from the Pools page until the shell owns one (FND-05).
-#[derive(Clone, Copy)]
-pub(crate) struct ConnectionsToaster {
-    toasts: Signal<Vec<Toast>>,
-    next_id: Signal<u64>,
-}
-
-impl ConnectionsToaster {
-    pub(crate) fn new() -> Self {
-        Self {
-            toasts: Signal::new(Vec::new()),
-            next_id: Signal::new(1),
-        }
-    }
-
-    pub(crate) fn push(&self, kind: ToastKind, title: String, description: String) {
-        let id = *self.next_id.peek();
-        let mut next_id = self.next_id;
-        next_id.set(id + 1);
-        let mut toasts = self.toasts;
-        toasts
-            .write()
-            .push(Toast::new(id, kind, title).description(description));
-        spawn(async move {
-            dismiss_after().await;
-            toasts.write().retain(|toast| toast.id != id);
-        });
-    }
-
-    fn toasts(&self) -> Vec<Toast> {
-        self.toasts.read().clone()
-    }
-
-    fn close(&self, id: u64) {
-        let mut toasts = self.toasts;
-        toasts.write().retain(|toast| toast.id != id);
-    }
-}
-
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
-async fn dismiss_after() {
-    gloo_timers::future::TimeoutFuture::new(5_000).await;
-}
-
-#[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-async fn dismiss_after() {
-    std::future::pending::<()>().await;
-}
-
-/// Provides the page toast queue and renders the viewport.
-#[component]
-pub(crate) fn ConnectionsToasterProvider(children: Element) -> Element {
-    let toaster = use_context_provider(ConnectionsToaster::new);
-    let toasts = toaster.toasts();
-    let close = move |id: u64| toaster.close(id);
-    rsx! {
-        {children}
-        Toaster { toasts, on_close: close }
-    }
-}
-
-fn toaster() -> ConnectionsToaster {
-    try_consume_context::<ConnectionsToaster>().unwrap_or_else(ConnectionsToaster::new)
-}
-
-/// `useConnectionTypeMeta`'s error toast; it runs inside the provider because toasts need its
-/// context, and only once per page mount.
+/// `useConnectionTypeMeta`'s error toast, once per page mount.
 #[component]
 pub(crate) fn MetaErrorToast(
     #[props(default)] error: Option<QueryError>,
     title: String,
 ) -> Element {
-    let toaster = toaster();
+    let toaster = use_toaster();
     let mut reported = use_signal(|| false);
     use_effect(move || {
         if let Some(error) = error.clone()
@@ -396,7 +329,7 @@ fn strip_redacted_value(value: &Value) -> Value {
 #[component]
 pub(crate) fn DeleteConnectionButton(connection_id: String, disabled: bool) -> Element {
     let shell = use_shell();
-    let toaster = toaster();
+    let toaster = use_toaster();
     let mut open = use_signal(|| false);
     let mut open_for_success = open;
     let label = shell.t("admin", "connections.delete.title");
@@ -437,11 +370,13 @@ pub(crate) fn DeleteConnectionButton(connection_id: String, disabled: bool) -> E
                 open_for_success.set(false);
             })),
             on_error: Some(EventHandler::new(move |error: QueryError| {
-                toaster.push(
-                    ToastKind::Error,
-                    delete_error.clone(),
-                    error.message.clone(),
-                );
+                if error.status != Some(403) {
+                    toaster.push(
+                        ToastKind::Error,
+                        delete_error.clone(),
+                        error.message.clone(),
+                    );
+                }
             })),
         },
     );
@@ -515,7 +450,7 @@ pub(crate) fn DeleteConnectionsButton(
         return rsx! {};
     }
     let shell = use_shell();
-    let toaster = toaster();
+    let toaster = use_toaster();
     let mut open = use_signal(|| false);
     let mut open_for_success = open;
     let mut error = use_signal(|| None::<QueryError>);
@@ -648,7 +583,7 @@ pub(crate) fn TestConnectionButton(
     test_connection: String,
 ) -> Element {
     let shell = use_shell();
-    let toaster = toaster();
+    let toaster = use_toaster();
     let option = match test_connection.as_str() {
         "Enabled" => "enabled",
         "Hidden" => "hidden",
@@ -683,11 +618,13 @@ pub(crate) fn TestConnectionButton(
             })),
             on_error: Some(EventHandler::new(move |error: QueryError| {
                 icon.set(2);
-                toaster.push(
-                    ToastKind::Error,
-                    error_title_for_error.clone(),
-                    error.message.clone(),
-                );
+                if error.status != Some(403) {
+                    toaster.push(
+                        ToastKind::Error,
+                        error_title_for_error.clone(),
+                        error.message.clone(),
+                    );
+                }
             })),
         },
     );
@@ -730,7 +667,7 @@ fn ConnectionForm(
     on_done: EventHandler<()>,
 ) -> Element {
     let shell = use_shell();
-    let toaster = toaster();
+    let toaster = use_toaster();
     let labels = form_labels(&shell);
     let initial_extra = parse_extra(&initial.extra);
     let initial_extra_value = initial_extra.clone().unwrap_or(Value::Null);

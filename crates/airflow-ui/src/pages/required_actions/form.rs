@@ -4,23 +4,24 @@
 //! `getHITLFormData` / `getPreloadHITLFormData` helpers of `utils/hitl.ts`. The controls are the
 //! kit's `FlexibleForm` over the same AIP-68 schema the connections form uses (FND-17).
 //!
-//! The reference raises toasts for success and a refusal; the drawer shows the refusal inline
-//! until the shell owns a toast queue (FND-05).
+//! Success and refusal go through the shell toaster, like `useUpdateHITLDetail`; 403 refusals
+//! stay with the shell's generic forbidden toast.
 
 use airflow_ui_api::QueryParams;
+use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_api::dto::hitl::{HitlDetail, HitlResponse, HitlResponseRequest};
 use airflow_ui_kit::forms::{
     FieldInput, FlexibleForm, FormLabels, FormState, ParamSchema, ParamSpec, ParamsSpec, SchemaType,
 };
-use airflow_ui_kit::{Button, ButtonVariant, ErrorAlert, Palette, Time};
+use airflow_ui_kit::{Button, ButtonVariant, Palette, Time, ToastKind};
 use dioxus::prelude::*;
 use serde_json::Value;
 
-use crate::data::error::{QueryError, QueryErrorKind};
-use crate::data::hooks::{MutationOptions, use_mutation};
+use crate::data::error::QueryError;
+use crate::data::hooks::{MutationOptions, use_mutation, use_query_client};
 use crate::data::operations::HITL_DETAIL_LIST;
 use crate::data::server_fns;
-use crate::shell::{ShellContext, use_shell};
+use crate::shell::{ShellContext, use_shell, use_toaster};
 
 const PRELOAD_KEY: &str = "_options";
 
@@ -231,6 +232,8 @@ pub(crate) fn RequiredActionResponseForm(
     on_responded: EventHandler<()>,
 ) -> Element {
     let shell = use_shell();
+    let toaster = use_toaster();
+    let client = use_query_client();
     let labels = form_labels(&shell);
     let params = params_spec(|namespace, key| shell.t(namespace, key), &detail, &preloaded);
     let mut form = use_signal(|| FormState::from_params_with_labels(&params, labels.clone()));
@@ -241,6 +244,12 @@ pub(crate) fn RequiredActionResponseForm(
 
     let ti = detail.task_instance.clone();
     let created_at = detail.created_at.clone();
+    let success_title = shell.t_args(
+        "hitl",
+        "response.success",
+        &TranslateArgs::new().var("taskId", ti.task_id.as_str()),
+    );
+    let error_title = shell.t("hitl", "response.error");
     let respond = use_mutation(
         move |request: HitlResponseRequest| async move {
             server_fns::respond_required_action(request)
@@ -248,11 +257,21 @@ pub(crate) fn RequiredActionResponseForm(
                 .map_err(QueryError::from_server_fn)
         },
         MutationOptions {
-            invalidate: vec![HITL_DETAIL_LIST],
+            invalidate: vec![
+                HITL_DETAIL_LIST,
+                server_fns::task_instance::TASK_INSTANCE_HITL_TRY,
+            ],
             on_success: Some(EventHandler::new(move |_: HitlResponse| {
+                toaster.push(ToastKind::Success, success_title.clone(), "");
                 on_responded.call(());
             })),
-            on_error: None,
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                if error.status != Some(403) {
+                    toaster.push(ToastKind::Error, error_title.clone(), error.message);
+                }
+                client.invalidate(HITL_DETAIL_LIST);
+                client.invalidate(server_fns::task_instance::TASK_INSTANCE_HITL_TRY);
+            })),
         },
     );
     let submit = Callback::new(move |option: Option<String>| {
@@ -275,14 +294,6 @@ pub(crate) fn RequiredActionResponseForm(
 
     let submitting = respond.is_pending();
     let valid = form().is_valid();
-    let error = respond
-        .error()
-        .filter(|error| error.kind != QueryErrorKind::Forbidden)
-        .map(|error| airflow_ui_kit::ApiError {
-            status: error.status.unwrap_or(0),
-            message: error.message,
-            detail: None,
-        });
     let timezone = shell.timezone();
     let received = detail.response_received;
     let name = detail
@@ -354,9 +365,6 @@ pub(crate) fn RequiredActionResponseForm(
                         "{respond_label}"
                     }
                 }
-            }
-            if let Some(error) = error {
-                ErrorAlert { error }
             }
         }
     }

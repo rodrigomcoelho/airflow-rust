@@ -158,7 +158,6 @@ pub(crate) fn MappedTaskInstancesPage(
     rsx! {
         Title { "{title}" }
         style { dangerous_inner_html: "{TASK_INSTANCE_CSS}" }
-        super::super::runs::PageToasterProvider {
             div { class: "ti-page", style: "display:contents",
                 DetailsLayout {
                     dag_id: dag_id.clone(),
@@ -187,7 +186,6 @@ pub(crate) fn MappedTaskInstancesPage(
                     }
                 }
             }
-        }
     }
 }
 

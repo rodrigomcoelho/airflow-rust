@@ -12,11 +12,11 @@ use airflow_ui_kit::{Button, ButtonVariant, ConfirmationModal, Dialog, Palette, 
 use dioxus::prelude::*;
 use serde_json::Value;
 
+use crate::data::error::QueryError;
 use crate::data::hooks::use_query_client;
 use crate::data::server_fns::asset as asset_api;
 use crate::data::server_fns::asset::AssetStateStoreBody;
-use crate::pages::assets::push_toast;
-use crate::shell::use_shell;
+use crate::shell::{use_shell, use_toaster};
 
 /// Parses the value field; the reference requires a non-empty JSON document.
 pub(crate) fn parse_value(raw: &str) -> Option<Value> {
@@ -39,6 +39,7 @@ pub(crate) fn AssetStateStoreModal(
 ) -> Element {
     let shell = use_shell();
     let client = use_query_client();
+    let toaster = use_toaster();
     let mut key = use_signal(|| store_key.clone().unwrap_or_default());
     let mut value = use_signal(|| {
         initial_value
@@ -97,9 +98,15 @@ pub(crate) fn AssetStateStoreModal(
                     Ok(()) => {
                         client.invalidate(asset_api::ASSET_STATE_STORE);
                         on_close.call(());
-                        push_toast(ToastKind::Success, success_title, success_description);
+                        toaster.push(ToastKind::Success, success_title, success_description);
                     }
-                    Err(error) => push_toast(ToastKind::Error, error_title, error.to_string()),
+                    Err(error) => {
+                        let error = QueryError::from_server_fn(error);
+                        client.observe_mutation_failure(&error);
+                        if error.status != Some(403) {
+                            toaster.push(ToastKind::Error, error_title, error.message);
+                        }
+                    }
                 }
             });
         }
@@ -212,6 +219,7 @@ pub(crate) fn DeleteAssetStateStoreButton(
 ) -> Element {
     let shell = use_shell();
     let client = use_query_client();
+    let toaster = use_toaster();
     let mut open = use_signal(|| false);
     let label = shell.t("assets", "assetStateStore.delete");
     let resource_name = shell.t("assets", "assetStateStore.title");
@@ -244,9 +252,15 @@ pub(crate) fn DeleteAssetStateStoreButton(
                 Ok(()) => {
                     client.invalidate(asset_api::ASSET_STATE_STORE);
                     on_deleted.call(());
-                    push_toast(ToastKind::Success, success_title, success_description);
+                    toaster.push(ToastKind::Success, success_title, success_description);
                 }
-                Err(error) => push_toast(ToastKind::Error, error_title, error.to_string()),
+                Err(error) => {
+                    let error = QueryError::from_server_fn(error);
+                    client.observe_mutation_failure(&error);
+                    if error.status != Some(403) {
+                        toaster.push(ToastKind::Error, error_title, error.message);
+                    }
+                }
             }
         });
     };
@@ -277,6 +291,7 @@ pub(crate) fn DeleteAssetStateStoreButton(
 pub(crate) fn ClearAllAssetStateStoreButton(asset_id: String, on_cleared: EventHandler<()>) -> Element {
     let shell = use_shell();
     let client = use_query_client();
+    let toaster = use_toaster();
     let mut open = use_signal(|| false);
     let label = shell.t("assets", "assetStateStore.clearAll.title");
     let resource_name = shell.t("assets", "assetStateStore.clearAll.resource");
@@ -307,9 +322,15 @@ pub(crate) fn ClearAllAssetStateStoreButton(asset_id: String, on_cleared: EventH
                 Ok(()) => {
                     client.invalidate(asset_api::ASSET_STATE_STORE);
                     on_cleared.call(());
-                    push_toast(ToastKind::Success, success_title, success_description);
+                    toaster.push(ToastKind::Success, success_title, success_description);
                 }
-                Err(error) => push_toast(ToastKind::Error, error_title, error.to_string()),
+                Err(error) => {
+                    let error = QueryError::from_server_fn(error);
+                    client.observe_mutation_failure(&error);
+                    if error.status != Some(403) {
+                        toaster.push(ToastKind::Error, error_title, error.message);
+                    }
+                }
             }
         });
     };

@@ -39,7 +39,6 @@ use crate::pages::browse::{
     BrowseFilterBar, api_query, current_query, debounce, list_url_state, push_url, replace_url,
     write_table,
 };
-use crate::pages::runs::PageToasterProvider;
 use crate::shell::{table_labels, use_shell};
 
 use shared::{
@@ -267,7 +266,6 @@ pub(crate) fn XComsPage() -> Element {
     rsx! {
         Title { "{title}" }
         style { dangerous_inner_html: XCOMS_CSS }
-        PageToasterProvider {
             div { class: "xcoms-page",
             DataTable {
                 columns: columns(|namespace, key| shell.t(namespace, key)),
@@ -339,7 +337,6 @@ pub(crate) fn XComsPage() -> Element {
                 }
             }
             }
-        }
     }
 }
 

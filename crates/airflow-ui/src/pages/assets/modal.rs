@@ -11,7 +11,7 @@
 
 use airflow_ui_api::dto::assets::{AssetEventResponse, AssetResponse, CreateAssetEventBody};
 use airflow_ui_i18n::TranslateArgs;
-use airflow_ui_kit::{ApiError, Button, Dialog, ErrorAlert, Toast, ToastKind, Toaster};
+use airflow_ui_kit::{ApiError, Button, Dialog, ErrorAlert, ToastKind};
 use dioxus::prelude::*;
 use serde_json::Value;
 
@@ -19,77 +19,7 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, use_mutation};
 use crate::data::operations::ASSET_LIST;
 use crate::data::server_fns;
-use crate::shell::use_shell;
-
-/// The page's toast queue, copied from the Connections/Pools pages until the shell owns one.
-#[derive(Clone, Copy)]
-pub(crate) struct AssetsToaster {
-    toasts: Signal<Vec<Toast>>,
-    next_id: Signal<u64>,
-}
-
-impl AssetsToaster {
-    fn new() -> Self {
-        Self {
-            toasts: Signal::new(Vec::new()),
-            next_id: Signal::new(1),
-        }
-    }
-
-    fn push(&self, kind: ToastKind, title: String, description: String) {
-        let id = *self.next_id.peek();
-        let mut next_id = self.next_id;
-        next_id.set(id + 1);
-        let mut toasts = self.toasts;
-        toasts
-            .write()
-            .push(Toast::new(id, kind, title).description(description));
-        spawn(async move {
-            dismiss_after().await;
-            toasts.write().retain(|toast| toast.id != id);
-        });
-    }
-
-    fn toasts(&self) -> Vec<Toast> {
-        self.toasts.read().clone()
-    }
-
-    fn close(&self, id: u64) {
-        let mut toasts = self.toasts;
-        toasts.write().retain(|toast| toast.id != id);
-    }
-}
-
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
-async fn dismiss_after() {
-    gloo_timers::future::TimeoutFuture::new(5_000).await;
-}
-
-#[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-async fn dismiss_after() {
-    std::future::pending::<()>().await;
-}
-
-/// Provides the page toast queue and renders the viewport.
-#[component]
-pub(crate) fn AssetsToasterProvider(children: Element) -> Element {
-    let toaster = use_context_provider(AssetsToaster::new);
-    let toasts = toaster.toasts();
-    let close = move |id: u64| toaster.close(id);
-    rsx! {
-        {children}
-        Toaster { toasts, on_close: close }
-    }
-}
-
-fn toaster() -> AssetsToaster {
-    try_consume_context::<AssetsToaster>().unwrap_or_else(AssetsToaster::new)
-}
-
-/// Pushes a toast into the page queue; the asset detail page shares the same queue.
-pub(crate) fn push_toast(kind: ToastKind, title: String, description: String) {
-    toaster().push(kind, title, description);
-}
+use crate::shell::{use_shell, use_toaster};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EventType {
@@ -128,7 +58,7 @@ pub(crate) fn CreateAssetEventModal(
     on_close: EventHandler<()>,
 ) -> Element {
     let shell = use_shell();
-    let toaster = toaster();
+    let toaster = use_toaster();
     let mut event_type = use_signal(|| EventType::Manual);
     let mut extra = use_signal(|| "{}".to_string());
     let mut extra_error = use_signal(|| None::<String>);

@@ -42,7 +42,7 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
     }
 }
 
-use actions::{DagsToasterProvider, PAUSE_CSS};
+use actions::PAUSE_CSS;
 use query::{
     ADVANCED_SEARCH_KEY, current_query, page_url, push_url, read_table_state, replace_url,
     sort_from_value, sort_options, sort_value,
@@ -391,8 +391,7 @@ pub(crate) fn DagsPage() -> Element {
         style { dangerous_inner_html: "{DAGS_CSS}\n{PAUSE_CSS}" }
         DagsLayout {
             div { class: "dags-page", style: "display:contents",
-                DagsToasterProvider {
-                    div { class: "dags-layout",
+                div { class: "dags-layout",
                         if show_folder_tree {
                             aside { class: "dags-folders",
                                 FolderTree {
@@ -505,7 +504,6 @@ pub(crate) fn DagsPage() -> Element {
                             }
                         }
                     }
-                }
             }
         }
     }

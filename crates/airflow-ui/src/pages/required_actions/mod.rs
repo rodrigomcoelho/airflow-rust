@@ -12,8 +12,7 @@
 //! not rendered.
 //!
 //! Stand-ins: the reference opens a right-side Chakra `Drawer`; the kit has no drawer primitive
-//! yet, so the same content opens in its `Dialog`. A refused response is shown inline in the
-//! drawer instead of a toast because the shell does not own a toast queue (FND-05).
+//! yet, so the same content opens in its `Dialog`.
 
 pub(crate) mod form;
 
