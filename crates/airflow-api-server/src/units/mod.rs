@@ -2215,7 +2215,7 @@ mod tests {
         let app = build_app(echo_original("/").await, false, true);
         assert_eq!(
             ask(app, "GET", "/ui/auth/me").await,
-            (401, r#"{"detail":"Unauthorized"}"#.to_string())
+            (401, r#"{"detail":"Not authenticated"}"#.to_string())
         );
     }
 
