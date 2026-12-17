@@ -10,13 +10,16 @@ begin;
 insert into ab_role (id, name) values
     (990001, 'ui_parity_one_dag'), (990002, 'ui_parity_bare');
 
+-- A new id on every load: the 3.4.0 auth manager caches a user and its grants by id for 30 seconds
+-- (`[fab] cache_ttl`), so a reused id would answer with the grants of the previous spec.
 insert into ab_user (id, first_name, last_name, username, password, active, email)
-select v.id, 'UI', 'Parity', v.name, u.password, true, v.name || '@example.com'
-from ab_user u, (values (990001, 'ui_parity_one_dag'), (990002, 'ui_parity_bare')) v (id, name)
-where u.username = 'airflow';
+select nextval('ab_user_id_seq'), 'UI', 'Parity', r.name, u.password, true, r.name || '@example.com'
+from ab_user u, ab_role r
+where u.username = 'airflow' and r.id in (990001, 990002);
 
-insert into ab_user_role (id, user_id, role_id) values
-    (990001, 990001, 990001), (990002, 990002, 990002);
+insert into ab_user_role (id, user_id, role_id)
+select r.id, u.id, r.id from ab_user u join ab_role r on r.name = u.username
+where r.id in (990001, 990002);
 
 -- The Dag resource only exists once a Dag has `access_control`; the rest is created by `db migrate`.
 insert into ab_view_menu (id, name) values (990001, 'DAG:ui_parity_healthy')
