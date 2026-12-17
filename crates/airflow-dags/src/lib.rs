@@ -19,6 +19,7 @@ pub mod deadlines;
 pub mod dependencies;
 pub mod extra_links;
 pub mod hitl;
+mod log_template;
 pub mod logs;
 pub mod metadata;
 pub mod parse;
