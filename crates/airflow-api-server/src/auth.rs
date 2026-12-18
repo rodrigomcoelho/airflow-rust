@@ -72,13 +72,6 @@ pub fn tokens(req: &Request) -> Vec<String> {
     tokens
 }
 
-async fn revoked(claims: &Claims) -> bool {
-    match claims.jti.as_deref() {
-        Some(jti) => airflow_db::revoked(jti).await.unwrap_or(true),
-        None => false,
-    }
-}
-
 /// `None` means the request may proceed.
 pub async fn require(token: Option<String>) -> Option<Response> {
     claims(token).await.err()
@@ -95,9 +88,9 @@ pub async fn claims(token: Option<String>) -> Result<airflow_auth::Claims, Respo
         let (status, detail) = err.rejection();
         rejected(status, detail)
     })?;
-    if revoked(&claims).await {
-        return Err(invalid_token());
-    }
+    airflow_fab::accept(&claims)
+        .await
+        .map_err(|(status, detail)| rejected(status, detail))?;
     Ok(claims)
 }
 
