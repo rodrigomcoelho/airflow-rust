@@ -104,49 +104,117 @@ pub(super) fn request_host(req: &Request) -> Option<String> {
 
 /// `is_safe_url`: the target is on this host and, with a non-root base URL, at or below its path.
 pub(super) fn safe_next(next: &str, host: Option<&str>, root: &str) -> bool {
-    if !same_host(next, host) {
+    // Browsers strip or reject control characters and a `Location` header cannot carry them.
+    if next.chars().any(char::is_control) {
+        return false;
+    }
+    let given = next.trim();
+    let normalized = super::decode(next).trim().replace('\\', "/");
+    if normalized.chars().any(char::is_control) {
+        return false;
+    }
+    for url in [given, normalized.as_str()] {
+        // A browser skips every slash after `http:`/`https:` and reads `\` as `/`, so `///host`
+        // or `https:\host` reaches another authority while Python's parser resolves them onto
+        // the base. A scheme without a netloc is refused on both forms for the same reason.
+        if url.starts_with("//") || (scheme(url).is_some() && netloc(url).is_empty()) {
+            return false;
+        }
+    }
+    let given_netloc = netloc(given);
+    let base = match host {
+        Some(host) => {
+            // The raw target's authority is what a caller redirects to; an encoded separator
+            // (`host%5C@other`) makes a browser read another host than the decoded form does.
+            if !valid_netloc(host) || (!given_netloc.is_empty() && given_netloc != host) {
+                return false;
+            }
+            if let Some(target_scheme) = scheme(&normalized) {
+                if !target_scheme.eq_ignore_ascii_case("http")
+                    && !target_scheme.eq_ignore_ascii_case("https")
+                {
+                    return false;
+                }
+                if netloc(&normalized) != host {
+                    return false;
+                }
+            }
+            format!("http://{host}{root}")
+        }
+        None => {
+            if !given_netloc.is_empty() || scheme(given).is_some() || scheme(&normalized).is_some()
+            {
+                return false;
+            }
+            format!("http://localhost{root}")
+        }
+    };
+    let Ok(base) = reqwest::Url::parse(&base) else {
+        return false;
+    };
+    let Ok(target) = base.join(&normalized) else {
+        return false;
+    };
+    if !matches!(target.scheme(), "http" | "https") {
         return false;
     }
     if root == "/" {
         return true;
     }
-    // Joining resolves dot segments the way the browser will; the reference also checks the
-    // unquoted target, so an encoded slash cannot hide one.
-    let below_root = |target: &str| {
-        reqwest::Url::parse("http://host/")
-            .and_then(|base| base.join(target))
-            .is_ok_and(|url| format!("{}/", url.path()).starts_with(root))
-    };
-    below_root(next) && below_root(&super::decode(next))
+    // Joining resolves dot segments the way the browser will; the unquoted target is joined so
+    // encoded dots and slashes cannot hide an escape from the root.
+    format!("{}/", target.path()).starts_with(root)
 }
 
-/// A relative path, or an `http`/`https` URL whose host:port is this request's.
-/// Control characters and backslashes are rejected because URL parsers strip or translate them
-/// before deciding `//host` is an authority.
-fn same_host(next: &str, host: Option<&str>) -> bool {
-    if next.chars().any(char::is_control) || next.contains('\\') {
-        return false;
+/// Python `urlparse(url).scheme`: ASCII scheme characters followed by `:`.
+fn scheme(url: &str) -> Option<&str> {
+    let bytes = url.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_alphabetic) {
+        return None;
     }
-    if next.starts_with('/') {
-        return !next.starts_with("//");
+    for (index, byte) in bytes.iter().enumerate().skip(1) {
+        if *byte == b':' {
+            return Some(&url[..index]);
+        }
+        if !(*byte).is_ascii_alphanumeric() && !matches!(*byte, b'+' | b'-' | b'.') {
+            return None;
+        }
     }
-    let Some(host) = host else {
-        return false;
+    None
+}
+
+/// Python `urlparse(url).netloc`: the raw authority after `scheme://` or a leading `//`.
+fn netloc(url: &str) -> &str {
+    let rest = match scheme(url) {
+        Some(scheme) => &url[scheme.len() + 1..],
+        None => url,
     };
-    let Ok(target) = reqwest::Url::parse(next) else {
-        return false;
+    let Some(after) = rest.strip_prefix("//") else {
+        return "";
     };
-    if !matches!(target.scheme(), "http" | "https")
-        || !target.username().is_empty()
-        || target.password().is_some()
+    after.split(['/', '?', '#']).next().unwrap_or("")
+}
+
+/// The host argument is a raw `Host` header (or configured base host) interpolated into a base
+/// URL, so refuse anything that would change its authority or path.
+fn valid_netloc(host: &str) -> bool {
+    if host.is_empty()
+        || host.chars().any(|character| {
+            character.is_control()
+                || character.is_whitespace()
+                || matches!(character, '/' | '\\' | '@' | '?' | '#')
+        })
     {
         return false;
     }
-    let Ok(base) = reqwest::Url::parse(&format!("http://{host}/")) else {
-        return false;
-    };
-    target.host_str() == base.host_str()
-        && target.port_or_known_default() == base.port_or_known_default()
+    reqwest::Url::parse(&format!("http://{host}/")).is_ok_and(|url| {
+        url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
 }
 
 pub(super) fn query_value(query: &str, name: &str) -> Option<String> {
@@ -175,7 +243,8 @@ pub(super) fn expiration(cli: bool) -> i64 {
 
 /// `GET /api/v2/auth/login` (`routes/public/auth.py:41-62`): 307 to the auth manager's login page.
 pub async fn handle_api_login(req: Request) -> Response {
-    let next = query_value(req.uri().query().unwrap_or_default(), "next");
+    let next =
+        query_value(req.uri().query().unwrap_or_default(), "next").filter(|next| !next.is_empty());
     let host = request_host(&req);
     let root = root_path();
     let login = if simple::enabled() {
@@ -347,20 +416,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn next_must_be_a_same_host_path() {
-        assert!(same_host("/ui/dags?x=1", None));
-        assert!(same_host("http://localhost:8080/", Some("localhost:8080")));
-        assert!(same_host(
-            "https://localhost:8080/ui",
-            Some("localhost:8080")
-        ));
-        assert!(!same_host("http://localhost:8081/", Some("localhost:8080")));
-        assert!(!same_host("http://evil.example/", Some("localhost:8080")));
-        assert!(!same_host("javascript:alert(1)", Some("localhost:8080")));
-        assert!(!same_host("//evil.example/", Some("localhost:8080")));
-        assert!(!same_host("/\\evil.example/", None));
-        assert!(!same_host("/\t/evil.example/", None));
-        assert!(!same_host("/ui/\r\nX-Injected: 1", None));
+    fn next_is_read_the_way_a_browser_reads_it() {
+        let host = Some("requesting_server_base_url.com");
+        for allowed in [
+            "https://requesting_server_base_url.com/prefix/some_page?with_param=3",
+            "https://requesting_server_base_url.com/",
+            "http://requesting_server_base_url.com/ui/dags?x=1",
+            "HTTP://requesting_server_base_url.com/ui",
+            "/ui/dags?x=1",
+            "/some_page",
+            "\\some_page",
+            "prefix/some_other",
+            "/x?next=//evil",
+            "?next=//evil",
+            "#//evil",
+            "%252f%252fevil",
+        ] {
+            assert!(safe_next(allowed, host, "/"), "{allowed:?}");
+        }
+        for refused in [
+            "//evil.example/",
+            "///some_netlock.com/prefix",
+            "\\\\some_netlock.com/prefix",
+            "%5C%5C%5C%5Csome_netlock.com/prefix",
+            "https:\\\\some_netlock.com",
+            "https:/\\some_netlock.com",
+            "https:\\/some_netlock.com",
+            "https%3A%5C%5Csome_netlock.com",
+            "https:///some_netlock.com",
+            "https:/some_netlock.com",
+            "https%3A%2F%2F%2Fsome_netlock.com",
+            "https://requesting_server_base_url.com%5C@some_netlock.com",
+            "https://requesting_server_base_url.com\\@some_netlock.com",
+            "https://requesting_server_base_url.com%2F@some_netlock.com",
+            "https://requesting_server_base_url.com%5C@requesting_server_base_url.com",
+            "https://requesting_server_base_url.com:443/x",
+            "http://requesting_server_base_url.com:80/x",
+            "https://REQUESTING_SERVER_BASE_URL.com/x",
+            "javascript://requesting_server_base_url.com/x",
+            "https:requesting_server_base_url.com/x",
+            "https://user@requesting_server_base_url.com/x",
+            "https://requesting_server_base_url.com@evil.example/x",
+            "/\\evil.example/",
+            "/\t/evil.example/",
+            "/\n/evil.example/",
+            "/\r/evil.example/",
+            "%2F%09%2Fevil.example",
+            "/ui/\r\nX-Injected: 1",
+            "/\u{7f}/ui",
+            "\\\u{1b}[31m",
+        ] {
+            assert!(!safe_next(refused, host, "/"), "{refused:?}");
+        }
+        assert!(safe_next("/dags?x=1", None, "/"));
+        assert!(!safe_next("https://evil.example/", None, "/"));
+        assert!(!safe_next("//evil.example/", None, "/"));
+        assert!(!safe_next("https://evil.example/", Some("bad@host"), "/"));
+        assert!(!safe_next("https://evil.example/", Some("host/path"), "/"));
     }
 
     #[test]
@@ -368,17 +480,39 @@ mod tests {
         let host = Some("localhost:8080");
         assert!(safe_next("/airflow/dags?x=1", host, "/airflow/"));
         assert!(safe_next("/airflow", host, "/airflow/"));
+        assert!(safe_next("/airflow/", host, "/airflow/"));
+        assert!(safe_next("/airflow//dags", host, "/airflow/"));
         assert!(safe_next(
             "http://localhost:8080/airflow/",
             host,
             "/airflow/"
         ));
+        assert!(safe_next(
+            "https://localhost:8080/airflow/",
+            host,
+            "/airflow/"
+        ));
+        assert!(safe_next("dags", host, "/airflow/"));
+        assert!(safe_next("\\airflow\\dags", host, "/airflow/"));
         assert!(!safe_next("/dags", host, "/airflow/"));
         assert!(!safe_next("/airflowish", host, "/airflow/"));
         assert!(!safe_next("/airflow/../other", host, "/airflow/"));
         assert!(!safe_next("/airflow/%2e%2e/other", host, "/airflow/"));
         assert!(!safe_next("/airflow/..%2fother", host, "/airflow/"));
         assert!(!safe_next("/airflow/%2e%2e%2fother", host, "/airflow/"));
+        assert!(!safe_next("../other", host, "/airflow/"));
+        assert!(!safe_next("\\airflow\\..\\other", host, "/airflow/"));
+        assert!(!safe_next(
+            "http://localhost:8081/airflow/",
+            host,
+            "/airflow/"
+        ));
+        assert!(!safe_next("http://localhost:8080/other", host, "/airflow/"));
+        assert!(!safe_next(
+            "https://localhost:8080%5C@evil.example/airflow/",
+            host,
+            "/airflow/"
+        ));
         assert!(safe_next("/dags", host, "/"));
     }
 
