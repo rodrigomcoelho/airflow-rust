@@ -25,6 +25,7 @@ pub mod metadata;
 pub mod parse;
 pub mod port;
 pub mod query;
+mod served_logs;
 pub mod task_coordinates;
 pub mod task_instance_history;
 pub mod task_instance_patch;
