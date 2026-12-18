@@ -201,6 +201,7 @@ CREATE TABLE public.ab_user (
     last_login timestamp without time zone,
     login_count integer,
     fail_login_count integer,
+    token_generation integer DEFAULT 0 NOT NULL,
     created_on timestamp without time zone,
     changed_on timestamp without time zone,
     created_by_fk integer,

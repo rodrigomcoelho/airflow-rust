@@ -56,6 +56,7 @@ impl User {
         mint(
             &self.username,
             Some((self.role.as_str(), self.teams.as_slice())),
+            None,
             now,
             ttl,
         )

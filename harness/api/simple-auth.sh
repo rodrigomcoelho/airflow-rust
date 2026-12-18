@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SimpleAuthManager login: Airflow 3.4.0 and the front door must give the same answers with two
+# SimpleAuthManager login: Airflow 3.4.1 and the front door must give the same answers with two
 # teams, without teams and with all_admins, and each must accept the other's token. Without teams it
 # also compares what each role may read and write and what the Rust UI's server functions answer
 # for each role; under all_admins it checks the anonymous admin's answers too.
@@ -212,7 +212,7 @@ make_teams() {
      on conflict (id) do nothing;
      select setval('backfill_id_seq', greatest(981002, nextval('backfill_id_seq')), true);
      select setval('backfill_dag_run_id_seq', greatest(986001, nextval('backfill_dag_run_id_seq')), true);" >/dev/null
-  # 3.4.0 caches the team of a Dag for 30 s; restart the reference so its next decision sees
+  # 3.4.1 caches the team of a Dag for 30 s; restart the reference so its next decision sees
   # the rows created above instead of the pre-team None.
   docker restart "$NET-api" >/dev/null
   wait_for "$REF"
@@ -237,7 +237,7 @@ run_case() {
     -e PASSWORDS="$PASSWORDS" -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
     -e AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE=/tmp/passwords.json \
     -e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@$NET-pg/airflow" \
-    --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
+    --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
     'echo "$PASSWORDS" > /tmp/passwords.json; airflow db migrate; exec airflow api-server --workers 1' >/dev/null
   wait_for "$REF"
   start_front
@@ -257,7 +257,7 @@ start_front() {
   wait_for "$RUST"
 }
 
-# The Rust UI's server functions must refuse and allow what 3.4.0's routes do for each role, list
+# The Rust UI's server functions must refuse and allow what 3.4.1's routes do for each role, list
 # the same rows and return the same shell and token claims. Only the status is compared for most:
 # the two answer with different shapes.
 ui_roles() {
@@ -343,7 +343,7 @@ PY
       failed=$((failed + 1))
     fi
   done
-  echo "ui-roles: $((checked - failed)) of $checked server function answers as 3.4.0's"
+  echo "ui-roles: $((checked - failed)) of $checked server function answers as 3.4.1's"
   start_front
   [ "$failed" = 0 ]
 }
@@ -408,13 +408,13 @@ PY
     echo "anonymous: the shell differs"
     failed=$((failed + 1))
   fi
-  echo "ui-anonymous: $((checked - failed)) of $checked server function answers as 3.4.0's"
+  echo "ui-anonymous: $((checked - failed)) of $checked server function answers as 3.4.1's"
   start_front
   [ "$failed" = 0 ]
 }
 
 # Team-scoped Dag reads: admin, team_b member and team_a member must get the same statuses and
-# rows as 3.4.0 from the native allowlisted routes.
+# rows as 3.4.1 from the native allowlisted routes.
 teams_reads() {
   local base="$1" other="$2" user token path status
   for user in root:rootpw viewer_a:vpw multi:mpw; do
@@ -503,7 +503,7 @@ PATHS
 }
 
 # The native `/ui/api` Dag server functions in multi-team mode must answer the same statuses and
-# rows as 3.4.0 for an admin, a team_a viewer with no readable Dag and a multi-team op.
+# rows as 3.4.1 for an admin, a team_a viewer with no readable Dag and a multi-team op.
 teams_ui_reads() {
   local user token ui ref want got fallback_start failed=0 checked=0
   start_front AIRFLOW__RUST_UI__MODE=rust
@@ -612,12 +612,12 @@ PAIRS
     tail -n +$((fallback_start + 1)) "$TMP/fallback" >&2
     failed=$((failed + 1))
   fi
-  echo "teams-ui-reads: $((checked - failed)) of $checked server function answers as 3.4.0's"
+  echo "teams-ui-reads: $((checked - failed)) of $checked server function answers as 3.4.1's"
   start_front
   [ "$failed" = 0 ]
 }
 
-# The `/ui/api` Dag run, task instance and backfill server functions must answer like 3.4.0 in
+# The `/ui/api` Dag run, task instance and backfill server functions must answer like 3.4.1 in
 # multi-team mode for an admin, a team_a viewer, and a multi-team op.
 teams_ui_runs_reads() {
   local user token ui ref want got fallback_start failed=0 checked=0
@@ -746,7 +746,7 @@ PAIRS
     tail -n +$((fallback_start + 1)) "$TMP/fallback" >&2
     failed=$((failed + 1))
   fi
-  echo "teams-ui-runs-reads: $((checked - failed)) of $checked server function answers as 3.4.0's"
+  echo "teams-ui-runs-reads: $((checked - failed)) of $checked server function answers as 3.4.1's"
   start_front
   [ "$failed" = 0 ]
 }

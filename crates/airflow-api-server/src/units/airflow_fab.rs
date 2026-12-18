@@ -39,13 +39,19 @@ pub async fn handle_login(req: Request) -> Response {
             detail("Username and password must be provided"),
         );
     };
+    if username.is_empty() || password.trim_matches('\0').is_empty() {
+        return json(
+            StatusCode::BAD_REQUEST,
+            detail("Username and password must be provided"),
+        );
+    }
     match airflow_fab::authenticate(username, password).await {
-        Ok(Some(user_id)) => {
+        Ok(Some((user_id, token_generation))) => {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|elapsed| elapsed.as_secs() as i64)
                 .unwrap_or_default();
-            match airflow_auth::login_token(&user_id.to_string(), now) {
+            match airflow_auth::login_token(&user_id.to_string(), token_generation, now) {
                 Ok(token) => json(
                     StatusCode::CREATED,
                     format!(
@@ -237,12 +243,13 @@ pub async fn handle_me(req: Request) -> Response {
         return match simple_auth::teams(&user).await {
             Ok(teams) => json(
                 StatusCode::OK,
-                serde_json::json!({
-                    "id": user.username,
-                    "username": user.username,
-                    "teams": teams,
-                })
-                .to_string(),
+                format!(
+                    r#"{{"id":{},"username":{},"display_name":{},"teams":{}}}"#,
+                    serde_json::to_string(&user.username).unwrap_or_default(),
+                    serde_json::to_string(&user.username).unwrap_or_default(),
+                    serde_json::to_string(&user.username).unwrap_or_default(),
+                    serde_json::to_string(&teams).unwrap_or_default()
+                ),
             ),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
@@ -250,13 +257,14 @@ pub async fn handle_me(req: Request) -> Response {
     let Some(sub) = claims.sub else {
         return crate::auth::invalid_token();
     };
-    match airflow_fab::username(&sub).await {
-        Ok(Some(username)) => json(
+    match airflow_fab::profile(&sub).await {
+        Ok(Some((username, display_name))) => json(
             StatusCode::OK,
             format!(
-                r#"{{"id":{},"username":{},"teams":null}}"#,
+                r#"{{"id":{},"username":{},"display_name":{},"teams":null}}"#,
                 serde_json::to_string(&sub).unwrap_or_default(),
-                serde_json::to_string(&username).unwrap_or_default()
+                serde_json::to_string(&username).unwrap_or_default(),
+                serde_json::to_string(&display_name).unwrap_or_default()
             ),
         ),
         Ok(None) => crate::auth::invalid_token(),
@@ -274,17 +282,18 @@ pub async fn handle_ui_token(req: Request) -> Response {
         return crate::auth::invalid_token();
     };
     let simple_user = User::from_claims(&claims).filter(|_| simple::enabled());
-    if simple::enabled() {
+    let fab_generation = if simple::enabled() {
         if simple_user.is_none() {
             return crate::auth::invalid_token();
         }
+        None
     } else {
-        match airflow_fab::username(&sub).await {
-            Ok(Some(_)) => {}
+        match airflow_fab::token_generation(&sub).await {
+            Ok(Some(generation)) => Some(generation),
             Ok(None) => return crate::auth::invalid_token(),
             Err(err) => return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         }
-    }
+    };
     let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
         Ok(body) => body,
         Err(_) => return json(StatusCode::UNPROCESSABLE_ENTITY, detail("invalid body")),
@@ -314,7 +323,9 @@ pub async fn handle_ui_token(req: Request) -> Response {
     let ttl = expiration(token_type == "cli");
     let minted = match &simple_user {
         Some(user) => user.token(now(), ttl),
-        None => airflow_auth::login_token_with_ttl(&sub, now(), ttl),
+        None => {
+            airflow_auth::login_token_with_ttl(&sub, fab_generation.unwrap_or_default(), now(), ttl)
+        }
     };
     match minted {
         Ok(token) => json(

@@ -24,6 +24,9 @@ pub async fn event_logs(
     Ok(EventLogCollection {
         event_logs: logs.event_logs.into_iter().map(event_log).collect(),
         total_entries: logs.total_entries,
+        total_entries_limit: logs.total_entries_limit,
+        next_cursor: logs.next_cursor,
+        previous_cursor: logs.previous_cursor,
     })
 }
 
@@ -111,6 +114,9 @@ mod tests {
                 team_name: None,
             }],
             total_entries: 1,
+            total_entries_limit: None,
+            next_cursor: None,
+            previous_cursor: None,
         };
         let bytes = domain.to_json();
         let ui: EventLogCollection = serde_json::from_str(&bytes).unwrap();

@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-// Adapted from apache/airflow@3.4.0:airflow-core/src/airflow/ui/tests/e2e/specs/variable.spec.ts
+// Adapted from apache/airflow@3.4.1:airflow-core/src/airflow/ui/tests/e2e/specs/variable.spec.ts
 // (read-only list assertions; import/edit/delete stay upstream).
 import { expect, test } from "@playwright/test";
 

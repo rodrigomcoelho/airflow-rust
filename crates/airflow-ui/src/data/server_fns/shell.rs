@@ -53,13 +53,17 @@ pub async fn generate_token(token_type: String) -> Result<GenerateTokenResponse,
         .ok_or_else(|| auth::server_error(403, "Invalid JWT token"))?;
     let simple_user = airflow_auth::simple::User::from_claims(&claims)
         .filter(|_| airflow_auth::simple::enabled());
-    if airflow_auth::simple::enabled() {
+    let fab_generation = if airflow_auth::simple::enabled() {
         if simple_user.is_none() {
             return Err(auth::server_error(403, "Invalid JWT token"));
         }
-    } else if !matches!(airflow_fab::username(&sub).await, Ok(Some(_))) {
-        return Err(auth::server_error(403, "Invalid JWT token"));
-    }
+        None
+    } else {
+        match airflow_fab::token_generation(&sub).await {
+            Ok(Some(generation)) => Some(generation),
+            _ => return Err(auth::server_error(403, "Invalid JWT token")),
+        }
+    };
     let (option, default) = match token_type.as_str() {
         "api" => ("jwt_expiration_time", 86_400),
         "cli" => ("jwt_cli_expiration_time", 3600),
@@ -71,10 +75,15 @@ pub async fn generate_token(token_type: String) -> Result<GenerateTokenResponse,
         .and_then(|value| value.trim().parse::<i64>().ok())
         .unwrap_or(default);
     let now = chrono::Utc::now().timestamp();
-    // A Simple token carries the role and teams; a FAB one only the account id.
+    // A Simple token carries the role and teams; a FAB one only the account id and generation.
     let access_token = match &simple_user {
         Some(user) => user.token(now, expires_in_seconds),
-        None => airflow_auth::login_token_with_ttl(&sub, now, expires_in_seconds),
+        None => airflow_auth::login_token_with_ttl(
+            &sub,
+            fab_generation.unwrap_or_default(),
+            now,
+            expires_in_seconds,
+        ),
     }
     .map_err(|error| auth::server_error(500, error.message()))?;
     Ok(GenerateTokenResponse {

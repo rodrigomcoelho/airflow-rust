@@ -1132,7 +1132,9 @@ async fn route_30(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_31(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_OPS") {
+    if sent_to_original("AIRFLOW_OPS")
+        || has_query_param(req.uri().query().unwrap_or_default(), "cursor")
+    {
         return original::proxy(State(original), req).await;
     }
     let req = if simple_auth::multi_team_enabled() {
@@ -1144,6 +1146,18 @@ async fn route_31(State(original): State<Original>, req: Request) -> Response {
         }
     };
     airflow_ops::handle("GET /api/v2/eventLogs", HashMap::new(), req).await
+}
+
+/// True when the query string has `name`; cursor pagination still runs on the reference until
+/// its native implementation lands, so a cursor is never silently answered as an offset page.
+fn has_query_param(query: &str, name: &str) -> bool {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .any(|pair| {
+            let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+            decode(key) == name
+        })
 }
 
 async fn route_32(State(original): State<Original>, req: Request) -> Response {
@@ -2714,6 +2728,22 @@ mod tests {
             ("GET", "/api/v2/connections/%65nqueue-test"),
         ] {
             assert!(!team_native_route(method, path), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn event_cursor_query_is_detected_with_or_without_a_value() {
+        for query in [
+            "cursor",
+            "cursor=",
+            "limit=10&cursor=abc",
+            "before=1&cursor=a%2Bb",
+            "%63ursor=escaped-key",
+        ] {
+            assert!(has_query_param(query, "cursor"), "{query}");
+        }
+        for query in ["", "limit=10", "cursorless=1", "other=cursor", "cursors=1"] {
+            assert!(!has_query_param(query, "cursor"), "{query}");
         }
     }
 

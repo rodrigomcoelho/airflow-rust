@@ -16,7 +16,9 @@ use crate::port::{is_readable, isoformat_z_opt};
 /// The event columns the serializer reads, shared by the per-run and the filtered list routes.
 const EVENT_COLUMNS: &str = r#"e.id, e.asset_id, a.uri, a.name, a."group", e.extra,
        e.source_task_id, e.source_dag_id, e.source_run_id, e.source_map_index,
-       e.source_task_instance_id::text as source_task_instance_id, e.timestamp, e.partition_key"#;
+       e.source_task_instance_id::text as source_task_instance_id,
+       ti.region_id::text as source_region_id, ti.region_index as source_region_index,
+       e.timestamp, e.partition_key"#;
 
 #[derive(Debug, Serialize)]
 pub struct DagRunRef {
@@ -45,6 +47,8 @@ pub struct AssetEvent {
     pub source_run_id: Option<String>,
     pub source_map_index: i32,
     pub source_task_instance_id: Option<String>,
+    pub source_region_id: Option<String>,
+    pub source_region_index: Option<i32>,
     pub created_dagruns: Vec<DagRunRef>,
     pub timestamp: String,
     pub partition_key: Option<String>,
@@ -136,6 +140,7 @@ pub async fn upstream_events(
         "select {EVENT_COLUMNS} from asset_event e \
          join dagrun_asset_event d on d.event_id = e.id \
          join asset a on a.id = e.asset_id \
+         left join task_instance ti on ti.id = e.source_task_instance_id \
          where d.dag_run_id = "
     ));
     query.push_bind(run_pk);
@@ -216,6 +221,8 @@ async fn finish(
             source_run_id: row.try_get("source_run_id")?,
             source_map_index: row.try_get("source_map_index")?,
             source_task_instance_id: row.try_get("source_task_instance_id")?,
+            source_region_id: row.try_get("source_region_id")?,
+            source_region_index: row.try_get("source_region_index")?,
             created_dagruns,
             timestamp: isoformat_z_opt(row.try_get::<Option<DateTime<Utc>>, _>("timestamp")?)
                 .unwrap_or_default(),
@@ -691,7 +698,8 @@ pub async fn asset_events(
     let total_entries: i64 = count.build_query_scalar().fetch_one(pool).await?;
 
     let mut list = QueryBuilder::new(format!(
-        "select {EVENT_COLUMNS} from asset_event e join asset a on a.id = e.asset_id where true"
+        "select {EVENT_COLUMNS} from asset_event e join asset a on a.id = e.asset_id \
+         left join task_instance ti on ti.id = e.source_task_instance_id where true"
     ));
     push_filters(&mut list, params);
     push_readable(&mut list, readable_dags);

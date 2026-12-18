@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Generate ``reference.json`` for the task-instance readiness port.
 
-Every outcome in the golden is produced by the pinned Airflow 3.4.0 reference
+Every outcome in the golden is produced by the pinned Airflow 3.4.1 reference
 (``reference/airflow``) running in memory: the serialized DAGs are deserialized
 with ``DagSerialization.deserialize_dag`` and each dependency class is called on
 real ``TaskInstance``/``DagRun`` objects.  No database is touched; the pieces

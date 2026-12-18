@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Multi-team browse reads: XComs, required actions/HITL, audit log eventLogs and the
-# non-dashboard deadline reads must match Airflow 3.4.0 byte for byte for SimpleAuthManager
+# non-dashboard deadline reads must match Airflow 3.4.1 byte for byte for SimpleAuthManager
 # callers in team A, team B, a Viewer and a team-less Op, answered natively by the front door;
 # FAB answers stay unchanged.
 #
@@ -67,7 +67,7 @@ docker run -d --name "$NET-api" --network "$NET" -p "127.0.0.1:$REF_PORT:8080" "
   -e AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE=/tmp/passwords.json \
   -e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@$NET-pg/airflow" \
   -v "$PWD/scripts:/opt/airflow/scripts:ro" \
-  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
+  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
   'echo "$PASSWORDS" > /tmp/passwords.json; airflow db migrate && airflow teams create team_a && airflow teams create team_b && exec airflow api-server --workers 1' >/dev/null
 wait_for "$REF"
 
@@ -340,12 +340,12 @@ echo "teams-browse REST: $(grep -c '^###' "$TMP/rest-ref") answers identical"
 ui_roles_base "$REF" body > "$TMP/ui-ref"
 ui_roles_base "$RUST" body > "$TMP/ui-rust"
 diff "$TMP/ui-ref" "$TMP/ui-rust"
-echo "teams-browse UI: $(grep -c '^###' "$TMP/ui-ref") answers match 3.4.0"
+echo "teams-browse UI: $(grep -c '^###' "$TMP/ui-ref") answers match 3.4.1"
 
 ui_custom_base "$REF" > "$TMP/ui-custom-ref"
 ui_custom_base "$RUST" > "$TMP/ui-custom-rust"
 diff "$TMP/ui-custom-ref" "$TMP/ui-custom-rust"
-echo "teams-browse UI custom DTO statuses: $(grep -c '^###' "$TMP/ui-custom-ref") match 3.4.0"
+echo "teams-browse UI custom DTO statuses: $(grep -c '^###' "$TMP/ui-custom-ref") match 3.4.1"
 
 if [ -s "$TMP/fallback" ]; then
   echo "the front door proxied team-aware browse reads to the original:" >&2
@@ -367,7 +367,7 @@ docker run -d --name "$NET-api" --network "$NET" -p "127.0.0.1:$REF_PORT:8080" \
   -e PYTHONDONTWRITEBYTECODE=1 \
   -e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@$NET-pg/airflow" \
   -v "$PWD/scripts:/opt/airflow/scripts:ro" \
-  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
+  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
   'airflow db migrate && airflow users create --username fab_admin --role Admin --firstname Fab --lastname Admin --email fab@example.com --password fabpw && airflow users create --username fab_viewer --role Viewer --firstname Fab --lastname Viewer --email fabv@example.com --password fabvpw && exec airflow api-server --workers 1' >/dev/null
 wait_for "$REF"
 env \

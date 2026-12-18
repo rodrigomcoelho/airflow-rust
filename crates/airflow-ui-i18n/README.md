@@ -1,14 +1,14 @@
 # airflow-ui-i18n
 
-The Airflow 3.4.0 UI translations plus an i18next-compatible resolver, in pure
+The Airflow 3.4.1 UI translations plus an i18next-compatible resolver, in pure
 Rust. It embeds the 21 upstream locale bundles (210 JSON files) without
 modifying them and reproduces the lookup rules the React UI uses, so the same
 keys render the same strings in the Rust UI.
 
 Upstream sources:
 
-- `apache/airflow@3.4.0:airflow-core/src/airflow/ui/src/i18n/config.ts`
-- `apache/airflow@3.4.0:airflow-core/src/airflow/ui/public/i18n/locales`
+- `apache/airflow@3.4.1:airflow-core/src/airflow/ui/src/i18n/config.ts`
+- `apache/airflow@3.4.1:airflow-core/src/airflow/ui/public/i18n/locales`
 
 The bundles are Apache-2.0; `locales/NOTICE` records the attribution.
 

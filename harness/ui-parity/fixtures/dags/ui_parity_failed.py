@@ -1,6 +1,6 @@
 """UI parity fixture: a DAG whose last run failed and left an upstream_failed task.
 
-Parsed by the 3.4.0 dag-processor in the parity stack; the seed around it is fixed so every state
+Parsed by the 3.4.1 dag-processor in the parity stack; the seed around it is fixed so every state
 badge and the task-instance dependency view have a deterministic input.
 """
 

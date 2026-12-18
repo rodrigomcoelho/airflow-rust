@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Multi-team system reads: jobs, Dag bundles, import errors, dashboard, health, asset events and
-# plugins must match Airflow 3.4.0 byte for byte for SimpleAuthManager callers in team A, team B,
+# plugins must match Airflow 3.4.1 byte for byte for SimpleAuthManager callers in team A, team B,
 # a Viewer and a team-less Op, answered natively by the front door; FAB answers stay unchanged.
 #
 # Starts its own PostgreSQL and reference api-server with the UI parity fixtures plus the system
@@ -100,7 +100,7 @@ docker run -d --name "$NET-api" --network "$NET" -p "127.0.0.1:$REF_PORT:8080" "
   -e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@$NET-pg/airflow" \
   -v "$PWD/scripts:/opt/airflow/scripts:ro" \
   -v "$TMP/plugins:/opt/airflow/plugins:ro" \
-  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
+  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
   'echo "$PASSWORDS" > /tmp/passwords.json; airflow db migrate && airflow teams create team_a && airflow teams create team_b && exec airflow api-server --workers 1' >/dev/null
 wait_for "$REF"
 
@@ -271,7 +271,7 @@ docker run -d --name "$NET-api" --network "$NET" -p "127.0.0.1:$REF_PORT:8080" \
   -e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@$NET-pg/airflow" \
   -v "$PWD/scripts:/opt/airflow/scripts:ro" \
   -v "$TMP/plugins:/opt/airflow/plugins:ro" \
-  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
+  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
   'airflow db migrate && airflow users create --username fab_admin --role Admin --firstname Fab --lastname Admin --email fab@example.com --password fabpw && airflow users create --username fab_viewer --role Viewer --firstname Fab --lastname Viewer --email fabv@example.com --password fabvpw && exec airflow api-server --workers 1' >/dev/null
 wait_for "$REF"
 env \

@@ -506,6 +506,153 @@
         }
       }
     },
+    "/ui/assets/{asset_id}/partitions": {
+      "get": {
+        "tags": [
+          "Asset"
+        ],
+        "summary": "Get Asset Partitions",
+        "description": "Return the partition keys of an asset with the status of each.",
+        "operationId": "get_asset_partitions",
+        "security": [
+          {
+            "OAuth2PasswordBearer": [
+
+            ]
+          },
+          {
+            "HTTPBearer": [
+
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "asset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Asset Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "materialized",
+                      "in_progress",
+                      "failed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "partition_key_pattern",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Partition Key Pattern"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "-partition_key",
+              "title": "Order By"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetPartitionCollectionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPExceptionResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPExceptionResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/dags/{dag_id}/dagRuns/{dag_run_id}/stats": {
       "get": {
         "tags": [
@@ -1016,6 +1163,40 @@
                   },
                   "type": "array",
                   "title": "Response Hook Meta Data"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": [
+
+            ]
+          },
+          {
+            "HTTPBearer": [
+
+            ]
+          }
+        ]
+      }
+    },
+    "/ui/dagBundles/count": {
+      "get": {
+        "tags": [
+          "Dag Bundle"
+        ],
+        "summary": "Get Dag Bundle Count",
+        "description": "Count the Dag bundles holding a Dag or an import error the caller may read.\n\nReadable by anyone who can read Dags, unlike ``GET /dagBundles``, so the UI can tell whether a\nbundle name is worth showing next to an import error. Stale Dags count, and so do import errors\nin files that never registered a Dag, which ``GET /importErrors`` shows to holders of\n``AccessView.IMPORT_ERRORS_ALL``: a bundle whose files all fail to import is where the name\nmatters most.",
+        "operationId": "get_dag_bundle_count",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DagBundleCountResponse"
                 }
               }
             }
@@ -1613,7 +1794,7 @@
           "DAG"
         ],
         "summary": "Get Dag Folders",
-        "description": "Get the distinct folders the readable Dags live in, scoped to their bundle.\n\nA folder is the directory part of a Dag's ``relative_fileloc`` (relative to its\nbundle root). Because ``relative_fileloc`` is relative to each bundle, the same\npath can exist in several bundles, so every folder is paired with its bundle\nname to keep them apart. Dags located directly at the bundle root have no folder\nand are not represented here. The result powers the folder navigation tree in\nthe UI, which reconstructs the hierarchy by splitting each path on ``/`` and\ngroups it under its bundle when more than one bundle is present.\n\nStale Dags are left out to match the Dag list, which hides them by default: keeping\nthem would surface folders (or whole bundles, once they stop being parsed) that\nselect down to an empty list.",
+        "description": "Get the distinct folders the readable Dags live in, scoped to their bundle.\n\nA folder is the directory part of a Dag's ``relative_fileloc`` (relative to its\nbundle root). Because ``relative_fileloc`` is relative to each bundle, the same\npath can exist in several bundles, so every folder is paired with its bundle\nname to keep them apart. Dags located directly at the bundle root are\nrepresented by an empty ``folder`` string so root-only bundles appear\nalongside multi-folder bundles and bundle roots stay distinguishable. The\nresult powers the folder navigation tree in the UI, which reconstructs the\nhierarchy by splitting each path on ``/`` and groups it under its bundle\nwhen more than one bundle is present.\n\nStale Dags are left out to match the Dag list, which hides them by default: keeping\nthem would surface folders (or whole bundles, once they stop being parsed) that\nselect down to an empty list.",
         "operationId": "get_dag_folders",
         "responses": {
           "200": {
@@ -3916,6 +4097,142 @@
               ],
               "title": "Run Ids"
             }
+          },
+          {
+            "name": "start_date_gte",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Date Gte"
+            }
+          },
+          {
+            "name": "start_date_gt",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Date Gt"
+            }
+          },
+          {
+            "name": "start_date_lte",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Date Lte"
+            }
+          },
+          {
+            "name": "start_date_lt",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Date Lt"
+            }
+          },
+          {
+            "name": "end_date_gte",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Date Gte"
+            }
+          },
+          {
+            "name": "end_date_gt",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Date Gt"
+            }
+          },
+          {
+            "name": "end_date_lte",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Date Lte"
+            }
+          },
+          {
+            "name": "end_date_lt",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Date Lt"
+            }
           }
         ],
         "responses": {
@@ -5035,6 +5352,171 @@
         "title": "AssetExpressionRef",
         "description": "An unresolved asset reference leaf: ``{\"asset_ref\": {\"name\": ...}}`` or ``{\"asset_ref\": {\"uri\": ...}}``."
       },
+      "AssetPartitionCollectionResponse": {
+        "properties": {
+          "partitions": {
+            "items": {
+              "$ref": "#/components/schemas/AssetPartitionResponse"
+            },
+            "type": "array",
+            "title": "Partitions"
+          },
+          "total_entries": {
+            "type": "integer",
+            "title": "Total Entries"
+          },
+          "status_counts": {
+            "$ref": "#/components/schemas/AssetPartitionStatusCounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "partitions",
+          "total_entries",
+          "status_counts"
+        ],
+        "title": "AssetPartitionCollectionResponse",
+        "description": "Partition keys of an asset with their status."
+      },
+      "AssetPartitionProducerRunResponse": {
+        "properties": {
+          "dag_id": {
+            "type": "string",
+            "title": "Dag Id"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DagRunState"
+          },
+          "start_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Date"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Date"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dag_id",
+          "run_id",
+          "state",
+          "start_date",
+          "end_date"
+        ],
+        "title": "AssetPartitionProducerRunResponse",
+        "description": "The latest run of a producing Dag for one partition key."
+      },
+      "AssetPartitionResponse": {
+        "properties": {
+          "partition_key": {
+            "type": "string",
+            "title": "Partition Key"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "materialized",
+              "in_progress",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "last_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Event Id"
+          },
+          "last_event_timestamp": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Event Timestamp"
+          },
+          "last_producer_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssetPartitionProducerRunResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "consumer_runs": {
+            "items": {
+              "$ref": "#/components/schemas/DagRunAssetReference"
+            },
+            "type": "array",
+            "title": "Consumer Runs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "partition_key",
+          "status",
+          "last_event_id",
+          "last_event_timestamp",
+          "last_producer_run",
+          "consumer_runs"
+        ],
+        "title": "AssetPartitionResponse",
+        "description": "Status of one partition key of an asset."
+      },
+      "AssetPartitionStatusCounts": {
+        "properties": {
+          "materialized": {
+            "type": "integer",
+            "title": "Materialized",
+            "default": 0
+          },
+          "in_progress": {
+            "type": "integer",
+            "title": "In Progress",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "AssetPartitionStatusCounts",
+        "description": "Number of partition keys per status."
+      },
       "AssetResponse": {
         "properties": {
           "id": {
@@ -5175,6 +5657,11 @@
             "type": "string",
             "title": "Username"
           },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name",
+            "description": "Human-readable name of the user, as returned by the auth manager."
+          },
           "teams": {
             "anyOf": [
               {
@@ -5194,7 +5681,8 @@
         "type": "object",
         "required": [
           "id",
-          "username"
+          "username",
+          "display_name"
         ],
         "title": "AuthenticatedMeResponse",
         "description": "Authenticated user information serializer for responses."
@@ -6336,6 +6824,20 @@
         "title": "DAGsRunStateCountsCollectionResponse",
         "description": "Collection of per-Dag DagRun-state counts for the Dag list page."
       },
+      "DagBundleCountResponse": {
+        "properties": {
+          "total_entries": {
+            "type": "integer",
+            "title": "Total Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total_entries"
+        ],
+        "title": "DagBundleCountResponse",
+        "description": "Number of Dag bundles holding a Dag or an import error the caller may read."
+      },
       "DagFolderCollectionResponse": {
         "properties": {
           "folders": {
@@ -6376,6 +6878,114 @@
         ],
         "title": "DagFolderResponse",
         "description": "A distinct Dag folder (directory of ``relative_fileloc``) within a bundle."
+      },
+      "DagRunAssetReference": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "dag_id": {
+            "type": "string",
+            "title": "Dag Id"
+          },
+          "logical_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logical Date"
+          },
+          "start_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Date"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Date"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "data_interval_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Interval Start"
+          },
+          "data_interval_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Interval End"
+          },
+          "partition_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partition Key"
+          },
+          "triggering": {
+            "type": "boolean",
+            "title": "Triggering",
+            "description": "Whether this asset event triggered the referenced dag run. Only a run's most recent consumed asset event triggers it; earlier consumed events are included in the run but did not trigger it."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "dag_id",
+          "logical_date",
+          "start_date",
+          "end_date",
+          "state",
+          "data_interval_start",
+          "data_interval_end",
+          "partition_key",
+          "triggering"
+        ],
+        "title": "DagRunAssetReference",
+        "description": "DagRun serializer for asset responses."
       },
       "DagRunState": {
         "type": "string",

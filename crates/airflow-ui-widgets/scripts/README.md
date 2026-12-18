@@ -1,7 +1,7 @@
 # Golden layout generator
 
 `generate-golden.mjs` produces the `tests/golden/*.expected.json` files with
-`elkjs` 0.12.1, the version the React UI ships
+`elkjs` 0.12.2, the version the React UI ships
 (`airflow-core/src/airflow/ui/package.json`). It is not part of the Cargo build.
 
 ```sh
@@ -19,4 +19,4 @@ implementation shows up as a position diff.
 
 The golden test (`tests/golden.rs`) compares node `x`/`y`/`width`/`height`, edge
 sections, label coordinates and the root size with a 0.01 tolerance for the ELK
-0.12.1 → 0.12.2 port.
+0.12.2 port.

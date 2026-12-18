@@ -116,7 +116,7 @@ fn icon_button(
     onclick: impl FnMut(MouseEvent) + 'static,
     icon: Element,
 ) -> Element {
-    let style = palette.map(Palette::css_vars).unwrap_or_default();
+    let style = palette.unwrap_or_default().css_vars();
     rsx! {
         button {
             r#type: "button",

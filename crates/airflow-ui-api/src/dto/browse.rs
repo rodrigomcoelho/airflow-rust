@@ -34,6 +34,12 @@ pub struct EventLogResponse {
 pub struct EventLogCollection {
     pub event_logs: Vec<EventLogResponse>,
     pub total_entries: i64,
+    #[serde(default)]
+    pub total_entries_limit: Option<i64>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub previous_cursor: Option<String>,
 }
 
 /// `DeadlineResponse` (`datamodels/ui/deadline.py:31-46`).

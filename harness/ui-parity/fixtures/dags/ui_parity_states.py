@@ -1,6 +1,6 @@
 """UI parity fixture: one task instance in every state plus a task group.
 
-Parsed by the 3.4.0 dag-processor in the parity stack; the seed creates the task instances with
+Parsed by the 3.4.1 dag-processor in the parity stack; the seed creates the task instances with
 fixed timestamps so the grid, badges and filters exercise every state without a scheduler.
 """
 

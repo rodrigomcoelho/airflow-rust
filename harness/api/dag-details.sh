@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `/dags/{dag_id}/details`: Airflow 3.4.0 and the front door must render `default_args` and
+# `/dags/{dag_id}/details`: Airflow 3.4.1 and the front door must render `default_args` and
 # `dag_run_timeout` the same way, for every value type of the probe Dag.
 #
 # Starts its own containers and needs `cargo build -p airflow-api-server` first.
@@ -49,7 +49,7 @@ docker run -d --name "$NET-api" --network "$NET" -p "127.0.0.1:$REF_PORT:8080" "
   -v "$PWD/harness/api/fixtures/dag_details_probe.py:/opt/airflow/dags/dag_details_probe.py:ro" \
   -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
   -e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@$NET-pg/airflow" \
-  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
+  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
   'airflow db migrate; airflow users create -u root -p rootpw -f a -l b -r Admin -e a@example.com
    airflow dags reserialize; exec airflow api-server --workers 1' >/dev/null
 wait_for "http://localhost:$REF_PORT"
