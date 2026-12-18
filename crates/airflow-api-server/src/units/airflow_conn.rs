@@ -266,6 +266,7 @@ pub async fn handle_write(
                         | "login"
                         | "password"
                         | "schema"
+                        | "port"
                         | "extra"
                         | "team_name"
                 )
@@ -365,6 +366,7 @@ pub async fn handle_write(
                     | "login"
                     | "password"
                     | "schema"
+                    | "port"
                     | "extra"
                     | "team_name"
             )
