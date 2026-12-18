@@ -26,8 +26,9 @@ pub(crate) mod simple_auth;
 mod system;
 mod teams;
 
-/// Build the Dioxus router at startup when `[rust_ui] mode = rust`, so a missing or malformed
-/// `DIOXUS_PUBLIC_PATH` fails before the listener opens instead of on the first page request.
+/// Build the Dioxus router at startup when `[rust_ui] mode = rust` (the default), so a missing
+/// or malformed `DIOXUS_PUBLIC_PATH` fails before the listener opens instead of on the first page
+/// request.
 pub fn init_ui() {
     airflow_ui::init();
 }

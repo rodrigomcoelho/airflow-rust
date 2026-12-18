@@ -1,6 +1,7 @@
 // Headless-browser proof for the UI: the unauthenticated root reaches the real FAB login page,
 // the form login signs in, and the DAG list, DAG detail and task view render without errors.
-// Run by scripts/quickstart.sh in CI.
+// Run by scripts/quickstart.sh in CI. `UI_SMOKE_MODE=rust` (default) requires the Rust SSR
+// marker; `UI_SMOKE_MODE=react` requires the React root.
 //
 //   PLAYWRIGHT_MODULE=/path/to/node_modules/playwright \
 //     node scripts/ui-smoke.mjs http://localhost:8080
@@ -10,7 +11,40 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 
 const [base = "http://localhost:8080"] = process.argv.slice(2);
+const mode = process.env.UI_SMOKE_MODE ?? "rust";
+if (mode !== "rust" && mode !== "react") {
+  console.error(`UI_SMOKE_MODE must be "rust" or "react", got "${mode}"`);
+  process.exit(2);
+}
 const problems = [];
+
+async function waitForUi(page) {
+  const marker = page.locator('meta[name="airflow-ui"][content="rust"]');
+  if (mode === "rust") {
+    await marker.waitFor({ state: "attached", timeout: 90_000 });
+    await page.waitForLoadState("networkidle", { timeout: 90_000 });
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="skeleton"]'),
+      null,
+      { timeout: 90_000 },
+    );
+    return;
+  }
+  await page.waitForFunction(
+    () => (document.getElementById("root")?.children.length ?? 0) > 0,
+    null,
+    { timeout: 90_000 },
+  );
+  if ((await marker.count()) !== 0) {
+    throw new Error("the page is serving the Rust UI while UI_SMOKE_MODE=react");
+  }
+  await page.waitForLoadState("networkidle", { timeout: 90_000 });
+  await page.waitForFunction(
+    () => !document.querySelector('[data-testid="skeleton"]'),
+    null,
+    { timeout: 90_000 },
+  );
+}
 
 function watch(page, { allowUnauthorized = false, allowLoginTz = false } = {}) {
   page.on("pageerror", (error) => {
@@ -41,7 +75,7 @@ async function bodyOf(page) {
 
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
 try {
-  // Unauthenticated: / -> /ui/config 401 -> /api/v2/auth/login -> /auth/login/ (FAB page).
+  // Unauthenticated: / -> 307 /api/v2/auth/login -> /auth/login/ (FAB page).
   const context = await browser.newContext();
   const login = await context.newPage();
   watch(login, { allowUnauthorized: true, allowLoginTz: true });
@@ -59,15 +93,15 @@ try {
     await login.fill('form[name="login"] input[name="password"]', "airflow");
     await login.click('form[name="login"] input[type="submit"]');
     await login.waitForURL((url) => !url.pathname.startsWith("/auth/login"), { timeout: 60_000 });
-    await login.waitForFunction(
-      () => (document.getElementById("root")?.children.length ?? 0) > 0,
-      null,
-      { timeout: 90_000 },
-    );
+    await waitForUi(login);
     const children = await login.evaluate(
-      () => document.getElementById("root")?.children.length ?? 0,
+      (uiMode) =>
+        (uiMode === "rust"
+          ? document.getElementById("main")?.children.length
+          : document.getElementById("root")?.children.length) ?? 0,
+      mode,
     );
-    console.log(`home page: root children=${children}, url=${login.url()}`);
+    console.log(`home page: ${mode}, children=${children}, url=${login.url()}`);
     await login.close();
   } catch (error) {
     problems.push(`login flow: ${error.stack ?? error.message}`);
@@ -81,9 +115,7 @@ try {
   for (const path of ["/dags", "/dags/canary", "/dags/canary/tasks/consume"]) {
     try {
       await page.goto(`${base}${path}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-      await page.waitForFunction(() => (document.getElementById("root")?.children.length ?? 0) > 0, null, {
-        timeout: 90_000,
-      });
+      await waitForUi(page);
       if (path === "/dags") {
         await page.waitForFunction(() => document.body.innerText.includes("canary"), null, {
           timeout: 90_000,
@@ -110,4 +142,4 @@ if (problems.length > 0) {
   for (const problem of problems) console.error(`  ${problem}`);
   process.exit(1);
 }
-console.log("ui smoke: login, DAG list, DAG detail and task view OK");
+console.log(`ui smoke (${mode}): login, DAG list, DAG detail and task view OK`);

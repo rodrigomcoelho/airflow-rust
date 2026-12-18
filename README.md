@@ -16,8 +16,9 @@ remains part of the stack. Releases use the project's own SemVer (see
 
 The observable contract is tested against Apache Airflow 3.4.1: 387/387 recorded HTTP cases with
 0% fallback, 183/183 recorded CLI cases (unported subcommands are replayed through the Python CLI),
-and 73/73 harness goldens. The UI is the 3.4.1 UI served by the api-server. State, decisions and
-accepted gaps are in [`docs/MAP.md`](docs/MAP.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
+and 73/73 harness goldens. The UI is the 3.4.1 UI served by the api-server; starting with the next
+release the default UI is the Rust (Dioxus) rebuild, with the React UI as an escape hatch. State,
+decisions and accepted gaps are in [`docs/MAP.md`](docs/MAP.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 | Part | Implementation |
 | --- | --- |
@@ -105,19 +106,31 @@ docker compose ps   # wait until the seven services are healthy
 
 ### Rust UI (experimental)
 
-The image ships two UIs. The default is still the React UI. To try the Dioxus UI, add this line to
-`.env` and recreate the API server:
+The image ships two UIs. Starting with the next release the default is the Rust (Dioxus) UI; the
+`v0.1.1` image used by the quick start above still defaults to React, so add `AIRFLOW__RUST_UI__MODE=rust`
+to `.env` and recreate the API server to use it there:
 
 ```bash
 printf '%s\n' AIRFLOW__RUST_UI__MODE=rust >> .env
 docker compose up -d --force-recreate airflow-apiserver
 ```
 
-The equivalent `airflow.cfg` option is `[rust_ui] mode = rust`; valid values are `react` (the
-default) and `rust`, and an unknown value falls back to `react`. Only pages already migrated to the
-Dioxus UI are served by it; every other page keeps the React SPA at the same URL, so the fallback is
-complete. Nothing is migrated yet, so `rust` mode is useful only to exercise the integration.
-Remove the line (or set it to `react`) and recreate the service to return to the default.
+The Rust UI owns all 82 page routes of the Airflow 3.4.1 router. Unowned paths (FAB `/auth/*` login
+and security iframe pages, legacy `/pluginsv2`, unknown top-level URLs) and deployments with
+`core.multi_team` still use the Python/React fallback.
+
+To go back to the React UI on a release that defaults to Rust, set the mode to `react` and recreate
+the API server (no rebuild is needed):
+
+```bash
+printf '%s\n' AIRFLOW__RUST_UI__MODE=react >> .env
+docker compose up -d --force-recreate airflow-apiserver
+```
+
+The equivalent `airflow.cfg` option is `[rust_ui] mode = rust|react`; valid values are `rust` (the
+default) and `react`, and an empty or unknown value uses `rust` (an invalid value logs one startup
+warning). `AIRFLOW__RUST_UI__MODE` overrides `airflow.cfg`; an empty variable still counts as set,
+so remove the line rather than leaving it blank.
 
 ### Access the UI and API
 
