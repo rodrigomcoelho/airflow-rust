@@ -203,6 +203,7 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx",
  "tokio",
+ "unicode-general-category",
  "uuid",
 ]
 

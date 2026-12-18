@@ -12,9 +12,11 @@ MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 BASE="http://localhost:8080"
+FALLBACK_LOG="/tmp/list-mapped-fallback.log"
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
-  (PORT=18080 sh scripts/run-rust-server.sh > /tmp/list-mapped-front.log 2>&1 &)
+  rm -f "$FALLBACK_LOG"
+  (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/list-mapped-front.log 2>&1 &)
   for _ in $(seq 1 90); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
     [ "$code" = "200" ] && break
@@ -135,6 +137,32 @@ hit() {
   hit "$TI/logs/0?region_index=0"
   hit "$TI/links?region_id=nope"
 
+  # Mapped detail/tries routes: path map_index, ignored query map_index, region conflicts.
+  hit "$TI/0"
+  hit "$TI/0?map_index=x"
+  hit "$TI/0?map_index=1"
+  hit "$TI/7"
+  hit "$TI/-1"
+  hit "$TI/-2"
+  hit "$TI/x"
+  hit "$TI/0/tries"
+  hit '/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/nope/0'
+  hit '/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/nope/0/tries'
+  hit "$TI/0/tries?region_id=$REGION&region_index=0"
+  hit "$TI/0/tries/2?region_id=$REGION&region_index=0"
+  hit "$TI/0/tries/2"
+  hit "$TI/0/tries/abc"
+  hit "$TI/0/tries/abc?region_id=$REGION&region_index=0"
+  hit "$TI/x?region_id=nope&region_index=-2"
+  hit "$TI/x/tries/abc?map_index=x&region_id=nope&region_index=-2"
+  hit "$TI/0?region_index=0"
+  hit "$TI/0?region_id=$REGION&region_index=1"
+  hit "$TI/0/tries?region_id=$REGION&region_index=1"
+  hit "$LOOP/0"
+  hit "$LOOP/2?region_id=$LOOP_REGION&region_index=2"
+  hit "$LOOP/0/tries"
+  hit "$LOOP/2/tries/1?region_id=$LOOP_REGION&region_index=2"
+
   # Two live top-level producers at index 0: the resolver rejects the ambiguous address.
   DUP_REGION="$(psql_q "insert into dynamic_region
       (id, dag_id, run_id, node_id, parent_region_id, parent_region_index,
@@ -147,5 +175,14 @@ hit() {
              and task_id='process_table' and region_index=1" >/dev/null
   hit "$TI/tries?map_index=0"
   hit "$TI/tries/1?map_index=0"
+  hit "$TI/0/tries"
+  hit "$TI/0"
 } > /tmp/list-mapped-out.txt
+if [ "$MODE" = "--rust" ]; then
+  if grep -Eq '^GET /api/v2/dags/[^ ]+/dagRuns/[^ ]+/taskInstances/[^/ ]+/([0-9]+|-[0-9]+|x|abc)([/?]|$)' "$FALLBACK_LOG"; then
+    echo "mapped task-instance reads fell back to the original:" >&2
+    cat "$FALLBACK_LOG" >&2
+    exit 1
+  fi
+fi
 cat /tmp/list-mapped-out.txt

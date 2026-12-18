@@ -140,6 +140,15 @@ pub fn bool_parsing(field: &str, input: &str) -> QueryParamError {
     )
 }
 
+/// The strings pydantic accepts for a query boolean, case-insensitively.
+pub fn bool_value(raw: &str) -> Option<bool> {
+    match raw.to_lowercase().as_str() {
+        "1" | "on" | "t" | "true" | "y" | "yes" => Some(true),
+        "0" | "off" | "f" | "false" | "n" | "no" => Some(false),
+        _ => None,
+    }
+}
+
 pub fn datetime_from_date_parsing(field: &str, input: &str) -> QueryParamError {
     let too_short = input.len() < 10;
     let reason = if too_short {
@@ -231,5 +240,18 @@ mod tests {
         let pairs = pairs("limit=-1&limit=5&map_index=x&map_index=y");
         assert_eq!(last(&pairs, "limit"), Some("5"));
         assert_eq!(last(&pairs, "map_index"), Some("y"));
+    }
+
+    #[test]
+    fn query_boolean_spellings_match_pydantic() {
+        for raw in ["1", "on", "t", "true", "y", "yes", "TRUE", "Yes"] {
+            assert_eq!(bool_value(raw), Some(true), "{raw}");
+        }
+        for raw in ["0", "off", "f", "false", "n", "no", "FALSE", "Off"] {
+            assert_eq!(bool_value(raw), Some(false), "{raw}");
+        }
+        for raw in ["", "2", "bogus", " true"] {
+            assert_eq!(bool_value(raw), None, "{raw}");
+        }
     }
 }

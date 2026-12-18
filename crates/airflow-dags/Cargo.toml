@@ -31,6 +31,7 @@ minijinja = { workspace = true }
 minijinja-contrib = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
+unicode-general-category = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v7"] }
 tokio = { workspace = true, features = ["process", "io-util", "time", "net"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }

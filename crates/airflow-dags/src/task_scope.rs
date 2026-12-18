@@ -27,6 +27,12 @@ impl Error {
         self.body.clone()
     }
 
+    /// Whether this is the pydantic `detail` array from query parsing, before the scope
+    /// dependency function runs its range/resolution rules.
+    pub fn is_query_validation(&self) -> bool {
+        self.body.starts_with(r#"{"detail":["#)
+    }
+
     pub(crate) fn detail(status: u16, message: &str) -> Self {
         Error {
             status,
@@ -68,31 +74,11 @@ impl Scope {
     }
 }
 
-/// Validate the scope query parameters in FastAPI's order and apply the route's 400/422 rules.
-///
-/// `route_errors` are the route's own pydantic errors (a bad path `task_try_number`, for example),
-/// which FastAPI reports after the dependency parameters and before the route's duplicate
-/// `map_index`.
-pub fn parse(
-    query: &str,
-    mode: MapIndex,
-    route_errors: &[QueryParamError],
-) -> Result<Scope, Error> {
-    let pairs = query::pairs(query);
-    let last = |name: &str| query::last(&pairs, name);
-    let mut errors = Vec::new();
-
-    let raw_map_index = last("map_index");
-    let mut map_index = -1;
-    if mode != MapIndex::Ignored
-        && let Some(raw) = raw_map_index
-    {
-        match raw.parse::<i32>() {
-            Ok(value) => map_index = value,
-            Err(_) => errors.push(query::int_parsing("map_index", raw)),
-        }
-    }
-
+fn parse_region(
+    pairs: &[(String, String)],
+    errors: &mut Vec<QueryParamError>,
+) -> (Option<Uuid>, Option<i32>) {
+    let last = |name: &str| query::last(pairs, name);
     let region_id = match last("region_id") {
         Some(raw) => match parse_uuid(raw) {
             Ok(id) => Some(id),
@@ -126,6 +112,64 @@ pub fn parse(
         },
         None => None,
     };
+    (region_id, region_index)
+}
+
+fn finish_scope(
+    map_index: i32,
+    region_id: Option<Uuid>,
+    region_index: Option<i32>,
+    check_map_index: bool,
+) -> Result<Scope, Error> {
+    if check_map_index && map_index < -1 {
+        return Err(Error::detail(
+            422,
+            "map_index must be greater than or equal to -1",
+        ));
+    }
+    if region_index.is_some() && region_id.is_none() {
+        return Err(Error::detail(400, "region_index requires region_id"));
+    }
+    if let (Some(_), Some(index)) = (region_id, region_index)
+        && check_map_index
+        && map_index != -1
+        && map_index != index
+    {
+        return Err(Error::detail(400, "map_index conflicts with region_index"));
+    }
+    Ok(Scope {
+        map_index,
+        region_id,
+        region_index,
+    })
+}
+
+/// Validate the scope query parameters in FastAPI's order and apply the route's 400/422 rules.
+///
+/// `route_errors` are the route's own pydantic errors (a bad path `task_try_number`, for example),
+/// which FastAPI reports after the dependency parameters and before the route's duplicate
+/// `map_index`.
+pub fn parse(
+    query: &str,
+    mode: MapIndex,
+    route_errors: &[QueryParamError],
+) -> Result<Scope, Error> {
+    let pairs = query::pairs(query);
+    let last = |name: &str| query::last(&pairs, name);
+    let mut errors = Vec::new();
+
+    let raw_map_index = last("map_index");
+    let mut map_index = -1;
+    if mode != MapIndex::Ignored
+        && let Some(raw) = raw_map_index
+    {
+        match raw.parse::<i32>() {
+            Ok(value) => map_index = value,
+            Err(_) => errors.push(query::int_parsing("map_index", raw)),
+        }
+    }
+
+    let (region_id, region_index) = parse_region(&pairs, &mut errors);
 
     errors.extend(route_errors.iter().cloned());
     if mode == MapIndex::QueryTwice
@@ -138,32 +182,41 @@ pub fn parse(
         return Err(Error::invalid(&errors));
     }
 
-    if mode != MapIndex::Ignored && map_index < -1 {
-        return Err(Error::detail(
-            422,
-            "map_index must be greater than or equal to -1",
-        ));
-    }
-    if region_index.is_some() && region_id.is_none() {
-        return Err(Error::detail(400, "region_index requires region_id"));
-    }
-    if let (Some(_), Some(index)) = (region_id, region_index)
-        && mode != MapIndex::Ignored
-        && map_index != -1
-        && map_index != index
-    {
-        return Err(Error::detail(400, "map_index conflicts with region_index"));
-    }
-
-    Ok(Scope {
-        map_index: if mode == MapIndex::Ignored {
+    finish_scope(
+        if mode == MapIndex::Ignored {
             -1
         } else {
             map_index
         },
         region_id,
         region_index,
-    })
+        mode != MapIndex::Ignored,
+    )
+}
+
+/// The mapped path routes declare `map_index` in the path: the query `map_index` is ignored and
+/// the path value is validated twice, once before and once after the query errors.
+pub fn parse_mapped(
+    query: &str,
+    raw_map_index: &str,
+    route_errors: &[QueryParamError],
+) -> Result<Scope, Error> {
+    let pairs = query::pairs(query);
+    let mut errors = Vec::new();
+    let parsed = raw_map_index.parse::<i32>();
+    if parsed.is_err() {
+        errors.push(query::path_int_parsing("map_index", raw_map_index));
+    }
+    let (region_id, region_index) = parse_region(&pairs, &mut errors);
+    errors.extend(route_errors.iter().cloned());
+    if parsed.is_err() {
+        errors.push(query::path_int_parsing("map_index", raw_map_index));
+    }
+    if !errors.is_empty() {
+        return Err(Error::invalid(&errors));
+    }
+    let map_index = parsed.expect("parsed scope only succeeds without path errors");
+    finish_scope(map_index, region_id, region_index, true)
 }
 
 #[cfg(test)]
@@ -306,5 +359,58 @@ mod tests {
         assert_eq!(status, 422);
         assert_eq!(body["detail"].as_array().unwrap().len(), 1);
         assert_eq!(body["detail"][0]["loc"], json!(["path", "task_try_number"]));
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn mapped_scope_uses_the_path_map_index_and_ignores_the_query_one() {
+        let scope = parse_mapped("map_index=x&map_index=2", "0", &[]).unwrap();
+        assert_eq!((scope.map_index, scope.region_id, scope.region_index), (0, None, None));
+        let raw = format!("region_id={REGION}&region_index=0&map_index=x");
+        let scope = parse_mapped(&raw, "0", &[]).unwrap();
+        assert_eq!(scope.map_index, 0);
+        assert_eq!(scope.region_index, Some(0));
+        let scope = parse_mapped(&raw, "-1", &[]).unwrap();
+        assert_eq!(scope.map_index, -1);
+        let (status, body) = error_body(parse_mapped("region_index=0", "0", &[]));
+        assert_eq!(status, 400);
+        assert_eq!(body, json!({ "detail": "region_index requires region_id" }));
+        let (status, body) = error_body(parse_mapped(&format!("region_id={REGION}&region_index=2"), "0", &[]));
+        assert_eq!(status, 400);
+        assert_eq!(body, json!({ "detail": "map_index conflicts with region_index" }));
+        let (status, body) = error_body(parse_mapped("", "-2", &[]));
+        assert_eq!(status, 422);
+        assert_eq!(body, json!({ "detail": "map_index must be greater than or equal to -1" }));
+    }
+
+    #[test]
+    fn mapped_path_errors_bracket_the_dependency_and_route_errors() {
+        let route_error = query::path_int_parsing("task_try_number", "abc");
+        let (status, body) = error_body(parse_mapped(
+            "region_id=nope&region_index=-2",
+            "x",
+            &[route_error],
+        ));
+        assert_eq!(status, 422);
+        let detail = body["detail"].as_array().expect("detail array");
+        let observed: Vec<(String, String)> = detail
+            .iter()
+            .map(|error| {
+                (
+                    error["loc"][0].as_str().unwrap().to_string(),
+                    error["loc"][1].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            observed,
+            vec![
+                ("path".to_string(), "map_index".to_string()),
+                ("query".to_string(), "region_id".to_string()),
+                ("query".to_string(), "region_index".to_string()),
+                ("path".to_string(), "task_try_number".to_string()),
+                ("path".to_string(), "map_index".to_string()),
+            ]
+        );
     }
 }

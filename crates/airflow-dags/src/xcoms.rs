@@ -8,11 +8,21 @@
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use serde_json::Value;
 use sqlx::{PgPool, Row};
+use uuid::Uuid;
 
 use crate::dag_list::{ListParams, parse_params_allowing};
+use crate::stringify;
+use crate::task_scope::SENTINEL;
 
 const ORDER_FIELDS: [&str; 0] = [];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct XcomDetailOptions {
+    pub deserialize: bool,
+    pub stringify: bool,
+}
 
 #[derive(Debug, Serialize)]
 pub struct XcomEntry {
@@ -20,6 +30,10 @@ pub struct XcomEntry {
     pub timestamp: Option<String>,
     pub logical_date: Option<String>,
     pub map_index: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region_index: Option<i32>,
     pub task_id: String,
     pub dag_id: String,
     pub run_id: String,
@@ -132,6 +146,8 @@ pub async fn entries(
             timestamp: isoformat_z(row.try_get("timestamp")?),
             logical_date: isoformat_z(row.try_get("logical_date")?),
             map_index: row.try_get("map_index")?,
+            region_id: None,
+            region_index: None,
             task_id: row.try_get("task_id")?,
             dag_id: row.try_get("dag_id")?,
             run_id: row.try_get("run_id")?,
@@ -161,20 +177,38 @@ impl XcomDetail {
     }
 }
 
-/// `get_xcom_entry` (`routes/public/xcom.py:96-165`) with `deserialize=false`: the raw jsonb value
-/// of the newest matching row. `deserialize`/`stringify` are proxied until the SDK stringifier is
-/// ported.
-pub async fn detail(
+#[derive(Debug, Clone, Copy)]
+enum DetailLookup {
+    /// `xcom_detail` for the UI server function: the stored index on any region row.
+    Legacy(i32),
+    /// `get_xcom_entry` with a resolved `TaskScope` coordinate.
+    Scope { region_id: Uuid, region_index: i32 },
+}
+
+async fn query_detail(
     pool: &PgPool,
     dag_id: &str,
     run_id: &str,
     task_id: &str,
     key: &str,
-    map_index: i32,
-) -> Result<Option<XcomDetail>, sqlx::Error> {
+    lookup: DetailLookup,
+    options: XcomDetailOptions,
+) -> Result<Option<XcomDetail>, String> {
+    let (bind_region_id, bind_region_index) = match lookup {
+        DetailLookup::Legacy(map_index) => (None, map_index),
+        DetailLookup::Scope {
+            region_id,
+            region_index,
+        } => (Some(region_id.to_string()), region_index),
+    };
     let row = sqlx::query(
         r#"
-        select x.key, x.value, x.timestamp, dr.logical_date, t.region_index as map_index,
+        select x.key, x.value, x.timestamp, dr.logical_date,
+               (case when t.region_id = '00000000-0000-0000-0000-000000000000'::uuid
+                      or exists (select 1 from dynamic_region r
+                                 where r.id = t.region_id and r.node_id = t.task_id)
+                     then t.region_index else -1 end) as map_index,
+               t.region_id::text as region_id, t.region_index as raw_region_index,
                t.task_id, t.dag_id, t.run_id,
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
                coalesce(
@@ -190,7 +224,15 @@ pub async fn detail(
         join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id
         join dag d on d.dag_id = t.dag_id
         where t.dag_id = $1 and t.run_id = $2 and t.task_id = $3
-          and x.key = $4 and t.region_index = $5
+          and x.key = $4
+          and t.working_set
+          and ($5::uuid is null
+               or t.region_id = $5::uuid
+               or ($5::uuid = '00000000-0000-0000-0000-000000000000'::uuid
+                   and exists (select 1 from dynamic_region r
+                               where r.id = t.region_id and r.dag_id = $1 and r.run_id = $2
+                                 and r.node_id = $3 and r.parent_region_id is null)))
+          and t.region_index = $6
         order by x.timestamp desc
         limit 1
         "#,
@@ -199,28 +241,93 @@ pub async fn detail(
     .bind(run_id)
     .bind(task_id)
     .bind(key)
-    .bind(map_index)
+    .bind(bind_region_id.map(|id| id.to_string()))
+    .bind(bind_region_index)
     .fetch_optional(pool)
-    .await?;
+    .await
+    .map_err(|err| err.to_string())?;
     let Some(row) = row else { return Ok(None) };
+    let raw_region_id: String = row.try_get("region_id").map_err(|err| err.to_string())?;
+    let raw_region_index: i32 = row
+        .try_get("raw_region_index")
+        .map_err(|err| err.to_string())?;
+    let has_region = raw_region_id != SENTINEL.to_string();
+    let raw_value: Option<Value> = row.try_get("value").map_err(|err| err.to_string())?;
+    let value = detail_value(raw_value.unwrap_or(Value::Null), options)?;
     Ok(Some(XcomDetail {
         entry: XcomEntry {
-            key: row.try_get("key")?,
-            timestamp: isoformat_z(row.try_get("timestamp")?),
-            logical_date: isoformat_z(row.try_get("logical_date")?),
-            map_index: row.try_get("map_index")?,
-            task_id: row.try_get("task_id")?,
-            dag_id: row.try_get("dag_id")?,
-            run_id: row.try_get("run_id")?,
-            dag_display_name: row.try_get("dag_display_name")?,
-            task_display_name: row.try_get("task_display_name")?,
-            run_after: isoformat_z(row.try_get("run_after")?),
+            key: row.try_get("key").map_err(|err| err.to_string())?,
+            timestamp: isoformat_z(row.try_get("timestamp").map_err(|err| err.to_string())?),
+            logical_date: isoformat_z(row.try_get("logical_date").map_err(|err| err.to_string())?),
+            map_index: row.try_get("map_index").map_err(|err| err.to_string())?,
+            region_id: has_region.then(|| raw_region_id.clone()),
+            region_index: has_region.then_some(raw_region_index),
+            task_id: row.try_get("task_id").map_err(|err| err.to_string())?,
+            dag_id: row.try_get("dag_id").map_err(|err| err.to_string())?,
+            run_id: row.try_get("run_id").map_err(|err| err.to_string())?,
+            dag_display_name: row
+                .try_get("dag_display_name")
+                .map_err(|err| err.to_string())?,
+            task_display_name: row
+                .try_get("task_display_name")
+                .map_err(|err| err.to_string())?,
+            run_after: isoformat_z(row.try_get("run_after").map_err(|err| err.to_string())?),
             team_name: None,
         },
-        value: row.try_get("value")?,
+        value,
     }))
 }
 
+/// `get_xcom_entry`: `deserialize` parses a stored string payload once and stringifies; `stringify`
+/// then renders the value with `str()`; `None` stays JSON `null`.
+fn detail_value(raw: Value, options: XcomDetailOptions) -> Result<Value, String> {
+    let value = if options.deserialize {
+        let parsed = match &raw {
+            Value::String(text) => {
+                serde_json::from_str::<Value>(text).unwrap_or_else(|_| raw.clone())
+            }
+            _ => raw,
+        };
+        stringify::stringify(&parsed)?
+    } else {
+        raw
+    };
+    if options.stringify && !value.is_null() {
+        Ok(Value::String(stringify::python_str(&value)))
+    } else {
+        Ok(value)
+    }
+}
+
+/// `get_xcom_entry` with the resolved public scope and query options.
+pub async fn xcom_detail_scoped(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    key: &str,
+    region_id: Uuid,
+    region_index: i32,
+    options: XcomDetailOptions,
+) -> Result<Option<XcomDetail>, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    query_detail(
+        pool,
+        dag_id,
+        run_id,
+        task_id,
+        key,
+        DetailLookup::Scope {
+            region_id,
+            region_index,
+        },
+        options,
+    )
+    .await
+}
+
+/// The UI server-function detail: raw stored value for the stored index (any region).
 pub async fn xcom_detail(
     dag_id: &str,
     run_id: &str,
@@ -231,9 +338,16 @@ pub async fn xcom_detail(
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    detail(pool, dag_id, run_id, task_id, key, map_index)
-        .await
-        .map_err(|err| err.to_string())
+    query_detail(
+        pool,
+        dag_id,
+        run_id,
+        task_id,
+        key,
+        DetailLookup::Legacy(map_index),
+        XcomDetailOptions::default(),
+    )
+    .await
 }
 
 pub async fn xcom_entries(
@@ -275,6 +389,8 @@ mod tests {
                 timestamp: None,
                 logical_date: None,
                 map_index: -1,
+                region_id: None,
+                region_index: None,
                 task_id: "produce".into(),
                 dag_id: "canary".into(),
                 run_id: "run".into(),
@@ -295,5 +411,129 @@ mod tests {
     #[test]
     fn unknown_order_is_rejected() {
         assert!(parse_xcom_params("order_by=key").is_err());
+    }
+
+    #[test]
+    fn detail_value_composes_deserialize_and_stringify() {
+        let raw_object = serde_json::json!({"a": [1, 2]});
+        assert_eq!(
+            detail_value(raw_object.clone(), XcomDetailOptions::default()).unwrap(),
+            raw_object
+        );
+        assert_eq!(
+            detail_value(
+                raw_object.clone(),
+                XcomDetailOptions {
+                    deserialize: false,
+                    stringify: true
+                }
+            )
+            .unwrap(),
+            serde_json::json!("{'a': [1, 2]}")
+        );
+        assert_eq!(
+            detail_value(
+                raw_object.clone(),
+                XcomDetailOptions {
+                    deserialize: true,
+                    stringify: false
+                }
+            )
+            .unwrap(),
+            raw_object
+        );
+        assert_eq!(
+            detail_value(
+                raw_object,
+                XcomDetailOptions {
+                    deserialize: true,
+                    stringify: true
+                }
+            )
+            .unwrap(),
+            serde_json::json!("{'a': [1, 2]}")
+        );
+
+        // Only a JSONB string is parsed by `deserialize`; a stored object is already native.
+        let encoded = serde_json::json!("{\"a\": 1}");
+        assert_eq!(
+            detail_value(encoded.clone(), XcomDetailOptions::default()).unwrap(),
+            encoded
+        );
+        assert_eq!(
+            detail_value(
+                encoded.clone(),
+                XcomDetailOptions {
+                    deserialize: false,
+                    stringify: true
+                }
+            )
+            .unwrap(),
+            encoded
+        );
+        assert_eq!(
+            detail_value(
+                encoded.clone(),
+                XcomDetailOptions {
+                    deserialize: true,
+                    stringify: false
+                }
+            )
+            .unwrap(),
+            serde_json::json!({"a": 1})
+        );
+        assert_eq!(
+            detail_value(
+                encoded,
+                XcomDetailOptions {
+                    deserialize: true,
+                    stringify: true
+                }
+            )
+            .unwrap(),
+            serde_json::json!("{'a': 1}")
+        );
+
+        // A numeric string becomes a number only on deserialize; null stays null in both modes.
+        let number_string = serde_json::json!("42");
+        assert_eq!(
+            detail_value(
+                number_string.clone(),
+                XcomDetailOptions {
+                    deserialize: true,
+                    stringify: false
+                }
+            )
+            .unwrap(),
+            serde_json::json!(42)
+        );
+        for options in [
+            XcomDetailOptions::default(),
+            XcomDetailOptions {
+                deserialize: true,
+                stringify: true,
+            },
+            XcomDetailOptions {
+                deserialize: false,
+                stringify: true,
+            },
+        ] {
+            assert_eq!(detail_value(Value::Null, options).unwrap(), Value::Null);
+        }
+        assert_eq!(
+            detail_value(
+                serde_json::json!({
+                    "__classname__": "airflow.sdk.definitions.asset.AssetAlias",
+                    "__version__": 0,
+                    "__data__": {"name": "x", "group": "asset"}
+                }),
+                XcomDetailOptions {
+                    deserialize: true,
+                    stringify: false
+                }
+            )
+            .unwrap(),
+            serde_json::json!("AssetAlias(name='x', group='asset')")
+        );
     }
 }

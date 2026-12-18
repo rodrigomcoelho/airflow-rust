@@ -43,6 +43,7 @@ sqlx = { version = "0.9", default-features = false }
 tokio = "1"
 tower = { version = "0.5", features = ["util"] }
 url = "2"
+unicode-general-category = "1"
 uuid = "1"
 
 # Workspace crates.

@@ -215,6 +215,15 @@ fn missing_ti(dag_id: &str, run_id: &str, task_id: &str, map_index: i32) -> Stri
     .to_string()
 }
 
+fn missing_mapped_ti(dag_id: &str, run_id: &str, task_id: &str, map_index: i32) -> String {
+    serde_json::json!({
+        "detail": format!(
+            "The Mapped Task Instance with dag_id: `{dag_id}`, run_id: `{run_id}`, task_id: `{task_id}`, and map_index: `{map_index}` was not found"
+        )
+    })
+    .to_string()
+}
+
 fn missing_detail(id: &str) -> String {
     serde_json::json!({
         "detail": format!("Human-in-the-loop detail does not exist for Task Instance with id {id}")
@@ -290,6 +299,40 @@ fn api_error(err: airflow_dags::ApiError) -> Response {
 fn scope_error(err: airflow_dags::task_scope::Error) -> Response {
     let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST);
     json(status, err.body())
+}
+
+/// `get_xcom_entry`'s `XComEntryOptionsDep`: pydantic boolean query options in declaration order,
+/// keeping parsed values and any `bool_parsing` errors for the handler's dependency ordering.
+fn xcom_detail_options(
+    query: &str,
+) -> (
+    airflow_dags::XcomDetailOptions,
+    Vec<airflow_dags::query::QueryParamError>,
+) {
+    let pairs = airflow_dags::query::pairs(query);
+    let mut option_errors = Vec::new();
+    let flag =
+        |name: &str, option_errors: &mut Vec<airflow_dags::query::QueryParamError>| -> bool {
+            match airflow_dags::query::last(&pairs, name) {
+                None => false,
+                Some(raw) => match airflow_dags::query::bool_value(raw) {
+                    Some(value) => value,
+                    None => {
+                        option_errors.push(airflow_dags::query::bool_parsing(name, raw));
+                        false
+                    }
+                },
+            }
+        };
+    let deserialize = flag("deserialize", &mut option_errors);
+    let stringify = flag("stringify", &mut option_errors);
+    (
+        airflow_dags::XcomDetailOptions {
+            deserialize,
+            stringify,
+        },
+        option_errors,
+    )
 }
 
 pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) -> Response {
@@ -427,7 +470,11 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
     }
 
-    if route == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries" {
+    if route == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries"
+        || route
+            == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries"
+    {
+        let mapped = route.contains("/{map_index}/tries");
         let (Some(dag_id), Some(run_id), Some(task_id)) = (
             params.get("dag_id"),
             params.get("dag_run_id"),
@@ -439,11 +486,20 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let query = req.uri().query().unwrap_or_default();
-        let scope = match airflow_dags::task_scope::parse(
-            query,
-            airflow_dags::task_scope::MapIndex::QueryTwice,
-            &[],
-        ) {
+        let parsed = if mapped {
+            let raw_index = params
+                .get("map_index")
+                .map(String::as_str)
+                .unwrap_or_default();
+            airflow_dags::task_scope::parse_mapped(query, raw_index, &[])
+        } else {
+            airflow_dags::task_scope::parse(
+                query,
+                airflow_dags::task_scope::MapIndex::QueryTwice,
+                &[],
+            )
+        };
+        let scope = match parsed {
             Ok(scope) => scope,
             Err(err) => return scope_error(err),
         };
@@ -463,9 +519,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         {
             Ok(collection) if collection.total_entries == 0 => json(
                 StatusCode::NOT_FOUND,
-                format!(
-                    r#"{{"detail":"The Task Instance with dag_id: `{dag_id}`, run_id: `{run_id}`, task_id: `{task_id}` and map_index: `{map_index}` was not found"}}"#
-                ),
+                missing_ti(dag_id, run_id, task_id, map_index),
             ),
             Ok(collection) => json(StatusCode::OK, collection.to_json()),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
@@ -474,7 +528,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
 
     if route
         == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{task_try_number}"
+        || route
+            == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries/{task_try_number}"
     {
+        let mapped = route.contains("/{map_index}/tries/");
         let (Some(dag_id), Some(run_id), Some(task_id), Some(raw_try)) = (
             params.get("dag_id"),
             params.get("dag_run_id"),
@@ -498,11 +555,20 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             }
         };
         let query = req.uri().query().unwrap_or_default();
-        let scope = match airflow_dags::task_scope::parse(
-            query,
-            airflow_dags::task_scope::MapIndex::QueryTwice,
-            &route_errors,
-        ) {
+        let parsed = if mapped {
+            let raw_index = params
+                .get("map_index")
+                .map(String::as_str)
+                .unwrap_or_default();
+            airflow_dags::task_scope::parse_mapped(query, raw_index, &route_errors)
+        } else {
+            airflow_dags::task_scope::parse(
+                query,
+                airflow_dags::task_scope::MapIndex::QueryTwice,
+                &route_errors,
+            )
+        };
+        let scope = match parsed {
             Ok(scope) => scope,
             Err(err) => return scope_error(err),
         };
@@ -633,6 +699,8 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dry_run"
         || route
             == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dry_run"
+        || route
+            == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}"
     {
         let dry_run = route.ends_with("/dry_run");
         let (Some(dag_id), Some(run_id), Some(task_id)) = (
@@ -1005,6 +1073,47 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         return match airflow_dags::extra_links(dag_id, run_id, task_id, &parsed).await {
             Ok(body) => json(StatusCode::OK, body),
             Err(err) => api_error(err),
+        };
+    }
+
+    if route == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}"
+    {
+        let (Some(dag_id), Some(run_id), Some(task_id), Some(raw_index)) = (
+            params.get("dag_id"),
+            params.get("dag_run_id"),
+            params.get("task_id"),
+            params.get("map_index"),
+        ) else {
+            return json(
+                StatusCode::NOT_FOUND,
+                r#"{"error":"API route not found"}"#.to_string(),
+            );
+        };
+        let query = req.uri().query().unwrap_or_default();
+        let scope = match airflow_dags::task_scope::parse_mapped(query, raw_index, &[]) {
+            Ok(scope) => scope,
+            Err(err) => return scope_error(err),
+        };
+        let map_index = scope.map_index;
+        let resolved = match airflow_dags::resolve_scope(dag_id, run_id, task_id, scope).await {
+            Ok(resolved) => resolved,
+            Err(err) => return scope_error(err),
+        };
+        return match airflow_dags::task_instances::dag_task_instance(
+            dag_id,
+            run_id,
+            task_id,
+            Some(resolved.region_index),
+            Some(resolved.region_id),
+        )
+        .await
+        {
+            Ok(Some(task_instance)) => json(StatusCode::OK, task_instance.to_json()),
+            Ok(None) => json(
+                StatusCode::NOT_FOUND,
+                missing_mapped_ti(dag_id, run_id, task_id, map_index),
+            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
     }
 
@@ -1987,11 +2096,47 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let query = req.uri().query().unwrap_or_default();
-        let map_index = match query_int(query, "map_index") {
-            Ok(value) => value.unwrap_or(-1),
-            Err(()) => return query_int_error(query, "map_index"),
+        let (options, option_errors) = xcom_detail_options(query);
+        // FastAPI validates `TaskScopeDep` first: a pydantic array is combined with the option
+        // errors, while the dependency's own 400/422 runs before options validation.
+        let scope = match airflow_dags::task_scope::parse(
+            query,
+            airflow_dags::task_scope::MapIndex::Query,
+            &[],
+        ) {
+            Err(err) if err.is_query_validation() => {
+                let err = airflow_dags::task_scope::parse(
+                    query,
+                    airflow_dags::task_scope::MapIndex::Query,
+                    &option_errors,
+                )
+                .expect_err("scope field validation still fails");
+                return scope_error(err);
+            }
+            Err(err) => return scope_error(err),
+            Ok(scope) => scope,
         };
-        return match airflow_dags::xcom_detail(dag_id, run_id, task_id, key, map_index).await {
+        let resolved = match airflow_dags::resolve_scope(dag_id, run_id, task_id, scope).await {
+            Ok(resolved) => resolved,
+            Err(err) => return scope_error(err),
+        };
+        if !option_errors.is_empty() {
+            return json(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                airflow_dags::query::invalid_body(&option_errors),
+            );
+        }
+        return match airflow_dags::xcom_detail_scoped(
+            dag_id,
+            run_id,
+            task_id,
+            key,
+            resolved.region_id,
+            resolved.region_index,
+            options,
+        )
+        .await
+        {
             Ok(Some(detail)) => json(StatusCode::OK, detail.to_json()),
             Ok(None) => json(
                 StatusCode::NOT_FOUND,
@@ -2301,5 +2446,73 @@ mod tests {
         assert!(!all_dags_editable(&dags, |dag_id| dag_id == "a"));
         assert!(all_dags_editable(&dags, |_| true));
         assert!(all_dags_editable(&[], |_| false));
+    }
+
+    #[test]
+    fn xcom_detail_options_collect_scope_then_option_errors() {
+        let query = "map_index=x&deserialize=bogus&stringify=bogus";
+        let (_, option_errors) = xcom_detail_options(query);
+        assert_eq!(option_errors.len(), 2);
+        let scope_err =
+            airflow_dags::task_scope::parse(query, airflow_dags::task_scope::MapIndex::Query, &[])
+                .expect_err("scope validation fails");
+        assert!(scope_err.is_query_validation());
+        let err = airflow_dags::task_scope::parse(
+            query,
+            airflow_dags::task_scope::MapIndex::Query,
+            &option_errors,
+        )
+        .expect_err("all invalid parameters are reported");
+        assert_eq!(err.status(), 422);
+        let body: serde_json::Value = serde_json::from_str(&err.body()).expect("JSON body");
+        let fields: Vec<&str> = body["detail"]
+            .as_array()
+            .expect("detail array")
+            .iter()
+            .map(|error| error["loc"][1].as_str().expect("query field"))
+            .collect();
+        assert_eq!(fields, vec!["map_index", "deserialize", "stringify"]);
+
+        let (options, option_errors) =
+            xcom_detail_options("deserialize=false&deserialize=true&stringify=off");
+        assert!(option_errors.is_empty());
+        assert_eq!(
+            options,
+            airflow_dags::XcomDetailOptions {
+                deserialize: true,
+                stringify: false,
+            }
+        );
+
+        let (_, bare_errors) = xcom_detail_options("deserialize");
+        assert_eq!(bare_errors.len(), 1);
+        let bare = airflow_dags::query::invalid_body(&bare_errors);
+        let body: serde_json::Value = serde_json::from_str(&bare).expect("JSON body");
+        assert_eq!(body["detail"][0]["type"], "bool_parsing");
+        assert_eq!(body["detail"][0]["input"], "");
+
+        let below = airflow_dags::task_scope::parse(
+            "map_index=-2",
+            airflow_dags::task_scope::MapIndex::Query,
+            &[],
+        )
+        .expect_err("below -1");
+        assert!(!below.is_query_validation());
+        assert_eq!(
+            below.body(),
+            r#"{"detail":"map_index must be greater than or equal to -1"}"#
+        );
+        let unpaired = airflow_dags::task_scope::parse(
+            "region_index=3",
+            airflow_dags::task_scope::MapIndex::Query,
+            &[],
+        )
+        .expect_err("region_index needs region_id");
+        assert!(!unpaired.is_query_validation());
+        assert_eq!(unpaired.status(), 400);
+        assert_eq!(
+            unpaired.body(),
+            r#"{"detail":"region_index requires region_id"}"#
+        );
     }
 }

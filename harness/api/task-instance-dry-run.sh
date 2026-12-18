@@ -12,9 +12,11 @@ MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 BASE="http://localhost:8080"
+FALLBACK_LOG="/tmp/dry-run-fallback.log"
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
-  (PORT=18080 sh scripts/run-rust-server.sh > /tmp/dry-run-front.log 2>&1 &)
+  rm -f "$FALLBACK_LOG"
+  (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/dry-run-front.log 2>&1 &)
   for _ in $(seq 1 90); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
     [ "$code" = "200" ] && break
@@ -75,6 +77,7 @@ BASE_PATH="/api/v2/dags/canary/dagRuns/dry_1/taskInstances"
   call normal-downstream "$BASE_PATH/produce" '{"new_state":"failed","include_downstream":true}'
   printf '### state-after-normal2\n'; ti
   call dry-map-path "$BASE_PATH/consume/0/dry_run" '{"new_state":"success"}'
+  call mapped-missing "$BASE_PATH/consume/0" '{"note":"mapped"}'
   call dry-empty "$BASE_PATH/consume/dry_run" '{}'
   call dry-missing "$BASE_PATH/nope/dry_run" '{"new_state":"success"}'
   call dry-viewer "$BASE_PATH/consume/dry_run" '{"new_state":"success"}' "$VIEWER"
@@ -82,4 +85,9 @@ BASE_PATH="/api/v2/dags/canary/dagRuns/dry_1/taskInstances"
   printf '### audit\n'
   psql_q "select task_id || '|' || extra from log where event='patch_task_instance' order by id"
 } > /tmp/dry-run-out.txt
+if [ "$MODE" = "--rust" ] && grep -Eq '^PATCH /api/v2/dags/[^ ]+/dagRuns/[^ ]+/taskInstances/[^/]+/[0-9]+$' "$FALLBACK_LOG"; then
+  echo "mapped task-instance patch fell back to the original:" >&2
+  cat "$FALLBACK_LOG" >&2
+  exit 1
+fi
 cat /tmp/dry-run-out.txt

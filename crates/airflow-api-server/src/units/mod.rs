@@ -483,6 +483,18 @@ pub fn router() -> Router<Original> {
         .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances", get(route_9).fallback(original::proxy))
         .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}", get(route_10).patch(route_13).fallback(original::proxy))
         .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
+            get(route_117).patch(route_118).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries",
+            get(route_119).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries/{task_try_number}",
+            get(route_120).fallback(original::proxy),
+        )
+        .route(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}",
             patch(route_109).fallback(original::proxy),
         )
@@ -1249,6 +1261,66 @@ async fn route_116(State(original): State<Original>, req: Request) -> Response {
     simple_auth::handle_all_admins_login(&req)
 }
 
+async fn route_117(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_118(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_119(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_120(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries/{task_try_number}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries/{task_try_number}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
 async fn route_52(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_FAB") {
         return original::proxy(State(original), req).await;
@@ -1374,20 +1446,6 @@ async fn route_65(State(original): State<Original>, req: Request) -> Response {
 
 async fn route_66(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
-        return original::proxy(State(original), req).await;
-    }
-    // `deserialize`/`stringify` render the SDK stringifier; until it is ported they keep proxying.
-    let wants_rendered = req
-        .uri()
-        .query()
-        .unwrap_or_default()
-        .split('&')
-        .any(|pair| {
-            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            matches!(key, "deserialize" | "stringify")
-                && matches!(value, "true" | "True" | "1" | "on" | "yes")
-        });
-    if wants_rendered {
         return original::proxy(State(original), req).await;
     }
     let params = path_params(
@@ -2400,6 +2458,22 @@ mod tests {
             (
                 "GET",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances",
+            ),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0",
+            ),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0/tries",
+            ),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0/tries/1",
+            ),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0",
             ),
             ("GET", "/api/v2/dags/ui_parity_healthy/"),
             ("POST", "/api/v2/pools"),
