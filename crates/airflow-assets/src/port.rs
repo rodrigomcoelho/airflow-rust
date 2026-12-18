@@ -165,6 +165,12 @@ pub struct QueuedEvent {
     pub dag_display_name: String,
 }
 
+impl QueuedEvent {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("QueuedEvent always serialises")
+    }
+}
+
 /// `QueuedEventCollectionResponse` (`datamodels/assets.py:242-246`).
 #[derive(Debug, Serialize)]
 pub struct QueuedEventCollection {
@@ -1105,6 +1111,119 @@ pub async fn queued_events(
         queued_events,
         total_entries,
     })
+}
+
+/// `GET /dags/{dag_id}/assets/queuedEvents` (`routes/public/assets.py:628-660`).
+pub async fn queued_events_for_dag(
+    pool: &PgPool,
+    dag_id: &str,
+    before: Option<DateTime<Utc>>,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<QueuedEventCollection, sqlx::Error> {
+    let filter = "and ($2::timestamptz is null or q.created_at < $2) \
+                  and ($3::text[] is null or q.target_dag_id = any($3))";
+    let readable: Option<Vec<&str>> =
+        readable_dags.map(|ids| ids.iter().map(String::as_str).collect());
+    let count_sql =
+        format!("select count(*) from asset_dag_run_queue q where q.target_dag_id = $1 {filter}");
+    let total_entries: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql))
+        .bind(dag_id)
+        .bind(before)
+        .bind(&readable)
+        .fetch_one(pool)
+        .await?;
+
+    let sql = format!(
+        r#"select q.target_dag_id as dag_id, q.asset_id, q.created_at,
+                  coalesce(d.dag_display_name, d.dag_id) as dag_display_name
+           from asset_dag_run_queue q
+           join dag d on d.dag_id = q.target_dag_id
+           where q.target_dag_id = $1 {filter}"#
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(dag_id)
+        .bind(before)
+        .bind(&readable)
+        .fetch_all(pool)
+        .await?;
+
+    let mut queued_events = Vec::with_capacity(rows.len());
+    for row in &rows {
+        queued_events.push(QueuedEvent {
+            dag_id: row.try_get("dag_id")?,
+            asset_id: row.try_get("asset_id")?,
+            created_at: isoformat_z(row.try_get("created_at")?),
+            dag_display_name: row.try_get("dag_display_name")?,
+        });
+    }
+    Ok(QueuedEventCollection {
+        queued_events,
+        total_entries,
+    })
+}
+
+/// `GET /dags/{dag_id}/assets/{asset_id}/queuedEvents` (`routes/public/assets.py:663-692`).
+pub async fn dag_asset_queued_event(
+    pool: &PgPool,
+    dag_id: &str,
+    asset_id: i32,
+    before: Option<DateTime<Utc>>,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<Option<QueuedEvent>, sqlx::Error> {
+    let readable: Option<Vec<&str>> =
+        readable_dags.map(|ids| ids.iter().map(String::as_str).collect());
+    let row = sqlx::query(
+        r#"select q.target_dag_id as dag_id, q.asset_id, q.created_at,
+                  coalesce(d.dag_display_name, d.dag_id) as dag_display_name
+           from asset_dag_run_queue q
+           join dag d on d.dag_id = q.target_dag_id
+           where q.target_dag_id = $1 and q.asset_id = $2
+             and ($3::timestamptz is null or q.created_at < $3)
+             and ($4::text[] is null or q.target_dag_id = any($4))"#,
+    )
+    .bind(dag_id)
+    .bind(asset_id)
+    .bind(before)
+    .bind(&readable)
+    .fetch_optional(pool)
+    .await?;
+    row.as_ref()
+        .map(|row| {
+            Ok(QueuedEvent {
+                dag_id: row.try_get("dag_id")?,
+                asset_id: row.try_get("asset_id")?,
+                created_at: isoformat_z(row.try_get("created_at")?),
+                dag_display_name: row.try_get("dag_display_name")?,
+            })
+        })
+        .transpose()
+}
+
+/// The DELETE queued-events routes (`routes/public/assets.py:694-788`): filter by the optional
+/// asset/Dag path parameters, `before`, and the caller's readable/editable Dag set.
+pub async fn delete_queued_events(
+    pool: &PgPool,
+    asset_id: Option<i32>,
+    dag_id: Option<&str>,
+    before: Option<DateTime<Utc>>,
+    permitted_dags: Option<&HashSet<String>>,
+) -> Result<u64, sqlx::Error> {
+    let permitted: Option<Vec<&str>> =
+        permitted_dags.map(|ids| ids.iter().map(String::as_str).collect());
+    let result = sqlx::query(
+        r#"delete from asset_dag_run_queue q
+           where ($1::int is null or q.asset_id = $1)
+             and ($2::text is null or q.target_dag_id = $2)
+             and ($3::timestamptz is null or q.created_at < $3)
+             and ($4::text[] is null or q.target_dag_id = any($4))"#,
+    )
+    .bind(asset_id)
+    .bind(dag_id)
+    .bind(before)
+    .bind(&permitted)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 /// `GET /assets/events` is not ported (see the module docs); this is the 501 it answers.

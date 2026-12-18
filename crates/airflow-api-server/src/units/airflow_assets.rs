@@ -22,11 +22,11 @@ fn json(status: StatusCode, body: String) -> Response {
     response
 }
 
-fn not_allowed() -> Response {
+fn not_allowed(allow: &'static str) -> Response {
     (
         StatusCode::METHOD_NOT_ALLOWED,
         [
-            (header::ALLOW, "GET"),
+            (header::ALLOW, allow),
             (header::CONTENT_TYPE, "application/json"),
         ],
         r#"{"detail":"Method Not Allowed"}"#,
@@ -34,10 +34,25 @@ fn not_allowed() -> Response {
         .into_response()
 }
 
+fn forbidden() -> Response {
+    json(
+        StatusCode::FORBIDDEN,
+        r#"{"detail":"Forbidden"}"#.to_string(),
+    )
+}
+
 pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) -> Response {
     let is_state_store = route.contains("/state-store");
-    if req.method() != Method::GET && !is_state_store {
-        return not_allowed();
+    let is_queued_events = route.ends_with("/queuedEvents");
+    if req.method() != Method::GET
+        && !is_state_store
+        && !(is_queued_events && req.method() == Method::DELETE)
+    {
+        return not_allowed(if is_queued_events {
+            "GET, DELETE"
+        } else {
+            "GET"
+        });
     }
     if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
@@ -52,9 +67,19 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     {
         return response;
     }
+    if is_queued_events && params.contains_key("dag_id") {
+        let method = req.method().as_str().to_string();
+        if let Some(response) = require_asset_permission(&method, crate::auth::caller(&req)).await {
+            return response;
+        }
+    }
 
     if is_state_store {
         return state_store(route, params, req).await;
+    }
+
+    if is_queued_events {
+        return queued_events_route(params, req).await;
     }
 
     if route.ends_with("/upstreamAssetEvents") {
@@ -159,31 +184,6 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
     }
 
-    if route.ends_with("/queuedEvents") {
-        let Some(raw) = params.get("asset_id") else {
-            return json(
-                StatusCode::NOT_FOUND,
-                r#"{"error":"API route not found"}"#.to_string(),
-            );
-        };
-        let id = match raw.parse::<i32>() {
-            Ok(id) => id,
-            Err(_) => return int_error("asset_id", raw),
-        };
-        let before = match airflow_assets::parse_before(query) {
-            Ok(before) => before,
-            Err(err) => return query_error(err),
-        };
-        let readable = match readable_dags(crate::auth::caller(&req)).await {
-            Ok(readable) => readable,
-            Err(response) => return response,
-        };
-        return match queued_events(id, before, readable.as_ref()).await {
-            Ok(body) => json(StatusCode::OK, body),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
-        };
-    }
-
     if route.ends_with("/assets/{asset_id}") {
         let Some(raw) = params.get("asset_id") else {
             return json(
@@ -283,18 +283,200 @@ async fn readable_dags(caller: Option<Claims>) -> Result<Option<HashSet<String>>
         .map_err(|err| json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)))
 }
 
-async fn queued_events(
-    id: i32,
-    before: Option<chrono::DateTime<chrono::Utc>>,
-    readable_dags: Option<&HashSet<String>>,
-) -> Result<String, String> {
-    let pool = airflow_db::pool()
+async fn editable_dags(caller: Option<Claims>) -> Result<Option<HashSet<String>>, Response> {
+    let Some(caller) = caller else {
+        return Err(forbidden());
+    };
+    airflow_fab::authorize::Permissions::for_claims(&caller)
         .await
-        .ok_or_else(|| "database unavailable".to_string())?;
-    airflow_assets::queued_events(pool, id, before, readable_dags)
-        .await
-        .map(|events| events.to_json())
-        .map_err(|err| err.to_string())
+        .map(|permissions| permissions.editable_dags())
+        .map_err(|err| json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)))
+}
+
+async fn require_asset_permission(method: &str, caller: Option<Claims>) -> Option<Response> {
+    let action = airflow_fab::authorize::action(method);
+    let Some(caller) = caller else {
+        return Some(forbidden());
+    };
+    match airflow_fab::authorize::Permissions::for_claims(&caller).await {
+        Ok(permissions) => (!permissions.has(action, "Assets")).then(forbidden),
+        Err(err) => Some(json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::error::body(&err),
+        )),
+    }
+}
+
+async fn queued_events_route(params: HashMap<String, String>, req: Request) -> Response {
+    let method = req.method().clone();
+    let query = req.uri().query().unwrap_or_default().to_string();
+    let caller = crate::auth::caller(&req);
+    let dag_id = params.get("dag_id").cloned();
+    let raw_asset = params.get("asset_id").cloned();
+
+    if method == Method::DELETE {
+        let event = match (dag_id.is_some(), raw_asset.is_some()) {
+            (true, true) => "delete_dag_asset_queued_event",
+            (true, false) => "delete_dag_asset_queued_events",
+            _ => "delete_asset_queued_events",
+        };
+        let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
+        let body = axum::body::to_bytes(req.into_body(), 1 << 20)
+            .await
+            .unwrap_or_default();
+        crate::action_log::record_parts(
+            event,
+            "DELETE",
+            &query,
+            &params,
+            &body,
+            user_id.as_deref(),
+        )
+        .await;
+
+        let asset_id = match raw_asset {
+            Some(raw) => match raw.parse::<i32>() {
+                Ok(id) => Some(id),
+                Err(_) => return int_error("asset_id", &raw),
+            },
+            None => None,
+        };
+        let before = match airflow_assets::parse_before(&query) {
+            Ok(before) => before,
+            Err(err) => return query_error(err),
+        };
+        let permitted = if dag_id.is_some() {
+            readable_dags(caller).await
+        } else {
+            editable_dags(caller).await
+        };
+        let permitted = match permitted {
+            Ok(permitted) => permitted,
+            Err(response) => return response,
+        };
+        let pool = match airflow_db::pool().await {
+            Some(pool) => pool,
+            None => {
+                return json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body("database unavailable"),
+                );
+            }
+        };
+        let deleted = airflow_assets::delete_queued_events(
+            pool,
+            asset_id,
+            dag_id.as_deref(),
+            before,
+            permitted.as_ref(),
+        )
+        .await;
+        return match deleted {
+            Ok(0) => {
+                let detail = match (dag_id.as_deref(), asset_id) {
+                    (Some(dag), Some(asset)) => format!(
+                        "Queued event with dag_id: `{dag}` and asset_id: `{asset}` was not found"
+                    ),
+                    (Some(dag), None) => format!("Queue event with dag_id: `{dag}` was not found"),
+                    (None, Some(asset)) => {
+                        format!("Queue event with asset_id: `{asset}` was not found")
+                    }
+                    (None, None) => {
+                        return json(
+                            StatusCode::NOT_FOUND,
+                            r#"{"error":"API route not found"}"#.to_string(),
+                        );
+                    }
+                };
+                json(
+                    StatusCode::NOT_FOUND,
+                    serde_json::json!({ "detail": detail }).to_string(),
+                )
+            }
+            Ok(_) => StatusCode::NO_CONTENT.into_response(),
+            Err(err) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(err.to_string()),
+            ),
+        };
+    }
+
+    let asset_id = match raw_asset {
+        Some(raw) => match raw.parse::<i32>() {
+            Ok(id) => Some(id),
+            Err(_) => return int_error("asset_id", &raw),
+        },
+        None => None,
+    };
+    let before = match airflow_assets::parse_before(&query) {
+        Ok(before) => before,
+        Err(err) => return query_error(err),
+    };
+    let readable = match readable_dags(caller).await {
+        Ok(readable) => readable,
+        Err(response) => return response,
+    };
+    let pool = match airflow_db::pool().await {
+        Some(pool) => pool,
+        None => {
+            return json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body("database unavailable"),
+            );
+        }
+    };
+    match (dag_id.as_deref(), asset_id) {
+        (Some(dag_id), Some(asset_id)) => {
+            match airflow_assets::dag_asset_queued_event(
+                pool,
+                dag_id,
+                asset_id,
+                before,
+                readable.as_ref(),
+            )
+            .await
+            {
+                Ok(Some(event)) => json(StatusCode::OK, event.to_json()),
+                Ok(None) => json(
+                    StatusCode::NOT_FOUND,
+                    serde_json::json!({
+                        "detail": format!(
+                            "Queued event with dag_id: `{dag_id}` and asset_id: `{asset_id}` was not found"
+                        )
+                    })
+                    .to_string(),
+                ),
+                Err(err) => json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(err.to_string()),
+                ),
+            }
+        }
+        (Some(dag_id), None) => {
+            match airflow_assets::queued_events_for_dag(pool, dag_id, before, readable.as_ref())
+                .await
+            {
+                Ok(collection) => json(StatusCode::OK, collection.to_json()),
+                Err(err) => json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(err.to_string()),
+                ),
+            }
+        }
+        (None, Some(asset_id)) => {
+            match airflow_assets::queued_events(pool, asset_id, before, readable.as_ref()).await {
+                Ok(collection) => json(StatusCode::OK, collection.to_json()),
+                Err(err) => json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(err.to_string()),
+                ),
+            }
+        }
+        (None, None) => json(
+            StatusCode::NOT_FOUND,
+            r#"{"error":"API route not found"}"#.to_string(),
+        ),
+    }
 }
 
 fn query_error(err: airflow_assets::QueryError) -> Response {
