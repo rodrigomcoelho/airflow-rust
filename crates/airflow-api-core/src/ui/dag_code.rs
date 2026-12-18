@@ -19,7 +19,11 @@ use crate::error::ApiError;
 ///
 /// The query is passed through; [`airflow_dags::parse_version_params`] owns the ordering
 /// allow-list. `bundle_url` is null without a signed URL template, like `dagBundles`.
-pub async fn dag_versions(dag_id: &str, query: &str) -> Result<String, ApiError> {
+pub async fn dag_versions(
+    dag_id: &str,
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<String, ApiError> {
     let params = airflow_dags::parse_version_params(query).map_err(|error| match error {
         airflow_dags::ListError::Invalid {
             field,
@@ -38,7 +42,7 @@ pub async fn dag_versions(dag_id: &str, query: &str) -> Result<String, ApiError>
     if dag_id != "~" && !airflow_dags::dag_exists::serialized_dag_exists(dag_id).await? {
         return Err(super::detail::dag_not_found(dag_id));
     }
-    airflow_dags::dag_versions(dag_id, &params)
+    airflow_dags::dag_versions_scoped(dag_id, &params, readable_dags)
         .await
         .map(|collection| collection.to_json())
         .map_err(ApiError::Internal)

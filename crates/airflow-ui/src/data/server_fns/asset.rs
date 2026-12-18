@@ -146,9 +146,9 @@ pub async fn asset_events(
 /// `GET /ui/dependencies` (`routes/ui/dependencies.py:28-73`).
 ///
 /// The REST route answers 404 when the requested node has no connected component (an asset
-/// without a scheduling graph). The BFF keeps its "success is 200" contract by answering the empty
-/// graph for that case: the page renders the empty canvas either way, and a missing component is
-/// not a page error.
+/// without a scheduling graph). Under Simple multi-team that 404 reaches the caller, matching
+/// the reference status; the page filters it and renders the empty canvas. Other deployments
+/// keep the BFF's "success is 200" contract by answering the empty graph.
 #[get("/ui/api/assets/dependencies?query")]
 pub async fn dependencies(
     query: String,
@@ -166,11 +166,15 @@ pub async fn dependencies(
             .map_err(server_fns::api_error)?;
         match airflow_api_core::ui::dependencies::dependencies(&query, readable.as_ref()).await {
             Ok(graph) => Ok(graph),
-            Err(airflow_api_core::ApiError::Response { status: 404, .. })
+            Err(error @ airflow_api_core::ApiError::Response { status: 404, .. })
                 if query.dependency_type
                     == airflow_api_core::ui::dependencies::DependencyType::Scheduling =>
             {
-                Ok(airflow_ui_api::dto::dependencies::DependencyGraph::default())
+                if auth::multi_team_simple() {
+                    Err(server_fns::api_error(error))
+                } else {
+                    Ok(airflow_ui_api::dto::dependencies::DependencyGraph::default())
+                }
             }
             Err(error) => Err(server_fns::api_error(error)),
         }

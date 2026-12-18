@@ -51,3 +51,23 @@ pub struct DependencyGraph {
     #[serde(default)]
     pub nodes: Vec<DependencyNode>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_carries_its_team_in_the_reference_field_order() {
+        let node = DependencyNode {
+            id: "dag:d".to_string(),
+            label: "d".to_string(),
+            node_type: NodeType::Dag,
+            team: Some("team_a".to_string()),
+            asset_condition_type: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&node).unwrap(),
+            r#"{"id":"dag:d","label":"d","type":"dag","team":"team_a","asset_condition_type":null}"#
+        );
+    }
+}

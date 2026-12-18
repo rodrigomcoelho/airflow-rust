@@ -88,11 +88,7 @@ pub async fn versions_scoped(
     readable_dags: Option<&HashSet<String>>,
 ) -> Result<DagVersionCollection, sqlx::Error> {
     let filter = dag_filter(dag_id);
-    let scope: Option<Vec<String>> = if filter.is_none() {
-        readable_dags.map(|ids| ids.iter().cloned().collect())
-    } else {
-        None
-    };
+    let scope: Option<Vec<String>> = readable_dags.map(|ids| ids.iter().cloned().collect());
     let total_entries: i64 = sqlx::query_scalar(
         "select count(*) from dag_version v
           join dag d on d.dag_id = v.dag_id

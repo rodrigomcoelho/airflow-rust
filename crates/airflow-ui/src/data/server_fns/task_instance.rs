@@ -355,7 +355,7 @@ pub async fn task_instance_dependencies(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
+        auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::TaskInstance]).await?;
         let body = airflow_api_core::ui::detail::task_instance_dependencies(
             &dag_id,
             &run_id,
@@ -364,8 +364,19 @@ pub async fn task_instance_dependencies(
             &region,
         )
         .await
-        .map_err(server_fns::api_error)?
-        .unwrap_or_else(|| r#"{"dependencies":[]}"#.to_string());
+        .map_err(server_fns::api_error)?;
+        let Some(body) = body else {
+            if !auth::multi_team_simple() {
+                return serde_json::from_str(r#"{"dependencies":[]}"#)
+                    .map_err(|_| auth::server_error(500, "Internal Server Error"));
+            }
+            return Err(auth::server_error(
+                404,
+                format!(
+                    "The Task Instance with dag_id: `{dag_id}`, run_id: `{run_id}`, task_id: `{task_id}` and map_index: `{map_index}` was not found"
+                ),
+            ));
+        };
         serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
     }
     #[cfg(not(feature = "server"))]
