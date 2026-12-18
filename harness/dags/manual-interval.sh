@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
 
 BASE="http://localhost:8080"
 NATIVE="http://localhost:18092"
@@ -18,10 +19,10 @@ api() {
 }
 
 sh scripts/db-reset.sh >/dev/null
-pkill -f "run-original-stack" 2>/dev/null || true
+kill_own target/debug/run-original-stack
 (PORT=18092 sh scripts/run-rust-server.sh > /tmp/manual-interval-server.log 2>&1 &)
 cleanup() {
-  pkill -f "run-original-stack" 2>/dev/null || true
+  kill_own target/debug/run-original-stack
 }
 trap cleanup EXIT
 for _ in $(seq 1 60); do
