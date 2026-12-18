@@ -630,11 +630,17 @@ a.detail-crumb__naming:hover,
   height: 1em;
 }
 
+.detail-tabs__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--chakra-z-index-dropdown);
+}
+
 .detail-tabs__menu {
   position: absolute;
   inset-inline-end: 0;
   top: calc(100% + var(--chakra-spacing-1));
-  z-index: var(--chakra-z-index-popover);
+  z-index: calc(var(--chakra-z-index-dropdown) + 1);
   min-width: 10rem;
   padding: var(--chakra-spacing-1);
   border: 1px solid var(--chakra-colors-border);

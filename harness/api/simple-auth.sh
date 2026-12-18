@@ -452,7 +452,7 @@ PATHS
 }
 
 # The native `/ui/api` Dag server functions in multi-team mode must answer the same statuses and
-# rows as 3.4.0 for an admin, a team_a viewer with no readable Dag and a multi-team op.
+# rows as 3.4.1 for an admin, a team_a viewer with no readable Dag and a multi-team op.
 teams_ui_reads() {
   local user token ui ref want got fallback_start failed=0 checked=0
   start_front AIRFLOW__RUST_UI__MODE=rust
@@ -561,7 +561,7 @@ PAIRS
     tail -n +$((fallback_start + 1)) "$TMP/fallback" >&2
     failed=$((failed + 1))
   fi
-  echo "teams-ui-reads: $((checked - failed)) of $checked server function answers as 3.4.0's"
+  echo "teams-ui-reads: $((checked - failed)) of $checked server function answers as 3.4.1's"
   start_front
   [ "$failed" = 0 ]
 }

@@ -8,8 +8,8 @@
 //! - `get_grid_runs` over-fetches only on the client (`limit + 1`); the endpoint returns exactly
 //!   `limit` rows. `duration` is `(end_date ?? now) - start_date` in seconds and 0 without a
 //!   start date.
-//! - The run's `dag_versions` are its created version when `bundle_version` is set, otherwise
-//!   the distinct versions of its task instances, sorted by id (`models/dagrun.py:556-570`).
+//! - The run's `dag_versions` are the distinct versions across every attempt of its task
+//!   instances, sorted by id (`models/dagrun.py` 3.4.1).
 //! - `get_dag_structure` starts from the latest serialized Dag and merges the trees of every
 //!   other Dag version that ran in the selected runs; a node already present keeps the latest
 //!   structure and only gains children (`_merge_node_dicts`).
@@ -442,7 +442,7 @@ pub async fn grid_runs(
     let sql = format!(
         r#"
         select dr.dag_id, dr.run_id, dr.queued_at, dr.start_date, dr.end_date, dr.run_after,
-               dr.state, dr.run_type, dr.bundle_version, dr.created_dag_version_id::text as created_dag_version_id,
+               dr.state, dr.run_type, dr.bundle_version,
                exists (
                    select 1 from deadline dl where dl.dagrun_id = dr.id and dl.missed
                ) as has_missed_deadline,

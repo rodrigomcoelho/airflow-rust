@@ -109,7 +109,8 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
     let dimensions = use_signal(|| (0.0_f64, Vec::<f64>::new(), 0.0_f64));
     let mut menu_open = use_signal(|| false);
     let (container_width, widths, more_width) = dimensions();
-    let show_labels = container_width > 600.0;
+    // Treat the pre-measurement width as desktop so first paint/SSR keeps the labels.
+    let show_labels = container_width == 0.0 || container_width > 600.0;
 
     let refresh = move || {
         #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -187,6 +188,11 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
         div {
             class: "detail-tabs",
             onresize: move |_| refresh(),
+            onkeydown: move |event: KeyboardEvent| {
+                if event.key() == Key::Escape && menu_open() {
+                    menu_open.set(false);
+                }
+            },
             for (index, tab) in tabs.iter().enumerate() {
                 if visible[index] {
                     {
@@ -214,6 +220,7 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
                     r#type: "button",
                     class: "detail-tab__box detail-tabs__more",
                     aria_label: more_text.clone(),
+                    "aria-haspopup": "menu",
                     "aria-expanded": if menu_open() { "true" } else { "false" },
                     "data-testid": "nav-tabs-more",
                     title: more_text.clone(),
@@ -221,6 +228,10 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
                     {more_content(show_labels, &more_text)}
                 }
                 if menu_open() {
+                    div {
+                        class: "detail-tabs__backdrop",
+                        onclick: move |_| menu_open.set(false),
+                    }
                     div { class: "detail-tabs__menu", role: "menu",
                         for tab in overflow_tabs.iter() {
                             a {

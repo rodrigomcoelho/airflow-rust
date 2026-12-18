@@ -4,7 +4,7 @@
 //! port of `airflow-core/src/airflow/ui/src/components/Graph/elkGraphUtils.ts`
 //! (graph building, group edge rewriting and the node-size budget), and
 //! `flatten_graph` ports `reactflowUtils.ts` (`flattenGraph`). [`compute_layout`]
-//! runs the same ELK options through `elk-layout` 0.12.4, the pure-Rust port of
+//! runs the same ELK options through `elk-layout` 0.12.5, the pure-Rust port of
 //! ELK 0.12.2 that `elkjs` 0.12.2 wraps.
 //!
 //! Text measurement: the browser measures `bold 18px <system-ui>` on a canvas with a
