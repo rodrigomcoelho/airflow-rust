@@ -325,9 +325,10 @@ pub fn needs_reference(route: &str, query: &str) -> bool {
             &["limit", "offset", "order_by"]
         }
         "GET /api/v2/dags/{dag_id}/dagVersions" => &["limit", "offset", "order_by"],
-        // The XCom list applies no `order_by` at all, so any ordering defers too.
+        // The XCom list applies `limit`, `offset`, `map_index` and the loop-key exclusion;
+        // ordering and other filters still defer to the reference.
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries" => {
-            &["limit", "offset"]
+            crate::xcoms::APPLIED_KEYS
         }
         _ => return false,
     };
@@ -993,6 +994,18 @@ mod tests {
         assert!(needs_reference(
             "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
             "order_by=key"
+        ));
+        assert!(!needs_reference(
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
+            "limit=10&offset=0&map_index=-1&exclude_internal_keys=true"
+        ));
+        assert!(!needs_reference(
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+            "task_group_id=group_a"
+        ));
+        assert!(needs_reference(
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+            "cursor="
         ));
         // A non-list route keeps its existing behaviour.
         assert!(!needs_reference("GET /api/v2/dags/{dag_id}", "anything=1"));
