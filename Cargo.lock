@@ -60,6 +60,7 @@ dependencies = [
  "airflow-conn",
  "airflow-dags",
  "airflow-db",
+ "airflow-execution",
  "airflow-fab",
  "airflow-ops",
  "airflow-scheduler",

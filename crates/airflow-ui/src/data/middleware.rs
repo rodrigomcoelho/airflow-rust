@@ -29,7 +29,7 @@ pub const UNAUTHENTICATED_PATHS: &[&str] = &[
 ];
 
 /// `skip_path_prefixes=(f"{_STATIC_URL_PATH}/",)` (`core_api/app.py:307-309`).
-pub const SKIP_PREFIXES: &[&str] = &["/static/"];
+pub const SKIP_PREFIXES: &[&str] = &["/static/", "/execution/"];
 
 /// `set_cookie(max_age=0)` at the deployment root, which sets no `expires`, and below a base path
 /// `delete_cookie` at `/`, where an older deployment may have left a token (`refresh_token.py:115-145`).
@@ -48,7 +48,8 @@ fn clear_token_cookies(base: &str) -> Vec<String> {
 }
 
 fn is_skipped(path: &str) -> bool {
-    UNAUTHENTICATED_PATHS.contains(&path)
+    path == "/execution"
+        || UNAUTHENTICATED_PATHS.contains(&path)
         || SKIP_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
 }
 
@@ -119,5 +120,7 @@ mod tests {
         assert!(is_skipped("/static/app.css"));
         assert!(!is_skipped("/home"));
         assert!(!is_skipped("/ui/api/pools"));
+        assert!(is_skipped("/execution/health"));
+        assert!(is_skipped("/execution/task-instances/id/run"));
     }
 }

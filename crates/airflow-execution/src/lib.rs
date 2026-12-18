@@ -7,6 +7,7 @@ pub mod asset_lookup;
 pub mod asset_state_store;
 pub mod hitl;
 pub mod port;
+pub mod router;
 pub mod runtime;
 pub mod secrets;
 pub mod state_store;
@@ -22,6 +23,7 @@ pub use port::{
     ExecutionError, Refresh, RunContext, RunPayload, StateOutcome, get_xcom, get_xcom_slice,
     heartbeat, rtif, run_task_instance, set_xcom, update_state,
 };
+pub use router::{refresh_from_config, router};
 pub use runtime::{
     SkipDownstreamPayload, TaskCoordinate, dag, dag_run, dag_run_state, dag_runs_count,
     previous_dag_run, previous_successful_dagrun, rendered_map_index, reschedule_start_date,
