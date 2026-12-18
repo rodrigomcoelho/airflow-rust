@@ -425,7 +425,7 @@ ui_pairs() {
     "/ui/api/task_instance/missing/$RUN_H/extract/dependencies?map_index=-1&region=" \
     "/api/v2/dags/missing/dagRuns/$RUN_H/taskInstances/extract/-1/dependencies"
   pair ti-deps-wildcard \
-    "/ui/api/task_instance/~/~/\~/dependencies?map_index=-1&region=" \
+    "/ui/api/task_instance/~/~/~/dependencies?map_index=-1&region=" \
     "/api/v2/dags/~/dagRuns/~/taskInstances/~/-1/dependencies"
 }
 
