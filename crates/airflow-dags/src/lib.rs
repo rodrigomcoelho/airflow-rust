@@ -87,6 +87,6 @@ pub use task_instances::{
 };
 pub use tasks::{TaskCollection, dag_task, dag_tasks};
 pub use xcoms::{
-    XcomCollection, XcomDetail, XcomDetailOptions, parse_xcom_params, xcom_detail,
+    XcomCollection, XcomDetail, XcomDetailOptions, XcomListParams, parse_xcom_params, xcom_detail,
     xcom_detail_scoped, xcom_entries,
 };
