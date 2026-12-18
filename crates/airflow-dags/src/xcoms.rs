@@ -12,16 +12,35 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::dag_list::{ListParams, parse_params_allowing};
+use crate::dag_list::{ListError, ListParams, parse_params_query, validation_error};
+use crate::query::{bool_parsing, bool_value, last as query_last, pairs as query_pairs};
 use crate::stringify;
 use crate::task_scope::SENTINEL;
 
 const ORDER_FIELDS: [&str; 0] = [];
 
+/// The query keys the native list applies; anything else defers to the reference.
+pub(crate) const APPLIED_KEYS: &[&str] = &["limit", "offset", "map_index", "exclude_internal_keys"];
+
+/// `LOOP_XCOM_PREFIX` (`models/dynamic_region.py:56`).
+const LOOP_XCOM_PREFIX: &str = "_airflow_loop_";
+
+/// `public_map_index_expression` over the list query's `task_instance t` alias.
+const PUBLIC_MAP_INDEX: &str = "(case when t.region_id = '00000000-0000-0000-0000-000000000000'::uuid \
+     or exists (select 1 from dynamic_region r where r.id = t.region_id and r.node_id = t.task_id) \
+     then t.region_index else -1 end)";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct XcomDetailOptions {
     pub deserialize: bool,
     pub stringify: bool,
+}
+
+#[derive(Debug)]
+pub struct XcomListParams {
+    pub list: ListParams,
+    pub map_index: Option<i32>,
+    pub exclude_internal_keys: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -55,8 +74,43 @@ impl XcomCollection {
     }
 }
 
-pub fn parse_xcom_params(query: &str) -> Result<ListParams, crate::dag_list::ListError> {
-    parse_params_allowing(query, &ORDER_FIELDS)
+pub fn parse_xcom_params(query: &str) -> Result<XcomListParams, ListError> {
+    let parsed = parse_params_query(
+        query,
+        &ORDER_FIELDS,
+        &["map_index", "exclude_internal_keys"],
+    )?;
+    let mut errors = parsed.validation;
+    let pairs = query_pairs(query);
+    let mut map_index = None;
+    if let Some(raw) = query_last(&pairs, "map_index") {
+        match raw.parse::<i32>() {
+            Ok(value) if value >= -1 => map_index = Some(value),
+            Ok(_) => errors.push(crate::query::greater_than_equal("map_index", raw, -1)),
+            Err(_) => errors.push(crate::query::int_parsing("map_index", raw)),
+        }
+    }
+    let exclude_internal_keys = match query_last(&pairs, "exclude_internal_keys") {
+        None => false,
+        Some(raw) => match bool_value(raw) {
+            Some(value) => value,
+            None => {
+                errors.push(bool_parsing("exclude_internal_keys", raw));
+                false
+            }
+        },
+    };
+    if !errors.is_empty() {
+        return Err(validation_error(errors));
+    }
+    if let Some(name) = parsed.order_error {
+        return Err(ListError::Disallowed(name));
+    }
+    Ok(XcomListParams {
+        list: parsed.params,
+        map_index,
+        exclude_internal_keys,
+    })
 }
 
 fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
@@ -89,9 +143,18 @@ pub async fn entries(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
-    params: &ListParams,
+    params: &XcomListParams,
 ) -> Result<XcomCollection, sqlx::Error> {
-    let (clauses, binds) = xcom_scope(dag_id, run_id, task_id);
+    let (mut clauses, scope_binds) = xcom_scope(dag_id, run_id, task_id);
+    if params.map_index.is_some() {
+        clauses.push(format!("{PUBLIC_MAP_INDEX} = ${}", scope_binds.len() + 1));
+    }
+    if params.exclude_internal_keys {
+        clauses.push(format!(
+            "left(x.key, {}) <> '{LOOP_XCOM_PREFIX}'",
+            LOOP_XCOM_PREFIX.len()
+        ));
+    }
     let where_clause = if clauses.is_empty() {
         String::new()
     } else {
@@ -101,16 +164,20 @@ pub async fn entries(
         "select count(*) from xcom_v2 x join task_instance t on t.id = x.task_instance_id {where_clause}"
     );
     let mut count = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql));
-    for value in &binds {
+    for value in &scope_binds {
         count = count.bind(*value);
+    }
+    if let Some(value) = params.map_index {
+        count = count.bind(value);
     }
     let total_entries: i64 = count.fetch_one(pool).await?;
 
-    let limit_at = binds.len() + 1;
-    let offset_at = limit_at + 1;
+    let bind_count = scope_binds.len() + usize::from(params.map_index.is_some());
+    let limit_at = bind_count + 1;
+    let offset_at = bind_count + 2;
     let sql = format!(
         r#"
-        select x.key, x.timestamp, dr.logical_date, t.region_index as map_index, t.task_id,
+        select x.key, x.timestamp, dr.logical_date, {PUBLIC_MAP_INDEX} as map_index, t.task_id,
                t.dag_id, t.run_id,
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
                coalesce(
@@ -126,16 +193,20 @@ pub async fn entries(
         join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id
         join dag d on d.dag_id = t.dag_id
         {where_clause}
+        order by t.dag_id, t.task_id, t.run_id, t.region_id, t.region_index, x.key, x.id
         limit ${limit_at} offset ${offset_at}
         "#
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-    for value in &binds {
+    for value in &scope_binds {
         query = query.bind(*value);
     }
+    if let Some(value) = params.map_index {
+        query = query.bind(value);
+    }
     let rows = query
-        .bind(params.limit)
-        .bind(params.offset)
+        .bind(params.list.limit)
+        .bind(params.list.offset)
         .fetch_all(pool)
         .await?;
 
@@ -354,7 +425,7 @@ pub async fn xcom_entries(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
-    params: &ListParams,
+    params: &XcomListParams,
 ) -> Result<XcomCollection, String> {
     let pool = airflow_db::pool()
         .await
@@ -534,6 +605,56 @@ mod tests {
             )
             .unwrap(),
             serde_json::json!("AssetAlias(name='x', group='asset')")
+        );
+    }
+
+    #[test]
+    fn exclude_internal_keys_is_a_pydantic_bool_after_limit_and_offset() {
+        assert!(
+            !parse_xcom_params("")
+                .expect("default")
+                .exclude_internal_keys
+        );
+        assert!(
+            parse_xcom_params("exclude_internal_keys=true")
+                .expect("true")
+                .exclude_internal_keys
+        );
+        assert!(
+            !parse_xcom_params("exclude_internal_keys=YES&exclude_internal_keys=Off")
+                .expect("last wins")
+                .exclude_internal_keys
+        );
+        let err = parse_xcom_params("limit=-1&exclude_internal_keys=bogus").expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        let body: serde_json::Value =
+            serde_json::from_str(&err.body()).expect("the error body is valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        assert_eq!(detail.len(), 2);
+        assert_eq!(detail[0]["loc"], serde_json::json!(["query", "limit"]));
+        assert_eq!(
+            detail[1]["loc"],
+            serde_json::json!(["query", "exclude_internal_keys"])
+        );
+        assert_eq!(detail[1]["type"], "bool_parsing");
+
+        let err =
+            parse_xcom_params("map_index=-2&exclude_internal_keys=bogus").expect_err("invalid");
+        let body: serde_json::Value =
+            serde_json::from_str(&err.body()).expect("the error body is valid JSON");
+        let detail = body["detail"].as_array().expect("detail array");
+        assert_eq!(detail[0]["loc"], serde_json::json!(["query", "map_index"]));
+        assert_eq!(detail[0]["type"], "greater_than_equal");
+        assert_eq!(detail[0]["ctx"], serde_json::json!({ "ge": -1 }));
+        assert_eq!(
+            detail[1]["loc"],
+            serde_json::json!(["query", "exclude_internal_keys"])
+        );
+        assert_eq!(
+            parse_xcom_params("map_index=0&map_index=-1")
+                .expect("last wins")
+                .map_index,
+            Some(-1)
         );
     }
 }

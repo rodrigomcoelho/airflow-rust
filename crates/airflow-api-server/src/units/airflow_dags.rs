@@ -2075,6 +2075,11 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 }
             }
         }
+        // `QueryTaskInstanceTaskGroupFilter.to_orm` raises `ValueError` when no concrete Dag was
+        // resolved; Starlette answers its plain 500 body instead of the JSON internal error.
+        if dag_id == "~" && list_params.task_group_id.is_some() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
+        }
         if dag_id != "~" {
             match airflow_dags::has_serialized_dag(dag_id).await {
                 Ok(true) => {}
@@ -2105,7 +2110,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         .await
         {
             Ok(instances) => json(StatusCode::OK, instances.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => api_error(err),
         };
     }
 

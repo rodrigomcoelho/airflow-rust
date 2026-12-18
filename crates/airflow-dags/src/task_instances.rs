@@ -86,12 +86,15 @@ pub(crate) const APPLIED_KEYS: &[&str] = &[
     "queue",
     "executor",
     "teams",
+    "task_group_id",
 ];
 
 #[derive(Debug)]
 pub struct TaskInstanceListParams {
     pub list: ListParams,
     clauses: Vec<Clause>,
+    /// `QueryTaskInstanceTaskGroupFilter`: last value wins, including an empty group id.
+    pub task_group_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -219,9 +222,11 @@ pub fn parse_ti_list_params(query: &str) -> Result<TaskInstanceListParams, ListE
         return Err(ListError::Disallowed(name));
     }
     let clauses = filter_clauses(filters);
+    let task_group_id = last("task_group_id").map(str::to_string);
     Ok(TaskInstanceListParams {
         list: parsed.params,
         clauses,
+        task_group_id,
     })
 }
 
@@ -785,7 +790,7 @@ pub async fn task_instances(
     dag_id: &str,
     run_id: &str,
     params: &TaskInstanceListParams,
-) -> Result<TaskInstanceCollection, sqlx::Error> {
+) -> Result<TaskInstanceCollection, ApiError> {
     task_instances_scoped(pool, dag_id, run_id, params, None).await
 }
 
@@ -795,15 +800,29 @@ pub async fn task_instances_scoped(
     run_id: &str,
     params: &TaskInstanceListParams,
     readable_dags: Option<&HashSet<String>>,
-) -> Result<TaskInstanceCollection, sqlx::Error> {
+) -> Result<TaskInstanceCollection, ApiError> {
     let mut clauses = task_instance_scope(dag_id, run_id);
     clauses.extend(params.clauses.clone());
+    if let Some(group_id) = &params.task_group_id {
+        let task_ids = task_group_filter_ids(pool, dag_id, run_id, group_id).await?;
+        clauses.push(clause("ti.task_id = any(?)", vec![Bind::Texts(task_ids)]));
+    }
     if let Some(readable) = readable_dags {
         clauses.push(clause(
             "ti.dag_id = any(?)",
             vec![Bind::Texts(readable.iter().cloned().collect())],
         ));
     }
+    task_instances_page(pool, clauses, &params.list)
+        .await
+        .map_err(|err| ApiError::Internal(err.to_string()))
+}
+
+async fn task_instances_page(
+    pool: &PgPool,
+    clauses: Vec<Clause>,
+    list: &ListParams,
+) -> Result<TaskInstanceCollection, sqlx::Error> {
     let (where_clause, binds) = render(clauses);
     let count_sql = format!(
         "select count(*) from task_instance ti \
@@ -814,12 +833,12 @@ pub async fn task_instances_scoped(
             .fetch_one(pool)
             .await?;
 
-    let order = if params.list.order.is_empty() {
+    let order = if list.order.is_empty() {
         "order by ti.id".to_string()
     } else {
         // The reference's `SortParam(to_replace=...)` also maps the run columns and the public map
         // index for this route; `ti.{name}` would name columns that do not exist.
-        format!("order by {}", mapped_order_clause(&params.list))
+        format!("order by {}", mapped_order_clause(list))
     };
 
     let sql = format!(
@@ -828,8 +847,8 @@ pub async fn task_instances_scoped(
         binds.len() + 2
     );
     let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
-        .bind(params.list.limit)
-        .bind(params.list.offset)
+        .bind(list.limit)
+        .bind(list.offset)
         .fetch_all(pool)
         .await?;
 
@@ -846,6 +865,73 @@ pub async fn task_instances_scoped(
         next_cursor: None,
         previous_cursor: None,
     })
+}
+
+/// `QueryTaskInstanceTaskGroupFilter`: the group's task ids from the run's serialized Dag version
+/// (or the latest version when the Dag has only the `~` run scope).
+async fn task_group_filter_ids(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+    group_id: &str,
+) -> Result<Vec<String>, ApiError> {
+    if dag_id == "~" {
+        return Err(ApiError::Internal(
+            "Dag must be set before to_orm".to_string(),
+        ));
+    }
+    let Some(serialized) = dag_for_run_or_latest(pool, dag_id, run_id)
+        .await
+        .map_err(|err| ApiError::Internal(err.to_string()))?
+    else {
+        return Err(ApiError::NotFound(format!(
+            "The Dag with ID: `{dag_id}` was not found"
+        )));
+    };
+    crate::task_instance_patch::group_task_ids(&serialized, group_id).ok_or_else(|| {
+        ApiError::NotFoundValue(serde_json::json!({
+            "reason": "not_found",
+            "message": format!("Task group {group_id} not found"),
+        }))
+    })
+}
+
+/// `get_dag_for_run_or_latest_version` (`common/dagbag.py:84-108`).
+async fn dag_for_run_or_latest(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    if run_id != "~" {
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "select created_dag_version_id::text, bundle_version from dag_run \
+             where dag_id = $1 and run_id = $2",
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await?;
+        if let Some((version_id, bundle_version)) = row {
+            if let Some(version_id) = version_id.as_deref() {
+                let dag: Option<serde_json::Value> = sqlx::query_scalar(
+                    "select s.data->'dag' from dag_version v \
+                     join serialized_dag s on s.dag_version_id = v.id \
+                     where v.id = $1::uuid limit 1",
+                )
+                .bind(version_id)
+                .fetch_optional(pool)
+                .await?;
+                if dag.is_some() {
+                    return Ok(dag);
+                }
+            }
+            if version_id.is_none() || bundle_version.as_deref().is_none_or(str::is_empty) {
+                return crate::task_instance_patch::latest_dag(pool, dag_id).await;
+            }
+            return Ok(None);
+        }
+    }
+    crate::task_instance_patch::latest_dag(pool, dag_id).await
 }
 
 pub(crate) async fn version_by_id(
@@ -923,7 +1009,7 @@ pub async fn task_instances_for(
     dag_id: &str,
     run_id: &str,
     params: &TaskInstanceListParams,
-) -> Result<TaskInstanceCollection, String> {
+) -> Result<TaskInstanceCollection, ApiError> {
     task_instances_for_scoped(dag_id, run_id, params, None).await
 }
 
@@ -932,13 +1018,11 @@ pub async fn task_instances_for_scoped(
     run_id: &str,
     params: &TaskInstanceListParams,
     readable_dags: Option<&HashSet<String>>,
-) -> Result<TaskInstanceCollection, String> {
+) -> Result<TaskInstanceCollection, ApiError> {
     let pool = airflow_db::pool()
         .await
-        .ok_or_else(|| "database unavailable".to_string())?;
-    task_instances_scoped(pool, dag_id, run_id, params, readable_dags)
-        .await
-        .map_err(|err| err.to_string())
+        .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
+    task_instances_scoped(pool, dag_id, run_id, params, readable_dags).await
 }
 
 pub async fn dag_task_instance(
@@ -1174,7 +1258,7 @@ mod tests {
             ("executor", "LocalExecutor"),
             ("teams", "team_a"),
         ];
-        assert_eq!(samples.len(), APPLIED_KEYS.len() - 3);
+        assert_eq!(samples.len(), APPLIED_KEYS.len() - 4);
         for (key, value) in samples {
             let params = parse_ti_list_params(&format!("{key}={value}")).expect("valid");
             assert_eq!(
@@ -1183,13 +1267,18 @@ mod tests {
                 "{key} was declared but not applied"
             );
         }
+        let group = parse_ti_list_params("task_group_id=group_a").expect("group filter parses");
+        assert_eq!(group.task_group_id.as_deref(), Some("group_a"));
+        assert!(group.clauses.is_empty());
+        let last_wins = parse_ti_list_params("task_group_id=first&task_group_id=")
+            .expect("last empty group is kept");
+        assert_eq!(last_wins.task_group_id.as_deref(), Some(""));
     }
 
     #[test]
     fn filters_the_native_list_does_not_apply_are_unsupported() {
         for key in [
             "task_display_name_pattern",
-            "task_group_id",
             "try_number",
             "operator",
             "version_number",

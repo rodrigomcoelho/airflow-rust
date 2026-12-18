@@ -113,9 +113,7 @@ pub async fn task_instance(
         .append_pair("map_index", &map_index.to_string())
         .finish();
     let params = airflow_dags::parse_ti_list_params(&query).map_err(list_error)?;
-    let collection = airflow_dags::task_instances_for(dag_id, run_id, &params)
-        .await
-        .map_err(ApiError::Internal)?;
+    let collection = airflow_dags::task_instances_for(dag_id, run_id, &params).await?;
     collection
         .task_instances
         .first()

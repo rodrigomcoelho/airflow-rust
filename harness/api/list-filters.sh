@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Issue #14: native list filters. Seeds one failed and one upstream_failed task instance and a
-# failed Dag run on the canary, then compares every row of the issue table plus a filter the
-# native list does not implement (it must be delegated to the reference, never dropped).
+# failed Dag run on the canary, a task-group fixture for `task_group_id`, and XCom rows for the
+# `exclude_internal_keys` filter. A filter the native list does not implement must still be
+# delegated to the reference, never dropped.
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -11,9 +12,11 @@ MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 BASE="http://localhost:8080"
+FALLBACK_LOG=/tmp/list-filters-fallback.log
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
-  (PORT=18080 sh scripts/run-rust-server.sh > /tmp/list-filters-front.log 2>&1 &)
+  rm -f "$FALLBACK_LOG"
+  (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/list-filters-front.log 2>&1 &)
   for _ in $(seq 1 60); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
     [ "$code" = "200" ] && break
@@ -33,6 +36,9 @@ REST="$(cat .dev-token)"
 curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
   -d '{"dag_run_id":"list_filters_1","logical_date":"2026-11-19T00:00:00Z"}' \
   "$BASE/api/v2/dags/canary/dagRuns"
+curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
+  -d '{"dag_run_id":"group_1","logical_date":"2026-11-19T00:00:00Z"}' \
+  "$BASE/api/v2/dags/example_task_group/dagRuns"
 state=""
 for _ in $(seq 1 120); do
   state=$(psql_q "select coalesce(state, '-') from dag_run where dag_id='canary' and run_id='list_filters_1'")
@@ -40,6 +46,14 @@ for _ in $(seq 1 120); do
   sleep 2
 done
 [ "$state" = "success" ] || { echo "the canary run did not finish: $state" >&2; exit 1; }
+for _ in $(seq 1 120); do
+  [ "$(psql_q "select count(*) from task_instance
+               where dag_id='example_task_group' and run_id='group_1' and working_set")" -ge 9 ] && break
+  sleep 2
+done
+[ "$(psql_q "select count(*) from task_instance
+             where dag_id='example_task_group' and run_id='group_1' and working_set")" -ge 9 ] || {
+  echo "the example_task_group run did not create its task instances" >&2; exit 1; }
 
 # The scheduler would overwrite these states; the fixture only needs the rows the filters read.
 $COMPOSE stop airflow-scheduler >/dev/null
@@ -55,6 +69,22 @@ psql_q "update task_instance
            set state='upstream_failed', start_date='2026-11-19T00:00:03Z',
                end_date='2026-11-19T00:00:04Z', duration=1
          where dag_id='canary' and run_id='list_filters_1' and task_id='produce'" >/dev/null
+psql_q "update dag_run
+           set state='failed', logical_date='2026-11-19T00:00:00Z', run_after='2026-11-19T00:00:00Z',
+               start_date='2026-11-19T00:00:01Z', end_date='2026-11-19T00:00:02Z'
+         where dag_id='example_task_group' and run_id='group_1'" >/dev/null
+psql_q "update task_instance
+           set state='failed', start_date='2026-11-19T00:00:03Z', end_date='2026-11-19T00:00:04Z',
+               duration=1
+         where dag_id='example_task_group' and run_id='group_1'" >/dev/null
+psql_q "insert into xcom_v2 (id, task_instance_id, key, value, \"timestamp\", dag_result)
+        select gen_random_uuid(), ti.id, v.key, v.value, '2026-11-19T00:00:03Z'::timestamptz, false
+          from task_instance ti,
+               (values ('_airflow_loop_decision_reason', 'true'::jsonb),
+                       ('visible_key', '\"ok\"'::jsonb),
+                       ('xairflowxloopx', '1'::jsonb)) as v(key, value)
+         where ti.dag_id='example_task_group' and ti.run_id='group_1'
+           and ti.task_id='section_2.task_1' and ti.working_set" >/dev/null
 
 # `total_entries` plus a stable projection of the rows the issue compares.
 show() {
@@ -86,7 +116,18 @@ print("total=%s rows=%s" % (
 PY
 }
 
+raw() {
+  local path="$1"
+  printf '### %s\n' "$path"
+  curl -sS -o /tmp/list-filters-raw.json -w 'status=%{http_code}\n' \
+    -H "Authorization: Bearer $REST" "$BASE$path"
+  cat /tmp/list-filters-raw.json
+  echo
+}
+
 TI='/api/v2/dags/canary/dagRuns/list_filters_1/taskInstances'
+GROUP='/api/v2/dags/example_task_group/dagRuns/group_1/taskInstances'
+XCOM='/api/v2/dags/example_task_group/dagRuns/group_1/taskInstances/section_2.task_1/xcomEntries'
 {
   show "$TI?state=failed"
   show "$TI?state=failed&run_after_gte=2026-11-27T00:00:00Z"
@@ -109,5 +150,35 @@ TI='/api/v2/dags/canary/dagRuns/list_filters_1/taskInstances'
   show '/api/v2/dagStats?dag_ids=canary'
   show '/api/v2/dagStats?dag_ids=does_not_exist'
   show '/api/v2/dagStats?dag_ids=canary&dag_ids=does_not_exist'
+  show "$GROUP?task_group_id=section_1"
+  show "$GROUP?task_group_id=section_2"
+  show "$GROUP?task_group_id=section_2.inner_section_2"
+  show "$GROUP?task_group_id=section_1&task_id=section_1.task_2"
+  show "$GROUP?task_group_id=section_1&task_id=zzz"
+  show "$GROUP?task_group_id=section_1&state=failed"
+  show '/api/v2/dags/example_task_group/dagRuns/~/taskInstances?task_group_id=section_1'
+  show "$GROUP?task_group_id=nothere&task_group_id=section_1"
+  raw "$GROUP?task_group_id=nothere"
+  raw "$GROUP?task_group_id="
+  raw "$GROUP?task_group_id=section_1&limit=-1"
+  raw '/api/v2/dags/nope/dagRuns/~/taskInstances?task_group_id=section_1'
+  raw '/api/v2/dags/~/dagRuns/~/taskInstances?task_group_id=section_1'
+  raw "$XCOM?exclude_internal_keys=true"
+  raw "$XCOM?exclude_internal_keys=false"
+  raw "$XCOM?map_index=-1"
+  raw "$XCOM?map_index=0"
+  raw "$XCOM?map_index=0&map_index=-1"
+  raw "$XCOM?map_index=-2"
+  raw "$XCOM?map_index=x"
+  raw "$XCOM?map_index=-2&exclude_internal_keys=bogus"
+  raw "$XCOM?exclude_internal_keys=bogus"
+  raw "$XCOM?limit=-1&exclude_internal_keys=bogus"
+  raw "$XCOM?exclude_internal_keys=on&exclude_internal_keys=off"
 } > /tmp/list-filters-out.txt
+if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] &&
+   grep -E 'task_group_id|exclude_internal_keys|map_index' "$FALLBACK_LOG" >/dev/null; then
+  echo "task_group_id/exclude_internal_keys/map_index fell back to the original:" >&2
+  grep -E 'task_group_id|exclude_internal_keys|map_index' "$FALLBACK_LOG" >&2
+  exit 1
+fi
 cat /tmp/list-filters-out.txt
