@@ -233,7 +233,7 @@ run_case() {
 # start_front [setting...]: the front door with the case's settings plus these.
 start_front() {
   stop_front
-  env "${settings[@]}" "$@" PORT="$RUST_PORT" \
+  env AIRFLOW__RUST_UI__MODE=react "${settings[@]}" "$@" PORT="$RUST_PORT" \
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE="$TMP/passwords.json" \
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@localhost:$PG_PORT/airflow" \
     RUST_FALLBACK_LOG="$TMP/fallback" \

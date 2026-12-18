@@ -5,13 +5,13 @@
 //! reference image (`airflow/ui/dist`, 24 MB); `RUST_UI_DIST` points at it and without it the
 //! route keeps proxying to the original.
 //!
-//! With `[rust_ui] mode = rust` (`AIRFLOW__RUST_UI__MODE`) the front door additionally serves the
-//! Dioxus UI: owned page prefixes go to the Dioxus router in-process, server functions live under
-//! `/ui/api/`, and the built client lives under `/static/rust-ui/`. An unauthenticated owned page
-//! load redirects to `/api/v2/auth/login?next=...`, and `/ui` plus non-API `/ui/*` render the Rust
-//! error page (or redirect to login without a user) instead of the React shell. Every other page
-//! keeps the React SPA exactly as in `react` mode; see `docs/research/ui-dioxus-fullstack.md`
-//! section 2.
+//! With `[rust_ui] mode = rust` (the default; `AIRFLOW__RUST_UI__MODE=react` selects the React
+//! SPA) the front door additionally serves the Dioxus UI: owned page prefixes go to the Dioxus
+//! router in-process, server functions live under `/ui/api/`, and the built client lives under
+//! `/static/rust-ui/`. An unauthenticated owned page load redirects to
+//! `/api/v2/auth/login?next=...`, and `/ui` plus non-API `/ui/*` render the Rust error page (or
+//! redirect to login without a user) instead of the React shell. Every other page keeps the React
+//! SPA exactly as in `react` mode; see `docs/research/ui-dioxus-fullstack.md` section 2.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -295,10 +295,11 @@ async fn static_or_proxy_with(
     }
 }
 
-/// Which UI the front door serves for a page URL: the original React SPA or the Dioxus app.
+/// Which UI the front door serves for a page URL: the Dioxus app or the original React SPA.
 ///
-/// `[rust_ui] mode` comes from `airflow.cfg`, overridable with `AIRFLOW__RUST_UI__MODE`; an
-/// unknown value is treated as `react` so a typo never changes what users see.
+/// `[rust_ui] mode` comes from `airflow.cfg`, overridable with `AIRFLOW__RUST_UI__MODE`. `rust`
+/// is the default; only `react` opts out, and an unknown value keeps the default after one
+/// startup warning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     React,
@@ -308,8 +309,8 @@ pub enum Mode {
 impl Mode {
     pub fn from_config(value: Option<&str>) -> Self {
         match value.map(str::trim) {
-            Some(value) if value.eq_ignore_ascii_case("rust") => Self::Rust,
-            _ => Self::React,
+            Some(value) if value.eq_ignore_ascii_case("react") => Self::React,
+            _ => Self::Rust,
         }
     }
 
@@ -318,8 +319,29 @@ impl Mode {
     }
 }
 
+fn warn_invalid_mode(value: Option<&str>) {
+    let Some(raw) = value else {
+        return;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("rust")
+        || trimmed.eq_ignore_ascii_case("react")
+    {
+        return;
+    }
+    static WARNED: OnceLock<()> = OnceLock::new();
+    if WARNED.set(()).is_ok() {
+        eprintln!(
+            "airflow: invalid [rust_ui] mode {raw:?}; valid values are \"rust\" and \"react\"; using \"rust\""
+        );
+    }
+}
+
 pub fn mode() -> Mode {
-    Mode::from_config(airflow_config::get("rust_ui", "mode").as_deref())
+    let value = airflow_config::get("rust_ui", "mode");
+    warn_invalid_mode(value.as_deref());
+    Mode::from_config(value.as_deref())
 }
 
 /// One Dioxus router for the process. Only built when `rust` mode needs it so `react` mode keeps
@@ -621,14 +643,19 @@ mod tests {
     }
 
     #[test]
-    fn mode_defaults_to_react_and_only_rust_opts_in() {
-        assert_eq!(Mode::from_config(None), Mode::React);
-        assert_eq!(Mode::from_config(Some("")), Mode::React);
-        assert_eq!(Mode::from_config(Some("react")), Mode::React);
+    fn mode_defaults_to_rust_and_only_react_opts_out() {
+        assert_eq!(Mode::from_config(None), Mode::Rust);
+        assert_eq!(Mode::from_config(Some("")), Mode::Rust);
+        assert_eq!(Mode::from_config(Some("   ")), Mode::Rust);
+        assert_eq!(Mode::from_config(Some("rust")), Mode::Rust);
         assert_eq!(Mode::from_config(Some("Rust")), Mode::Rust);
         assert_eq!(Mode::from_config(Some(" rust ")), Mode::Rust);
-        // A typo must not switch users to a partially ported UI.
-        assert_eq!(Mode::from_config(Some("rus")), Mode::React);
+        assert_eq!(Mode::from_config(Some("react")), Mode::React);
+        assert_eq!(Mode::from_config(Some(" REACT ")), Mode::React);
+        // Unknown values keep the default; `mode()` warns once at startup.
+        assert_eq!(Mode::from_config(Some("rus")), Mode::Rust);
+        assert_eq!(Mode::from_config(Some("rusty")), Mode::Rust);
+        assert_eq!(Mode::from_config(Some("reactt")), Mode::Rust);
     }
 
     #[tokio::test]
