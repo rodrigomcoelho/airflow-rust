@@ -116,6 +116,8 @@ impl DagCollection {
 pub enum ListError {
     /// 400: the ordering field is not in the allow-list.
     Disallowed(String),
+    /// 400: more than 10 `order_by` terms.
+    TooMany(Vec<String>),
     /// 422 in the pydantic shape (one plain query-field error).
     Invalid {
         field: String,
@@ -139,6 +141,10 @@ impl ListError {
                 "detail": format!(
                     "Ordering with '{name}' is disallowed or the attribute does not exist on the model"
                 ),
+            })
+            .to_string(),
+            ListError::TooMany(values) => serde_json::json!({
+                "detail": ordering_too_many_detail(values),
             })
             .to_string(),
             ListError::Invalid {
@@ -171,10 +177,26 @@ impl ListError {
 
     pub fn status(&self) -> u16 {
         match self {
-            ListError::Disallowed(_) | ListError::Unsupported(_) => 400,
+            ListError::Disallowed(_) | ListError::TooMany(_) | ListError::Unsupported(_) => 400,
             ListError::Invalid { .. } | ListError::InvalidMany(_) | ListError::Message(_) => 422,
         }
     }
+}
+
+/// `SortParam.MAX_SORT_PARAMS` (`common/parameters/sort.py:41`).
+pub const MAX_ORDER_BY: usize = 10;
+
+/// `SortParam._resolve` (`sort.py:68-72`): the Python list repr of the raw `order_by` values.
+pub fn ordering_too_many_detail(values: &[String]) -> String {
+    let items: Vec<serde_json::Value> = values
+        .iter()
+        .cloned()
+        .map(serde_json::Value::String)
+        .collect();
+    format!(
+        "Ordering with more than {MAX_ORDER_BY} parameters is not allowed. Provided: {}",
+        crate::stringify::python_repr(&serde_json::Value::Array(items))
+    )
 }
 
 /// One validation error keeps the legacy `Invalid` shape only when its body is byte-identical;
@@ -207,6 +229,9 @@ pub struct ListParams {
     pub limit: i64,
     pub offset: i64,
     pub order: Vec<(String, bool)>,
+    /// Keyset page token (`cursor` query parameter); `Some("")` is the first cursor page and
+    /// `None` keeps offset pagination.
+    pub cursor: Option<String>,
     /// The route's own filter values as sent, one entry per occurrence; `parse_params_with` only
     /// accepts the keys the route names, so nothing here is dropped by the SQL builder.
     pub filters: Vec<(String, String)>,
@@ -218,6 +243,7 @@ impl Default for ListParams {
             limit: 50,
             offset: 0,
             order: Vec::new(),
+            cursor: None,
             filters: Vec::new(),
         }
     }
@@ -239,6 +265,22 @@ pub(crate) struct ParsedParams {
     pub params: ListParams,
     pub validation: Vec<QueryParamError>,
     pub order_error: Option<String>,
+    pub order_values: Vec<String>,
+}
+
+/// The order checks `_resolve` performs when `to_orm` runs: the term count first, then the
+/// allow-list.
+pub(crate) fn check_order(
+    order_error: Option<String>,
+    order_values: &[String],
+) -> Result<(), ListError> {
+    if order_values.len() > MAX_ORDER_BY {
+        return Err(ListError::TooMany(order_values.to_vec()));
+    }
+    if let Some(name) = order_error {
+        return Err(ListError::Disallowed(name));
+    }
+    Ok(())
 }
 
 pub(crate) fn parse_params_query(
@@ -249,24 +291,24 @@ pub(crate) fn parse_params_query(
     let pairs = pairs(query);
     let mut params = ListParams::default();
     let mut order_error = None;
+    let mut order_values = Vec::new();
     for (raw_key, raw_value) in &pairs {
         match raw_key.as_str() {
             "limit" | "offset" => {}
             "order_by" => {
-                for requested in raw_value.split(',') {
-                    let requested = requested.trim();
-                    let (name, descending) = match requested.strip_prefix('-') {
-                        Some(rest) => (rest, true),
-                        None => (requested, false),
-                    };
-                    if !order_fields.contains(&name) {
-                        if order_error.is_none() {
-                            order_error = Some(name.to_string());
-                        }
-                        continue;
+                order_values.push(raw_value.clone());
+                let descending = raw_value.starts_with('-');
+                let name = raw_value.trim_start_matches('-');
+                if !order_fields.contains(&name) {
+                    if order_error.is_none() {
+                        order_error = Some(name.to_string());
                     }
-                    params.order.push((name.to_string(), descending));
+                    continue;
                 }
+                params.order.push((name.to_string(), descending));
+            }
+            "cursor" if filter_keys.contains(&"cursor") => {
+                params.cursor = Some(raw_value.clone());
             }
             key if filter_keys.contains(&key) => {
                 params.filters.push((raw_key.clone(), raw_value.clone()));
@@ -291,6 +333,7 @@ pub(crate) fn parse_params_query(
         params,
         validation: errors.into_vec(),
         order_error,
+        order_values,
     })
 }
 
@@ -303,9 +346,7 @@ pub fn parse_params_with(
     if !parsed.validation.is_empty() {
         return Err(validation_error(parsed.validation));
     }
-    if let Some(name) = parsed.order_error {
-        return Err(ListError::Disallowed(name));
-    }
+    check_order(parsed.order_error, &parsed.order_values)?;
     Ok(parsed.params)
 }
 
@@ -961,6 +1002,33 @@ mod tests {
     }
 
     #[test]
+    fn order_by_is_repeatable_and_too_many_is_a_400() {
+        let params = parse_params("order_by=dag_id&order_by=-dag_id").expect("repeatable");
+        assert_eq!(
+            params.order,
+            vec![("dag_id".to_string(), false), ("dag_id".to_string(), true)]
+        );
+
+        let err = parse_params("order_by=dag_id,-dag_id").expect_err("comma is not a list");
+        assert_eq!(err.status(), 400);
+        assert_eq!(
+            err.body(),
+            r#"{"detail":"Ordering with 'dag_id,-dag_id' is disallowed or the attribute does not exist on the model"}"#
+        );
+
+        let query = (0..=MAX_ORDER_BY)
+            .map(|_| "order_by=dag_id")
+            .collect::<Vec<_>>()
+            .join("&");
+        let err = parse_params(&query).expect_err("too many");
+        assert_eq!(err.status(), 400);
+        assert_eq!(
+            err.body(),
+            r#"{"detail":"Ordering with more than 10 parameters is not allowed. Provided: ['dag_id', 'dag_id', 'dag_id', 'dag_id', 'dag_id', 'dag_id', 'dag_id', 'dag_id', 'dag_id', 'dag_id', 'dag_id']"}"#
+        );
+    }
+
+    #[test]
     fn unknown_parameters_are_unsupported_not_ignored() {
         let err = parse_params("dag_id=example_bash_operator&limit=1").expect_err("unsupported");
         assert_eq!(err, ListError::Unsupported("dag_id".to_string()));
@@ -989,6 +1057,10 @@ mod tests {
         ));
         assert!(!needs_reference(
             "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+            "cursor="
+        ));
+        assert!(!needs_reference(
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
             "state=failed&state=upstream_failed&limit=1"
         ));
         assert!(needs_reference(
@@ -1003,7 +1075,7 @@ mod tests {
             "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
             "task_group_id=group_a"
         ));
-        assert!(needs_reference(
+        assert!(!needs_reference(
             "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
             "cursor="
         ));

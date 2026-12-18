@@ -49,6 +49,12 @@ impl ApiError {
     }
 }
 
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        ApiError::Internal(error.to_string())
+    }
+}
+
 /// `RequestValidationError(errors=e.errors())`: the list is the body's `detail`.
 pub fn unprocessable(errors: Vec<Value>) -> ApiError {
     ApiError::Unprocessable(Value::Array(errors))

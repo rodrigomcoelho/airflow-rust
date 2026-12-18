@@ -68,7 +68,7 @@ pub async fn dag_runs(dag_id: &str, query: &str) -> Result<String, ApiError> {
     airflow_dags::dag_runs(dag_id, &params)
         .await
         .map(|collection| collection.to_json())
-        .map_err(ApiError::Internal)
+        .map_err(write_error)
 }
 
 /// `GET /ui/dags` with the reference filters (`routes/ui/dags.py:98`).
@@ -479,6 +479,9 @@ fn list_error(error: ListError) -> ApiError {
         },
         ListError::InvalidMany(errors) => crate::error::first_query_error(errors),
         ListError::Message(message) => ApiError::BadRequest(message),
+        ListError::TooMany(values) => {
+            ApiError::BadRequest(airflow_dags::dag_list::ordering_too_many_detail(&values))
+        }
         other => ApiError::BadRequest(other.body()),
     }
 }

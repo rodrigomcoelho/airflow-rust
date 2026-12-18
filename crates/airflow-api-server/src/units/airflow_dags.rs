@@ -2243,7 +2243,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
         return match airflow_dags::dag_runs_scoped(dag_id, &list_params, readable.as_ref()).await {
             Ok(runs) => json(StatusCode::OK, runs.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => api_error(err),
         };
     }
 
