@@ -24,13 +24,34 @@ pub struct Claims {
     pub aud: Option<serde_json::Value>,
     #[serde(default)]
     pub jti: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     /// `SimpleAuthManager` tokens carry the user's role and teams; FAB ones do not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teams: Option<Vec<String>>,
+    /// `FabAuthManager.serialize_user` (FAB 3.12); missing counts as generation 0.
+    #[serde(
+        default,
+        deserialize_with = "token_generation_claim",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub token_generation: Option<i64>,
+}
+
+/// FAB's `_get_token_generation`: only a JSON integer is valid; missing is handled by `default`.
+fn token_generation_claim<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Number(number) => number
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("invalid token_generation")),
+        _ => Err(serde::de::Error::custom("invalid token_generation")),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -108,6 +129,8 @@ pub const EXECUTION_AUDIENCE: &str = "urn:airflow.apache.org:task";
 struct LoginClaims<'a> {
     sub: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    token_generation: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     role: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     teams: Option<&'a [String]>,
@@ -129,21 +152,27 @@ fn configured_audience(default: &str) -> String {
 /// `FabAuthManager.generate_jwt` (`base_auth_manager.py:189-200`): HS512 with
 /// `[api_auth] jwt_secret`, `aud = apache-airflow`, a 32-hex `jti` and
 /// `[api_auth] jwt_expiration_time` (24h by default).
-pub fn login_token(sub: &str, now: i64) -> Result<String, AuthError> {
+pub fn login_token(sub: &str, token_generation: i64, now: i64) -> Result<String, AuthError> {
     let ttl = airflow_config::get("api_auth", "jwt_expiration_time")
         .and_then(|value| value.trim().parse::<i64>().ok())
         .unwrap_or(86_400);
-    login_token_with_ttl(sub, now, ttl)
+    login_token_with_ttl(sub, token_generation, now, ttl)
 }
 
 /// `/ui/auth/token` picks the CLI TTL for `token_type=cli` (`routes/public/auth.py:80-95`).
-pub fn login_token_with_ttl(sub: &str, now: i64, ttl: i64) -> Result<String, AuthError> {
-    mint(sub, None, now, ttl)
+pub fn login_token_with_ttl(
+    sub: &str,
+    token_generation: i64,
+    now: i64,
+    ttl: i64,
+) -> Result<String, AuthError> {
+    mint(sub, None, Some(token_generation), now, ttl)
 }
 
 pub(crate) fn mint(
     sub: &str,
     simple: Option<(&str, &[String])>,
+    token_generation: Option<i64>,
     now: i64,
     ttl: i64,
 ) -> Result<String, AuthError> {
@@ -156,6 +185,7 @@ pub(crate) fn mint(
         sub,
         role: simple.map(|(role, _)| role),
         teams: simple.map(|(_, teams)| teams),
+        token_generation,
         jti: uuid::Uuid::new_v4().simple().to_string(),
         iss: airflow_config::get("api_auth", "jwt_issuer").filter(|value| !value.is_empty()),
         aud: &audience,
@@ -259,6 +289,7 @@ mod tests {
             aud: None,
             jti: None,
             scope: None,
+            token_generation: None,
             role: None,
             teams: None,
         }
@@ -294,7 +325,7 @@ mod tests {
             "the config template's placeholder is not a secret"
         );
         assert_eq!(
-            login_token_with_ttl("1", 0, 600),
+            login_token_with_ttl("1", 0, 0, 600),
             Err(AuthError::MissingSecret)
         );
     }
@@ -310,11 +341,12 @@ mod tests {
             std::env::set_var("AIRFLOW__API_AUTH__JWT_ISSUER", "unit-test-issuer");
         }
         let now = jsonwebtoken::get_current_timestamp() as i64;
-        let minted = login_token_with_ttl("1", now, 600).expect("mints");
+        let minted = login_token_with_ttl("1", 0, now, 600).expect("mints");
         let decoded = jsonwebtoken::dangerous::insecure_decode::<serde_json::Value>(&minted)
             .expect("decodes")
             .claims;
         assert_eq!(decoded["aud"], "unit-test-audience");
+        assert_eq!(decoded["token_generation"], 0);
         assert!(verify(&minted).is_ok());
         assert!(decoded.get("role").is_none() && decoded.get("teams").is_none());
         assert_eq!(
@@ -367,6 +399,32 @@ mod tests {
             Err(AuthError::Invalid(_))
         ));
 
+        let generated = serde_json::json!({
+            "sub": "1",
+            "exp": now + 600,
+            "iat": now,
+            "nbf": now,
+            "iss": "unit-test-issuer",
+            "aud": "unit-test-audience",
+            "token_generation": 2,
+        });
+        assert_eq!(
+            verify(&encode(&generated))
+                .expect("verifies")
+                .token_generation,
+            Some(2)
+        );
+        let bad_generation = serde_json::json!({
+            "sub": "1",
+            "exp": now + 600,
+            "iat": now,
+            "nbf": now,
+            "iss": "unit-test-issuer",
+            "aud": "unit-test-audience",
+            "token_generation": "2",
+        });
+        assert!(verify(&encode(&bad_generation)).is_err());
+
         let without_iss = serde_json::json!({
             "sub": "1",
             "exp": now + 600,
@@ -379,7 +437,7 @@ mod tests {
             "a configured issuer must be present"
         );
 
-        let expired = login_token_with_ttl("1", now - 1200, 600).expect("mints");
+        let expired = login_token_with_ttl("1", 0, now - 1200, 600).expect("mints");
         assert_eq!(verify(&expired), Err(AuthError::Expired));
         assert_eq!(
             verify("not.a.token").expect_err("refused").rejection(),

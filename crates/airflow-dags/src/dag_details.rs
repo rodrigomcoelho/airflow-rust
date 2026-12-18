@@ -205,6 +205,17 @@ pub(crate) async fn latest_serialized_dag(
     .await
 }
 
+/// Whether `dag_id` has a serialized Dag (`DBDagBag.get_latest_version_of_dag`).
+pub async fn has_serialized_dag(dag_id: &str) -> Result<bool, sqlx::Error> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| sqlx::Error::Protocol("database unavailable".to_string()))?;
+    sqlx::query_scalar("select exists(select 1 from serialized_dag where dag_id = $1)")
+        .bind(dag_id)
+        .fetch_one(pool)
+        .await
+}
+
 pub async fn details(
     pool: &PgPool,
     dag_id: &str,

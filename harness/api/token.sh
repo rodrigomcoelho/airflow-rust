@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refused tokens: Airflow 3.4.0 and the front door must give the same status and body for every
+# Refused tokens: Airflow 3.4.1 and the front door must give the same status and body for every
 # kind of bad credential, on each native route family. The Rust UI's server functions have no
 # reference route, so they are held to the answer of `/api/v2/dags`.
 #
@@ -52,7 +52,7 @@ for entry in "${settings[@]}"; do env_args+=(-e "$entry"); done
 docker run -d --name "$NET-api" --network "$NET" -p "127.0.0.1:$REF_PORT:8080" "${env_args[@]}" \
   -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
   -e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@$NET-pg/airflow" \
-  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
+  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
   'airflow db migrate; airflow users create -u root -p rootpw -f a -l b -r Admin -e a@example.com
    airflow users create -u gone -p gonepw -f a -l b -r Admin -e gone@example.com
    exec airflow api-server --workers 1' >/dev/null

@@ -122,8 +122,9 @@ fn csrf_secret() -> Option<String> {
 }
 
 /// `auth_user_db`: username (case-insensitive) first, then exact email; only an active user with a
-/// password can log in, and both outcomes update the auth statistics.
-pub async fn authenticate(username: &str, password: &str) -> Result<Option<i32>, String> {
+/// password can log in, and both outcomes update the auth statistics. Returns the user id and the
+/// `token_generation` its JWT records.
+pub async fn authenticate(username: &str, password: &str) -> Result<Option<(i32, i64)>, String> {
     if username.is_empty() {
         return Ok(None);
     }
@@ -131,18 +132,21 @@ pub async fn authenticate(username: &str, password: &str) -> Result<Option<i32>,
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
     let mut row = sqlx::query(
-        "select id, password, active from ab_user where lower(username) = lower($1) limit 1",
+        "select id, password, active, token_generation from ab_user \
+         where lower(username) = lower($1) limit 1",
     )
     .bind(username)
     .fetch_optional(pool)
     .await
     .map_err(|err| err.to_string())?;
     if row.is_none() {
-        row = sqlx::query("select id, password, active from ab_user where email = $1 limit 1")
-            .bind(username)
-            .fetch_optional(pool)
-            .await
-            .map_err(|err| err.to_string())?;
+        row = sqlx::query(
+            "select id, password, active, token_generation from ab_user where email = $1 limit 1",
+        )
+        .bind(username)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| err.to_string())?;
     }
     let Some(row) = row else {
         let _ = verify_password(FAKE_HASH, password);
@@ -150,6 +154,9 @@ pub async fn authenticate(username: &str, password: &str) -> Result<Option<i32>,
     };
     let id: i32 = row.try_get("id").map_err(|err| err.to_string())?;
     let active: Option<bool> = row.try_get("active").map_err(|err| err.to_string())?;
+    let generation: i32 = row
+        .try_get("token_generation")
+        .map_err(|err| err.to_string())?;
     let stored: Option<String> = row.try_get("password").map_err(|err| err.to_string())?;
     let Some(stored) = stored else {
         let _ = verify_password(FAKE_HASH, password);
@@ -157,6 +164,11 @@ pub async fn authenticate(username: &str, password: &str) -> Result<Option<i32>,
     };
     if active != Some(true) {
         let _ = verify_password(FAKE_HASH, password);
+        return Ok(None);
+    }
+    // FAB 3.12 `_verify_password`: an empty or NUL-only password never matches.
+    if password.trim_matches('\0').is_empty() {
+        let _ = verify_password(FAKE_HASH, "password");
         return Ok(None);
     }
     if verify_password(&stored, password) {
@@ -170,7 +182,7 @@ pub async fn authenticate(username: &str, password: &str) -> Result<Option<i32>,
         .execute(pool)
         .await
         .map_err(|err| err.to_string())?;
-        Ok(Some(id))
+        Ok(Some((id, i64::from(generation))))
     } else {
         sqlx::query(
             "update ab_user set fail_login_count = coalesce(fail_login_count, 0) + 1 where id = $1",
@@ -300,14 +312,15 @@ pub async fn accept(claims: &airflow_auth::Claims) -> Result<(), (u16, &'static 
     if sub.parse::<i32>().is_err() {
         return Err(INVALID);
     }
-    match username(sub).await {
-        Ok(Some(_)) => Ok(()),
-        Ok(None) => Err(INVALID),
+    let generation = claims.token_generation.unwrap_or(0);
+    match active_user(sub).await {
+        Ok(Some((_, actual))) if i64::from(actual) == generation => Ok(()),
+        Ok(_) => Err(INVALID),
         Err(_) => Err((500, "Internal Server Error")),
     }
 }
 
-pub async fn username(user_id: &str) -> Result<Option<String>, String> {
+async fn active_user(user_id: &str) -> Result<Option<(String, i32)>, String> {
     // A Simple username may be a number, which must not select the FAB account with that id.
     if airflow_auth::simple::enabled() {
         return Ok(None);
@@ -315,13 +328,59 @@ pub async fn username(user_id: &str) -> Result<Option<String>, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    let row = sqlx::query("select username from ab_user where id = $1::int and active limit 1")
-        .bind(user_id)
-        .fetch_optional(pool)
+    let row = sqlx::query(
+        "select username, token_generation from ab_user where id = $1::int and active limit 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    row.map(|row| {
+        Ok((
+            row.try_get("username").map_err(|err| err.to_string())?,
+            row.try_get("token_generation")
+                .map_err(|err| err.to_string())?,
+        ))
+    })
+    .transpose()
+}
+
+pub async fn username(user_id: &str) -> Result<Option<String>, String> {
+    Ok(active_user(user_id).await?.map(|(username, _)| username))
+}
+
+/// The active FAB user's `ab_user.token_generation`, recorded in JWTs FAB 3.12 mints.
+pub async fn token_generation(user_id: &str) -> Result<Option<i64>, String> {
+    Ok(active_user(user_id)
+        .await?
+        .map(|(_, generation)| i64::from(generation)))
+}
+
+/// `User.get_name()` + `User.get_display_name()` for `/ui/auth/me`: FAB reports the full name
+/// (`first_name last_name`, `models/__init__.py:366-371`); SimpleAuth has no FAB row, so the
+/// caller keeps its username for both.
+pub async fn profile(user_id: &str) -> Result<Option<(String, String)>, String> {
+    if airflow_auth::simple::enabled() {
+        return Ok(None);
+    }
+    let pool = airflow_db::pool()
         .await
-        .map_err(|err| err.to_string())?;
-    row.map(|row| row.try_get("username").map_err(|err| err.to_string()))
-        .transpose()
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let row = sqlx::query(
+        "select username, coalesce(first_name, '') || ' ' || coalesce(last_name, '') as display_name \
+         from ab_user where id = $1::int and active limit 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    row.map(|row| {
+        Ok((
+            row.try_get("username").map_err(|err| err.to_string())?,
+            row.try_get("display_name").map_err(|err| err.to_string())?,
+        ))
+    })
+    .transpose()
 }
 
 #[cfg(test)]

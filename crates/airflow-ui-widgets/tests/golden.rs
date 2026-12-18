@@ -1,8 +1,8 @@
-//! Golden layout tests against elkjs 0.12.1.
+//! Golden layout tests against elkjs 0.12.2.
 //!
 //! Each `tests/golden/<name>.json` fixture contains the structure plus layout
 //! options; `<name>.expected.json` is generated once by
-//! `scripts/generate-golden.mjs` with elkjs 0.12.1 and the same
+//! `scripts/generate-golden.mjs` with elkjs 0.12.2 and the same
 //! `max(200, len * 9)` text measurement the server uses. Regenerate the expected
 //! files only when a fixture or the upstream graph builder changes, then review
 //! the position diff.
@@ -69,7 +69,7 @@ fn assert_close(actual: f64, expected: f64, context: &str) {
 }
 
 #[test]
-fn layouts_match_elkjs_0_12_1() {
+fn layouts_match_elkjs_0_12_2() {
     let golden_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let mut checked = 0;
 

@@ -1,4 +1,4 @@
-# Overlay for `run.sh teams`: plain Airflow 3.4.0 with SimpleAuthManager, `core.multi_team` and two
+# Overlay for `run.sh teams`: plain Airflow 3.4.1 with SimpleAuthManager, `core.multi_team` and two
 # teams. FAB has no multi-team support, so the default stack cannot show the team columns, filters
 # and 403s. `fixtures/teams.sql` gives the seeded rows their teams.
 
@@ -19,7 +19,7 @@ services:
         chown -R 50000:0 /opt/airflow/config
 
   airflow-apiserver:
-    image: apache/airflow:3.4.0
+    image: apache/airflow:3.4.1
     environment: *teams-env
     command:
       - bash

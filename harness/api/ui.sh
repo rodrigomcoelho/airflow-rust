@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase 8: the 3.4.0 UI is served by the native api-server from the reference image's dist. The
+# Phase 8: the 3.4.1 UI is served by the native api-server from the reference image's dist. The
 # fixture is copied once with `docker cp`; both sides must answer the same shell, assets and 404.
 set -euo pipefail
 exec < /dev/null

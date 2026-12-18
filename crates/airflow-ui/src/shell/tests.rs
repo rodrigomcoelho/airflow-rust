@@ -19,7 +19,7 @@ use crate::shell::{ShellToasterViewport, use_toaster};
 
 fn data() -> ShellData {
     ShellData {
-        version: Some("3.4.0".to_string()),
+        version: Some("3.4.1".to_string()),
         extra_menu_items: vec![ExtraMenuItem {
             text: "Users".to_string(),
             href: "/security/users".to_string(),

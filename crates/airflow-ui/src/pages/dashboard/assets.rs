@@ -267,6 +267,8 @@ mod tests {
             source_run_id: Some("scheduled__2026-01-15T06:00:00+00:00".into()),
             source_map_index: -1,
             source_task_instance_id: None,
+            source_region_id: None,
+            source_region_index: None,
             created_dagruns: vec![DagRunAssetReference {
                 run_id: "scheduled__2026-01-15T06:00:00+00:00".into(),
                 dag_id: "ui_parity_healthy".into(),

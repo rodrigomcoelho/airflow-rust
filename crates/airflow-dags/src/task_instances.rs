@@ -21,6 +21,8 @@
 //! `run_after`/`logical_date`/`start_date`/`end_date`/`duration` ranges and `pool`/`queue`/
 //! `executor`); any other query key makes the front door answer with the reference api-server.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -83,6 +85,7 @@ pub(crate) const APPLIED_KEYS: &[&str] = &[
     "pool",
     "queue",
     "executor",
+    "teams",
     "task_group_id",
 ];
 
@@ -380,6 +383,20 @@ fn filter_clauses(filters: &[(String, String)]) -> Vec<Clause> {
         }
     }
 
+    let teams: Vec<String> = filters
+        .iter()
+        .filter(|(key, _)| key == "teams")
+        .map(|(_, value)| value.clone())
+        .collect();
+    if !teams.is_empty() {
+        clauses.push(clause(
+            "ti.dag_id in (select d.dag_id from dag d \
+             join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+             where bt.team_name = any(?))",
+            vec![Bind::Texts(teams)],
+        ));
+    }
+
     clauses
 }
 
@@ -425,12 +442,14 @@ const TI_FROM: &str = r#"
                     then ti.region_index::text else null end as rendered_map_index,
                ti.dag_version_id::text as dag_version_id,
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
+               bt.team_name as team_name,
                (select n.content from task_instance_note n where n.ti_id = ti.id
                 order by n.updated_at desc limit 1) as note,
                (select r.rendered_fields from rtif_v2 r where r.task_instance_id = ti.id) as rendered_fields
         from task_instance ti
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
         join dag d on d.dag_id = ti.dag_id
+        left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
 "#;
 
 async fn row_to_ti(
@@ -500,7 +519,11 @@ async fn row_to_ti(
         trigger: None,
         triggerer_job: None,
         dag_version,
-        team_name: None,
+        team_name: if airflow_config::multi_team() {
+            row.try_get("team_name")?
+        } else {
+            None
+        },
         state_reason: row.try_get("retry_reason")?,
         retry_at: isoformat_z(row.try_get("retry_at")?),
     })
@@ -768,11 +791,27 @@ pub async fn task_instances(
     run_id: &str,
     params: &TaskInstanceListParams,
 ) -> Result<TaskInstanceCollection, ApiError> {
+    task_instances_scoped(pool, dag_id, run_id, params, None).await
+}
+
+pub async fn task_instances_scoped(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+    params: &TaskInstanceListParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<TaskInstanceCollection, ApiError> {
     let mut clauses = task_instance_scope(dag_id, run_id);
     clauses.extend(params.clauses.clone());
     if let Some(group_id) = &params.task_group_id {
         let task_ids = task_group_filter_ids(pool, dag_id, run_id, group_id).await?;
         clauses.push(clause("ti.task_id = any(?)", vec![Bind::Texts(task_ids)]));
+    }
+    if let Some(readable) = readable_dags {
+        clauses.push(clause(
+            "ti.dag_id = any(?)",
+            vec![Bind::Texts(readable.iter().cloned().collect())],
+        ));
     }
     task_instances_page(pool, clauses, &params.list)
         .await
@@ -971,10 +1010,19 @@ pub async fn task_instances_for(
     run_id: &str,
     params: &TaskInstanceListParams,
 ) -> Result<TaskInstanceCollection, ApiError> {
+    task_instances_for_scoped(dag_id, run_id, params, None).await
+}
+
+pub async fn task_instances_for_scoped(
+    dag_id: &str,
+    run_id: &str,
+    params: &TaskInstanceListParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<TaskInstanceCollection, ApiError> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
-    task_instances(pool, dag_id, run_id, params).await
+    task_instances_scoped(pool, dag_id, run_id, params, readable_dags).await
 }
 
 pub async fn dag_task_instance(
@@ -1208,6 +1256,7 @@ mod tests {
             ("pool", "default_pool"),
             ("queue", "default"),
             ("executor", "LocalExecutor"),
+            ("teams", "team_a"),
         ];
         assert_eq!(samples.len(), APPLIED_KEYS.len() - 4);
         for (key, value) in samples {

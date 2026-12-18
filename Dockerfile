@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# The Rust stack on top of the 3.4.0 image: the Python environment stays for the DAG parser, the
+# The Rust stack on top of the 3.4.1 image: the Python environment stays for the DAG parser, the
 # worker bridge, the triggerer child and the Celery healthcheck; every long-running service is a
 # Rust binary.
 #
@@ -66,7 +66,7 @@ RUN cargo build --release --locked \
       --bin run-original-stack --bin airflow --bin airflow-scheduler \
       --bin airflow-worker --bin airflow-triggerer --bin airflow-dagproc
 
-FROM apache/airflow:3.4.0
+FROM apache/airflow:3.4.1
 USER root
 COPY --from=build /build/target/release/run-original-stack /usr/local/bin/run-original-stack
 COPY --from=build /build/target/release/airflow-scheduler /usr/local/bin/airflow-scheduler

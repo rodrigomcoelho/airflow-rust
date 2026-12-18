@@ -103,7 +103,7 @@ hit() {
   hit '/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/get_tables/listMapped'
   hit '/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/nope/listMapped'
 
-  # The real dynamic region the 3.4.0 scheduler created for the mapped expansion.
+  # The real dynamic region the 3.4.1 scheduler created for the mapped expansion.
   hit "$TI?region_id=$REGION&region_index=0"
   hit "$TI/0?region_id=$REGION&region_index=0"
   hit "$TI/tries?map_index=0&region_id=$REGION&region_index=0"

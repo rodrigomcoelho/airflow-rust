@@ -57,7 +57,7 @@ done
   echo "the canary tasks did not finish" >&2; exit 1; }
 
 # Mapped and loop tries: the scheduler expands them and the worker writes each log under the
-# address 3.4.0 renders, so a native read proves the same path.
+# address 3.4.1 renders, so a native read proves the same path.
 run_example() {
   # The log folder outlives db-reset: a rerun would append to the previous tries' files.
   rm -rf "logs/dag_id=$1/run_id=$2"
@@ -188,7 +188,7 @@ tmpl() {
   miss bash skipped "$TI"
   miss consume upstream_failed '/api/v2/dags/canary/dagRuns/logs_1/taskInstances/consume'
 
-  # The worker log server: 3.4.0 calls it for a running or deferred try, and for a finished one
+  # The worker log server: 3.4.1 calls it for a running or deferred try, and for a finished one
   # (or one waiting to retry) without a local file. It serves logs/.served, apart from the local log.
   SERVED="logs/.served/${LOG#logs/}"
   mkdir -p "$(dirname "$SERVED")"

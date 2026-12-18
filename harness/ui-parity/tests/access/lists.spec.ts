@@ -93,7 +93,7 @@ test.describe("lists with one readable Dag", () => {
     expect((await read(request, CREDENTIALS.username, url)).text).toContain(hidden);
   });
 
-  // 3.4.0 lists every job to a `Jobs` reader; the native list hides the Dags the user cannot read.
+  // 3.4.1 lists every job to a `Jobs` reader; the native list hides the Dags the user cannot read.
   test("jobs of hidden Dags leave the rows and the total", async ({ request }) => {
     const url = ui("admin/jobs", "job_type=ui_parity");
     const { text, body } = await read(request, ONE_DAG, url);

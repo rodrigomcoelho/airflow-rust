@@ -619,6 +619,11 @@
   outline: none;
 }
 
+.airflow-search-bar input::placeholder {
+  color: var(--chakra-colors-fg-muted);
+  opacity: 1;
+}
+
 .airflow-search-bar-leading {
   display: inline-flex;
   color: var(--chakra-colors-fg-subtle);
