@@ -136,7 +136,11 @@ pub async fn respond(
         .filter_map(|user| user.get("id").and_then(Value::as_str))
         .map(str::to_string)
         .collect();
-    if !assigned_ids.is_empty() && !assigned_ids.contains(user_id) {
+    if assigned_denies(
+        &assigned_ids,
+        user_id,
+        airflow_auth::simple::enabled() && airflow_auth::simple::all_admins(),
+    ) {
         return Err(ApiError::Response {
             status: 403,
             message: format!("User={user_name} (id={user_id}) is not a respondent for the task."),
@@ -359,6 +363,12 @@ async fn lock_detail(
     .await
 }
 
+/// `SimpleAuthManager.is_authorized_hitl_task` (`simple_auth_manager.py:408-422`): under
+/// `all_admins` anyone may respond; otherwise the caller must be one of the assignees.
+fn assigned_denies(assigned: &HashSet<String>, user_id: &str, simple_all_admins: bool) -> bool {
+    !assigned.is_empty() && !assigned.contains(user_id) && !simple_all_admins
+}
+
 /// The display name of the recorded user from its stored JSON copy.
 fn name_of(responded_by: &Option<Value>, fallback: &str) -> String {
     responded_by
@@ -512,6 +522,15 @@ mod tests {
         assert_eq!(value["__classname__"], "datetime.datetime");
         assert_eq!(value["__data__"]["timestamp"], 1_768_478_400.0);
         assert_eq!(value["__data__"]["tz"]["__data__"][0], "UTC");
+    }
+
+    #[test]
+    fn only_an_unassigned_non_admin_is_refused() {
+        let assigned = HashSet::from(["airflow".to_string()]);
+        assert!(!assigned_denies(&assigned, "airflow", false));
+        assert!(assigned_denies(&assigned, "other", false));
+        assert!(!assigned_denies(&assigned, "other", true));
+        assert!(!assigned_denies(&HashSet::new(), "other", false));
     }
 
     #[test]

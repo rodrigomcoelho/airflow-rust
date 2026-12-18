@@ -47,9 +47,28 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
-/// `auth.rs::token`: `Authorization: Bearer` first, then the `_token` cookie.
+/// `SimpleAllAdminMiddleware` adds an anonymous admin Bearer when the request has no
+/// `Authorization` header (`simple/middleware.py:32-44`); it wins over the cookie.
+fn all_admin_token(headers: &HeaderMap) -> Option<String> {
+    if headers.contains_key(header::AUTHORIZATION)
+        || !airflow_auth::simple::enabled()
+        || !airflow_auth::simple::all_admins()
+    {
+        return None;
+    }
+    let ttl = airflow_config::get("api_auth", "jwt_expiration_time")
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(86_400);
+    airflow_auth::simple::User::anonymous_admin()
+        .token(chrono::Utc::now().timestamp(), ttl)
+        .ok()
+}
+
+/// `auth.rs::token`: an all-admins Bearer, `Authorization: Bearer`, then the `_token` cookie.
 pub fn token_from_headers(headers: &HeaderMap) -> Option<String> {
-    bearer_token(headers).or_else(|| cookie_token(headers).filter(|token| !token.is_empty()))
+    all_admin_token(headers)
+        .or_else(|| bearer_token(headers))
+        .or_else(|| cookie_token(headers).filter(|token| !token.is_empty()))
 }
 
 /// The `_token` cookie alone, as the refresh middleware reads it (`refresh_token.py:70-75`).
@@ -85,6 +104,11 @@ pub async fn claims() -> Result<Claims, ServerFnError> {
         return Err(unauthenticated());
     };
     let headers = context.parts_mut().headers.clone();
+    if let Some(token) = all_admin_token(&headers) {
+        return verified(&token)
+            .await
+            .map_err(|(code, message)| server_error(code, message));
+    }
     if bearer_token(&headers).is_none()
         && let Some(user) = context.extension::<CurrentUser>()
     {
@@ -105,23 +129,26 @@ pub async fn authenticated() -> Result<Claims, ServerFnError> {
 /// `(action, resource)`.
 pub async fn require(action: &str, resource: &str) -> Result<Claims, ServerFnError> {
     let claims = claims().await?;
-    let user_id = claims.sub.clone().ok_or_else(unauthenticated)?;
-    let permissions = airflow_fab::authorize::Permissions::load(&user_id)
-        .await
-        .map_err(|_| server_error(500, "Internal Server Error"))?;
+    let permissions = permissions_of(&claims).await?;
     if !permissions.has(action, resource) {
         return Err(server_error(403, "Forbidden"));
     }
     Ok(claims)
 }
 
-/// The caller's FAB permission set, for pages that need the readable-Dag scope.
-pub async fn permissions() -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
-    let claims = claims().await?;
-    let user_id = claims.sub.ok_or_else(unauthenticated)?;
-    airflow_fab::authorize::Permissions::load(&user_id)
+/// The permission set of the token's user: FAB's, or the Simple role's narrowed to the user's
+/// teams (`Permissions::for_claims`).
+pub async fn permissions_of(
+    claims: &Claims,
+) -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
+    airflow_fab::authorize::Permissions::for_claims(claims)
         .await
         .map_err(|_| server_error(500, "Internal Server Error"))
+}
+
+/// The caller's permission set, for pages that need the readable-Dag scope.
+pub async fn permissions() -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
+    permissions_of(&claims().await?).await
 }
 
 /// `requires_access_dag(method="GET")`: the global `DAGs` read or any per-Dag read.

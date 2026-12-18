@@ -49,8 +49,15 @@ pub async fn generate_token(token_type: String) -> Result<GenerateTokenResponse,
     let claims = auth::authenticated().await?;
     let sub = claims
         .sub
+        .clone()
         .ok_or_else(|| auth::server_error(403, "Invalid JWT token"))?;
-    if !matches!(airflow_fab::username(&sub).await, Ok(Some(_))) {
+    let simple_user = airflow_auth::simple::User::from_claims(&claims)
+        .filter(|_| airflow_auth::simple::enabled());
+    if airflow_auth::simple::enabled() {
+        if simple_user.is_none() {
+            return Err(auth::server_error(403, "Invalid JWT token"));
+        }
+    } else if !matches!(airflow_fab::username(&sub).await, Ok(Some(_))) {
         return Err(auth::server_error(403, "Invalid JWT token"));
     }
     let (option, default) = match token_type.as_str() {
@@ -63,11 +70,12 @@ pub async fn generate_token(token_type: String) -> Result<GenerateTokenResponse,
     let expires_in_seconds = airflow_config::get("api_auth", option)
         .and_then(|value| value.trim().parse::<i64>().ok())
         .unwrap_or(default);
-    let access_token = airflow_auth::login_token_with_ttl(
-        &sub,
-        chrono::Utc::now().timestamp(),
-        expires_in_seconds,
-    )
+    let now = chrono::Utc::now().timestamp();
+    // A Simple token carries the role and teams; a FAB one only the account id.
+    let access_token = match &simple_user {
+        Some(user) => user.token(now, expires_in_seconds),
+        None => airflow_auth::login_token_with_ttl(&sub, now, expires_in_seconds),
+    }
     .map_err(|error| auth::server_error(500, error.message()))?;
     Ok(GenerateTokenResponse {
         access_token,
@@ -103,27 +111,36 @@ async fn load_shell() -> ShellData {
     let Some(user_id) = claims.sub.clone() else {
         return shell_base();
     };
-    let Ok(permissions) = airflow_fab::authorize::Permissions::load(&user_id).await else {
+    let Ok(permissions) = auth::permissions_of(&claims).await else {
         return shell_base();
     };
-    let current_user = airflow_fab::username(&user_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|username| CurrentUser {
-            id: user_id.parse().unwrap_or_default(),
-            username,
-            teams: None,
-        });
+    // `SimpleAuthManager` names the user by its username and shows every menu entry and no extra
+    // ones (`simple_auth_manager.py:403-406`, `base_auth_manager.py:952-962`); the Rust UI only
+    // runs without multi-team, so no teams.
+    let simple_user = airflow_auth::simple::User::from_claims(&claims)
+        .filter(|_| airflow_auth::simple::enabled());
+    if airflow_auth::simple::enabled() && simple_user.is_none() {
+        return shell_base();
+    }
+    let simple = simple_user.is_some();
+    let username = match &simple_user {
+        Some(user) => Some(user.username.clone()),
+        None => airflow_fab::username(&user_id).await.ok().flatten(),
+    };
+    let current_user = username.map(|username| CurrentUser {
+        id: user_id,
+        username,
+        teams: None,
+    });
     ShellData {
         authorized_menu_items: MENU_ITEMS
             .iter()
-            .filter(|item| permissions.has("menu_access", menu_resource(item)))
+            .filter(|item| simple || permissions.has("menu_access", menu_resource(item)))
             .map(|item| (*item).to_string())
             .collect(),
         extra_menu_items: SECURITY_MENU
             .iter()
-            .filter(|(_, resource, _)| permissions.has("menu_access", resource))
+            .filter(|(_, resource, _)| !simple && permissions.has("menu_access", resource))
             .map(|(text, _, href)| ExtraMenuItem {
                 text: (*text).to_string(),
                 href: (*href).to_string(),

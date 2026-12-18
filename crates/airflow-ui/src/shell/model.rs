@@ -47,7 +47,8 @@ pub struct ExtraMenuItem {
 /// `currentUser` from `GET /ui/auth/me`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CurrentUser {
-    pub id: i64,
+    /// The FAB account id, or the Simple username.
+    pub id: String,
     pub username: String,
     /// Absent for deployments without a team-aware auth manager.
     pub teams: Option<Vec<String>>,

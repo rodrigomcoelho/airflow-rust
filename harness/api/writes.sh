@@ -5,6 +5,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
 
 MODE="${1:-original}"
 REST="$(cat .dev-token)"
@@ -13,7 +14,7 @@ psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "
 
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
-  pkill -f "run-original-stack" 2>/dev/null || true
+  kill_own target/debug/run-original-stack
   (PORT=18080 sh scripts/run-rust-server.sh > /tmp/pools-front.log 2>&1 &)
   for _ in $(seq 1 60); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' -H "Authorization: Bearer $REST" \
@@ -26,7 +27,7 @@ if [ "$MODE" = "--rust" ]; then
 fi
 
 cleanup() {
-  pkill -f "run-original-stack" 2>/dev/null || true
+  kill_own target/debug/run-original-stack
   $COMPOSE up -d airflow-apiserver >/dev/null 2>&1 || true
 }
 trap cleanup EXIT

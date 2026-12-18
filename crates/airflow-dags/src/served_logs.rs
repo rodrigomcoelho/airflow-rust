@@ -1,5 +1,6 @@
 //! `FileTaskHandler._read_from_logs_server` (`utils/log/file_task_handler.py`): a try's log from
-//! the worker's log server (`utils/serve_logs`), with the source lines 3.4.0 prints when it fails.
+//! the worker's or triggerer's log server (`utils/serve_logs`), with the source lines 3.4.0 prints
+//! when it fails.
 //!
 //! The request carries the JWT `_fetch_logs_from_service` signs: HS512 with `[api] secret_key`,
 //! audience `task-instance-logs`, the relative path as `filename`, valid for
@@ -26,6 +27,20 @@ pub struct Served {
     pub contents: Vec<String>,
 }
 
+/// Which server 3.4.0 reads a try's served logs from: the worker at `ti.hostname`, or the
+/// triggerer job linked to the try's trigger. `Trigger`'s hostname is the job's hostname, which
+/// can be absent while the job row itself exists.
+#[derive(Clone, Copy, Debug)]
+pub enum Server<'a> {
+    Worker {
+        hostname: Option<&'a str>,
+    },
+    Trigger {
+        hostname: Option<&'a str>,
+        job_id: i64,
+    },
+}
+
 impl Served {
     fn source(line: String) -> Self {
         Served {
@@ -44,16 +59,45 @@ fn setting_valid(value: Option<&str>) -> bool {
     value.is_none_or(|value| value.trim().parse::<u64>().is_ok())
 }
 
-/// `conf.get` of the worker port must be a valid port for `requests` to parse the URL.
-fn port_valid(value: Option<&str>) -> bool {
-    value.is_none_or(|value| value.trim().parse::<u16>().is_ok_and(|port| port > 0))
+/// A port setting for the URL `requests` parses.
+fn port_valid(value: &str) -> bool {
+    value.trim().parse::<u16>().is_ok_and(|port| port > 0)
+}
+
+fn port_setting(value: Option<&str>, default: &str) -> String {
+    value
+        .map(|value| value.trim().to_string())
+        .unwrap_or_else(|| default.to_string())
+}
+
+/// `trigger_log_server_port` (fallback the deprecated `triggerer_log_server_port`, then 8794).
+fn trigger_port_setting(current: Option<&str>, deprecated: Option<&str>) -> String {
+    match current {
+        Some(value) => value.trim().to_string(),
+        None => port_setting(deprecated, "8794"),
+    }
+}
+
+fn worker_port() -> String {
+    port_setting(
+        airflow_config::get("logging", "worker_log_server_port").as_deref(),
+        "8793",
+    )
+}
+
+fn trigger_port() -> String {
+    trigger_port_setting(
+        airflow_config::get("logging", "trigger_log_server_port").as_deref(),
+        airflow_config::get("logging", "triggerer_log_server_port").as_deref(),
+    )
 }
 
 /// Invalid log fetch settings are proxied, and never mean "no timeout" or a made-up DNS error.
 pub(crate) fn config_valid() -> bool {
     setting_valid(airflow_config::get("api", "log_fetch_timeout_sec").as_deref())
         && setting_valid(airflow_config::get("webserver", "log_request_clock_grace").as_deref())
-        && port_valid(airflow_config::get("logging", "worker_log_server_port").as_deref())
+        && port_valid(&worker_port())
+        && port_valid(&trigger_port())
 }
 
 /// `urljoin(f"http://{hostname}:{port}/log/", relative)` for the paths log templates render.
@@ -196,36 +240,39 @@ fn token(relative: &str) -> Result<String, String> {
     .map_err(|err| err.to_string())
 }
 
-/// `_read_from_logs_server` for a worker log. `local` re-reads the local folder, which 3.4.0 does
-/// again on a 404 even when the caller already read it.
+/// `_read_from_logs_server`. `worker_hostname` is `ti.hostname`, which 3.4.0 names in a 404 even
+/// when the log came from the triggerer. `local` re-reads the local folder, which 3.4.0 does again
+/// on a 404 even when the caller already read it.
 pub async fn read(
-    hostname: Option<&str>,
+    server: Server<'_>,
+    worker_hostname: Option<&str>,
     relative: &str,
     local: impl FnOnce() -> Served,
 ) -> Served {
-    let Some(hostname) = hostname.filter(|host| !host.is_empty()) else {
-        return Served::source(
-            "Could not read served logs: Hostname not available for worker. Please check your \
-             `hostname_callable` configuration."
-                .into(),
-        );
+    let (hostname, kind, port, path) = match server {
+        Server::Worker { hostname } => (hostname, "worker", worker_port(), relative.to_string()),
+        Server::Trigger { hostname, job_id } => (
+            hostname,
+            "trigger",
+            trigger_port(),
+            format!("{relative}.trigger.{job_id}.log"),
+        ),
     };
-    let port = airflow_config::get("logging", "worker_log_server_port")
-        .map(|value| value.trim().to_string())
-        .unwrap_or_else(|| "8793".into());
-    let url = log_url(hostname, &port, relative);
-    match fetch(hostname, &port, &url, relative).await {
+    let Some(hostname) = hostname.filter(|host| !host.is_empty()) else {
+        return Served::source(format!(
+            "Could not read served logs: Hostname not available for {kind}. Please check your \
+             `hostname_callable` configuration."
+        ));
+    };
+    let url = log_url(hostname, &port, &path);
+    match fetch(hostname, &port, &url, &path).await {
         Ok((status, _)) if status == reqwest::StatusCode::FORBIDDEN => {
             Served::source(SECRET_KEY_HELP.into())
         }
         Ok((status, _)) if status == reqwest::StatusCode::NOT_FOUND => {
             let fallback = local();
             if fallback.sources.is_empty() {
-                Served::source(format!(
-                    "Log file not found on worker '{hostname}'. This attempt may have run on a \
-                     different worker whose logs are no longer accessible. Consider configuring \
-                     remote logging (S3, GCS, etc.) for log persistence."
-                ))
+                Served::source(worker_not_found(worker_hostname))
             } else {
                 fallback
             }
@@ -243,6 +290,17 @@ pub async fn read(
         Ok((_, None)) => Served::default(),
         Err(message) => Served::source(format!("Could not read served logs: {message}")),
     }
+}
+
+/// The 404 source when the local folder has no fallback; 3.4.0 interpolates `ti.hostname`
+/// Python-style (`None` when missing).
+fn worker_not_found(hostname: Option<&str>) -> String {
+    format!(
+        "Log file not found on worker '{}'. This attempt may have run on a different worker whose \
+         logs are no longer accessible. Consider configuring remote logging (S3, GCS, etc.) for \
+         log persistence.",
+        hostname.unwrap_or("None")
+    )
 }
 
 /// `(status, body)`; the body only when `Content-Length` is positive, as 3.4.0 reads it.
@@ -375,20 +433,53 @@ mod tests {
         assert!(!setting_valid(Some("")));
         assert!(!setting_valid(Some("abc")));
         assert!(!setting_valid(Some("-1")));
-        assert!(port_valid(None));
-        assert!(port_valid(Some("8793")));
-        assert!(!port_valid(Some("0")));
-        assert!(!port_valid(Some("abc")));
-        assert!(!port_valid(Some("70000")));
+        assert!(port_valid("8793"));
+        assert!(!port_valid("0"));
+        assert!(!port_valid("abc"));
+        assert!(!port_valid("70000"));
+        assert_eq!(trigger_port_setting(Some("9001"), Some("9002")), "9001");
+        assert_eq!(trigger_port_setting(None, Some("9002")), "9002");
+        assert_eq!(trigger_port_setting(None, None), "8794");
+        assert_eq!(trigger_port_setting(Some(""), Some("9002")), "");
+    }
+
+    #[test]
+    fn the_worker_not_found_message_names_python_style_hostnames() {
+        assert!(worker_not_found(None).starts_with("Log file not found on worker 'None'."));
+        assert!(worker_not_found(Some("")).starts_with("Log file not found on worker ''."));
+        assert!(worker_not_found(Some("w")).starts_with("Log file not found on worker 'w'."));
     }
 
     #[tokio::test]
     async fn an_empty_hostname_is_reported_without_a_request() {
-        let served = read(Some(""), "a.log", Served::default).await;
+        let served = read(
+            Server::Worker { hostname: Some("") },
+            Some("w"),
+            "a.log",
+            Served::default,
+        )
+        .await;
         assert_eq!(
             served.sources,
             [
                 "Could not read served logs: Hostname not available for worker. Please check your \
+              `hostname_callable` configuration."
+            ]
+        );
+        let served = read(
+            Server::Trigger {
+                hostname: None,
+                job_id: 123,
+            },
+            Some("w"),
+            "a.log",
+            Served::default,
+        )
+        .await;
+        assert_eq!(
+            served.sources,
+            [
+                "Could not read served logs: Hostname not available for trigger. Please check your \
               `hostname_callable` configuration."
             ]
         );

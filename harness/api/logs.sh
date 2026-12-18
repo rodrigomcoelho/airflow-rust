@@ -1,24 +1,27 @@
 #!/usr/bin/env bash
 # Task logs: the NDJSON and JSON bodies over a frozen log file, the no-log messages, the route's
 # 404/422/406, a rotated file, mapped and loop-region tries (real worker files under their
-# region address), custom Jinja and str.format templates, logs from the real worker log server
-# (served, 404, empty hostname, unresolvable host, running with a continuation token) and the
-# shapes the unit declines to the reference (token, format spec).
+# region address), custom Jinja and str.format templates, logs from the real worker and triggerer
+# log servers (served, 404, empty hostname, unresolvable host, running with a continuation token,
+# triggerer suffix and no-job fallback) and the shapes the unit declines to the reference (token,
+# format spec).
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
 
 MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
-# The worker log server both stacks call for a try on `localhost` (harness/api/compose.log-server.yaml).
+# The log servers both stacks call on `localhost` (harness/api/compose.log-server.yaml).
 LOG_SERVER="$COMPOSE -f harness/api/compose.log-server.yaml"
-mkdir -p logs/.served
-$LOG_SERVER up -d --wait airflow-apiserver airflow-log-server >/dev/null 2>&1
+mkdir -p logs/.served logs/.triggered
+$LOG_SERVER up -d --wait airflow-apiserver airflow-log-server airflow-trigger-log-server >/dev/null 2>&1
 export AIRFLOW__LOGGING__WORKER_LOG_SERVER_PORT=18793
+export AIRFLOW__LOGGING__TRIGGER_LOG_SERVER_PORT=18794
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
-  pkill -f "run-original-stack" 2>/dev/null || true
+  kill_own target/debug/run-original-stack
   # Forward to the running reference instead of re-upping compose, which would drop the overlay.
   (PORT=18080 RUST_ORIGINAL_COMMAND="python3 scripts/port-forward.py {port} 127.0.0.1 8080" \
     sh scripts/run-rust-server.sh > /tmp/logs-front-harness.log 2>&1 &)
@@ -31,10 +34,11 @@ if [ "$MODE" = "--rust" ]; then
   BASE="http://localhost:18080"
 fi
 cleanup() {
-  pkill -f "run-original-stack" 2>/dev/null || true
-  rm -rf logs/custom logs/.served
-  # Put the api-server back without the log server's port and settings.
-  $LOG_SERVER rm -sf airflow-log-server >/dev/null 2>&1 || true
+  kill_own target/debug/run-original-stack
+  rm -rf logs/custom logs/.served logs/.triggered
+  # Put the api-server back without the log servers' ports and settings.
+  $LOG_SERVER rm -sf airflow-log-server airflow-trigger-log-server >/dev/null 2>&1 || true
+  $COMPOSE start airflow-triggerer >/dev/null 2>&1 || true
   $COMPOSE up -d --wait airflow-apiserver >/dev/null 2>&1 || true
   psql_q "update log_template set filename='dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/{% if ti.map_index >= 0 %}map_index={{ ti.map_index }}/{% endif %}attempt={{ try_number|default(ti.try_number) }}.log' where id=2" >/dev/null 2>&1 || true
 }
@@ -202,6 +206,56 @@ EOF2
   hit '' "$TI/logs/1"
   mv /tmp/logs-attempt.log "$LOG"
   bash_ti "'success'" "null"
+
+  # The triggerer log server: a try with a triggerer job reads the triggerer's port with the
+  # `.trigger.<job>.log` suffix; a trigger without a job yet stays on the worker path. Synthetic
+  # rows keep the job id fixed so both runs print the same source URL; the live triggerer is
+  # stopped so it does not clean or claim those rows.
+  $COMPOSE stop airflow-triggerer >/dev/null 2>&1 || true
+  TRIGGER_JOB=999001
+  MISSING_TRIGGER_JOB=999002
+  psql_q "insert into job (id, state, job_type, hostname, start_date, latest_heartbeat, unixname) values ($TRIGGER_JOB, 'running', 'TriggererJob', 'localhost', now(), now(), 'airflow'), ($MISSING_TRIGGER_JOB, 'running', 'TriggererJob', 'localhost', now(), now(), 'airflow')" >/dev/null
+  # Attach the trigger in the same statement: the scheduler deletes unreferenced trigger rows.
+  TRIGGER_ROW="$(psql_q "with t as (insert into trigger (classpath, kwargs, created_date, triggerer_id) values ('harness', '{}', now(), $TRIGGER_JOB) returning id), u as (update task_instance set trigger_id=(select id from t) where dag_id='canary' and run_id='logs_1' and task_id='bash' returning trigger_id) select trigger_id from u")"
+  [ -n "$TRIGGER_ROW" ] || { echo "the synthetic trigger was not attached" >&2; exit 1; }
+  bash_trigger() {
+    psql_q "update task_instance set state=$1, hostname=$2 where dag_id='canary' and run_id='logs_1' and task_id='bash'" >/dev/null
+  }
+  TRIGGER_SERVED="logs/.triggered/${LOG#logs/}.trigger.${TRIGGER_JOB}.log"
+  mkdir -p "$(dirname "$TRIGGER_SERVED")"
+  cat > "$TRIGGER_SERVED" <<'EOF3'
+{"timestamp":"2026-11-19T00:00:01.500000Z","event":"trigger served between"}
+{"timestamp":"2026-11-19T00:00:01Z","event":"trigger first"}
+[2026-11-19T00:00:04Z] trigger plain
+EOF3
+  # Keep the try DEFERRED while the trigger is linked: the reference triggerer clears trigger_id
+  # on every non-deferred task instance (`Trigger.clean_unused`).
+  bash_trigger "'deferred'" "'localhost'"
+  hit '' "$TI/logs/1"
+  hit 'application/x-ndjson' "$TI/logs/1"
+  mv "$LOG" /tmp/logs-attempt.log
+  bash_trigger "'deferred'" "'localhost'"
+  hit '' "$TI/logs/1"
+  # A job whose trigger log file does not exist gives the deterministic 404 fallback.
+  psql_q "update trigger set triggerer_id=$MISSING_TRIGGER_JOB where id=$TRIGGER_ROW" >/dev/null
+  bash_trigger "'deferred'" "null"
+  hit '' "$TI/logs/1"
+  psql_q "update job set hostname='' where id=$MISSING_TRIGGER_JOB" >/dev/null
+  bash_trigger "'deferred'" "null"
+  hit '' "$TI/logs/1"
+  psql_q "update job set hostname='logs-harness.invalid' where id=$MISSING_TRIGGER_JOB" >/dev/null
+  bash_trigger "'deferred'" "null"
+  hit '' "$TI/logs/1"
+  psql_q "update job set hostname='localhost' where id=$MISSING_TRIGGER_JOB" >/dev/null
+  psql_q "update trigger set triggerer_id=null where id=$TRIGGER_ROW" >/dev/null
+  mkdir -p "$(dirname "$SERVED")"
+  printf '{"timestamp":"2026-11-19T00:00:02Z","event":"worker path for trigger"}\n' > "$SERVED"
+  bash_trigger "'deferred'" "'localhost'"
+  hit '' "$TI/logs/1"
+  rm "$SERVED"
+  mv /tmp/logs-attempt.log "$LOG"
+  psql_q "update task_instance set trigger_id=null, state='success', hostname=null where dag_id='canary' and run_id='logs_1' and task_id='bash'" >/dev/null
+  $COMPOSE start airflow-triggerer >/dev/null 2>&1 || true
 
   cp "$LOG" "$LOG.1"
   hit '' "$TI/logs/1"

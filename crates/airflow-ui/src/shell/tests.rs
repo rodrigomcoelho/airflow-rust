@@ -25,7 +25,7 @@ fn data() -> ShellData {
             href: "/security/users".to_string(),
         }],
         current_user: Some(CurrentUser {
-            id: 1,
+            id: "1".into(),
             username: "airflow".to_string(),
             teams: Some(vec!["team-a".to_string(), "team-b".to_string()]),
         }),
