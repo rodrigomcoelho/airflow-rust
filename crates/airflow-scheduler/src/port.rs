@@ -135,6 +135,10 @@ pub struct SchedulerConfig {
     pub orphaned_check_interval_secs: f64,
     pub task_queued_timeout_secs: f64,
     pub stuck_retries: i64,
+    /// `[scheduler] num_runs` (`-1` is unlimited).
+    pub num_runs: i64,
+    /// `[scheduler] only_idle`.
+    pub only_idle: bool,
 }
 
 impl SchedulerConfig {
@@ -146,6 +150,12 @@ impl SchedulerConfig {
                 .unwrap_or(fallback)
         };
         SchedulerConfig {
+            num_runs: airflow_config::get("scheduler", "num_runs")
+                .and_then(|value| value.trim().parse::<i64>().ok())
+                .unwrap_or(-1),
+            only_idle: airflow_config::get("scheduler", "only_idle")
+                .and_then(|value| airflow_config::parse_bool(&value))
+                .unwrap_or(false),
             redis_url: std::env::var("RUST_SCHEDULER_REDIS_URL")
                 .unwrap_or_else(|_| "redis://localhost:16379/0".to_string()),
             heartbeat_secs: number("scheduler", "scheduler_heartbeat_sec", 5.0),
@@ -170,6 +180,93 @@ impl SchedulerConfig {
                 .unwrap_or(2),
         }
     }
+}
+
+/// Scheduler run flags (`cli_config.py`: `-n/--num-runs`, `-i/--only-idle`, `--no-only-idle`).
+/// `None` means the flag was not passed, so the config value applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RunOptions {
+    pub num_runs: Option<i64>,
+    pub only_idle: Option<bool>,
+}
+
+/// Parse the run flags: tri-state `only_idle` (last flag wins) and integer `num_runs`. Unknown
+/// flags are ignored as before; a missing or non-integer `--num-runs` value is an argparse error.
+pub fn parse_run_options<I>(args: I) -> Result<RunOptions, String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let args: Vec<String> = args.into_iter().collect();
+    let mut options = RunOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "--only-idle" | "-i" => options.only_idle = Some(true),
+            "--no-only-idle" => options.only_idle = Some(false),
+            "--num-runs" | "-n" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| format!("argument {arg}: expected one argument"))?;
+                options.num_runs = Some(
+                    value
+                        .parse::<i64>()
+                        .map_err(|_| format!("argument {arg}: invalid int value: '{value}'"))?,
+                );
+                index += 1;
+            }
+            _ => {
+                if let Some(value) = arg
+                    .strip_prefix("--num-runs=")
+                    .or_else(|| arg.strip_prefix("-n").filter(|value| !value.is_empty()))
+                {
+                    options.num_runs = Some(value.parse::<i64>().map_err(|_| {
+                        format!("argument --num-runs: invalid int value: '{value}'")
+                    })?);
+                }
+            }
+        }
+        index += 1;
+    }
+    Ok(options)
+}
+
+/// `scheduler_command.py`: an explicit `--only-idle` without a positive run limit.
+pub const ONLY_IDLE_ERROR: &str =
+    "The --only-idle flag requires --num-runs to be set to a positive number.";
+
+/// `scheduler_command.py`: config-enabled `only_idle` has no effect without a positive run limit.
+pub const ONLY_IDLE_WARNING: &str = "`[scheduler] only_idle` is enabled but has no effect because the run limit is not a positive number; set --num-runs or `[scheduler] num_runs` to a positive number.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRun {
+    pub num_runs: i64,
+    pub only_idle: bool,
+    pub warning: Option<&'static str>,
+}
+
+/// Apply `--only-idle` / `--no-only-idle` and `--num-runs` over the config values.
+pub fn resolve_run_options(
+    config: &SchedulerConfig,
+    options: RunOptions,
+) -> Result<ResolvedRun, String> {
+    let num_runs = options.num_runs.unwrap_or(config.num_runs);
+    let only_idle = options.only_idle.unwrap_or(config.only_idle);
+    if only_idle && num_runs <= 0 {
+        if options.only_idle == Some(true) {
+            return Err(ONLY_IDLE_ERROR.to_string());
+        }
+        return Ok(ResolvedRun {
+            num_runs,
+            only_idle,
+            warning: Some(ONLY_IDLE_WARNING),
+        });
+    }
+    Ok(ResolvedRun {
+        num_runs,
+        only_idle,
+        warning: None,
+    })
 }
 
 /// `(relative_fileloc, bundle_name, has_success_callback, has_failure_callback)`.
@@ -404,7 +501,7 @@ impl Scheduler {
     }
 
     /// One pass: create due runs, start them, schedule ready TIs, queue and publish.
-    pub async fn run_once(&self) -> Result<usize, SchedulerError> {
+    pub async fn run_once(&self) -> Result<RunActions, SchedulerError> {
         self.heartbeat().await?;
         let mut actions = 0;
         let due = self
@@ -458,8 +555,12 @@ impl Scheduler {
         actions += crate::deadlines::process(self.pool).await?;
         actions += crate::deadlines::process_executor_callbacks(self.pool).await?;
         actions += self.mark_backfills_complete().await?;
-        actions += self.queue_scheduled().await?;
-        Ok(actions)
+        let queued_tis = self.queue_scheduled().await?;
+        actions += queued_tis;
+        Ok(RunActions {
+            actions,
+            queued_tis,
+        })
     }
 
     /// `_find_and_purge_task_instances_without_heartbeats` (`SJR:3985-4100`): a task of this
@@ -1744,20 +1845,50 @@ impl Scheduler {
     }
 }
 
-/// `--num-runs` / `--only-idle`: a finite loop is what makes the port reproducible.
+/// One loop pass: total row writes and the task instances queued by the critical section.
+/// The loop processes no executor finished events (workers write TI state through the Execution
+/// API), so `queued_tis` alone decides whether the pass was idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunActions {
+    pub actions: usize,
+    pub queued_tis: usize,
+}
+
+/// `_run_scheduler_loop` run-limit accounting: an active pass resets the idle streak.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RunCounter {
+    pub loops: i64,
+    pub idle: i64,
+}
+
+impl RunCounter {
+    pub fn record(&mut self, idle: bool) {
+        self.loops += 1;
+        if idle {
+            self.idle += 1;
+        } else {
+            self.idle = 0;
+        }
+    }
+
+    pub fn should_stop(&self, num_runs: i64, only_idle: bool) -> bool {
+        let run_count = if only_idle { self.idle } else { self.loops };
+        num_runs > 0 && run_count >= num_runs
+    }
+}
+
+/// Run passes until the limit is reached. `num_runs <= 0` means unlimited; with `only_idle` only
+/// idle passes count toward the limit.
 pub async fn run_loop(
     scheduler: &Scheduler,
-    num_runs: Option<u64>,
+    num_runs: i64,
     only_idle: bool,
 ) -> Result<(), SchedulerError> {
-    let mut completed = 0_u64;
+    let mut counter = RunCounter::default();
     loop {
-        let actions = scheduler.run_once().await?;
-        completed += 1;
-        if num_runs.is_some_and(|limit| completed >= limit) {
-            return Ok(());
-        }
-        if only_idle && actions == 0 {
+        let pass = scheduler.run_once().await?;
+        counter.record(pass.queued_tis == 0);
+        if counter.should_stop(num_runs, only_idle) {
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_secs_f64(
@@ -1806,6 +1937,133 @@ fn default_params_input(params: Option<Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn config(num_runs: i64, only_idle: bool) -> SchedulerConfig {
+        SchedulerConfig {
+            redis_url: String::new(),
+            heartbeat_secs: 1.0,
+            idle_sleep_secs: 0.1,
+            parallel_slots: 1,
+            max_dagruns_per_loop: 1,
+            max_dagruns_per_loop_to_schedule: 1,
+            max_tis_per_query: 1,
+            orphaned_check_interval_secs: 300.0,
+            task_queued_timeout_secs: 600.0,
+            stuck_retries: 2,
+            num_runs,
+            only_idle,
+        }
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn scheduler_flags_are_tri_state_and_last_wins() {
+        let parsed =
+            parse_run_options(strings(&["-n", "-1", "--only-idle", "--no-only-idle"])).unwrap();
+        assert_eq!(
+            parsed,
+            RunOptions {
+                num_runs: Some(-1),
+                only_idle: Some(false),
+            }
+        );
+        let parsed = parse_run_options(strings(&["--num-runs=3", "-i"])).unwrap();
+        assert_eq!(
+            parsed,
+            RunOptions {
+                num_runs: Some(3),
+                only_idle: Some(true),
+            }
+        );
+        let parsed = parse_run_options(strings(&["-n7", "--only-idle", "-i"])).unwrap();
+        assert_eq!(
+            parsed,
+            RunOptions {
+                num_runs: Some(7),
+                only_idle: Some(true),
+            }
+        );
+        assert!(parse_run_options(strings(&["--num-runs"])).is_err());
+        assert!(parse_run_options(strings(&["--num-runs=x"])).is_err());
+        assert_eq!(
+            parse_run_options(std::iter::empty::<String>()).unwrap(),
+            RunOptions::default()
+        );
+    }
+
+    #[test]
+    fn only_idle_resolution_matches_cli_precedence() {
+        let default = RunOptions::default();
+        let explicit_idle = RunOptions {
+            only_idle: Some(true),
+            ..default
+        };
+        let explicit_no_idle = RunOptions {
+            only_idle: Some(false),
+            ..default
+        };
+
+        let err = resolve_run_options(&config(-1, false), explicit_idle).unwrap_err();
+        assert_eq!(err, ONLY_IDLE_ERROR);
+        assert!(resolve_run_options(&config(0, false), explicit_idle).is_err());
+        assert!(
+            resolve_run_options(
+                &config(-1, false),
+                RunOptions {
+                    num_runs: Some(0),
+                    ..explicit_idle
+                }
+            )
+            .is_err()
+        );
+
+        let resolved = resolve_run_options(&config(-1, true), default).unwrap();
+        assert!(resolved.only_idle);
+        assert_eq!(resolved.warning, Some(ONLY_IDLE_WARNING));
+        assert_eq!(resolved.num_runs, -1);
+        let resolved = resolve_run_options(
+            &config(-1, true),
+            RunOptions {
+                num_runs: Some(0),
+                only_idle: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(resolved.warning, Some(ONLY_IDLE_WARNING));
+
+        let resolved = resolve_run_options(&config(-1, true), explicit_no_idle).unwrap();
+        assert!(!resolved.only_idle);
+        assert_eq!(resolved.warning, None);
+        let resolved = resolve_run_options(
+            &config(-1, true),
+            RunOptions {
+                num_runs: Some(2),
+                only_idle: None,
+            },
+        )
+        .unwrap();
+        assert!(resolved.only_idle);
+        assert_eq!(resolved.warning, None);
+    }
+
+    #[test]
+    fn run_counter_counts_idle_loops_and_resets_on_activity() {
+        let mut counter = RunCounter::default();
+        counter.record(true);
+        counter.record(true);
+        assert!(counter.should_stop(2, true));
+        assert!(!counter.should_stop(3, true));
+        counter.record(false);
+        assert_eq!(counter.idle, 0);
+        assert_eq!(counter.loops, 3);
+        assert!(!counter.should_stop(3, true));
+        assert!(counter.should_stop(3, false));
+        assert!(!counter.should_stop(0, false));
+        assert!(!counter.should_stop(-1, true));
+    }
 
     #[test]
     fn edges_are_reversed_from_downstream_lists() {
