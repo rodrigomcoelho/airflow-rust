@@ -5,9 +5,8 @@
 //! The task-instance shape of the same route is `ui::task_instance::xcom_entries`; this read is
 //! the global page's `~`/`~`/`~` scope, which additionally carries the Dag/run/task search filters
 //! and the ordering the task-instance tab does not send. `readable_dags` is the
-//! `ReadableXcomFilter` scope the caller resolves from FAB. `team_name` is always null:
-//! `core.multi_team` deployments keep the React page (ADR-117), so the page never offers the team
-//! filter.
+//! `ReadableXcomFilter` scope the caller resolves from FAB; `teams` filters through the Dag's
+//! bundle association and `team_name` is only populated when `core.multi_team` is on.
 //!
 //! The response is `airflow_dags::xcoms::XcomCollection`, the wire shape of the native REST route,
 //! so the BFF and `/api/v2` answer identical rows.
@@ -48,11 +47,12 @@ const XCOM_SELECT: &str = r#"
                 limit 1),
                t.task_id
            ) as task_display_name,
-           dr.run_after
+           dr.run_after, bt.team_name as team_name
     from xcom_v2 x
     join task_instance t on t.id = x.task_instance_id
     join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id
     join dag d on d.dag_id = t.dag_id
+    left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
 "#;
 
 const XCOM_JOINS: &str = " from xcom_v2 x \
@@ -166,6 +166,7 @@ struct XcomFilters {
     logical_date_lte: Option<String>,
     run_after_gte: Option<String>,
     run_after_lte: Option<String>,
+    teams: Vec<String>,
 }
 
 impl XcomFilters {
@@ -202,6 +203,11 @@ impl XcomFilters {
             run_after_lte: text("run_after_lte")
                 .map(|value| datetime("run_after_lte", &value))
                 .transpose()?,
+            teams: pairs
+                .iter()
+                .filter(|(key, _)| key == "teams")
+                .map(|(_, value)| value.clone())
+                .collect(),
         })
     }
 
@@ -259,6 +265,15 @@ impl XcomFilters {
                 binds.push(Bind::Text(value.clone()));
                 clauses.push(format!("{clause}${}::timestamptz", binds.len()));
             }
+        }
+        if !self.teams.is_empty() {
+            binds.push(Bind::Texts(self.teams.clone()));
+            clauses.push(format!(
+                "t.dag_id in (select d.dag_id from dag d \
+                 join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+                 where bt.team_name = any(${}))",
+                binds.len()
+            ));
         }
         if let Some(readable) = readable {
             binds.push(Bind::Texts(readable.iter().cloned().collect()));
@@ -361,7 +376,11 @@ pub async fn entries(
             dag_display_name: row.try_get("dag_display_name")?,
             task_display_name: row.try_get("task_display_name")?,
             run_after: isoformat_z(row.try_get("run_after")?),
-            team_name: None,
+            team_name: if airflow_config::multi_team() {
+                row.try_get("team_name")?
+            } else {
+                None
+            },
         });
     }
     Ok(XcomCollection {
@@ -405,6 +424,18 @@ mod tests {
                 Bind::Text("2026-01-16T00:00:00+00:00".into()),
             ]
         );
+    }
+
+    #[test]
+    fn the_teams_filter_and_readable_scope_combine() {
+        let readable = HashSet::from(["dag_a".to_string()]);
+        let (sql, binds) = XcomFilters::parse("teams=team_a")
+            .unwrap()
+            .where_clause(Some(&readable));
+        assert!(sql.contains("dag_bundle_team"));
+        assert!(sql.contains("t.dag_id = any($2)"));
+        assert!(matches!(&binds[0], Bind::Texts(teams) if teams == &["team_a".to_string()]));
+        assert!(matches!(&binds[1], Bind::Texts(ids) if ids == &["dag_a".to_string()]));
     }
 
     #[test]

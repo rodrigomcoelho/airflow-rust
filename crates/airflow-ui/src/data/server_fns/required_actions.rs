@@ -56,11 +56,14 @@ pub async fn required_actions_scoped(
     {
         use crate::data::auth;
 
-        auth::require_one_dag("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
+        let permissions =
+            auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
+        let readable = permissions.readable_dags();
         let body = airflow_api_core::ui::task_pages::task_hitl_scoped(
             &dag_id,
             &run_id,
             query.as_deref().unwrap_or_default(),
+            readable.as_ref(),
         )
         .await
         .map_err(crate::data::server_fns::api_error)?;

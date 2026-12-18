@@ -187,6 +187,26 @@ pub async fn require_dag_access(
     Err(server_error(403, "Forbidden"))
 }
 
+/// `[core] multi_team` with the SimpleAuthManager (the only manager with team rows).
+pub(crate) fn multi_team_simple() -> bool {
+    airflow_auth::simple::enabled() && airflow_config::multi_team()
+}
+
+/// [`require_one_dag`] with the Simple multi-team wildcard: the reference maps `~` to no Dag
+/// (`requires_access_dag`), so the role check passes and the handler applies the readable scope.
+/// FAB keeps the existing 403 for a wildcard single-Dag read.
+pub async fn require_dag_or_wildcard(
+    method: &str,
+    dag_id: &str,
+    entities: &[Entity],
+) -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
+    if multi_team_simple() {
+        require_dag_access(method, Some(dag_id), entities).await
+    } else {
+        require_one_dag(method, dag_id, entities).await
+    }
+}
+
 /// [`require_dag_access`] for a function about one Dag. The core reads take `~` as every Dag, so it
 /// passes with the global read only.
 pub async fn require_one_dag(

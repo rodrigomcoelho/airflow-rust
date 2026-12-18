@@ -5,8 +5,8 @@
 //! `core_api/datamodels/ui/deadline.py:31-51` (`DeadlineResponse`).
 //!
 //! The page only reads the global list (`dag_id=~`, `dag_run_id=~`), but the dag/run filters are
-//! kept so the same function serves the run page later. `team_name` is always null: `core.multi_team`
-//! deployments fall back to React (ADR-117), so `teams` is rejected loudly instead of ignored.
+//! kept so the same function serves the run page later. `team_name` and the `teams` filter are
+//! only exposed when `core.multi_team` is on, like the reference serializer.
 
 use std::collections::HashSet;
 
@@ -48,6 +48,7 @@ pub struct DeadlineListParams {
     pub missed: Option<bool>,
     pub deadline_time_gte: Option<DateTime<Utc>>,
     pub deadline_time_lte: Option<DateTime<Utc>>,
+    pub teams: Vec<String>,
 }
 
 impl DeadlineListParams {
@@ -99,11 +100,7 @@ impl DeadlineListParams {
                 "deadline_time_lte" => {
                     parsed.deadline_time_lte = Some(parse_datetime("deadline_time_lte", value)?)
                 }
-                "teams" => {
-                    return Err(ApiError::Unsupported(
-                        "teams (core.multi_team has no native implementation)".to_string(),
-                    ));
-                }
+                "teams" => parsed.teams.push(value.to_string()),
                 other => return Err(ApiError::Unsupported(other.to_string())),
             }
         }
@@ -224,13 +221,15 @@ fn order_terms(order_by: &[String]) -> Vec<(&str, bool)> {
 
 const SELECT: &str = "select d.id::text as id, d.deadline_time, d.missed, d.created_at, \
      dr.dag_id, dr.run_id, d.deadline_alert_id::text as alert_id, a.name as alert_name, \
-     null::text as team_name, c.id::text as callback_id, c.type as callback_type, \
+     bt.team_name as team_name, c.id::text as callback_id, c.type as callback_type, \
      c.state as callback_state, \
      coalesce(c.data #>> '{__var,path}', c.data #>> '{path}') as callback_path \
      from deadline d \
      join dag_run dr on dr.id = d.dagrun_id \
      join callback c on c.id = d.callback_id \
-     left join deadline_alert a on a.id = d.deadline_alert_id";
+     left join deadline_alert a on a.id = d.deadline_alert_id \
+     left join dag dg on dg.dag_id = dr.dag_id \
+     left join dag_bundle_team bt on bt.dag_bundle_name = dg.bundle_name";
 
 /// `GET /ui/dags/{dag_id}/dagRuns/{dag_run_id}/deadlines` with the page's filters, ordering and
 /// pagination. `readable_dags` narrows the rows, the total and the run lookup, so a hidden Dag answers
@@ -342,6 +341,16 @@ fn push_filters(
     if let Some(lte) = params.deadline_time_lte {
         builder.push(" and d.deadline_time <= ").push_bind(lte);
     }
+    if !params.teams.is_empty() {
+        builder
+            .push(
+                " and dr.dag_id in (select dg.dag_id from dag dg \
+                 join dag_bundle_team bt on bt.dag_bundle_name = dg.bundle_name \
+                 where bt.team_name = any(",
+            )
+            .push_bind(params.teams.clone())
+            .push("))");
+    }
 }
 
 fn deadline_response(row: &PgRow) -> DeadlineResponse {
@@ -354,7 +363,11 @@ fn deadline_response(row: &PgRow) -> DeadlineResponse {
         dag_run_id: row.get("run_id"),
         alert_id: row.get("alert_id"),
         alert_name: row.get("alert_name"),
-        team_name: row.get("team_name"),
+        team_name: if airflow_config::multi_team() {
+            row.get("team_name")
+        } else {
+            None
+        },
         callback_id: row.get("callback_id"),
         callback_type: row.get("callback_type"),
         callback_state: row.get("callback_state"),
@@ -402,13 +415,19 @@ mod tests {
             Err(ApiError::BadRequest(_))
         ));
         assert!(matches!(
-            DeadlineListParams::parse("teams=team"),
+            DeadlineListParams::parse("unknown=team"),
             Err(ApiError::Unsupported(_))
         ));
         assert!(matches!(
             DeadlineListParams::parse("missed=maybe"),
             Err(ApiError::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn teams_are_kept_for_the_team_filter() {
+        let params = DeadlineListParams::parse("teams=team_a&teams=team_b").unwrap();
+        assert_eq!(params.teams, ["team_a", "team_b"]);
     }
 
     #[test]

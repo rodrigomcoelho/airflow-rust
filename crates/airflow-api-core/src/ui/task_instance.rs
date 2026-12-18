@@ -112,11 +112,12 @@ const XCOM_SELECT: &str = r#"
                   and task->'__var'->>'task_id' = t.task_id),
                t.task_id
            ) as task_display_name,
-           dr.run_after
+           dr.run_after, bt.team_name as team_name
     from xcom_v2 x
     join task_instance t on t.id = x.task_instance_id
     join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id
     join dag d on d.dag_id = t.dag_id
+    left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
 "#;
 
 #[derive(Debug)]
@@ -130,6 +131,13 @@ struct XcomFilters {
     logical_date_lte: Option<String>,
     run_after_gte: Option<String>,
     run_after_lte: Option<String>,
+    teams: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Bind {
+    Text(String),
+    Texts(Vec<String>),
 }
 
 impl XcomFilters {
@@ -159,23 +167,49 @@ impl XcomFilters {
             run_after_lte: text("run_after_lte")
                 .map(|value| datetime("run_after_lte", &value))
                 .transpose()?,
+            teams: pairs
+                .iter()
+                .filter(|(key, _)| key == "teams")
+                .map(|(_, value)| value.clone())
+                .collect(),
         })
     }
 
     /// `(where, binds)` with the table aliases of [`XCOM_SELECT`].
-    fn where_clause(&self, dag_id: &str, run_id: &str, task_id: &str) -> (String, Vec<String>) {
-        let mut clauses = vec![
-            "t.dag_id = $1".to_string(),
-            "t.run_id = $2".to_string(),
-            "t.task_id = $3".to_string(),
-        ];
-        let mut binds = vec![dag_id.to_string(), run_id.to_string(), task_id.to_string()];
-        fn push(clauses: &mut Vec<String>, binds: &mut Vec<String>, clause: &str, value: String) {
-            binds.push(value);
+    fn where_clause(
+        &self,
+        dag_id: &str,
+        run_id: &str,
+        task_id: &str,
+        readable_dags: Option<&std::collections::HashSet<String>>,
+    ) -> (String, Vec<Bind>) {
+        let mut clauses = Vec::new();
+        let mut binds = Vec::new();
+        fn push_text(
+            clauses: &mut Vec<String>,
+            binds: &mut Vec<Bind>,
+            clause: &str,
+            value: String,
+        ) {
+            binds.push(Bind::Text(value));
             clauses.push(format!("{clause}${}", binds.len()));
         }
+        if dag_id != "~" {
+            push_text(&mut clauses, &mut binds, "t.dag_id = ", dag_id.to_string());
+        }
+        if run_id != "~" {
+            push_text(&mut clauses, &mut binds, "t.run_id = ", run_id.to_string());
+        }
+        if task_id != "~" {
+            push_text(
+                &mut clauses,
+                &mut binds,
+                "t.task_id = ",
+                task_id.to_string(),
+            );
+        }
         if let Some(index) = self.map_index {
-            push(
+            push_text(
                 &mut clauses,
                 &mut binds,
                 "t.region_index = ",
@@ -186,13 +220,13 @@ impl XcomFilters {
             clauses.push(format!("x.key not like '{LOOP_XCOM_PREFIX}%'"));
         }
         if let Some(key) = &self.key {
-            push(&mut clauses, &mut binds, "x.key = ", key.clone());
+            push_text(&mut clauses, &mut binds, "x.key = ", key.clone());
         }
         if let Some(pattern) = &self.key_pattern {
-            push(&mut clauses, &mut binds, "x.key ilike ", pattern.clone());
+            push_text(&mut clauses, &mut binds, "x.key ilike ", pattern.clone());
         }
         if let Some(pattern) = &self.key_prefix_pattern {
-            push(&mut clauses, &mut binds, "x.key like ", pattern.clone());
+            push_text(&mut clauses, &mut binds, "x.key like ", pattern.clone());
         }
         for (clause, value) in [
             ("dr.logical_date >= ", &self.logical_date_gte),
@@ -202,11 +236,28 @@ impl XcomFilters {
         ] {
             if let Some(value) = value {
                 let index = binds.len() + 1;
-                binds.push(value.clone());
+                binds.push(Bind::Text(value.clone()));
                 clauses.push(format!("{clause}${index}::timestamptz"));
             }
         }
-        (format!(" where {}", clauses.join(" and ")), binds)
+        if !self.teams.is_empty() {
+            binds.push(Bind::Texts(self.teams.clone()));
+            clauses.push(format!(
+                "t.dag_id in (select d.dag_id from dag d \
+                 join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+                 where bt.team_name = any(${}))",
+                binds.len()
+            ));
+        }
+        if let Some(ids) = readable_dags {
+            binds.push(Bind::Texts(ids.iter().cloned().collect()));
+            clauses.push(format!("t.dag_id = any(${})", binds.len()));
+        }
+        if clauses.is_empty() {
+            (String::new(), binds)
+        } else {
+            (format!(" where {}", clauses.join(" and ")), binds)
+        }
     }
 }
 
@@ -216,6 +267,7 @@ pub async fn xcom_entries(
     run_id: &str,
     task_id: &str,
     query: &str,
+    readable_dags: Option<&std::collections::HashSet<String>>,
 ) -> Result<String, ApiError> {
     let pairs = pairs(query);
     let limit = last(&pairs, "limit")
@@ -245,7 +297,7 @@ pub async fn xcom_entries(
         })
         .transpose()?;
     let filters = XcomFilters::parse(query)?;
-    let (where_sql, binds) = filters.where_clause(dag_id, run_id, task_id);
+    let (where_sql, binds) = filters.where_clause(dag_id, run_id, task_id, readable_dags);
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
 
     let count_sql = format!(
@@ -256,7 +308,10 @@ pub async fn xcom_entries(
     );
     let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
     for value in &binds {
-        count = count.bind(value);
+        count = match value {
+            Bind::Text(value) => count.bind(value.as_str()),
+            Bind::Texts(values) => count.bind(values.as_slice()),
+        };
     }
     let total_entries = count.fetch_one(pool).await?;
 
@@ -279,7 +334,10 @@ pub async fn xcom_entries(
     let sql = format!("{XCOM_SELECT}{where_sql}{order_sql} limit ${limit_at} offset ${offset_at}");
     let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql));
     for value in &binds {
-        rows = rows.bind(value);
+        rows = match value {
+            Bind::Text(value) => rows.bind(value.as_str()),
+            Bind::Texts(values) => rows.bind(values.as_slice()),
+        };
     }
     let rows = rows.bind(limit).bind(offset).fetch_all(pool).await?;
     let mut xcom_entries = Vec::with_capacity(rows.len());
@@ -297,7 +355,11 @@ pub async fn xcom_entries(
             dag_display_name: row.try_get("dag_display_name")?,
             task_display_name: row.try_get("task_display_name")?,
             run_after: isoformat_z(row.try_get("run_after")?),
-            team_name: None,
+            team_name: if airflow_config::multi_team() {
+                row.try_get("team_name")?
+            } else {
+                None
+            },
         });
     }
     Ok(XcomCollection {
@@ -679,10 +741,23 @@ mod tests {
             filters.logical_date_gte.as_deref(),
             Some("2026-01-15T00:00:00+00:00")
         );
-        let (where_sql, binds) = filters.where_clause("d", "r", "t");
+        let (where_sql, binds) = filters.where_clause("d", "r", "t", None);
         assert!(where_sql.contains("t.region_index = $4"));
         assert!(where_sql.contains("x.key not like"));
-        assert!(binds.iter().any(|bind| bind == "b"));
+        assert!(
+            binds
+                .iter()
+                .any(|bind| matches!(bind, Bind::Text(value) if value == "b"))
+        );
+    }
+
+    #[test]
+    fn wildcard_scope_without_filters_leaves_no_where() {
+        let (sql, binds) = XcomFilters::parse("")
+            .unwrap()
+            .where_clause("~", "~", "~", None);
+        assert_eq!(sql, "");
+        assert!(binds.is_empty());
     }
 
     #[test]
