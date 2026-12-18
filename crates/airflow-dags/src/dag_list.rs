@@ -555,32 +555,53 @@ pub(crate) fn url_safe_dumps(secret: &str, payload: &str) -> String {
     format!("{data}.{}", base64_url(&signature))
 }
 
-/// `URLSafeSerializer(secret).loads`, with the same HMAC itsdangerous uses. Only the
-/// uncompressed payload this project emits is accepted.
-pub(crate) fn file_token_loads(secret: &str, token: &str) -> Option<(Option<String>, String)> {
+/// Why `URLSafeSerializer(secret).loads` rejected a token: itsdangerous raises `BadSignature`
+/// when the signature or container is invalid and `BadPayload` when a validly signed payload is
+/// not decodable JSON.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LoadError {
+    BadSignature,
+    BadPayload,
+}
+
+fn url_safe_payload<'a>(secret: &str, token: &'a str) -> Result<&'a str, LoadError> {
     use base64::Engine;
-    let (payload, signature) = token.rsplit_once('.')?;
-    let payload_bytes = match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload) {
-        Ok(bytes) => bytes,
-        Err(_) => base64::engine::general_purpose::URL_SAFE
-            .decode(payload)
-            .ok()?,
-    };
+    let (payload, signature) = token.rsplit_once('.').ok_or(LoadError::BadSignature)?;
     let signature = match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(signature) {
         Ok(bytes) => bytes,
         Err(_) => base64::engine::general_purpose::URL_SAFE
             .decode(signature)
-            .ok()?,
+            .map_err(|_| LoadError::BadSignature)?,
     };
     let mut salt_hasher = Sha1::new();
     salt_hasher.update(FILE_TOKEN_SALT);
     salt_hasher.update(b"signer");
     salt_hasher.update(secret.as_bytes());
     let key = salt_hasher.finalize();
-    let mut mac = Hmac::<Sha1>::new_from_slice(&key).ok()?;
+    let mut mac = Hmac::<Sha1>::new_from_slice(&key).map_err(|_| LoadError::BadSignature)?;
     mac.update(payload.as_bytes());
-    mac.verify_slice(&signature).ok()?;
-    let json: serde_json::Value = serde_json::from_slice(&payload_bytes).ok()?;
+    mac.verify_slice(&signature)
+        .map_err(|_| LoadError::BadSignature)?;
+    Ok(payload)
+}
+
+/// `URLSafeSerializer(secret).loads` for a token this project or 3.4.0 emits. Only the
+/// uncompressed payload is decoded; a compressed one is `BadPayload`.
+pub(crate) fn url_safe_loads(secret: &str, token: &str) -> Result<serde_json::Value, LoadError> {
+    use base64::Engine;
+    let payload = url_safe_payload(secret, token)?;
+    let bytes = match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload) {
+        Ok(bytes) => bytes,
+        Err(_) => base64::engine::general_purpose::URL_SAFE
+            .decode(payload)
+            .map_err(|_| LoadError::BadPayload)?,
+    };
+    serde_json::from_slice(&bytes).map_err(|_| LoadError::BadPayload)
+}
+
+/// `file_token_loads` for the Dag parse token, using the itsdangerous verification above.
+pub(crate) fn file_token_loads(secret: &str, token: &str) -> Option<(Option<String>, String)> {
+    let json = url_safe_loads(secret, token).ok()?;
     let bundle_name = json
         .get("bundle_name")
         .and_then(serde_json::Value::as_str)

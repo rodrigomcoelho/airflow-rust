@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use axum::extract::Request;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 /// `GZipMiddleware(minimum_size=1024)` (`core_api/app.py:319`): eligible responses advertise it.
@@ -1150,15 +1150,25 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             resolved.region_index,
             Some(resolved.region_id),
             ndjson,
+            &query,
         )
         .await
         {
-            Ok(answer) => (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, answer.content_type)],
-                answer.body,
-            )
-                .into_response(),
+            Ok(answer) => {
+                let mut response = (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, answer.content_type)],
+                    answer.body,
+                )
+                    .into_response();
+                if let Some(token) = answer.header_token {
+                    response.headers_mut().insert(
+                        HeaderName::from_static("airflow-continuation-token"),
+                        HeaderValue::from_str(&token).expect("continuation token is ASCII"),
+                    );
+                }
+                response
+            }
             Err((status, body)) => {
                 let status =
                     StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -1174,13 +1184,19 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     }
 
     if path.ends_with("/externalLogUrl/{try_number}") {
-        let Some(raw_try) = params.get("try_number") else {
+        let (Some(dag_id), Some(run_id), Some(task_id), Some(raw_try)) = (
+            params.get("dag_id"),
+            params.get("dag_run_id"),
+            params.get("task_id"),
+            params.get("try_number"),
+        ) else {
             return json(
                 StatusCode::NOT_FOUND,
                 r#"{"error":"API route not found"}"#.to_string(),
             );
         };
-        return match airflow_dags::logs::external(raw_try) {
+        let query = req.uri().query().unwrap_or_default().to_string();
+        return match airflow_dags::logs::external(dag_id, run_id, task_id, raw_try, &query).await {
             Err((status, body)) => {
                 let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
                 let body = if status == StatusCode::INTERNAL_SERVER_ERROR {
