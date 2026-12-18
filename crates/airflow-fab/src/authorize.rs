@@ -125,13 +125,21 @@ pub fn action(method: &str) -> &'static str {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub struct Permissions {
     allowed: HashSet<(String, String)>,
-    /// A parsed SimpleAuthManager role reads the Dag families at list level even when its team
-    /// scope has no Dag: `SimpleAuthManager.is_authorized_dag` checks the role, then the
-    /// readable-Dag filter narrows the rows.
-    simple_role: bool,
+    /// The caller could read some Dag list before a team restriction narrowed the global read to
+    /// zero concrete Dags. Reference SimpleAuthManager still allows the empty list (200) because
+    /// the role check precedes the team check (`_is_authorized`).
+    had_dag_read: bool,
+    /// The Simple role of a team-restricted caller; `None` otherwise.
+    team_role: Option<Role>,
+}
+
+impl PartialEq for Permissions {
+    fn eq(&self, other: &Self) -> bool {
+        self.allowed == other.allowed
+    }
 }
 
 /// Builds a set from `(action, resource)` pairs without a database.
@@ -142,7 +150,8 @@ impl<'a> FromIterator<(&'a str, &'a str)> for Permissions {
                 .into_iter()
                 .map(|(action, resource)| (action.to_string(), resource.to_string()))
                 .collect(),
-            simple_role: false,
+            had_dag_read: false,
+            team_role: None,
         }
     }
 }
@@ -161,6 +170,7 @@ impl Permissions {
         };
         let mut permissions = Self::for_role(&user.role);
         if team_restricted(&user).await? {
+            permissions.team_role = Role::parse(&user.role);
             permissions.restrict_to_dags(&team_dags(&user.teams).await?);
             // shortcut: the team-aware reads filter by team; team-scoped writes are still refused
             // until the writes unit covers them.
@@ -186,13 +196,15 @@ impl Permissions {
         }
         Permissions {
             allowed,
-            simple_role: true,
+            had_dag_read: false,
+            team_role: None,
         }
     }
 
     /// Intersects the Dag grants with `dags`: a global grant becomes one grant per Dag of the set,
     /// and a per-Dag grant outside it is dropped.
     fn restrict_to_dags(&mut self, dags: &HashSet<String>) {
+        self.had_dag_read |= self.can_read_any_dag();
         let (grants, mut allowed): (HashSet<_>, HashSet<_>) =
             self.allowed.drain().partition(|(_, resource)| {
                 resource == "DAGs"
@@ -253,7 +265,8 @@ impl Permissions {
         }
         Ok(Permissions {
             allowed,
-            simple_role: false,
+            had_dag_read: false,
+            team_role: None,
         })
     }
 
@@ -271,7 +284,20 @@ impl Permissions {
     /// Whether the user may use a Dag list at all: the global read or any per-Dag grant
     /// (`_is_authorized_list_dags`, `fab_auth_manager.py:134-137`).
     pub fn can_read_any_dag(&self) -> bool {
-        self.has("can_read", "DAGs") || self.has_read_on_any_dag() || self.simple_role
+        self.had_dag_read || self.has("can_read", "DAGs") || self.has_read_on_any_dag()
+    }
+
+    /// The role half of [`missing_dag_allowed`].
+    pub fn missing_dag_role_allowed(&self, method: &str) -> bool {
+        let Some(role) = self.team_role else {
+            return false;
+        };
+        let minimum = if method == "GET" {
+            Role::Viewer
+        } else {
+            Role::User
+        };
+        role >= minimum
     }
 
     /// `readable_dags`: `None` when the global read makes every Dag readable, otherwise the
@@ -304,6 +330,31 @@ pub async fn team_restricted(user: &User) -> Result<bool, String> {
         .fetch_one(pool)
         .await
         .map_err(|err| err.to_string())
+}
+
+/// Whether a missing Dag must pass a team-restricted Simple caller's authorization: the role
+/// check runs first and the team lookup only rejects an existing Dag owned by another team
+/// (`SimpleAuthManager._is_authorized`), so the handler answers 404 like the reference.
+pub async fn missing_dag_allowed(
+    permissions: &Permissions,
+    method: &str,
+    dag_id: Option<&str>,
+) -> Result<bool, String> {
+    let Some(dag_id) = dag_id else {
+        return Ok(false);
+    };
+    if !permissions.missing_dag_role_allowed(method) {
+        return Ok(false);
+    }
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let exists: bool = sqlx::query_scalar("select exists(select 1 from dag where dag_id = $1)")
+        .bind(dag_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(!exists)
 }
 
 /// The Dags a member of `teams` may see: those of its teams and those without a team
@@ -358,11 +409,8 @@ pub fn authorize_dag(
         }
     }
     if method == "GET" && dag_id.is_none() {
-        // `_is_authorized_list_dags`: the global `DAGs` read or any per-DAG read; a Simple role
-        // reads the family at list level and its team scope only filters the rows.
-        return permissions.has("can_read", "DAGs")
-            || permissions.has_read_on_any_dag()
-            || permissions.simple_role;
+        // `_is_authorized_list_dags`: the global `DAGs` read or any per-DAG read.
+        return permissions.can_read_any_dag();
     }
     if entity == Entity::None {
         return dag_object(permissions, method, dag_id);
@@ -468,6 +516,31 @@ mod tests {
     }
 
     #[test]
+    fn a_team_user_with_no_readable_dags_still_gets_the_empty_list() {
+        let mut user = Permissions::for_role("viewer");
+        user.team_role = Role::parse("viewer");
+        user.restrict_to_dags(&HashSet::new());
+        assert!(user.can_read_any_dag());
+        assert_eq!(user.readable_dags(), Some(HashSet::new()));
+        assert!(authorize_dag(&user, "GET", None, Entity::None));
+        assert!(authorize_dag(&user, "GET", None, Entity::Run));
+        assert!(!authorize_dag(&user, "GET", Some("theirs"), Entity::None));
+    }
+
+    #[test]
+    fn only_a_team_restricted_role_passes_a_missing_dag() {
+        let mut viewer = Permissions::for_role("viewer");
+        viewer.team_role = Some(Role::Viewer);
+        assert!(viewer.missing_dag_role_allowed("GET"));
+        assert!(!viewer.missing_dag_role_allowed("PATCH"));
+        let mut user = Permissions::for_role("user");
+        user.team_role = Some(Role::User);
+        assert!(user.missing_dag_role_allowed("PATCH"));
+        let plain = Permissions::for_role("admin");
+        assert!(!plain.missing_dag_role_allowed("GET"));
+    }
+
+    #[test]
     fn viewer_reads_a_dag_but_cannot_edit_it() {
         let viewer = perms(&[
             ("can_read", "DAGs"),
@@ -518,17 +591,6 @@ mod tests {
             Some("canary"),
             Entity::Warning
         ));
-    }
-
-    #[test]
-    fn a_simple_team_role_keeps_list_level_dag_reads_without_any_dag() {
-        let mut op = Permissions::for_role("op");
-        op.restrict_to_dags(&HashSet::new());
-        assert_eq!(op.readable_dags(), Some(HashSet::new()));
-        assert!(authorize_dag(&op, "GET", None, Entity::Run));
-        assert!(authorize_dag(&op, "GET", None, Entity::None));
-        assert!(!authorize_dag(&op, "GET", Some("dag"), Entity::None));
-        assert!(!Permissions::for_role("unknown").simple_role);
     }
 
     #[test]

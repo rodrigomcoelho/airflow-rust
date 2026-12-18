@@ -255,4 +255,62 @@ async fn versions_all_documents() {
         .expect("count");
     assert_eq!(count, 2);
     println!("serialized: 122 versions written, idempotent, in-place and pinned branches");
+
+    // A new bundle version bypasses `min_serialized_dag_update_interval`; a changed document in
+    // the same version is still throttled.
+    changed["dag"]["description"] = json!("bundle v1");
+    let outcome = write_dag_pool(
+        &pool,
+        &DagWrite {
+            dag_id: "canary",
+            bundle_name: "dags-folder",
+            bundle_version: Some("v1"),
+            data: &changed,
+            fileloc: "/opt/airflow/dags/canary.py",
+            source_code: "# canary\n",
+            min_update_interval: None,
+        },
+    )
+    .await
+    .expect("bundle v1");
+    assert_eq!(outcome, Outcome::Updated);
+    changed["dag"]["description"] = json!("throttled inside v1");
+    let outcome = write_dag_pool(
+        &pool,
+        &DagWrite {
+            dag_id: "canary",
+            bundle_name: "dags-folder",
+            bundle_version: Some("v1"),
+            data: &changed,
+            fileloc: "/opt/airflow/dags/canary.py",
+            source_code: "# canary\n",
+            min_update_interval: Some(3600.0),
+        },
+    )
+    .await
+    .expect("throttled");
+    assert_eq!(outcome, Outcome::Unchanged);
+    changed["dag"]["description"] = json!("bundle v2");
+    let outcome = write_dag_pool(
+        &pool,
+        &DagWrite {
+            dag_id: "canary",
+            bundle_name: "dags-folder",
+            bundle_version: Some("v2"),
+            data: &changed,
+            fileloc: "/opt/airflow/dags/canary.py",
+            source_code: "# canary\n",
+            min_update_interval: Some(3600.0),
+        },
+    )
+    .await
+    .expect("bundle v2");
+    assert_eq!(outcome, Outcome::Updated);
+    let stored_version: Option<String> = sqlx::query_scalar(
+        "select bundle_version from dag_version where dag_id = 'canary' order by version_number desc limit 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("stored version");
+    assert_eq!(stored_version.as_deref(), Some("v2"));
 }

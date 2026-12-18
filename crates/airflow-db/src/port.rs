@@ -7,6 +7,8 @@
 //! Numbers observed in the reference stack: `job` holds one row per daemon with `end_date IS NULL`;
 //! `latest_heartbeat` moves every ~5 s; the thresholds are all 30 s by default.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -341,6 +343,7 @@ impl HealthResponse {
 
 #[derive(Debug, Clone)]
 pub struct JobRow {
+    pub id: i32,
     pub hostname: Option<String>,
     pub state: Option<String>,
     pub latest_heartbeat: Option<DateTime<Utc>>,
@@ -387,33 +390,73 @@ fn isoformat(value: Option<DateTime<Utc>>) -> Option<String> {
     })
 }
 
+/// `get_jobs_health`: alive unfinished jobs plus the latest unfinished job, deduped by id and
+/// ordered by heartbeat descending with a missing heartbeat last.
 async fn jobs(pool: &PgPool, job_type: &str) -> Result<Vec<JobRow>, sqlx::Error> {
-    let rows = sqlx::query(
+    let cutoff =
+        Utc::now() - chrono::Duration::microseconds((threshold(job_type) * 1_000_000.0) as i64);
+    let live = sqlx::query(
         r#"
-        select hostname, state, latest_heartbeat, bundle_names,
+        select id, hostname, state, latest_heartbeat, bundle_names,
                coalesce((select array_agg(team_name order by team_name) from job_team jt where jt.job_id = job.id), '{}') as team_names
         from job
         where job_type = $1 and end_date is null
-        order by latest_heartbeat desc
+          and state = 'running' and latest_heartbeat is not null and latest_heartbeat > $2
         "#,
     )
     .bind(job_type)
+    .bind(cutoff)
     .fetch_all(pool)
     .await?;
+    let latest = sqlx::query(
+        r#"
+        select id, hostname, state, latest_heartbeat, bundle_names,
+               coalesce((select array_agg(team_name order by team_name) from job_team jt where jt.job_id = job.id), '{}') as team_names
+        from job
+        where job_type = $1 and end_date is null
+        order by latest_heartbeat desc nulls last, id desc
+        limit 1
+        "#,
+    )
+    .bind(job_type)
+    .fetch_optional(pool)
+    .await?;
 
-    rows.iter()
-        .map(|row| {
-            Ok(JobRow {
-                hostname: row.try_get("hostname")?,
-                state: row.try_get("state")?,
-                latest_heartbeat: row.try_get("latest_heartbeat")?,
-                bundle_names: row.try_get("bundle_names")?,
-                team_names: row
-                    .try_get::<Vec<String>, _>("team_names")
-                    .unwrap_or_default(),
+    let rows = |rows: &[sqlx::postgres::PgRow]| -> Result<Vec<JobRow>, sqlx::Error> {
+        rows.iter()
+            .map(|row| {
+                Ok(JobRow {
+                    id: row.try_get("id")?,
+                    hostname: row.try_get("hostname")?,
+                    state: row.try_get("state")?,
+                    latest_heartbeat: row.try_get("latest_heartbeat")?,
+                    bundle_names: row.try_get("bundle_names")?,
+                    team_names: row
+                        .try_get::<Vec<String>, _>("team_names")
+                        .unwrap_or_default(),
+                })
             })
-        })
-        .collect()
+            .collect()
+    };
+    let live = rows(&live)?;
+    let latest = match latest {
+        Some(row) => rows(std::slice::from_ref(&row))?.into_iter().next(),
+        None => None,
+    };
+    Ok(merge_jobs(live, latest))
+}
+
+/// Dedupe live rows and the latest row by id, then sort by heartbeat descending (missing last),
+/// matching `get_jobs_health`'s `sorted(..., reverse=True)` with `None` mapped to `datetime.min`.
+fn merge_jobs(live: Vec<JobRow>, latest: Option<JobRow>) -> Vec<JobRow> {
+    let mut seen = HashSet::new();
+    let mut jobs: Vec<JobRow> = live
+        .into_iter()
+        .chain(latest)
+        .filter(|job| seen.insert(job.id))
+        .collect();
+    jobs.sort_by_key(|job| std::cmp::Reverse(job.latest_heartbeat));
+    jobs
 }
 
 fn liveness(jobs: &[JobRow], threshold: f64) -> &'static str {
@@ -696,6 +739,45 @@ mod tests {
             Some("2026-11-19T17:18:59+00:00")
         );
         assert_eq!(isoformat(None), None);
+    }
+
+    fn job(id: i32, heartbeat: Option<&str>) -> JobRow {
+        JobRow {
+            id,
+            hostname: Some(format!("host-{id}")),
+            state: Some("running".to_string()),
+            latest_heartbeat: heartbeat.map(|value| value.parse().expect("heartbeat")),
+            bundle_names: None,
+            team_names: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn jobs_merge_dedupes_sorts_descending_and_keeps_missing_heartbeats_last() {
+        let live = vec![
+            job(1, Some("2026-01-01T00:00:05Z")),
+            job(2, Some("2026-01-01T00:00:10Z")),
+        ];
+        let merged = merge_jobs(live.clone(), Some(job(3, Some("2026-01-01T00:00:20Z"))));
+        assert_eq!(
+            merged.iter().map(|job| job.id).collect::<Vec<_>>(),
+            [3, 2, 1]
+        );
+
+        // The latest row is usually already in the live set: dedupe keeps it once.
+        let merged = merge_jobs(live.clone(), Some(job(2, Some("2026-01-01T00:00:10Z"))));
+        assert_eq!(merged.iter().map(|job| job.id).collect::<Vec<_>>(), [2, 1]);
+
+        // A stale latest job remains visible, and a missing heartbeat sorts last.
+        let merged = merge_jobs(
+            vec![job(1, Some("2026-01-01T00:00:05Z"))],
+            Some(job(4, None)),
+        );
+        assert_eq!(merged.iter().map(|job| job.id).collect::<Vec<_>>(), [1, 4]);
+        assert_eq!(
+            merged[0].latest_heartbeat,
+            job(1, Some("2026-01-01T00:00:05Z")).latest_heartbeat
+        );
     }
 
     #[test]

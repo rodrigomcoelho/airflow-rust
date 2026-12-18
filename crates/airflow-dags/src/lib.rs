@@ -46,7 +46,8 @@ pub use dag_delete::{DeleteDagError, delete_dag};
 pub use dag_details::{dag_details, details};
 pub use dag_favorite::{FavoriteError, set_favorite};
 pub use dag_list::{
-    DagCollection, ListError, ListParams, get_dag, list, list_dags, needs_reference, parse_params,
+    DagCollection, ListError, ListParams, get_dag, list, list_dags, list_dags_scoped,
+    needs_reference, parse_params,
 };
 pub use dag_run_patch::patch_dag_run;
 pub use dag_runs::{
@@ -56,9 +57,12 @@ pub use dag_runs::{
 pub use dag_sources::{Accept, dag_source, negotiate};
 pub use dag_stats::{DagStatsCollection, dag_stats, parse_stats_params};
 pub use dag_version_diff::{DEFAULT_MAX_CHANGES, DiffError, diff, unavailable_native};
-pub use dag_versions::{DagVersionCollection, dag_version, dag_versions, parse_version_params};
+pub use dag_versions::{
+    DagVersionCollection, dag_version, dag_versions, dag_versions_scoped, parse_version_params,
+};
 pub use dag_warnings::{
     DagWarningCollection, WarningError, WarningParams, parse_warning_params, warnings,
+    warnings_scoped,
 };
 pub use dags_write::create_task_instances;
 pub use dags_write::{RunKind, TriggeredBy, create_dag_run, patch_dag};
@@ -69,7 +73,9 @@ pub use extra_links::{
 pub use metadata::{
     fetch as fetch_metadata, fetch_plugins as fetch_plugins_metadata, native as metadata_native,
 };
-pub use port::{DagBundle, bundle_collection, bundles, dag_tags, tags};
+pub use port::{
+    DagBundle, bundle_collection, bundles, dag_tags, dag_tags_scoped, tags, tags_scoped,
+};
 pub use task_coordinates::resolve_scope;
 pub use task_instance_history::{task_instance_tries, task_instance_try};
 pub use task_instance_patch::{patch_task_group, patch_task_instance};

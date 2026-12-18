@@ -169,6 +169,17 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/dagBundles/{bundle_name}"),
     ("GET", "/api/v2/dagBundles/{bundle_name}/files"),
     ("GET", "/api/v2/dagStats"),
+    ("GET", "/api/v2/dags"),
+    ("GET", "/api/v2/dags/{dag_id}"),
+    ("GET", "/api/v2/dags/{dag_id}/details"),
+    ("GET", "/api/v2/dags/{dag_id}/tasks"),
+    ("GET", "/api/v2/dags/{dag_id}/tasks/{task_id}"),
+    ("GET", "/api/v2/dags/{dag_id}/dagVersions"),
+    ("GET", "/api/v2/dags/{dag_id}/dagVersions/diff"),
+    ("GET", "/api/v2/dags/{dag_id}/dagVersions/{version_number}"),
+    ("GET", "/api/v2/dagSources/{dag_id}"),
+    ("GET", "/api/v2/dagTags"),
+    ("GET", "/api/v2/dagWarnings"),
     ("GET", "/api/v2/importErrors"),
     ("GET", "/api/v2/importErrors/{import_error_id}"),
     ("GET", "/api/v2/jobs"),
@@ -531,12 +542,7 @@ async fn route_4(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     // One source file can define Dags the caller cannot read; the reference redacts it unless the
-    // file's Dag set is a subset of the caller's readable Dags (`dag_sources.py:96-107`), and only
-    // the original can compute that set here.
-    let req = match require_all_dags(original.clone(), req).await {
-        Ok(req) => req,
-        Err(response) => return response,
-    };
+    // file's Dag set is a subset of the caller's readable Dags (`dag_sources.py:96-107`).
     airflow_dags::handle(
         "GET /api/v2/dagSources/{dag_id}",
         path_params("/api/v2/dagSources/{dag_id}", req.uri().path()),
@@ -781,11 +787,6 @@ async fn route_19(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagVersions", req.uri().path());
-    if params.get("dag_id").map(String::as_str) == Some("~")
-        && !crate::auth::reads_everything(crate::auth::caller(&req), None).await
-    {
-        return original::proxy(State(original), req).await;
-    }
     dags_or_proxy(
         original,
         "GET /api/v2/dags/{dag_id}/dagVersions",
@@ -814,10 +815,6 @@ async fn route_21(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    let req = match require_all_dags(original.clone(), req).await {
-        Ok(req) => req,
-        Err(response) => return response,
-    };
     dags_or_proxy(original, "GET /api/v2/dags", HashMap::new(), req).await
 }
 
@@ -861,11 +858,7 @@ async fn route_25(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    let req = match require_all_dags(original.clone(), req).await {
-        Ok(req) => req,
-        Err(response) => return response,
-    };
-    airflow_dags::handle("GET /api/v2/dagTags", HashMap::new(), req).await
+    dags_or_proxy(original, "GET /api/v2/dagTags", HashMap::new(), req).await
 }
 
 async fn route_26(State(original): State<Original>, req: Request) -> Response {
@@ -1274,10 +1267,6 @@ async fn route_62(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    let req = match require_all_dags(original.clone(), req).await {
-        Ok(req) => req,
-        Err(response) => return response,
-    };
     dags_or_proxy(original, "GET /api/v2/dagWarnings", HashMap::new(), req).await
 }
 
@@ -1526,9 +1515,7 @@ async fn route_77(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    let query = req.uri().query().unwrap_or_default().to_string();
-    if !::airflow_dags::logs::external_supported() || ::airflow_dags::logs::has_scope_param(&query)
-    {
+    if !::airflow_dags::logs::external_supported() {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle(
@@ -2303,19 +2290,39 @@ mod tests {
     #[test]
     fn team_native_routes_match_only_the_ported_reads() {
         for (method, path) in [
+            ("GET", "/api/v2/connections"),
+            ("GET", "/api/v2/connections/some-id"),
             ("GET", "/api/v2/pools"),
             ("GET", "/api/v2/pools/ui_parity_pool"),
             ("GET", "/api/v2/variables"),
             ("GET", "/api/v2/variables/a%2Fb"),
-            ("GET", "/api/v2/connections"),
-            ("GET", "/api/v2/connections/some-id"),
+            ("GET", "/api/v2/dags"),
+            ("GET", "/api/v2/dags/ui_parity_healthy"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/details"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/tasks"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/tasks/extract"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/dagVersions"),
+            ("GET", "/api/v2/dags/~/dagVersions"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/dagVersions/diff"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/dagVersions/1"),
+            ("GET", "/api/v2/dagSources/ui_parity_healthy"),
+            ("GET", "/api/v2/dagTags"),
+            ("GET", "/api/v2/dagWarnings"),
         ] {
             assert!(team_native_route(method, path), "{method} {path}");
         }
         for (method, path) in [
+            ("POST", "/api/v2/dags"),
+            ("PATCH", "/api/v2/dags/ui_parity_healthy"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/dagRuns"),
+            ("GET", "/api/v2/dags/~/dagRuns"),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances",
+            ),
+            ("GET", "/api/v2/dags/ui_parity_healthy/"),
             ("POST", "/api/v2/pools"),
             ("PATCH", "/api/v2/variables"),
-            ("GET", "/api/v2/dags"),
             ("GET", "/api/v2/pools/"),
             ("GET", "/api/v2/connections/a/b"),
             ("GET", "/api/v2/connections/enqueue-test"),
@@ -2343,7 +2350,6 @@ mod tests {
         }
         for (method, path) in [
             ("POST", "/api/v2/jobs"),
-            ("GET", "/api/v2/dags"),
             ("GET", "/api/v2/assets"),
             ("GET", "/api/v2/providers"),
             ("GET", "/api/v2/plugins/importErrors"),

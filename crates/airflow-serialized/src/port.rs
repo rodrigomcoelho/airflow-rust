@@ -317,6 +317,17 @@ async fn insert_alerts(
     Ok(())
 }
 
+/// `write_dag` throttles only a changed document inside the same bundle version. A new bundle
+/// version is always written: `dag` and `dag_code` already point at it.
+fn throttled(
+    elapsed: f64,
+    interval: f64,
+    stored_bundle_version: Option<&str>,
+    bundle_version: Option<&str>,
+) -> bool {
+    elapsed < interval && stored_bundle_version == bundle_version
+}
+
 /// Write one document. The caller runs one of these per file inside its own transaction.
 pub async fn write_dag(
     tx: &mut Transaction<'_, Postgres>,
@@ -353,7 +364,8 @@ pub async fn write_dag(
     {
         let last_updated: chrono::DateTime<chrono::Utc> = row.try_get("last_updated")?;
         let elapsed = (chrono::Utc::now() - last_updated).num_milliseconds() as f64 / 1000.0;
-        if elapsed < interval {
+        let stored_version: Option<String> = row.try_get("bundle_version")?;
+        if throttled(elapsed, interval, stored_version.as_deref(), bundle_version) {
             return Ok(Outcome::Unchanged);
         }
     }
@@ -618,6 +630,16 @@ mod tests {
             ["id-a", "id-b"]
         );
         assert!(name_updates.is_empty());
+    }
+
+    #[test]
+    fn throttle_applies_only_within_the_same_bundle_version() {
+        assert!(throttled(5.0, 30.0, None, None));
+        assert!(throttled(5.0, 30.0, Some("v1"), Some("v1")));
+        assert!(!throttled(5.0, 30.0, Some("v1"), Some("v2")));
+        assert!(!throttled(5.0, 30.0, None, Some("v1")));
+        assert!(!throttled(30.0, 30.0, Some("v1"), Some("v1")));
+        assert!(!throttled(31.0, 30.0, None, None));
     }
 
     #[test]
