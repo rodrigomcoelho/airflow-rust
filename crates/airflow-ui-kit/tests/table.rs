@@ -562,6 +562,7 @@ fn selection_renders_header_and_row_checkboxes() {
     assert!(html.contains(r#"aria-label="Select row 1""#));
     assert!(html.contains(r#"aria-label="Select row 2""#));
     assert!(html.contains("airflow-table-select"));
+    assert_eq!(html.matches(r#"class="airflow-table-row""#).count(), 2);
 }
 
 #[test]
@@ -582,6 +583,7 @@ fn expanded_rows_render_their_sub_component_under_the_row() {
     });
 
     assert_eq!(html.matches(r#"data-testid="table-sub-row""#).count(), 1);
+    assert_eq!(html.matches(r#"class="airflow-table-row""#).count(), 2);
     assert!(html.contains("details of John"));
     assert!(!html.contains("details of Jane"));
     assert!(html.contains(r#"aria-expanded="true""#));
@@ -611,6 +613,7 @@ fn stylesheet_ships_the_table_recipes() {
     for selector in [
         ".airflow-data-table",
         ".airflow-table",
+        ".airflow-table tbody tr.airflow-table-row:hover > td",
         ".airflow-table-sort",
         ".airflow-skeleton",
         ".airflow-checkbox-control",

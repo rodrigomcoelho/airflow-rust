@@ -117,6 +117,88 @@ pub fn selection_keys(selected: &BTreeSet<String>) -> Vec<String> {
     selected.iter().cloned().collect()
 }
 
+/// Selected rows retained across pages, keyed by the row id (`useRowSelection.tsx`).
+///
+/// The shared hook stores the item, not just its key, so bulk actions receive every selected
+/// row even after paging; [`Self::selected_items`] refreshes rows visible on the current page.
+#[derive(Clone, Debug)]
+pub struct RetainedSelection<T> {
+    items: Vec<(String, T)>,
+}
+
+impl<T> Default for RetainedSelection<T> {
+    fn default() -> Self {
+        Self { items: Vec::new() }
+    }
+}
+
+impl<T: Clone> RetainedSelection<T> {
+    /// An empty selection.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The selected row keys in retained order.
+    pub fn keys(&self) -> Vec<String> {
+        self.items.iter().map(|(key, _)| key.clone()).collect()
+    }
+
+    /// The number of selected rows across pages.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether nothing is selected.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Drops every retained row.
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    /// Drops the given keys (`deselectKeys`).
+    pub fn deselect(&mut self, keys: &[String]) {
+        self.items.retain(|(key, _)| !keys.contains(key));
+    }
+
+    /// Applies the table's next key set against the current page.
+    ///
+    /// Existing selections keep their retained order even when their row is not on this page;
+    /// newly selected keys come from the current page in row order. Unknown keys are ignored.
+    pub fn sync(&mut self, selected_keys: &[String], data: &[T], get_key: impl Fn(&T) -> String) {
+        let selected: BTreeSet<&str> = selected_keys.iter().map(String::as_str).collect();
+        let current: BTreeMap<String, &T> = data.iter().map(|item| (get_key(item), item)).collect();
+        self.items
+            .retain(|(key, _)| selected.contains(key.as_str()));
+        for (key, item) in &mut self.items {
+            if let Some(fresh) = current.get(key.as_str()) {
+                *item = (*fresh).clone();
+            }
+        }
+        for item in data {
+            let key = get_key(item);
+            if selected.contains(key.as_str()) && !self.items.iter().any(|(kept, _)| *kept == key) {
+                self.items.push((key, item.clone()));
+            }
+        }
+    }
+
+    /// The selected rows, replacing entries visible on the current page with its fresh data.
+    pub fn selected_items(&self, data: &[T], get_key: impl Fn(&T) -> String) -> Vec<T> {
+        let current: BTreeMap<String, &T> = data.iter().map(|item| (get_key(item), item)).collect();
+        self.items
+            .iter()
+            .map(|(key, item)| {
+                current
+                    .get(key)
+                    .map_or_else(|| item.clone(), |fresh| (*fresh).clone())
+            })
+            .collect()
+    }
+}
+
 /// Read the stored visibility object; malformed JSON behaves like an empty one.
 #[must_use]
 pub fn load_column_visibility(

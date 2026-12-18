@@ -144,19 +144,37 @@ async fn grid_ti_summaries(
     if let Err(response) = authorize_grid_reader(&headers, &dag_id).await {
         return response;
     }
-    let run_ids: Vec<String> =
+    let pairs: Vec<(String, String)> =
         form_urlencoded::parse(query.as_deref().unwrap_or_default().as_bytes())
-            .filter(|(key, _)| key.as_ref() == "run_ids")
-            .map(|(_, value)| value.into_owned())
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
             .collect();
+    let run_ids: Vec<String> = pairs
+        .iter()
+        .filter(|(key, _)| key == "run_ids")
+        .map(|(_, value)| value.clone())
+        .collect();
+    let filters = match airflow_api_core::ui::grid::TiSummaryFilters::parse_pairs(pairs) {
+        Ok(filters) => filters,
+        Err(error) => {
+            let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::BAD_REQUEST);
+            return (
+                status,
+                [(header::CONTENT_TYPE, "application/json")],
+                error.body(),
+            )
+                .into_response();
+        }
+    };
     let Some(pool) = airflow_db::pool().await else {
         return grid_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
     };
     let (sender, receiver) = tokio::sync::mpsc::channel::<Bytes>(4);
     tokio::spawn(async move {
         for run_id in run_ids {
-            match airflow_api_core::ui::grid::grid_ti_summaries_for_run(pool, &dag_id, &run_id)
-                .await
+            match airflow_api_core::ui::grid::grid_ti_summaries_for_run_filtered(
+                pool, &dag_id, &run_id, &filters,
+            )
+            .await
             {
                 Ok(Some(summary)) => {
                     if sender

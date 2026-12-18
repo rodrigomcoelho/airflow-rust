@@ -153,6 +153,21 @@ fn multi_select_marks_the_selected_options() {
 }
 
 #[test]
+fn object_enum_renders_a_select_with_canonical_labels_and_values() {
+    let html = render_field(field(
+        "environment",
+        json!({"type": "object",
+            "enum": [{"name": "dev", "replicas": 1}, {"name": "prod", "replicas": 5}],
+            "values_display": {"{\"replicas\": 5, \"name\": \"prod\"}": "Production"}}),
+        json!({"replicas": 1, "name": "dev"}),
+    ));
+    assert!(html.contains(r#"data-kind="select""#), "{html}");
+    assert!(html.contains(r#"value="{&#34;name&#34;:&#34;dev&#34;,&#34;replicas&#34;:1}""#));
+    assert!(html.contains(r#"value="{&#34;name&#34;:&#34;prod&#34;,&#34;replicas&#34;:5}""#));
+    assert!(html.contains(">Production</option>"));
+}
+
+#[test]
 fn date_time_fields_truncate_to_the_input_precision() {
     let html = render_field(field(
         "when",

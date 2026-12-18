@@ -12,7 +12,8 @@ use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::filters::{FilterBar, FilterValues};
 use airflow_ui_kit::{
     ActionBar, ActionBarCloseTrigger, ActionBarSelectionTrigger, ActionBarSeparator, DataTable,
-    DataTableColumn, DataTableRow, DurationCell, TableDisplay, Time, TruncatedText,
+    DataTableColumn, DataTableRow, DurationCell, RetainedSelection, TableDisplay, Time,
+    TruncatedText,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -305,7 +306,7 @@ pub(crate) fn TaskInstancesTable(
     );
     let mut state = use_signal(|| initial_state.clone());
     let mut url = use_signal(|| initial_url.clone());
-    let mut selected = use_signal(Vec::<String>::new);
+    let mut selection = use_signal(RetainedSelection::<TaskInstanceResponse>::new);
 
     let (key, query_string) = api_query(&state(), ListKind::TaskInstances);
     let query_string = scope_query(query_string, group_id.as_deref(), task_id.as_deref());
@@ -462,12 +463,12 @@ pub(crate) fn TaskInstancesTable(
         .collect();
     let current = state();
     let total = data.total_entries.unwrap_or(0).max(0) as usize;
-    let selected_rows: Vec<TaskInstanceResponse> = data
-        .task_instances
-        .iter()
-        .filter(|ti| selected().contains(&task_instance_key(ti)))
-        .cloned()
-        .collect();
+    let selected_rows = selection
+        .read()
+        .selected_items(&data.task_instances, task_instance_key);
+    let selected_keys = selection.read().keys();
+    let selected_count = selected_rows.len();
+    let selection_rows = data.task_instances.clone();
     let model = shell.t("common", "taskInstance_other");
     let model_for_count =
         Callback::new(move |count: usize| model_name(&shell, ListKind::TaskInstances, count));
@@ -477,9 +478,7 @@ pub(crate) fn TaskInstancesTable(
         &TranslateArgs::new().var("modelName", &model_name(&shell, ListKind::TaskInstances, 0)),
     );
     let deselect = EventHandler::new(move |keys: Vec<String>| {
-        let mut current = selected();
-        current.retain(|key| !keys.contains(key));
-        selected.set(current);
+        selection.write().deselect(&keys);
     });
     let advanced_search = configs
         .iter()
@@ -539,13 +538,17 @@ pub(crate) fn TaskInstancesTable(
                         labels: table_labels(&shell),
                         filter_actions: filter_bar,
                         selectable: true,
-                        selected_rows: selected(),
-                        on_selection_change: move |keys| selected.set(keys),
+                        selected_rows: selected_keys,
+                        on_selection_change: move |keys: Vec<String>| {
+                            selection
+                                .write()
+                                .sync(&keys, &selection_rows, task_instance_key);
+                        },
                     }
                     ActionBar {
-                        open: !selected().is_empty(),
+                        open: selected_count > 0,
                         ActionBarSelectionTrigger {
-                            "{cells::selected_label(&shell, selected().len())}"
+                            "{cells::selected_label(&shell, selected_count)}"
                         }
                         ActionBarSeparator {}
                         BulkClearTaskInstancesButton {
@@ -561,7 +564,7 @@ pub(crate) fn TaskInstancesTable(
                             on_deselect: deselect,
                         }
                         ActionBarCloseTrigger {
-                            on_close: move |_| selected.set(Vec::new()),
+                            on_close: move |_| selection.write().clear(),
                         }
                     }
             }

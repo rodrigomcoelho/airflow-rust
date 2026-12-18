@@ -118,6 +118,18 @@ impl DetailFilters {
         pairs
     }
 
+    /// The Gantt task-instance date bounds as an encoded query fragment for the summaries read.
+    pub fn gantt_date_query(&self) -> String {
+        let mut pairs = Vec::new();
+        push_opt(&mut pairs, "start_date_gte", &self.start_date_gte);
+        push_opt(&mut pairs, "start_date_lte", &self.start_date_lte);
+        push_opt(&mut pairs, "end_date_gte", &self.end_date_gte);
+        push_opt(&mut pairs, "end_date_lte", &self.end_date_lte);
+        form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish()
+    }
+
     /// The filters `/ui/grid/structure` applies: topology-affecting filters only. The run date
     /// window is deliberately absent, like `useGridStructure` (`queries/useGridStructure.ts`).
     pub fn structure_pairs(&self) -> Vec<(String, String)> {
@@ -351,6 +363,11 @@ mod tests {
         let pairs = filters.pairs(true);
         assert!(pairs.contains(&("start_date_gte".to_string(), "2026-01-01".to_string())));
         assert!(pairs.contains(&("end_date_lte".to_string(), "2026-01-02".to_string())));
+        assert_eq!(
+            filters.gantt_date_query(),
+            "start_date_gte=2026-01-01&end_date_lte=2026-01-02"
+        );
+        assert!(DetailFilters::default().gantt_date_query().is_empty());
     }
 
     #[test]

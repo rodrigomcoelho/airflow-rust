@@ -192,7 +192,7 @@ pub fn DetailMainPanel(
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 async move {
-                    detail::grid_summaries(dag_id, run_id)
+                    detail::grid_summaries(dag_id, run_id, None)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }
@@ -445,6 +445,7 @@ pub fn DetailMainPanel(
                                     open_group_ids,
                                     selected_task_id: task_id,
                                     selected_group_id: group_id,
+                                    filters: filters.clone(),
                                     timezone,
                                     language,
                                     search: search_params,
@@ -977,7 +978,7 @@ fn GridPanel(
             let dag_id = dag_for_summaries.clone();
             let run_ids = summaries_param.clone();
             async move {
-                detail::grid_summaries(dag_id, run_ids)
+                detail::grid_summaries(dag_id, run_ids, None)
                     .await
                     .map_err(QueryError::from_server_fn)
             }
@@ -988,17 +989,15 @@ fn GridPanel(
             ..QueryOptions::default()
         },
     )?;
-    let latest_query = grid_runs_query(&DetailFilters::default(), 0, 1);
-    let latest_key = detail::grid_runs_key(&latest_query);
-    let latest_for_fetch = latest_query.clone();
+    // `useGridPagination` reads the Dag's latest run through the existing latest-run query; the
+    // Dag header mounts the same key, so the pager shares its cache and starts no extra poll.
     let dag_for_latest = dag_id.clone();
     let latest = use_query(
-        latest_key,
+        detail::latest_run_key(&dag_id),
         move || {
             let dag_id = dag_for_latest.clone();
-            let query = latest_for_fetch.clone();
             async move {
-                grid::grid_runs(dag_id, query)
+                detail::dag_runs(dag_id, Some(detail::LATEST_RUN_QUERY.into()))
                     .await
                     .map_err(QueryError::from_server_fn)
             }
@@ -1011,8 +1010,8 @@ fn GridPanel(
     let latest_run_id = latest
         .data
         .as_ref()
-        .and_then(|runs| runs.first())
-        .map(|run| run.run_id.clone());
+        .and_then(|runs| runs.dag_runs.first())
+        .map(|run| run.dag_run_id.clone());
     let pagination = compute_pagination_state(
         Some(all_runs.as_slice()),
         latest_run_id.as_deref(),
@@ -1085,22 +1084,26 @@ fn GanttPanel(
     #[props(default)] open_group_ids: Vec<String>,
     #[props(default)] selected_task_id: Option<String>,
     #[props(default)] selected_group_id: Option<String>,
+    #[props(default)] filters: DetailFilters,
     #[props(default = "UTC".to_string())] timezone: String,
     #[props(default = "en".to_string())] language: String,
     #[props(default)] search: String,
     no_data: String,
     on_navigate: EventHandler<String>,
 ) -> Element {
-    let summaries_key = detail::grid_summaries_key(&dag_id, &run_id);
+    let date_query = filters.gantt_date_query();
+    let summaries_key = detail::grid_summaries_query_key(&dag_id, &run_id, &date_query);
     let dag_for_summaries = dag_id.clone();
     let run_for_summaries = run_id.clone();
+    let dates_for_fetch = (!date_query.is_empty()).then_some(date_query);
     let summaries = use_query(
         summaries_key,
         move || {
             let dag_id = dag_for_summaries.clone();
             let run_id = run_for_summaries.clone();
+            let dates = dates_for_fetch.clone();
             async move {
-                detail::grid_summaries(dag_id, run_id)
+                detail::grid_summaries(dag_id, run_id, dates)
                     .await
                     .map_err(QueryError::from_server_fn)
             }
@@ -1305,17 +1308,20 @@ fn encode(pairs: &[(String, String)]) -> String {
 
 // Small inline icons: react-icons FiGrid, LuChartGantt, MdOutlineAccountTree, MdSettings, FiFilter,
 // FiChevronsDown/Up.
+/// `RUN_TYPE_LEGEND_ORDER` (`RunTypeLegend.tsx`): every run type the API can return needs a row.
+const RUN_TYPE_LEGEND_ORDER: [(&str, Option<RunType>); 6] = [
+    ("scheduled", None),
+    ("manual", Some(RunType::Manual)),
+    ("operator_triggered", Some(RunType::OperatorTriggered)),
+    ("backfill", Some(RunType::Backfill)),
+    ("asset_triggered", Some(RunType::AssetTriggered)),
+    ("asset_materialization", Some(RunType::AssetMaterialization)),
+];
+
 /// `Grid/RunTypeLegend.tsx`: the info button the details toolbar mounts before its filters.
 #[component]
 fn RunTypeLegend() -> Element {
     let shell = use_shell();
-    let run_types = [
-        (None, "scheduled"),
-        (Some(RunType::Manual), "manual"),
-        (Some(RunType::Backfill), "backfill"),
-        (Some(RunType::AssetTriggered), "asset_triggered"),
-        (Some(RunType::AssetMaterialization), "asset_materialization"),
-    ];
     rsx! {
         Tooltip {
             side: TooltipSide::Bottom,
@@ -1324,10 +1330,10 @@ fn RunTypeLegend() -> Element {
                     p { class: "detail-legend-title",
                         {shell.t("dag", "grid.runTypeLegend")}
                     }
-                    for (run_type, key) in run_types {
+                    for (key, run_type) in RUN_TYPE_LEGEND_ORDER {
                         div { class: "detail-legend-row", key: "{key}",
-                            if run_type.is_some() {
-                                RunTypeIcon { run_type: run_type, size: Some(14) }
+                            if let Some(run_type) = run_type {
+                                RunTypeIcon { run_type: Some(run_type), size: Some(14) }
                             } else {
                                 span { class: "detail-legend-spacer", "aria-hidden": "true" }
                             }
@@ -1349,6 +1355,7 @@ fn RunTypeLegend() -> Element {
 fn run_type_key(key: &str) -> &'static str {
     match key {
         "manual" => "runTypes.manual",
+        "operator_triggered" => "runTypes.operator_triggered",
         "backfill" => "runTypes.backfill",
         "asset_triggered" => "runTypes.asset_triggered",
         "asset_materialization" => "runTypes.asset_materialization",
@@ -1485,6 +1492,57 @@ fn filled_icon(path: &str) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_run_type_legend_covers_every_api_run_type_in_upstream_order() {
+        let keys: Vec<&str> = RUN_TYPE_LEGEND_ORDER.iter().map(|(key, _)| *key).collect();
+        assert_eq!(
+            keys,
+            [
+                "scheduled",
+                "manual",
+                "operator_triggered",
+                "backfill",
+                "asset_triggered",
+                "asset_materialization",
+            ]
+        );
+        for run_type in airflow_ui_kit::RunType::ALL {
+            assert!(keys.contains(&run_type.as_str()));
+        }
+    }
+
+    #[test]
+    fn the_grid_pager_reuses_the_existing_latest_run_query() {
+        assert_eq!(detail::LATEST_RUN_QUERY, "limit=1&order_by=-run_after");
+        assert_eq!(
+            detail::latest_run_key("etl"),
+            detail::dag_run_list_key("etl", "limit=1&order_by=-run_after")
+        );
+        assert_ne!(
+            detail::latest_run_key("etl"),
+            detail::grid_runs_key(&grid_runs_query(&DetailFilters::default(), 0, 2))
+        );
+    }
+
+    #[test]
+    fn gantt_summaries_key_tracks_the_retained_date_filters() {
+        let filters = DetailFilters {
+            start_date_gte: Some("2026-01-01T00:00:00Z".into()),
+            end_date_lte: Some("2026-01-02T00:00:00Z".into()),
+            ..Default::default()
+        };
+        let query = filters.gantt_date_query();
+        assert!(!query.is_empty());
+        assert_eq!(
+            detail::grid_summaries_key("etl", "run"),
+            detail::grid_summaries_query_key("etl", "run", "")
+        );
+        assert_ne!(
+            detail::grid_summaries_key("etl", "run"),
+            detail::grid_summaries_query_key("etl", "run", &query)
+        );
+    }
 
     #[test]
     fn the_run_query_keeps_the_reference_window() {
