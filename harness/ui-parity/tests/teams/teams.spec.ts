@@ -53,6 +53,23 @@ test.describe("multi-team reference", () => {
     }
   }
 
+  test("the team list only offers the caller's teams", async ({ request }) => {
+    for (const [username, teams] of [[ADMIN, ["team_a", "team_b"]], [TEAM_A, ["team_a"]]] as const) {
+      const login = await request.post(`${REACT_UI_URL}/auth/token`, {
+        data: { username, password: CREDENTIALS.password },
+      });
+      const { access_token: token } = await login.json();
+      const response = await request.get(`${REACT_UI_URL}/ui/teams?order_by=name`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toEqual({
+        teams: teams.map((name) => ({ name })),
+        total_entries: teams.length,
+      });
+    }
+  });
+
   test("the team filter narrows the Dag list", async ({ browser }) => {
     const route = { id: "teams-filter-dags", path: "/dags?teams=team_a", ready: '[data-testid="card-list"]' };
     const page = await capture(browser, "react", route, LIGHT, ADMIN);

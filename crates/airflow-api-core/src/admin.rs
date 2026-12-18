@@ -20,7 +20,15 @@ pub async fn pools() -> Result<PoolCollection, ApiError> {
 
 /// `GET /api/v2/pools` with the page's filters, ordering and pagination.
 pub async fn pools_page(params: &airflow_conn::PoolListParams) -> Result<PoolCollection, ApiError> {
-    airflow_conn::pools_page(params)
+    pools_page_scoped(params, None).await
+}
+
+/// [`pools_page`] scoped to the teams a multi-team caller may read.
+pub async fn pools_page_scoped(
+    params: &airflow_conn::PoolListParams,
+    teams: Option<&[String]>,
+) -> Result<PoolCollection, ApiError> {
+    airflow_conn::pools_page_scoped(params, teams)
         .await
         .map_err(ApiError::Internal)
 }
@@ -64,7 +72,15 @@ pub async fn variables() -> Result<VariableCollection, ApiError> {
 pub async fn variables_page(
     params: &airflow_conn::VariableListParams,
 ) -> Result<VariableCollection, ApiError> {
-    airflow_conn::variables_page(params)
+    variables_page_scoped(params, None).await
+}
+
+/// [`variables_page`] scoped to the teams a multi-team caller may read.
+pub async fn variables_page_scoped(
+    params: &airflow_conn::VariableListParams,
+    teams: Option<&[String]>,
+) -> Result<VariableCollection, ApiError> {
+    airflow_conn::variables_page_scoped(params, teams)
         .await
         .map_err(ApiError::Internal)
 }
@@ -233,7 +249,15 @@ pub async fn connections() -> Result<ConnectionCollection, ApiError> {
 pub async fn connections_page(
     params: &ConnectionListParams,
 ) -> Result<ConnectionCollection, ApiError> {
-    airflow_conn::connections_page(params)
+    connections_page_scoped(params, None).await
+}
+
+/// [`connections_page`] scoped to the teams a multi-team caller may read.
+pub async fn connections_page_scoped(
+    params: &ConnectionListParams,
+    teams: Option<&[String]>,
+) -> Result<ConnectionCollection, ApiError> {
+    airflow_conn::connections_page_scoped(params, teams)
         .await
         .map_err(ApiError::Internal)
 }

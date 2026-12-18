@@ -47,6 +47,10 @@ fn not_found_pool(name: &str) -> String {
     detail(&format!("The Pool with name: `{name}` was not found"))
 }
 
+fn forbidden() -> Response {
+    json(StatusCode::FORBIDDEN, detail("Forbidden"))
+}
+
 fn server_error(err: String) -> Response {
     json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err))
 }
@@ -58,16 +62,14 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
-    if let Some(response) = crate::auth::authorize(
-        route,
-        req.method().as_str(),
-        crate::auth::caller(&req),
-        &params,
-    )
-    .await
+    let caller = crate::auth::caller(&req);
+    let team_scope = super::simple_auth::row_scope(caller.as_ref());
+    if let Some(response) =
+        crate::auth::authorize(route, req.method().as_str(), caller, &params).await
     {
         return response;
     }
+    let query = req.uri().query().unwrap_or_default().to_string();
 
     if route.contains("connections/{*connection_id}") {
         let name = params
@@ -75,10 +77,17 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             .map(String::as_str)
             .unwrap_or_default();
         return match airflow_conn::connection(name).await {
-            Ok(Some(connection)) => json(
-                StatusCode::OK,
-                serde_json::to_string(&connection).expect("ConnectionResponse always serialises"),
-            ),
+            Ok(Some(connection)) => {
+                if super::simple_auth::team_forbidden(&team_scope, connection.team_name.as_deref())
+                {
+                    return forbidden();
+                }
+                json(
+                    StatusCode::OK,
+                    serde_json::to_string(&connection)
+                        .expect("ConnectionResponse always serialises"),
+                )
+            }
             Ok(None) => json(StatusCode::NOT_FOUND, not_found_connection(name)),
             Err(err) => server_error(err),
         };
@@ -90,10 +99,15 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             .map(String::as_str)
             .unwrap_or_default();
         return match airflow_conn::variable(name).await {
-            Ok(Some(variable)) => json(
-                StatusCode::OK,
-                serde_json::to_string(&variable).expect("VariableResponse always serialises"),
-            ),
+            Ok(Some(variable)) => {
+                if super::simple_auth::team_forbidden(&team_scope, variable.team_name.as_deref()) {
+                    return forbidden();
+                }
+                json(
+                    StatusCode::OK,
+                    serde_json::to_string(&variable).expect("VariableResponse always serialises"),
+                )
+            }
             Ok(None) => json(StatusCode::NOT_FOUND, not_found_variable(name)),
             Err(err) => server_error(err),
         };
@@ -105,11 +119,16 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             .map(String::as_str)
             .unwrap_or_default();
         return match airflow_conn::pool(name).await {
-            Ok(Some(pool)) => json(
-                StatusCode::OK,
-                // INFALLIBLE: strings, integers and nulls always serialise.
-                serde_json::to_string(&pool).expect("PoolResponse always serialises"),
-            ),
+            Ok(Some(pool)) => {
+                if super::simple_auth::team_forbidden(&team_scope, pool.team_name.as_deref()) {
+                    return forbidden();
+                }
+                json(
+                    StatusCode::OK,
+                    // INFALLIBLE: strings, integers and nulls always serialise.
+                    serde_json::to_string(&pool).expect("PoolResponse always serialises"),
+                )
+            }
             Ok(None) => json(StatusCode::NOT_FOUND, not_found_pool(name)),
             Err(err) => server_error(err),
         };
@@ -117,17 +136,45 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
 
     // The application layer both REST and the Dioxus server functions call (decision 12).
     let body = if route.ends_with("pools") {
-        airflow_api_core::admin::pools()
-            .await
-            .map(|pools| pools.to_json())
+        match airflow_conn::PoolListParams::parse(&query) {
+            Ok(list) => airflow_api_core::admin::pools_page_scoped(&list, team_scope.as_deref())
+                .await
+                .map(|pools| pools.to_json()),
+            Err(err) => {
+                return json(
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST),
+                    err.body(),
+                );
+            }
+        }
     } else if route.ends_with("variables") {
-        airflow_api_core::admin::variables()
-            .await
-            .map(|vars| vars.to_json())
+        match airflow_conn::VariableListParams::parse(&query) {
+            Ok(list) => {
+                airflow_api_core::admin::variables_page_scoped(&list, team_scope.as_deref())
+                    .await
+                    .map(|vars| vars.to_json())
+            }
+            Err(err) => {
+                return json(
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST),
+                    err.body(),
+                );
+            }
+        }
     } else {
-        airflow_api_core::admin::connections()
-            .await
-            .map(|conns| conns.to_json())
+        match airflow_conn::ConnectionListParams::parse(&query) {
+            Ok(list) => {
+                airflow_api_core::admin::connections_page_scoped(&list, team_scope.as_deref())
+                    .await
+                    .map(|conns| conns.to_json())
+            }
+            Err(err) => {
+                return json(
+                    StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST),
+                    err.body(),
+                );
+            }
+        }
     };
 
     match body {
