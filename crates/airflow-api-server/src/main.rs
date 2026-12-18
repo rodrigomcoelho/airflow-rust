@@ -16,7 +16,11 @@ async fn main() {
     original::report_fallbacks();
     units::init_ui();
     let original = original::Original::start().await;
-    let app = base_path::mount(units::app(original.clone()), &base_path::root_path());
+    let execution = native_execution().await;
+    let app = base_path::mount(
+        units::app_with_execution(original.clone(), execution),
+        &base_path::root_path(),
+    );
     let port = std::env::var("PORT")
         .ok()
         .and_then(|p| p.parse().ok())
@@ -32,4 +36,26 @@ async fn main() {
         .await
         .expect("serving");
     original.stop();
+}
+
+/// The native Execution API router, unless the unit kill switch is set. If the shared pool cannot
+/// connect at startup, keep a lazy pool so requests still retry per connection.
+async fn native_execution() -> Option<axum::Router> {
+    if !units::execution_enabled() {
+        return None;
+    }
+    let pool: &'static sqlx::PgPool = match airflow_db::pool().await {
+        Some(pool) => pool,
+        None => match sqlx::PgPool::connect_lazy(&airflow_db::database_url()) {
+            Ok(pool) => Box::leak(Box::new(pool)),
+            Err(err) => {
+                eprintln!("airflow-api-server: invalid database URL for execution API: {err}");
+                return None;
+            }
+        },
+    };
+    Some(airflow_execution::router(
+        pool,
+        airflow_execution::refresh_from_config(),
+    ))
 }

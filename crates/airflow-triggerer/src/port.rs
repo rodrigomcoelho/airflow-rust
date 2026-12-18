@@ -175,7 +175,7 @@ impl Triggerer {
     pub async fn run_once(&self) -> Result<(), TriggererError> {
         self.heartbeat().await?;
         self.assign_unassigned().await?;
-        self.clean_unused().await?;
+        clean_unused(self.pool).await?;
         let assigned = self.assigned().await?;
         let assigned_ids: HashSet<i32> = assigned.iter().map(|(id, _, _)| *id).collect();
         let mut to_spawn = Vec::new();
@@ -284,41 +284,36 @@ impl Triggerer {
         .bind(self.job_id)
         .fetch_all(self.pool)
         .await?;
-        Ok(rows
-            .iter()
-            .map(|row| {
-                (
-                    row.get("id"),
-                    row.get::<String, _>("classpath"),
-                    row.get::<String, _>("kwargs"),
-                )
-            })
-            .collect())
-    }
-
-    /// `Trigger.clean_unused` (`models/trigger.py:252-289`).
-    async fn clean_unused(&self) -> Result<(), TriggererError> {
-        sqlx::query(
-            "update task_instance set trigger_id = null
-              where trigger_id is not null and state != 'deferred'",
-        )
-        .execute(self.pool)
-        .await?;
-        sqlx::query(
-            r#"
-            delete from trigger t
-             where t.id in (
-                 select t.id from trigger t
-                  where not exists (select 1 from task_instance ti where ti.trigger_id = t.id)
-                    and not exists (select 1 from asset_watcher aw where aw.trigger_id = t.id)
-                    and not exists (select 1 from callback c where c.trigger_id = t.id)
-                  order by t.id
-                  limit 500)
-            "#,
-        )
-        .execute(self.pool)
-        .await?;
-        Ok(())
+        let keys = fernet_keys();
+        let mut assigned = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id: i32 = row.get("id");
+            let classpath: String = row.get("classpath");
+            let mut kwargs: String = row.get("kwargs");
+            // Persist legacy plaintext rows encrypted at rest when picked up, and hand the
+            // encrypted value to the child (which also accepts plaintext when no key applies).
+            match encrypt_plaintext(&kwargs, keys.as_deref()) {
+                Ok(Some(encrypted)) => {
+                    match sqlx::query("update trigger set kwargs = $2 where id = $1")
+                        .bind(id)
+                        .bind(&encrypted)
+                        .execute(self.pool)
+                        .await
+                    {
+                        Ok(_) => kwargs = encrypted,
+                        Err(err) => eprintln!(
+                            "airflow-triggerer: cannot encrypt kwargs of trigger {id}: {err}"
+                        ),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!("airflow-triggerer: cannot encrypt kwargs of trigger {id}: {err:?}")
+                }
+            }
+            assigned.push((id, classpath, kwargs));
+        }
+        Ok(assigned)
     }
 
     async fn stop(&self) {
@@ -333,6 +328,57 @@ impl Triggerer {
             .execute(self.pool)
             .await;
     }
+}
+
+/// `[core] fernet_key` as the comma-separated key list the reference accepts.
+fn fernet_keys() -> Option<String> {
+    airflow_config::get("core", "fernet_key").filter(|keys| !keys.trim().is_empty())
+}
+
+/// `TriggerRunnerSupervisor._encrypt_plaintext_kwargs`: encrypt a legacy plaintext row when the
+/// triggerer picks it up. Invalid JSON is left untouched for a later pass (the reference's
+/// `json.loads` raises before encrypting). `None` means there is nothing to rewrite.
+fn encrypt_plaintext(
+    kwargs: &str,
+    keys: Option<&str>,
+) -> Result<Option<String>, airflow_fernet::DecryptError> {
+    if !kwargs.starts_with('{') {
+        return Ok(None);
+    }
+    let Some(keys) = keys else {
+        return Ok(None);
+    };
+    if serde_json::from_str::<Value>(kwargs).is_err() {
+        return Ok(None);
+    }
+    let encrypted = airflow_fernet::encrypt_new(kwargs.as_bytes(), keys)?;
+    Ok((encrypted != kwargs).then_some(encrypted))
+}
+
+/// `Trigger.clean_unused` (`models/trigger.py:252-289`): detach task instances whose state is not
+/// `deferred` (a NULL state never satisfies `!=` in SQL) and delete unreferenced triggers.
+pub async fn clean_unused(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "update task_instance set trigger_id = null
+          where trigger_id is not null and (state is null or state != 'deferred')",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"
+        delete from trigger t
+         where t.id in (
+             select t.id from trigger t
+              where not exists (select 1 from task_instance ti where ti.trigger_id = t.id)
+                and not exists (select 1 from asset_watcher aw where aw.trigger_id = t.id)
+                and not exists (select 1 from callback c where c.trigger_id = t.id)
+              order by t.id
+              limit 500)
+        "#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 async fn spawn_child(
@@ -553,5 +599,35 @@ async fn shutdown() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "LZaaFd1p1G6jnPLo8wcHUL83XNEd278L8gg_F-wo0p4=";
+
+    #[test]
+    fn plaintext_trigger_kwargs_are_encrypted_on_pickup() {
+        let plaintext = r#"{"__type": "dict", "__var": {"key": "value"}}"#;
+        let encrypted = encrypt_plaintext(plaintext, Some(KEY))
+            .expect("encrypt")
+            .expect("plaintext row");
+        assert!(!encrypted.starts_with('{'));
+        let decrypted = airflow_fernet::decrypt(&encrypted, KEY).expect("decrypt");
+        assert_eq!(decrypted, plaintext.as_bytes());
+    }
+
+    #[test]
+    fn encrypted_keyless_and_invalid_rows_are_left_unchanged() {
+        let plaintext = r#"{"key": "value"}"#;
+        assert_eq!(encrypt_plaintext(plaintext, None).unwrap(), None);
+        assert_eq!(
+            encrypt_plaintext("gAAAAABencrypted-token", Some(KEY)).unwrap(),
+            None
+        );
+        assert_eq!(encrypt_plaintext("{not json", Some(KEY)).unwrap(), None);
+        assert!(encrypt_plaintext(plaintext, Some("not-a-fernet-key")).is_err());
     }
 }
