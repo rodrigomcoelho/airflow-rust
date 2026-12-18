@@ -1125,15 +1125,6 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let query = req.uri().query().unwrap_or_default().to_string();
-        let map_index = match airflow_dags::logs::map_index(&query) {
-            Ok(map_index) => map_index,
-            Err((status, body)) => {
-                return json(
-                    StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
-                    body,
-                );
-            }
-        };
         let accept = req
             .headers()
             .get(header::ACCEPT)
@@ -1145,8 +1136,20 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 airflow_dags::logs::Errors::ACCEPT.to_string(),
             );
         };
+        // FastAPI solves the accept header before `TaskScopeDep` and the route's own parameters.
+        let resolved =
+            match airflow_dags::logs::scope(dag_id, run_id, task_id, raw_try, &query).await {
+                Ok(resolved) => resolved,
+                Err(err) => return scope_error(err),
+            };
         return match airflow_dags::logs::read(
-            dag_id, run_id, task_id, raw_try, map_index, None, ndjson,
+            dag_id,
+            run_id,
+            task_id,
+            raw_try,
+            resolved.region_index,
+            Some(resolved.region_id),
+            ndjson,
         )
         .await
         {
