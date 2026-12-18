@@ -260,9 +260,8 @@ pub async fn task_instance_try(
 
 /// `GET …/taskInstances/{task_id}/logs/{try_number}` (`routes/public/log.py:60`), the RT-14 read.
 ///
-/// The native reader serves finished local logs; for a pending state it reads the file the worker
-/// is still writing, so the page's poll sees the new lines. A missing log answers 200 with the
-/// reason in the source group; remote and worker-served logs are not native (ADR-073).
+/// The native reader serves the local files and the worker's log server like 3.4.0, and a missing
+/// log answers 200 with the reason in the source group; remote logs are not native (ADR-073).
 pub async fn task_instance_logs(
     dag_id: &str,
     run_id: &str,

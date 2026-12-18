@@ -6,12 +6,12 @@
 //! parsing, sort key, dedupe and the source group).
 //!
 //! Only the shapes this hybrid can serve identically are native, and the route glue asks
-//! [`supported`] first: the task must have a local log file (rotated or split files are
-//! interleaved), be finished (a running or deferred task reads the worker's log server), use a
-//! template [`crate::log_template`] renders, not carry a continuation token and not depend on remote
-//! logging or a custom logging config. A dynamic region adds its loop position to the path.
-//! Everything else proxies (ADR-073). The native UI calls [`read`] without that check, so `read` also answers for
-//! a missing or split log; only the worker's log server stays out of reach.
+//! [`supported`] first. The local files (rotated or split ones interleaved) and the worker's log
+//! server ([`crate::served_logs`]) are read like `FileTaskHandler._read`; the filename comes from
+//! any template [`crate::log_template`] renders, with a dynamic region's loop position. Proxied
+//! (ADR-073): a continuation token, remote logging or a custom logging config, a running try whose
+//! executor serves its own logs, and a trigger's log on the triggerer. The native UI calls [`read`]
+//! without that check.
 
 use std::path::{Path, PathBuf};
 
@@ -37,6 +37,9 @@ struct RunInfo {
     ti_id: String,
     state: Option<String>,
     hostname: Option<String>,
+    executor: Option<String>,
+    /// The triggerer job of the try's trigger (`TaskInstance.triggerer_job`).
+    triggerer_id: Option<i64>,
     region_id: Uuid,
     region_index: i32,
     updated_at: Option<DateTime<Utc>>,
@@ -57,7 +60,8 @@ async fn load(
         r#"
         select dr.log_template_id, dr.logical_date, dr.run_after,
                dr.data_interval_start, dr.data_interval_end, ti.id::text as ti_id,
-               ti.state, ti.hostname, ti.region_id::text as region_id, ti.region_index, ti.try_number,
+               ti.state, ti.hostname, ti.executor,
+               (select t.triggerer_id::bigint from trigger t where t.id = ti.trigger_id) as triggerer_id, ti.region_id::text as region_id, ti.region_index, ti.try_number,
                ti.updated_at,
                coalesce(ti.dag_version_id, dr.created_dag_version_id)::text as version
           from task_instance ti
@@ -86,6 +90,8 @@ async fn load(
         ti_id: row.try_get("ti_id")?,
         state: row.try_get("state")?,
         hostname: row.try_get("hostname")?,
+        executor: row.try_get("executor")?,
+        triggerer_id: row.try_get("triggerer_id")?,
         region_id: Uuid::parse_str(&row.try_get::<String, _>("region_id")?)
             .map_err(|err| sqlx::Error::Decode(Box::new(err)))?,
         region_index: row.try_get("region_index")?,
@@ -273,6 +279,8 @@ fn config_supported() -> bool {
         && !config_set("logging", "interleave_timestamp_parser")
         && airflow_config::get("logging", "task_log_reader")
             .is_none_or(|value| value.trim() == "task")
+        // `conf.getint` raises for these, and 3.4.0 prints that error as the served-log source.
+        && crate::served_logs::config_valid()
 }
 
 /// The route's `TaskScopeDep`, in FastAPI's order: the dependency's own pydantic errors join the
@@ -348,7 +356,11 @@ pub async fn supported(
         Ok(None) => return true,
         Err(_) => return false,
     };
-    if matches!(info.state.as_deref(), Some("running" | "deferred")) {
+    // A running try's executor may serve its own logs, and a trigger's log lives on the
+    // triggerer: neither is native yet.
+    if info.state.as_deref() == Some("running") && !executor_without_logs(info.executor.as_deref())
+        || info.triggerer_id.is_some()
+    {
         return false;
     }
     if try_number == 0 {
@@ -360,36 +372,102 @@ pub async fn supported(
     if !crate::log_template::supported(&filename) {
         return false;
     }
-    let Ok(relative) =
-        relative_path(pool, &filename, &info, dag_id, run_id, task_id, try_number).await
-    else {
-        return false;
+    // A template that does not render keeps the reference's answer.
+    relative_path(pool, &filename, &info, dag_id, run_id, task_id, try_number)
+        .await
+        .is_ok()
+}
+
+const LOCAL_EXECUTOR_PATH: &str = "airflow.executors.local_executor.LocalExecutor";
+const CELERY_EXECUTOR_PATH: &str =
+    "airflow.providers.celery.executors.celery_executor.CeleryExecutor";
+const KUBERNETES_EXECUTOR_PATH: &str =
+    "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor";
+
+fn core_executor_path(name: &str) -> Option<&'static str> {
+    match name {
+        "LocalExecutor" => Some(LOCAL_EXECUTOR_PATH),
+        "CeleryExecutor" => Some(CELERY_EXECUTOR_PATH),
+        "KubernetesExecutor" => Some(KUBERNETES_EXECUTOR_PATH),
+        _ => None,
+    }
+}
+
+/// `ExecutorLoader.lookup_executor_name_by_str` over the global `[core] executor` list: the class
+/// path a try loads (`None` means the first configured executor). A malformed config or an
+/// executor that is not configured returns `None`; the reference raises there.
+fn resolve_executor(executor: Option<&str>, configured: &str) -> Option<String> {
+    let global = configured.split(';').next().unwrap_or_default();
+    if global.contains('=') && !global.starts_with('=') {
+        return None;
+    }
+    let mut entries: Vec<(Option<String>, String)> = Vec::new();
+    for entry in global.trim_matches('=').split(',').map(str::trim) {
+        let parts: Vec<&str> = entry.split(':').collect();
+        let (alias, path) = match parts.as_slice() {
+            [name] => match core_executor_path(name) {
+                Some(path) => (Some(name.to_string()), path.to_string()),
+                None if name.contains('.') => (None, name.to_string()),
+                None => return None,
+            },
+            [alias, name] => match core_executor_path(name) {
+                Some(path) => (Some(alias.to_string()), path.to_string()),
+                None if name.contains('.') => (Some(alias.to_string()), name.to_string()),
+                None => return None,
+            },
+            _ => return None,
+        };
+        entries.push((alias, path));
+    }
+    let (_, path) = match executor.filter(|name| !name.is_empty() && *name != "_default_executor") {
+        None => entries.first()?,
+        Some(name) => entries
+            .iter()
+            .find(|(alias, _)| alias.as_deref() == Some(name))
+            .or_else(|| entries.iter().find(|(_, path)| path == name))
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|(_, path)| path.rsplit('.').next() == Some(name))
+            })?,
     };
-    // No local file means the worker's log server, which is not native yet.
-    !matching_files(&PathBuf::from(logs_folder()).join(relative)).is_empty()
+    Some(path.clone())
+}
+
+/// Executors whose `get_task_log` is the base class's empty answer, so 3.4.0 reads the worker's
+/// log server for a running try. Under multi-team the executor depends on the team: declined.
+fn executor_without_logs(executor: Option<&str>) -> bool {
+    if airflow_config::multi_team() {
+        return false;
+    }
+    let configured =
+        airflow_config::get("core", "executor").unwrap_or_else(|| "LocalExecutor".into());
+    resolve_executor(executor, &configured)
+        .is_some_and(|path| path == LOCAL_EXECUTOR_PATH || path == CELERY_EXECUTOR_PATH)
+}
+
+/// The local matches of a try's log, as `(shown sources, contents)` (`_read_from_local`).
+fn read_local(relative: &str) -> crate::served_logs::Served {
+    let path = PathBuf::from(logs_folder()).join(relative);
+    let shown = PathBuf::from(display_folder()).join(relative);
+    let (sources, contents) = matching_files(&path)
+        .into_iter()
+        .filter_map(|(file, resolved)| {
+            let content = std::fs::read(resolved).ok()?;
+            let source = shown
+                .with_file_name(file.file_name()?)
+                .to_string_lossy()
+                .into_owned();
+            Some((source, String::from_utf8_lossy(&content).into_owned()))
+        })
+        .unzip();
+    crate::served_logs::Served { sources, contents }
 }
 
 /// `remote_logging` decides whether `externalLogUrl` has a handler that can answer.
 pub fn external_supported() -> bool {
     airflow_config::get("logging", "remote_logging")
         .is_none_or(|value| !value.trim().eq_ignore_ascii_case("true"))
-}
-
-/// The source line of a try without a local log (`file_task_handler.py:630-640, 890-907`). The
-/// reference asks the worker's log server once the try has run; the native reader does not
-/// (ADR-073), so it says that instead of reporting an empty log.
-fn served_logs_source(info: &RunInfo) -> Option<&'static str> {
-    match info.state.as_deref() {
-        None | Some("scheduled" | "queued" | "restarting" | "awaiting_input") => None,
-        _ if info.hostname.as_deref().unwrap_or_default().is_empty() => Some(
-            "Could not read served logs: Hostname not available for worker. \
-             Please check your `hostname_callable` configuration.",
-        ),
-        _ => Some(
-            "Could not read served logs: there is no log file in the local log folder, and this \
-             page does not read logs from the worker.",
-        ),
-    }
 }
 
 /// `get_no_log_state_message` (`log_reader.py:65-95`).
@@ -575,13 +653,17 @@ impl Answer {
     }
 
     fn json(messages: &[Message]) -> Self {
+        Self::json_with_token(messages, None)
+    }
+
+    fn json_with_token(messages: &[Message], token: Option<String>) -> Self {
         let content: Vec<Value> = messages
             .iter()
             .map(|message| message.to_value(false))
             .collect();
         Answer {
             content_type: "application/json",
-            body: json!({ "content": content, "continuation_token": null }).to_string(),
+            body: json!({ "content": content, "continuation_token": token }).to_string(),
         }
     }
 }
@@ -689,30 +771,46 @@ pub async fn read(
     let relative = relative_path(pool, &filename, &info, dag_id, run_id, task_id, try_number)
         .await
         .map_err(|err| (500, json!({ "detail": err }).to_string()))?;
-    let path = PathBuf::from(logs_folder()).join(&relative);
-    let (files, contents): (Vec<PathBuf>, Vec<String>) = matching_files(&path)
-        .into_iter()
-        .filter_map(|(file, resolved)| {
-            let content = std::fs::read(resolved).ok()?;
-            Some((file, String::from_utf8_lossy(&content).into_owned()))
+    // `FileTaskHandler._read`: the local files, then the worker's log server for a running or
+    // deferred try, or for a finished one (or one waiting to retry) without a local file.
+    let mut read = read_local(&relative);
+    let state = info.state.as_deref();
+    let live = matches!(state, Some("running" | "deferred"));
+    let finished = !matches!(
+        state,
+        None | Some("scheduled" | "queued" | "restarting" | "awaiting_input")
+    );
+    // A trigger's log lives on the triggerer's server (an ADR-073 follow-up); the UI path, which
+    // skips `supported`, keeps reading only the local file for it.
+    if info.triggerer_id.is_none() && (live || (finished && read.sources.is_empty())) {
+        let served = crate::served_logs::read(info.hostname.as_deref(), &relative, || {
+            read_local(&relative)
         })
-        .unzip();
-    let shown = PathBuf::from(display_folder()).join(&relative);
-    let mut messages = vec![Message::header("::group::Log message source details")];
-    messages.extend(files.iter().filter_map(|file| {
-        Some(Message::header(
-            &shown.with_file_name(file.file_name()?).to_string_lossy(),
-        ))
-    }));
-    if files.is_empty() {
-        messages.extend(served_logs_source(&info).map(Message::header));
+        .await;
+        read.sources.extend(served.sources);
+        read.contents.extend(served.contents);
     }
+    let mut messages = vec![Message::header("::group::Log message source details")];
+    messages.extend(read.sources.iter().map(|source| Message::header(source)));
     messages.push(Message::header("::endgroup::"));
-    messages.extend(self::messages(&contents));
+    let contents = read.contents;
+    let log = self::messages(&contents);
+    // `end_of_log` is false while the try runs or waits on a trigger: the JSON body then carries
+    // the token to resume after `log_pos` lines (`file_task_handler.py` `_read`, `log.py`).
+    // shortcut: without a configured `[api] secret_key` the token stays null; 3.4.0 signs with a
+    // per-process key that no other component could read anyway.
+    let token = live
+        .then(|| airflow_config::secret("api", "secret_key"))
+        .flatten()
+        .map(|secret| {
+            let metadata = json!({ "end_of_log": false, "log_pos": log.len() }).to_string();
+            crate::dag_list::url_safe_dumps(&secret, &metadata)
+        });
+    messages.extend(log);
     Ok(if ndjson {
         Answer::ndjson(&messages)
     } else {
-        Answer::json(&messages)
+        Answer::json_with_token(&messages, token)
     })
 }
 
@@ -815,6 +913,58 @@ mod tests {
         assert_eq!(errors[0]["type"], "greater_than_equal");
         assert_eq!(errors[1]["loc"], json!(["query", "full_content"]));
         assert_eq!(route_errors("x", "")[0].kind, "int_parsing");
+    }
+
+    #[test]
+    fn running_executor_resolution_follows_executor_loader() {
+        let local = Some(LOCAL_EXECUTOR_PATH.to_string());
+        assert_eq!(resolve_executor(None, "LocalExecutor"), local);
+        assert_eq!(
+            resolve_executor(Some("LocalExecutor"), "LocalExecutor"),
+            local
+        );
+        assert_eq!(
+            resolve_executor(Some("LocalExecutor"), "LocalExecutor,KubernetesExecutor"),
+            local
+        );
+        assert_eq!(
+            resolve_executor(Some("CeleryExecutor"), "LocalExecutor,CeleryExecutor"),
+            Some(CELERY_EXECUTOR_PATH.to_string())
+        );
+        assert_eq!(
+            resolve_executor(Some("MyLocal"), "MyLocal:LocalExecutor"),
+            local
+        );
+        assert_eq!(
+            resolve_executor(Some("LocalExecutor"), "foo.LocalExecutor"),
+            Some("foo.LocalExecutor".to_string())
+        );
+        assert_eq!(
+            resolve_executor(
+                Some("KubernetesExecutor"),
+                "LocalExecutor,KubernetesExecutor"
+            ),
+            Some(KUBERNETES_EXECUTOR_PATH.to_string())
+        );
+        assert_eq!(
+            resolve_executor(Some("CeleryExecutor"), "LocalExecutor"),
+            None
+        );
+        assert_eq!(
+            resolve_executor(None, "LocalExecutor;team=KubernetesExecutor"),
+            local
+        );
+        assert_eq!(resolve_executor(None, "team=KubernetesExecutor"), None);
+        assert_eq!(resolve_executor(None, ""), None);
+    }
+
+    #[test]
+    fn the_continuation_token_is_itsdangerous_url_safe() {
+        let metadata = json!({ "end_of_log": false, "log_pos": 7 }).to_string();
+        assert_eq!(
+            crate::dag_list::url_safe_dumps("secret", &metadata),
+            "eyJlbmRfb2ZfbG9nIjpmYWxzZSwibG9nX3BvcyI6N30.32k-35PtidDnbTaDA3jfwCTVWFg"
+        );
     }
 
     #[test]
