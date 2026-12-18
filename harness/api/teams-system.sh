@@ -292,11 +292,20 @@ FAB_ADMIN="$(login fab_admin fabpw)"
 FAB_VIEWER="$(login fab_viewer fabvpw)"
 {
   probe "$REF" fab_admin "$FAB_ADMIN"
+  call "$REF" fab_admin "$FAB_ADMIN" /api/v2/plugins/importErrors
   probe "$REF" fab_viewer "$FAB_VIEWER"
+  call "$REF" fab_viewer "$FAB_VIEWER" /api/v2/plugins/importErrors
 } > "$TMP/ref-fab"
 {
   probe "$RUST" fab_admin "$FAB_ADMIN"
+  call "$RUST" fab_admin "$FAB_ADMIN" /api/v2/plugins/importErrors
   probe "$RUST" fab_viewer "$FAB_VIEWER"
+  call "$RUST" fab_viewer "$FAB_VIEWER" /api/v2/plugins/importErrors
 } > "$TMP/rust-fab"
 diff "$TMP/ref-fab" "$TMP/rust-fab"
+if grep -Eq '^GET /api/v2/(dagBundles/|plugins/importErrors)' "$TMP/fallback-fab"; then
+  echo "the FAB front door proxied native bundle/plugin reads to the original:" >&2
+  cat "$TMP/fallback-fab" >&2
+  exit 1
+fi
 echo "teams-system FAB: $(grep -c '^###' "$TMP/ref-fab") answers unchanged"
