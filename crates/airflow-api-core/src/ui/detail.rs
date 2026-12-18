@@ -133,6 +133,7 @@ pub async fn task_instance_hitl(
     run_id: &str,
     task_id: &str,
     query: &str,
+    readable_dags: Option<&HashSet<String>>,
 ) -> Result<String, ApiError> {
     // The route's own pairs go last: the last value of a repeated parameter wins.
     let query = form_urlencoded::Serializer::new(query.to_string())
@@ -141,7 +142,7 @@ pub async fn task_instance_hitl(
         .finish();
     let params = airflow_dags::hitl::parse_params(&query)
         .map_err(|error| ApiError::BadRequest(error.body()))?;
-    airflow_dags::hitl::hitl_details(dag_id, run_id, &params)
+    airflow_dags::hitl::hitl_details_scoped(dag_id, run_id, &params, readable_dags)
         .await
         .map(|collection| collection.to_json())
         .map_err(ApiError::Internal)
