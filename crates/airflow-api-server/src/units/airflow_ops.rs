@@ -134,7 +134,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         let Ok(id) = raw.parse::<i32>() else {
             return path_int("import_error_id", raw);
         };
-        let error = match airflow_ops::import_error(id).await {
+        let mut error = match airflow_ops::import_error(id).await {
             Ok(Some(error)) => error,
             Ok(None) => {
                 return json(
@@ -157,23 +157,38 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
                 }
             };
+        let Some(caller) = crate::auth::caller(&req) else {
+            return json(
+                StatusCode::FORBIDDEN,
+                r#"{"detail":"Forbidden"}"#.to_string(),
+            );
+        };
+        let permissions = match airflow_fab::authorize::Permissions::for_claims(&caller).await {
+            Ok(permissions) => permissions,
+            Err(err) => {
+                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+            }
+        };
         if dag_ids.is_empty() {
-            let Some(caller) = crate::auth::caller(&req) else {
-                return json(
-                    StatusCode::FORBIDDEN,
-                    r#"{"detail":"Forbidden"}"#.to_string(),
-                );
-            };
-            let allowed = airflow_fab::authorize::Permissions::for_claims(&caller)
-                .await
-                .map(|permissions| permissions.has("can_read", "All Import Errors"))
-                .unwrap_or(false);
-            if !allowed {
+            if !permissions.has("can_read", "All Import Errors") {
                 return json(
                     StatusCode::FORBIDDEN,
                     r#"{"detail":"You do not have permission to view import errors for files with no registered Dag"}"#
                         .to_string(),
                 );
+            }
+        } else if let Some(readable) = permissions.readable_dags() {
+            if !dag_ids.iter().any(|dag_id| readable.contains(dag_id)) {
+                return json(
+                    StatusCode::FORBIDDEN,
+                    r#"{"detail":"You do not have read permission on any of the Dags in the file"}"#
+                        .to_string(),
+                );
+            }
+            if dag_ids.iter().any(|dag_id| !readable.contains(dag_id)) {
+                error.stacktrace =
+                    "REDACTED - you do not have read permission on all Dags in the file"
+                        .to_string();
             }
         }
         return json(StatusCode::OK, error.to_json());
@@ -185,8 +200,22 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
 
     let query = req.uri().query().unwrap_or_default();
     let body = if route.ends_with("importErrors") {
+        let Some(caller) = crate::auth::caller(&req) else {
+            return forbidden();
+        };
+        let permissions = match airflow_fab::authorize::Permissions::for_claims(&caller).await {
+            Ok(permissions) => permissions,
+            Err(err) => {
+                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+            }
+        };
+        let readable = permissions.readable_dags();
+        let scope = airflow_ops::ReadScope {
+            dag_ids: readable.as_ref(),
+            without_dag: permissions.has("can_read", "All Import Errors"),
+        };
         match airflow_ops::parse_import_error_params(query) {
-            Ok(params) => airflow_ops::import_errors(&params, airflow_ops::ReadScope::ALL)
+            Ok(params) => airflow_ops::import_errors(&params, scope)
                 .await
                 .map(|errors| errors.to_json()),
             Err(err) => {

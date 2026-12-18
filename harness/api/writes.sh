@@ -13,9 +13,11 @@ COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 
 BASE="http://localhost:8080"
+FALLBACK_LOG="/tmp/writes-fallback.log"
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
-  (PORT=18080 sh scripts/run-rust-server.sh > /tmp/pools-front.log 2>&1 &)
+  rm -f "$FALLBACK_LOG"
+  (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/pools-front.log 2>&1 &)
   for _ in $(seq 1 60); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' -H "Authorization: Bearer $REST" \
       http://localhost:18080/api/v2/monitor/health || true)
@@ -44,6 +46,32 @@ hit() {
 }
 
 sh scripts/db-reset.sh >/dev/null
+[ "$MODE" != "--rust" ] || : > "$FALLBACK_LOG"
+
+# Valid connection writes carrying `port` must be answered natively, not proxied.
+{
+  hit POST /api/v2/connections '{"connection_id":"port_conn","conn_type":"http","host":"example.com","port":8080}'
+  hit GET /api/v2/connections/port_conn
+  hit PATCH /api/v2/connections/port_conn '{"connection_id":"port_conn","conn_type":"http","port":70000}'
+  hit GET /api/v2/connections/port_conn
+  hit PATCH /api/v2/connections/port_conn '{"connection_id":"port_conn","conn_type":"http","port":null}'
+  hit GET /api/v2/connections/port_conn
+  hit DELETE /api/v2/connections/port_conn
+  # A non-integer port is a pydantic 422 the unit declines to the reference.
+  hit POST /api/v2/connections '{"connection_id":"bad_port","conn_type":"http","port":"8080"}'
+} > /tmp/writes-out.txt
+if [ "$MODE" = "--rust" ]; then
+  if grep -v '^POST /api/v2/connections$' "$FALLBACK_LOG" | grep -q .; then
+    echo "valid connection writes fell back to the original:" >&2
+    cat "$FALLBACK_LOG" >&2
+    exit 1
+  fi
+  if [ "$(grep -c '^POST /api/v2/connections$' "$FALLBACK_LOG")" != 1 ]; then
+    echo "the invalid port case did not fall back exactly once" >&2
+    cat "$FALLBACK_LOG" >&2
+    exit 1
+  fi
+fi
 
 {
   hit GET /api/v2/pools
@@ -107,11 +135,12 @@ sh scripts/db-reset.sh >/dev/null
   hit GET /api/v2/connections/harness_conn
   echo '### connection rows'
   psql_q "select conn_id || '|' || conn_type || '|' || coalesce(host, 'null') || '|'
+                 || coalesce(port::text, 'null') || '|'
                  || (password is not null) || '|' || is_encrypted || '|'
                  || (extra is not null) || '|' || is_extra_encrypted || '|'
                  || coalesce(team_name, 'null')
             from connection order by id"
-} > /tmp/writes-out.txt
+} >> /tmp/writes-out.txt
 
 # The 409 body of the global unique-constraint handler carries a random request id.
 sed -E 's/ID [A-Za-z0-9]{8}/ID <id>/g' /tmp/writes-out.txt

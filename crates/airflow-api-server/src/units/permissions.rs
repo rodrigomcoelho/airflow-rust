@@ -80,7 +80,7 @@ pub fn need(route: &str) -> Need {
             method: None,
         };
     }
-    if path == "/api/v2/dagTags" || path == "/api/v2/dagBundles" {
+    if path == "/api/v2/dagTags" || path.starts_with("/api/v2/dagBundles") {
         return Need::Dag {
             entity: Entity::None,
             dag: false,
@@ -221,6 +221,14 @@ mod tests {
         ));
         assert!(matches!(
             need("GET /api/v2/dags"),
+            Need::Dag {
+                entity: Entity::None,
+                dag: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            need("GET /api/v2/dagBundles/ui_parity/files"),
             Need::Dag {
                 entity: Entity::None,
                 dag: false,

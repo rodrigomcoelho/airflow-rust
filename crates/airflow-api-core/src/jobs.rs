@@ -49,6 +49,7 @@ pub struct JobListParams {
     pub start_date_lte: Option<String>,
     pub end_date_gte: Option<String>,
     pub end_date_lte: Option<String>,
+    pub teams: Vec<String>,
 }
 
 impl JobListParams {
@@ -88,6 +89,7 @@ impl JobListParams {
                 "start_date_lte" => parsed.start_date_lte = Some(value.to_string()),
                 "end_date_gte" => parsed.end_date_gte = Some(value.to_string()),
                 "end_date_lte" => parsed.end_date_lte = Some(value.to_string()),
+                "teams" => parsed.teams.push(value.to_string()),
                 other => return Err(ApiError::Unsupported(other.to_string())),
             }
         }
@@ -191,8 +193,8 @@ async fn job_collection(
         "select j.id::bigint as id, j.dag_id, j.state, j.job_type, j.start_date, j.end_date, \
          j.latest_heartbeat, j.executor_class, j.hostname, j.unixname, j.bundle_names, \
          d.dag_display_name, \
-         coalesce((select jsonb_agg(t.team_name) from job_team t where t.job_id = j.id), '[]'::jsonb) \
-         as team_names \
+         coalesce((select jsonb_agg(t.team_name order by t.team_name) from job_team t \
+                   where t.job_id = j.id), '[]'::jsonb) as team_names \
          from job j left join dag d on d.dag_id = j.dag_id",
     );
     push_filters(&mut select, params, readable_dags);
@@ -228,6 +230,12 @@ fn push_filters(
         builder
             .push(" and (j.dag_id is null or j.dag_id = any(")
             .push_bind(ids.iter().cloned().collect::<Vec<_>>())
+            .push("))");
+    }
+    if !params.teams.is_empty() {
+        builder
+            .push(" and j.id in (select jt.job_id from job_team jt where jt.team_name = any(")
+            .push_bind(params.teams.clone())
             .push("))");
     }
     for (column, value) in [
@@ -324,10 +332,12 @@ mod tests {
             JobListParams::parse("order_by=not_a_column"),
             Err(ApiError::BadRequest(_))
         ));
-        assert!(matches!(
-            JobListParams::parse("teams=team"),
-            Err(ApiError::Unsupported(_))
-        ));
+        assert_eq!(
+            JobListParams::parse("teams=team_a&teams=team_b")
+                .unwrap()
+                .teams,
+            ["team_a", "team_b"]
+        );
     }
 
     #[test]
