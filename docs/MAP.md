@@ -220,8 +220,8 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
    para preservar o streaming; falta definir como ela convive com `/ui/api/` (ADR-116).
 8. **Fixture mode**: falta o dataset fixo, o congelamento de relógio/locale no CI e o dono da
    baseline Playwright (ADR-122).
-9. **Capability fallback**: detectar grants por DAG a cada request tem custo; falta medir e decidir
-   cache por sessão (ADR-117).
+9. **Capability fallback**: grants por DAG não caem mais no React (ADR-117); a permissão é lida a
+   cada server function, falta medir se vale cache por sessão.
 10. **Browser floor e fontes**: overlays usam `position-anchor` (Baseline 2026); decidir fallback e
     se a UI empacota Inter para layout determinístico (`ui-visual-parity.md` §8).
 11. **Dioxus 0.8**: falta o gatilho de migração e o pin de `dioxus-primitives` (hoje um commit da
