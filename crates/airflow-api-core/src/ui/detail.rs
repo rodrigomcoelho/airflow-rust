@@ -281,6 +281,7 @@ pub async fn task_instance_logs(
         region_index,
         Some(region_id),
         false,
+        "",
     )
     .await
     .map(|answer| answer.body)

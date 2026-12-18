@@ -4,15 +4,15 @@
 # also compares what each role may read and write and what the Rust UI's server functions answer
 # for each role; under all_admins it checks the anonymous admin's answers too.
 #
-# While `core.multi_team` keeps native data off, the `teams` case reaches the original for every
-# answer: its "from the original" count drops to the other cases' number when that gate falls.
+# The `teams` case also compares the team-scoped native Dags reads; the rest of the data routes
+# still reach the original while `core.multi_team` keeps them off.
 #
 # Starts its own containers and needs `cargo build -p airflow-api-server` first.
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
 
-NET=airflow-simple-auth
+NET="${SIMPLE_AUTH_NET:-airflow-simple-auth}"
 PG_PORT="${SIMPLE_AUTH_PG_PORT:-18940}"
 REF_PORT="${SIMPLE_AUTH_REF_PORT:-18938}"
 RUST_PORT="${SIMPLE_AUTH_RUST_PORT:-18939}"
@@ -198,6 +198,10 @@ make_teams() {
   docker exec "$NET-pg" psql -U airflow -q -v ON_ERROR_STOP=1 -c \
     "update slot_pool set team_name = 'team_b' where pool = 'seed';
      insert into dag_bundle_team select name, 'team_b' from dag_bundle" >/dev/null
+  # 3.4.1 caches the team of a Dag for 30 s; restart the reference so its next decision sees
+  # the rows created above instead of the pre-team None.
+  docker restart "$NET-api" >/dev/null
+  wait_for "$REF"
 }
 
 run_case() {
@@ -395,6 +399,58 @@ PY
   [ "$failed" = 0 ]
 }
 
+# Team-scoped Dag reads: admin, team_b member and team_a member must get the same statuses and
+# rows as 3.4.1 from the native allowlisted routes.
+teams_reads() {
+  local base="$1" other="$2" user token path status
+  for user in root:rootpw viewer_a:vpw multi:mpw; do
+    token="$(login "$other" "${user%%:*}" "${user##*:}")"
+    while read -r path; do
+      printf '### %s GET %s\n' "${user%%:*}" "$path"
+      status="$(curl -sS -o "$TMP/body" -w '%{http_code}' -H "Authorization: Bearer $token" "$base$path")"
+      echo "$status"
+      python3 - "$status" "$TMP/body" <<'PY'
+import json, sys
+status, path = int(sys.argv[1]), sys.argv[2]
+if status != 200:
+    print("status", status)
+    raise SystemExit
+data = json.load(open(path))
+if "dags" in data:
+    print("dags", data.get("total_entries"), sorted(dag["dag_id"] for dag in data["dags"]))
+elif "dag_versions" in data:
+    print("versions", data.get("total_entries"), sorted(v["version_number"] for v in data["dag_versions"]))
+elif "dag_warnings" in data:
+    print("warnings", data.get("total_entries"))
+elif "tags" in data:
+    print("tags", data.get("total_entries"), data.get("tags"))
+elif "tasks" in data:
+    print("tasks", data.get("total_entries"), sorted(t.get("task_id") for t in data["tasks"]))
+elif "dag_id" in data and "team_name" in data:
+    print("details", data.get("dag_id"), data.get("team_name"), (data.get("latest_dag_version") or {}).get("version_number"))
+elif "dag_id" in data and "file_token" in data:
+    print("dag", data.get("dag_id"))
+elif "content" in data and "dag_id" in data:
+    print("source", data.get("dag_id"), data.get("language"), len(data.get("content") or ""))
+else:
+    print("keys", sorted(data))
+PY
+    done <<'PATHS'
+/api/v2/dags
+/api/v2/dagTags
+/api/v2/dagWarnings
+/api/v2/dags/ui_parity_healthy
+/api/v2/dags/ui_parity_healthy/details
+/api/v2/dags/ui_parity_healthy/tasks
+/api/v2/dags/ui_parity_healthy/dagVersions
+/api/v2/dags/~/dagVersions
+/api/v2/dagSources/ui_parity_healthy
+/api/v2/dags/missing
+/api/v2/dags/missing/details
+PATHS
+  done
+}
+
 PASSWORDS='{"root":"rootpw","viewer_a":"vpw","multi":"mpw","opal":"opw","1":"upw"}'
 echo "$PASSWORDS" > "$TMP/passwords.json"
 docker network create "$NET" >/dev/null
@@ -410,6 +466,13 @@ ui_roles
 make_teams
 compare roles-with-teams roles
 run_case teams AIRFLOW__CORE__MULTI_TEAM=True "$USERS=root:admin,viewer_a:viewer:team_a,multi:op:team_b|team_a|ghost"
+compare teams-reads teams_reads
+# The RUST-side logins of the first pass are the only expected original hits.
+[ "$(grep -vcE '/api/v2/version|/auth/token' "$TMP/fallback" || true)" = 0 ] || {
+  echo "teams-reads: allowlisted routes fell back to the original" >&2
+  cat "$TMP/fallback" >&2
+  exit 1
+}
 run_case all-admins AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=True "$USERS=root:admin,viewer_a:viewer,multi:op"
 compare all-admins-api anonymous
 ui_anonymous

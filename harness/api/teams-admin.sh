@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Multi-team reads: pools, variables, connections and `/ui/teams` must match Airflow 3.4.0 byte
+# Multi-team reads: pools, variables, connections and `/ui/teams` must match Airflow 3.4.1 byte
 # for byte for SimpleAuthManager callers in team A, team B, an admin, a Viewer and a team-less Op,
 # answered natively by the front door.
 #
@@ -62,7 +62,7 @@ docker run -d --name "$NET-api" --network "$NET" -p "127.0.0.1:$REF_PORT:8080" "
   -e PASSWORDS="$PASSWORDS" -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
   -e AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE=/tmp/passwords.json \
   -e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@$NET-pg/airflow" \
-  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
+  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
   'echo "$PASSWORDS" > /tmp/passwords.json; airflow db migrate; exec airflow api-server --workers 1' >/dev/null
 wait_for "$REF"
 
@@ -196,7 +196,7 @@ docker run -d --name "$NET-api" --network "$NET" -p "127.0.0.1:$REF_PORT:8080" \
   -e AIRFLOW__API_AUTH__JWT_SECRET=teams-admin-harness-secret-teams-admin-harness-secret-teams \
   -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
   -e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@$NET-pg/airflow_fab" \
-  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
+  --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
   'airflow db migrate && airflow users create --username fab_admin --role Admin --firstname Fab --lastname Admin --email fab@example.com --password fabpw && airflow users create --username fab_viewer --role Viewer --firstname Fab --lastname Viewer --email fabv@example.com --password fabvpw && exec airflow api-server --workers 1' >/dev/null
 wait_for "$REF"
 seed_rows airflow_fab
