@@ -157,11 +157,9 @@ impl Permissions {
         let mut permissions = Self::for_role(&user.role);
         if team_restricted(&user).await? {
             permissions.restrict_to_dags(&team_dags(&user.teams).await?);
-            // shortcut: nothing scopes these rows to a team yet, so a team user has no native access;
-            // drop this when their reads filter by team.
-            permissions
-                .allowed
-                .retain(|(_, resource)| !TEAM_OWNED.contains(&resource.as_str()));
+            // shortcut: the team-aware reads filter by team; team-scoped writes are still refused
+            // until the writes unit covers them.
+            permissions.allowed = without_team_owned_writes(permissions.allowed);
         }
         Ok(permissions)
     }
@@ -315,6 +313,15 @@ async fn team_dags(teams: &[String]) -> Result<HashSet<String>, String> {
     Ok(dags.into_iter().collect())
 }
 
+fn without_team_owned_writes(allowed: HashSet<(String, String)>) -> HashSet<(String, String)> {
+    allowed
+        .into_iter()
+        .filter(|(action, resource)| {
+            action == "can_read" || !TEAM_OWNED.contains(&resource.as_str())
+        })
+        .collect()
+}
+
 /// `is_authorized_dag` (`:456-514`).
 pub fn authorize_dag(
     permissions: &Permissions,
@@ -405,6 +412,18 @@ mod tests {
             }
         }
         assert!(Permissions::for_role("superuser").allowed.is_empty());
+    }
+
+    #[test]
+    fn team_owned_reads_survive_and_writes_are_dropped() {
+        let allowed = without_team_owned_writes(Permissions::for_role("op").allowed);
+        for resource in TEAM_OWNED {
+            assert!(allowed.contains(&("can_read".to_string(), resource.to_string())));
+            for action in WRITES {
+                assert!(!allowed.contains(&(action.to_string(), resource.to_string())));
+            }
+        }
+        assert!(allowed.contains(&("can_read".to_string(), "DAGs".to_string())));
     }
 
     #[test]

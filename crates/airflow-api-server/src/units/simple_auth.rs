@@ -8,6 +8,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
+use airflow_auth::Claims;
 use airflow_auth::simple::{self, User};
 
 use super::airflow_fab::{detail, expiration, json, now, query_value, request_host, safe_next};
@@ -157,6 +158,25 @@ pub fn handle_all_admins_login(req: &Request) -> Response {
     }
 }
 
+/// The team filter of a SimpleAuthManager caller in a multi-team deployment: `None` means every
+/// team (admin, FAB, or multi-team off), `Some(teams)` restricts rows to the caller's teams plus
+/// the global (team-less) ones (`SimpleAuthManager._is_authorized` and `get_authorized_*`).
+pub fn row_scope(claims: Option<&Claims>) -> Option<Vec<String>> {
+    if !airflow_config::multi_team() || !airflow_auth::simple::enabled() {
+        return None;
+    }
+    let user = User::from_claims(claims?)?;
+    (!user.is_admin()).then_some(user.teams)
+}
+
+/// Whether a row of `team_name` is outside `scope` (`_is_authorized`'s team check).
+pub fn team_forbidden(scope: &Option<Vec<String>>, team_name: Option<&str>) -> bool {
+    match (scope, team_name) {
+        (Some(teams), Some(team)) if !team.is_empty() => !teams.iter().any(|name| name == team),
+        _ => false,
+    }
+}
+
 /// `get_authorized_teams`: an admin belongs to every team, anyone else to the ones in the token
 /// that exist. `None` with `multi_team` off.
 pub async fn teams(user: &User) -> Result<Option<Vec<String>>, String> {
@@ -215,6 +235,19 @@ mod tests {
         ] {
             assert_eq!(parse(json, body, false), None, "{body}");
         }
+    }
+
+    #[test]
+    fn a_team_scope_hides_other_teams_and_keeps_global_rows() {
+        let scope = Some(vec!["team_a".to_string()]);
+        assert!(!team_forbidden(&scope, None));
+        assert!(!team_forbidden(&scope, Some("")));
+        assert!(!team_forbidden(&scope, Some("team_a")));
+        assert!(team_forbidden(&scope, Some("team_b")));
+        assert!(!team_forbidden(&None, Some("team_b")));
+        let empty = Some(Vec::new());
+        assert!(!team_forbidden(&empty, None));
+        assert!(team_forbidden(&empty, Some("team_a")));
     }
 
     #[test]
