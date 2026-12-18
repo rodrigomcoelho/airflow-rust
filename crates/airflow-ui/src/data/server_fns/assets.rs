@@ -53,13 +53,11 @@ pub async fn create_asset_event(
 pub async fn materialize_asset(asset_id: i32) -> Result<String, ServerFnError> {
     auth::require_same_origin()?;
     let claims = auth::require("can_create", "Assets").await?;
+    let permissions = auth::permissions_of(&claims).await?;
     let user_id = claims
         .sub
         .clone()
         .ok_or_else(|| server_error(401, "Not authenticated"))?;
-    let permissions = airflow_fab::authorize::Permissions::load(&user_id)
-        .await
-        .map_err(|_| server_error(500, "Internal Server Error"))?;
     let readable = permissions.readable_dags();
     let dag_id = airflow_api_core::ui::assets::materializing_dag(asset_id, readable.as_ref())
         .await

@@ -173,14 +173,7 @@ fn not_found() -> ServerFnError {
 /// The readable Dag ids for the list; `None` means the caller reads every Dag.
 #[cfg(feature = "server")]
 async fn readable_dags() -> Result<Option<std::collections::HashSet<String>>, ServerFnError> {
-    let claims = auth::claims().await?;
-    let user_id = claims
-        .sub
-        .clone()
-        .ok_or_else(|| auth::server_error(401, "Not authenticated"))?;
-    let permissions = airflow_fab::authorize::Permissions::load(&user_id)
-        .await
-        .map_err(|_| auth::server_error(500, "Internal Server Error"))?;
+    let permissions = auth::permissions().await?;
     if !permissions.can_read_any_dag() || !permissions.has("can_read", "DAG Runs") {
         return Err(auth::server_error(403, "Forbidden"));
     }
@@ -191,17 +184,11 @@ async fn readable_dags() -> Result<Option<std::collections::HashSet<String>>, Se
 #[cfg(feature = "server")]
 async fn authorize_backfill(backfill_id: i32, method: &str) -> Result<(), ServerFnError> {
     let claims = auth::claims().await?;
-    let user_id = claims
-        .sub
-        .clone()
-        .ok_or_else(|| auth::server_error(401, "Not authenticated"))?;
     let dag_id = airflow_api_core::ui::backfills::dag_id(backfill_id)
         .await
         .map_err(api_error)?
         .ok_or_else(not_found)?;
-    let permissions = airflow_fab::authorize::Permissions::load(&user_id)
-        .await
-        .map_err(|_| auth::server_error(500, "Internal Server Error"))?;
+    let permissions = auth::permissions_of(&claims).await?;
     if airflow_fab::authorize::authorize_dag(
         &permissions,
         method,
@@ -232,9 +219,7 @@ async fn authorize_dag(dag_id: &str, method: &str) -> Result<String, ServerFnErr
         .sub
         .clone()
         .ok_or_else(|| auth::server_error(401, "Not authenticated"))?;
-    let permissions = airflow_fab::authorize::Permissions::load(&user_id)
-        .await
-        .map_err(|_| auth::server_error(500, "Internal Server Error"))?;
+    let permissions = auth::permissions_of(&claims).await?;
     if !airflow_fab::authorize::authorize_dag(
         &permissions,
         method,

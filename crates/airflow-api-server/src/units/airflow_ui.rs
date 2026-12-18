@@ -445,10 +445,7 @@ pub async fn page_or_proxy(original: Original, req: Request) -> Response {
         None
     };
     let user = caller.as_ref().and_then(|caller| caller.sub.clone());
-    // shortcut: the server functions only know FAB permissions, so a Simple user keeps the original
-    // pages; drop this when they load the permissions from the claims too.
     let capability_allowed = mode.is_rust()
-        && !airflow_auth::simple::enabled()
         && req.method() == Method::GET
         && ::airflow_ui::route_ownership::owned(req.uri().path())
         && supported;
