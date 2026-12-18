@@ -6,6 +6,8 @@
 //! `bundle_url` is null unless a bundle configures one (the reference uses `LocalDagBundle`) and
 //! `team_name` is null outside multi-team mode (ADR-007), which matches the recorded bodies.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -56,6 +58,12 @@ pub async fn tags() -> Result<TagCollection, String> {
     dag_tags(pool().await?).await.map_err(|err| err.to_string())
 }
 
+pub async fn tags_scoped(readable_dags: Option<&HashSet<String>>) -> Result<TagCollection, String> {
+    dag_tags_scoped(pool().await?, readable_dags)
+        .await
+        .map_err(|err| err.to_string())
+}
+
 pub async fn bundles() -> Result<BundleCollection, String> {
     bundle_collection(pool().await?)
         .await
@@ -64,9 +72,24 @@ pub async fn bundles() -> Result<BundleCollection, String> {
 
 /// Distinct tag names, ordered by the database collation exactly as the original's `distinct` is.
 pub async fn dag_tags(pool: &PgPool) -> Result<TagCollection, sqlx::Error> {
-    let tags: Vec<String> = sqlx::query_scalar("select distinct name from dag_tag order by name")
-        .fetch_all(pool)
-        .await?;
+    dag_tags_scoped(pool, None).await
+}
+
+pub async fn dag_tags_scoped(
+    pool: &PgPool,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<TagCollection, sqlx::Error> {
+    let scope: Option<Vec<String>> = readable_dags.map(|ids| ids.iter().cloned().collect());
+    let tags: Vec<String> = sqlx::query_scalar(
+        "select distinct t.name from dag_tag t
+           join dag d on d.dag_id = t.dag_id
+          where d.is_stale = false
+            and ($1::text[] is null or t.dag_id = any($1))
+          order by t.name",
+    )
+    .bind(&scope)
+    .fetch_all(pool)
+    .await?;
     let total_entries = tags.len() as i64;
     Ok(TagCollection {
         tags,
