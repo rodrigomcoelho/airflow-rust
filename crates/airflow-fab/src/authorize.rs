@@ -315,6 +315,22 @@ impl Permissions {
                 .collect(),
         )
     }
+
+    /// `editable_dags`: `None` when the global edit makes every Dag editable, otherwise the
+    /// concrete `DAG:<id>` grants allowed to modify rows.
+    pub fn editable_dags(&self) -> Option<HashSet<String>> {
+        if self.has("can_edit", "DAGs") {
+            return None;
+        }
+        Some(
+            self.allowed
+                .iter()
+                .filter(|(action, _)| action == "can_edit")
+                .filter_map(|(_, resource)| resource.strip_prefix("DAG:"))
+                .map(str::to_string)
+                .collect(),
+        )
+    }
 }
 
 /// Whether another team may own rows this user must not see. `_is_authorized` compares the teams
@@ -608,5 +624,23 @@ mod tests {
         assert_eq!(scope.len(), 2);
         assert!(scope.contains("canary"));
         assert!(scope.contains("etl"));
+    }
+
+    #[test]
+    fn editable_dags_is_none_for_the_global_grant_and_the_grants_otherwise() {
+        let global = perms(&[("can_edit", "DAGs")]);
+        assert!(global.editable_dags().is_none());
+
+        let limited = perms(&[
+            ("can_edit", "DAG:canary"),
+            ("can_edit", "DAG:etl"),
+            ("can_edit", "Assets"),
+            ("can_read", "DAG:other"),
+        ]);
+        let scope = limited.editable_dags().expect("per-Dag scope");
+        assert_eq!(scope.len(), 2);
+        assert!(scope.contains("canary"));
+        assert!(scope.contains("etl"));
+        assert!(!scope.contains("other"));
     }
 }

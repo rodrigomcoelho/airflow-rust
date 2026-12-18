@@ -106,21 +106,14 @@ pub async fn dag_runs_scoped(
 ) -> Result<DagRunCollection, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        let permissions = auth::permissions().await?;
-        if !airflow_fab::authorize::authorize_dag(
-            &permissions,
-            "GET",
-            Some(&dag_id),
-            airflow_fab::authorize::Entity::Run,
-        ) {
-            return Err(auth::server_error(403, "Forbidden"));
-        }
-        let scope = HashSet::from([dag_id]);
+        auth::require_one_dag("GET", &dag_id, &[airflow_fab::authorize::Entity::Run]).await?;
+        let scope = HashSet::from([dag_id.clone()]);
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| auth::server_error(500, "Internal Server Error"))?;
-        return airflow_api_core::ui::runs::list_dag_runs(
+        return airflow_api_core::ui::runs::list_dag_runs_for_dag(
             pool,
+            &dag_id,
             query.as_deref().unwrap_or_default(),
             Some(&scope),
         )

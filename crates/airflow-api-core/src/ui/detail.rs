@@ -54,6 +54,17 @@ pub async fn dag_run(dag_id: &str, run_id: &str) -> Result<Option<String>, ApiEr
 /// FastAPI contract (ordering allow-list, repeated `state`, range keys).
 pub async fn dag_runs(dag_id: &str, query: &str) -> Result<String, ApiError> {
     let params = airflow_dags::parse_run_params(query).map_err(list_error)?;
+    if dag_id != "~" {
+        let exists = airflow_dags::has_serialized_dag(dag_id)
+            .await
+            .map_err(|error| ApiError::Internal(error.to_string()))?;
+        if !exists {
+            return Err(ApiError::Response {
+                status: 404,
+                message: format!("The Dag with ID: `{dag_id}` was not found"),
+            });
+        }
+    }
     airflow_dags::dag_runs(dag_id, &params)
         .await
         .map(|collection| collection.to_json())
@@ -102,9 +113,7 @@ pub async fn task_instance(
         .append_pair("map_index", &map_index.to_string())
         .finish();
     let params = airflow_dags::parse_ti_list_params(&query).map_err(list_error)?;
-    let collection = airflow_dags::task_instances_for(dag_id, run_id, &params)
-        .await
-        .map_err(ApiError::Internal)?;
+    let collection = airflow_dags::task_instances_for(dag_id, run_id, &params).await?;
     collection
         .task_instances
         .first()
