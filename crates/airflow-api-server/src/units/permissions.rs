@@ -31,7 +31,7 @@ pub fn need(route: &str) -> Need {
     if path.starts_with("/api/v2/config") {
         return Need::Resource("Configurations");
     }
-    if path == "/api/v2/plugins" {
+    if path == "/api/v2/plugins" || path == "/api/v2/plugins/importErrors" {
         return Need::Resource("Plugins");
     }
     if path == "/api/v2/providers" {
@@ -234,6 +234,10 @@ mod tests {
                 dag: false,
                 ..
             }
+        ));
+        assert!(matches!(
+            need("GET /api/v2/plugins/importErrors"),
+            Need::Resource("Plugins")
         ));
     }
 

@@ -375,6 +375,10 @@ pub fn router() -> Router<Original> {
         .route("/api/v2/auth/logout", get(route_53).fallback(original::proxy))
         .route("/api/v2/assets", get(route_33).fallback(original::proxy))
         .route("/api/v2/plugins", get(route_104).fallback(original::proxy))
+        .route(
+            "/api/v2/plugins/importErrors",
+            get(route_plugins_import_errors).fallback(original::proxy),
+        )
         .route("/api/v2/providers", get(route_105).fallback(original::proxy))
         .route(
             "/api/v2/backfills",
@@ -537,6 +541,18 @@ pub fn router() -> Router<Original> {
         )
         .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances", get(route_9).fallback(original::proxy))
         .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}", get(route_10).patch(route_13).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
+            get(route_117).patch(route_118).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries",
+            get(route_119).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries/{task_try_number}",
+            get(route_120).fallback(original::proxy),
+        )
         .route(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}",
             patch(route_109).fallback(original::proxy),
@@ -991,7 +1007,7 @@ async fn route_26(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_dag_bundle(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     let bundle_name = path_params("/api/v2/dagBundles/{bundle_name}", req.uri().path())
@@ -1001,7 +1017,7 @@ async fn route_dag_bundle(State(original): State<Original>, req: Request) -> Res
 }
 
 async fn route_dag_bundle_files(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     let bundle_name = path_params("/api/v2/dagBundles/{bundle_name}/files", req.uri().path())
@@ -1288,6 +1304,66 @@ async fn route_116(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     simple_auth::handle_all_admins_login(&req)
+}
+
+async fn route_117(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_118(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_119(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_120(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries/{task_try_number}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries/{task_try_number}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
 }
 
 async fn route_52(State(original): State<Original>, req: Request) -> Response {
@@ -2292,8 +2368,13 @@ async fn metadata_route(
         return response;
     }
     let query = req.uri().query().unwrap_or_default().to_string();
-    let Some((limit, offset)) = metadata_params(&query) else {
-        return original::proxy(State(original), req).await;
+    let (limit, offset) = if mode == "plugins/importErrors" {
+        (None, None)
+    } else {
+        let Some((limit, offset)) = metadata_params(&query) else {
+            return original::proxy(State(original), req).await;
+        };
+        (limit, offset)
     };
     if let Some(response) = crate::auth::authorize(
         route,
@@ -2340,6 +2421,16 @@ async fn metadata_route(
 
 async fn route_104(State(original): State<Original>, req: Request) -> Response {
     metadata_route(original, req, "plugins", "GET /api/v2/plugins").await
+}
+
+async fn route_plugins_import_errors(State(original): State<Original>, req: Request) -> Response {
+    metadata_route(
+        original,
+        req,
+        "plugins/importErrors",
+        "GET /api/v2/plugins/importErrors",
+    )
+    .await
 }
 
 async fn route_105(State(original): State<Original>, req: Request) -> Response {
@@ -2462,6 +2553,22 @@ mod tests {
             (
                 "GET",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/logs/1",
+            ),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0",
+            ),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0/tries",
+            ),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0/tries/1",
+            ),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0",
             ),
             ("GET", "/api/v2/dags/ui_parity_healthy/"),
             ("POST", "/api/v2/pools"),

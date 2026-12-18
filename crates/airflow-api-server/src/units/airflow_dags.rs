@@ -215,6 +215,15 @@ fn missing_ti(dag_id: &str, run_id: &str, task_id: &str, map_index: i32) -> Stri
     .to_string()
 }
 
+fn missing_mapped_ti(dag_id: &str, run_id: &str, task_id: &str, map_index: i32) -> String {
+    serde_json::json!({
+        "detail": format!(
+            "The Mapped Task Instance with dag_id: `{dag_id}`, run_id: `{run_id}`, task_id: `{task_id}`, and map_index: `{map_index}` was not found"
+        )
+    })
+    .to_string()
+}
+
 fn missing_detail(id: &str) -> String {
     serde_json::json!({
         "detail": format!("Human-in-the-loop detail does not exist for Task Instance with id {id}")
@@ -461,7 +470,11 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
     }
 
-    if route == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries" {
+    if route == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries"
+        || route
+            == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries"
+    {
+        let mapped = route.contains("/{map_index}/tries");
         let (Some(dag_id), Some(run_id), Some(task_id)) = (
             params.get("dag_id"),
             params.get("dag_run_id"),
@@ -473,11 +486,20 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let query = req.uri().query().unwrap_or_default();
-        let scope = match airflow_dags::task_scope::parse(
-            query,
-            airflow_dags::task_scope::MapIndex::QueryTwice,
-            &[],
-        ) {
+        let parsed = if mapped {
+            let raw_index = params
+                .get("map_index")
+                .map(String::as_str)
+                .unwrap_or_default();
+            airflow_dags::task_scope::parse_mapped(query, raw_index, &[])
+        } else {
+            airflow_dags::task_scope::parse(
+                query,
+                airflow_dags::task_scope::MapIndex::QueryTwice,
+                &[],
+            )
+        };
+        let scope = match parsed {
             Ok(scope) => scope,
             Err(err) => return scope_error(err),
         };
@@ -497,9 +519,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         {
             Ok(collection) if collection.total_entries == 0 => json(
                 StatusCode::NOT_FOUND,
-                format!(
-                    r#"{{"detail":"The Task Instance with dag_id: `{dag_id}`, run_id: `{run_id}`, task_id: `{task_id}` and map_index: `{map_index}` was not found"}}"#
-                ),
+                missing_ti(dag_id, run_id, task_id, map_index),
             ),
             Ok(collection) => json(StatusCode::OK, collection.to_json()),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
@@ -508,7 +528,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
 
     if route
         == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{task_try_number}"
+        || route
+            == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries/{task_try_number}"
     {
+        let mapped = route.contains("/{map_index}/tries/");
         let (Some(dag_id), Some(run_id), Some(task_id), Some(raw_try)) = (
             params.get("dag_id"),
             params.get("dag_run_id"),
@@ -532,11 +555,20 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             }
         };
         let query = req.uri().query().unwrap_or_default();
-        let scope = match airflow_dags::task_scope::parse(
-            query,
-            airflow_dags::task_scope::MapIndex::QueryTwice,
-            &route_errors,
-        ) {
+        let parsed = if mapped {
+            let raw_index = params
+                .get("map_index")
+                .map(String::as_str)
+                .unwrap_or_default();
+            airflow_dags::task_scope::parse_mapped(query, raw_index, &route_errors)
+        } else {
+            airflow_dags::task_scope::parse(
+                query,
+                airflow_dags::task_scope::MapIndex::QueryTwice,
+                &route_errors,
+            )
+        };
+        let scope = match parsed {
             Ok(scope) => scope,
             Err(err) => return scope_error(err),
         };
@@ -667,6 +699,8 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dry_run"
         || route
             == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dry_run"
+        || route
+            == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}"
     {
         let dry_run = route.ends_with("/dry_run");
         let (Some(dag_id), Some(run_id), Some(task_id)) = (
@@ -1039,6 +1073,47 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         return match airflow_dags::extra_links(dag_id, run_id, task_id, &parsed).await {
             Ok(body) => json(StatusCode::OK, body),
             Err(err) => api_error(err),
+        };
+    }
+
+    if route == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}"
+    {
+        let (Some(dag_id), Some(run_id), Some(task_id), Some(raw_index)) = (
+            params.get("dag_id"),
+            params.get("dag_run_id"),
+            params.get("task_id"),
+            params.get("map_index"),
+        ) else {
+            return json(
+                StatusCode::NOT_FOUND,
+                r#"{"error":"API route not found"}"#.to_string(),
+            );
+        };
+        let query = req.uri().query().unwrap_or_default();
+        let scope = match airflow_dags::task_scope::parse_mapped(query, raw_index, &[]) {
+            Ok(scope) => scope,
+            Err(err) => return scope_error(err),
+        };
+        let map_index = scope.map_index;
+        let resolved = match airflow_dags::resolve_scope(dag_id, run_id, task_id, scope).await {
+            Ok(resolved) => resolved,
+            Err(err) => return scope_error(err),
+        };
+        return match airflow_dags::task_instances::dag_task_instance(
+            dag_id,
+            run_id,
+            task_id,
+            Some(resolved.region_index),
+            Some(resolved.region_id),
+        )
+        .await
+        {
+            Ok(Some(task_instance)) => json(StatusCode::OK, task_instance.to_json()),
+            Ok(None) => json(
+                StatusCode::NOT_FOUND,
+                missing_mapped_ti(dag_id, run_id, task_id, map_index),
+            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
     }
 
