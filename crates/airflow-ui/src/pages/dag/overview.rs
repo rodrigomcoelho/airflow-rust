@@ -49,8 +49,10 @@ const ASSET_EVENTS_LIMIT: i64 = 10;
 pub(crate) fn OverviewTab(dag_id: String) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
-    let start = use_hook(|| hours_ago(DEFAULT_HOURS));
-    let end = use_hook(now);
+    // The server's range, also on the client: a range taken from the browser clock would name
+    // other query keys than the server rendered, and hydration would patch the wrong nodes.
+    let start = use_server_cached(|| hours_ago(DEFAULT_HOURS));
+    let end = use_server_cached(now);
     let mut hours = use_signal(|| DEFAULT_HOURS);
     let mut start_date = use_signal(|| start.clone());
     let mut end_date = use_signal(|| end.clone());

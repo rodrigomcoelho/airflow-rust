@@ -37,8 +37,9 @@ pub(crate) fn TaskOverview(dag_id: String, task_id: Option<String>, group_id: Op
     let shell = use_shell();
     let timezone = shell.timezone();
     let clock = shell.data.read().now();
-    let start = use_hook(|| hours_ago(clock, DEFAULT_HOURS));
-    let end = use_hook(|| iso(clock));
+    // The server's range, also on the client (see the Dag overview).
+    let start = use_server_cached(|| hours_ago(clock, DEFAULT_HOURS));
+    let end = use_server_cached(|| iso(clock));
     let mut hours = use_signal(|| DEFAULT_HOURS);
     let mut start_date = use_signal(|| start.clone());
     let mut end_date = use_signal(|| end.clone());
