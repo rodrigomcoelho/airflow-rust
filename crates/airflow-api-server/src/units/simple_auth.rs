@@ -177,6 +177,11 @@ pub fn team_forbidden(scope: &Option<Vec<String>>, team_name: Option<&str>) -> b
     }
 }
 
+/// Whether the native multi-team reads apply: `core.multi_team` with a SimpleAuthManager.
+pub fn multi_team_enabled() -> bool {
+    simple::enabled() && airflow_config::multi_team()
+}
+
 /// `get_authorized_teams`: an admin belongs to every team, anyone else to the ones in the token
 /// that exist. `None` with `multi_team` off.
 pub async fn teams(user: &User) -> Result<Option<Vec<String>>, String> {

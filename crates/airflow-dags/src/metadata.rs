@@ -21,6 +21,16 @@ pub async fn fetch(mode: &str, limit: Option<i64>, offset: Option<i64>) -> Resul
     request(json!({"mode": mode, "limit": limit, "offset": offset})).await
 }
 
+/// `GET /api/v2/plugins` with the caller's authorized teams, so the child filters before
+/// validating and paginating like `routes/public/plugins.py:44-54`.
+pub async fn fetch_plugins(
+    limit: Option<i64>,
+    offset: Option<i64>,
+    teams: Option<&[String]>,
+) -> Result<String, String> {
+    request(json!({"mode": "plugins", "limit": limit, "offset": offset, "teams": teams})).await
+}
+
 /// `GET /ui/connections/hook_meta`: the provider hook metadata, Python-defined.
 pub async fn hook_meta() -> Result<String, String> {
     request(json!({"mode": "hook_meta"})).await

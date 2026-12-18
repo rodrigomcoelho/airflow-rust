@@ -1132,7 +1132,21 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(status, err.body());
             }
         };
-        return match airflow_dags::dag_stats(dag_ids.as_deref()).await {
+        let readable = match crate::auth::caller(&req) {
+            Some(caller) => match airflow_fab::authorize::Permissions::for_claims(&caller).await {
+                Ok(permissions) => permissions.readable_dags(),
+                Err(err) => {
+                    return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                }
+            },
+            None => {
+                return json(
+                    StatusCode::FORBIDDEN,
+                    r#"{"detail":"Forbidden"}"#.to_string(),
+                );
+            }
+        };
+        return match airflow_dags::dag_stats(dag_ids.as_deref(), readable.as_ref()).await {
             Ok(stats) => json(StatusCode::OK, stats.to_json()),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };

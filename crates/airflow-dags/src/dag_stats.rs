@@ -56,7 +56,9 @@ pub fn parse_stats_params(query: &str) -> Result<Option<Vec<String>>, ListError>
 pub async fn stats(
     pool: &PgPool,
     dag_ids: Option<&[String]>,
+    readable: Option<&std::collections::HashSet<String>>,
 ) -> Result<DagStatsCollection, sqlx::Error> {
+    let readable = readable.map(|ids| ids.iter().cloned().collect::<Vec<_>>());
     let rows = sqlx::query(
         r#"
         select dr.dag_id, dr.state, coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
@@ -64,11 +66,13 @@ pub async fn stats(
         from dag_run dr
         join dag d on d.dag_id = dr.dag_id
         where ($1::text[] is null or dr.dag_id = any($1))
+          and ($2::text[] is null or dr.dag_id = any($2))
         group by dr.dag_id, dr.state, d.dag_id, d.dag_display_name
         order by dr.dag_id
         "#,
     )
     .bind(dag_ids)
+    .bind(&readable)
     .fetch_all(pool)
     .await?;
 
@@ -110,11 +114,16 @@ pub async fn stats(
     })
 }
 
-pub async fn dag_stats(dag_ids: Option<&[String]>) -> Result<DagStatsCollection, String> {
+pub async fn dag_stats(
+    dag_ids: Option<&[String]>,
+    readable: Option<&std::collections::HashSet<String>>,
+) -> Result<DagStatsCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    stats(pool, dag_ids).await.map_err(|err| err.to_string())
+    stats(pool, dag_ids, readable)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
