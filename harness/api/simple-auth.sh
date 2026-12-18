@@ -197,7 +197,21 @@ make_teams() {
   docker exec "$NET-api" bash -c 'airflow teams create team_a; airflow teams create team_b' >/dev/null
   docker exec "$NET-pg" psql -U airflow -q -v ON_ERROR_STOP=1 -c \
     "update slot_pool set team_name = 'team_b' where pool = 'seed';
-     insert into dag_bundle_team select name, 'team_b' from dag_bundle" >/dev/null
+     insert into dag_bundle_team select name, 'team_b' from dag_bundle;
+     insert into backfill (id, dag_id, from_date, to_date, dag_run_conf, is_paused, reprocess_behavior,
+                           max_active_runs, created_at, completed_at, updated_at, triggering_user_name)
+     values
+       (981001, 'ui_parity_healthy', '2026-01-14 00:00:00+00', '2026-01-14 12:00:00+00', '{}', false,
+        'none', 1, '2026-01-15 11:00:00+00', null, '2026-01-15 11:00:00+00', 'airflow'),
+       (981002, 'ui_parity_failed', '2026-01-13 00:00:00+00', '2026-01-13 06:00:00+00', '{}', false,
+        'failed', 2, '2026-01-15 09:58:00+00', null, '2026-01-15 09:58:00+00', 'airflow')
+     on conflict (id) do nothing;
+     insert into backfill_dag_run (id, backfill_id, dag_run_id, sort_ordinal, exception_reason, logical_date, partition_key)
+     values
+       (986001, 981001, null, 1, 'in flight', '2026-01-14 00:00:00+00', null)
+     on conflict (id) do nothing;
+     select setval('backfill_id_seq', greatest(981002, nextval('backfill_id_seq')), true);
+     select setval('backfill_dag_run_id_seq', greatest(986001, nextval('backfill_dag_run_id_seq')), true);" >/dev/null
   # 3.4.0 caches the team of a Dag for 30 s; restart the reference so its next decision sees
   # the rows created above instead of the pre-team None.
   docker restart "$NET-api" >/dev/null
@@ -426,6 +440,20 @@ elif "tags" in data:
     print("tags", data.get("total_entries"), data.get("tags"))
 elif "tasks" in data:
     print("tasks", data.get("total_entries"), sorted(t.get("task_id") for t in data["tasks"]))
+elif "dag_runs" in data:
+    print("dag_runs", data.get("total_entries"), sorted((row.get("dag_id"), row.get("dag_run_id"), row.get("state"), row.get("team_name")) for row in data["dag_runs"]))
+elif "task_instances" in data:
+    print("task_instances", data.get("total_entries"), sorted((row.get("dag_id"), row.get("dag_run_id"), row.get("task_id"), row.get("team_name")) for row in data["task_instances"]))
+elif "backfills" in data:
+    print("backfills", data.get("total_entries"), sorted((row.get("id"), row.get("dag_id"), row.get("dag_display_name")) for row in data["backfills"]))
+elif "backfill_dag_runs" in data:
+    print("backfill_dag_runs", data.get("total_entries"), sorted((row.get("id"), row.get("backfill_id"), row.get("dag_id"), row.get("sort_ordinal")) for row in data["backfill_dag_runs"]))
+elif "dag_run_id" in data and "dag_id" in data:
+    print("dag_run", data.get("dag_id"), data.get("dag_run_id"), data.get("state"), data.get("team_name"))
+elif "try_number" in data and "task_id" in data and "dag_id" in data:
+    print("task_instance", data.get("dag_id"), data.get("dag_run_id"), data.get("task_id"), data.get("try_number"), data.get("team_name"))
+elif "from_date" in data and "id" in data and "dag_id" in data:
+    print("backfill", data.get("id"), data.get("dag_id"), data.get("is_paused"))
 elif "dag_id" in data and "team_name" in data:
     print("details", data.get("dag_id"), data.get("team_name"), (data.get("latest_dag_version") or {}).get("version_number"))
 elif "dag_id" in data and "file_token" in data:
@@ -447,6 +475,29 @@ PY
 /api/v2/dagSources/ui_parity_healthy
 /api/v2/dags/missing
 /api/v2/dags/missing/details
+/api/v2/dags/~/dagRuns
+/api/v2/dags/~/dagRuns?teams=team_b
+/api/v2/dags/~/dagRuns?teams=team_a
+/api/v2/dags/ui_parity_healthy/dagRuns
+/api/v2/dags/ui_parity_healthy/dagRuns/seed
+/api/v2/dags/ui_parity_healthy/dagRuns/missing
+/api/v2/dags/ui_parity_failed/dagRuns
+/api/v2/dags/missing/dagRuns
+/api/v2/dags/~/dagRuns/~/taskInstances
+/api/v2/dags/~/dagRuns/~/taskInstances?teams=team_b
+/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances
+/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract
+/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/tries
+/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/tries/1
+/api/v2/dags/missing/dagRuns/~/taskInstances
+/api/v2/dags/~/dagRuns/missing/taskInstances
+/api/v2/backfills?dag_id=ui_parity_healthy
+/api/v2/backfills?dag_id=ui_parity_failed
+/api/v2/backfills?dag_id=missing
+/api/v2/backfills/981001
+/api/v2/backfills/981001/dag_runs
+/api/v2/backfills/981002
+/api/v2/backfills/981999
 PATHS
   done
 }
@@ -566,6 +617,140 @@ PAIRS
   [ "$failed" = 0 ]
 }
 
+# The `/ui/api` Dag run, task instance and backfill server functions must answer like 3.4.0 in
+# multi-team mode for an admin, a team_a viewer, and a multi-team op.
+teams_ui_runs_reads() {
+  local user token ui ref want got fallback_start failed=0 checked=0
+  start_front AIRFLOW__RUST_UI__MODE=rust
+  fallback_start="$(wc -l < "$TMP/fallback" 2>/dev/null || echo 0)"
+  for user in root:rootpw viewer_a:vpw multi:mpw; do
+    token="$(login "$REF" "${user%%:*}" "${user##*:}")"
+    while IFS='|' read -r ui ref; do
+      want="$(curl -sS -o "$TMP/want" -w '%{http_code}' -H "Authorization: Bearer $token" "$REF$ref")"
+      got="$(curl -sS -o "$TMP/got" -w '%{http_code}' -H "Authorization: Bearer $token" "$RUST$ui")"
+      checked=$((checked + 1))
+      if ! python3 - "$want" "$TMP/want" "$got" "$TMP/got" "$ui" <<'PY'
+import json, sys
+want, rp, got, gp, ui = sys.argv[1:6]
+if want != got:
+    print(f"status want {want} got {got}", file=sys.stderr)
+    sys.exit(1)
+if want != "200":
+    sys.exit(0)
+def load(path):
+    text = open(path).read()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+summary_runs = ui.startswith("/ui/api/detail/dag/") and ui.split("?")[0].endswith("/runs")
+summary_tis = ui.startswith("/ui/api/detail/dag/") and ui.split("?")[0].endswith("/task_instances")
+def norm(value):
+    if isinstance(value, list):
+        items = [norm(item) for item in value]
+        if len(items) == 1 and isinstance(items[0], tuple) and items[0][0] == "ti_summaries":
+            return items[0]
+        return items
+    if not isinstance(value, dict):
+        return value
+    if "dags" in value:
+        rows = value.get("dags") or []
+        if rows and ("state_counts" in rows[0] or "recent_task_instance_state_counts" in rows[0]):
+            return ("counts", sorted((r.get("dag_id"), r.get("state_counts") or r.get("recent_task_instance_state_counts")) for r in rows))
+        return ("dags", value.get("total_entries"), sorted((r.get("dag_id"), r.get("team_name")) for r in rows))
+    if "dag_run_id" in value and "dag_id" in value and "task_id" not in value:
+        return ("dag_run", value.get("dag_id"), value.get("dag_run_id"), value.get("state"))
+    if "dag_versions" in value:
+        return ("versions", value.get("total_entries"), sorted((v.get("version_number"), v.get("bundle_version")) for v in value["dag_versions"]))
+    if "tasks" in value:
+        return ("tasks", value.get("total_entries"), sorted(t.get("task_id") for t in value["tasks"]))
+    if "dag_runs" in value:
+        rows = value.get("dag_runs") or []
+        return ("dag_runs", value.get("total_entries"), sorted((r.get("dag_id"), r.get("dag_run_id"), r.get("state"), None if summary_runs else r.get("team_name")) for r in rows))
+    if "task_instances" in value:
+        rows = value.get("task_instances") or []
+        if "dag_id" in value:
+            return ("ti_summaries", value.get("run_id"), value.get("dag_id"), sorted((r.get("task_id"), r.get("state")) for r in rows))
+        if summary_tis:
+            return ("task_instances", value.get("total_entries"), sorted((r.get("dag_id"), r.get("dag_run_id"), r.get("task_id")) for r in rows))
+        return ("task_instances", value.get("total_entries"), sorted((r.get("dag_id"), r.get("dag_run_id"), r.get("task_id"), r.get("try_number"), r.get("team_name")) for r in rows))
+    if "backfills" in value:
+        rows = value.get("backfills") or []
+        return ("backfills", value.get("total_entries"), sorted((r.get("id"), r.get("dag_id"), r.get("dag_display_name")) for r in rows))
+    if "backfill_dag_runs" in value:
+        rows = value.get("backfill_dag_runs") or []
+        return ("backfill_dag_runs", value.get("total_entries"), sorted((r.get("id"), r.get("backfill_id"), r.get("dag_id"), r.get("sort_ordinal"), r.get("exception_reason")) for r in rows))
+    if "task_id" in value and "dag_run_id" in value:
+        return ("task_instance", value.get("dag_id"), value.get("dag_run_id"), value.get("task_id"), value.get("try_number"), value.get("team_name"))
+    if "dag_run_id" in value and "dag_id" in value:
+        return ("dag_run", value.get("dag_id"), value.get("dag_run_id"), value.get("state"))
+    if "from_date" in value and "id" in value and "dag_id" in value:
+        return ("backfill", value.get("id"), value.get("dag_id"), value.get("dag_display_name"), value.get("is_paused"))
+    if "task_id" in value:
+        return ("task", value.get("task_id"))
+    if "dag_id" in value and "team_name" in value:
+        return ("details", value.get("dag_id"), value.get("team_name"), (value.get("latest_dag_version") or {}).get("version_number"))
+    if "content" in value and "dag_id" in value:
+        return ("source", value.get("dag_id"), value.get("language"), len(value.get("content") or ""))
+    if "folders" in value:
+        return ("folders", value.get("total_entries"), sorted((f.get("bundle_name"), f.get("folder")) for f in value["folders"]))
+    if "timetable_types" in value:
+        return ("timetable", value.get("total_entries"), value.get("timetable_types"))
+    if "diff_schema_version" in value:
+        return ("diff", value.get("mode"), value.get("values_status"), value.get("base_version_number"), value.get("target_version_number"), value.get("total_changes"))
+    if "run_id" in value and "dag_versions" in value:
+        return ("grid_run", value.get("run_id"), value.get("dag_id"), value.get("state"), len(value.get("dag_versions") or []))
+    if "id" in value and "label" in value:
+        return ("node", value.get("id"), value.get("label"))
+    return value
+ref_norm, rust_norm = norm(load(rp)), norm(load(gp))
+if ref_norm != rust_norm:
+    print(f"body want {str(ref_norm)[:240]} got {str(rust_norm)[:240]}", file=sys.stderr)
+    sys.exit(1)
+PY
+      then
+        echo "${user%%:*} GET $ui differs from $ref (statuses REF=$want RUST=$got)"
+        failed=$((failed + 1))
+      fi
+    done <<'PAIRS'
+/ui/api/backfills?query=dag_id%3Dui_parity_healthy|/ui/backfills?dag_id=ui_parity_healthy
+/ui/api/backfills?query=dag_id%3Dui_parity_failed|/ui/backfills?dag_id=ui_parity_failed
+/ui/api/backfills?query=dag_id%3Dmissing|/ui/backfills?dag_id=missing
+/ui/api/backfills/981001|/api/v2/backfills/981001
+/ui/api/backfills/981001/dag_runs?query=|/api/v2/backfills/981001/dag_runs
+/ui/api/backfills/981002|/api/v2/backfills/981002
+/ui/api/backfills/981999|/api/v2/backfills/981999
+/ui/api/dag_runs?query=|/api/v2/dags/~/dagRuns
+/ui/api/dag_runs?query=teams%3Dteam_b|/api/v2/dags/~/dagRuns?teams=team_b
+/ui/api/dag_runs?query=teams%3Dteam_a|/api/v2/dags/~/dagRuns?teams=team_a
+/ui/api/dag/ui_parity_healthy/runs?query=|/api/v2/dags/ui_parity_healthy/dagRuns
+/ui/api/dag/ui_parity_healthy/runs?query=teams%3Dteam_b|/api/v2/dags/ui_parity_healthy/dagRuns?teams=team_b
+/ui/api/dag/missing/runs?query=|/api/v2/dags/missing/dagRuns
+/ui/api/task_instances?query=|/api/v2/dags/~/dagRuns/~/taskInstances
+/ui/api/task_instances?query=teams%3Dteam_b|/api/v2/dags/~/dagRuns/~/taskInstances?teams=team_b
+/ui/api/task_instances?query=teams%3Dteam_a|/api/v2/dags/~/dagRuns/~/taskInstances?teams=team_a
+/ui/api/detail/dag/ui_parity_healthy/runs?query=|/api/v2/dags/ui_parity_healthy/dagRuns
+/ui/api/detail/dag/ui_parity_healthy/run/seed|/api/v2/dags/ui_parity_healthy/dagRuns/seed
+/ui/api/detail/dag/ui_parity_healthy/task_instances?query=|/api/v2/dags/ui_parity_healthy/dagRuns/~/taskInstances
+/ui/api/detail/dag/missing/runs?query=|/api/v2/dags/missing/dagRuns
+/ui/api/dag_run/ui_parity_healthy/seed|/api/v2/dags/ui_parity_healthy/dagRuns/seed
+/ui/api/dag_run/ui_parity_healthy/seed/stats|/ui/dags/ui_parity_healthy/dagRuns/seed/stats
+/ui/api/task_pages/task_instances/ui_parity_healthy/seed?query=|/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances
+/ui/api/task_instance/ui_parity_healthy/seed/extract?map_index=-1&region=|/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract
+/ui/api/task_instance/ui_parity_healthy/seed/extract/tries?map_index=-1&region=|/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/tries
+/ui/api/task_instance/ui_parity_healthy/seed/extract/try/1?map_index=-1&region=|/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/tries/1
+PAIRS
+  done
+  if tail -n +$((fallback_start + 1)) "$TMP/fallback" 2>/dev/null | grep -q '/ui/api'; then
+    echo "teams-ui-runs-reads: allowlisted server functions fell back to the original" >&2
+    tail -n +$((fallback_start + 1)) "$TMP/fallback" >&2
+    failed=$((failed + 1))
+  fi
+  echo "teams-ui-runs-reads: $((checked - failed)) of $checked server function answers as 3.4.0's"
+  start_front
+  [ "$failed" = 0 ]
+}
+
 PASSWORDS='{"root":"rootpw","viewer_a":"vpw","multi":"mpw","opal":"opw","1":"upw"}'
 echo "$PASSWORDS" > "$TMP/passwords.json"
 docker network create "$NET" >/dev/null
@@ -589,6 +774,7 @@ compare teams-reads teams_reads
   exit 1
 }
 teams_ui_reads
+teams_ui_runs_reads
 run_case all-admins AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=True "$USERS=root:admin,viewer_a:viewer,multi:op"
 compare all-admins-api anonymous
 ui_anonymous

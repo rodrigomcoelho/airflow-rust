@@ -28,13 +28,33 @@ use crate::data::server_fns::api_error;
 pub async fn backfills(query: Option<String>) -> Result<BackfillCollection, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        let readable = readable_dags().await?;
-        airflow_api_core::ui::backfills::list(
-            query.as_deref().unwrap_or_default(),
-            readable.as_ref(),
-        )
-        .await
-        .map_err(api_error)
+        let query = query.as_deref().unwrap_or_default();
+        let permissions = auth::permissions().await?;
+        if !permissions.can_read_any_dag() || !permissions.has("can_read", "DAG Runs") {
+            return Err(auth::server_error(403, "Forbidden"));
+        }
+        // `requires_access_backfill` reads the query's `dag_id` (`security.py:216-224, 597-640`).
+        let params = airflow_ui_api::QueryParams::parse(query);
+        if let Some(dag_id) = params
+            .get_raw("dag_id")
+            .filter(|dag_id| !dag_id.is_empty() && *dag_id != "~")
+        {
+            if !airflow_fab::authorize::authorize_dag(
+                &permissions,
+                "GET",
+                Some(dag_id),
+                airflow_fab::authorize::Entity::Run,
+            ) && !airflow_fab::authorize::missing_dag_allowed(&permissions, "GET", Some(dag_id))
+                .await
+                .unwrap_or(false)
+            {
+                return Err(auth::server_error(403, "Forbidden"));
+            }
+        }
+        let readable = permissions.readable_dags();
+        airflow_api_core::ui::backfills::list(query, readable.as_ref())
+            .await
+            .map_err(api_error)
     }
     #[cfg(not(feature = "server"))]
     {
@@ -168,16 +188,6 @@ pub async fn dry_run_backfill(
 #[cfg(feature = "server")]
 fn not_found() -> ServerFnError {
     auth::server_error(404, "Backfill not found")
-}
-
-/// The readable Dag ids for the list; `None` means the caller reads every Dag.
-#[cfg(feature = "server")]
-async fn readable_dags() -> Result<Option<std::collections::HashSet<String>>, ServerFnError> {
-    let permissions = auth::permissions().await?;
-    if !permissions.can_read_any_dag() || !permissions.has("can_read", "DAG Runs") {
-        return Err(auth::server_error(403, "Forbidden"));
-    }
-    Ok(permissions.readable_dags())
 }
 
 /// `requires_access_backfill(method)` for an id in the path.

@@ -691,6 +691,20 @@ impl DagRunQuery {
         let tags = repeated(&params, QueryKey::Tags);
         let tags_all = params.get(QueryKey::TagsMatchMode) == Some("all");
 
+        let teams: Vec<String> = params
+            .get_all(QueryKey::Teams)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        if !teams.is_empty() {
+            clauses.push(clause(
+                "dr.dag_id in (select d.dag_id from dag d \
+                 join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+                 where bt.team_name = any(?))",
+                vec![Bind::Texts(teams)],
+            ));
+        }
+
         Ok(Self {
             page,
             order,
@@ -775,7 +789,11 @@ fn dag_run_from_row(row: &sqlx::postgres::PgRow) -> Result<DagRunResponse, sqlx:
         dag_display_name: row.try_get("dag_display_name")?,
         partition_key: row.try_get("partition_key")?,
         partition_date: isoformat_z(row.try_get("partition_date")?),
-        team_name: None,
+        team_name: if airflow_config::multi_team() {
+            row.try_get("team_name")?
+        } else {
+            None
+        },
     })
 }
 
@@ -878,9 +896,11 @@ pub async fn list_dag_runs(
                dr.last_scheduling_decision, dr.run_type, dr.state, dr.triggered_by,
                dr.triggering_user_name, dr.conf, n.content as note, dr.bundle_version,
                dr.partition_key, dr.partition_date, dr.created_dag_version_id::text as created_version_id,
-               coalesce(d.dag_display_name, d.dag_id) as dag_display_name
+               coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
+               bt.team_name as team_name
         from dag_run dr
         join dag d on d.dag_id = dr.dag_id
+        left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
         left join dag_run_note n on n.dag_run_id = dr.id
         {where_sql}
         order by {order}
@@ -919,6 +939,28 @@ pub async fn list_dag_runs(
         next_cursor,
         previous_cursor,
     })
+}
+
+/// `GET /api/v2/dags/{dag_id}/dagRuns` for the Dag page: verifies the serialized Dag exists.
+pub async fn list_dag_runs_for_dag(
+    pool: &PgPool,
+    dag_id: &str,
+    query: &str,
+    readable_dags: Option<&std::collections::HashSet<String>>,
+) -> Result<DagRunCollection, ApiError> {
+    if dag_id == "~" {
+        return list_dag_runs(pool, query, None).await;
+    }
+    let exists = airflow_dags::has_serialized_dag(dag_id)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    if !exists {
+        return Err(ApiError::Response {
+            status: 404,
+            message: format!("The Dag with ID: `{dag_id}` was not found"),
+        });
+    }
+    list_dag_runs(pool, query, readable_dags).await
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1141,6 +1183,20 @@ impl TaskInstanceQuery {
             }
         }
 
+        let teams: Vec<String> = params
+            .get_all(QueryKey::Teams)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        if !teams.is_empty() {
+            clauses.push(clause(
+                "ti.dag_id in (select d.dag_id from dag d \
+                 join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+                 where bt.team_name = any(?))",
+                vec![Bind::Texts(teams)],
+            ));
+        }
+
         Ok(Self {
             page,
             order,
@@ -1242,7 +1298,11 @@ fn task_instance_from_row(
         trigger: None,
         triggerer_job: None,
         dag_version,
-        team_name: None,
+        team_name: if airflow_config::multi_team() {
+            row.try_get("team_name")?
+        } else {
+            None
+        },
         state_reason: row.try_get("retry_reason")?,
         retry_at: isoformat_z(row.try_get("retry_at")?),
     })
@@ -1260,6 +1320,7 @@ const TI_FROM: &str = r#"
                ti.rendered_map_index,
                ti.dag_version_id::text as dag_version_id,
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
+               bt.team_name as team_name,
                (select n.content from task_instance_note n where n.ti_id = ti.id
                 order by n.updated_at desc limit 1) as note,
                (select r.rendered_fields from rtif_v2 r where r.task_instance_id = ti.id) as rendered_fields,
@@ -1269,6 +1330,7 @@ const TI_FROM: &str = r#"
         from task_instance ti
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
         join dag d on d.dag_id = ti.dag_id
+        left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
         left join dag_version v on v.id = ti.dag_version_id
         left join dag vd on vd.dag_id = v.dag_id
 "#;
@@ -1287,6 +1349,28 @@ pub async fn list_task_instances(
     let mut clauses = parsed.clauses.clone();
     if let Some((dag_id, run_id)) = scope {
         if dag_id != "~" {
+            if run_id != "~" {
+                let run = airflow_dags::dag_run(dag_id, run_id)
+                    .await
+                    .map_err(ApiError::Internal)?;
+                if run.is_none() {
+                    return Err(ApiError::Response {
+                        status: 404,
+                        message: format!(
+                            "DagRun with dag_id: `{dag_id}` and run_id: `{run_id}` was not found"
+                        ),
+                    });
+                }
+            }
+            let exists = airflow_dags::has_serialized_dag(dag_id)
+                .await
+                .map_err(|error| ApiError::Internal(error.to_string()))?;
+            if !exists {
+                return Err(ApiError::Response {
+                    status: 404,
+                    message: format!("The Dag with ID: `{dag_id}` was not found"),
+                });
+            }
             clauses.push(clause(
                 "ti.dag_id = ?",
                 vec![Bind::Text(dag_id.to_string())],
