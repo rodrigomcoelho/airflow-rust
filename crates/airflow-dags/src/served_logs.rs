@@ -39,10 +39,21 @@ fn config_int(section: &str, key: &str) -> Option<u64> {
     airflow_config::get(section, key).and_then(|value| value.trim().parse().ok())
 }
 
-/// Both integer settings parse; an invalid one is proxied, and never means "no timeout".
+/// A `conf.getint` setting: absent takes the caller's fallback, present must parse.
+fn setting_valid(value: Option<&str>) -> bool {
+    value.is_none_or(|value| value.trim().parse::<u64>().is_ok())
+}
+
+/// `conf.get` of the worker port must be a valid port for `requests` to parse the URL.
+fn port_valid(value: Option<&str>) -> bool {
+    value.is_none_or(|value| value.trim().parse::<u16>().is_ok_and(|port| port > 0))
+}
+
+/// Invalid log fetch settings are proxied, and never mean "no timeout" or a made-up DNS error.
 pub(crate) fn config_valid() -> bool {
-    config_int("api", "log_fetch_timeout_sec").is_some()
-        && config_int("webserver", "log_request_clock_grace").is_some()
+    setting_valid(airflow_config::get("api", "log_fetch_timeout_sec").as_deref())
+        && setting_valid(airflow_config::get("webserver", "log_request_clock_grace").as_deref())
+        && port_valid(airflow_config::get("logging", "worker_log_server_port").as_deref())
 }
 
 /// `urljoin(f"http://{hostname}:{port}/log/", relative)` for the paths log templates render.
@@ -276,7 +287,7 @@ async fn fetch(
             }
         })?;
     let status = response.status();
-    if !status.is_success() {
+    if status.is_client_error() || status.is_server_error() {
         return Ok((status, None));
     }
     let length = match response.headers().get(reqwest::header::CONTENT_LENGTH) {
@@ -354,6 +365,21 @@ mod tests {
             requote("/log/run_id=a b+00:00/é.log"),
             "/log/run_id=a%20b+00:00/%C3%A9.log"
         );
+    }
+
+    #[test]
+    fn absent_or_invalid_log_fetch_settings() {
+        assert!(setting_valid(None));
+        assert!(setting_valid(Some("30")));
+        assert!(setting_valid(Some(" 5 ")));
+        assert!(!setting_valid(Some("")));
+        assert!(!setting_valid(Some("abc")));
+        assert!(!setting_valid(Some("-1")));
+        assert!(port_valid(None));
+        assert!(port_valid(Some("8793")));
+        assert!(!port_valid(Some("0")));
+        assert!(!port_valid(Some("abc")));
+        assert!(!port_valid(Some("70000")));
     }
 
     #[tokio::test]
