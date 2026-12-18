@@ -21,6 +21,7 @@ airflow-db = { workspace = true }
 airflow-timetable = { workspace = true }
 airflow-dags = { workspace = true }
 base64 = { workspace = true }
+flate2 = { workspace = true }
 hmac = { workspace = true }
 sha1 = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

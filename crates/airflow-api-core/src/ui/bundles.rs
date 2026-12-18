@@ -10,8 +10,8 @@
 //! two-part authorization as `GET /importErrors` and stay `null` for a caller without the
 //! `ImportError` read.
 //!
-//! Multi-team is not a native capability (ADR-117): `team_name` is always `null`, and the team
-//! scoping of the reference collapses to the caller's own FAB grants.
+//! `team_name` comes from `dag_bundle_team` only when `core.multi_team` is on, as
+//! `dag_bundles.py:219-223,292-300` does; the readable-Dag set already carries the team scope.
 
 use std::collections::{HashMap, HashSet};
 
@@ -142,9 +142,10 @@ pub async fn bundles(
         all_import_errors,
     )
     .await?;
+    let team_names = bundle_team_names(pool, &names).await?;
     let bundles = rows
         .iter()
-        .map(|row| bundle_response(row, &counts))
+        .map(|row| bundle_response(row, &counts, &team_names))
         .collect();
     Ok(DagBundleCollection {
         dag_bundles: bundles,
@@ -174,7 +175,8 @@ pub async fn bundle(
         all_import_errors,
     )
     .await?;
-    let response = bundle_response(&row, &counts);
+    let team_names = bundle_team_names(pool, &names).await?;
+    let response = bundle_response(&row, &counts, &team_names);
     Ok(DagBundleDetail {
         name: response.name,
         active: response.active,
@@ -530,7 +532,11 @@ async fn import_error_counts(
     Ok(Some(counts))
 }
 
-fn bundle_response(row: &PgRow, counts: &Option<HashMap<String, i64>>) -> DagBundleResponse {
+fn bundle_response(
+    row: &PgRow,
+    counts: &Option<HashMap<String, i64>>,
+    team_names: &HashMap<String, String>,
+) -> DagBundleResponse {
     let name: String = row.get("name");
     DagBundleResponse {
         // shortcut: the reference signs and renders `signed_url_template` with the bundle version;
@@ -540,12 +546,38 @@ fn bundle_response(row: &PgRow, counts: &Option<HashMap<String, i64>>) -> DagBun
         import_error_count: counts
             .as_ref()
             .map(|counts| counts.get(&name).copied().unwrap_or(0)),
-        team_name: None,
+        team_name: team_names.get(&name).cloned(),
         last_refreshed: timestamp(row.get("last_refreshed")),
         active: row.get("active"),
         version: row.get("version"),
         name,
     }
+}
+
+/// `DagBundleModel.get_team_names` (`models/dagbundle.py:159-170`), only in multi-team mode.
+async fn bundle_team_names(
+    pool: &PgPool,
+    names: &[String],
+) -> Result<HashMap<String, String>, ApiError> {
+    if !airflow_config::multi_team() || names.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query(
+        "select dag_bundle_name, team_name from dag_bundle_team where dag_bundle_name = any($1)",
+    )
+    .bind(names.to_vec())
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::from)?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            (
+                row.get::<String, _>("dag_bundle_name"),
+                row.get::<String, _>("team_name"),
+            )
+        })
+        .collect())
 }
 
 /// Pydantic's UTC form: `2026-01-15T12:00:00Z`, or six fractional digits with microseconds.

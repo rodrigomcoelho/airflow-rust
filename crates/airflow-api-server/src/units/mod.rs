@@ -23,6 +23,7 @@ mod airflow_ui;
 mod airflow_version;
 pub mod permissions;
 pub(crate) mod simple_auth;
+mod system;
 mod teams;
 
 /// Build the Dioxus router at startup when `[rust_ui] mode = rust`, so a missing or malformed
@@ -186,8 +187,13 @@ async fn without_native_data(
 /// GET routes whose native answer already applies the caller's teams. Each multi-team unit
 /// appends its own lines; everything else stays on the original.
 const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/api/v2/assets/events"),
     ("GET", "/api/v2/connections"),
     ("GET", "/api/v2/connections/{connection_id}"),
+    ("GET", "/api/v2/dagBundles"),
+    ("GET", "/api/v2/dagBundles/{bundle_name}"),
+    ("GET", "/api/v2/dagBundles/{bundle_name}/files"),
+    ("GET", "/api/v2/dagStats"),
     ("GET", "/api/v2/dags"),
     ("GET", "/api/v2/dags/{dag_id}"),
     ("GET", "/api/v2/dags/{dag_id}/details"),
@@ -199,6 +205,11 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/dagSources/{dag_id}"),
     ("GET", "/api/v2/dagTags"),
     ("GET", "/api/v2/dagWarnings"),
+    ("GET", "/api/v2/importErrors"),
+    ("GET", "/api/v2/importErrors/{import_error_id}"),
+    ("GET", "/api/v2/jobs"),
+    ("GET", "/api/v2/monitor/health"),
+    ("GET", "/api/v2/plugins"),
     ("GET", "/api/v2/pools"),
     ("GET", "/api/v2/pools/{pool_name}"),
     ("GET", "/api/v2/variables"),
@@ -206,9 +217,15 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
 ];
 
 fn team_native_request(req: &Request) -> bool {
-    if !::airflow_auth::simple::enabled()
-        || !team_native_route(req.method().as_str(), req.uri().path())
-    {
+    let method = req.method().as_str();
+    let path = req.uri().path();
+    if !team_native_route(method, path) {
+        return false;
+    }
+    if method == "GET" && path == "/api/v2/monitor/health" {
+        return true;
+    }
+    if !::airflow_auth::simple::enabled() {
         return false;
     }
     crate::auth::caller(req)
@@ -265,6 +282,14 @@ pub fn router() -> Router<Original> {
     Router::new()
         .route("/ui", get(route_59).fallback(original::proxy))
         .route("/ui/teams", get(route_ui_teams).fallback(original::proxy))
+        .route(
+            "/ui/dashboard/dag_stats",
+            get(route_ui_dashboard_dag_stats).fallback(original::proxy),
+        )
+        .route(
+            "/ui/dashboard/historical_metrics_data",
+            get(route_ui_dashboard_historical_metrics).fallback(original::proxy),
+        )
         .route("/ui/{*path}", get(route_60).fallback(original::proxy))
         .route("/ui/api/{*path}", any(route_111))
         .route("/static/{*path}", get(route_61).fallback(original::proxy))
@@ -349,6 +374,14 @@ pub fn router() -> Router<Original> {
             get(route_39).patch(route_49).delete(route_41).fallback(original::proxy),
         )
         .route("/api/v2/dagBundles", get(route_26).fallback(original::proxy))
+        .route(
+            "/api/v2/dagBundles/{bundle_name}",
+            get(route_dag_bundle).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dagBundles/{bundle_name}/files",
+            get(route_dag_bundle_files).fallback(original::proxy),
+        )
         .route("/api/v2/dagSources/{dag_id}", get(route_4).fallback(original::proxy))
         .route("/api/v2/dagStats", get(route_8).fallback(original::proxy))
         .route("/api/v2/dagTags", get(route_25).fallback(original::proxy))
@@ -602,9 +635,13 @@ async fn route_8(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    let req = match require_all_dags(original.clone(), req).await {
-        Ok(req) => req,
-        Err(response) => return response,
+    let req = if simple_auth::multi_team_enabled() {
+        req
+    } else {
+        match require_all_dags(original.clone(), req).await {
+            Ok(req) => req,
+            Err(response) => return response,
+        }
     };
     dags_or_proxy(original, "GET /api/v2/dagStats", HashMap::new(), req).await
 }
@@ -853,11 +890,34 @@ async fn route_26(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    if simple_auth::multi_team_enabled() {
+        return system::dag_bundles_list(original, req).await;
+    }
     let req = match require_unfiltered(original.clone(), req, Some("All Import Errors")).await {
         Ok(req) => req,
         Err(response) => return response,
     };
-    airflow_dags::handle("GET /api/v2/dagBundles", HashMap::new(), req).await
+    system::dag_bundles_list(original, req).await
+}
+
+async fn route_dag_bundle(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    let bundle_name = path_params("/api/v2/dagBundles/{bundle_name}", req.uri().path())
+        .remove("bundle_name")
+        .unwrap_or_default();
+    system::dag_bundle(original, bundle_name, req).await
+}
+
+async fn route_dag_bundle_files(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    let bundle_name = path_params("/api/v2/dagBundles/{bundle_name}/files", req.uri().path())
+        .remove("bundle_name")
+        .unwrap_or_default();
+    system::dag_bundle_files(original, bundle_name, req).await
 }
 
 async fn route_27(State(original): State<Original>, req: Request) -> Response {
@@ -885,9 +945,13 @@ async fn route_30(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
-    let req = match require_unfiltered(original.clone(), req, Some("All Import Errors")).await {
-        Ok(req) => req,
-        Err(response) => return response,
+    let req = if simple_auth::multi_team_enabled() {
+        req
+    } else {
+        match require_unfiltered(original.clone(), req, Some("All Import Errors")).await {
+            Ok(req) => req,
+            Err(response) => return response,
+        }
     };
     airflow_ops::handle("GET /api/v2/importErrors", HashMap::new(), req).await
 }
@@ -1174,6 +1238,17 @@ async fn route_59(State(original): State<Original>, req: Request) -> Response {
 
 async fn route_ui_teams(State(original): State<Original>, req: Request) -> Response {
     teams::handle_teams(original, req).await
+}
+
+async fn route_ui_dashboard_dag_stats(State(original): State<Original>, req: Request) -> Response {
+    system::dashboard_dag_stats(original, req).await
+}
+
+async fn route_ui_dashboard_historical_metrics(
+    State(original): State<Original>,
+    req: Request,
+) -> Response {
+    system::dashboard_historical_metrics(original, req).await
 }
 
 async fn route_60(State(original): State<Original>, req: Request) -> Response {
@@ -1680,8 +1755,9 @@ async fn route_89(State(original): State<Original>, req: Request) -> Response {
     }
     let query = req.uri().query().unwrap_or_default().to_string();
     let supported = ::airflow_assets::upstream_events::asset_events_supported(&query);
-    let global_dags = crate::auth::reads_all_dags(crate::auth::caller(&req)).await;
-    if !supported || !global_dags {
+    let simple_team = simple_auth::multi_team_enabled();
+    if !supported || (!simple_team && !crate::auth::reads_all_dags(crate::auth::caller(&req)).await)
+    {
         return original::proxy(State(original), req).await;
     }
     airflow_assets::handle("GET /api/v2/assets/events", HashMap::new(), req).await
@@ -1692,7 +1768,7 @@ async fn route_90(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let global_dags = crate::auth::reads_all_dags(crate::auth::caller(&req)).await;
-    if !global_dags {
+    if !simple_auth::multi_team_enabled() && !global_dags {
         return original::proxy(State(original), req).await;
     }
     airflow_ops::handle(
@@ -2146,7 +2222,31 @@ async fn metadata_route(
     {
         return response;
     }
-    match ::airflow_dags::fetch_metadata(mode, limit, offset).await {
+    let teams = if mode == "plugins" && simple_auth::multi_team_enabled() {
+        let Some(claims) = crate::auth::caller(&req) else {
+            return original::proxy(State(original), req).await;
+        };
+        let Some(user) = ::airflow_auth::simple::User::from_claims(&claims) else {
+            return original::proxy(State(original), req).await;
+        };
+        match simple_auth::teams(&user).await {
+            Ok(teams) => teams,
+            Err(err) => {
+                return json_response(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::error::body(&err),
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let body = if mode == "plugins" {
+        ::airflow_dags::fetch_plugins_metadata(limit, offset, teams.as_deref()).await
+    } else {
+        ::airflow_dags::fetch_metadata(mode, limit, offset).await
+    };
+    match body {
         Ok(body) => json_response(axum::http::StatusCode::OK, body),
         Err(err) => json_response(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -2245,19 +2345,59 @@ mod tests {
                 "GET",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances",
             ),
-            ("GET", "/api/v2/dagStats"),
-            ("GET", "/api/v2/dagBundles"),
             ("GET", "/api/v2/dags/ui_parity_healthy/"),
             ("POST", "/api/v2/pools"),
             ("PATCH", "/api/v2/variables"),
             ("GET", "/api/v2/pools/"),
-            ("GET", "/api/v2/jobs"),
             ("GET", "/api/v2/connections/a/b"),
             ("GET", "/api/v2/connections/enqueue-test"),
             ("GET", "/api/v2/connections/%65nqueue-test"),
         ] {
             assert!(!team_native_route(method, path), "{method} {path}");
         }
+    }
+
+    #[test]
+    fn team_native_routes_match_only_the_system_reads() {
+        for (method, path) in [
+            ("GET", "/api/v2/assets/events"),
+            ("GET", "/api/v2/dagBundles"),
+            ("GET", "/api/v2/dagBundles/ui_parity"),
+            ("GET", "/api/v2/dagBundles/ui_parity/files"),
+            ("GET", "/api/v2/dagStats"),
+            ("GET", "/api/v2/importErrors"),
+            ("GET", "/api/v2/importErrors/1"),
+            ("GET", "/api/v2/jobs"),
+            ("GET", "/api/v2/monitor/health"),
+            ("GET", "/api/v2/plugins"),
+        ] {
+            assert!(team_native_route(method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            ("POST", "/api/v2/jobs"),
+            ("GET", "/api/v2/assets"),
+            ("GET", "/api/v2/providers"),
+            ("GET", "/api/v2/plugins/importErrors"),
+        ] {
+            assert!(!team_native_route(method, path), "{method} {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_team_health_stays_public_and_native() {
+        use tower::ServiceExt;
+        let original = echo_original("/").await;
+        let app = build_app(original, true, false);
+        let request = Request::builder()
+            .uri("/api/v2/monitor/health")
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.oneshot(request).await.expect("answer");
+        assert_eq!(response.status(), 200);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        assert_ne!(body.as_ref(), b"original GET /api/v2/monitor/health");
     }
 
     #[test]
@@ -2308,7 +2448,6 @@ mod tests {
             ("DELETE", "/api/v2/pools/p"),
             ("GET", "/api/v2/eventLogs"),
             ("GET", "/api/v2/plugins"),
-            ("GET", "/api/v2/monitor/health"),
             ("GET", "/ui/auth/me"),
             ("POST", "/ui/auth/token"),
             ("POST", "/auth/token"),

@@ -277,6 +277,7 @@ pub struct DeadlineQuery {
     pub limit: i64,
     pub offset: i64,
     pub order: Vec<(String, bool)>,
+    pub teams: Vec<String>,
 }
 
 impl DeadlineQuery {
@@ -337,6 +338,11 @@ impl DeadlineQuery {
             limit,
             offset,
             order,
+            teams: params
+                .get_all_raw("teams")
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
         })
     }
 }
@@ -409,11 +415,13 @@ pub async fn deadlines(
         "select dl.id::text as id, dl.deadline_time, dl.missed, dl.created_at, \
                 dr.dag_id, dr.run_id, dl.deadline_alert_id::text as alert_id, da.name as alert_name, \
                 dl.callback_id::text as callback_id, c.type as callback_type, c.state as callback_state, \
-                c.data->>'path' as callback_path \
+                c.data->>'path' as callback_path, bt.team_name as team_name \
            from deadline dl \
            join dag_run dr on dr.id = dl.dagrun_id \
            join callback c on c.id = dl.callback_id \
            left join deadline_alert da on da.id = dl.deadline_alert_id \
+           left join dag d on d.dag_id = dr.dag_id \
+           left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
           where true",
     );
     push_deadline_filters(&mut list, query, readable);
@@ -435,7 +443,11 @@ pub async fn deadlines(
             dag_run_id: row.try_get("run_id")?,
             alert_id: row.try_get("alert_id")?,
             alert_name: row.try_get("alert_name")?,
-            team_name: None,
+            team_name: if airflow_config::multi_team() {
+                row.try_get("team_name")?
+            } else {
+                None
+            },
             callback_id: row.try_get("callback_id")?,
             callback_type: row.try_get("callback_type")?,
             callback_state: row.try_get("callback_state")?,
@@ -471,6 +483,15 @@ fn push_deadline_filters(
         }
     }
     readable_filter(builder, "dr.dag_id", readable);
+    if !query.teams.is_empty() {
+        builder
+            .push(
+                " and dr.dag_id in (select d.dag_id from dag d join dag_bundle_team t \
+                   on t.dag_bundle_name = d.bundle_name where t.team_name = any(",
+            )
+            .push_bind(query.teams.clone())
+            .push("))");
+    }
 }
 
 fn isoformat(value: DateTime<Utc>) -> String {
@@ -539,6 +560,13 @@ mod tests {
             query.deadline_time_gt.unwrap().to_rfc3339(),
             "2026-01-15T12:00:00+00:00"
         );
+    }
+
+    #[test]
+    fn deadline_query_reads_the_teams_filter() {
+        let query = DeadlineQuery::parse("teams=team_a&teams=team_b").unwrap();
+        assert_eq!(query.teams, ["team_a", "team_b"]);
+        assert!(DeadlineQuery::parse("").unwrap().teams.is_empty());
     }
 
     #[test]
