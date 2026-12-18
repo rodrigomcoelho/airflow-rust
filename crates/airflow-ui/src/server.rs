@@ -106,8 +106,6 @@ fn grid_error(status: StatusCode, detail: &str) -> Response {
 async fn authorize_grid_reader(headers: &HeaderMap, dag_id: &str) -> Result<(), Response> {
     use airflow_fab::authorize::{Entity, authorize_dag};
 
-    // `requires_access_dag` maps the list wildcard `~` to no Dag (`security.py:213-215`).
-    let dag_id = (dag_id != "~").then_some(dag_id);
     let unauthorized = || grid_error(StatusCode::UNAUTHORIZED, "Not authenticated");
     let Some(token) = crate::data::auth::token_from_headers(headers) else {
         return Err(unauthorized());
@@ -126,8 +124,8 @@ async fn authorize_grid_reader(headers: &HeaderMap, dag_id: &str) -> Result<(), 
     // `requires_access_dag` for the task instances and the runs (`routes/ui/grid.py`).
     if ![Entity::TaskInstance, Entity::Run]
         .into_iter()
-        .all(|entity| authorize_dag(&permissions, "GET", dag_id, entity))
-        && !airflow_fab::authorize::missing_dag_allowed(&permissions, "GET", dag_id)
+        .all(|entity| authorize_dag(&permissions, "GET", Some(dag_id), entity))
+        && !airflow_fab::authorize::missing_dag_allowed(&permissions, "GET", Some(dag_id))
             .await
             .unwrap_or(false)
     {
