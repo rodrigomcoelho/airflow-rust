@@ -27,6 +27,12 @@ impl Error {
         self.body.clone()
     }
 
+    /// Whether this is the pydantic `detail` array from query parsing, before the scope
+    /// dependency function runs its range/resolution rules.
+    pub fn is_query_validation(&self) -> bool {
+        self.body.starts_with(r#"{"detail":["#)
+    }
+
     pub(crate) fn detail(status: u16, message: &str) -> Self {
         Error {
             status,
