@@ -320,6 +320,10 @@ pub fn router() -> Router<Original> {
         .route("/api/v2/auth/logout", get(route_53).fallback(original::proxy))
         .route("/api/v2/assets", get(route_33).fallback(original::proxy))
         .route("/api/v2/plugins", get(route_104).fallback(original::proxy))
+        .route(
+            "/api/v2/plugins/importErrors",
+            get(route_plugins_import_errors).fallback(original::proxy),
+        )
         .route("/api/v2/providers", get(route_105).fallback(original::proxy))
         .route(
             "/api/v2/backfills",
@@ -932,7 +936,7 @@ async fn route_26(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_dag_bundle(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     let bundle_name = path_params("/api/v2/dagBundles/{bundle_name}", req.uri().path())
@@ -942,7 +946,7 @@ async fn route_dag_bundle(State(original): State<Original>, req: Request) -> Res
 }
 
 async fn route_dag_bundle_files(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     let bundle_name = path_params("/api/v2/dagBundles/{bundle_name}/files", req.uri().path())
@@ -2237,8 +2241,13 @@ async fn metadata_route(
         return response;
     }
     let query = req.uri().query().unwrap_or_default().to_string();
-    let Some((limit, offset)) = metadata_params(&query) else {
-        return original::proxy(State(original), req).await;
+    let (limit, offset) = if mode == "plugins/importErrors" {
+        (None, None)
+    } else {
+        let Some((limit, offset)) = metadata_params(&query) else {
+            return original::proxy(State(original), req).await;
+        };
+        (limit, offset)
     };
     if let Some(response) = crate::auth::authorize(
         route,
@@ -2285,6 +2294,16 @@ async fn metadata_route(
 
 async fn route_104(State(original): State<Original>, req: Request) -> Response {
     metadata_route(original, req, "plugins", "GET /api/v2/plugins").await
+}
+
+async fn route_plugins_import_errors(State(original): State<Original>, req: Request) -> Response {
+    metadata_route(
+        original,
+        req,
+        "plugins/importErrors",
+        "GET /api/v2/plugins/importErrors",
+    )
+    .await
 }
 
 async fn route_105(State(original): State<Original>, req: Request) -> Response {
