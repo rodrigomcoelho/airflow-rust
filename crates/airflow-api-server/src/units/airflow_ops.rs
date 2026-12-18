@@ -256,7 +256,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             "GET",
             dag_id,
             airflow_fab::authorize::Entity::Run,
-        ) {
+        ) && !airflow_fab::authorize::missing_dag_allowed(&permissions, "GET", dag_id)
+            .await
+            .unwrap_or(false)
+        {
             return forbidden();
         }
         airflow_ops::backfill_list(&params)

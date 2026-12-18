@@ -9,6 +9,8 @@
 //! ranges and pagination; any other query key makes the front door answer with the reference
 //! api-server.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -71,6 +73,7 @@ pub(crate) const APPLIED_KEYS: &[&str] = &[
     "end_date_gt",
     "end_date_lte",
     "end_date_lt",
+    "teams",
 ];
 
 #[derive(Debug, Serialize)]
@@ -281,6 +284,20 @@ fn filter_clauses(filters: &[(String, String)], errors: &mut Vec<QueryParamError
         }
     }
 
+    let teams: Vec<String> = filters
+        .iter()
+        .filter(|(key, _)| key == "teams")
+        .map(|(_, value)| value.clone())
+        .collect();
+    if !teams.is_empty() {
+        clauses.push(clause(
+            "dr.dag_id in (select d.dag_id from dag d \
+             join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+             where bt.team_name = any(?))",
+            vec![Bind::Texts(teams)],
+        ));
+    }
+
     clauses
 }
 
@@ -391,7 +408,11 @@ fn run_from_row(row: &sqlx::postgres::PgRow) -> Result<DagRun, sqlx::Error> {
         dag_display_name: row.try_get("dag_display_name")?,
         partition_key: row.try_get("partition_key")?,
         partition_date: isoformat_z(row.try_get("partition_date")?),
-        team_name: None,
+        team_name: if airflow_config::multi_team() {
+            row.try_get("team_name")?
+        } else {
+            None
+        },
     })
 }
 
@@ -405,12 +426,27 @@ pub async fn runs(
     dag_id: &str,
     params: &DagRunListParams,
 ) -> Result<DagRunCollection, sqlx::Error> {
+    runs_scoped(pool, dag_id, params, None).await
+}
+
+pub async fn runs_scoped(
+    pool: &PgPool,
+    dag_id: &str,
+    params: &DagRunListParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<DagRunCollection, sqlx::Error> {
     let filter = dag_filter(dag_id);
     let mut clauses = params.clauses.clone();
     if let Some(dag_id) = filter {
         clauses.push(clause(
             "dr.dag_id = ?",
             vec![Bind::Text(dag_id.to_string())],
+        ));
+    }
+    if let Some(readable) = readable_dags {
+        clauses.push(clause(
+            "dr.dag_id = any(?)",
+            vec![Bind::Texts(readable.iter().cloned().collect())],
         ));
     }
     let (where_clause, binds) = render(clauses);
@@ -433,9 +469,11 @@ pub async fn runs(
                dr.last_scheduling_decision, dr.run_type, dr.state, dr.triggered_by,
                dr.triggering_user_name, dr.conf, n.content as note, dr.bundle_version,
                dr.partition_key, dr.partition_date,
-               coalesce(d.dag_display_name, d.dag_id) as dag_display_name
+               coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
+               bt.team_name as team_name
         from dag_run dr
         join dag d on d.dag_id = dr.dag_id
+        left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
         left join dag_run_note n on n.dag_run_id = dr.id
         {where_clause}
         {order}
@@ -476,9 +514,11 @@ pub async fn run(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<Option<Dag
                dr.last_scheduling_decision, dr.run_type, dr.state, dr.triggered_by,
                dr.triggering_user_name, dr.conf, n.content as note, dr.bundle_version,
                dr.partition_key, dr.partition_date,
-               coalesce(d.dag_display_name, d.dag_id) as dag_display_name
+               coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
+               bt.team_name as team_name
         from dag_run dr
         join dag d on d.dag_id = dr.dag_id
+        left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
         left join dag_run_note n on n.dag_run_id = dr.id
         where dr.dag_id = $1 and dr.run_id = $2
         "#,
@@ -495,10 +535,18 @@ pub async fn run(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<Option<Dag
 }
 
 pub async fn dag_runs(dag_id: &str, params: &DagRunListParams) -> Result<DagRunCollection, String> {
+    dag_runs_scoped(dag_id, params, None).await
+}
+
+pub async fn dag_runs_scoped(
+    dag_id: &str,
+    params: &DagRunListParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<DagRunCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    runs(pool, dag_id, params)
+    runs_scoped(pool, dag_id, params, readable_dags)
         .await
         .map_err(|err| err.to_string())
 }
@@ -809,6 +857,7 @@ mod tests {
             ("end_date_gt", "2026-12-01T00:00:00Z"),
             ("end_date_lte", "2026-12-01T00:00:00Z"),
             ("end_date_lt", "2026-12-01T00:00:00Z"),
+            ("teams", "team_a"),
         ];
         assert_eq!(samples.len(), APPLIED_KEYS.len() - 3);
         for (key, value) in samples {

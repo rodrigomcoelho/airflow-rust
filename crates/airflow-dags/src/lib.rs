@@ -45,7 +45,7 @@ pub use clear::{
     parse_bulk_clear,
 };
 pub use dag_delete::{DeleteDagError, delete_dag};
-pub use dag_details::{dag_details, details};
+pub use dag_details::{dag_details, details, has_serialized_dag};
 pub use dag_favorite::{FavoriteError, set_favorite};
 pub use dag_list::{
     DagCollection, ListError, ListParams, get_dag, list, list_dags, list_dags_scoped,
@@ -53,8 +53,8 @@ pub use dag_list::{
 };
 pub use dag_run_patch::patch_dag_run;
 pub use dag_runs::{
-    DagRunCollection, DagRunListParams, DeleteRunError, WaitLine, dag_run, dag_runs, delete_run,
-    parse_run_params, wait_line,
+    DagRunCollection, DagRunListParams, DeleteRunError, WaitLine, dag_run, dag_runs,
+    dag_runs_scoped, delete_run, parse_run_params, wait_line,
 };
 pub use dag_sources::{Accept, dag_source, negotiate};
 pub use dag_stats::{DagStatsCollection, dag_stats, parse_stats_params};
@@ -83,7 +83,7 @@ pub use task_instance_history::{task_instance_tries, task_instance_try};
 pub use task_instance_patch::{patch_task_group, patch_task_instance};
 pub use task_instances::{
     TaskInstanceCollection, TaskInstanceListParams, mapped_task_instances, parse_ti_list_params,
-    parse_ti_params, task_instances, task_instances_for,
+    parse_ti_params, task_instances, task_instances_for, task_instances_for_scoped,
 };
 pub use tasks::{TaskCollection, dag_task, dag_tasks};
 pub use xcoms::{
