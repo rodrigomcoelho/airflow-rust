@@ -115,13 +115,19 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 );
             }
         };
+        let readable = match readable_dags(crate::auth::caller(&req)).await {
+            Ok(readable) => readable,
+            Err(response) => return response,
+        };
         let pool = match airflow_assets::state_store::db().await {
             Ok(pool) => pool,
             Err(err) => {
                 return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
             }
         };
-        return match airflow_assets::upstream_events::asset_events(pool, &params, None).await {
+        return match airflow_assets::upstream_events::asset_events(pool, &params, readable.as_ref())
+            .await
+        {
             Ok(events) => json(StatusCode::OK, events.to_json()),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };

@@ -377,14 +377,21 @@ fn threshold(job_type: &str) -> f64 {
 
 /// Python's `datetime.isoformat()` on a UTC value: `+00:00`, microseconds when present.
 fn isoformat(value: Option<DateTime<Utc>>) -> Option<String> {
-    value.map(|dt| dt.to_rfc3339_opts(SecondsFormat::Micros, false))
+    value.map(|dt| {
+        let format = if dt.timestamp_subsec_micros() == 0 {
+            SecondsFormat::Secs
+        } else {
+            SecondsFormat::Micros
+        };
+        dt.to_rfc3339_opts(format, false)
+    })
 }
 
 async fn jobs(pool: &PgPool, job_type: &str) -> Result<Vec<JobRow>, sqlx::Error> {
     let rows = sqlx::query(
         r#"
         select hostname, state, latest_heartbeat, bundle_names,
-               coalesce((select array_agg(team_name) from job_team jt where jt.job_id = job.id), '{}') as team_names
+               coalesce((select array_agg(team_name order by team_name) from job_team jt where jt.job_id = job.id), '{}') as team_names
         from job
         where job_type = $1 and end_date is null
         order by latest_heartbeat desc
@@ -425,18 +432,28 @@ fn legacy_status(jobs: &[JobRow], threshold: f64) -> &'static str {
     }
 }
 
-/// `[dag_processor] dag_bundle_config_list` names, empty when unreadable (liveness fallback).
-fn configured_bundles() -> Vec<String> {
-    let Ok(raw) = std::env::var("AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST") else {
+/// `[dag_processor] dag_bundle_config_list` as `(name, team_name)`, empty when unreadable
+/// (`_get_configured_bundle_team_names`: liveness fallback).
+fn configured_bundles() -> Vec<(String, Option<String>)> {
+    let Some(raw) = airflow_config::get("dag_processor", "dag_bundle_config_list") else {
         return Vec::new();
     };
-    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&raw)
-    else {
+    let parsed = serde_json::from_str::<serde_json::Value>(&raw).or_else(|_| {
+        serde_json::from_str::<serde_json::Value>(&raw.replace("{{", "{").replace("}}", "}"))
+    });
+    let Ok(serde_json::Value::Array(items)) = parsed else {
         return Vec::new();
     };
     items
         .iter()
-        .filter_map(|item| item.get("name")?.as_str().map(str::to_owned))
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.to_string();
+            let team_name = item
+                .get("team_name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            Some((name, team_name))
+        })
         .collect()
 }
 
@@ -452,8 +469,23 @@ fn coverage(expected: &[String], covered: &[String]) -> &'static str {
     }
 }
 
+fn coverage_scopes(expected: &[Option<String>], covered: &[Option<String>]) -> &'static str {
+    let missing = expected.iter().any(|scope| !covered.contains(scope));
+    if !missing {
+        return "healthy";
+    }
+    if expected.iter().any(|scope| covered.contains(scope)) {
+        "degraded"
+    } else {
+        "down"
+    }
+}
+
 fn dag_processor_detailed(jobs: &[JobRow], threshold: f64) -> &'static str {
-    let expected = configured_bundles();
+    let expected: Vec<String> = configured_bundles()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
     if expected.is_empty() {
         return liveness(jobs, threshold);
     }
@@ -472,6 +504,28 @@ fn dag_processor_detailed(jobs: &[JobRow], threshold: f64) -> &'static str {
         }
     }
     coverage(&expected, &covered)
+}
+
+fn triggerer_detailed(jobs: &[JobRow], threshold: f64) -> &'static str {
+    if !airflow_config::multi_team() {
+        return liveness(jobs, threshold);
+    }
+    let expected: Vec<Option<String>> = configured_bundles()
+        .into_iter()
+        .map(|(_, team_name)| team_name)
+        .collect();
+    if expected.is_empty() {
+        return liveness(jobs, threshold);
+    }
+    let mut covered: Vec<Option<String>> = Vec::new();
+    for job in jobs.iter().filter(|job| job.is_alive(threshold)) {
+        if job.team_names.is_empty() {
+            covered.push(None);
+        } else {
+            covered.extend(job.team_names.iter().cloned().map(Some));
+        }
+    }
+    coverage_scopes(&expected, &covered)
 }
 
 fn scheduler_section(jobs: Result<Vec<JobRow>, sqlx::Error>) -> SchedulerHealth {
@@ -528,8 +582,7 @@ fn triggerer_section(jobs: Result<Vec<JobRow>, sqlx::Error>) -> TriggererHealth 
                 latest_triggerer_heartbeat: jobs
                     .first()
                     .and_then(|job| isoformat(job.latest_heartbeat)),
-                // multi_team is off in this stack: any live triggerer serves every trigger.
-                detailed_status: liveness(&jobs, threshold),
+                detailed_status: triggerer_detailed(&jobs, threshold),
                 instances: if live.is_empty() { None } else { Some(live) },
             }
         }
@@ -637,6 +690,11 @@ mod tests {
             isoformat(Some(dt)).as_deref(),
             Some("2026-11-19T17:18:59.861139+00:00")
         );
+        let whole: DateTime<Utc> = "2026-11-19T17:18:59Z".parse().expect("parses");
+        assert_eq!(
+            isoformat(Some(whole)).as_deref(),
+            Some("2026-11-19T17:18:59+00:00")
+        );
         assert_eq!(isoformat(None), None);
     }
 
@@ -646,5 +704,12 @@ mod tests {
         assert_eq!(coverage(&expected, &expected), "healthy");
         assert_eq!(coverage(&expected, &["a".to_string()]), "degraded");
         assert_eq!(coverage(&expected, &[]), "down");
+        let scoped = vec![Some("team_a".to_string()), None];
+        assert_eq!(coverage_scopes(&scoped, &scoped), "healthy");
+        assert_eq!(coverage_scopes(&scoped, &[None]), "degraded");
+        assert_eq!(
+            coverage_scopes(&scoped, &[Some("team_b".to_string())]),
+            "down"
+        );
     }
 }

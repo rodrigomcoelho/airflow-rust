@@ -128,6 +128,10 @@ pub fn action(method: &str) -> &'static str {
 #[derive(Debug, Default, PartialEq)]
 pub struct Permissions {
     allowed: HashSet<(String, String)>,
+    /// A parsed SimpleAuthManager role reads the Dag families at list level even when its team
+    /// scope has no Dag: `SimpleAuthManager.is_authorized_dag` checks the role, then the
+    /// readable-Dag filter narrows the rows.
+    simple_role: bool,
 }
 
 /// Builds a set from `(action, resource)` pairs without a database.
@@ -138,6 +142,7 @@ impl<'a> FromIterator<(&'a str, &'a str)> for Permissions {
                 .into_iter()
                 .map(|(action, resource)| (action.to_string(), resource.to_string()))
                 .collect(),
+            simple_role: false,
         }
     }
 }
@@ -179,7 +184,10 @@ impl Permissions {
                 }
             }
         }
-        Permissions { allowed }
+        Permissions {
+            allowed,
+            simple_role: true,
+        }
     }
 
     /// Intersects the Dag grants with `dags`: a global grant becomes one grant per Dag of the set,
@@ -243,7 +251,10 @@ impl Permissions {
                     .map_err(|err| err.to_string())?,
             ));
         }
-        Ok(Permissions { allowed })
+        Ok(Permissions {
+            allowed,
+            simple_role: false,
+        })
     }
 
     pub fn has(&self, action: &str, resource: &str) -> bool {
@@ -260,7 +271,7 @@ impl Permissions {
     /// Whether the user may use a Dag list at all: the global read or any per-Dag grant
     /// (`_is_authorized_list_dags`, `fab_auth_manager.py:134-137`).
     pub fn can_read_any_dag(&self) -> bool {
-        self.has("can_read", "DAGs") || self.has_read_on_any_dag()
+        self.has("can_read", "DAGs") || self.has_read_on_any_dag() || self.simple_role
     }
 
     /// `readable_dags`: `None` when the global read makes every Dag readable, otherwise the
@@ -347,8 +358,11 @@ pub fn authorize_dag(
         }
     }
     if method == "GET" && dag_id.is_none() {
-        // `_is_authorized_list_dags`: the global `DAGs` read or any per-DAG read.
-        return permissions.has("can_read", "DAGs") || permissions.has_read_on_any_dag();
+        // `_is_authorized_list_dags`: the global `DAGs` read or any per-DAG read; a Simple role
+        // reads the family at list level and its team scope only filters the rows.
+        return permissions.has("can_read", "DAGs")
+            || permissions.has_read_on_any_dag()
+            || permissions.simple_role;
     }
     if entity == Entity::None {
         return dag_object(permissions, method, dag_id);
@@ -504,6 +518,17 @@ mod tests {
             Some("canary"),
             Entity::Warning
         ));
+    }
+
+    #[test]
+    fn a_simple_team_role_keeps_list_level_dag_reads_without_any_dag() {
+        let mut op = Permissions::for_role("op");
+        op.restrict_to_dags(&HashSet::new());
+        assert_eq!(op.readable_dags(), Some(HashSet::new()));
+        assert!(authorize_dag(&op, "GET", None, Entity::Run));
+        assert!(authorize_dag(&op, "GET", None, Entity::None));
+        assert!(!authorize_dag(&op, "GET", Some("dag"), Entity::None));
+        assert!(!Permissions::for_role("unknown").simple_role);
     }
 
     #[test]

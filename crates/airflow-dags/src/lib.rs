@@ -66,7 +66,9 @@ pub use deadlines::create_for_run as create_run_deadlines;
 pub use extra_links::{
     extra_links, native as extra_links_native, parse_query as parse_extra_links_query,
 };
-pub use metadata::{fetch as fetch_metadata, native as metadata_native};
+pub use metadata::{
+    fetch as fetch_metadata, fetch_plugins as fetch_plugins_metadata, native as metadata_native,
+};
 pub use port::{DagBundle, bundle_collection, bundles, dag_tags, tags};
 pub use task_coordinates::resolve_scope;
 pub use task_instance_history::{task_instance_tries, task_instance_try};

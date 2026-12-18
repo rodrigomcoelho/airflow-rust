@@ -71,6 +71,7 @@ dependencies = [
  "form_urlencoded",
  "futures-core",
  "reqwest 0.13.5",
+ "serde",
  "serde_json",
  "sqlx",
  "tokio",
@@ -208,6 +209,7 @@ dependencies = [
 name = "airflow-db"
 version = "0.1.1"
 dependencies = [
+ "airflow-config",
  "chrono",
  "serde",
  "serde_json",
@@ -293,6 +295,7 @@ dependencies = [
  "airflow-timetable",
  "base64 0.23.1",
  "chrono",
+ "flate2",
  "hmac",
  "serde",
  "serde_json",
@@ -2509,6 +2512,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
  "crc32fast",
+ "libz-sys",
  "miniz_oxide",
  "zlib-rs",
 ]
@@ -3668,6 +3672,17 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
+name = "libz-sys"
+version = "1.1.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
+dependencies = [
+ "cc",
  "pkg-config",
  "vcpkg",
 ]

@@ -63,6 +63,8 @@ pub enum JobFilter {
     /// The same four bounds on `end_date`.
     EndDate(&'static str, DateTime<Utc>),
     Alive(bool),
+    /// Jobs serving at least one of these teams (`QueryJobTeamsFilter`).
+    Teams(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,6 +127,7 @@ fn parse_datetime(field: &'static str, value: &str) -> Result<DateTime<Utc>, Que
 
 pub fn parse_job_params(query: &str) -> Result<JobParams, QueryError> {
     let mut filters = Vec::new();
+    let mut teams = Vec::new();
     let params = parse(query, &ORDER, "id", |key, value| {
         match key {
             "job_state" => filters.push(JobFilter::Equal("state", value.to_string())),
@@ -133,11 +136,7 @@ pub fn parse_job_params(query: &str) -> Result<JobParams, QueryError> {
             "hostname" => filters.push(JobFilter::Equal("hostname", value.to_string())),
             "executor_class" => filters.push(JobFilter::Equal("executor_class", value.to_string())),
             "is_alive" => filters.push(JobFilter::Alive(parse_bool("is_alive", value)?)),
-            "teams" => {
-                return Err(QueryError::BadRequest(
-                    "The `teams` filter is not ported".to_string(),
-                ));
-            }
+            "teams" => teams.push(value.to_string()),
             "start_date_gte" => filters.push(JobFilter::StartDate(
                 "gte",
                 parse_datetime("start_date_gte", value)?,
@@ -175,6 +174,9 @@ pub fn parse_job_params(query: &str) -> Result<JobParams, QueryError> {
         }
         Ok(())
     })?;
+    if !teams.is_empty() {
+        filters.push(JobFilter::Teams(teams));
+    }
     Ok(JobParams {
         limit: params.limit,
         offset: params.offset,
@@ -224,6 +226,13 @@ fn where_clause(params: &JobParams, alive_thresholds: &AliveThresholds) -> (Stri
                     dag_processor = alive_thresholds.dag_processor,
                 ));
             }
+            JobFilter::Teams(teams) => {
+                binds.push(Bind::Texts(teams.clone()));
+                clauses.push(format!(
+                    "j.id in (select jt.job_id from job_team jt where jt.team_name = any(${}))",
+                    index + 1
+                ));
+            }
         }
     }
     (clauses.join(" and "), binds)
@@ -239,6 +248,7 @@ pub struct AliveThresholds {
 #[derive(Debug, Clone)]
 pub enum Bind {
     Text(String),
+    Texts(Vec<String>),
     Time(DateTime<Utc>),
     Bool(bool),
 }
@@ -264,6 +274,7 @@ fn bind<'a>(
     for value in binds {
         query = match value {
             Bind::Text(text) => query.bind(text.clone()),
+            Bind::Texts(texts) => query.bind(texts.clone()),
             Bind::Time(time) => query.bind(*time),
             Bind::Bool(flag) => query.bind(*flag),
         };
@@ -291,7 +302,9 @@ pub async fn jobs(pool: &PgPool, params: &JobParams) -> Result<JobCollection, sq
         r#"
         select j.id, j.dag_id, j.state, j.job_type, j.start_date, j.end_date,
                j.latest_heartbeat, j.executor_class, j.hostname, j.unixname, j.bundle_names,
-               coalesce(d.dag_display_name, d.dag_id) as dag_display_name
+               coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
+               coalesce((select array_agg(t.team_name order by t.team_name)
+                           from job_team t where t.job_id = j.id), '{{}}'::text[]) as team_names
         from job j
         left join dag d on d.dag_id = j.dag_id
         where {where_clause}
@@ -320,8 +333,7 @@ pub async fn jobs(pool: &PgPool, params: &JobParams) -> Result<JobCollection, sq
             executor_class: row.try_get("executor_class")?,
             hostname: row.try_get("hostname")?,
             unixname: row.try_get("unixname")?,
-            // No multi-team in this deployment: the reference answers an empty list.
-            team_names: Vec::new(),
+            team_names: row.try_get("team_names")?,
             bundle_names: row.try_get("bundle_names")?,
             dag_display_name: row.try_get("dag_display_name")?,
         });
@@ -427,6 +439,28 @@ mod tests {
         );
         assert!(matches!(params.filters[2], JobFilter::Alive(true)));
         assert!(matches!(params.filters[3], JobFilter::StartDate("gte", _)));
+    }
+
+    #[test]
+    fn teams_stay_in_one_filter() {
+        let params = parse_job_params("teams=team_a&teams=team_b").expect("valid");
+        assert_eq!(
+            params.filters,
+            vec![JobFilter::Teams(vec![
+                "team_a".to_string(),
+                "team_b".to_string()
+            ])]
+        );
+        let (clause, binds) = where_clause(
+            &params,
+            &AliveThresholds {
+                scheduler: 30.0,
+                triggerer: 30.0,
+                dag_processor: 30.0,
+            },
+        );
+        assert!(clause.contains("from job_team jt where jt.team_name = any($1)"));
+        assert_eq!(binds.len(), 1);
     }
 
     #[test]

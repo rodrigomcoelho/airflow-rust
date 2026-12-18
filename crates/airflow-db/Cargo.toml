@@ -13,6 +13,7 @@ name = "airflow_db"
 path = "src/lib.rs"
 
 [dependencies]
+airflow-config = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
 chrono = { workspace = true }

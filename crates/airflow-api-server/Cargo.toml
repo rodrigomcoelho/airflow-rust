@@ -20,6 +20,7 @@ path = "src/bin/airflow.rs"
 axum = { workspace = true }
 futures-core = { workspace = true }
 reqwest = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 chrono = { workspace = true }
 form_urlencoded = { workspace = true }
