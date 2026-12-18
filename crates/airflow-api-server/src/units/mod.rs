@@ -170,15 +170,15 @@ async fn without_native_data(
     req: Request,
     next: Next,
 ) -> Response {
+    if team_native_request(&req) {
+        return next.run(req).await;
+    }
     let path = req.uri().path();
     if rust_ui && path.starts_with("/ui/api/") {
         return airflow_ui::not_found();
     }
     let shell = path == "/ui" || path.starts_with("/ui/") && !path.starts_with("/ui/auth/");
     if shell || path.starts_with("/static/") {
-        return next.run(req).await;
-    }
-    if team_native_request(&req) {
         return next.run(req).await;
     }
     original::proxy(State(original), req).await
@@ -214,6 +214,23 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/pools/{pool_name}"),
     ("GET", "/api/v2/variables"),
     ("GET", "/api/v2/variables/{*variable_key}"),
+    ("GET", "/ui/api/calendar/{dag_id}"),
+    ("GET", "/ui/api/dag_code/{dag_id}/source"),
+    ("GET", "/ui/api/dag_code/{dag_id}/versions"),
+    ("GET", "/ui/api/dag_code/{dag_id}/versions/diff"),
+    ("GET", "/ui/api/dags"),
+    ("GET", "/ui/api/dags/folders"),
+    ("GET", "/ui/api/dags/recent_task_state_counts"),
+    ("GET", "/ui/api/dags/run_state_counts"),
+    ("GET", "/ui/api/dags/timetable_types"),
+    ("GET", "/ui/api/detail/dag/{dag_id}"),
+    ("GET", "/ui/api/detail/dag/{dag_id}/task/{task_id}"),
+    ("GET", "/ui/api/detail/dag/{dag_id}/tasks"),
+    ("GET", "/ui/api/detail/dags"),
+    ("GET", "/ui/api/detail/grid_summaries/{dag_id}"),
+    ("GET", "/ui/api/grid/runs/{dag_id}"),
+    ("GET", "/ui/api/grid/structure/{dag_id}"),
+    ("GET", "/ui/api/grid/ti_summaries/{dag_id}"),
 ];
 
 fn team_native_request(req: &Request) -> bool {
@@ -619,16 +636,24 @@ async fn require_all_dags(original: Original, req: Request) -> Result<Request, R
     require_unfiltered(original, req, None).await
 }
 
+/// Validates the credential before a readable-Dag precheck decides whether to proxy: the
+/// reference refuses missing, expired, revoked or inactive tokens with 401/403 before filtering.
+async fn global_reader(token: Option<String>, extra: Option<&str>) -> Result<bool, Response> {
+    let caller = crate::auth::claims(token).await?;
+    Ok(crate::auth::reads_everything(Some(caller), extra).await)
+}
+
 /// `require_all_dags` plus the `All ...` view a family needs for rows that belong to no Dag.
 async fn require_unfiltered(
     original: Original,
     req: Request,
     extra: Option<&str>,
 ) -> Result<Request, Response> {
-    if crate::auth::reads_everything(crate::auth::caller(&req), extra).await {
-        return Ok(req);
+    match global_reader(crate::auth::token(&req), extra).await {
+        Ok(true) => Ok(req),
+        Ok(false) => Err(original::proxy(State(original), req).await),
+        Err(response) => Err(response),
     }
-    Err(original::proxy(State(original), req).await)
 }
 
 async fn route_8(State(original): State<Original>, req: Request) -> Response {
@@ -654,11 +679,13 @@ async fn route_9(State(original): State<Original>, req: Request) -> Response {
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
         req.uri().path(),
     );
+    let global = match global_reader(crate::auth::token(&req), None).await {
+        Ok(global) => global,
+        Err(response) => return response,
+    };
     // The wildcard must apply the reference's readable-Dag filter; only a global reader gets the
     // native unfiltered page.
-    if params.get("dag_id").map(String::as_str) == Some("~")
-        && !crate::auth::reads_everything(crate::auth::caller(&req), None).await
-    {
+    if params.get("dag_id").map(String::as_str) == Some("~") && !global {
         return original::proxy(State(original), req).await;
     }
     dags_or_proxy(
@@ -738,9 +765,11 @@ async fn route_14(State(original): State<Original>, req: Request) -> Response {
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
         req.uri().path(),
     );
-    if params.get("dag_id").map(String::as_str) == Some("~")
-        && !crate::auth::reads_everything(crate::auth::caller(&req), None).await
-    {
+    let global = match global_reader(crate::auth::token(&req), None).await {
+        Ok(global) => global,
+        Err(response) => return response,
+    };
+    if params.get("dag_id").map(String::as_str) == Some("~") && !global {
         return original::proxy(State(original), req).await;
     }
     dags_or_proxy(
@@ -757,9 +786,11 @@ async fn route_15(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
-    if params.get("dag_id").map(String::as_str) == Some("~")
-        && !crate::auth::reads_everything(crate::auth::caller(&req), None).await
-    {
+    let global = match global_reader(crate::auth::token(&req), None).await {
+        Ok(global) => global,
+        Err(response) => return response,
+    };
+    if params.get("dag_id").map(String::as_str) == Some("~") && !global {
         return original::proxy(State(original), req).await;
     }
     dags_or_proxy(original, "GET /api/v2/dags/{dag_id}/dagRuns", params, req).await
@@ -1379,11 +1410,13 @@ async fn route_67(State(original): State<Original>, req: Request) -> Response {
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails",
         req.uri().path(),
     );
+    let global = match global_reader(crate::auth::token(&req), None).await {
+        Ok(global) => global,
+        Err(response) => return response,
+    };
     // `dag_id=~` asks for every Dag's HITL rows; the reference narrows them with the caller's
     // readable Dag ids (`ReadableTIFilterDep`, `hitl.py:400-470`), so a non-global reader proxies.
-    if hitl_wildcard_needs_proxy(params.get("dag_id").map(String::as_str))
-        && !crate::auth::reads_all_dags(crate::auth::caller(&req)).await
-    {
+    if hitl_wildcard_needs_proxy(params.get("dag_id").map(String::as_str)) && !global {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle(
@@ -1746,7 +1779,10 @@ async fn route_88(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_ASSETS") {
         return original::proxy(State(original), req).await;
     }
-    let global_dags = crate::auth::reads_all_dags(crate::auth::caller(&req)).await;
+    let global_dags = match global_reader(crate::auth::token(&req), None).await {
+        Ok(global) => global,
+        Err(response) => return response,
+    };
     if !global_dags {
         // A per-Dag reader sees only the created runs of the Dags it can read; that narrowing is
         // still the reference's.
@@ -1769,9 +1805,12 @@ async fn route_89(State(original): State<Original>, req: Request) -> Response {
     }
     let query = req.uri().query().unwrap_or_default().to_string();
     let supported = ::airflow_assets::upstream_events::asset_events_supported(&query);
+    let global_dags = match global_reader(crate::auth::token(&req), None).await {
+        Ok(global) => global,
+        Err(response) => return response,
+    };
     let simple_team = simple_auth::multi_team_enabled();
-    if !supported || (!simple_team && !crate::auth::reads_all_dags(crate::auth::caller(&req)).await)
-    {
+    if !supported || (!simple_team && !global_dags) {
         return original::proxy(State(original), req).await;
     }
     airflow_assets::handle("GET /api/v2/assets/events", HashMap::new(), req).await
@@ -1781,7 +1820,10 @@ async fn route_90(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
-    let global_dags = crate::auth::reads_all_dags(crate::auth::caller(&req)).await;
+    let global_dags = match global_reader(crate::auth::token(&req), None).await {
+        Ok(global) => global,
+        Err(response) => return response,
+    };
     if !simple_auth::multi_team_enabled() && !global_dags {
         return original::proxy(State(original), req).await;
     }
@@ -2388,6 +2430,47 @@ mod tests {
     }
 
     #[test]
+    fn team_dag_ui_reads_are_allowlisted_only_as_get() {
+        for (method, path) in [
+            ("GET", "/ui/api/dags"),
+            ("GET", "/ui/api/dags/folders"),
+            ("GET", "/ui/api/dags/timetable_types"),
+            ("GET", "/ui/api/dags/run_state_counts"),
+            ("GET", "/ui/api/dags/recent_task_state_counts"),
+            ("GET", "/ui/api/detail/dags"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/tasks"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/task/extract"),
+            ("GET", "/ui/api/detail/grid_summaries/ui_parity_healthy"),
+            ("GET", "/ui/api/dag_code/ui_parity_healthy/versions"),
+            ("GET", "/ui/api/dag_code/ui_parity_healthy/source"),
+            ("GET", "/ui/api/dag_code/ui_parity_healthy/versions/diff"),
+            ("GET", "/ui/api/calendar/ui_parity_healthy"),
+            ("GET", "/ui/api/grid/runs/ui_parity_healthy"),
+            ("GET", "/ui/api/grid/structure/ui_parity_healthy"),
+            ("GET", "/ui/api/grid/ti_summaries/ui_parity_healthy"),
+        ] {
+            assert!(team_native_route(method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            ("POST", "/ui/api/dags"),
+            ("PATCH", "/ui/api/dags"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/runs"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/task_instances"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/asset_events"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/run/seed"),
+            ("GET", "/ui/api/calendar/ui_parity_healthy/deadlines"),
+            ("GET", "/ui/api/task_instances"),
+            ("GET", "/ui/api/dag_runs"),
+            ("GET", "/ui/api/pools"),
+            ("GET", "/ui/api/shell"),
+            ("GET", "/ui/api/graph/structure/ui_parity_healthy"),
+        ] {
+            assert!(!team_native_route(method, path), "{method} {path}");
+        }
+    }
+
+    #[test]
     fn team_native_routes_match_only_the_system_reads() {
         for (method, path) in [
             ("GET", "/api/v2/assets/events"),
@@ -2429,7 +2512,6 @@ mod tests {
             .expect("body");
         assert_ne!(body.as_ref(), b"original GET /api/v2/monitor/health");
     }
-
     #[test]
     fn only_the_hitl_wildcard_needs_the_readable_dag_filter() {
         assert!(hitl_wildcard_needs_proxy(Some("~")));
@@ -2438,13 +2520,22 @@ mod tests {
     }
 
     async fn ask(app: Router, method: &str, path: &str) -> (u16, String) {
+        ask_authorized(app, method, path, None).await
+    }
+
+    async fn ask_authorized(
+        app: Router,
+        method: &str,
+        path: &str,
+        authorization: Option<&str>,
+    ) -> (u16, String) {
         use tower::ServiceExt;
 
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .body(axum::body::Body::empty())
-            .expect("request");
+        let mut request = Request::builder().method(method).uri(path);
+        if let Some(value) = authorization {
+            request = request.header(axum::http::header::AUTHORIZATION, value);
+        }
+        let request = request.body(axum::body::Body::empty()).expect("request");
         let response = app.oneshot(request).await.expect("answer");
         let status = response.status().as_u16();
         let body = axum::body::to_bytes(response.into_body(), 1 << 20)
@@ -2529,6 +2620,53 @@ mod tests {
             ask(app, "GET", "/ui/auth/me").await,
             (401, r#"{"detail":"Not authenticated"}"#.to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn bad_credentials_are_refused_before_readable_dag_prechecks() {
+        let original = echo_original("/").await;
+        let app = build_app(original, false, false);
+        for path in [
+            "/api/v2/assets",
+            "/api/v2/assets/events",
+            "/api/v2/backfills?dag_id=d",
+            "/api/v2/dagBundles",
+            "/api/v2/dags",
+            "/api/v2/dags/~/dagRuns",
+            "/api/v2/dags/~/dagVersions",
+            "/api/v2/dags/~/dagRuns/r/taskInstances",
+            "/api/v2/dags/~/dagRuns/r/taskInstances/t/xcomEntries",
+            "/api/v2/dags/~/dagRuns/r/hitlDetails",
+            "/api/v2/dags/d/dagRuns",
+            "/api/v2/dags/d/dagRuns?cursor=x",
+            "/api/v2/dags/d/dagRuns/r/taskInstances?cursor=x",
+            "/api/v2/dags/d/dagRuns/r/taskInstances/t/xcomEntries?exclude_internal_keys=true",
+            "/api/v2/dags/d/dagRuns/r/upstreamAssetEvents",
+            "/api/v2/dagSources/d",
+            "/api/v2/dagStats",
+            "/api/v2/dagTags",
+            "/api/v2/dagWarnings",
+            "/api/v2/eventLogs",
+            "/api/v2/eventLogs/1",
+            "/api/v2/importErrors",
+            "/api/v2/importErrors/1",
+        ] {
+            assert_eq!(
+                ask(app.clone(), "GET", path).await,
+                (401, r#"{"detail":"Not authenticated"}"#.to_string()),
+                "missing credential: {path}"
+            );
+            let (status, body) =
+                ask_authorized(app.clone(), "GET", path, Some("Bearer not.a.token")).await;
+            assert!(
+                matches!(status, 401 | 403),
+                "garbage credential on {path}: {status}"
+            );
+            assert!(
+                !body.starts_with("original "),
+                "garbage credential on {path} reached the original"
+            );
+        }
     }
 
     fn execution_stub() -> Router {

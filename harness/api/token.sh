@@ -136,20 +136,32 @@ POST /api/v2/dags/d/favorite
 GET /api/v2/dags/d/tasks
 GET /api/v2/dags/d/dagVersions
 GET /api/v2/dags/d/dagRuns
+GET /api/v2/dags/d/dagRuns?cursor=x
+GET /api/v2/dags/~/dagRuns
+GET /api/v2/dags/~/dagVersions
 POST /api/v2/dags/d/dagRuns
 POST /api/v2/dags/d/clearTaskInstances
 GET $RUN
 GET $RUN/taskInstances
+GET $RUN/taskInstances?cursor=x
+GET /api/v2/dags/~/dagRuns/r/taskInstances
+GET /api/v2/dags/~/dagRuns/r/taskInstances?cursor=x
 GET $RUN/taskInstances/t/logs/1
 GET $RUN/taskInstances/t/xcomEntries
+GET $RUN/taskInstances/t/xcomEntries?exclude_internal_keys=true
+GET /api/v2/dags/~/dagRuns/r/taskInstances/t/xcomEntries
 GET $RUN/taskInstances/t/state-store
 GET $RUN/hitlDetails
+GET /api/v2/dags/~/dagRuns/r/hitlDetails
+GET /api/v2/dags/d/dagRuns/r/upstreamAssetEvents
 GET /api/v2/dagSources/d
 GET /api/v2/dagStats
 GET /api/v2/dagTags
 GET /api/v2/dagWarnings
 GET /api/v2/eventLogs
+GET /api/v2/eventLogs/1
 GET /api/v2/importErrors
+GET /api/v2/importErrors/1
 GET /api/v2/jobs
 GET /api/v2/plugins
 GET /api/v2/pools
@@ -158,6 +170,33 @@ GET /api/v2/providers
 GET /api/v2/variables
 GET /ui/auth/me
 POST /ui/auth/token"
+
+# Route glue prechecks (readable-Dag filtering): refused credentials must be answered natively
+# before they can reach the original.
+PRECHECK_ROUTES="GET /api/v2/assets
+GET /api/v2/assets/events
+GET /api/v2/backfills?dag_id=d
+GET /api/v2/dagBundles
+GET /api/v2/dags
+GET /api/v2/dags/~/dagRuns
+GET /api/v2/dags/~/dagVersions
+GET /api/v2/dags/~/dagRuns/r/taskInstances
+GET /api/v2/dags/~/dagRuns/r/taskInstances?cursor=x
+GET /api/v2/dags/~/dagRuns/r/taskInstances/t/xcomEntries
+GET /api/v2/dags/~/dagRuns/r/hitlDetails
+GET /api/v2/dags/d/dagRuns
+GET /api/v2/dags/d/dagRuns?cursor=x
+GET /api/v2/dags/d/dagRuns/r/taskInstances?cursor=x
+GET /api/v2/dags/d/dagRuns/r/taskInstances/t/xcomEntries?exclude_internal_keys=true
+GET /api/v2/dags/d/dagRuns/r/upstreamAssetEvents
+GET /api/v2/dagSources/d
+GET /api/v2/dagStats
+GET /api/v2/dagTags
+GET /api/v2/dagWarnings
+GET /api/v2/eventLogs
+GET /api/v2/eventLogs/1
+GET /api/v2/importErrors
+GET /api/v2/importErrors/1"
 
 # call <base> <method> <path> <authorization> <cookie>: the body, the status, then the cookies set
 call() {
@@ -189,6 +228,13 @@ rest "$RUST" > "$TMP/rust"
 diff "$TMP/ref" "$TMP/rust"
 echo "tokens: $(grep -c '^###' "$TMP/ref") answers identical," \
   "$(grep -vc /api/v2/version "$TMP/fallback" || true) from the original"
+# Refused credentials must be answered natively before any readable-Dag proxy precheck.
+while read -r method path; do
+  if grep -qxF "$method $path" "$TMP/fallback"; then
+    echo "refused credential reached the original: $method $path" >&2
+    exit 1
+  fi
+done <<< "$PRECHECK_ROUTES"
 
 failed=0 checked=0
 while read -r path; do

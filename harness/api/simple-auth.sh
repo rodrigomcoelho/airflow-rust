@@ -451,6 +451,121 @@ PATHS
   done
 }
 
+# The native `/ui/api` Dag server functions in multi-team mode must answer the same statuses and
+# rows as 3.4.0 for an admin, a team_a viewer with no readable Dag and a multi-team op.
+teams_ui_reads() {
+  local user token ui ref want got fallback_start failed=0 checked=0
+  start_front AIRFLOW__RUST_UI__MODE=rust
+  fallback_start="$(wc -l < "$TMP/fallback" 2>/dev/null || echo 0)"
+  for user in root:rootpw viewer_a:vpw multi:mpw; do
+    token="$(login "$REF" "${user%%:*}" "${user##*:}")"
+    while IFS='|' read -r ui ref; do
+      want="$(curl -sS -o "$TMP/want" -w '%{http_code}' -H "Authorization: Bearer $token" "$REF$ref")"
+      got="$(curl -sS -o "$TMP/got" -w '%{http_code}' -H "Authorization: Bearer $token" "$RUST$ui")"
+      checked=$((checked + 1))
+      if ! python3 - "$want" "$TMP/want" "$got" "$TMP/got" "$ui" <<'PY'
+import json, sys
+want, rp, got, gp, ui = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+if want != got:
+    print(f"status want {want} got {got}", file=sys.stderr)
+    sys.exit(1)
+if want != "200":
+    sys.exit(0)
+def load(path):
+    text = open(path, "rb").read().decode(errors="replace")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+def norm(value):
+    if isinstance(value, list):
+        items = [norm(item) for item in value]
+        # `detail/grid_summaries` buffers the NDJSON stream's runs as one JSON array.
+        if len(items) == 1 and isinstance(items[0], tuple) and items[0][0] == "ti_summaries":
+            return items[0]
+        return items
+    if not isinstance(value, dict):
+        return value
+    if "dags" in value:
+        rows = value.get("dags") or []
+        if rows and ("state_counts" in rows[0] or "recent_task_instance_state_counts" in rows[0]):
+            return ("counts", sorted((row.get("dag_id"), row.get("state_counts") or row.get("recent_task_instance_state_counts")) for row in rows))
+        return ("dags", value.get("total_entries"), sorted((row.get("dag_id"), row.get("team_name")) for row in rows))
+    if "dag_versions" in value:
+        return ("versions", value.get("total_entries"), sorted((row.get("version_number"), row.get("bundle_version")) for row in value.get("dag_versions", [])))
+    if "tasks" in value:
+        return ("tasks", value.get("total_entries"), sorted(row.get("task_id") for row in value.get("tasks", [])))
+    if "task_instances" in value and "dag_id" in value:
+        return ("ti_summaries", value.get("run_id"), value.get("dag_id"), sorted((row.get("task_id"), row.get("state")) for row in value.get("task_instances", [])))
+    if "task_id" in value:
+        return ("task", value.get("task_id"))
+    if "dag_id" in value and "team_name" in value:
+        return ("details", value.get("dag_id"), value.get("team_name"), (value.get("latest_dag_version") or {}).get("version_number"))
+    if "content" in value and "dag_id" in value:
+        return ("source", value.get("dag_id"), value.get("language"), len(value.get("content") or ""))
+    if "folders" in value:
+        return ("folders", value.get("total_entries"), sorted((row.get("bundle_name"), row.get("folder")) for row in value.get("folders", [])))
+    if "timetable_types" in value:
+        return ("timetable", value.get("total_entries"), value.get("timetable_types"))
+    if "diff_schema_version" in value:
+        return ("diff", value.get("mode"), value.get("values_status"), value.get("base_version_number"), value.get("target_version_number"), value.get("total_changes"))
+    if "run_id" in value and "dag_versions" in value:
+        return ("grid_run", value.get("run_id"), value.get("dag_id"), value.get("state"), len(value.get("dag_versions") or []))
+    if "id" in value and "label" in value:
+        return ("node", value.get("id"), value.get("label"))
+    return value
+ref_norm, rust_norm = norm(load(rp)), norm(load(gp))
+if ref_norm != rust_norm:
+    print(f"body want {str(ref_norm)[:220]} got {str(rust_norm)[:220]}", file=sys.stderr)
+    sys.exit(1)
+PY
+      then
+        echo "${user%%:*} GET $ui differs from $ref (statuses REF=$want RUST=$got)"
+        failed=$((failed + 1))
+      fi
+    done <<'PAIRS'
+/ui/api/dags?query=|/ui/dags
+/ui/api/dags/folders|/ui/dags/folders
+/ui/api/dags/timetable_types?query=|/ui/dags/timetable_types
+/ui/api/dags/run_state_counts?query=dag_ids%3Dui_parity_healthy%26dag_ids%3Dui_parity_failed|/ui/dags/run_state_counts?dag_ids=ui_parity_healthy&dag_ids=ui_parity_failed
+/ui/api/dags/recent_task_state_counts?query=dag_run_ids%3D999999|/ui/dags/recent_task_instance_state_counts?dag_run_ids=999999
+/ui/api/detail/dags?query=|/ui/dags
+/ui/api/detail/dag/ui_parity_healthy|/api/v2/dags/ui_parity_healthy/details
+/ui/api/detail/dag/ui_parity_healthy/tasks|/api/v2/dags/ui_parity_healthy/tasks
+/ui/api/detail/dag/ui_parity_healthy/task/extract|/api/v2/dags/ui_parity_healthy/tasks/extract
+/ui/api/detail/grid_summaries/ui_parity_healthy?run_ids=seed|/ui/grid/ti_summaries/ui_parity_healthy?run_ids=seed
+/ui/api/dag_code/ui_parity_healthy/versions?query=|/api/v2/dags/ui_parity_healthy/dagVersions
+/ui/api/dag_code/ui_parity_healthy/source|/api/v2/dagSources/ui_parity_healthy
+/ui/api/dag_code/ui_parity_healthy/source?version_number=1|/api/v2/dagSources/ui_parity_healthy?version_number=1
+/ui/api/dag_code/ui_parity_healthy/versions/diff?query=base_version_number%3D1%26target_version_number%3D1|/api/v2/dags/ui_parity_healthy/dagVersions/diff?base_version_number=1&target_version_number=1
+/ui/api/grid/runs/ui_parity_healthy?query=|/ui/grid/runs/ui_parity_healthy
+/ui/api/grid/structure/ui_parity_healthy?query=|/ui/grid/structure/ui_parity_healthy
+/ui/api/grid/ti_summaries/ui_parity_healthy?run_ids=seed|/ui/grid/ti_summaries/ui_parity_healthy?run_ids=seed
+/ui/api/detail/dag/missing|/api/v2/dags/missing/details
+/ui/api/detail/dag/missing/tasks|/api/v2/dags/missing/tasks
+/ui/api/detail/dag/missing/task/extract|/api/v2/dags/missing/tasks/extract
+/ui/api/dag_code/missing/versions?query=|/api/v2/dags/missing/dagVersions
+/ui/api/dag_code/missing/source|/api/v2/dagSources/missing
+/ui/api/dag_code/missing/versions/diff?query=base_version_number%3D1%26target_version_number%3D1|/api/v2/dags/missing/dagVersions/diff?base_version_number=1&target_version_number=1
+/ui/api/calendar/missing?query=|/ui/calendar/missing
+/ui/api/grid/runs/missing?query=|/ui/grid/runs/missing
+/ui/api/grid/runs/missing?query=order_by%3Drun_after|/ui/grid/runs/missing?order_by=run_after
+/ui/api/grid/structure/missing?query=|/ui/grid/structure/missing
+/ui/api/grid/ti_summaries/missing?run_ids=seed|/ui/grid/ti_summaries/missing?run_ids=seed
+/ui/api/grid/ti_summaries/~?run_ids=seed|/ui/grid/ti_summaries/~?run_ids=seed
+/ui/api/detail/grid_summaries/missing?run_ids=seed|/ui/grid/ti_summaries/missing?run_ids=seed
+PAIRS
+  done
+  if tail -n +$((fallback_start + 1)) "$TMP/fallback" 2>/dev/null | grep -q '/ui/api'; then
+    echo "teams-ui-reads: allowlisted server functions fell back to the original" >&2
+    tail -n +$((fallback_start + 1)) "$TMP/fallback" >&2
+    failed=$((failed + 1))
+  fi
+  echo "teams-ui-reads: $((checked - failed)) of $checked server function answers as 3.4.0's"
+  start_front
+  [ "$failed" = 0 ]
+}
+
 PASSWORDS='{"root":"rootpw","viewer_a":"vpw","multi":"mpw","opal":"opw","1":"upw"}'
 echo "$PASSWORDS" > "$TMP/passwords.json"
 docker network create "$NET" >/dev/null
@@ -473,6 +588,7 @@ compare teams-reads teams_reads
   cat "$TMP/fallback" >&2
   exit 1
 }
+teams_ui_reads
 run_case all-admins AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=True "$USERS=root:admin,viewer_a:viewer,multi:op"
 compare all-admins-api anonymous
 ui_anonymous

@@ -35,6 +35,9 @@ pub async fn dag_versions(dag_id: &str, query: &str) -> Result<String, ApiError>
         airflow_dags::ListError::InvalidMany(errors) => crate::error::first_query_error(errors),
         other => ApiError::BadRequest(other.body()),
     })?;
+    if dag_id != "~" && !airflow_dags::dag_exists::serialized_dag_exists(dag_id).await? {
+        return Err(super::detail::dag_not_found(dag_id));
+    }
     airflow_dags::dag_versions(dag_id, &params)
         .await
         .map(|collection| collection.to_json())

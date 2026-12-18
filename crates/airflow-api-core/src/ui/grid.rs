@@ -430,6 +430,9 @@ pub async fn grid_runs(
     dag_id: &str,
     query: &GridQuery,
 ) -> Result<Vec<GridRun>, ApiError> {
+    if query.order.is_empty() && !airflow_dags::dag_exists::serialized_dag_exists(dag_id).await? {
+        return Err(dag_not_found(dag_id));
+    }
     let mut clauses = filters(query);
     clauses.push(clause(
         "dr.dag_id = ?",
@@ -618,6 +621,13 @@ async fn serialized_for_version(
     .map_err(internal)
 }
 
+fn dag_not_found(dag_id: &str) -> ApiError {
+    ApiError::Response {
+        status: 404,
+        message: format!("Dag with id {dag_id} was not found"),
+    }
+}
+
 /// `GET /ui/grid/structure/{dag_id}` (`routes/ui/grid.py:100-274`).
 pub async fn grid_structure(
     pool: &PgPool,
@@ -625,9 +635,7 @@ pub async fn grid_structure(
     query: &GridQuery,
 ) -> Result<Vec<GridNode>, ApiError> {
     let Some((latest_id, latest_dag)) = latest_serialized(pool, dag_id).await? else {
-        return Err(ApiError::BadRequest(format!(
-            "Dag with id {dag_id} was not found"
-        )));
+        return Err(dag_not_found(dag_id));
     };
     let order = airflow_config::get("api", "grid_view_sorting_order")
         .unwrap_or_else(|| "topological".to_string());
@@ -900,8 +908,8 @@ impl GroupAgg {
         PRIORITY
             .iter()
             .find(|state| self.child_states.contains_key(**state))
+            .filter(|state| **state != "none")
             .map(|state| (*state).to_string())
-            .or_else(|| self.child_states.keys().next().cloned())
     }
 }
 
@@ -1769,6 +1777,12 @@ mod tests {
         assert_eq!(agg.state().as_deref(), Some("failed"));
         assert_eq!(agg.retry_at, None);
         assert_eq!(agg.child_states["success"], 1);
+        let mut unstarted = GroupAgg::default();
+        unstarted.add(None, None, None, None, false, None);
+        assert_eq!(unstarted.state(), None);
+        assert_eq!(unstarted.child_states["none"], 1);
+        unstarted.add(Some("success"), None, None, None, false, None);
+        assert_eq!(unstarted.state(), None);
     }
 
     #[test]

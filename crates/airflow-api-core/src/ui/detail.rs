@@ -353,10 +353,21 @@ pub async fn task_instance_extra_links(
 
 /// `GET /api/v2/dags/{dag_id}/tasks` (`routes/public/tasks.py`).
 pub async fn dag_tasks(dag_id: &str) -> Result<String, ApiError> {
+    if !airflow_dags::dag_exists::serialized_dag_exists(dag_id).await? {
+        return Err(dag_not_found(dag_id));
+    }
     airflow_dags::dag_tasks(dag_id)
         .await
         .map(|collection| collection.to_json())
         .map_err(ApiError::Internal)
+}
+
+/// The reference's `get_latest_version_of_dag` refusal for a Dag without a serialized version.
+pub(crate) fn dag_not_found(dag_id: &str) -> ApiError {
+    ApiError::Response {
+        status: 404,
+        message: format!("The Dag with ID: `{dag_id}` was not found"),
+    }
 }
 
 /// `GET /api/v2/dags/{dag_id}/dagRuns/~/taskInstances` (`routes/public/task_instances.py`).

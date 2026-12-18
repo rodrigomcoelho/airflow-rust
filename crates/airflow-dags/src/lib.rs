@@ -5,6 +5,7 @@ pub mod calendar_planned;
 pub mod clear;
 pub mod dag_delete;
 pub mod dag_details;
+pub mod dag_exists;
 pub mod dag_favorite;
 pub mod dag_list;
 pub mod dag_run_patch;
