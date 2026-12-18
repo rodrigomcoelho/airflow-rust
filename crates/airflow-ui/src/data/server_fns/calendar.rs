@@ -71,7 +71,7 @@ pub async fn calendar_deadlines(
     {
         use crate::data::auth;
 
-        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Run]).await?;
+        auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::Run]).await?;
         airflow_api_core::ui::calendar::calendar_deadlines(
             &dag_id,
             query.as_deref().unwrap_or_default(),

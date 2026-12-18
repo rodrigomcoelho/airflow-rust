@@ -2030,7 +2030,22 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(status, err.body());
             }
         };
-        return match airflow_dags::hitl::hitl_details(dag_id, run_id, &list_params).await {
+        let readable = if airflow_config::multi_team() {
+            match caller_readable_dags(crate::auth::caller(&req)).await {
+                Ok(readable) => readable,
+                Err(response) => return response,
+            }
+        } else {
+            None
+        };
+        return match airflow_dags::hitl::hitl_details_scoped(
+            dag_id,
+            run_id,
+            &list_params,
+            readable.as_ref(),
+        )
+        .await
+        {
             Ok(details) => json(StatusCode::OK, details.to_json()),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
@@ -2199,7 +2214,23 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(status, err.body());
             }
         };
-        return match airflow_dags::xcom_entries(dag_id, run_id, task_id, &list_params).await {
+        let readable = if airflow_config::multi_team() {
+            match caller_readable_dags(crate::auth::caller(&req)).await {
+                Ok(readable) => readable,
+                Err(response) => return response,
+            }
+        } else {
+            None
+        };
+        return match airflow_dags::xcom_entries_scoped(
+            dag_id,
+            run_id,
+            task_id,
+            &list_params,
+            readable.as_ref(),
+        )
+        .await
+        {
             Ok(entries) => json(StatusCode::OK, entries.to_json()),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
