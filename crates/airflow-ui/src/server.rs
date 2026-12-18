@@ -104,7 +104,7 @@ fn grid_error(status: StatusCode, detail: &str) -> Response {
 /// Dag. The raw route does not go through `FullstackContext`,
 /// so it verifies the same cookie/Bearer token directly.
 async fn authorize_grid_reader(headers: &HeaderMap, dag_id: &str) -> Result<(), Response> {
-    use airflow_fab::authorize::{Entity, Permissions, authorize_dag};
+    use airflow_fab::authorize::{Entity, authorize_dag};
 
     let unauthorized = || grid_error(StatusCode::UNAUTHORIZED, "Not authenticated");
     let Some(token) = crate::data::auth::token_from_headers(headers) else {
@@ -118,13 +118,16 @@ async fn authorize_grid_reader(headers: &HeaderMap, dag_id: &str) -> Result<(), 
                 detail,
             )
         })?;
-    let permissions = Permissions::for_claims(&claims)
+    let permissions = crate::data::auth::permissions_of(&claims)
         .await
         .map_err(|_| grid_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))?;
     // `requires_access_dag` for the task instances and the runs (`routes/ui/grid.py`).
     if ![Entity::TaskInstance, Entity::Run]
         .into_iter()
         .all(|entity| authorize_dag(&permissions, "GET", Some(dag_id), entity))
+        && !airflow_fab::authorize::missing_dag_allowed(&permissions, "GET", Some(dag_id))
+            .await
+            .unwrap_or(false)
     {
         return Err(grid_error(StatusCode::FORBIDDEN, "Forbidden"));
     }

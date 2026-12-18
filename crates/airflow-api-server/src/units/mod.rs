@@ -170,15 +170,15 @@ async fn without_native_data(
     req: Request,
     next: Next,
 ) -> Response {
+    if team_native_request(&req) {
+        return next.run(req).await;
+    }
     let path = req.uri().path();
     if rust_ui && path.starts_with("/ui/api/") {
         return airflow_ui::not_found();
     }
     let shell = path == "/ui" || path.starts_with("/ui/") && !path.starts_with("/ui/auth/");
     if shell || path.starts_with("/static/") {
-        return next.run(req).await;
-    }
-    if team_native_request(&req) {
         return next.run(req).await;
     }
     original::proxy(State(original), req).await
@@ -214,6 +214,23 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/pools/{pool_name}"),
     ("GET", "/api/v2/variables"),
     ("GET", "/api/v2/variables/{*variable_key}"),
+    ("GET", "/ui/api/calendar/{dag_id}"),
+    ("GET", "/ui/api/dag_code/{dag_id}/source"),
+    ("GET", "/ui/api/dag_code/{dag_id}/versions"),
+    ("GET", "/ui/api/dag_code/{dag_id}/versions/diff"),
+    ("GET", "/ui/api/dags"),
+    ("GET", "/ui/api/dags/folders"),
+    ("GET", "/ui/api/dags/recent_task_state_counts"),
+    ("GET", "/ui/api/dags/run_state_counts"),
+    ("GET", "/ui/api/dags/timetable_types"),
+    ("GET", "/ui/api/detail/dag/{dag_id}"),
+    ("GET", "/ui/api/detail/dag/{dag_id}/task/{task_id}"),
+    ("GET", "/ui/api/detail/dag/{dag_id}/tasks"),
+    ("GET", "/ui/api/detail/dags"),
+    ("GET", "/ui/api/detail/grid_summaries/{dag_id}"),
+    ("GET", "/ui/api/grid/runs/{dag_id}"),
+    ("GET", "/ui/api/grid/structure/{dag_id}"),
+    ("GET", "/ui/api/grid/ti_summaries/{dag_id}"),
 ];
 
 fn team_native_request(req: &Request) -> bool {
@@ -2383,6 +2400,47 @@ mod tests {
     }
 
     #[test]
+    fn team_dag_ui_reads_are_allowlisted_only_as_get() {
+        for (method, path) in [
+            ("GET", "/ui/api/dags"),
+            ("GET", "/ui/api/dags/folders"),
+            ("GET", "/ui/api/dags/timetable_types"),
+            ("GET", "/ui/api/dags/run_state_counts"),
+            ("GET", "/ui/api/dags/recent_task_state_counts"),
+            ("GET", "/ui/api/detail/dags"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/tasks"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/task/extract"),
+            ("GET", "/ui/api/detail/grid_summaries/ui_parity_healthy"),
+            ("GET", "/ui/api/dag_code/ui_parity_healthy/versions"),
+            ("GET", "/ui/api/dag_code/ui_parity_healthy/source"),
+            ("GET", "/ui/api/dag_code/ui_parity_healthy/versions/diff"),
+            ("GET", "/ui/api/calendar/ui_parity_healthy"),
+            ("GET", "/ui/api/grid/runs/ui_parity_healthy"),
+            ("GET", "/ui/api/grid/structure/ui_parity_healthy"),
+            ("GET", "/ui/api/grid/ti_summaries/ui_parity_healthy"),
+        ] {
+            assert!(team_native_route(method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            ("POST", "/ui/api/dags"),
+            ("PATCH", "/ui/api/dags"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/runs"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/task_instances"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/asset_events"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/run/seed"),
+            ("GET", "/ui/api/calendar/ui_parity_healthy/deadlines"),
+            ("GET", "/ui/api/task_instances"),
+            ("GET", "/ui/api/dag_runs"),
+            ("GET", "/ui/api/pools"),
+            ("GET", "/ui/api/shell"),
+            ("GET", "/ui/api/graph/structure/ui_parity_healthy"),
+        ] {
+            assert!(!team_native_route(method, path), "{method} {path}");
+        }
+    }
+
+    #[test]
     fn team_native_routes_match_only_the_system_reads() {
         for (method, path) in [
             ("GET", "/api/v2/assets/events"),
@@ -2424,7 +2482,6 @@ mod tests {
             .expect("body");
         assert_ne!(body.as_ref(), b"original GET /api/v2/monitor/health");
     }
-
     #[test]
     fn only_the_hitl_wildcard_needs_the_readable_dag_filter() {
         assert!(hitl_wildcard_needs_proxy(Some("~")));

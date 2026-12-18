@@ -163,8 +163,12 @@ pub(crate) fn CodeTab(
     let error = source_query
         .error
         .as_ref()
+        .filter(|error| error.status != Some(404))
         .or(versions_query.error.as_ref())
-        .or(compare_query.error.as_ref())
+        .or(compare_query
+            .error
+            .as_ref()
+            .filter(|error| error.status != Some(404)))
         .map(|error| airflow_ui_kit::ApiError {
             status: error.status.unwrap_or(0),
             message: error.message.clone(),

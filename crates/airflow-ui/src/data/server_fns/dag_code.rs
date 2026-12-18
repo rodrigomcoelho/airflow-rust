@@ -155,7 +155,13 @@ pub async fn dag_source(
             Some(body) => serde_json::from_str(&body)
                 .map(Some)
                 .map_err(|_| crate::data::auth::server_error(500, "Internal Server Error")),
-            None => Ok(None),
+            None => Err(crate::data::auth::server_error(
+                404,
+                format!(
+                    "The source code of the Dag {dag_id}, version_number {} was not found",
+                    version_number.map_or_else(|| "None".to_string(), |value| value.to_string())
+                ),
+            )),
         }
     }
     #[cfg(not(feature = "server"))]
