@@ -137,6 +137,24 @@ pub struct PoolListParams {
     pub pool_name_prefix_pattern: Option<String>,
 }
 
+/// Python `repr()` of a list of strings, used in `SortParam`'s 400 body.
+fn python_list(values: &[String]) -> String {
+    let items: Vec<String> = values
+        .iter()
+        .map(|value| format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'")))
+        .collect();
+    format!("[{}]", items.join(", "))
+}
+
+fn too_many_order_by(order_by: &[String]) -> Option<String> {
+    (order_by.len() > 10).then(|| {
+        format!(
+            "Ordering with more than 10 parameters is not allowed. Provided: {}",
+            python_list(order_by)
+        )
+    })
+}
+
 /// Why a pool list query is rejected, shaped like the FastAPI answer (`ApiError` mirrors it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PoolListError {
@@ -191,15 +209,9 @@ impl PoolListError {
     }
 }
 
-/// The attributes the pool list accepts in `order_by`. The computed slot counters are not columns;
-/// upstream's allow-list is the `Pool` model's sortable attributes, and the UI only sends `name`.
-const POOL_ORDER_FIELDS: [&str; 5] = [
-    "name",
-    "slots",
-    "description",
-    "include_deferred",
-    "team_name",
-];
+/// The attributes the pool list accepts in `order_by` (`routes/public/pools.py:104-108`); `name`
+/// is the `to_replace` alias of the `pool` column.
+const POOL_ORDER_FIELDS: [&str; 3] = ["id", "pool", "name"];
 
 impl PoolListParams {
     /// Parses the raw query string the way FastAPI binds it.
@@ -220,13 +232,7 @@ impl PoolListParams {
                 "offset" => {
                     params.offset = parse_non_negative("offset", &value)?;
                 }
-                "order_by" => {
-                    let (name, _) = split_order(&value);
-                    if !POOL_ORDER_FIELDS.contains(&name) {
-                        return Err(PoolListError::Disallowed(name.to_string()));
-                    }
-                    params.order_by.push(value);
-                }
+                "order_by" => params.order_by.push(value),
                 "pool_name_pattern" => params.pool_name_pattern = Some(value),
                 "pool_name_prefix_pattern" => params.pool_name_prefix_pattern = Some(value),
                 other => {
@@ -234,6 +240,15 @@ impl PoolListParams {
                         "the native BFF does not apply the query parameter '{other}'"
                     )));
                 }
+            }
+        }
+        if let Some(message) = too_many_order_by(&params.order_by) {
+            return Err(PoolListError::BadRequest(message));
+        }
+        for value in &params.order_by {
+            let (name, _) = split_order(value);
+            if !POOL_ORDER_FIELDS.contains(&name) {
+                return Err(PoolListError::Disallowed(name.to_string()));
             }
         }
         if params.pool_name_pattern.is_some() && params.pool_name_prefix_pattern.is_some() {
@@ -393,13 +408,7 @@ impl VariableListParams {
                 "offset" => {
                     params.offset = parse_variable_non_negative("offset", &value)?;
                 }
-                "order_by" => {
-                    let (name, _) = split_order(&value);
-                    if !VARIABLE_ORDER_FIELDS.contains(&name) {
-                        return Err(VariableListError::Disallowed(name.to_string()));
-                    }
-                    params.order_by.push(value);
-                }
+                "order_by" => params.order_by.push(value),
                 "variable_key_pattern" => params.variable_key_pattern = Some(value),
                 "variable_key_prefix_pattern" => params.variable_key_prefix_pattern = Some(value),
                 other => {
@@ -407,6 +416,15 @@ impl VariableListParams {
                         "the native BFF does not apply the query parameter '{other}'"
                     )));
                 }
+            }
+        }
+        if let Some(message) = too_many_order_by(&params.order_by) {
+            return Err(VariableListError::BadRequest(message));
+        }
+        for value in &params.order_by {
+            let (name, _) = split_order(value);
+            if !VARIABLE_ORDER_FIELDS.contains(&name) {
+                return Err(VariableListError::Disallowed(name.to_string()));
             }
         }
         if params.variable_key_pattern.is_some() && params.variable_key_prefix_pattern.is_some() {
@@ -433,10 +451,18 @@ fn parse_variable_non_negative(field: &str, input: &str) -> Result<i64, Variable
 
 /// `GET /api/v2/variables` with the page's filter, sort and pagination parameters.
 pub async fn variables_page(params: &VariableListParams) -> Result<VariableCollection, String> {
+    variables_page_scoped(params, None).await
+}
+
+/// [`variables_page`] with the team scope of a multi-team caller; `None` sees every team.
+pub async fn variables_page_scoped(
+    params: &VariableListParams,
+    teams: Option<&[String]>,
+) -> Result<VariableCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    variable_collection_page(pool, params)
+    variable_collection_page(pool, params, teams)
         .await
         .map_err(database_error)
 }
@@ -487,13 +513,7 @@ impl ConnectionListParams {
                 "offset" => {
                     params.offset = parse_non_negative("offset", &value)?;
                 }
-                "order_by" => {
-                    let (name, _) = split_order(&value);
-                    if !CONNECTION_ORDER_FIELDS.contains(&name) {
-                        return Err(PoolListError::Disallowed(name.to_string()));
-                    }
-                    params.order_by.push(value);
-                }
+                "order_by" => params.order_by.push(value),
                 "connection_id_pattern" => params.connection_id_pattern = Some(value),
                 "connection_id_prefix_pattern" => params.connection_id_prefix_pattern = Some(value),
                 other => {
@@ -503,16 +523,35 @@ impl ConnectionListParams {
                 }
             }
         }
+        if let Some(message) = too_many_order_by(&params.order_by) {
+            return Err(PoolListError::BadRequest(message));
+        }
+        for value in &params.order_by {
+            let (name, _) = split_order(value);
+            if !CONNECTION_ORDER_FIELDS.contains(&name) {
+                return Err(PoolListError::Disallowed(name.to_string()));
+            }
+        }
         Ok(params)
     }
 }
 
 /// `GET /api/v2/pools` with the page's filter, sort and pagination parameters.
 pub async fn pools_page(params: &PoolListParams) -> Result<PoolCollection, String> {
+    pools_page_scoped(params, None).await
+}
+
+/// [`pools_page`] with the team scope of a multi-team caller; `None` sees every team.
+pub async fn pools_page_scoped(
+    params: &PoolListParams,
+    teams: Option<&[String]>,
+) -> Result<PoolCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    pool_collection(pool, params).await.map_err(database_error)
+    pool_collection(pool, params, teams)
+        .await
+        .map_err(database_error)
 }
 
 pub async fn pools() -> Result<PoolCollection, String> {
@@ -1069,10 +1108,18 @@ pub async fn connections() -> Result<ConnectionCollection, String> {
 pub async fn connections_page(
     params: &ConnectionListParams,
 ) -> Result<ConnectionCollection, String> {
+    connections_page_scoped(params, None).await
+}
+
+/// [`connections_page`] with the team scope of a multi-team caller; `None` sees every team.
+pub async fn connections_page_scoped(
+    params: &ConnectionListParams,
+    teams: Option<&[String]>,
+) -> Result<ConnectionCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    connection_collection(pool, params).await
+    connection_collection(pool, params, teams).await
 }
 
 /// Occupied slots: running + queued, plus deferred when the pool opts in
@@ -1134,16 +1181,20 @@ fn pool_response(row: &PgRow) -> Result<PoolResponse, sqlx::Error> {
 async fn pool_collection(
     pool: &PgPool,
     params: &PoolListParams,
+    teams: Option<&[String]>,
 ) -> Result<PoolCollection, sqlx::Error> {
     let name_pattern = params.pool_name_pattern.as_deref();
     let prefix_pattern = params.pool_name_prefix_pattern.as_deref();
+    let teams = teams.map(<[String]>::to_vec);
     let total_entries: i64 = sqlx::query_scalar(
         "select count(*) from slot_pool p
           where ($1::text is null or p.pool ilike '%' || $1 || '%')
-            and ($2::text is null or p.pool ilike $2 || '%')",
+            and ($2::text is null or p.pool ilike $2 || '%')
+            and ($3::text[] is null or p.team_name is null or p.team_name = '' or p.team_name = any($3))",
     )
     .bind(name_pattern)
     .bind(prefix_pattern)
+    .bind(&teams)
     .fetch_one(pool)
     .await?;
 
@@ -1156,10 +1207,12 @@ async fn pool_collection(
         "{POOL_SELECT}
           where ($1::text is null or p.pool ilike '%' || $1 || '%')
             and ($2::text is null or p.pool ilike $2 || '%')
-          order by {order} limit $3 offset $4"
+            and ($3::text[] is null or p.team_name is null or p.team_name = '' or p.team_name = any($3))
+          order by {order} limit $4 offset $5"
     )))
     .bind(name_pattern)
     .bind(prefix_pattern)
+    .bind(&teams)
     .bind(limit)
     .bind(params.offset)
     .fetch_all(pool)
@@ -1178,10 +1231,7 @@ async fn pool_collection(
 /// offset pages stay stable.
 fn pool_order(params: &PoolListParams) -> String {
     let column = |name: &str| match name {
-        "slots" => "p.slots",
-        "description" => "p.description",
-        "include_deferred" => "p.include_deferred",
-        "team_name" => "p.team_name",
+        "id" => "p.id",
         _ => "p.pool",
     };
     let mut terms: Vec<String> = params
@@ -1197,9 +1247,19 @@ fn pool_order(params: &PoolListParams) -> String {
         })
         .collect();
     if terms.is_empty() {
-        terms.push("p.pool asc".to_string());
+        return "p.id asc".to_string();
     }
-    terms.push("p.id asc".to_string());
+    let pk_desc = params
+        .order_by
+        .first()
+        .is_some_and(|value| value.starts_with('-'));
+    if !params
+        .order_by
+        .iter()
+        .any(|value| split_order(value).0 == "id")
+    {
+        terms.push(format!("p.id {}", if pk_desc { "desc" } else { "asc" }));
+    }
     terms.join(", ")
 }
 
@@ -1241,16 +1301,20 @@ async fn variable_collection(pool: &PgPool) -> Result<VariableCollection, sqlx::
 async fn variable_collection_page(
     pool: &PgPool,
     params: &VariableListParams,
+    teams: Option<&[String]>,
 ) -> Result<VariableCollection, sqlx::Error> {
     let key_pattern = params.variable_key_pattern.as_deref();
     let prefix_pattern = params.variable_key_prefix_pattern.as_deref();
+    let teams = teams.map(<[String]>::to_vec);
     let total_entries: i64 = sqlx::query_scalar(
         "select count(*) from variable
           where ($1::text is null or key ilike '%' || $1 || '%')
-            and ($2::text is null or key ilike $2 || '%')",
+            and ($2::text is null or key ilike $2 || '%')
+            and ($3::text[] is null or team_name is null or team_name = '' or team_name = any($3))",
     )
     .bind(key_pattern)
     .bind(prefix_pattern)
+    .bind(&teams)
     .fetch_one(pool)
     .await?;
 
@@ -1263,10 +1327,12 @@ async fn variable_collection_page(
         "{VARIABLE_SELECT}
           where ($1::text is null or key ilike '%' || $1 || '%')
             and ($2::text is null or key ilike $2 || '%')
-          order by {order} limit $3 offset $4"
+            and ($3::text[] is null or team_name is null or team_name = '' or team_name = any($3))
+          order by {order} limit $4 offset $5"
     )))
     .bind(key_pattern)
     .bind(prefix_pattern)
+    .bind(&teams)
     .bind(limit)
     .bind(params.offset)
     .fetch_all(pool)
@@ -1304,12 +1370,16 @@ fn variable_order(params: &VariableListParams) -> String {
             )
         })
         .collect();
+    let pk_desc = params
+        .order_by
+        .first()
+        .is_some_and(|value| value.starts_with('-'));
     if !params
         .order_by
         .iter()
         .any(|value| split_order(value).0 == "id")
     {
-        terms.push("id asc".to_string());
+        terms.push(format!("id {}", if pk_desc { "desc" } else { "asc" }));
     }
     terms.join(", ")
 }
@@ -1323,19 +1393,23 @@ const CONNECTION_SELECT: &str = r#"
 async fn connection_collection(
     pool: &PgPool,
     params: &ConnectionListParams,
+    teams: Option<&[String]>,
 ) -> Result<ConnectionCollection, String> {
     // shortcut: the upstream prefix/pattern params also treat `|` as OR and `~` as match-all
     // (`parameters/search.py:84-200`); the UI sends one plain term, so literal ILIKE is enough
     // until a shared list-filter helper owns the full grammar.
     let name_pattern = params.connection_id_pattern.as_deref();
     let prefix_pattern = params.connection_id_prefix_pattern.as_deref();
+    let teams = teams.map(<[String]>::to_vec);
     let total_entries: i64 = sqlx::query_scalar(
         "select count(*) from connection
           where ($1::text is null or conn_id ilike '%' || $1 || '%')
-            and ($2::text is null or conn_id ilike $2 || '%')",
+            and ($2::text is null or conn_id ilike $2 || '%')
+            and ($3::text[] is null or team_name is null or team_name = '' or team_name = any($3))",
     )
     .bind(name_pattern)
     .bind(prefix_pattern)
+    .bind(&teams)
     .fetch_one(pool)
     .await
     .map_err(database_error)?;
@@ -1349,10 +1423,12 @@ async fn connection_collection(
         "{CONNECTION_SELECT}
           where ($1::text is null or conn_id ilike '%' || $1 || '%')
             and ($2::text is null or conn_id ilike $2 || '%')
-          order by {order} limit $3 offset $4"
+            and ($3::text[] is null or team_name is null or team_name = '' or team_name = any($3))
+          order by {order} limit $4 offset $5"
     )))
     .bind(name_pattern)
     .bind(prefix_pattern)
+    .bind(&teams)
     .bind(limit)
     .bind(params.offset)
     .fetch_all(pool)
@@ -1394,8 +1470,16 @@ fn connection_order(params: &ConnectionListParams) -> String {
             )
         })
         .collect();
-    if !terms.iter().any(|term| term.starts_with("id ")) {
-        terms.push("id asc".to_string());
+    let pk_desc = params
+        .order_by
+        .first()
+        .is_some_and(|value| value.starts_with('-'));
+    if !params
+        .order_by
+        .iter()
+        .any(|value| split_order(value).0 == "id")
+    {
+        terms.push(format!("id {}", if pk_desc { "desc" } else { "asc" }));
     }
     terms.join(", ")
 }
@@ -1937,12 +2021,24 @@ mod tests {
     }
 
     #[test]
+    fn connection_list_query_rejects_more_than_ten_order_terms() {
+        let many = (0..10)
+            .map(|_| "order_by=conn_id")
+            .chain(["order_by=nope"])
+            .collect::<Vec<_>>()
+            .join("&");
+        assert!(
+            matches!(ConnectionListParams::parse(&many), Err(PoolListError::BadRequest(message)) if message.starts_with("Ordering with more than 10 parameters"))
+        );
+    }
+
+    #[test]
     fn connection_order_maps_the_ui_names_and_appends_the_primary_key() {
         let mut params = ConnectionListParams::default();
         assert_eq!(connection_order(&params), "id asc");
 
         params.order_by = vec!["-connection_id".to_string(), "port".to_string()];
-        assert_eq!(connection_order(&params), "conn_id desc, port asc, id asc");
+        assert_eq!(connection_order(&params), "conn_id desc, port asc, id desc");
 
         params.order_by = vec!["conn_id".to_string(), "-conn_type".to_string()];
         assert_eq!(
@@ -1975,21 +2071,26 @@ mod tests {
             ),
             Err(PoolListError::BadRequest(message)) if message.contains("Cannot specify both")
         ));
+        let many = (0..10)
+            .map(|_| "order_by=name")
+            .chain(["order_by=nope"])
+            .collect::<Vec<_>>()
+            .join("&");
+        assert!(
+            matches!(PoolListParams::parse(&many), Err(PoolListError::BadRequest(message)) if message.starts_with("Ordering with more than 10 parameters"))
+        );
     }
 
     #[test]
-    fn pool_order_defaults_to_name_and_keeps_the_primary_key_stable() {
-        assert_eq!(
-            pool_order(&PoolListParams::default()),
-            "p.pool asc, p.id asc"
-        );
+    fn pool_order_defaults_to_the_primary_key_and_follows_the_first_direction() {
+        assert_eq!(pool_order(&PoolListParams::default()), "p.id asc");
         let descending = PoolListParams {
-            order_by: vec!["-slots".to_string(), "name".to_string()],
+            order_by: vec!["-pool".to_string(), "name".to_string()],
             ..PoolListParams::default()
         };
         assert_eq!(
             pool_order(&descending),
-            "p.slots desc, p.pool asc, p.id asc"
+            "p.pool desc, p.pool asc, p.id desc"
         );
     }
 
@@ -2048,6 +2149,14 @@ mod tests {
             ),
             Err(VariableListError::BadRequest(message)) if message.contains("Cannot specify both")
         ));
+        let many = (0..10)
+            .map(|_| "order_by=key")
+            .chain(["order_by=nope"])
+            .collect::<Vec<_>>()
+            .join("&");
+        assert!(
+            matches!(VariableListParams::parse(&many), Err(VariableListError::BadRequest(message)) if message.starts_with("Ordering with more than 10 parameters"))
+        );
     }
 
     #[test]
@@ -2058,5 +2167,10 @@ mod tests {
             ..VariableListParams::default()
         };
         assert_eq!(variable_order(&ordered), "key asc, val desc, id asc");
+        let descending = VariableListParams {
+            order_by: vec!["-key".to_string()],
+            ..VariableListParams::default()
+        };
+        assert_eq!(variable_order(&descending), "key desc, id desc");
     }
 }

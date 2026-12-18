@@ -14,6 +14,7 @@ pub mod config;
 pub mod dags;
 pub mod error;
 pub mod jobs;
+pub mod teams;
 pub mod ui;
 
 pub use error::ApiError;

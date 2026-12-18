@@ -23,6 +23,7 @@ mod airflow_ui;
 mod airflow_version;
 pub mod permissions;
 pub(crate) mod simple_auth;
+mod teams;
 
 /// Build the Dioxus router at startup when `[rust_ui] mode = rust`, so a missing or malformed
 /// `DIOXUS_PUBLIC_PATH` fails before the listener opens instead of on the first page request.
@@ -160,6 +161,8 @@ async fn without_native_data(
 /// GET routes whose native answer already applies the caller's teams. Each multi-team unit
 /// appends its own lines; everything else stays on the original.
 const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/api/v2/connections"),
+    ("GET", "/api/v2/connections/{connection_id}"),
     ("GET", "/api/v2/dags"),
     ("GET", "/api/v2/dags/{dag_id}"),
     ("GET", "/api/v2/dags/{dag_id}/details"),
@@ -171,6 +174,10 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/dagSources/{dag_id}"),
     ("GET", "/api/v2/dagTags"),
     ("GET", "/api/v2/dagWarnings"),
+    ("GET", "/api/v2/pools"),
+    ("GET", "/api/v2/pools/{pool_name}"),
+    ("GET", "/api/v2/variables"),
+    ("GET", "/api/v2/variables/{*variable_key}"),
 ];
 
 fn team_native_request(req: &Request) -> bool {
@@ -186,6 +193,15 @@ fn team_native_request(req: &Request) -> bool {
 }
 
 fn team_native_route(method: &str, path: &str) -> bool {
+    // The token polling literal is declared before `/{connection_id}` upstream and FastAPI routes
+    // the percent-decoded path.
+    let decoded = decode(path);
+    if method == "GET"
+        && (decoded == "/api/v2/connections/enqueue-test"
+            || decoded.starts_with("/api/v2/connections/enqueue-test/"))
+    {
+        return false;
+    }
     TEAM_NATIVE_ROUTES
         .iter()
         .any(|(expected, pattern)| *expected == method && path_matches(pattern, path))
@@ -223,6 +239,7 @@ fn match_path(pattern: &[&str], path: &[&str]) -> bool {
 pub fn router() -> Router<Original> {
     Router::new()
         .route("/ui", get(route_59).fallback(original::proxy))
+        .route("/ui/teams", get(route_ui_teams).fallback(original::proxy))
         .route("/ui/{*path}", get(route_60).fallback(original::proxy))
         .route("/ui/api/{*path}", any(route_111))
         .route("/static/{*path}", get(route_61).fallback(original::proxy))
@@ -1128,6 +1145,10 @@ async fn route_58(State(original): State<Original>, req: Request) -> Response {
 
 async fn route_59(State(original): State<Original>, req: Request) -> Response {
     airflow_ui::ui_or_proxy(original, req).await
+}
+
+async fn route_ui_teams(State(original): State<Original>, req: Request) -> Response {
+    teams::handle_teams(original, req).await
 }
 
 async fn route_60(State(original): State<Original>, req: Request) -> Response {
@@ -2169,8 +2190,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn team_dag_reads_are_allowlisted_only_as_get() {
+    fn team_native_routes_match_only_the_ported_reads() {
         for (method, path) in [
+            ("GET", "/api/v2/connections"),
+            ("GET", "/api/v2/connections/some-id"),
+            ("GET", "/api/v2/pools"),
+            ("GET", "/api/v2/pools/ui_parity_pool"),
+            ("GET", "/api/v2/variables"),
+            ("GET", "/api/v2/variables/a%2Fb"),
             ("GET", "/api/v2/dags"),
             ("GET", "/api/v2/dags/ui_parity_healthy"),
             ("GET", "/api/v2/dags/ui_parity_healthy/details"),
@@ -2198,6 +2225,13 @@ mod tests {
             ("GET", "/api/v2/dagStats"),
             ("GET", "/api/v2/dagBundles"),
             ("GET", "/api/v2/dags/ui_parity_healthy/"),
+            ("POST", "/api/v2/pools"),
+            ("PATCH", "/api/v2/variables"),
+            ("GET", "/api/v2/pools/"),
+            ("GET", "/api/v2/jobs"),
+            ("GET", "/api/v2/connections/a/b"),
+            ("GET", "/api/v2/connections/enqueue-test"),
+            ("GET", "/api/v2/connections/%65nqueue-test"),
         ] {
             assert!(!team_native_route(method, path), "{method} {path}");
         }
