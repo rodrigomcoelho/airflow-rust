@@ -191,13 +191,6 @@ pub fn user_id(req: &Request) -> Option<String> {
     caller(req)?.sub
 }
 
-/// Whether the caller can read every Dag: with the global `DAGs` read the reference's `readable_*`
-/// filters are empty, so a native list answer is byte-identical. A caller with only per-Dag grants
-/// must be proxied, because those routes filter (or per-Dag authorize) rows the port cannot.
-pub async fn reads_all_dags(caller: Option<Claims>) -> bool {
-    reads_everything(caller, None).await
-}
-
 /// Whether the caller's answer is the reference's unfiltered one: the global `DAGs` read empties the
 /// `readable_*` filters, and `extra` names the view some of those filters additionally require for
 /// rows that belong to no Dag (`All Import Errors`, `All Audit Logs`).
@@ -267,13 +260,13 @@ mod tests {
 
     #[tokio::test]
     async fn unreadable_dag_scope_fails_closed() {
-        assert!(!reads_all_dags(None).await);
+        assert!(!reads_everything(None, None).await);
         assert!(!reads_everything(None, Some("All Audit Logs")).await);
         let caller: Claims = serde_json::from_value(serde_json::json!({
             "sub": "not-a-user-id", "exp": 0, "iat": 0
         }))
         .expect("claims");
-        assert!(!reads_all_dags(Some(caller.clone())).await);
+        assert!(!reads_everything(Some(caller.clone()), None).await);
         assert!(!reads_everything(Some(caller), Some("All Import Errors")).await);
     }
 }
