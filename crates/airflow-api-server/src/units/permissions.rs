@@ -24,7 +24,7 @@ pub enum Need {
 }
 
 pub fn need(route: &str) -> Need {
-    let path = route.split_once(' ').map_or(route, |(_, path)| path);
+    let (method, path) = route.split_once(' ').unwrap_or(("GET", route));
     if matches!(path, "/api/v2/version" | "/api/v2/monitor/health") {
         return Need::Public;
     }
@@ -99,6 +99,16 @@ pub fn need(route: &str) -> Need {
             entity: Entity::None,
             dag: false,
             method: None,
+        };
+    }
+    if path.starts_with("/api/v2/dags/")
+        && (path.ends_with("/assets/queuedEvents")
+            || path.ends_with("/assets/{asset_id}/queuedEvents"))
+    {
+        return Need::Dag {
+            entity: Entity::None,
+            dag: true,
+            method: (method == "DELETE").then_some("PUT"),
         };
     }
     if path.starts_with("/api/v2/dags/") {
@@ -232,6 +242,24 @@ mod tests {
             Need::Dag {
                 entity: Entity::None,
                 dag: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            need("GET /api/v2/dags/{dag_id}/assets/queuedEvents"),
+            Need::Dag {
+                entity: Entity::None,
+                dag: true,
+                method: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            need("DELETE /api/v2/dags/{dag_id}/assets/{asset_id}/queuedEvents"),
+            Need::Dag {
+                entity: Entity::None,
+                dag: true,
+                method: Some("PUT"),
                 ..
             }
         ));
