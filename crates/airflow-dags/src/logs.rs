@@ -6,12 +6,12 @@
 //! parsing, sort key, dedupe and the source group).
 //!
 //! Only the shapes this hybrid can serve identically are native, and the route glue asks
-//! [`supported`] first. The local files (rotated or split ones interleaved) and the worker's log
-//! server ([`crate::served_logs`]) are read like `FileTaskHandler._read`; the filename comes from
-//! any template [`crate::log_template`] renders, with a dynamic region's loop position. Proxied
-//! (ADR-073): a continuation token, remote logging or a custom logging config, a running try whose
-//! executor serves its own logs, and a trigger's log on the triggerer. The native UI calls [`read`]
-//! without that check.
+//! [`supported`] first. The local files (rotated or split ones interleaved) and the worker's or
+//! triggerer's log server ([`crate::served_logs`]) are read like `FileTaskHandler._read`; the
+//! filename comes from any template [`crate::log_template`] renders, with a dynamic region's loop
+//! position. Proxied (ADR-073): a continuation token, remote logging or a custom logging config,
+//! and a running try whose executor serves its own logs. The native UI calls [`read`] without
+//! that check.
 
 use std::path::{Path, PathBuf};
 
@@ -38,13 +38,20 @@ struct RunInfo {
     state: Option<String>,
     hostname: Option<String>,
     executor: Option<String>,
-    /// The triggerer job of the try's trigger (`TaskInstance.triggerer_job`).
-    triggerer_id: Option<i64>,
+    /// The triggerer job of the try's trigger (`TaskInstance.triggerer_job`), when the job row
+    /// exists.
+    triggerer_job: Option<TriggererJob>,
     region_id: Uuid,
     region_index: i32,
     updated_at: Option<DateTime<Utc>>,
     /// `ti.dag_version_id or run.created_dag_version_id`, the Dag that classifies regions.
     version: Option<Uuid>,
+}
+
+#[derive(Debug)]
+struct TriggererJob {
+    id: i64,
+    hostname: Option<String>,
 }
 
 async fn load(
@@ -61,11 +68,14 @@ async fn load(
         select dr.log_template_id, dr.logical_date, dr.run_after,
                dr.data_interval_start, dr.data_interval_end, ti.id::text as ti_id,
                ti.state, ti.hostname, ti.executor,
-               (select t.triggerer_id::bigint from trigger t where t.id = ti.trigger_id) as triggerer_id, ti.region_id::text as region_id, ti.region_index, ti.try_number,
+               tj.id::bigint as triggerer_id, tj.hostname as triggerer_hostname,
+               ti.region_id::text as region_id, ti.region_index, ti.try_number,
                ti.updated_at,
                coalesce(ti.dag_version_id, dr.created_dag_version_id)::text as version
           from task_instance ti
           join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+          left join trigger t on t.id = ti.trigger_id
+          left join job tj on tj.id = t.triggerer_id
          where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3
            and ti.try_number = $4 and ti.region_index = $5
            and ($6::uuid is null or ti.region_id = $6::uuid)
@@ -81,6 +91,15 @@ async fn load(
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else { return Ok(None) };
+    let triggerer_job = row
+        .try_get::<Option<i64>, _>("triggerer_id")?
+        .map(|id| {
+            Ok::<_, sqlx::Error>(TriggererJob {
+                id,
+                hostname: row.try_get("triggerer_hostname")?,
+            })
+        })
+        .transpose()?;
     Ok(Some(RunInfo {
         log_template_id: row.try_get("log_template_id")?,
         logical_date: row.try_get("logical_date")?,
@@ -91,7 +110,7 @@ async fn load(
         state: row.try_get("state")?,
         hostname: row.try_get("hostname")?,
         executor: row.try_get("executor")?,
-        triggerer_id: row.try_get("triggerer_id")?,
+        triggerer_job,
         region_id: Uuid::parse_str(&row.try_get::<String, _>("region_id")?)
             .map_err(|err| sqlx::Error::Decode(Box::new(err)))?,
         region_index: row.try_get("region_index")?,
@@ -356,10 +375,8 @@ pub async fn supported(
         Ok(None) => return true,
         Err(_) => return false,
     };
-    // A running try's executor may serve its own logs, and a trigger's log lives on the
-    // triggerer: neither is native yet.
+    // A running try's executor may serve its own logs.
     if info.state.as_deref() == Some("running") && !executor_without_logs(info.executor.as_deref())
-        || info.triggerer_id.is_some()
     {
         return false;
     }
@@ -771,8 +788,9 @@ pub async fn read(
     let relative = relative_path(pool, &filename, &info, dag_id, run_id, task_id, try_number)
         .await
         .map_err(|err| (500, json!({ "detail": err }).to_string()))?;
-    // `FileTaskHandler._read`: the local files, then the worker's log server for a running or
-    // deferred try, or for a finished one (or one waiting to retry) without a local file.
+    // `FileTaskHandler._read`: the local files, then the worker's or triggerer's log server for a
+    // running or deferred try, or for a finished one (or one waiting to retry) without a local
+    // file.
     let mut read = read_local(&relative);
     let state = info.state.as_deref();
     let live = matches!(state, Some("running" | "deferred"));
@@ -780,13 +798,32 @@ pub async fn read(
         state,
         None | Some("scheduled" | "queued" | "restarting" | "awaiting_input")
     );
-    // A trigger's log lives on the triggerer's server (an ADR-073 follow-up); the UI path, which
-    // skips `supported`, keeps reading only the local file for it.
-    if info.triggerer_id.is_none() && (live || (finished && read.sources.is_empty())) {
-        let served = crate::served_logs::read(info.hostname.as_deref(), &relative, || {
-            read_local(&relative)
-        })
-        .await;
+    if live || (finished && read.sources.is_empty()) {
+        let served = match &info.triggerer_job {
+            Some(job) => {
+                crate::served_logs::read(
+                    crate::served_logs::Server::Trigger {
+                        hostname: job.hostname.as_deref(),
+                        job_id: job.id,
+                    },
+                    info.hostname.as_deref(),
+                    &relative,
+                    || read_local(&relative),
+                )
+                .await
+            }
+            None => {
+                crate::served_logs::read(
+                    crate::served_logs::Server::Worker {
+                        hostname: info.hostname.as_deref(),
+                    },
+                    info.hostname.as_deref(),
+                    &relative,
+                    || read_local(&relative),
+                )
+                .await
+            }
+        };
         read.sources.extend(served.sources);
         read.contents.extend(served.contents);
     }
