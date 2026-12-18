@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
+use crate::dag_list::check_order;
 use crate::dag_list::{ListError, ListParams, isoformat_z, parse_params_query, percent_decode};
 use crate::query::{self, QueryParamError};
 
@@ -129,9 +130,7 @@ pub fn parse_warning_params(query: &str) -> Result<WarningParams, WarningError> 
     if !errors.is_empty() {
         return Err(WarningError::Invalid(errors));
     }
-    if let Some(name) = parsed.order_error {
-        return Err(WarningError::List(ListError::Disallowed(name)));
-    }
+    check_order(parsed.order_error, &parsed.order_values).map_err(WarningError::List)?;
     Ok(WarningParams {
         dag_id,
         warning_type,

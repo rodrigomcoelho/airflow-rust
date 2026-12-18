@@ -15,9 +15,11 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
+use crate::api_error::ApiError;
+use crate::cursor::{self, CursorValue, EXACT_COUNT_LIMIT, SortColumn, SortKind};
 use crate::dag_list::{
-    Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, clause, parse_datetime,
-    parse_params_query, render, validation_error,
+    Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, check_order, clause,
+    parse_datetime, parse_params_query, render, validation_error,
 };
 use crate::dag_versions::DagVersion;
 use crate::query::{QueryParamError, datetime_from_date_parsing};
@@ -74,6 +76,7 @@ pub(crate) const APPLIED_KEYS: &[&str] = &[
     "end_date_lte",
     "end_date_lt",
     "teams",
+    "cursor",
 ];
 
 #[derive(Debug, Serialize)]
@@ -140,9 +143,7 @@ pub fn parse_run_params(query: &str) -> Result<DagRunListParams, ListError> {
     if !validation.is_empty() {
         return Err(validation_error(validation));
     }
-    if let Some(name) = parsed.order_error {
-        return Err(ListError::Disallowed(name));
-    }
+    check_order(parsed.order_error, &parsed.order_values)?;
     Ok(DagRunListParams {
         list: parsed.params,
         clauses,
@@ -301,22 +302,129 @@ fn filter_clauses(filters: &[(String, String)], errors: &mut Vec<QueryParamError
     clauses
 }
 
-/// The `to_replace` entries of the route's `SortParam`: `duration` is the model's expression, not
-/// a column, and `dag_run_id` is the response alias of `run_id`.
-fn order_clause(params: &ListParams) -> String {
-    params
-        .order
+/// The `SortParam` resolution for the dag-run list: `dag_run_id` aliases `run_id`, `duration`
+/// is the model's epoch expression and the primary key `id` is appended in the first term's
+/// direction unless already ordered (`common/parameters/sort.py:59-133`).
+fn run_sort_columns(order: &[(String, bool)]) -> Result<Vec<SortColumn>, ApiError> {
+    let requested: Vec<(String, bool)> = if order.is_empty() {
+        vec![("id".to_string(), false)]
+    } else {
+        order.to_vec()
+    };
+    let mut columns = Vec::with_capacity(requested.len() + 1);
+    for (name, descending) in &requested {
+        let column = match name.as_str() {
+            "dag_run_id" => SortColumn {
+                attr: "dag_run_id".to_string(),
+                sql: "dr.run_id".to_string(),
+                desc: *descending,
+                kind: SortKind::Text,
+            },
+            "duration" => SortColumn {
+                attr: "duration".to_string(),
+                sql: "extract(epoch from dr.end_date - dr.start_date)".to_string(),
+                desc: *descending,
+                kind: SortKind::Float,
+            },
+            "id" => SortColumn {
+                attr: "id".to_string(),
+                sql: "dr.id".to_string(),
+                desc: *descending,
+                kind: SortKind::Int,
+            },
+            "state" | "dag_id" | "run_id" => SortColumn {
+                attr: name.clone(),
+                sql: format!("dr.{name}"),
+                desc: *descending,
+                kind: SortKind::Text,
+            },
+            "logical_date" | "partition_date" | "run_after" | "start_date" | "end_date"
+            | "updated_at" => SortColumn {
+                attr: name.clone(),
+                sql: format!("dr.{name}"),
+                desc: *descending,
+                kind: SortKind::Timestamp,
+            },
+            "conf" => SortColumn {
+                attr: "conf".to_string(),
+                sql: "dr.conf".to_string(),
+                desc: *descending,
+                kind: SortKind::Json,
+            },
+            other => {
+                return Err(ApiError::BadRequest(format!(
+                    "Ordering with '{other}' is disallowed or the attribute does not exist on the model"
+                )));
+            }
+        };
+        columns.push(column);
+    }
+    if !columns.iter().any(|column| column.attr == "id") {
+        let descending = requested.first().is_some_and(|(_, descending)| *descending);
+        columns.push(SortColumn {
+            attr: "id".to_string(),
+            sql: "dr.id".to_string(),
+            desc: descending,
+            kind: SortKind::Int,
+        });
+    }
+    Ok(columns)
+}
+
+fn duration_seconds(start: Option<DateTime<Utc>>, end: Option<DateTime<Utc>>) -> Option<f64> {
+    let (Some(start), Some(end)) = (start, end) else {
+        return None;
+    };
+    Some(
+        (end - start)
+            .num_microseconds()
+            .map_or(0.0, |micros| micros as f64 / 1_000_000.0),
+    )
+}
+
+fn run_cursor_values(
+    row: &sqlx::postgres::PgRow,
+    columns: &[SortColumn],
+) -> Result<Vec<CursorValue>, ApiError> {
+    columns
         .iter()
-        .map(|(name, descending)| {
-            let column = match name.as_str() {
-                "dag_run_id" => "dr.run_id".to_string(),
-                "duration" => "extract(epoch from dr.end_date - dr.start_date)".to_string(),
-                other => format!("dr.{other}"),
-            };
-            format!("{column} {}", if *descending { "desc" } else { "asc" })
+        .map(|column| {
+            Ok(match column.attr.as_str() {
+                "id" => CursorValue::Int(row.try_get::<i64, _>("cursor_id")? as i128),
+                "dag_run_id" => CursorValue::text(Some(row.try_get::<String, _>("run_id")?)),
+                "state" => CursorValue::text(row.try_get::<Option<String>, _>("state")?),
+                "dag_id" => CursorValue::text(Some(row.try_get::<String, _>("dag_id")?)),
+                "run_id" => CursorValue::text(Some(row.try_get::<String, _>("run_id")?)),
+                "duration" => {
+                    let start: Option<DateTime<Utc>> = row.try_get("start_date")?;
+                    let end: Option<DateTime<Utc>> = row.try_get("end_date")?;
+                    duration_seconds(start, end).map_or(CursorValue::Null, CursorValue::Float)
+                }
+                "logical_date" => CursorValue::timestamp(row.try_get("logical_date")?),
+                "partition_date" => CursorValue::timestamp(row.try_get("partition_date")?),
+                "run_after" => CursorValue::timestamp(row.try_get("run_after")?),
+                "start_date" => CursorValue::timestamp(row.try_get("start_date")?),
+                "end_date" => CursorValue::timestamp(row.try_get("end_date")?),
+                "updated_at" => CursorValue::timestamp(row.try_get("cursor_updated_at")?),
+                "conf" => {
+                    let value: Option<serde_json::Value> = row.try_get("conf")?;
+                    value.map_or(CursorValue::Null, |value| CursorValue::from_json(&value))
+                }
+                other => {
+                    return Err(ApiError::Internal(format!(
+                        "unsupported cursor sort column {other}"
+                    )));
+                }
+            })
         })
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect()
+}
+
+fn encode_run_cursor(
+    row: &sqlx::postgres::PgRow,
+    columns: &[SortColumn],
+) -> Result<String, ApiError> {
+    cursor::encode_cursor(&run_cursor_values(row, columns)?)
 }
 
 /// The database stores the enum *name* (`REST_API`, `BACKFILL_JOB`); the API answers the value
@@ -372,15 +480,7 @@ async fn versions_for(
 fn run_from_row(row: &sqlx::postgres::PgRow) -> Result<DagRun, sqlx::Error> {
     let start: Option<DateTime<Utc>> = row.try_get("start_date")?;
     let end: Option<DateTime<Utc>> = row.try_get("end_date")?;
-    let duration = match (start, end) {
-        (Some(start), Some(end)) => Some(
-            (end - start)
-                .num_microseconds()
-                .map(|us| us as f64 / 1_000_000.0)
-                .unwrap_or(0.0),
-        ),
-        _ => None,
-    };
+    let duration = duration_seconds(start, end);
     Ok(DagRun {
         dag_run_id: row.try_get("run_id")?,
         dag_id: row.try_get("dag_id")?,
@@ -421,11 +521,41 @@ fn dag_filter(dag_id: &str) -> Option<&str> {
     (dag_id != "~").then_some(dag_id)
 }
 
+const RUN_LIST_SELECT: &str = r#"
+        select dr.run_id, dr.dag_id, dr.logical_date, dr.queued_at, dr.start_date, dr.end_date,
+               dr.data_interval_start, dr.data_interval_end, dr.run_after,
+               dr.last_scheduling_decision, dr.run_type, dr.state, dr.triggered_by,
+               dr.triggering_user_name, dr.conf, n.content as note, dr.bundle_version,
+               dr.partition_key, dr.partition_date,
+               dr.id::bigint as cursor_id, dr.updated_at as cursor_updated_at,
+               coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
+               bt.team_name as team_name
+        from dag_run dr
+        join dag d on d.dag_id = dr.dag_id
+        left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
+        left join dag_run_note n on n.dag_run_id = dr.id
+"#;
+
+async fn load_runs(
+    pool: &PgPool,
+    rows: &[sqlx::postgres::PgRow],
+) -> Result<Vec<DagRun>, sqlx::Error> {
+    // shortcut: one extra query per run for its versions; fold into a single query if a page
+    // with many runs makes it visible in the resource baseline.
+    let mut dag_runs = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut run = run_from_row(row)?;
+        run.dag_versions = versions_for(pool, &run.dag_id, &run.dag_run_id).await?;
+        dag_runs.push(run);
+    }
+    Ok(dag_runs)
+}
+
 pub async fn runs(
     pool: &PgPool,
     dag_id: &str,
     params: &DagRunListParams,
-) -> Result<DagRunCollection, sqlx::Error> {
+) -> Result<DagRunCollection, ApiError> {
     runs_scoped(pool, dag_id, params, None).await
 }
 
@@ -434,7 +564,7 @@ pub async fn runs_scoped(
     dag_id: &str,
     params: &DagRunListParams,
     readable_dags: Option<&HashSet<String>>,
-) -> Result<DagRunCollection, sqlx::Error> {
+) -> Result<DagRunCollection, ApiError> {
     let filter = dag_filter(dag_id);
     let mut clauses = params.clauses.clone();
     if let Some(dag_id) = filter {
@@ -449,36 +579,82 @@ pub async fn runs_scoped(
             vec![Bind::Texts(readable.iter().cloned().collect())],
         ));
     }
+    let columns = run_sort_columns(&params.list.order)?;
+
+    if let Some(raw_cursor) = params.list.cursor.as_deref() {
+        let page_limit = params.list.limit;
+        let (base_where, base_binds) = render(clauses.clone());
+        let mut query_clauses = clauses;
+        let mut backward = false;
+        if !raw_cursor.is_empty() {
+            let (token, is_backward) = cursor::parse_cursor(raw_cursor);
+            backward = is_backward;
+            let values = cursor::decode_cursor(token)?;
+            let predicate = cursor::keyset_clause(&columns, &values, backward)?;
+            query_clauses.push(predicate);
+        }
+        let (query_where, query_binds) = render(query_clauses);
+        let order = cursor::order_sql(&columns, backward);
+        let sql = format!(
+            "{RUN_LIST_SELECT} {query_where}\n        order by {order}\n        limit ${}",
+            query_binds.len() + 1
+        );
+        let mut rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), &query_binds)
+            .bind(page_limit + 1)
+            .fetch_all(pool)
+            .await?;
+        let has_more = rows.len() as i64 > page_limit;
+        rows.truncate(page_limit as usize);
+        if backward {
+            rows.reverse();
+        }
+        let (has_prev, has_next) = if backward {
+            (has_more, true)
+        } else {
+            (!raw_cursor.is_empty(), has_more)
+        };
+        let next_cursor = if has_next && !rows.is_empty() {
+            let last = rows.last().expect("rows is not empty");
+            Some(encode_run_cursor(last, &columns)?)
+        } else {
+            None
+        };
+        let previous_cursor = if has_prev && !rows.is_empty() {
+            let first = rows.first().expect("rows is not empty");
+            Some(cursor::make_backward_cursor(&encode_run_cursor(
+                first, &columns,
+            )?))
+        } else {
+            None
+        };
+        let dag_runs = load_runs(pool, &rows).await?;
+        let count_sql = format!(
+            "select count(*) from (select 1 from dag_run dr{base_where} limit {EXACT_COUNT_LIMIT}) bounded"
+        );
+        let total_entries: i64 = bind_all_scalar(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql)),
+            &base_binds,
+        )
+        .fetch_one(pool)
+        .await?;
+        return Ok(DagRunCollection {
+            dag_runs,
+            total_entries,
+            total_entries_limit: Some(EXACT_COUNT_LIMIT),
+            next_cursor,
+            previous_cursor,
+        });
+    }
+
     let (where_clause, binds) = render(clauses);
     let count_sql = format!("select count(*) from dag_run dr{where_clause}");
     let total_entries: i64 =
         bind_all_scalar(sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql)), &binds)
             .fetch_one(pool)
             .await?;
-
-    let order = if params.list.order.is_empty() {
-        "order by dr.id".to_string()
-    } else {
-        format!("order by {}", order_clause(&params.list))
-    };
-
+    let order = cursor::order_sql(&columns, false);
     let sql = format!(
-        r#"
-        select dr.run_id, dr.dag_id, dr.logical_date, dr.queued_at, dr.start_date, dr.end_date,
-               dr.data_interval_start, dr.data_interval_end, dr.run_after,
-               dr.last_scheduling_decision, dr.run_type, dr.state, dr.triggered_by,
-               dr.triggering_user_name, dr.conf, n.content as note, dr.bundle_version,
-               dr.partition_key, dr.partition_date,
-               coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
-               bt.team_name as team_name
-        from dag_run dr
-        join dag d on d.dag_id = dr.dag_id
-        left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
-        left join dag_run_note n on n.dag_run_id = dr.id
-        {where_clause}
-        {order}
-        limit ${} offset ${}
-        "#,
+        "{RUN_LIST_SELECT} {where_clause}\n        order by {order}\n        limit ${} offset ${}",
         binds.len() + 1,
         binds.len() + 2
     );
@@ -487,15 +663,7 @@ pub async fn runs_scoped(
         .bind(params.list.offset)
         .fetch_all(pool)
         .await?;
-
-    // shortcut: one extra query per run for its versions; fold into a single query if a page
-    // with many runs makes it visible in the resource baseline.
-    let mut dag_runs = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let mut run = run_from_row(row)?;
-        run.dag_versions = versions_for(pool, &run.dag_id, &run.dag_run_id).await?;
-        dag_runs.push(run);
-    }
+    let dag_runs = load_runs(pool, &rows).await?;
 
     Ok(DagRunCollection {
         dag_runs,
@@ -534,7 +702,10 @@ pub async fn run(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<Option<Dag
     Ok(Some(dag_run))
 }
 
-pub async fn dag_runs(dag_id: &str, params: &DagRunListParams) -> Result<DagRunCollection, String> {
+pub async fn dag_runs(
+    dag_id: &str,
+    params: &DagRunListParams,
+) -> Result<DagRunCollection, ApiError> {
     dag_runs_scoped(dag_id, params, None).await
 }
 
@@ -542,13 +713,11 @@ pub async fn dag_runs_scoped(
     dag_id: &str,
     params: &DagRunListParams,
     readable_dags: Option<&HashSet<String>>,
-) -> Result<DagRunCollection, String> {
+) -> Result<DagRunCollection, ApiError> {
     let pool = airflow_db::pool()
         .await
-        .ok_or_else(|| "database unavailable".to_string())?;
-    runs_scoped(pool, dag_id, params, readable_dags)
-        .await
-        .map_err(|err| err.to_string())
+        .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
+    runs_scoped(pool, dag_id, params, readable_dags).await
 }
 
 pub async fn dag_run(dag_id: &str, run_id: &str) -> Result<Option<DagRun>, String> {
@@ -712,12 +881,66 @@ mod tests {
     #[test]
     fn duration_orders_by_the_model_expression() {
         let params = parse_run_params("order_by=duration").expect("allowed");
+        let columns = run_sort_columns(&params.list.order).expect("valid");
         assert_eq!(
-            order_clause(&params.list),
-            "extract(epoch from dr.end_date - dr.start_date) asc"
+            cursor::order_sql(&columns, false),
+            "extract(epoch from dr.end_date - dr.start_date) asc, dr.id asc"
         );
         let params = parse_run_params("order_by=-dag_run_id").expect("allowed");
-        assert_eq!(order_clause(&params.list), "dr.run_id desc");
+        let columns = run_sort_columns(&params.list.order).expect("valid");
+        assert_eq!(
+            cursor::order_sql(&columns, false),
+            "dr.run_id desc, dr.id desc"
+        );
+    }
+
+    #[test]
+    fn ordering_is_repeatable_and_appends_the_primary_key() {
+        let params = parse_run_params("order_by=state&order_by=-run_id").expect("allowed");
+        let columns = run_sort_columns(&params.list.order).expect("valid");
+        assert_eq!(
+            cursor::order_sql(&columns, false),
+            "dr.state asc, dr.run_id desc, dr.id asc"
+        );
+
+        let params = parse_run_params("order_by=-id").expect("allowed");
+        let columns = run_sort_columns(&params.list.order).expect("valid");
+        assert_eq!(columns.len(), 1);
+        assert_eq!(cursor::order_sql(&columns, false), "dr.id desc");
+
+        let err = parse_run_params("order_by=dag_id,-dag_id").expect_err("not comma separated");
+        assert_eq!(err.status(), 400);
+        assert_eq!(
+            err.body(),
+            r#"{"detail":"Ordering with 'dag_id,-dag_id' is disallowed or the attribute does not exist on the model"}"#
+        );
+
+        let params = parse_run_params("order_by=--dag_id").expect("all leading dashes strip");
+        assert_eq!(params.list.order, vec![("dag_id".to_string(), true)]);
+    }
+
+    #[test]
+    fn too_many_order_terms_are_a_400_with_the_python_repr() {
+        let query = (0..=crate::dag_list::MAX_ORDER_BY)
+            .map(|_| "order_by=id")
+            .collect::<Vec<_>>()
+            .join("&");
+        let err = parse_run_params(&query).expect_err("too many");
+        assert_eq!(err.status(), 400);
+        assert_eq!(
+            err.body(),
+            r#"{"detail":"Ordering with more than 10 parameters is not allowed. Provided: ['id', 'id', 'id', 'id', 'id', 'id', 'id', 'id', 'id', 'id', 'id']"}"#
+        );
+    }
+
+    #[test]
+    fn cursor_is_accepted_and_takes_the_last_value() {
+        let params = parse_run_params("order_by=id&cursor=").expect("empty cursor");
+        assert_eq!(params.list.cursor.as_deref(), Some(""));
+        let params = parse_run_params("cursor=a&cursor=b").expect("last wins");
+        assert_eq!(params.list.cursor.as_deref(), Some("b"));
+        let params = parse_run_params("").expect("absent");
+        assert_eq!(params.list.cursor, None);
     }
 
     #[test]
@@ -859,7 +1082,7 @@ mod tests {
             ("end_date_lt", "2026-12-01T00:00:00Z"),
             ("teams", "team_a"),
         ];
-        assert_eq!(samples.len(), APPLIED_KEYS.len() - 3);
+        assert_eq!(samples.len(), APPLIED_KEYS.len() - 4);
         for (key, value) in samples {
             let params = parse_run_params(&format!("{key}={value}")).expect("valid");
             assert_eq!(

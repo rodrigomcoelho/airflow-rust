@@ -29,9 +29,10 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::api_error::ApiError;
+use crate::cursor::{self, CursorValue, EXACT_COUNT_LIMIT, SortColumn, SortKind};
 use crate::dag_list::{
-    Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, clause, parse_datetime,
-    parse_params_query, parse_params_with, render, validation_error,
+    Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, check_order, clause,
+    parse_datetime, parse_params_query, parse_params_with, render, validation_error,
 };
 use crate::dag_versions::DagVersion;
 use crate::query::{datetime_from_date_parsing, float_parsing, int_parsing};
@@ -87,6 +88,7 @@ pub(crate) const APPLIED_KEYS: &[&str] = &[
     "executor",
     "teams",
     "task_group_id",
+    "cursor",
 ];
 
 #[derive(Debug)]
@@ -218,9 +220,7 @@ pub fn parse_ti_list_params(query: &str) -> Result<TaskInstanceListParams, ListE
     if !errors.is_empty() {
         return Err(validation_error(errors));
     }
-    if let Some(name) = parsed.order_error {
-        return Err(ListError::Disallowed(name));
-    }
+    check_order(parsed.order_error, &parsed.order_values)?;
     let clauses = filter_clauses(filters);
     let task_group_id = last("task_group_id").map(str::to_string);
     Ok(TaskInstanceListParams {
@@ -429,6 +429,7 @@ const TI_FROM: &str = r#"
                      then ti.region_index else -1 end) as map_index,
                ti.region_index as raw_region_index,
                ti.region_id::text as region_id,
+               ti.rendered_map_index as raw_rendered_map_index,
                coalesce(ti.task_display_name, ti.task_id) as task_display_name,
                dr.logical_date, dr.run_after, ti.start_date, ti.end_date, ti.duration, ti.state,
                ti.try_number, ti.max_tries, ti.hostname, ti.unixname,
@@ -551,37 +552,176 @@ async fn enrich(pool: &PgPool, instances: &mut [TaskInstance]) -> Result<(), sql
     Ok(())
 }
 
-/// The order of `listMapped`: the public map index is the default, and the expressions the
-/// reference replaces (`task_instances.py:244-281`).
-fn mapped_order_clause(params: &ListParams) -> String {
-    let mut clauses: Vec<String> = if params.order.is_empty() {
-        vec![format!("{} asc", crate::hitl::PUBLIC_MAP_INDEX)]
+/// The resolved `SortParam` columns of the task-instance list and `listMapped`: the public map
+/// index is the default; `rendered_map_index` expands to its compound raw-label + map-index
+/// sort; the primary key `id` is appended with the first term's direction when absent
+/// (`common/parameters/sort.py:59-133`, `routes/public/task_instances.py:244-281`).
+fn ti_order_columns(order: &[(String, bool)]) -> Result<Vec<SortColumn>, ApiError> {
+    let requested: Vec<(String, bool)> = if order.is_empty() {
+        vec![("map_index".to_string(), false)]
     } else {
-        params
-            .order
-            .iter()
-            .map(|(name, descending)| {
-                let column = match name.as_str() {
-                    "map_index" => crate::hitl::PUBLIC_MAP_INDEX.to_string(),
-                    "rendered_map_index" => crate::hitl::RENDERED_MAP_INDEX.to_string(),
-                    "logical_date" => "dr.logical_date".to_string(),
-                    "run_after" => "dr.run_after".to_string(),
-                    "data_interval_start" => "dr.data_interval_start".to_string(),
-                    "data_interval_end" => "dr.data_interval_end".to_string(),
-                    other => format!("ti.{other}"),
-                };
-                format!("{column} {}", if *descending { "desc" } else { "asc" })
-            })
-            .collect()
+        order.to_vec()
     };
-    if !params.order.iter().any(|(name, _)| name == "id") {
-        let descending = params
-            .order
-            .first()
-            .is_some_and(|(_, descending)| *descending);
-        clauses.push(format!("ti.id {}", if descending { "desc" } else { "asc" }));
+    let mut columns = Vec::with_capacity(requested.len() + 1);
+    for (name, descending) in &requested {
+        match name.as_str() {
+            "id" => columns.push(SortColumn {
+                attr: "id".to_string(),
+                sql: "ti.id".to_string(),
+                desc: *descending,
+                kind: SortKind::Uuid,
+            }),
+            "state" => columns.push(SortColumn {
+                attr: "state".to_string(),
+                sql: "ti.state".to_string(),
+                desc: *descending,
+                kind: SortKind::Text,
+            }),
+            "duration" => columns.push(SortColumn {
+                attr: "duration".to_string(),
+                sql: "ti.duration".to_string(),
+                desc: *descending,
+                kind: SortKind::Float,
+            }),
+            "start_date" => columns.push(SortColumn {
+                attr: "start_date".to_string(),
+                sql: "ti.start_date".to_string(),
+                desc: *descending,
+                kind: SortKind::Timestamp,
+            }),
+            "end_date" => columns.push(SortColumn {
+                attr: "end_date".to_string(),
+                sql: "ti.end_date".to_string(),
+                desc: *descending,
+                kind: SortKind::Timestamp,
+            }),
+            "map_index" => columns.push(SortColumn {
+                attr: "map_index".to_string(),
+                sql: crate::hitl::PUBLIC_MAP_INDEX.to_string(),
+                desc: *descending,
+                kind: SortKind::Int,
+            }),
+            "try_number" => columns.push(SortColumn {
+                attr: "try_number".to_string(),
+                sql: "ti.try_number".to_string(),
+                desc: *descending,
+                kind: SortKind::Int,
+            }),
+            "logical_date" => columns.push(SortColumn {
+                attr: "logical_date".to_string(),
+                sql: "dr.logical_date".to_string(),
+                desc: *descending,
+                kind: SortKind::Timestamp,
+            }),
+            "run_after" => columns.push(SortColumn {
+                attr: "run_after".to_string(),
+                sql: "dr.run_after".to_string(),
+                desc: *descending,
+                kind: SortKind::Timestamp,
+            }),
+            "data_interval_start" => columns.push(SortColumn {
+                attr: "data_interval_start".to_string(),
+                sql: "dr.data_interval_start".to_string(),
+                desc: *descending,
+                kind: SortKind::Timestamp,
+            }),
+            "data_interval_end" => columns.push(SortColumn {
+                attr: "data_interval_end".to_string(),
+                sql: "dr.data_interval_end".to_string(),
+                desc: *descending,
+                kind: SortKind::Timestamp,
+            }),
+            "rendered_map_index" => {
+                columns.push(SortColumn {
+                    attr: "_rendered_map_index".to_string(),
+                    sql: "ti.rendered_map_index".to_string(),
+                    desc: *descending,
+                    kind: SortKind::Text,
+                });
+                columns.push(SortColumn {
+                    attr: "map_index".to_string(),
+                    sql: crate::hitl::PUBLIC_MAP_INDEX.to_string(),
+                    desc: *descending,
+                    kind: SortKind::Int,
+                });
+            }
+            "operator" => columns.push(SortColumn {
+                attr: "operator".to_string(),
+                sql: "ti.operator".to_string(),
+                desc: *descending,
+                kind: SortKind::Text,
+            }),
+            other => {
+                return Err(ApiError::BadRequest(format!(
+                    "Ordering with '{other}' is disallowed or the attribute does not exist on the model"
+                )));
+            }
+        }
     }
-    clauses.join(", ")
+    if !columns.iter().any(|column| column.attr == "id") {
+        let descending = requested.first().is_some_and(|(_, descending)| *descending);
+        columns.push(SortColumn {
+            attr: "id".to_string(),
+            sql: "ti.id".to_string(),
+            desc: descending,
+            kind: SortKind::Uuid,
+        });
+    }
+    Ok(columns)
+}
+
+fn mapped_order_clause(params: &ListParams) -> Result<String, ApiError> {
+    let columns = ti_order_columns(&params.order)?;
+    Ok(cursor::order_sql(&columns, false))
+}
+
+fn ti_cursor_values(
+    row: &sqlx::postgres::PgRow,
+    columns: &[SortColumn],
+) -> Result<Vec<CursorValue>, ApiError> {
+    columns
+        .iter()
+        .map(|column| {
+            Ok(match column.attr.as_str() {
+                "id" => CursorValue::Str(row.try_get::<String, _>("id")?),
+                "state" => CursorValue::text(row.try_get::<Option<String>, _>("state")?),
+                "duration" => row
+                    .try_get::<Option<f64>, _>("duration")?
+                    .map_or(CursorValue::Null, CursorValue::Float),
+                "start_date" => CursorValue::timestamp(row.try_get("start_date")?),
+                "end_date" => CursorValue::timestamp(row.try_get("end_date")?),
+                "logical_date" => CursorValue::timestamp(row.try_get("logical_date")?),
+                "run_after" => CursorValue::timestamp(row.try_get("run_after")?),
+                "map_index" => CursorValue::Int(row.try_get::<i32, _>("map_index")? as i128),
+                "try_number" => CursorValue::Int(row.try_get::<i32, _>("try_number")? as i128),
+                "operator" => CursorValue::text(row.try_get::<Option<String>, _>("operator")?),
+                "_rendered_map_index" => {
+                    CursorValue::text(row.try_get::<Option<String>, _>("raw_rendered_map_index")?)
+                }
+                // The reference `row_value` raises `NotImplementedError` for these column-form
+                // `to_replace` keys: `TaskInstance` exposes no such attribute. Keep the 500 when
+                // a cursor boundary must be encoded; an explicit empty cursor on a complete page
+                // encodes nothing and still answers 200.
+                "data_interval_start" | "data_interval_end" => {
+                    return Err(ApiError::Internal(
+                        "cursor pagination cannot resolve data_interval column".to_string(),
+                    ));
+                }
+                other => {
+                    return Err(ApiError::Internal(format!(
+                        "unsupported cursor sort column {other}"
+                    )));
+                }
+            })
+        })
+        .collect()
+}
+
+fn encode_ti_cursor(
+    row: &sqlx::postgres::PgRow,
+    columns: &[SortColumn],
+) -> Result<String, ApiError> {
+    cursor::encode_cursor(&ti_cursor_values(row, columns)?)
 }
 
 /// Whether the task exists in the run's serialized Dag and expands; `None` = task not found.
@@ -684,11 +824,11 @@ pub async fn mapped_task_instances(
             Some(true) => Ok(mapped(0)),
         };
     }
+    let order = mapped_order_clause(params)?;
     let sql = format!(
         "{TI_FROM} where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 \
-         and {} >= 0 order by {} limit $4 offset $5",
+         and {} >= 0 order by {order} limit $4 offset $5",
         crate::hitl::PUBLIC_MAP_INDEX,
-        mapped_order_clause(params)
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(dag_id)
@@ -785,6 +925,18 @@ fn task_instance_scope(dag_id: &str, run_id: &str) -> Vec<Clause> {
     clauses
 }
 
+async fn load_task_instances(
+    pool: &PgPool,
+    rows: &[sqlx::postgres::PgRow],
+) -> Result<Vec<TaskInstance>, sqlx::Error> {
+    let mut task_instances = Vec::with_capacity(rows.len());
+    for row in rows {
+        task_instances.push(row_to_ti(pool, row).await?);
+    }
+    enrich(pool, &mut task_instances).await?;
+    Ok(task_instances)
+}
+
 pub async fn task_instances(
     pool: &PgPool,
     dag_id: &str,
@@ -813,16 +965,83 @@ pub async fn task_instances_scoped(
             vec![Bind::Texts(readable.iter().cloned().collect())],
         ));
     }
-    task_instances_page(pool, clauses, &params.list)
-        .await
-        .map_err(|err| ApiError::Internal(err.to_string()))
+    task_instances_page(pool, clauses, &params.list).await
 }
 
 async fn task_instances_page(
     pool: &PgPool,
     clauses: Vec<Clause>,
     list: &ListParams,
-) -> Result<TaskInstanceCollection, sqlx::Error> {
+) -> Result<TaskInstanceCollection, ApiError> {
+    let columns = ti_order_columns(&list.order)?;
+
+    if let Some(raw_cursor) = list.cursor.as_deref() {
+        let page_limit = list.limit;
+        let (base_where, base_binds) = render(clauses.clone());
+        let mut query_clauses = clauses;
+        let mut backward = false;
+        if !raw_cursor.is_empty() {
+            let (token, is_backward) = cursor::parse_cursor(raw_cursor);
+            backward = is_backward;
+            let values = cursor::decode_cursor(token)?;
+            let predicate = cursor::keyset_clause(&columns, &values, backward)?;
+            query_clauses.push(predicate);
+        }
+        let (query_where, query_binds) = render(query_clauses);
+        let order = cursor::order_sql(&columns, backward);
+        let sql = format!(
+            "{TI_FROM} {query_where} order by {order} limit ${}",
+            query_binds.len() + 1
+        );
+        let mut rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), &query_binds)
+            .bind(page_limit + 1)
+            .fetch_all(pool)
+            .await?;
+        let has_more = rows.len() as i64 > page_limit;
+        rows.truncate(page_limit as usize);
+        if backward {
+            rows.reverse();
+        }
+        let (has_prev, has_next) = if backward {
+            (has_more, true)
+        } else {
+            (!raw_cursor.is_empty(), has_more)
+        };
+        let task_instances = load_task_instances(pool, &rows).await?;
+        let count_sql = format!(
+            "select count(*) from (select 1 from task_instance ti \
+             join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id{base_where} \
+             limit {EXACT_COUNT_LIMIT}) bounded"
+        );
+        let total_entries: i64 = bind_all_scalar(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql)),
+            &base_binds,
+        )
+        .fetch_one(pool)
+        .await?;
+        let next_cursor = if has_next && !rows.is_empty() {
+            let last = rows.last().expect("rows is not empty");
+            Some(encode_ti_cursor(last, &columns)?)
+        } else {
+            None
+        };
+        let previous_cursor = if has_prev && !rows.is_empty() {
+            let first = rows.first().expect("rows is not empty");
+            Some(cursor::make_backward_cursor(&encode_ti_cursor(
+                first, &columns,
+            )?))
+        } else {
+            None
+        };
+        return Ok(TaskInstanceCollection {
+            task_instances,
+            total_entries,
+            total_entries_limit: Some(EXACT_COUNT_LIMIT),
+            next_cursor,
+            previous_cursor,
+        });
+    }
+
     let (where_clause, binds) = render(clauses);
     let count_sql = format!(
         "select count(*) from task_instance ti \
@@ -832,17 +1051,9 @@ async fn task_instances_page(
         bind_all_scalar(sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql)), &binds)
             .fetch_one(pool)
             .await?;
-
-    let order = if list.order.is_empty() {
-        "order by ti.id".to_string()
-    } else {
-        // The reference's `SortParam(to_replace=...)` also maps the run columns and the public map
-        // index for this route; `ti.{name}` would name columns that do not exist.
-        format!("order by {}", mapped_order_clause(list))
-    };
-
+    let order = cursor::order_sql(&columns, false);
     let sql = format!(
-        "{TI_FROM} {where_clause} {order} limit ${} offset ${}",
+        "{TI_FROM} {where_clause} order by {order} limit ${} offset ${}",
         binds.len() + 1,
         binds.len() + 2
     );
@@ -851,12 +1062,7 @@ async fn task_instances_page(
         .bind(list.offset)
         .fetch_all(pool)
         .await?;
-
-    let mut task_instances = Vec::with_capacity(rows.len());
-    for row in &rows {
-        task_instances.push(row_to_ti(pool, row).await?);
-    }
-    enrich(pool, &mut task_instances).await?;
+    let task_instances = load_task_instances(pool, &rows).await?;
 
     Ok(TaskInstanceCollection {
         task_instances,
@@ -1258,7 +1464,7 @@ mod tests {
             ("executor", "LocalExecutor"),
             ("teams", "team_a"),
         ];
-        assert_eq!(samples.len(), APPLIED_KEYS.len() - 4);
+        assert_eq!(samples.len(), APPLIED_KEYS.len() - 5);
         for (key, value) in samples {
             let params = parse_ti_list_params(&format!("{key}={value}")).expect("valid");
             assert_eq!(
@@ -1311,23 +1517,81 @@ mod tests {
 
     #[test]
     fn the_mapped_default_order_is_the_public_map_index_then_id() {
-        let clause = mapped_order_clause(&ListParams::default());
-        assert!(clause.contains(crate::hitl::PUBLIC_MAP_INDEX));
+        let clause = mapped_order_clause(&ListParams::default()).expect("valid");
+        assert!(clause.starts_with(crate::hitl::PUBLIC_MAP_INDEX));
         assert!(clause.ends_with("ti.id asc"));
         let params = ListParams {
             order: vec![("map_index".to_string(), true)],
             ..ListParams::default()
         };
-        let clause = mapped_order_clause(&params);
+        let clause = mapped_order_clause(&params).expect("valid");
         assert!(clause.starts_with(crate::hitl::PUBLIC_MAP_INDEX));
         assert!(clause.contains("desc"));
         assert!(clause.ends_with("ti.id desc"));
     }
 
     #[test]
+    fn rendered_map_index_uses_the_compound_sort() {
+        let params = parse_ti_list_params("order_by=rendered_map_index").expect("allowed");
+        let columns = ti_order_columns(&params.list.order).expect("valid");
+        let attrs: Vec<&str> = columns.iter().map(|column| column.attr.as_str()).collect();
+        assert_eq!(attrs, vec!["_rendered_map_index", "map_index", "id"]);
+        assert!(columns.iter().all(|column| !column.desc));
+        assert_eq!(
+            cursor::order_sql(&columns, false),
+            format!(
+                "ti.rendered_map_index asc, {} asc, ti.id asc",
+                crate::hitl::PUBLIC_MAP_INDEX
+            )
+        );
+
+        let params = parse_ti_list_params("order_by=-rendered_map_index").expect("allowed");
+        let columns = ti_order_columns(&params.list.order).expect("valid");
+        assert!(columns.iter().all(|column| column.desc));
+        assert!(cursor::order_sql(&columns, false).ends_with("ti.id desc"));
+    }
+
+    #[test]
+    fn task_instances_default_sort_is_the_public_map_index_then_id() {
+        let columns = ti_order_columns(&[]).expect("valid");
+        let attrs: Vec<&str> = columns.iter().map(|column| column.attr.as_str()).collect();
+        assert_eq!(attrs, vec!["map_index", "id"]);
+        assert_eq!(
+            cursor::order_sql(&columns, false),
+            format!("{} asc, ti.id asc", crate::hitl::PUBLIC_MAP_INDEX)
+        );
+    }
+
+    #[test]
+    fn cursor_is_accepted_on_task_instances_only() {
+        let params = parse_ti_list_params("order_by=map_index&cursor=").expect("cursor allowed");
+        assert_eq!(params.list.cursor.as_deref(), Some(""));
+        let params = parse_ti_list_params("cursor=a&cursor=b").expect("last wins");
+        assert_eq!(params.list.cursor.as_deref(), Some("b"));
+        assert_eq!(
+            parse_ti_params("cursor=").expect_err("listMapped has no cursor"),
+            ListError::Unsupported("cursor".to_string())
+        );
+    }
+
+    #[test]
+    fn too_many_order_terms_are_a_400_with_the_python_repr() {
+        let query = (0..=crate::dag_list::MAX_ORDER_BY)
+            .map(|_| "order_by=map_index")
+            .collect::<Vec<_>>()
+            .join("&");
+        let err = parse_ti_list_params(&query).expect_err("too many");
+        assert_eq!(err.status(), 400);
+        assert_eq!(
+            err.body(),
+            r#"{"detail":"Ordering with more than 10 parameters is not allowed. Provided: ['map_index', 'map_index', 'map_index', 'map_index', 'map_index', 'map_index', 'map_index', 'map_index', 'map_index', 'map_index', 'map_index']"}"#
+        );
+    }
+
+    #[test]
     fn explicit_order_uses_the_run_columns_not_task_instance_ones() {
         let params = parse_ti_params("order_by=logical_date&order_by=-map_index").expect("allowed");
-        let clause = mapped_order_clause(&params);
+        let clause = mapped_order_clause(&params).expect("valid");
         assert!(
             clause.starts_with("dr.logical_date asc, (case when"),
             "{clause}"

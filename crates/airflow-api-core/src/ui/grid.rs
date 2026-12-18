@@ -111,6 +111,7 @@ impl GridQuery {
             offset,
             order,
             filters,
+            ..
         } = parse_params_with(query, &GRID_ORDER_FIELDS, &GRID_QUERY_KEYS).map_err(list_error)?;
         let mut parsed = Self {
             limit,
@@ -206,6 +207,9 @@ fn list_error(error: ListError) -> ApiError {
         },
         ListError::InvalidMany(errors) => crate::error::first_query_error(errors),
         ListError::Message(message) => ApiError::BadRequest(message),
+        ListError::TooMany(values) => {
+            ApiError::BadRequest(airflow_dags::dag_list::ordering_too_many_detail(&values))
+        }
         other => ApiError::BadRequest(other.body()),
     }
 }

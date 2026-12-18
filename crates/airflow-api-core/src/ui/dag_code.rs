@@ -33,6 +33,9 @@ pub async fn dag_versions(dag_id: &str, query: &str) -> Result<String, ApiError>
             kind,
         },
         airflow_dags::ListError::InvalidMany(errors) => crate::error::first_query_error(errors),
+        airflow_dags::ListError::TooMany(values) => {
+            ApiError::BadRequest(airflow_dags::dag_list::ordering_too_many_detail(&values))
+        }
         other => ApiError::BadRequest(other.body()),
     })?;
     if dag_id != "~" && !airflow_dags::dag_exists::serialized_dag_exists(dag_id).await? {
