@@ -226,25 +226,24 @@ async fn main() {
             }
         }
         [group, rest @ ..] if group == "scheduler" => {
-            let mut num_runs = None;
-            let mut only_idle = false;
-            let mut index = 0;
-            while index < rest.len() {
-                match rest[index].as_str() {
-                    "--only-idle" => only_idle = true,
-                    "--num-runs" => {
-                        num_runs = rest.get(index + 1).and_then(|value| value.parse().ok());
-                        index += 1;
-                    }
-                    value => {
-                        if let Some(value) = value.strip_prefix("--num-runs=") {
-                            num_runs = value.parse().ok();
-                        }
-                    }
+            let options = match airflow_scheduler::parse_run_options(rest.iter().cloned()) {
+                Ok(options) => options,
+                Err(err) => {
+                    eprintln!("airflow: {err}");
+                    exit(2);
                 }
-                index += 1;
-            }
+            };
             let config = airflow_scheduler::SchedulerConfig::from_config();
+            let resolved = match airflow_scheduler::resolve_run_options(&config, options) {
+                Ok(resolved) => resolved,
+                Err(err) => {
+                    eprintln!("airflow scheduler: {err}");
+                    exit(1);
+                }
+            };
+            if let Some(warning) = resolved.warning {
+                eprintln!("airflow scheduler: {warning}");
+            }
             let scheduler = match airflow_scheduler::Scheduler::start(config).await {
                 Ok(scheduler) => scheduler,
                 Err(err) => {
@@ -252,7 +251,9 @@ async fn main() {
                     exit(1);
                 }
             };
-            if let Err(err) = airflow_scheduler::run_loop(&scheduler, num_runs, only_idle).await {
+            if let Err(err) =
+                airflow_scheduler::run_loop(&scheduler, resolved.num_runs, resolved.only_idle).await
+            {
                 eprintln!("airflow: scheduler failed: {err}");
                 exit(1);
             }

@@ -1246,6 +1246,23 @@ Update (2026-12-17): a página de logs da UI nativa não passa pelo proxy, entã
 responde 200 para arquivo ausente, vazio ou dividido (`harness/ui-parity/tests/access/task-logs.spec.ts`).
 O log server do worker continua fora: sem arquivo local, o grupo de fontes diz isso em vez do erro de
 conexão do reference.
+Update (2026-12-18): o leitor nativo cobre todo o 3.4.0 sem código de provider. `crates/airflow-dags::logs`
+serve arquivos locais (rotacionados/divididos, regiões), templates customizados de filename (Jinja e
+`str.format` sem spec), o log server do worker e o do triggerer (JWT HS512, URL/requote, sufixo
+`.trigger.<job>.log`, 403/404/erro HTTP, hostname vazio, queda para o local no 404, resolução de
+executor de `running` como `ExecutorLoader`), os estados `running`/`deferred` e `finished`/`up_for_retry`
+sem arquivo local, o token de continuação JSON (`{"end_of_log": false, "log_pos": N}` assinado com
+`URLSafeSerializer`, com chave por processo quando `api.secret_key` não está configurado), a entrada
+`?token` (400 `Bad Signature. Please use only the tokens provided by the API.`, `log_pos` pulando o
+grupo de fontes e as linhas já lidas no JSON), o header `Airflow-Continuation-Token` nas respostas
+NDJSON (o dicionário inicial de metadata, calculado antes do generator, como no reference) e o
+`externalLogUrl` com a validação/resolução do `TaskScopeDep` antes do 400 do handler sem link externo.
+Ficam proxied o que executa código Python de provider ou usuário: `remote_logging` e configs
+customizadas (`logging_config_class`, `interleave_timestamp_parser`, `task_log_reader` que não seja
+`task`), template `str.format` com conversão/spec, executor de `running` fora de Local/Celery ou com
+`multi_team`, e `externalLogUrl` com `remote_logging` ligado. `harness/api/logs.sh` compara **63
+chamadas** byte a byte (corpo e header `Airflow-Continuation-Token`), com o sidecar real do
+`serve_logs` do worker e do triggerer (`harness/api/compose.log-server.yaml`).
 
 ## ADR-074: Dependências da task instance no Core API
 

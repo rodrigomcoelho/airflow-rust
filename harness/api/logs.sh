@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Task logs: the NDJSON and JSON bodies over a frozen log file, the no-log messages, the route's
-# 404/422/406, a rotated file, mapped and loop-region tries (real worker files under their
-# region address), custom Jinja and str.format templates, logs from the real worker and triggerer
-# log servers (served, 404, empty hostname, unresolvable host, running with a continuation token,
-# triggerer suffix and no-job fallback) and the shapes the unit declines to the reference (token,
-# format spec).
+# Task logs: the NDJSON and JSON bodies and NDJSON continuation header over a frozen log file, the
+# no-log messages, the route's 404/422/406, a rotated file, mapped and loop-region tries (real
+# worker files under their region address), custom Jinja and str.format templates, logs from the
+# real worker and triggerer log servers (served, 404, empty hostname, unresolvable host, running
+# with a continuation token, triggerer suffix and no-job fallback), continuation token input,
+# externalLogUrl scope errors and the shapes the unit declines to the reference (format spec).
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -101,17 +101,24 @@ plain line without timestamp
 EOF
 
 TI='/api/v2/dags/canary/dagRuns/logs_1/taskInstances/bash'
+header_token() {
+  local token
+  token=$(grep -i '^airflow-continuation-token:' /tmp/logs-headers.txt | tail -1 | sed 's/^[^:]*: *//' | tr -d '\r' || true)
+  [ -z "$token" ] || printf 'header-token=%s\n' "$token"
+}
 miss() {
   psql_q "update task_instance set try_number=0, state='$2', updated_at='2026-11-19T00:00:00Z'
            where dag_id='canary' and run_id='logs_1' and task_id='$1'" >/dev/null
   printf '### try0 %s %s\n' "$1" "$2"
-  curl -sS -o /tmp/logs-body.json -w 'status=%{http_code}\n' -H "Authorization: Bearer $REST" "$BASE$3/logs/0"
+  curl -sS -o /tmp/logs-body.json -D /tmp/logs-headers.txt -w 'status=%{http_code}\n' -H "Authorization: Bearer $REST" "$BASE$3/logs/0"
   cat /tmp/logs-body.json
   echo
-  curl -sS -o /tmp/logs-body.json -w 'status=%{http_code}\n' -H "Authorization: Bearer $REST" \
+  header_token
+  curl -sS -o /tmp/logs-body.json -D /tmp/logs-headers.txt -w 'status=%{http_code}\n' -H "Authorization: Bearer $REST" \
     -H 'Accept: application/x-ndjson' "$BASE$3/logs/0"
   cat /tmp/logs-body.json
   echo
+  header_token
   psql_q "update task_instance set try_number=1, state='success' where dag_id='canary' and run_id='logs_1' and task_id='$1'" >/dev/null
 }
 hit() {
@@ -119,13 +126,14 @@ hit() {
   # Region ids change every run; the echoed URL names them generically.
   printf '### %s [%s]\n' "$(printf '%s' "$url" | sed -E 's/region_id=[0-9a-f-]{36}/region_id=<region>/')" "$accept"
   if [ -n "$accept" ]; then
-    curl -sS -o /tmp/logs-body.json -w 'status=%{http_code}\n' -H "Authorization: Bearer $REST" \
+    curl -sS -o /tmp/logs-body.json -D /tmp/logs-headers.txt -w 'status=%{http_code}\n' -H "Authorization: Bearer $REST" \
       -H "Accept: $accept" "$BASE$url"
   else
-    curl -sS -o /tmp/logs-body.json -w 'status=%{http_code}\n' -H "Authorization: Bearer $REST" "$BASE$url"
+    curl -sS -o /tmp/logs-body.json -D /tmp/logs-headers.txt -w 'status=%{http_code}\n' -H "Authorization: Bearer $REST" "$BASE$url"
   fi
   cat /tmp/logs-body.json
   echo
+  header_token
 }
 
 # A pinned template and the file it names, with frozen content.
@@ -143,6 +151,15 @@ tmpl() {
   hit 'text/html' "$TI/logs/1"
   hit '' "$TI/externalLogUrl/1"
   hit '' "$TI/externalLogUrl/0"
+  hit '' "$TI/externalLogUrl/x"
+  hit '' "$TI/externalLogUrl/1?map_index=0"
+  hit '' "$TI/externalLogUrl/1?map_index=-2"
+  hit '' "$TI/externalLogUrl/1?region_index=0"
+  hit '' "$TI/externalLogUrl/0?map_index=0"
+  hit '' "$TI/externalLogUrl/x?region_index=x"
+  hit '' "$MAPPED/externalLogUrl/1?map_index=0"
+  hit '' "$MAPPED/externalLogUrl/1?region_id=$MAPPED_REGION&region_index=1"
+  hit '' "$MAPPED/externalLogUrl/1?map_index=99"
   hit '' "$TI/logs/x"
   hit '' "$TI/logs/-1"
   hit '' '/api/v2/dags/canary/dagRuns/logs_1/taskInstances/nope/logs/1'
@@ -185,7 +202,14 @@ EOF2
   }
   bash_ti "'running'" "'localhost'"
   hit '' "$TI/logs/1"
+  LIVE_TOKEN="$(sed -E 's/.*"continuation_token":"([^"]+)".*/\1/' /tmp/logs-body.json)"
+  [ -n "$LIVE_TOKEN" ] && [ "$LIVE_TOKEN" != "${LIVE_TOKEN#*.}" ] || {
+    echo "the running response carried no continuation token" >&2; exit 1; }
   hit 'application/x-ndjson' "$TI/logs/1"
+  hit 'application/x-ndjson' "$TI/logs/1?full_content=true"
+  hit '' "$TI/logs/1?token=$LIVE_TOKEN"
+  hit 'application/x-ndjson' "$TI/logs/1?token=$LIVE_TOKEN"
+  hit '' "$TI/logs/1?token="
   bash_ti "'deferred'" "'localhost'"
   hit '' "$TI/logs/1"
   bash_ti "'running'" "''"

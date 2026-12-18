@@ -162,10 +162,24 @@ pub async fn authorize(
         crate::units::permissions::Need::Dag {
             entity,
             method: auth_method,
-            ..
+            dag,
         } => {
             let method = auth_method.unwrap_or(method);
-            airflow_fab::authorize::authorize_dag(&permissions, method, dag_id.as_deref(), entity)
+            let allowed = airflow_fab::authorize::authorize_dag(
+                &permissions,
+                method,
+                dag_id.as_deref(),
+                entity,
+            );
+            if allowed || !dag {
+                allowed
+            } else {
+                // A team-restricted Simple caller passes the role check for a Dag that does not
+                // exist (its team is unknown) and the route answers 404.
+                airflow_fab::authorize::missing_dag_allowed(&permissions, method, dag_id.as_deref())
+                    .await
+                    .unwrap_or(false)
+            }
         }
         _ => true,
     };

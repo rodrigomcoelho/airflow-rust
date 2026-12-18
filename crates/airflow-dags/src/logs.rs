@@ -9,11 +9,12 @@
 //! [`supported`] first. The local files (rotated or split ones interleaved) and the worker's or
 //! triggerer's log server ([`crate::served_logs`]) are read like `FileTaskHandler._read`; the
 //! filename comes from any template [`crate::log_template`] renders, with a dynamic region's loop
-//! position. Proxied (ADR-073): a continuation token, remote logging or a custom logging config,
-//! and a running try whose executor serves its own logs. The native UI calls [`read`] without
-//! that check.
+//! position. Proxied (ADR-073): remote logging or a custom logging config, a running try whose
+//! executor serves its own logs, and `externalLogUrl` when `remote_logging` is on. The native UI
+//! calls [`read`] without that check.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
@@ -280,6 +281,121 @@ pub fn route_errors(raw_try_number: &str, query: &str) -> Vec<QueryParamError> {
     errors
 }
 
+/// The route's own pydantic error for `externalLogUrl`: `try_number` is a `PositiveInt`.
+fn external_route_errors(raw_try_number: &str) -> Vec<QueryParamError> {
+    match raw_try_number.parse::<i32>() {
+        Err(_) => vec![crate::query::path_int_parsing("try_number", raw_try_number)],
+        Ok(value) if value <= 0 => {
+            let mut error = QueryParamError::new(
+                "try_number",
+                raw_try_number,
+                "Input should be greater than 0",
+                "greater_than",
+            )
+            .with_ctx(json!({ "gt": 0 }));
+            error.loc = Box::new(vec![json!("path"), json!("try_number")]);
+            vec![error]
+        }
+        Ok(_) => Vec::new(),
+    }
+}
+
+fn query_token(query: &str) -> Option<String> {
+    query_value(query, "token").filter(|value| !value.is_empty())
+}
+
+fn query_full_content(query: &str) -> bool {
+    query_bool(query, "full_content")
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
+/// The API's signing key: `api.secret_key`, or the per-process key 3.4.0 generates on first use.
+fn app_secret() -> String {
+    static FALLBACK: OnceLock<String> = OnceLock::new();
+    airflow_config::secret("api", "secret_key").unwrap_or_else(|| {
+        FALLBACK
+            .get_or_init(|| uuid::Uuid::new_v4().simple().to_string())
+            .clone()
+    })
+}
+
+/// Python truthiness of a decoded JSON value (`metadata.get(...)`).
+fn python_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_i64().map_or_else(
+            || number.as_f64().is_some_and(|value| value != 0.0),
+            |value| value != 0,
+        ),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+fn log_pos_of(value: &Value) -> Option<usize> {
+    value.as_u64().and_then(|value| usize::try_from(value).ok())
+}
+
+struct RequestMetadata {
+    map: Map<String, Value>,
+    log_pos: Option<usize>,
+}
+
+/// The route's metadata dict: the decoded `?token`, then `download_logs` set to `full_content`.
+/// The map keeps Python insertion order because the NDJSON header token encodes it.
+fn request_metadata(
+    secret: &str,
+    token: Option<&str>,
+    full_content: bool,
+) -> Result<RequestMetadata, crate::dag_list::LoadError> {
+    let mut map = match token {
+        Some(token) => match crate::dag_list::url_safe_loads(secret, token)? {
+            Value::Object(map) => map,
+            _ => return Err(crate::dag_list::LoadError::BadPayload),
+        },
+        None => Map::new(),
+    };
+    let mut full_content = full_content;
+    if map.get("download_logs").is_some_and(python_truthy) {
+        full_content = true;
+    }
+    map.insert("download_logs".into(), Value::Bool(full_content));
+    let log_pos = match map.get("log_pos") {
+        Some(value) => Some(log_pos_of(value).ok_or(crate::dag_list::LoadError::BadPayload)?),
+        None => None,
+    };
+    Ok(RequestMetadata { map, log_pos })
+}
+
+/// Whether a `?token` decodes to metadata the local reader serves natively. A bad signature is
+/// still native (the route's 400); a validly signed payload of another shape proxies.
+fn token_supported(secret: &str, token: &str) -> bool {
+    match crate::dag_list::url_safe_loads(secret, token) {
+        Ok(Value::Object(map)) => map
+            .get("log_pos")
+            .is_none_or(|value| log_pos_of(value).is_some()),
+        Err(crate::dag_list::LoadError::BadSignature) => true,
+        _ => false,
+    }
+}
+
+/// The `Airflow-Continuation-Token` header 3.4.0 sends on an NDJSON response: the route's initial
+/// metadata dict when `end_of_log` is false/missing. The header is computed before the response
+/// generator consumes the stream (`log.py:158-166`).
+fn initial_continuation(secret: &str, metadata: &Map<String, Value>) -> Option<String> {
+    if metadata.get("end_of_log").is_some_and(python_truthy) {
+        return None;
+    }
+    Some(crate::dag_list::url_safe_dumps(
+        secret,
+        &Value::Object(metadata.clone()).to_string(),
+    ))
+}
+
 /// `conf.getboolean`; a value the reference rejects counts as on, so it proxies.
 fn config_true(section: &str, key: &str) -> bool {
     airflow_config::get(section, key)
@@ -305,14 +421,13 @@ fn config_supported() -> bool {
 /// The route's `TaskScopeDep`, in FastAPI's order: the dependency's own pydantic errors join the
 /// route's; once its parameters parse, its checks and the resolver answer first, then the route's
 /// errors (`try_number`, `full_content`).
-pub async fn scope(
+async fn scope_with_route(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
-    raw_try_number: &str,
     query: &str,
+    route: Vec<QueryParamError>,
 ) -> Result<ResolvedScope, crate::task_scope::Error> {
-    let route = route_errors(raw_try_number, query);
     let parsed = match crate::task_scope::parse(query, MapIndex::Query, &[]) {
         Ok(parsed) => parsed,
         Err(err) if err.body().starts_with(r#"{"detail":["#) => {
@@ -327,6 +442,17 @@ pub async fn scope(
         return Err(crate::task_scope::Error::invalid(&route));
     }
     Ok(resolved)
+}
+
+pub async fn scope(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    raw_try_number: &str,
+    query: &str,
+) -> Result<ResolvedScope, crate::task_scope::Error> {
+    let route = route_errors(raw_try_number, query);
+    scope_with_route(dag_id, run_id, task_id, query, route).await
 }
 
 /// Any `TaskScopeDep` parameter that needs the coordinate resolver.
@@ -344,7 +470,12 @@ pub async fn supported(
     raw_try_number: &str,
     query: &str,
 ) -> bool {
-    if query_value(query, "token").is_some() || !config_supported() {
+    if !config_supported() {
+        return false;
+    }
+    if let Some(token) = query_token(query)
+        && !token_supported(&app_secret(), &token)
+    {
         return false;
     }
     let Ok(try_number) = raw_try_number.parse::<i32>() else {
@@ -483,8 +614,7 @@ fn read_local(relative: &str) -> crate::served_logs::Served {
 
 /// `remote_logging` decides whether `externalLogUrl` has a handler that can answer.
 pub fn external_supported() -> bool {
-    airflow_config::get("logging", "remote_logging")
-        .is_none_or(|value| !value.trim().eq_ignore_ascii_case("true"))
+    !config_true("logging", "remote_logging")
 }
 
 /// `get_no_log_state_message` (`log_reader.py:65-95`).
@@ -654,10 +784,12 @@ fn messages<T: AsRef<str>>(contents: &[T]) -> Vec<Message> {
 pub struct Answer {
     pub content_type: &'static str,
     pub body: String,
+    /// The `Airflow-Continuation-Token` response header on NDJSON answers.
+    pub header_token: Option<String>,
 }
 
 impl Answer {
-    fn ndjson(messages: &[Message]) -> Self {
+    fn ndjson(messages: &[Message], header_token: Option<String>) -> Self {
         let mut body = String::new();
         for message in messages {
             body.push_str(&message.ndjson());
@@ -666,6 +798,7 @@ impl Answer {
         Answer {
             content_type: "application/x-ndjson",
             body,
+            header_token,
         }
     }
 
@@ -681,6 +814,7 @@ impl Answer {
         Answer {
             content_type: "application/json",
             body: json!({ "content": content, "continuation_token": token }).to_string(),
+            header_token: None,
         }
     }
 }
@@ -729,6 +863,8 @@ impl Errors {
     pub const NOT_FOUND: &'static str = r#"{"detail":"TaskInstance not found"}"#;
     pub const NO_EXTERNAL: &'static str =
         r#"{"detail":"Task log handler does not support external logs."}"#;
+    pub const BAD_SIGNATURE: &'static str =
+        r#"{"detail":"Bad Signature. Please use only the tokens provided by the API."}"#;
     pub const ACCEPT: &'static str =
         r#"{"detail":"Only application/json or application/x-ndjson is supported"}"#;
 }
@@ -745,7 +881,10 @@ pub fn wants_ndjson(accept: Option<&str>) -> Option<bool> {
     None
 }
 
-/// The `logs/{try_number}` body; `Err(status, body)` on the route's own errors.
+/// The `logs/{try_number}` body; `Err(status, body)` on the route's own errors. `query` carries
+/// `token` (continuation metadata) and `full_content` (the `download_logs` flag in the NDJSON
+/// header token).
+#[expect(clippy::too_many_arguments)]
 pub async fn read(
     dag_id: &str,
     run_id: &str,
@@ -754,6 +893,7 @@ pub async fn read(
     map_index: i32,
     region_id: Option<Uuid>,
     ndjson: bool,
+    query: &str,
 ) -> Result<Answer, (u16, String)> {
     let Ok(try_number) = raw_try_number.parse::<i32>() else {
         return Err((422, Errors::path_int("try_number", raw_try_number)));
@@ -761,6 +901,17 @@ pub async fn read(
     if try_number < 0 {
         return Err((422, Errors::non_negative("try_number", raw_try_number)));
     }
+    let secret = app_secret();
+    let metadata = match request_metadata(
+        &secret,
+        query_token(query).as_deref(),
+        query_full_content(query),
+    ) {
+        Ok(metadata) => metadata,
+        Err(crate::dag_list::LoadError::BadSignature | crate::dag_list::LoadError::BadPayload) => {
+            return Err((400, Errors::BAD_SIGNATURE.to_string()));
+        }
+    };
     let pool = crate::task_state_store::db()
         .await
         .map_err(|err| (500, json!({ "detail": err }).to_string()))?;
@@ -773,7 +924,8 @@ pub async fn read(
     if try_number == 0 {
         let messages = no_log_messages(&info);
         return Ok(if ndjson {
-            Answer::ndjson(&messages)
+            let header = initial_continuation(&secret, &metadata.map);
+            Answer::ndjson(&messages, header)
         } else {
             Answer::json(&messages)
         });
@@ -827,39 +979,50 @@ pub async fn read(
         read.sources.extend(served.sources);
         read.contents.extend(served.contents);
     }
-    let mut messages = vec![Message::header("::group::Log message source details")];
-    messages.extend(read.sources.iter().map(|source| Message::header(source)));
-    messages.push(Message::header("::endgroup::"));
     let contents = read.contents;
     let log = self::messages(&contents);
     // `end_of_log` is false while the try runs or waits on a trigger: the JSON body then carries
     // the token to resume after `log_pos` lines (`file_task_handler.py` `_read`, `log.py`).
-    // shortcut: without a configured `[api] secret_key` the token stays null; 3.4.0 signs with a
-    // per-process key that no other component could read anyway.
-    let token = live
-        .then(|| airflow_config::secret("api", "secret_key"))
-        .flatten()
-        .map(|secret| {
-            let metadata = json!({ "end_of_log": false, "log_pos": log.len() }).to_string();
-            crate::dag_list::url_safe_dumps(&secret, &metadata)
-        });
-    messages.extend(log);
+    let total = log.len();
+    let token = live.then(|| {
+        let out = json!({ "end_of_log": false, "log_pos": total }).to_string();
+        crate::dag_list::url_safe_dumps(&secret, &out)
+    });
+    // `read_log_stream` pops `log_pos` from the metadata dict before the handler runs, so NDJSON
+    // always streams the full log and source group; only the JSON path resumes after `log_pos`.
+    let skip = if ndjson { None } else { metadata.log_pos };
+    let mut messages = Vec::new();
+    if skip.is_none() {
+        messages.push(Message::header("::group::Log message source details"));
+        messages.extend(read.sources.iter().map(|source| Message::header(source)));
+        messages.push(Message::header("::endgroup::"));
+    }
+    match skip {
+        Some(position) => messages.extend(log.into_iter().skip(position)),
+        None => messages.extend(log),
+    }
     Ok(if ndjson {
-        Answer::ndjson(&messages)
+        let header = initial_continuation(&secret, &metadata.map);
+        Answer::ndjson(&messages, header)
     } else {
         Answer::json_with_token(&messages, token)
     })
 }
 
-/// `externalLogUrl/{try_number}` when the configured handler has no external link.
-pub fn external(raw_try_number: &str) -> Result<(), (u16, String)> {
-    let Ok(try_number) = raw_try_number.parse::<i32>() else {
-        return Err((422, Errors::path_int("try_number", raw_try_number)));
-    };
-    if try_number <= 0 {
-        return Err((422, Errors::positive("try_number", raw_try_number)));
+/// `externalLogUrl/{try_number}` when the configured handler has no external link: `TaskScopeDep`
+/// validation and resolution answer first, then the handler's 400.
+pub async fn external(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    raw_try_number: &str,
+    query: &str,
+) -> Result<(), (u16, String)> {
+    let route = external_route_errors(raw_try_number);
+    match scope_with_route(dag_id, run_id, task_id, query, route).await {
+        Err(err) => Err((err.status(), err.body())),
+        Ok(_) => Err((400, Errors::NO_EXTERNAL.to_string())),
     }
-    Err((400, Errors::NO_EXTERNAL.to_string()))
 }
 
 #[cfg(test)]
@@ -1002,6 +1165,65 @@ mod tests {
             crate::dag_list::url_safe_dumps("secret", &metadata),
             "eyJlbmRfb2ZfbG9nIjpmYWxzZSwibG9nX3BvcyI6N30.32k-35PtidDnbTaDA3jfwCTVWFg"
         );
+    }
+
+    #[test]
+    fn continuation_metadata_keeps_python_dict_order_for_the_ndjson_header() {
+        let initial = request_metadata("secret", None, false).expect("metadata");
+        assert_eq!(
+            initial_continuation("secret", &initial.map).expect("header"),
+            "eyJkb3dubG9hZF9sb2dzIjpmYWxzZX0.su7Mn2bYZbgvAPCr7xQTLuxmzeo"
+        );
+        let token =
+            crate::dag_list::url_safe_dumps("secret", r#"{"end_of_log":false,"log_pos":3}"#);
+        let decoded = request_metadata("secret", Some(&token), false).expect("metadata");
+        assert_eq!(decoded.log_pos, Some(3));
+        assert_eq!(
+            initial_continuation("secret", &decoded.map).expect("header"),
+            "eyJlbmRfb2ZfbG9nIjpmYWxzZSwibG9nX3BvcyI6MywiZG93bmxvYWRfbG9ncyI6ZmFsc2V9.SOliUh_rviJQlpwC59Jqewt188c"
+        );
+        let token = crate::dag_list::url_safe_dumps(
+            "secret",
+            r#"{"download_logs":true,"end_of_log":false,"log_pos":3}"#,
+        );
+        let decoded = request_metadata("secret", Some(&token), false).expect("metadata");
+        assert_eq!(
+            initial_continuation("secret", &decoded.map).expect("header"),
+            "eyJkb3dubG9hZF9sb2dzIjp0cnVlLCJlbmRfb2ZfbG9nIjpmYWxzZSwibG9nX3BvcyI6M30.VbN7Lqb7lMAK-vnwGdrZl6_twuE"
+        );
+        assert_eq!(
+            initial_continuation(
+                "secret",
+                &request_metadata("secret", None, true)
+                    .expect("metadata")
+                    .map
+            )
+            .expect("header"),
+            crate::dag_list::url_safe_dumps("secret", r#"{"download_logs":true}"#)
+        );
+    }
+
+    #[test]
+    fn only_valid_signatures_or_supported_payloads_are_native_tokens() {
+        assert!(token_supported("secret", "abc"));
+        let valid = crate::dag_list::url_safe_dumps("secret", r#"{"log_pos":3}"#);
+        assert!(token_supported("secret", &valid));
+        let bad_pos = crate::dag_list::url_safe_dumps("secret", r#"{"log_pos":"x"}"#);
+        assert!(!token_supported("secret", &bad_pos));
+        let array = crate::dag_list::url_safe_dumps("secret", "[1]");
+        assert!(!token_supported("secret", &array));
+        let bad_payload = crate::dag_list::url_safe_dumps("secret", "not json");
+        assert!(!token_supported("secret", &bad_payload));
+    }
+
+    #[test]
+    fn external_route_try_number_is_positive() {
+        let error = external_route_errors("0").remove(0).to_json();
+        assert_eq!(error["type"], "greater_than");
+        assert_eq!(error["loc"], json!(["path", "try_number"]));
+        assert_eq!(error["ctx"], json!({ "gt": 0 }));
+        assert_eq!(external_route_errors("x")[0].kind, "int_parsing");
+        assert!(external_route_errors("1").is_empty());
     }
 
     #[test]

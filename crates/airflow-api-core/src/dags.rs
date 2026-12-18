@@ -12,6 +12,16 @@ pub async fn list(params: &ListParams) -> Result<DagCollection, ApiError> {
         .map_err(ApiError::Internal)
 }
 
+/// The public Dag list narrowed to `readable_dags` (`None` = every Dag).
+pub async fn list_scoped(
+    params: &ListParams,
+    readable_dags: Option<&std::collections::HashSet<String>>,
+) -> Result<DagCollection, ApiError> {
+    airflow_dags::dag_list::list_dags_scoped(params, readable_dags)
+        .await
+        .map_err(ApiError::Internal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
