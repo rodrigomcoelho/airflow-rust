@@ -421,7 +421,7 @@ fn page_under_root(page: &str, root: &str) -> String {
 /// deployment the Dioxus UI cannot represent correctly stays on React.
 ///
 /// `core.multi_team` needs a team-aware auth manager, and native authorization is FAB's, which has
-/// no teams. `units::app` also keeps the data routes and server functions off in that case. A user
+/// no teams. `units::app_with_execution` also keeps the data routes and server functions off in that case. A user
 /// with per-Dag grants stays native: every server function checks the caller's Dag grants and
 /// filters its rows (ADR-117).
 fn environment_supported(multi_team: bool) -> bool {

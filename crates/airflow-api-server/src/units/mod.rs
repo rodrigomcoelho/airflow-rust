@@ -89,18 +89,43 @@ fn decode(text: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| text.to_string())
 }
 
-/// The front door. With `[core] multi_team` on no native answer knows the caller's teams, so
+/// `RUST_ORIGINAL_UNIT_AIRFLOW_EXECUTION=original` keeps the native Execution API off.
+pub fn execution_enabled() -> bool {
+    !sent_to_original("AIRFLOW_EXECUTION")
+}
+
+/// The front door with an already-built native Execution API router merged before the guards.
+/// With `[core] multi_team` on no native answer knows the caller's teams, so
 /// [`without_native_data`] guards every route; with it off the router is unchanged.
-pub fn app(original: Original) -> Router {
-    build_app(
+pub fn app_with_execution(original: Original, execution: Option<Router>) -> Router {
+    let execution = execution.filter(|_| execution_enabled());
+    build_app_with(
         original,
         ::airflow_config::multi_team(),
         airflow_ui::mode().is_rust(),
+        execution,
     )
 }
 
+#[cfg(test)]
 fn build_app(original: Original, multi_team: bool, rust_ui: bool) -> Router {
+    build_app_with(original, multi_team, rust_ui, None)
+}
+
+fn build_app_with(
+    original: Original,
+    multi_team: bool,
+    rust_ui: bool,
+    execution: Option<Router>,
+) -> Router {
     let app = router().with_state(original.clone());
+    // Merge before the layers: multi_team's `without_native_data` then keeps `/execution/*` on the
+    // original, and the team guard applies only to `/api/v2/`. The execution router has no custom
+    // fallback, so the router's `route_113` fallback remains for unknown paths.
+    let app = match execution {
+        Some(execution) => app.merge(execution),
+        None => app,
+    };
     let app = if !multi_team {
         if !::airflow_auth::simple::enabled() {
             app
@@ -2325,6 +2350,51 @@ mod tests {
         assert_eq!(
             ask(app, "GET", "/ui/auth/me").await,
             (401, r#"{"detail":"Not authenticated"}"#.to_string())
+        );
+    }
+
+    fn execution_stub() -> Router {
+        Router::new().route("/execution/health", get(|| async { "native execution" }))
+    }
+
+    #[tokio::test]
+    async fn execution_routes_merge_before_the_fallback() {
+        let original = echo_original("/").await;
+        let app = build_app_with(original, false, false, Some(execution_stub()));
+        assert_eq!(
+            ask(app.clone(), "GET", "/execution/health").await,
+            (200, "native execution".to_string())
+        );
+        assert_eq!(
+            ask(app, "GET", "/execution/unknown").await,
+            (200, "original GET /execution/unknown".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn multi_team_keeps_execution_on_the_original() {
+        let original = echo_original("/").await;
+        let app = build_app_with(original, true, false, Some(execution_stub()));
+        assert_eq!(
+            ask(app, "GET", "/execution/health").await,
+            (200, "original GET /execution/health".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn execution_is_mounted_below_the_base_path() {
+        let original = echo_original("/airflow/").await;
+        let app = crate::base_path::mount(
+            build_app_with(original, false, false, Some(execution_stub())),
+            "/airflow/",
+        );
+        assert_eq!(
+            ask(app.clone(), "GET", "/airflow/execution/health").await,
+            (200, "native execution".to_string())
+        );
+        assert_eq!(
+            ask(app, "GET", "/execution/health").await,
+            (200, "native execution".to_string())
         );
     }
 
