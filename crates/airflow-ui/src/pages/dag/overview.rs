@@ -254,10 +254,11 @@ pub(crate) fn OverviewTab(dag_id: String) -> Element {
         .unwrap_or_default();
     let mut time_open = use_signal(|| false);
     let duration_label = shell.t("common", "duration");
-    // Running runs use "now": the frozen harness clock on the server, the browser clock in the
-    // client (chrono's wasm bind uses `Date.now`, which Playwright freezes to the same instant).
-    // Passing it avoids the widget's `std::time::SystemTime::now`, which panics on wasm.
-    let chart_now_ms = Some(fixed_now().unwrap_or_else(Utc::now).timestamp_millis());
+    // Running runs use the range end ("now") the server rendered, never a fresh clock read: the
+    // client's clock would change the bars hydration patches.
+    let chart_now_ms = chrono::DateTime::parse_from_rfc3339(&end_date())
+        .ok()
+        .map(|value| value.timestamp_millis());
     let failed_task_events = failed_tasks
         .task_instances
         .iter()

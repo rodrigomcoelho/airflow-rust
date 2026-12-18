@@ -23,6 +23,13 @@ for (const { path, ready } of pages) {
       page.on("pageerror", (error) => errors.push(error.stack ?? error.message));
       await page.goto(path, { waitUntil: "networkidle" });
       await page.locator(ready).first().waitFor({ state: "visible" });
+      // Opening the range menu needs the hydrated click handler; a page still serving the static
+      // shell never shows the options and fails here instead of passing before hydration runs.
+      await page.locator('[data-testid="filter-duration"] button').first().click();
+      await page
+        .locator('[data-testid="filter-duration"] [role="option"]')
+        .first()
+        .waitFor({ state: "visible" });
       expect(await page.locator('meta[name="airflow-ui"][content="rust"]').count()).toBe(1);
       expect(errors).toEqual([]);
     } finally {

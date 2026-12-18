@@ -147,7 +147,9 @@ pub(crate) fn TaskOverview(dag_id: String, task_id: Option<String>, group_id: Op
         .unwrap_or_default();
     let mut time_open = use_signal(|| false);
     let duration_label = shell.t("common", "duration");
-    let chart_now_ms = Some(clock.timestamp_millis());
+    let chart_now_ms = chrono::DateTime::parse_from_rfc3339(&end_date())
+        .ok()
+        .map(|value| value.timestamp_millis());
     let shell_for_click = shell;
 
     rsx! {
