@@ -73,12 +73,7 @@ fn request_headers() -> Result<HeaderMap, ServerFnError> {
 /// (`core_api/security.py:124-133`).
 pub(crate) async fn verified(token: &str) -> Result<Claims, (u16, &'static str)> {
     let claims = airflow_auth::verify(token).map_err(|err| err.rejection())?;
-    if let Some(jti) = claims.jti.as_deref() {
-        // Fail closed on a lookup failure, like the REST front door (`auth.rs::revoked`).
-        if airflow_db::revoked(jti).await.unwrap_or(true) {
-            return Err((403, "Invalid JWT token"));
-        }
-    }
+    airflow_fab::accept(&claims).await?;
     Ok(claims)
 }
 
