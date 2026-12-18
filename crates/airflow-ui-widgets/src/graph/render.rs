@@ -120,8 +120,24 @@ pub struct GraphViewProps {
 #[component]
 pub fn GraphView(props: GraphViewProps) -> Element {
     let layout = props.layout.clone();
-    let min_zoom = props.kind.min_zoom();
-    let mut viewport = use_signal(|| Viewport::fit(&layout, FIT_PADDING));
+    let kind = props.kind;
+    let min_zoom = kind.min_zoom();
+    // `AssetGraph.tsx` uses React Flow's initial `fitView` prop, which in 3.4.1 leaves
+    // the viewport at its identity transform when the layout arrives asynchronously;
+    // the Dag graph's `FitViewOnLayout` refits on every new layout.
+    let initial_view = |layout: &GraphLayout| {
+        if kind == GraphKind::Asset {
+            Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            }
+        } else {
+            Viewport::fit(layout, FIT_PADDING)
+        }
+    };
+    let mut viewport = use_signal(|| initial_view(&layout));
     let mut size = use_signal(|| None::<(f64, f64)>);
     let mut origin = use_signal(|| (0.0, 0.0));
     let mut drag = use_signal(|| None::<(f64, f64)>);
@@ -135,12 +151,21 @@ pub fn GraphView(props: GraphViewProps) -> Element {
         if let Some(previous) = previous {
             let current = *viewport.peek();
             viewport.set(current.resized(previous, next));
+        } else if kind == GraphKind::Asset {
+            viewport.set(Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: next.0,
+                height: next.1,
+            });
         }
         size.set(Some(next));
     };
     let measured = size().is_some();
     use_effect(use_reactive((&layout, &measured), move |(layout, _)| {
-        if let Some(size) = *size.peek() {
+        if kind != GraphKind::Asset
+            && let Some(size) = *size.peek()
+        {
             viewport.set(Viewport::fit_in(&layout, size, FIT_PADDING, min_zoom));
         }
     }));
