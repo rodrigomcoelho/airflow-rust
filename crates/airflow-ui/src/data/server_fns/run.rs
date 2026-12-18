@@ -176,7 +176,7 @@ pub async fn callback_logs(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require_one_dag("GET", &dag_id, &[auth::Entity::TaskLogs]).await?;
+        auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::TaskLogs]).await?;
         let lines = airflow_api_core::ui::run::callback_logs(&dag_id, &run_id, &callback_id)
             .await
             .map_err(server_fns::api_error)?

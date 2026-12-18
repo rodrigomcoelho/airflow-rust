@@ -99,7 +99,7 @@ for _ in $(seq 1 120); do
 done
 [ "$state" = success ] || fail "canary run ended in state '$state'"
 
-# 9. The browser login flow: FAB page, CSRF, `_token` cookie and the SPA.
+# 9. The browser login flow: FAB page, CSRF, `_token` cookie and the default Rust UI.
 UI_NEXT="http://localhost:8080/"
 LOGIN_STATUS=$(curl -s -o /dev/null -w '%{http_code}' --get \
   --data-urlencode "next=$UI_NEXT" http://localhost:8080/api/v2/auth/login)
@@ -111,7 +111,12 @@ case "$LOGIN_URL" in
   *) fail "api login redirected to '$LOGIN_URL'" ;;
 esac
 
-curl -fsS http://localhost:8080/ | grep -q '<div id="root"' || fail "/ did not serve the SPA shell"
+# The default rust mode redirects an unauthenticated root to login instead of proxying the SPA.
+ROOT_STATUS=$(curl -s -o /dev/null -w '%{http_code}|%{redirect_url}' http://localhost:8080/)
+case "$ROOT_STATUS" in
+  "307|http://localhost:8080/api/v2/auth/login?next=%2F"*) ;;
+  *) fail "/ returned '$ROOT_STATUS' instead of the login redirect" ;;
+esac
 curl -fsS http://localhost:8080/static/i18n/languages.json \
   | grep -q '"languages"' || fail "the UI translation languages route is missing"
 
@@ -130,32 +135,39 @@ CSRF=$(printf '%s' "$FORM" | grep -oE 'name="csrf_token"[^>]*value="[^"]+"' | he
   | sed -E 's/.*value="([^"]+)"/\1/')
 [ -n "$CSRF" ] || fail "login page has no CSRF token"
 
-# Like a browser: a 302 after the POST becomes a GET of next and must land on the SPA.
-SPA_STATUS=$(curl -s -L -o "$WORKDIR/spa.html" -w '%{http_code}' \
+# Like a browser: a 302 after the POST becomes a GET of next and must land on the Rust UI.
+UI_STATUS=$(curl -s -L -o "$WORKDIR/ui.html" -w '%{http_code}' \
   -b "$COOKIES" -c "$COOKIES" "$LOGIN_URL" \
   --data-urlencode 'username=airflow' --data-urlencode 'password=airflow' \
   --data-urlencode "csrf_token=$CSRF" --data-urlencode "next=$UI_NEXT")
-[ "$SPA_STATUS" = 200 ] || fail "login POST follow ended in $SPA_STATUS"
-grep -q '<div id="root"' "$WORKDIR/spa.html" || fail "login did not land on the SPA"
+[ "$UI_STATUS" = 200 ] || fail "login POST follow ended in $UI_STATUS"
+grep -q '<meta name="airflow-ui" content="rust"' "$WORKDIR/ui.html" \
+  || fail "login did not land on the Rust UI"
 grep -q "_token" "$COOKIES" || fail "login did not set the _token cookie"
 
-for path in /ui/auth/menus /api/v2/dags; do
+for path in /ui/auth/menus /ui/api/config /api/v2/dags; do
   code=$(curl -s -o /dev/null -w '%{http_code}' -b "$COOKIES" "http://localhost:8080$path")
   [ "$code" = 200 ] || fail "GET $path with the login cookie returned $code"
 done
-ASSET=$(grep -oE '/static/assets/[^"]+\.js' "$WORKDIR/spa.html" | head -1)
-[ -n "$ASSET" ] || fail "SPA html has no main JS asset"
+ASSET=$(grep -oE '/static/rust-ui/[^"]+\.js' "$WORKDIR/ui.html" | head -1 || true)
+[ -n "$ASSET" ] || fail "Rust UI html has no main JS asset"
 code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8080$ASSET")
-[ "$code" = 200 ] || fail "SPA asset $ASSET returned $code"
+[ "$code" = 200 ] || fail "Rust UI asset $ASSET returned $code"
 
-# 10. Headless browser: the login page renders and the authenticated SPA lists the canary.
+# 10. Headless browser: the login page renders and the authenticated Rust UI lists the canary.
 if [ "${QUICKSTART_UI_SMOKE:-0}" = "1" ]; then
-  node "$SCRIPT_DIR/ui-smoke.mjs" "http://localhost:8080" || fail "headless browser check failed"
+  UI_SMOKE_MODE=rust node "$SCRIPT_DIR/ui-smoke.mjs" "http://localhost:8080" \
+    || fail "headless browser check failed"
 fi
 
-# 11. Rust UI mode: the Dioxus namespaces answer and unauthenticated pages redirect to login.
+# 11. Rust UI namespaces: the Dioxus namespaces answer on the default stack.
 if [ "${QUICKSTART_RUST_UI_SMOKE:-1}" = "1" ]; then
-  printf '%s\n' AIRFLOW__RUST_UI__MODE=rust >> .env
+  bash "$SCRIPT_DIR/quickstart-rust-ui.sh" "http://localhost:8080"
+fi
+
+# 12. React escape hatch: setting mode=react still serves the 3.4.0 React UI without a rebuild.
+if [ "${QUICKSTART_REACT_UI_SMOKE:-1}" = "1" ]; then
+  printf '%s\n' AIRFLOW__RUST_UI__MODE=react >> .env
   docker compose up -d --force-recreate airflow-apiserver
   healthy=0
   for _ in $(seq 1 60); do
@@ -165,10 +177,19 @@ if [ "${QUICKSTART_RUST_UI_SMOKE:-1}" = "1" ]; then
     [ "$healthy" -eq 1 ] && break
     sleep 2
   done
-  [ "$healthy" -eq 1 ] || fail "airflow-apiserver did not become healthy in rust mode"
-  bash "$SCRIPT_DIR/quickstart-rust-ui.sh" "http://localhost:8080"
+  [ "$healthy" -eq 1 ] || fail "airflow-apiserver did not become healthy in react mode"
+  curl -fsS http://localhost:8080/ > "$WORKDIR/react.html" \
+    || fail "/ did not serve the React shell in react mode"
+  grep -q '<div id="root"' "$WORKDIR/react.html" || fail "/ did not serve the React shell in react mode"
+  if grep -q '<meta name="airflow-ui" content="rust"' "$WORKDIR/react.html"; then
+    fail "react mode still served the Rust UI marker"
+  fi
+  ASSET=$(grep -oE '/static/assets/[^"]+\.js' "$WORKDIR/react.html" | head -1 || true)
+  [ -n "$ASSET" ] || fail "React html has no main JS asset"
+  code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8080$ASSET")
+  [ "$code" = 200 ] || fail "React asset $ASSET returned $code"
 fi
 
-# 12. Clean up.
+# 13. Clean up.
 docker compose down -v
 echo "quick start passed in $WORKDIR"

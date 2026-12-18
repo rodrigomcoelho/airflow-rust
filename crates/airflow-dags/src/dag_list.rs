@@ -325,8 +325,8 @@ pub fn needs_reference(route: &str, query: &str) -> bool {
             &["limit", "offset", "order_by"]
         }
         "GET /api/v2/dags/{dag_id}/dagVersions" => &["limit", "offset", "order_by"],
-        // The XCom list applies `limit`, `offset`, `map_index` and the loop-key exclusion;
-        // ordering and other filters still defer to the reference.
+        // The XCom list applies `limit`, `offset`, `map_index`, `exclude_internal_keys` and the
+        // team filter; ordering and other filters still defer to the reference.
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries" => {
             crate::xcoms::APPLIED_KEYS
         }

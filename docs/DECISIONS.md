@@ -2076,7 +2076,7 @@ merge, sem gate humano por fase; o `MAP.md` é o estado.
 
 ## ADR-115: Escolha da UI no setup por `[rust_ui] mode`
 
-Status: accepted (2026-12-04)
+Status: accepted (2026-12-04; updated 2026-12-18: default `rust`)
 Context: as duas UIs precisam conviver na mesma imagem durante a migração, e o deploy escolhe no
 setup. A seção precisa ser inerte para o Python do upstream, que tolera seções e chaves
 desconhecidas via `conf.get` (`docs/research/ui-plugins-and-ui-switch.md` §4).
@@ -2085,6 +2085,12 @@ com as duas UIs na mesma imagem. O default é `react` até a UI Rust cobrir toda
 vira `rust`.
 Consequences: não há build-time choice nem imagem separada; `react` fica como escape hatch mesmo
 depois do flip; a config não colide com o inventário do upstream.
+Update (2026-12-18): o default virou `rust`; apenas `react` faz opt-out (`AIRFLOW__RUST_UI__MODE=react`
+ou `[rust_ui] mode = react`). Valor vazio ou desconhecido usa `rust`, e um valor inválido emite um
+único aviso no startup com o valor recebido e os valores válidos. Todas as 82 rotas do router 3.4.1
+estão em `airflow-ui::route_ownership`; continuam no fallback Python o login/iframe FAB `/auth/*`,
+`/pluginsv2`, `/static/i18n/*`, os children de metadata/extra-links e `core.multi_team`. `react`
+continua como escape hatch sem rebuild nem migração de dados.
 
 ## ADR-116: Mesmas URLs na raiz, assets em `/static/rust-ui/`, server functions em `/ui/api/`
 

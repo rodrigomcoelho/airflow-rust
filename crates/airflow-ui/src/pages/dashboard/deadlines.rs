@@ -24,6 +24,13 @@ pub(crate) fn DashboardDeadlines(
     end_date: String,
 ) -> Element {
     let shell = use_shell();
+    let now = use_server_cached(|| {
+        shell
+            .data
+            .read()
+            .now()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    });
     let has_no_deadlines = !pending_error
         && !missed_error
         && !pending_loading
@@ -33,12 +40,6 @@ pub(crate) fn DashboardDeadlines(
     if has_no_deadlines {
         return rsx! {};
     }
-
-    let now = shell
-        .data
-        .read()
-        .now()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let pending_path = deadline_path(&[("deadline_time_gte", now.as_str()), ("missed", "false")]);
     let missed_path = deadline_path(&[
         ("deadline_time_gte", start_date.as_str()),
