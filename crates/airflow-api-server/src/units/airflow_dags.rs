@@ -2012,7 +2012,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Err(err) => {
                     return json(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        crate::error::body(&err.to_string()),
+                        crate::error::body(err.to_string()),
                     );
                 }
             }
@@ -2152,7 +2152,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 Err(err) => {
                     return json(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        crate::error::body(&err.to_string()),
+                        crate::error::body(err.to_string()),
                     );
                 }
             }
