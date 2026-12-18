@@ -582,7 +582,7 @@ a.detail-crumb__naming:hover,
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: var(--chakra-spacing-1);
+  gap: var(--chakra-spacing-2);
   min-width: 0;
   height: 40px;
   margin-bottom: -2px;
@@ -603,21 +603,69 @@ a.detail-crumb__naming:hover,
 .detail-tab--active:hover .detail-tab__box { color: var(--chakra-colors-fg); }
 .detail-tab__icon { flex-shrink: 0; width: 16px; height: 16px; object-fit: contain; }
 
-/* NavTabs.tsx reserves the bold width so a tab does not grow when selected. */
-.detail-tab__label,
-.airflow-nav-tab__label {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+.detail-tabs {
+  position: relative;
 }
 
-.detail-tab__label::after,
-.airflow-nav-tab__label::after {
-  content: attr(data-label);
-  font-weight: var(--chakra-font-weights-bold);
-  height: 0;
+.detail-tabs__more {
+  appearance: none;
+  background: transparent;
+  padding-block: 0;
+  border-top: 0;
+  border-inline: 0;
+  line-height: normal;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.detail-tabs__more-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-1);
+}
+
+.detail-tabs__more .airflow-icon {
+  flex-shrink: 0;
+  width: 1em;
+  height: 1em;
+}
+
+.detail-tabs__menu {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + var(--chakra-spacing-1));
+  z-index: var(--chakra-z-index-popover);
+  min-width: 10rem;
+  padding: var(--chakra-spacing-1);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-l2);
+  background: var(--chakra-colors-bg-panel);
+  box-shadow: var(--chakra-shadows-md);
+}
+
+.detail-tabs__menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+  padding: var(--chakra-spacing-1\.5) var(--chakra-spacing-2);
+  border-radius: var(--chakra-radii-l2);
+  color: var(--chakra-colors-fg);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.detail-tabs__menu-item:hover { background: var(--chakra-colors-bg-muted); }
+
+.detail-tabs__measure {
+  position: absolute;
+  width: 0;
   overflow: hidden;
+}
+
+.detail-tabs__measure-row {
+  display: flex;
   visibility: hidden;
+  width: max-content;
 }
 
 @media (max-width: 600px) {

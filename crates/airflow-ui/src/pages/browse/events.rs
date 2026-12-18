@@ -253,11 +253,6 @@ pub(crate) fn EventsTable(
     };
     let expand_label = shell.t("common", "expandAllExtra");
     let collapse_label = shell.t("common", "collapseAllExtra");
-    let no_rows = shell.t_args(
-        "common",
-        "noItemsFound",
-        &airflow_ui_i18n::TranslateArgs::new().var("modelName", &model_no_count),
-    );
     let has_rows = !rendered.event_logs.is_empty();
 
     rsx! {
@@ -277,7 +272,6 @@ pub(crate) fn EventsTable(
             total,
             is_loading,
             error_message: error.map(|error| rsx! { airflow_ui_kit::ErrorAlert { error } }),
-            no_rows_message: Some(rsx! { "{no_rows}" }),
             filter_actions: rsx! {
                 BrowseFilterBar {
                     configs: filters.clone(),

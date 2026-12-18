@@ -513,43 +513,17 @@ async fn run_versions(
         return Ok(HashMap::new());
     }
     let mut by_run: HashMap<String, Vec<GridRunVersion>> = HashMap::new();
-    // A versioned bundle pins the created version; otherwise the versions are the distinct
-    // versions of the run's task instances (`models/dagrun.py:556-570`).
-    let bundle_rows = sqlx::query(
-        r#"
-        select dr.run_id, v.id::text as id, v.version_number, v.dag_id, v.bundle_name,
-               v.bundle_version, v.created_at,
-               coalesce(d.dag_display_name, d.dag_id) as dag_display_name
-        from dag_run dr
-        join dag_version v on v.id = dr.created_dag_version_id
-        join dag d on d.dag_id = v.dag_id
-        where dr.dag_id = $1 and dr.run_id = any($2) and dr.bundle_version is not null
-        order by dr.run_id, v.id
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_ids)
-    .fetch_all(pool)
-    .await
-    .map_err(internal)?;
-    for row in &bundle_rows {
-        let run_id: String = row.try_get("run_id").map_err(internal)?;
-        by_run
-            .entry(run_id)
-            .or_default()
-            .push(version_from_row(row)?);
-    }
-
+    // Airflow 3.4.1 `DagRun.dag_versions`: distinct versions across every attempt of each run's
+    // task instances, including bundle-versioned runs.
     let ti_rows = sqlx::query(
         r#"
         select distinct ti.run_id, v.id::text as id, v.version_number, v.dag_id, v.bundle_name,
                v.bundle_version, v.created_at,
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name
         from task_instance ti
-        join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
         join dag_version v on v.id = ti.dag_version_id
         join dag d on d.dag_id = v.dag_id
-        where ti.dag_id = $1 and ti.run_id = any($2) and dr.bundle_version is null
+        where ti.dag_id = $1 and ti.run_id = any($2)
         order by ti.run_id, v.id::text
         "#,
     )

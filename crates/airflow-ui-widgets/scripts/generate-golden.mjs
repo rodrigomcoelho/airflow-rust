@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generates the golden layouts in tests/golden/*.expected.json with elkjs 0.12.1.
+// Generates the golden layouts in tests/golden/*.expected.json with elkjs 0.12.2.
 //
 // This script is intentionally outside the Cargo build: it documents how the
 // expected positions were produced and is re-run only when a fixture changes or
@@ -234,7 +234,6 @@ const generateElkGraph = ({ structure, options }) => {
     layoutOptions: {
       "elk.core.options.EdgeLabelPlacement": "CENTER",
       "elk.direction": direction,
-      "elk.layered.nodePlacement.strategy": "SIMPLE",
       ...(filteredEdges.length > 100 ? { "elk.layered.thoroughness": "3" } : {}),
       ...(openGroupIds.length ? { hierarchyHandling: "INCLUDE_CHILDREN" } : {}),
       "spacing.edgeLabel": "10.0",

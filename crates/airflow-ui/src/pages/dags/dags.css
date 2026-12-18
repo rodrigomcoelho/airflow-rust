@@ -587,6 +587,7 @@ body {
 .dags-sort-indicator {
   display: inline-flex;
   flex-shrink: 0;
+  color: var(--chakra-colors-fg-muted);
 }
 
 .dags-sort-popup {
