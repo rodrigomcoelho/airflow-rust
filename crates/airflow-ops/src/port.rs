@@ -968,11 +968,13 @@ fn signing_secret() -> Result<String, sqlx::Error> {
         .ok_or_else(|| sqlx::Error::Protocol("the [api] secret_key is not configured".to_string()))
 }
 
-/// itsdangerous `URLSafeSerializer(secret).dumps({"bundle_name", "relative_fileloc"})`, uncompressed
-/// (`datamodels/import_error.py:38-44`, `datamodels/dags.py:55-64`).
+/// itsdangerous `URLSafeSerializer(secret).dumps({"bundle_name", "relative_fileloc"})`: compact
+/// JSON, zlib-compressed with a leading `.` when that saves more than one byte, then HMAC-SHA1
+/// signed (`datamodels/import_error.py:38-44`, `itsdangerous/url_safe.py`).
 fn file_token(secret: &str, bundle_name: Option<&str>, relative_fileloc: &str) -> String {
     use hmac::{Hmac, KeyInit, Mac};
     use sha1::{Digest, Sha1};
+    use std::io::Write;
 
     #[derive(Serialize)]
     struct Payload<'a> {
@@ -985,7 +987,16 @@ fn file_token(secret: &str, bundle_name: Option<&str>, relative_fileloc: &str) -
     })
     .expect("Payload always serialises");
     // shortcut: non-ASCII payloads are not `\uNNNN`-escaped like Python's json.dumps default.
-    let data = base64_url(payload.as_bytes());
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(payload.as_bytes())
+        .expect("Vec writes cannot fail");
+    let compressed = encoder.finish().expect("Vec writes cannot fail");
+    let data = if compressed.len() < payload.len() - 1 {
+        format!(".{}", base64_url(&compressed))
+    } else {
+        base64_url(payload.as_bytes())
+    };
 
     let mut salt_hasher = Sha1::new();
     salt_hasher.update(FILE_TOKEN_SALT);
@@ -1742,7 +1753,11 @@ mod tests {
     fn file_token_is_ursafe_and_stable() {
         assert_eq!(
             file_token("secret", Some("example_dags"), "example_asset_partition.py"),
-            "eyJidW5kbGVfbmFtZSI6ImV4YW1wbGVfZGFncyIsInJlbGF0aXZlX2ZpbGVsb2MiOiJleGFtcGxlX2Fzc2V0X3BhcnRpdGlvbi5weSJ9.dJZQF6OmW_-zAjgrMYkFF0LiB2I"
+            ".eJyrVkoqzUvJSY3PS8xNVbJSSq1IzC0AclMS04uVdJSKUnMSSzLLUuPTMnNSc_KTkVQkFhenlsQXJBaVZJZk5ufpFVQq1QIAdKAdYQ.LZ3sozydvyWAvzezqdocIlssXqg"
+        );
+        assert_eq!(
+            file_token("secret", Some("ui_parity"), "team_a/broken.py"),
+            "eyJidW5kbGVfbmFtZSI6InVpX3Bhcml0eSIsInJlbGF0aXZlX2ZpbGVsb2MiOiJ0ZWFtX2EvYnJva2VuLnB5In0.R_PxR023bJoYgrDC0sAROYVCoHA"
         );
     }
 }

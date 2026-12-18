@@ -121,4 +121,16 @@ test.describe("multi-team reference", () => {
       expect([await status(own), await status(other)], other).toEqual([200, 403]);
     }
   });
+
+  test("the dashboard, bundle detail and plugins pages load for a team user", async ({ browser }) => {
+    for (const route of [
+      { id: "teams-dashboard", path: "/home", ready: '[data-testid="stats-card"]' },
+      { id: "teams-bundle-detail", path: "/dag_bundles/ui_parity", ready: '[data-testid="header-card"]' },
+      { id: "teams-plugins", path: "/plugins", ready: '[data-testid="data-table-header"]' },
+    ]) {
+      const page = await capture(browser, "react", route, LIGHT, TEAM_A);
+      expect(page.pageErrors).toEqual([]);
+      expect(page.httpProblems).toEqual([]);
+    }
+  });
 });

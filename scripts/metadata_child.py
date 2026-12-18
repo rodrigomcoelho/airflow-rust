@@ -147,6 +147,13 @@ def main() -> str:
         )
 
         plugins_info = sorted(plugins_manager.get_plugin_info(), key=lambda item: item["name"])
+        teams = request.get("teams")
+        if teams is not None:
+            plugins_info = [
+                plugin
+                for plugin in plugins_info
+                if plugin.get("team_name") is None or plugin["team_name"] in teams
+            ]
         valid = []
         for plugin_dict in plugins_info:
             try:
