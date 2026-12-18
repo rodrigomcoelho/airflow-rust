@@ -356,7 +356,24 @@ pub fn router() -> Router<Original> {
         .route("/api/v2/assets/aliases", get(route_34).fallback(original::proxy))
         .route("/api/v2/assets/aliases/{asset_alias_id}", get(route_35).fallback(original::proxy))
         .route("/api/v2/assets/{asset_id}", get(route_36).fallback(original::proxy))
-        .route("/api/v2/assets/{asset_id}/queuedEvents", get(route_37).fallback(original::proxy))
+        .route(
+            "/api/v2/assets/{asset_id}/queuedEvents",
+            get(route_37)
+                .delete(route_queued_asset_delete)
+                .fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/assets/queuedEvents",
+            get(route_queued_dag_events)
+                .delete(route_queued_dag_events_delete)
+                .fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/assets/{asset_id}/queuedEvents",
+            get(route_queued_dag_asset_events)
+                .delete(route_queued_dag_asset_events_delete)
+                .fallback(original::proxy),
+        )
         .route(
             "/api/v2/assets/events",
             get(route_89).fallback(original::proxy),
@@ -1070,6 +1087,65 @@ async fn route_37(State(original): State<Original>, req: Request) -> Response {
     airflow_assets::handle(
         "GET /api/v2/assets/{asset_id}/queuedEvents",
         path_params("/api/v2/assets/{asset_id}/queuedEvents", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn queued_events_handle(original: Original, route: &'static str, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") {
+        return original::proxy(State(original), req).await;
+    }
+    let path = route.split_once(' ').map_or(route, |(_, path)| path);
+    airflow_assets::handle(route, path_params(path, req.uri().path()), req).await
+}
+
+async fn route_queued_asset_delete(State(original): State<Original>, req: Request) -> Response {
+    queued_events_handle(
+        original,
+        "DELETE /api/v2/assets/{asset_id}/queuedEvents",
+        req,
+    )
+    .await
+}
+
+async fn route_queued_dag_events(State(original): State<Original>, req: Request) -> Response {
+    queued_events_handle(
+        original,
+        "GET /api/v2/dags/{dag_id}/assets/queuedEvents",
+        req,
+    )
+    .await
+}
+
+async fn route_queued_dag_events_delete(
+    State(original): State<Original>,
+    req: Request,
+) -> Response {
+    queued_events_handle(
+        original,
+        "DELETE /api/v2/dags/{dag_id}/assets/queuedEvents",
+        req,
+    )
+    .await
+}
+
+async fn route_queued_dag_asset_events(State(original): State<Original>, req: Request) -> Response {
+    queued_events_handle(
+        original,
+        "GET /api/v2/dags/{dag_id}/assets/{asset_id}/queuedEvents",
+        req,
+    )
+    .await
+}
+
+async fn route_queued_dag_asset_events_delete(
+    State(original): State<Original>,
+    req: Request,
+) -> Response {
+    queued_events_handle(
+        original,
+        "DELETE /api/v2/dags/{dag_id}/assets/{asset_id}/queuedEvents",
         req,
     )
     .await
