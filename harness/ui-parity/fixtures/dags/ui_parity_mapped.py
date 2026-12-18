@@ -1,6 +1,6 @@
 """UI parity fixture: mapped log and HITL tasks with three expansion rows each.
 
-Parsed by the 3.4.0 dag-processor in the parity stack; the seed creates the seven task instances
+Parsed by the 3.4.1 dag-processor in the parity stack; the seed creates the seven task instances
 with fixed timestamps so the mapped task-instance headers, details and tab counts are deterministic.
 """
 

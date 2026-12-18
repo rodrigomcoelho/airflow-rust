@@ -102,7 +102,7 @@ pub(crate) fn DagCard(
                 div { class: "dags-card-runs", style: "grid-column:4;grid-row:1 / 3",
                     RecentRuns { runs: dag.latest_dag_runs.clone() }
                 }
-                div { class: "dags-card-state-counts", style: "grid-column:1;grid-row:2;align-self:end",
+                div { class: "dags-card-state-counts", style: "grid-column:1 / 3;grid-row:2;align-self:start",
                     DagRunStateCounts {
                         counts: run_state_counts,
                         dag_id: dag.dag_id.clone(),
@@ -112,7 +112,7 @@ pub(crate) fn DagCard(
                     }
                 }
                 if show_recent_tasks {
-                    div { class: "dags-card-recent-tasks", style: "grid-column:2 / 4;grid-row:2;align-self:end",
+                    div { class: "dags-card-recent-tasks", style: "grid-column:3 / 4;grid-row:2;align-self:start",
                         RecentTaskStateCounts {
                             dag_id: dag.dag_id.clone(),
                             entry: recent_tasks,

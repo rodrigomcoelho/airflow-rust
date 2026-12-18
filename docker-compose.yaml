@@ -1,6 +1,6 @@
 # The Rust stack: the same services, ports, env, volumes and equivalent healthchecks as
 # `compose.reference.yaml` (ADR-001). Every long-running service is a Rust binary; the Python
-# environment of the 3.4.0 image stays for the DAG parser, the worker bridge, the triggerer child
+# environment of the 3.4.1 image stays for the DAG parser, the worker bridge, the triggerer child
 # and the Celery healthcheck.
 #
 #   docker compose -p airflow-rust -f docker-compose.yaml up -d
@@ -38,12 +38,12 @@ x-rust-common:
     # are still not native (plugins/providers).
     RUST_ORIGINAL_COMMAND: python3.13 -m airflow api-server --port {port}
     RUST_UI_DIST: /opt/airflow/ui-dist
-    # The Dioxus client built by the Dockerfile (`/static/rust-ui/`). Harmless while the React UI
-    # is selected; only read when `[rust_ui] mode = rust`.
+    # The Dioxus client built by the Dockerfile (`/static/rust-ui/`). Used by the default `rust`
+    # mode; the React UI remains available with AIRFLOW__RUST_UI__MODE=react.
     DIOXUS_PUBLIC_PATH: /opt/airflow/ui-rust
-    # Experimental: `rust` serves the ported pages from the Dioxus UI and keeps the React SPA for
-    # every other page. `react` (the default) is unchanged.
-    # AIRFLOW__RUST_UI__MODE: rust
+    # `rust` (the default) serves the Dioxus UI and keeps the React fallback for unowned paths;
+    # `react` selects the 3.4.0 React UI. Unknown values warn at startup and use `rust`.
+    # AIRFLOW__RUST_UI__MODE: react
     RUST_LOG_DISPLAY_FOLDER: /opt/airflow/logs
     RUST_SCHEDULER_REDIS_URL: redis://redis:6379/0
     RUST_WORKER_REDIS_URL: redis://redis:6379/0
@@ -189,7 +189,7 @@ services:
   airflow-init:
     <<: *rust-common
     entrypoint: ["/bin/bash", "-c"]
-    # Seeds config/airflow.cfg with the 3.4.0 Python CLI, then `db migrate` and the admin user; a
+    # Seeds config/airflow.cfg with the 3.4.1 Python CLI, then `db migrate` and the admin user; a
     # second `up` hits the duplicate user, which the reference entrypoint also tolerates.
     command:
       - |

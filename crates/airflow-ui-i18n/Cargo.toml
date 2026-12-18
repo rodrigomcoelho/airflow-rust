@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Airflow 3.4.0 UI translations with an i18next-compatible resolver (ICU4X plurals and numbers)"
+description = "Airflow 3.4.1 UI translations with an i18next-compatible resolver (ICU4X plurals and numbers)"
 
 [lib]
 name = "airflow_ui_i18n"

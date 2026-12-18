@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Airflow 3.4.0 UI contract: query/localStorage keys, URL helpers and response DTOs"
+description = "Airflow 3.4.1 UI contract: query/localStorage keys, URL helpers and response DTOs"
 
 [lib]
 name = "airflow_ui_api"

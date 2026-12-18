@@ -18,6 +18,9 @@ export AIRFLOW__CORE__FERNET_KEY="${FERNET_KEY:-}"
 export AIRFLOW__LOGGING__BASE_LOG_FOLDER="${AIRFLOW__LOGGING__BASE_LOG_FOLDER:-$PWD/logs}"
 # The hybrid reads the host bind mount but answers the container path the reference prints.
 export RUST_LOG_DISPLAY_FOLDER="${RUST_LOG_DISPLAY_FOLDER:-/opt/airflow/logs}"
+# The host API/replay harnesses were recorded with the pre-A9 React default; the image defaults
+# to rust. Callers can still set AIRFLOW__RUST_UI__MODE=rust to exercise the Rust UI.
+export AIRFLOW__RUST_UI__MODE="${AIRFLOW__RUST_UI__MODE:-react}"
 export RUST_API_CHILD="${RUST_API_CHILD:-$PWD/.venv/bin/python $PWD/scripts/extra_links_child.py}"
 if [ -z "${RUST_API_METADATA_CHILD:-}" ]; then
   metadata_b64=$(base64 < scripts/metadata_child.py | tr -d '\n')

@@ -76,8 +76,8 @@ mod tests {
             "/static/i18n/locales/xx/common.json"
         );
         assert_eq!(
-            bundle_url("pt-PT", "dag", Some("3.4.0")),
-            "/static/i18n/locales/pt-PT/dag.json?v=3.4.0"
+            bundle_url("pt-PT", "dag", Some("3.4.1")),
+            "/static/i18n/locales/pt-PT/dag.json?v=3.4.1"
         );
         assert_eq!(
             bundle_url("xx", "common", Some("")),

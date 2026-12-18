@@ -1071,9 +1071,8 @@ pub async fn folders(
     for row in &rows {
         let bundle_name: String = row.try_get("bundle_name")?;
         let relative_fileloc: String = row.try_get("relative_fileloc")?;
-        if let Some(parent) = posix_parent(&relative_fileloc) {
-            folders.insert((bundle_name, parent));
-        }
+        let parent = posix_parent(&relative_fileloc).unwrap_or_default();
+        folders.insert((bundle_name, parent));
     }
     let folders: Vec<DagFolder> = folders
         .into_iter()
@@ -1378,15 +1377,15 @@ fn parse_timetable_query(query: &str) -> Result<(i64, i64, Option<String>), ApiE
     Ok((limit, offset, prefix))
 }
 
-/// `PurePosixPath(path).parent`, keeping `..` and dropping repeated separators; `None` when the
-/// parent is `"."` (a file at the bundle root).
+/// `PurePosixPath(path).parent`; root-level files map to `""` so root-only bundles appear in the
+/// folder collection (`routes/ui/dags.py:415-419`).
 fn posix_parent(path: &str) -> Option<String> {
     let mut parts: Vec<&str> = path
         .split('/')
         .filter(|part| !part.is_empty() && *part != ".")
         .collect();
     parts.pop()?;
-    (!parts.is_empty()).then(|| parts.join("/"))
+    Some(parts.join("/"))
 }
 
 fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
@@ -1679,7 +1678,7 @@ mod tests {
     #[test]
     fn posix_parent_matches_pure_posix_path() {
         assert_eq!(posix_parent("a/b/c.py"), Some("a/b".into()));
-        assert_eq!(posix_parent("c.py"), None);
+        assert_eq!(posix_parent("c.py"), Some("".into()));
         assert_eq!(posix_parent("a//b.py"), Some("a".into()));
         assert_eq!(posix_parent("./a/b.py"), Some("a".into()));
         assert_eq!(posix_parent("a/b/../c.py"), Some("a/b/..".into()));

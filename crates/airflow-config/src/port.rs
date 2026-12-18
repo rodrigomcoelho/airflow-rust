@@ -167,9 +167,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn list_has_50_sections_and_598_lines() {
+    fn list_has_50_sections_and_600_lines() {
         let text = list_output();
-        assert_eq!(text.lines().count(), 598);
+        assert_eq!(text.lines().count(), 600);
         assert_eq!(text.lines().filter(|l| l.starts_with('[')).count(), 50);
     }
 

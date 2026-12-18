@@ -15,7 +15,7 @@ import subprocess
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-ASSETS = ROOT / "rust" / "config" / "assets"
+ASSETS = ROOT / "crates" / "airflow-config" / "assets"
 CONFIG_YML = ROOT / "reference/airflow/airflow-core/src/airflow/config_templates/config.yml"
 
 

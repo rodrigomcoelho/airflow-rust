@@ -1,11 +1,11 @@
-//! Server-side ELK layout, ported from the 3.4.0 React graph.
+//! Server-side ELK layout, ported from the 3.4.1 React graph.
 //!
 //! [`compute_layout`] is the entry point; the graph builder is a line-by-line
 //! port of `airflow-core/src/airflow/ui/src/components/Graph/elkGraphUtils.ts`
 //! (graph building, group edge rewriting and the node-size budget), and
 //! `flatten_graph` ports `reactflowUtils.ts` (`flattenGraph`). [`compute_layout`]
-//! runs the same ELK options through `elk-layout` 0.12.4, the pure-Rust port of
-//! ELK 0.12.2 that `elkjs` 0.12.1 wraps.
+//! runs the same ELK options through `elk-layout` 0.12.5, the pure-Rust port of
+//! ELK 0.12.2 that `elkjs` 0.12.2 wraps.
 //!
 //! Text measurement: the browser measures `bold 18px <system-ui>` on a canvas with a
 //! 200 px floor, and the upstream fallback when the canvas is unavailable is
@@ -245,10 +245,6 @@ pub(crate) fn generate_elk_graph(
     layout_options.insert(
         "elk.direction".to_string(),
         options.direction.as_elk().to_string(),
-    );
-    layout_options.insert(
-        "elk.layered.nodePlacement.strategy".to_string(),
-        "SIMPLE".to_string(),
     );
     if filtered_edges.len() > 100 {
         layout_options.insert("elk.layered.thoroughness".to_string(), "3".to_string());
@@ -940,9 +936,10 @@ mod tests {
     fn root_options_match_upstream() {
         let graph = generate(vec![node("a")], Vec::new(), &[]);
         assert_eq!(graph.layout_options["elk.direction"], "RIGHT");
-        assert_eq!(
-            graph.layout_options["elk.layered.nodePlacement.strategy"],
-            "SIMPLE"
+        assert!(
+            !graph
+                .layout_options
+                .contains_key("elk.layered.nodePlacement.strategy")
         );
         assert_eq!(
             graph.layout_options["elk.core.options.EdgeLabelPlacement"],

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase 8: the 3.4.0 UI is served by the native api-server from the reference image's dist. The
+# Phase 8: the 3.4.1 UI is served by the native api-server from the reference image's dist. The
 # fixture is copied once with `docker cp`; both sides must answer the same shell, assets and 404.
 set -euo pipefail
 exec < /dev/null
@@ -22,7 +22,7 @@ ASSET=$(cd "$DIST/assets" && ls index-*.js | head -1)
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
-  (PORT=18080 RUST_UI_DIST="$DIST" sh scripts/run-rust-server.sh > /tmp/ui-front.log 2>&1 &)
+  (PORT=18080 RUST_UI_DIST="$DIST" AIRFLOW__RUST_UI__MODE=react sh scripts/run-rust-server.sh > /tmp/ui-front.log 2>&1 &)
   for _ in $(seq 1 60); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
     [ "$code" = "200" ] && break

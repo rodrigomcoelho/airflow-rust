@@ -188,7 +188,7 @@ jobs:
           cat > out/notes-head.md <<'EOF'
           Release candidate `__GIT_TAG__` of rust-airflow `__VERSION__`.
 
-          Apache Airflow compatibility: `3.4.0`.
+          Apache Airflow compatibility: `3.4.1`.
           Quick start and browser smoke: passed on linux/amd64 and linux/arm64.
 
           EOF
@@ -252,5 +252,5 @@ jobs:
             echo "| Image tag | \`${VERSION}-rc.${RC}\` |"
             echo "| Digest | \`${{ needs.image.outputs.digest }}\` |"
             echo "| Release PR | #${{ needs.prepare.outputs.pr }} |"
-            echo "| Apache Airflow | \`3.4.0\` |"
+            echo "| Apache Airflow | \`3.4.1\` |"
           } >> "$GITHUB_STEP_SUMMARY"

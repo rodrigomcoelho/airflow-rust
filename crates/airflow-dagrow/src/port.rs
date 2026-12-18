@@ -445,8 +445,30 @@ fn timetable_facts(encoded: &Value, gaps: &mut Gaps) -> Result<TimetableFacts, P
             }
         }
         "EventsTimetable" => {
-            facts.summary = var_optional_string(var, "_summary")?;
-            facts.description = var_optional_string(var, "description")?;
+            // Mirrors `airflow.timetables.events.EventsTimetable.deserialize`: the Task SDK
+            // encoder omits `_summary`, so the decoder derives it from `description`/`event_dates`.
+            let description = var_optional_string(var, "description")?;
+            let dates = var.get("event_dates").and_then(Value::as_array);
+            let event_count = dates.map_or(0, Vec::len);
+            facts.description = Some(match description.clone() {
+                Some(description) => description,
+                None if event_count == 0 => "No events".to_owned(),
+                None => {
+                    let first = dates
+                        .and_then(|dates| dates.first())
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let last = dates
+                        .and_then(|dates| dates.last())
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    format!("{event_count} events between {first} and {last}")
+                }
+            });
+            facts.summary = match var_optional_string(var, "_summary")? {
+                Some(summary) => Some(summary),
+                None => Some(description.unwrap_or_else(|| format!("{event_count} events"))),
+            };
         }
         _ => {
             facts.summary = Some(class);
@@ -840,6 +862,62 @@ mod tests {
         assert_eq!(row.max_active_tasks, 16);
         assert_eq!(row.max_active_runs, 16);
         assert_eq!(row.max_consecutive_failed_dag_runs, 0);
+    }
+
+    #[test]
+    fn events_timetable_without_summary_keeps_the_constructor_summary() {
+        let project_with = |var: Value| {
+            project(&json!({
+                "dag": {
+                    "dag_id": "events",
+                    "tasks": [],
+                    "timetable": {
+                        "__type": "airflow.sdk.definitions.timetables.events.EventsTimetable",
+                        "__var": var,
+                    },
+                }
+            }))
+            .unwrap()
+        };
+        let dates = json!(["2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00+00:00",]);
+        let row = project_with(json!({
+            "event_dates": dates,
+            "restrict_to_events": false,
+            "description": "Holidays",
+        }));
+        assert_eq!(row.timetable_summary.as_deref(), Some("Holidays"));
+        assert_eq!(row.timetable_description.as_deref(), Some("Holidays"));
+
+        let row = project_with(json!({
+            "event_dates": dates,
+            "restrict_to_events": false,
+            "description": null,
+        }));
+        assert_eq!(row.timetable_summary.as_deref(), Some("2 events"));
+        assert_eq!(
+            row.timetable_description.as_deref(),
+            Some("2 events between 2026-01-01T00:00:00+00:00 and 2026-01-02T00:00:00+00:00")
+        );
+
+        let row = project_with(json!({
+            "event_dates": dates,
+            "restrict_to_events": false,
+            "description": null,
+            "_summary": "Stored summary",
+        }));
+        assert_eq!(row.timetable_summary.as_deref(), Some("Stored summary"));
+        assert_eq!(
+            row.timetable_description.as_deref(),
+            Some("2 events between 2026-01-01T00:00:00+00:00 and 2026-01-02T00:00:00+00:00")
+        );
+
+        let empty = project_with(json!({
+            "event_dates": [],
+            "restrict_to_events": false,
+            "description": null,
+        }));
+        assert_eq!(empty.timetable_summary.as_deref(), Some("0 events"));
+        assert_eq!(empty.timetable_description.as_deref(), Some("No events"));
     }
 
     #[test]

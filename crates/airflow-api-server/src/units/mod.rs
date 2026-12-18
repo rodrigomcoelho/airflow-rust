@@ -26,8 +26,9 @@ pub(crate) mod simple_auth;
 mod system;
 mod teams;
 
-/// Build the Dioxus router at startup when `[rust_ui] mode = rust`, so a missing or malformed
-/// `DIOXUS_PUBLIC_PATH` fails before the listener opens instead of on the first page request.
+/// Build the Dioxus router at startup when `[rust_ui] mode = rust` (the default), so a missing
+/// or malformed `DIOXUS_PUBLIC_PATH` fails before the listener opens instead of on the first page
+/// request.
 pub fn init_ui() {
     airflow_ui::init();
 }
@@ -1080,7 +1081,9 @@ async fn route_30(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_31(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_OPS") {
+    if sent_to_original("AIRFLOW_OPS")
+        || has_query_param(req.uri().query().unwrap_or_default(), "cursor")
+    {
         return original::proxy(State(original), req).await;
     }
     let req = match require_unfiltered(original.clone(), req, Some("All Audit Logs")).await {
@@ -1088,6 +1091,18 @@ async fn route_31(State(original): State<Original>, req: Request) -> Response {
         Err(response) => return response,
     };
     airflow_ops::handle("GET /api/v2/eventLogs", HashMap::new(), req).await
+}
+
+/// True when the query string has `name`; cursor pagination still runs on the reference until
+/// its native implementation lands, so a cursor is never silently answered as an offset page.
+fn has_query_param(query: &str, name: &str) -> bool {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .any(|pair| {
+            let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+            decode(key) == name
+        })
 }
 
 async fn route_32(State(original): State<Original>, req: Request) -> Response {
@@ -2655,6 +2670,22 @@ mod tests {
             ("GET", "/api/v2/connections/%65nqueue-test"),
         ] {
             assert!(!team_native_route(method, path), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn event_cursor_query_is_detected_with_or_without_a_value() {
+        for query in [
+            "cursor",
+            "cursor=",
+            "limit=10&cursor=abc",
+            "before=1&cursor=a%2Bb",
+            "%63ursor=escaped-key",
+        ] {
+            assert!(has_query_param(query, "cursor"), "{query}");
+        }
+        for query in ["", "limit=10", "cursorless=1", "other=cursor", "cursors=1"] {
+            assert!(!has_query_param(query, "cursor"), "{query}");
         }
     }
 

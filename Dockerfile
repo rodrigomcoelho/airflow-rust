@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# The Rust stack on top of the 3.4.0 image: the Python environment stays for the DAG parser, the
+# The Rust stack on top of the 3.4.1 image: the Python environment stays for the DAG parser, the
 # worker bridge, the triggerer child and the Celery healthcheck; every long-running service is a
 # Rust binary.
 #
@@ -66,7 +66,7 @@ RUN cargo build --release --locked \
       --bin run-original-stack --bin airflow --bin airflow-scheduler \
       --bin airflow-worker --bin airflow-triggerer --bin airflow-dagproc
 
-FROM apache/airflow:3.4.0
+FROM apache/airflow:3.4.1
 USER root
 COPY --from=build /build/target/release/run-original-stack /usr/local/bin/run-original-stack
 COPY --from=build /build/target/release/airflow-scheduler /usr/local/bin/airflow-scheduler
@@ -76,8 +76,9 @@ COPY --from=build /build/target/release/airflow-dagproc /usr/local/bin/airflow-d
 # The healthchecks and the init service use the Rust CLI; `/home/airflow/.local/bin` comes first in
 # the image's PATH, so the binary shadows the Python console script.
 COPY --from=build /build/target/release/airflow /home/airflow/.local/bin/airflow
-# Both UIs ship in the image: the React dist from the Airflow package and the Dioxus client under
-# `/static/rust-ui/`. `RUST_UI_DIST`/`DIOXUS_PUBLIC_PATH` tell the front door where they are.
+# Both UIs ship in the image: the default Rust UI client under `/opt/airflow/ui-rust` (served at
+# `/static/rust-ui/`) and the 3.4.0 React dist (fallback and `AIRFLOW__RUST_UI__MODE=react`).
+# `RUST_UI_DIST`/`DIOXUS_PUBLIC_PATH` tell the front door where they are.
 COPY --from=ui /opt/airflow-ui /opt/airflow/ui-rust
 ENV DIOXUS_PUBLIC_PATH=/opt/airflow/ui-rust
 COPY scripts/dagproc_child.py /opt/airflow/scripts/dagproc_child.py

@@ -217,7 +217,7 @@
         }
       ],
       "context": null,
-      "expected": "Draining example_dag — pauses once running Dag runs finish. Click to resume."
+      "expected": "جارٍ تصريف example_dag — سيتوقف بعد انتهاء تشغيلات Dag الجارية. انقر للاستئناف."
     },
     {
       "name": "interpolation",
@@ -385,7 +385,7 @@
         }
       ],
       "context": null,
-      "expected": "Draining example_dag — pauses once running Dag runs finish. Click to resume."
+      "expected": "Maak example_dag leeg — pauzeert zodra de lopende Dag runs zijn voltooid. Klik om te hervatten."
     },
     {
       "name": "interpolation",
@@ -413,7 +413,7 @@
         }
       ],
       "context": null,
-      "expected": "Draining example_dag — pauses once running Dag runs finish. Click to resume."
+      "expected": "Drenando example_dag — pausa quando as execuções em andamento terminam. Clique para retomar."
     },
     {
       "name": "interpolation",
@@ -519,7 +519,7 @@
         }
       ],
       "context": null,
-      "expected": "Stopped on try 2 of 5"
+      "expected": "توقف عند المحاولة 2 من 5"
     },
     {
       "name": "state-reason",
@@ -735,7 +735,7 @@
         }
       ],
       "context": null,
-      "expected": "Stopped on try 2 of 5"
+      "expected": "Gestopt bij poging 2 van 5"
     },
     {
       "name": "state-reason",
@@ -771,7 +771,7 @@
         }
       ],
       "context": null,
-      "expected": "Stopped on try 2 of 5"
+      "expected": "Parou na tentativa 2 de 5"
     },
     {
       "name": "state-reason",
@@ -7806,7 +7806,7 @@
         }
       ],
       "context": null,
-      "expected": "1.234 of 56.789"
+      "expected": "1.234 de 56.789"
     },
     {
       "name": "number-grouping",
@@ -8184,7 +8184,7 @@
         }
       ],
       "context": null,
-      "expected": "0 of 0"
+      "expected": "0 de 0"
     },
     {
       "name": "number-zero",
@@ -8562,7 +8562,7 @@
         }
       ],
       "context": null,
-      "expected": " of 5"
+      "expected": " de 5"
     },
     {
       "name": "number-undefined",
@@ -8670,7 +8670,7 @@
       "key": "dagDetails.bundleVersion",
       "vars": [],
       "context": null,
-      "expected": "Bundle Version"
+      "expected": "إصدار الحزمة"
     },
     {
       "name": "fallback",
@@ -8679,7 +8679,7 @@
       "key": "dagDetails.bundleVersion",
       "vars": [],
       "context": null,
-      "expected": "Bundle Version"
+      "expected": "Versió de la col·lecció"
     },
     {
       "name": "fallback",
@@ -8688,7 +8688,7 @@
       "key": "dagDetails.bundleVersion",
       "vars": [],
       "context": null,
-      "expected": "Bundle Version"
+      "expected": "Bündel-Version"
     },
     {
       "name": "fallback",
@@ -8724,7 +8724,7 @@
       "key": "dagDetails.bundleVersion",
       "vars": [],
       "context": null,
-      "expected": "Bundle Version"
+      "expected": "גרסת חבילה"
     },
     {
       "name": "fallback",
@@ -8769,7 +8769,7 @@
       "key": "dagDetails.bundleVersion",
       "vars": [],
       "context": null,
-      "expected": "Bundle Version"
+      "expected": "번들 버전"
     },
     {
       "name": "fallback",
@@ -8778,7 +8778,7 @@
       "key": "dagDetails.bundleVersion",
       "vars": [],
       "context": null,
-      "expected": "Bundle Version"
+      "expected": "Bundle versie"
     },
     {
       "name": "fallback",
@@ -8796,7 +8796,7 @@
       "key": "dagDetails.bundleVersion",
       "vars": [],
       "context": null,
-      "expected": "Bundle Version"
+      "expected": "Versão do pacote"
     },
     {
       "name": "fallback",
@@ -8832,7 +8832,7 @@
       "key": "dagDetails.bundleVersion",
       "vars": [],
       "context": null,
-      "expected": "Bundle Version"
+      "expected": "套件包版本"
     },
     {
       "name": "fallback",

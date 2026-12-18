@@ -15,8 +15,9 @@ use crate::dag_list::{ListError, ListParams, isoformat_z, parse_params_query, pe
 use crate::query::{self, QueryParamError};
 
 const ORDER_FIELDS: [&str; 4] = ["dag_id", "warning_type", "message", "timestamp"];
-const WARNING_TYPES: [&str; 5] = [
+const WARNING_TYPES: [&str; 6] = [
     "asset conflict",
+    "asset partition pending",
     "duplicate dag id",
     "non-existent pool",
     "runtime varying value",
@@ -52,7 +53,7 @@ pub enum WarningError {
 }
 
 fn warning_type_errors(input: &str) -> [QueryParamError; 2] {
-    let expected = "'asset conflict', 'duplicate dag id', 'non-existent pool', 'runtime varying value' or 'task group cycle'";
+    let expected = "'asset conflict', 'asset partition pending', 'duplicate dag id', 'non-existent pool', 'runtime varying value' or 'task group cycle'";
     let pattern = "^[a-z][a-z0-9_]*:[a-z0-9_.\\-]+$";
     [
         QueryParamError::new(
@@ -254,6 +255,7 @@ mod tests {
         assert_eq!(err.status(), 422);
         assert!(err.body().contains("Input should be 'asset conflict'"));
         assert!(parse_warning_params("warning_type=runtime varying value").is_ok());
+        assert!(parse_warning_params("warning_type=asset partition pending").is_ok());
     }
 
     #[test]

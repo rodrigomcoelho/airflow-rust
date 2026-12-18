@@ -609,6 +609,29 @@ fn AssetTabStrip(
     let store = AssetTab::StateStore;
     let mut container = use_signal(|| 0.0f64);
     let show_label = move |has_icon: bool| !has_icon || container() > 600.0;
+    let events_label = events.label(&shell);
+    let partitions_label = shell.t("common", "partition_other");
+    let store_label = store.label(&shell);
+    let tabs = [
+        (
+            current == events,
+            events.path(&asset_id),
+            events_label,
+            TabIcon::Timeline,
+        ),
+        (
+            false,
+            format!("/assets/{asset_id}/partitions"),
+            partitions_label,
+            TabIcon::ViewModule,
+        ),
+        (
+            current == store,
+            store.path(&asset_id),
+            store_label,
+            TabIcon::Storage,
+        ),
+    ];
     rsx! {
         div {
             class: "asset-tabs",
@@ -625,16 +648,16 @@ fn AssetTabStrip(
                     container.set(size.width);
                 }
             },
-            for (tab, icon) in [(events, TabIcon::Timeline), (store, TabIcon::Storage)] {
+            for (active, href, label, icon) in tabs {
                 a {
-                    key: "{tab.path(&asset_id)}",
-                    class: if current == tab { "asset-tab asset-tab--active" } else { "asset-tab" },
-                    href: airflow_ui_api::with_base(tab.path(&asset_id)),
-                    title: tab.label(&shell),
-                    "aria-current": if current == tab { "page" },
+                    key: "{href}",
+                    class: if active { "asset-tab asset-tab--active" } else { "asset-tab" },
+                    href: airflow_ui_api::with_base(&href),
+                    title: label.clone(),
+                    "aria-current": if active { "page" },
                     span { class: "asset-tab__icon", aria_hidden: "true", {tab_icon(icon)} }
                     if show_label(true) {
-                        span { class: "asset-tab__label", "{tab.label(&shell)}" }
+                        span { class: "asset-tab__label", "{label}" }
                     }
                 }
             }
@@ -677,12 +700,14 @@ impl AssetTab {
 #[derive(Clone, Copy)]
 enum TabIcon {
     Timeline,
+    ViewModule,
     Storage,
 }
 
 fn tab_icon(icon: TabIcon) -> Element {
     let path = match icon {
         TabIcon::Timeline => "M23 8c0 1.1-.9 2-2 2a1.7 1.7 0 0 1-.51-.07l-3.56 3.55c.05.16.07.34.07.52 0 1.1-.9 2-2 2s-2-.9-2-2c0-.18.02-.36.07-.52l-2.55-2.55c-.16.05-.34.07-.52.07s-.36-.02-.52-.07l-4.55 4.56c.05.16.07.33.07.51 0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2c.18 0 .35.02.51.07l4.56-4.55C8.02 9.36 8 9.18 8 9c0-1.1.9-2 2-2s2 .9 2 2c0 .18-.02.36-.07.52l2.55 2.55c.16-.05.34-.07.52-.07s.36.02.52.07l3.55-3.56A1.7 1.7 0 0 1 19 8c0-1.1.9-2 2-2s2 .9 2 2",
+        TabIcon::ViewModule => "M3 5v14h18V5zm16 6h-3.33V7H19zm-5.33 0h-3.33V7h3.33zM8.33 7v4H5V7zM5 17v-4h3.33v4zm5.33 0v-4h3.33v4zm5.34 0v-4H19v4z",
         TabIcon::Storage => "M2 20h20v-4H2zm2-3h2v2H4zM2 4v4h20V4zm4 3H4V5h2zm-4 7h20v-4H2zm2-3h2v2H4z",
     };
     rsx! {
@@ -828,6 +853,8 @@ mod server_tests {
         assert!(body.contains(r#"data-testid="header-card""#), "{body}");
         assert!(body.contains(r#"data-testid="asset-details""#), "{body}");
         assert!(body.contains("Asset State Store"), "{body}");
+        assert!(body.contains("Partitions"), "{body}");
+        assert!(body.contains("/assets/920001/partitions"), "{body}");
         assert!(body.contains("initial_dioxus_hydration_data"), "{body}");
         // Without a token every server function answers 401; the page still renders its shell.
         assert!(body.contains("401"), "{body}");
