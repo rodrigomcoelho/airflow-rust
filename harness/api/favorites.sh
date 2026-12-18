@@ -3,11 +3,12 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
 
 MODE="${1:-original}"
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
-  pkill -f "run-original-stack" 2>/dev/null || true
+  kill_own target/debug/run-original-stack
   (PORT=18080 sh scripts/run-rust-server.sh > /tmp/favorites-front.log 2>&1 &)
   for _ in $(seq 1 60); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
@@ -17,7 +18,7 @@ if [ "$MODE" = "--rust" ]; then
   [ "$code" = "200" ] || { echo "the front door did not become healthy" >&2; exit 1; }
   BASE="http://localhost:18080"
 fi
-cleanup() { pkill -f "run-original-stack" 2>/dev/null || true; }
+cleanup() { kill_own target/debug/run-original-stack; }
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null

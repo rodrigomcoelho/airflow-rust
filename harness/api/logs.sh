@@ -7,6 +7,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
 
 MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
@@ -18,7 +19,7 @@ $LOG_SERVER up -d --wait airflow-apiserver airflow-log-server >/dev/null 2>&1
 export AIRFLOW__LOGGING__WORKER_LOG_SERVER_PORT=18793
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
-  pkill -f "run-original-stack" 2>/dev/null || true
+  kill_own target/debug/run-original-stack
   # Forward to the running reference instead of re-upping compose, which would drop the overlay.
   (PORT=18080 RUST_ORIGINAL_COMMAND="python3 scripts/port-forward.py {port} 127.0.0.1 8080" \
     sh scripts/run-rust-server.sh > /tmp/logs-front-harness.log 2>&1 &)
@@ -31,7 +32,7 @@ if [ "$MODE" = "--rust" ]; then
   BASE="http://localhost:18080"
 fi
 cleanup() {
-  pkill -f "run-original-stack" 2>/dev/null || true
+  kill_own target/debug/run-original-stack
   rm -rf logs/custom logs/.served
   # Put the api-server back without the log server's port and settings.
   $LOG_SERVER rm -sf airflow-log-server >/dev/null 2>&1 || true
