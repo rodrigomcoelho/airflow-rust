@@ -45,6 +45,7 @@ until docker exec "$NET-pg" pg_isready -h 127.0.0.1 -U airflow >/dev/null 2>&1; 
 settings=(
   "AIRFLOW__CORE__AUTH_MANAGER=airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager"
   "AIRFLOW__API_AUTH__JWT_SECRET=$SECRET"
+  "AIRFLOW__API_AUTH__JWT_LEEWAY=60"
   "AIRFLOW__API__SECRET_KEY=token-harness"
 )
 env_args=()
@@ -81,6 +82,7 @@ PY
 GOOD="$(mint "$SECRET" '{}')"
 EXPIRED="$(mint "$SECRET" '{"iat": 1000, "nbf": 1000, "exp": 2000}')"
 REVOKED="$(mint "$SECRET" '{"jti": "0123456789abcdef0123456789abcdef"}')"
+BAD_AUDIENCE="$(mint "$SECRET" '{"aud": "other"}')"
 # An account deactivated after its token was issued; it is never used while active, so the
 # reference's 30 s user cache cannot answer for it.
 GONE_ID="$(docker exec "$NET-pg" psql -U airflow -At -c \
@@ -257,3 +259,163 @@ done <<< "/ui/api/config
 /ui/api/admin/jobs"
 echo "UI server functions: $((checked - failed)) of $checked refusals as the API's"
 [ "$failed" = 0 ]
+
+# One request through Python's HTTP client so repeated Cookie headers stay separate lines
+# (`curl` may combine them); output is the status and response body.
+multi_header() {
+  python3 - "$@" <<'PY'
+import http.client, sys, urllib.parse
+base, method, path = sys.argv[1:4]
+headers = sys.argv[4:]
+parts = urllib.parse.urlsplit(base)
+conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=20)
+conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+conn.putheader("Host", parts.netloc)
+for header in headers:
+    name, value = header.split(":", 1)
+    conn.putheader(name.strip(), value.strip())
+conn.endheaders()
+response = conn.getresponse()
+body = response.read().decode("utf-8", "replace")
+print(f"{response.status} {body}")
+PY
+}
+
+# request_line <label> <base> <method> <path> [curl header arguments...]
+request_line() {
+  local label="$1" base="$2" method="$3" path="$4"
+  shift 4
+  local out="$TMP/body" status
+  status="$(curl -sS -o "$out" -w '%{http_code}' -X "$method" "$@" "$base$path")"
+  printf '%s %s %s\n' "$label" "$status" "$(cat "$out")"
+}
+
+# multi_line <label> <base> <method> <path> [Header: value ...]
+multi_line() {
+  local label="$1" base="$2" method="$3" path="$4"
+  shift 4
+  printf '%s %s\n' "$label" "$(multi_header "$base" "$method" "$path" "$@")"
+}
+
+# Token choice follows the browser's cookie order: the first `_token` sees the most specific
+# path, across one or several Cookie headers; the raw value is parsed like Starlette's
+# cookie_parser (trim and quoted escapes included).
+selection_cases() {
+  local base="$1"
+  request_line good-first "$base" GET /ui/auth/me \
+    -H "Cookie: _token=$GOOD; _token=$BAD_AUDIENCE"
+  request_line bad-first "$base" GET /ui/auth/me \
+    -H "Cookie: _token=$BAD_AUDIENCE; _token=$GOOD"
+  multi_line good-first-two-headers "$base" GET /ui/auth/me \
+    "Cookie: _token=$GOOD" "Cookie: _token=$BAD_AUDIENCE"
+  multi_line bad-first-two-headers "$base" GET /ui/auth/me \
+    "Cookie: _token=$BAD_AUDIENCE" "Cookie: _token=$GOOD"
+  request_line quoted-and-spaced "$base" GET /ui/auth/me \
+    -H "Cookie: a=1; _token = \"$GOOD\" ; b=2"
+  request_line empty-first "$base" GET /ui/auth/me \
+    -H "Cookie: _token=; _token=$GOOD"
+}
+selection_cases "$REF" > "$TMP/selection.ref"
+selection_cases "$RUST" > "$TMP/selection.rust"
+diff "$TMP/selection.ref" "$TMP/selection.rust"
+for label in good-first quoted-and-spaced; do
+  grep -q "^$label 200 " "$TMP/selection.ref"
+  grep -q "^$label 200 " "$TMP/selection.rust"
+done
+for label in bad-first; do
+  grep -q "^$label 403 {\"detail\":\"Invalid JWT token\"}$" "$TMP/selection.ref"
+  grep -q "^$label 403 {\"detail\":\"Invalid JWT token\"}$" "$TMP/selection.rust"
+done
+grep -q '^empty-first 401 {"detail":"Not authenticated"}$' "$TMP/selection.ref"
+grep -q '^empty-first 401 {"detail":"Not authenticated"}$' "$TMP/selection.rust"
+grep -q '^good-first-two-headers 200 ' "$TMP/selection.ref"
+grep -q '^good-first-two-headers 200 ' "$TMP/selection.rust"
+grep -q '^bad-first-two-headers 403 {"detail":"Invalid JWT token"}$' "$TMP/selection.ref"
+grep -q '^bad-first-two-headers 403 {"detail":"Invalid JWT token"}$' "$TMP/selection.rust"
+echo "multi-cookie selection: $(wc -l < "$TMP/selection.ref") cases identical"
+
+# Logout revokes every distinct `_token` cookie (bearer first, deduplicated, capped at five).
+mint_jti() {
+  mint "$SECRET" "{\"jti\":\"$1\"}"
+}
+
+probe_token() {
+  local base="$1" token="$2" out="$TMP/body" status
+  status="$(curl -sS -o "$out" -w '%{http_code}' \
+    -H "Authorization: Bearer $token" "$base/ui/auth/me")"
+  printf '%s %s' "$status" "$(cat "$out")"
+}
+
+logout_status() {
+  local base="$1"
+  shift
+  curl -sS -o "$TMP/body" -w '%{http_code}' -X GET "$@" "$base/api/v2/auth/logout"
+}
+
+logout_cases() {
+  local base="$1" side="$2" a b c d status probe_a probe_b
+  a="$(mint_jti "logout-$side-a")"
+  b="$(mint_jti "logout-$side-b")"
+  echo "single-header pre $(probe_token "$base" "$a" | cut -d' ' -f1) $(probe_token "$base" "$b" | cut -d' ' -f1)"
+  status="$(logout_status "$base" -H "Cookie: _token=$a; _token=$b")"
+  echo "single-header logout $status post $(probe_token "$base" "$a" | cut -d' ' -f1) $(probe_token "$base" "$b" | cut -d' ' -f1)"
+
+  c="$(mint_jti "logout-$side-c")"
+  d="$(mint_jti "logout-$side-d")"
+  echo "two-headers pre $(probe_token "$base" "$c" | cut -d' ' -f1) $(probe_token "$base" "$d" | cut -d' ' -f1)"
+  status="$(multi_header "$base" GET /api/v2/auth/logout "Cookie: _token=$c" "Cookie: _token=$d" | cut -d' ' -f1)"
+  echo "two-headers logout $status post $(probe_token "$base" "$c" | cut -d' ' -f1) $(probe_token "$base" "$d" | cut -d' ' -f1)"
+
+  local tokens=() token header=""
+  for token in 1 2 3 4 5 6; do
+    token="$(mint_jti "logout-$side-cap-$token")"
+    tokens+=("$token")
+    [ -z "$header" ] || header="$header; "
+    header="${header}_token=$token"
+  done
+  echo "cap pre $(probe_token "$base" "${tokens[0]}" | cut -d' ' -f1) $(probe_token "$base" "${tokens[5]}" | cut -d' ' -f1)"
+  status="$(logout_status "$base" -H "Cookie: $header")"
+  local post=""
+  for token in "${tokens[@]}"; do
+    post="$post $(probe_token "$base" "$token" | cut -d' ' -f1)"
+  done
+  echo "cap logout $status post$post"
+}
+logout_cases "$REF" ref > "$TMP/logout.ref"
+logout_cases "$RUST" rust > "$TMP/logout.rust"
+diff "$TMP/logout.ref" "$TMP/logout.rust"
+cat > "$TMP/logout.want" <<'EOF'
+single-header pre 200 200
+single-header logout 307 post 403 403
+two-headers pre 200 200
+two-headers logout 307 post 403 403
+cap pre 200 200
+cap logout 307 post 403 403 403 403 403 200
+EOF
+diff "$TMP/logout.want" "$TMP/logout.ref"
+echo "logout cookies: 6 cases identical"
+
+# A revoked token is still accepted by signature verification up to jwt_leeway past its expiry,
+# so a cleanup triggered by another logout must not delete its revocation yet: expired 10 s ago
+# with leeway 60, it must stay revoked after a later logout.
+now="$(python3 -c 'import time; print(int(time.time()))')"
+leeway_token="$(mint "$SECRET" "{\"jti\":\"leeway-$$-$RANDOM\",\"iat\":$((now - 60)),\"nbf\":$((now - 60)),\"exp\":$((now - 10))}")"
+cleaner_token="$(mint "$SECRET" "{\"jti\":\"cleaner-$$-$RANDOM\"}")"
+{
+  echo "leeway pre-ref $(probe_token "$REF" "$leeway_token" | cut -d' ' -f1)"
+  echo "leeway pre-rust $(probe_token "$RUST" "$leeway_token" | cut -d' ' -f1)"
+  echo "leeway revoke-rust $(logout_status "$RUST" -H "Authorization: Bearer $leeway_token")"
+  echo "leeway cleanup-rust $(logout_status "$RUST" -H "Authorization: Bearer $cleaner_token")"
+  echo "leeway post-ref $(probe_token "$REF" "$leeway_token")"
+  echo "leeway post-rust $(probe_token "$RUST" "$leeway_token")"
+} > "$TMP/leeway.got"
+cat > "$TMP/leeway.want" <<'EOF'
+leeway pre-ref 200
+leeway pre-rust 200
+leeway revoke-rust 307
+leeway cleanup-rust 307
+leeway post-ref 403 {"detail":"Invalid JWT token"}
+leeway post-rust 403 {"detail":"Invalid JWT token"}
+EOF
+diff "$TMP/leeway.want" "$TMP/leeway.got"
+echo "leeway cleanup: revoked token stays rejected through the grace window"

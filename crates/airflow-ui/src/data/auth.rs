@@ -71,14 +71,17 @@ pub fn token_from_headers(headers: &HeaderMap) -> Option<String> {
         .or_else(|| cookie_token(headers).filter(|token| !token.is_empty()))
 }
 
-/// The `_token` cookie alone, as the refresh middleware reads it (`refresh_token.py:70-75`).
+/// The `_token` cookie alone, as the refresh middleware reads it (`refresh_token.py:70-75`): the
+/// first one across all Cookie headers (most specific path first), even when empty.
 pub fn cookie_token(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())?
-        .split(';')
-        .filter_map(|cookie| cookie.trim().split_once('='))
-        .find_map(|(name, value)| (name == "_token").then(|| value.to_string()))
+    airflow_auth::token_cookies(
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok()),
+    )
+    .into_iter()
+    .next()
 }
 
 fn request_headers() -> Result<HeaderMap, ServerFnError> {
@@ -358,6 +361,29 @@ mod tests {
     fn missing_credentials_are_none() {
         assert_eq!(token_from_headers(&headers(&[])), None);
         assert_eq!(cookie_token(&headers(&[("cookie", "a=1")])), None);
+    }
+
+    #[test]
+    fn the_first_token_cookie_wins_across_headers() {
+        let h = headers(&[("cookie", "_token=first; _token=second")]);
+        assert_eq!(cookie_token(&h).as_deref(), Some("first"));
+        assert_eq!(token_from_headers(&h).as_deref(), Some("first"));
+
+        let h = headers(&[("cookie", "a=1"), ("cookie", "_token=from-second")]);
+        assert_eq!(cookie_token(&h).as_deref(), Some("from-second"));
+        assert_eq!(token_from_headers(&h).as_deref(), Some("from-second"));
+
+        let h = headers(&[
+            ("cookie", "  _token = \"abc\" ; b=2"),
+            ("cookie", "_token=later"),
+        ]);
+        assert_eq!(cookie_token(&h).as_deref(), Some("abc"));
+
+        // An empty first `_token` is present, so `token_from_headers` does not fall back to a
+        // later cookie; the middleware sees it and clears the session.
+        let h = headers(&[("cookie", "_token=; _token=second")]);
+        assert_eq!(cookie_token(&h).as_deref(), Some(""));
+        assert_eq!(token_from_headers(&h), None);
     }
 
     #[test]

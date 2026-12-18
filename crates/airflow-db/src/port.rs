@@ -310,6 +310,24 @@ pub async fn revoked(jti: &str) -> Result<bool, String> {
         .map_err(|err| err.to_string())
 }
 
+/// `[api_auth] jwt_leeway`, parsed like token verification (`auth/port.rs`).
+fn jwt_leeway() -> u64 {
+    airflow_config::get("api_auth", "jwt_leeway")
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(10)
+}
+
+/// A token is still accepted up to `jwt_leeway` past its expiry, so its revocation must outlive
+/// that window too (`revoked_token.py:64-79`); cleanup deletes rows with `exp < cutoff`.
+fn cleanup_cutoff(now: DateTime<Utc>, leeway: u64) -> DateTime<Utc> {
+    let Some(delta) = chrono::Duration::try_seconds(i64::try_from(leeway).unwrap_or(i64::MAX))
+    else {
+        return DateTime::<Utc>::MIN_UTC;
+    };
+    now.checked_sub_signed(delta)
+        .unwrap_or(DateTime::<Utc>::MIN_UTC)
+}
+
 /// Records a logout (`RevokedToken.revoke`); an `exp` outside chrono's range is left unreachable,
 /// which is equivalent: such a token cannot be minted through the normal path.
 pub async fn revoke(jti: &str, exp: i64) -> Result<(), String> {
@@ -319,7 +337,8 @@ pub async fn revoke(jti: &str, exp: i64) -> Result<(), String> {
     let pool = pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    sqlx::query("delete from revoked_token where exp < now()")
+    sqlx::query("delete from revoked_token where exp < $1")
+        .bind(cleanup_cutoff(Utc::now(), jwt_leeway()))
         .execute(pool)
         .await
         .map_err(|err| err.to_string())?;
@@ -778,6 +797,22 @@ mod tests {
             merged[0].latest_heartbeat,
             job(1, Some("2026-01-01T00:00:05Z")).latest_heartbeat
         );
+    }
+
+    #[test]
+    fn revoked_cleanup_keeps_tokens_inside_the_jwt_leeway() {
+        let now: DateTime<Utc> = "2026-12-18T19:00:00Z".parse().expect("now");
+        let cutoff = cleanup_cutoff(now, 10);
+        assert_eq!(cutoff, now - chrono::Duration::seconds(10));
+        // The boundary row itself is kept (`exp < cutoff`); only older rows are deleted.
+        let inside = now - chrono::Duration::seconds(5);
+        let boundary = cutoff;
+        let outside = now - chrono::Duration::seconds(11);
+        assert!(inside >= cutoff);
+        assert!(!(boundary < cutoff));
+        assert!(outside < cutoff);
+        assert_eq!(cleanup_cutoff(now, 0), now);
+        assert_eq!(cleanup_cutoff(now, u64::MAX), DateTime::<Utc>::MIN_UTC);
     }
 
     #[test]
