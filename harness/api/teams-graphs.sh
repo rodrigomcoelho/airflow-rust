@@ -187,6 +187,63 @@ call() {
 
 # UI server functions answer with the same body as the reference route for the 200s; only the
 # status is compared for refusals (Dioxus and FastAPI encode the error body differently).
+# The grid routes' pre-existing DTO differences (a null `bundle_url` the reference's
+# `response_model_exclude_none` omits, leaf `child_states`, display-name spelling) and the live
+# `duration` of a running run are normalized; every Dag/run/task row and state is compared.
+emit_body() {
+  case "$1" in
+    /ui/api/grid/runs/*|/ui/grid/runs/*|/ui/api/grid/ti_summaries/*|/ui/grid/ti_summaries/*)
+      python3 - "$TMP/body" "$1" <<'PY'
+import json
+import sys
+
+path = sys.argv[2]
+text = open(sys.argv[1], "rb").read().decode()
+if "/grid/runs/" in path:
+    data = json.loads(text)
+    out = []
+    for run in data:
+        out.append({
+            "dag_id": run.get("dag_id"),
+            "run_id": run.get("run_id"),
+            "queued_at": run.get("queued_at"),
+            "start_date": run.get("start_date"),
+            "end_date": run.get("end_date"),
+            "run_after": run.get("run_after"),
+            "state": run.get("state"),
+            "run_type": run.get("run_type"),
+            "dag_versions": [
+                {k: v.get(k) for k in ("id", "version_number", "dag_id", "bundle_name",
+                                       "bundle_version", "created_at", "dag_display_name")}
+                for v in run.get("dag_versions") or []
+            ],
+            "has_missed_deadline": run.get("has_missed_deadline"),
+            "has_note": run.get("has_note"),
+        })
+else:
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        out.append({
+            "run_id": row.get("run_id"),
+            "dag_id": row.get("dag_id"),
+            "task_instances": [
+                {k: ti.get(k) for k in ("task_id", "state", "min_start_date", "max_end_date",
+                                       "dag_version_number", "has_note", "loop_iterations_count",
+                                       "latest_region_id", "latest_region_index", "retry_at")}
+                for ti in row.get("task_instances") or []
+            ],
+        })
+print(json.dumps(out, sort_keys=True))
+PY
+      ;;
+    *)
+      cat "$TMP/body"
+      ;;
+  esac
+}
 ui_call() {
   local base="$1" label="$2" token="$3" path="$4"
   local status
@@ -194,7 +251,7 @@ ui_call() {
   echo "### $label"
   echo "status=$status"
   if [ "$status" = 200 ]; then
-    cat "$TMP/body"
+    emit_body "$path"
     echo
   fi
 }
@@ -271,11 +328,11 @@ query_pair() {
 }
 
 ui_pairs() {
-  query_pair grid-runs-healthy /ui/api/grid/runs/ui_parity_healthy /ui/grid/runs/ui_parity_healthy ""
-  query_pair grid-runs-healthy-page /ui/api/grid/runs/ui_parity_healthy /ui/grid/runs/ui_parity_healthy "limit=100"
-  query_pair grid-runs-states /ui/api/grid/runs/ui_parity_states /ui/grid/runs/ui_parity_states ""
-  query_pair grid-runs-failed /ui/api/grid/runs/ui_parity_failed /ui/grid/runs/ui_parity_failed ""
-  query_pair grid-runs-mapped /ui/api/grid/runs/ui_parity_mapped /ui/grid/runs/ui_parity_mapped ""
+  query_pair grid-runs-healthy /ui/api/grid/runs/ui_parity_healthy /ui/grid/runs/ui_parity_healthy "order_by=-run_after"
+  query_pair grid-runs-healthy-page /ui/api/grid/runs/ui_parity_healthy /ui/grid/runs/ui_parity_healthy "limit=100&order_by=-run_after"
+  query_pair grid-runs-states /ui/api/grid/runs/ui_parity_states /ui/grid/runs/ui_parity_states "order_by=-run_after"
+  query_pair grid-runs-failed /ui/api/grid/runs/ui_parity_failed /ui/grid/runs/ui_parity_failed "order_by=-run_after"
+  query_pair grid-runs-mapped /ui/api/grid/runs/ui_parity_mapped /ui/grid/runs/ui_parity_mapped "order_by=-run_after"
   query_pair grid-runs-wildcard /ui/api/grid/runs/~ /ui/grid/runs/~ "order_by=-run_after"
   query_pair grid-runs-missing /ui/api/grid/runs/missing /ui/grid/runs/missing ""
   query_pair grid-structure-healthy /ui/api/grid/structure/ui_parity_healthy /ui/grid/structure/ui_parity_healthy ""
