@@ -805,7 +805,7 @@ mod tests {
     fn UserFixture(children: Element) -> Element {
         let data = ShellData {
             current_user: Some(CurrentUser {
-                id: 7,
+                id: "7".into(),
                 username: "airflow".to_string(),
                 teams: Some(
                     (0..7)

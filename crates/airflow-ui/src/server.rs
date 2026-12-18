@@ -118,8 +118,7 @@ async fn authorize_grid_reader(headers: &HeaderMap, dag_id: &str) -> Result<(), 
                 detail,
             )
         })?;
-    let user = claims.sub.as_deref().ok_or_else(unauthorized)?;
-    let permissions = Permissions::load(user)
+    let permissions = Permissions::for_claims(&claims)
         .await
         .map_err(|_| grid_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))?;
     // `requires_access_dag` for the task instances and the runs (`routes/ui/grid.py`).

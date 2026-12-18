@@ -34,14 +34,7 @@ use crate::data::server_fns::api_error;
 async fn readable_dags(
     require_task_instances: bool,
 ) -> Result<Option<HashSet<String>>, ServerFnError> {
-    let claims = auth::claims().await?;
-    let user_id = claims
-        .sub
-        .clone()
-        .ok_or_else(|| auth::server_error(401, "Not authenticated"))?;
-    let permissions = airflow_fab::authorize::Permissions::load(&user_id)
-        .await
-        .map_err(|_| auth::server_error(500, "Internal Server Error"))?;
+    let permissions = auth::permissions().await?;
     if !permissions.can_read_any_dag()
         || !permissions.has("can_read", "DAG Runs")
         || (require_task_instances && !permissions.has("can_read", "Task Instances"))
@@ -59,9 +52,7 @@ async fn writer() -> Result<(String, airflow_fab::authorize::Permissions), Serve
         .sub
         .clone()
         .ok_or_else(|| auth::server_error(401, "Not authenticated"))?;
-    let permissions = airflow_fab::authorize::Permissions::load(&user_id)
-        .await
-        .map_err(|_| auth::server_error(500, "Internal Server Error"))?;
+    let permissions = auth::permissions_of(&claims).await?;
     Ok((user_id, permissions))
 }
 

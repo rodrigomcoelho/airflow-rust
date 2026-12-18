@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SimpleAuthManager login: Airflow 3.4.0 and the front door must give the same answers with two
 # teams, without teams and with all_admins, and each must accept the other's token. Without teams it
-# also compares what each role may read and write.
+# also compares what each role may read and write and what the Rust UI's server functions answer
+# for each role; under all_admins it checks the anonymous admin's answers too.
 #
 # While `core.multi_team` keeps native data off, the `teams` case reaches the original for every
 # answer: its "from the original" count drops to the other cases' number when that gate falls.
@@ -67,6 +68,17 @@ login() {
 
 # `$1` answers; tokens come from `$2`, so each side also checks the other's.
 JSON='Content-Type: application/json'
+
+# answer <out> <base> <token|-> <method> <path> [body] [curl header...]: status, body in <out>.
+answer() {
+  local out="$1" base="$2" token="$3" method="$4" path="$5" body="${6:-}"
+  shift 6 || true
+  local args=(-sS -o "$out" -w '%{http_code}' -X "$method")
+  [ "$token" = - ] || args+=(-H "Authorization: Bearer $token")
+  [ -n "$body" ] && args+=(-H "$JSON" -d "$body")
+  curl "${args[@]}" "$@" "$base$path"
+}
+
 probe() {
   local base="$1" other="$2" user token body
   for body in '{"username":"viewer_a","password":"vpw"}' '{"username":"viewer_a","password":"x"}' \
@@ -192,7 +204,7 @@ run_case() {
   local name="$1" entry
   shift
   local env_args=()
-  local settings=(
+  settings=(
     "AIRFLOW__CORE__AUTH_MANAGER=airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager"
     "AIRFLOW__API__SECRET_KEY=simple-auth-harness"
     "AIRFLOW__CORE__FERNET_KEY=MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
@@ -210,7 +222,14 @@ run_case() {
     --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
     'echo "$PASSWORDS" > /tmp/passwords.json; airflow db migrate; exec airflow api-server --workers 1' >/dev/null
   wait_for "$REF"
-  env "${settings[@]}" PORT="$RUST_PORT" \
+  start_front
+  compare "$name" probe
+}
+
+# start_front [setting...]: the front door with the case's settings plus these.
+start_front() {
+  stop_front
+  env "${settings[@]}" "$@" PORT="$RUST_PORT" \
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE="$TMP/passwords.json" \
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@localhost:$PG_PORT/airflow" \
     RUST_FALLBACK_LOG="$TMP/fallback" \
@@ -218,7 +237,162 @@ run_case() {
     target/debug/run-original-stack > "$TMP/front.log" 2>&1 &
   FRONT=$!
   wait_for "$RUST"
-  compare "$name" probe
+}
+
+# The Rust UI's server functions must refuse and allow what 3.4.0's routes do for each role, list
+# the same rows and return the same shell and token claims. Only the status is compared for most:
+# the two answer with different shapes.
+ui_roles() {
+  local user token ui ref um up ub rm rp rb want got failed=0 checked=0
+  start_front AIRFLOW__RUST_UI__MODE=rust
+  for user in root:rootpw opal:opw 1:upw viewer_a:vpw; do
+    token="$(login "$REF" "${user%%:*}" "${user##*:}")"
+    while IFS='|' read -r ui ref; do
+      read -r um up ub <<< "$ui"
+      read -r rm rp rb <<< "$ref"
+      want="$(answer "$TMP/want" "$REF" "$token" "$rm" "$rp" "$rb")"
+      got="$(answer "$TMP/got" "$RUST" "$token" "$um" "$up" "$ub")"
+      checked=$((checked + 1))
+      if [ "$want" != "$got" ]; then
+        echo "${user%%:*} $um $up: want $want ($rm $rp) got $got $(head -c 150 "$TMP/got")"
+        failed=$((failed + 1))
+      elif [ "$up" = "/ui/api/dags?query=" ] && [ "$want" = 200 ] &&
+        [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["total_entries"])' "$TMP/want")" != \
+          "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["total_entries"])' "$TMP/got")" ]; then
+        echo "${user%%:*} $um $up: the lists differ"
+        failed=$((failed + 1))
+      fi
+    done <<'PAIRS'
+GET /ui/api/dags?query=|GET /ui/dags
+GET /ui/api/dags/folders|GET /ui/dags/folders
+GET /ui/api/detail/dag/ui_parity_healthy/tasks|GET /api/v2/dags/ui_parity_healthy/tasks
+GET /ui/api/config|GET /ui/config
+GET /ui/api/dashboard/dag_stats|GET /ui/dashboard/dag_stats
+GET /ui/api/connections?query=|GET /api/v2/connections
+GET /ui/api/pools?query=|GET /api/v2/pools
+GET /ui/api/variables?query=|GET /api/v2/variables
+GET /ui/api/events?query=|GET /api/v2/eventLogs
+GET /ui/api/admin/jobs?query=|GET /api/v2/jobs
+GET /ui/api/admin/configs|GET /api/v2/config
+GET /ui/api/assets?query=|GET /api/v2/assets
+GET /ui/api/backfills?query=|GET /ui/backfills
+GET /ui/api/dag_bundles?query=|GET /api/v2/dagBundles
+GET /ui/api/dag_runs?query=|GET /api/v2/dags/~/dagRuns
+GET /ui/api/task_instances?query=|GET /api/v2/dags/~/dagRuns/~/taskInstances
+GET /ui/api/grid/ti_summaries/ui_parity_healthy?run_ids=seed|GET /ui/grid/ti_summaries/ui_parity_healthy?run_ids=seed
+PATCH /ui/api/dags?dag_id=missing {"body":{"is_paused":false}}|PATCH /api/v2/dags/missing {"is_paused":false}
+POST /ui/api/dags/dag_runs?dag_id=missing {"body":{}}|POST /api/v2/dags/missing/dagRuns {}
+POST /ui/api/backfills {"body":{"dag_id":"missing","from_date":"2026-01-01T00:00:00Z","to_date":"2026-01-02T00:00:00Z"}}|POST /api/v2/backfills {"dag_id":"missing","from_date":"2026-01-01T00:00:00Z","to_date":"2026-01-02T00:00:00Z"}
+PUT /ui/api/backfills/999999/pause|PUT /api/v2/backfills/999999/pause
+POST /ui/api/dag_runs/patch {"request":{"dag_id":"missing","dag_run_id":"x","note":"n"}}|PATCH /api/v2/dags/missing/dagRuns/x {"note":"n"}
+POST /ui/api/assets/materialize?asset_id=999999 {}|POST /api/v2/assets/999999/materialize {}
+PATCH /ui/api/pools?pool_name=missing {"body":{"name":"missing","slots":1}}|PATCH /api/v2/pools/missing {"name":"missing","slots":1}
+PATCH /ui/api/variables?variable_key=missing {"body":{"key":"missing","value":"1"}}|PATCH /api/v2/variables/missing {"key":"missing","value":"1"}
+DELETE /ui/api/pools?pool_name=missing|DELETE /api/v2/pools/missing
+DELETE /ui/api/variables?variable_key=missing|DELETE /api/v2/variables/missing
+PAIRS
+    curl -sS "$REF/ui/auth/menus" -H "Authorization: Bearer $token" -o "$TMP/menus"
+    curl -sS "$REF/ui/auth/me" -H "Authorization: Bearer $token" -o "$TMP/me"
+    curl -sS "$RUST/ui/api/shell" -H "Authorization: Bearer $token" -o "$TMP/shell"
+    checked=$((checked + 1))
+    if ! python3 - "$TMP/shell" "$TMP/menus" "$TMP/me" <<'PY'
+import json, sys
+shell, menus, me = (json.load(open(path)) for path in sys.argv[1:])
+want = {
+    "authorized_menu_items": menus["authorized_menu_items"],
+    "extra_menu_items": menus["extra_menu_items"],
+    "current_user": {"id": me["id"], "username": me["username"], "teams": me["teams"]},
+}
+got = {key: shell.get(key) for key in want}
+if got != want:
+    print(f"shell differs: want {want}, got {got}")
+    sys.exit(1)
+PY
+    then
+      echo "${user%%:*}: the shell differs"
+      failed=$((failed + 1))
+    fi
+    want="$(curl -sS -o "$TMP/ref-token" -w '%{http_code}' -X POST -H "Authorization: Bearer $token" \
+      -H "$JSON" -d '{"token_type":"cli"}' "$REF/ui/auth/token")"
+    got="$(curl -sS -o "$TMP/ui-token" -w '%{http_code}' -X POST -H "Authorization: Bearer $token" \
+      -H "$JSON" -d '{"token_type":"cli"}' "$RUST/ui/api/auth/token")"
+    checked=$((checked + 1))
+    if [ "$want" != "$got" ]; then
+      echo "${user%%:*} token: want $want got $got $(head -c 150 "$TMP/ui-token")"
+      failed=$((failed + 1))
+    elif [ "$(claims_of "$TMP/ref-token")" != "$(claims_of "$TMP/ui-token")" ]; then
+      echo "${user%%:*} token claims differ: want $(claims_of "$TMP/ref-token") got $(claims_of "$TMP/ui-token")"
+      failed=$((failed + 1))
+    fi
+  done
+  echo "ui-roles: $((checked - failed)) of $checked server function answers as 3.4.0's"
+  start_front
+  [ "$failed" = 0 ]
+}
+
+# The claims carried by a token body, without the ones that change on each login.
+claims_of() {
+  python3 - "$1" <<'PY'
+import base64, json, sys
+data = json.load(open(sys.argv[1]))
+part = data["access_token"].split(".")[1]
+claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+for name in ("jti", "exp", "iat", "nbf"):
+    claims.pop(name, None)
+print(json.dumps(claims, sort_keys=True))
+PY
+}
+
+# Under all_admins a request without an Authorization header is the anonymous admin's, whatever
+# its cookie says, so its server functions must answer like the reference routes.
+ui_anonymous() {
+  local cookie ui ref um up ub rm rp rb want got failed=0 checked=0
+  start_front AIRFLOW__RUST_UI__MODE=rust
+  for cookie in - 'Cookie: _token=x'; do
+    local extra=()
+    [ "$cookie" = - ] || extra=(-H "$cookie")
+    while IFS='|' read -r ui ref; do
+      read -r um up ub <<< "$ui"
+      read -r rm rp rb <<< "$ref"
+      want="$(answer "$TMP/want" "$REF" - "$rm" "$rp" "$rb")"
+      got="$(answer "$TMP/got" "$RUST" - "$um" "$up" "$ub" ${extra[@]+"${extra[@]}"})"
+      checked=$((checked + 1))
+      if [ "$want" != "$got" ]; then
+        echo "anonymous $cookie: $um $up want $want ($rm $rp) got $got $(head -c 150 "$TMP/got")"
+        failed=$((failed + 1))
+      fi
+    done <<'PAIRS'
+GET /ui/api/dags?query=|GET /ui/dags
+GET /ui/api/config|GET /ui/config
+GET /ui/api/connections?query=|GET /api/v2/connections
+DELETE /ui/api/pools?pool_name=missing|DELETE /api/v2/pools/missing
+PATCH /ui/api/pools?pool_name=missing {"body":{"name":"missing","slots":1}}|PATCH /api/v2/pools/missing {"name":"missing","slots":1}
+PAIRS
+  done
+  curl -sS "$REF/ui/auth/menus" -o "$TMP/menus"
+  curl -sS "$REF/ui/auth/me" -o "$TMP/me"
+  curl -sS "$RUST/ui/api/shell" -o "$TMP/shell"
+  checked=$((checked + 1))
+  if ! python3 - "$TMP/shell" "$TMP/menus" "$TMP/me" <<'PY'
+import json, sys
+shell, menus, me = (json.load(open(path)) for path in sys.argv[1:])
+want = {
+    "authorized_menu_items": menus["authorized_menu_items"],
+    "extra_menu_items": menus["extra_menu_items"],
+    "current_user": {"id": me["id"], "username": me["username"], "teams": me["teams"]},
+}
+got = {key: shell.get(key) for key in want}
+if got != want:
+    print(f"shell differs: want {want}, got {got}")
+    sys.exit(1)
+PY
+  then
+    echo "anonymous: the shell differs"
+    failed=$((failed + 1))
+  fi
+  echo "ui-anonymous: $((checked - failed)) of $checked server function answers as 3.4.0's"
+  start_front
+  [ "$failed" = 0 ]
 }
 
 PASSWORDS='{"root":"rootpw","viewer_a":"vpw","multi":"mpw","opal":"opw","1":"upw"}'
@@ -232,8 +406,10 @@ USERS=AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS
 run_case no-teams "$USERS=root:admin,viewer_a:viewer,multi:op,opal:op,1:user"
 seed
 compare roles roles
+ui_roles
 make_teams
 compare roles-with-teams roles
 run_case teams AIRFLOW__CORE__MULTI_TEAM=True "$USERS=root:admin,viewer_a:viewer:team_a,multi:op:team_b|team_a|ghost"
 run_case all-admins AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=True "$USERS=root:admin,viewer_a:viewer,multi:op"
 compare all-admins-api anonymous
+ui_anonymous
