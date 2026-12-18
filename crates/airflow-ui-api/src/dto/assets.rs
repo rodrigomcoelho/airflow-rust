@@ -119,6 +119,8 @@ pub struct AssetEventResponse {
     pub source_run_id: Option<String>,
     pub source_map_index: i32,
     pub source_task_instance_id: Option<String>,
+    pub source_region_id: Option<String>,
+    pub source_region_index: Option<i32>,
     pub created_dagruns: Vec<DagRunAssetReference>,
     pub timestamp: String,
     pub partition_key: Option<String>,

@@ -1,4 +1,4 @@
-# GLOSSARY — termos do Airflow 3.4.0 e seus nomes no Rust
+# GLOSSARY — termos do Airflow 3.4.1 e seus nomes no Rust
 
 Um termo do original, o que significa, e o nome que o port usa (tipo, módulo, função) ou `(sem
 equivalente)` quando o termo fica só como vocabulário. Cada unit nova acrescenta aqui antes de
@@ -21,7 +21,7 @@ escrever código.
 | Workload | unidade enviada ao executor e executada pelo worker | `Workload` |
 | Executor | componente que enfileira workloads (`CeleryExecutor`) | `Executor` |
 | Celery / kombu | fila do compose; app `airflow.providers.celery.executors.celery_executor.app`, fila `default` | `Broker` (cliente do protocolo) |
-| Coordinator | ponte nativa worker↔runtime de outra linguagem (`[sdk] coordinators`, 3.4.0) | (fora da v1, ADR-005) |
+| Coordinator | ponte nativa worker↔runtime de outra linguagem (`[sdk] coordinators`, 3.4.1) | (fora da v1, ADR-005) |
 | Scheduler | laço que casa DAGs com o tempo e cria DagRuns/TIs | `scheduler` |
 | Dag Processor | processo que importa arquivos de DAG e grava `serialized_dag` | `dag_processor` |
 | Triggerer | processo que roda triggers assíncronos (deferrable) | `triggerer` |
@@ -38,7 +38,7 @@ escrever código.
 | HITL | Human-in-the-loop, aprovação humana de task (fora da v1) | `hitl` |
 | FAB | Flask-AppBuilder: auth manager, tabelas `ab_*`, login de sessão | `fab` (compat de schema e rotas) |
 | API v2 | REST em `/api/v2`, OpenAPI `info.version = "2"` (94 paths, 134 ops) | `api_v2` |
-| UI | React servida em `/ui` a partir de `airflow/ui/dist` | `ui` (assets do 3.4.0) |
+| UI | React servida em `/ui` a partir de `airflow/ui/dist` | `ui` (assets do 3.4.1) |
 | `airflow.cfg` | arquivo de config; precedência sobre defaults, `AIRFLOW__*` sobre ele | `Config` |
 | `AIRFLOW__SECAO__CHAVE` | override de config por env | `Config::env_override` |
 | Log de task | arquivos por `dag_id/task_id/run/try` lidos pela API | `TaskLogStore` |

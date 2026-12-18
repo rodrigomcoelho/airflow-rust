@@ -6,8 +6,8 @@
 --
 -- Keep this file in sync with `fixtures/dags/*.py`: task ids and states come from those DAGs.
 --
--- Storage shapes follow 3.4.0: `dag_run.triggered_by` is the `DagRunTriggeredByType` name
--- (`apache/airflow@3.4.0:airflow-core/src/airflow/utils/types.py:55`), `log_template_id` must
+-- Storage shapes follow 3.4.1: `dag_run.triggered_by` is the `DagRunTriggeredByType` name
+-- (`apache/airflow@3.4.1:airflow-core/src/airflow/utils/types.py:55`), `log_template_id` must
 -- point at a template row because the log reader resolves the filename from it
 -- (`utils/log/file_task_handler.py:180`), `hitl_detail.options/params/assignees` follow
 -- `api_fastapi/core_api/datamodels/hitl.py:83`, and `asset_active` is the producer/consumer
@@ -67,7 +67,7 @@ insert into dag_bundle (name, active, version, last_refreshed, signed_url_templa
 values ('ui_parity', true, 'fixture-1', '2026-01-15 11:59:00+00', null, null);
 
 -- The Python api-server syncs these on startup; the fixture runs are inserted before it starts, so
--- seed both the legacy and the 3.4.0 template here. `dag_run.log_template_id` points at id 2 and the
+-- seed both the legacy and the 3.4.1 template here. `dag_run.log_template_id` points at id 2 and the
 -- log files under `fixtures/logs` follow it (`utils/db.py:1008`).
 insert into log_template (id, filename, elasticsearch_id, created_at) values
     (1, '{{ ti.dag_id }}/{{ ti.task_id }}/{{ ts }}/{{ try_number }}.log',

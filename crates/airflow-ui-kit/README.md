@@ -1,12 +1,12 @@
 # airflow-ui-kit
 
-Airflow 3.4.0 theme tokens and the FND-02/FND-06/FND-07/FND-08/FND-17
+Airflow 3.4.1 theme tokens and the FND-02/FND-06/FND-07/FND-08/FND-17
 foundation primitives for the Dioxus UI: cells, the DataTable, the filter bar
 and the flexible form. Plain Rust + plain CSS, no Node or Tailwind.
 
 ## What is here
 
-- `tokens.css` — the complete Chakra UI 3.37 token sheet with Airflow 3.4.0's
+- `tokens.css` — the complete Chakra UI 3.37 token sheet with Airflow 3.4.1's
   palettes and semantic tokens: 557 base variables plus 303 semantic variables
   per light/dark mode, including every task/run state, spacing, radii, font
   sizes, shadows, breakpoints, z-index and durations. Generated from
@@ -119,5 +119,5 @@ CARGO_TARGET_DIR=target/ui-kit cargo run -p airflow-ui-kit --example gallery
 ## Licensing
 
 The token values, recipe measurements and component behavior are derived from
-Apache Airflow 3.4.0 (Apache-2.0) and Chakra UI 3.37 (MIT). Icon path data is
+Apache Airflow 3.4.1 (Apache-2.0) and Chakra UI 3.37 (MIT). Icon path data is
 from react-icons 5.7.0; see `NOTICE` for the per-set licenses.

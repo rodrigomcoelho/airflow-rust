@@ -718,6 +718,20 @@ fn RunTypeLegend(strings: Rc<GridStrings>) -> Element {
     }
 }
 
+/// `TaskName.tsx` `MiddleTruncatedLabel`: keep the tail when the label is longer than 24 chars.
+fn split_task_label(label: &str) -> (&str, Option<&str>) {
+    const TAIL_LENGTH: usize = 12;
+    let count = label.chars().count();
+    if count <= TAIL_LENGTH * 2 {
+        return (label, None);
+    }
+    let split = label
+        .char_indices()
+        .nth(count - TAIL_LENGTH)
+        .map_or(label.len(), |(index, _)| index);
+    (&label[..split], Some(&label[split..]))
+}
+
 #[component]
 #[allow(clippy::too_many_arguments)]
 fn TaskNameRow(
@@ -780,21 +794,29 @@ fn TaskNameRow(
     } else {
         format!("{href}?{search}")
     };
+    let raw_label = task.label();
+    let (label_head, label_tail) = split_task_label(raw_label);
     let label = || {
         rsx! {
             span {
                 class: "airflow-grid__row-label",
                 style: "padding-left: {indent}px;",
-                "{task.label()}"
-                if mapped {
-                    " [ ]"
+                title: raw_label,
+                span { class: "airflow-grid__row-label-text", "{label_head}" }
+                if let Some(tail) = label_tail {
+                    span { class: "airflow-grid__row-label-tail", "{tail}" }
                 }
-                if is_loop {
+                if is_group && is_loop {
                     span { class: "airflow-grid__row-icon",
                         {super::icons::loop_icon(Some(14))}
                     }
                 }
-                if let Some(kind) = setup {
+                if mapped {
+                    span { class: "airflow-grid__row-label-suffix", " [ ]" }
+                }
+                if !is_group
+                    && let Some(kind) = setup
+                {
                     span { class: "airflow-grid__row-icon",
                         {super::icons::setup_arrow(Some(15), kind == airflow_ui_api::dto::grid::SetupTeardownType::Teardown)}
                     }

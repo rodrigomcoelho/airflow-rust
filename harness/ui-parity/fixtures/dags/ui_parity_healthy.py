@@ -1,6 +1,6 @@
 """UI parity fixture: a healthy DAG with a parallel branch.
 
-Parsed by the 3.4.0 dag-processor in the parity stack; the seed around it is fixed so the list,
+Parsed by the 3.4.1 dag-processor in the parity stack; the seed around it is fixed so the list,
 grid and detail routes render identically in both UIs.
 """
 

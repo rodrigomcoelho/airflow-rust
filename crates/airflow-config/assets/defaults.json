@@ -1086,6 +1086,10 @@
    "default": "1000",
    "type": "integer"
   },
+  "pending_partitioned_dag_run_timeout": {
+   "default": "{{}}",
+   "type": "string"
+  },
   "pool_metrics_interval": {
    "default": "5.0",
    "type": "float"

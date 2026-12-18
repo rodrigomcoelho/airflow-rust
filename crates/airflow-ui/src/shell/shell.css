@@ -360,6 +360,7 @@ select {
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: var(--chakra-spacing-2);
   height: 40px;
   padding-inline: var(--chakra-spacing-4);
   margin-block-end: -2px;
@@ -368,6 +369,24 @@ select {
   font-size: var(--chakra-font-sizes-md);
   font-weight: var(--chakra-font-weights-medium);
   transition: all 0.2s ease;
+}
+
+/* NavTabs.tsx reserves the bold width so a tab does not grow when selected. Loaded with the
+ * shell because DagsNav tabs live on non-detail pages too. */
+.detail-tab__label,
+.airflow-nav-tab__label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.detail-tab__label::after,
+.airflow-nav-tab__label::after {
+  content: attr(data-label);
+  font-weight: var(--chakra-font-weights-bold);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
 }
 
 .airflow-nav-tab:hover {

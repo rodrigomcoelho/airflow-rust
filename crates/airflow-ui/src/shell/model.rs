@@ -552,13 +552,13 @@ mod tests {
         assert_eq!(links.len(), 2);
         assert_eq!(links[0].href, "https://airflow.apache.org/docs/");
 
-        let links = docs_links(true, true, Some("3.4.0"), &i18n());
+        let links = docs_links(true, true, Some("3.4.1"), &i18n());
         assert_eq!(links.len(), 4);
         assert_eq!(links[2].href, "/docs");
-        assert_eq!(links[3].label, "3.4.0");
+        assert_eq!(links[3].label, "3.4.1");
         assert_eq!(
             links[3].href,
-            "https://airflow.apache.org/docs/apache-airflow/3.4.0/index.html"
+            "https://airflow.apache.org/docs/apache-airflow/3.4.1/index.html"
         );
 
         assert_eq!(docs_links(true, false, None, &i18n()).len(), 2);

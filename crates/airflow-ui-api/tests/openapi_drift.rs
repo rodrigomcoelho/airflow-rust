@@ -1,7 +1,7 @@
-//! Pins the hand-transcribed DTOs and the ported REST operations to the Airflow 3.4.0 OpenAPI.
+//! Pins the hand-transcribed DTOs and the ported REST operations to the Airflow 3.4.1 OpenAPI.
 //!
 //! The specs under `tests/fixtures/openapi/` are `v2-rest-api-generated.yaml` and
-//! `_private_ui.yaml` from `apache/airflow@619a787` (tag `3.4.0`), converted to JSON with a
+//! `_private_ui.yaml` from `apache/airflow@d598b0d` (tag `3.4.1`), converted to JSON with a
 //! README that records the commit and file hashes. Nothing is downloaded at test time.
 //!
 //! Rust has no reflection, so the test parses `src/dto/*.rs` with `syn` (a dev-dependency) and
@@ -465,7 +465,7 @@ fn fields_exist_with_a_compatible_kind() {
     }
     assert!(
         failures.is_empty(),
-        "DTO fields drifted from 3.4.0:\n  {}",
+        "DTO fields drifted from 3.4.1:\n  {}",
         failures.join("\n  ")
     );
 }
@@ -496,7 +496,7 @@ fn required_spec_properties_are_present() {
     }
     assert!(
         failures.is_empty(),
-        "DTOs miss required 3.4.0 properties:\n  {}",
+        "DTOs miss required 3.4.1 properties:\n  {}",
         failures.join("\n  ")
     );
 }
@@ -549,7 +549,7 @@ fn enum_values_match_the_spec() {
     }
     assert!(
         failures.is_empty(),
-        "enum values drifted from 3.4.0:\n  {}",
+        "enum values drifted from 3.4.1:\n  {}",
         failures.join("\n  ")
     );
 }
@@ -571,7 +571,7 @@ fn ported_operations_exist() {
     }
     assert!(
         failures.is_empty(),
-        "ported operations left 3.4.0:\n  {}",
+        "ported operations left 3.4.1:\n  {}",
         failures.join("\n  ")
     );
 }
@@ -603,16 +603,16 @@ fn extra_fields_are_real_and_not_in_the_spec() {
 }
 
 #[test]
-fn vendored_documents_are_the_3_4_0_contract() {
+fn vendored_documents_are_the_3_4_1_contract() {
     let spec = load_specs();
     assert_eq!(
         spec.schemas.len(),
-        268,
+        274,
         "the vendored specs changed; update the fixture and counts"
     );
     assert_eq!(
         spec.operations.len(),
-        168,
+        170,
         "the vendored specs changed; update the fixture and counts"
     );
     for name in ["DAGResponse", "HITLDetail", "GridTISummaries"] {

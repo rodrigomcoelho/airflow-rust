@@ -3,7 +3,7 @@
 #
 # `fixtures/seed.sql` owns entities, DAG rows, runs and task instances. The `serialized_dag` rows
 # are produced here by the image's own dag-processor child from `fixtures/dags/*.py`, so the fixture
-# never drifts from the 3.4.0 serializer.
+# never drifts from the 3.4.1 serializer.
 set -euo pipefail
 exec < /dev/null
 # shellcheck disable=SC1091

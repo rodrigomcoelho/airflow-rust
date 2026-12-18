@@ -272,6 +272,7 @@
 # parsing_cleanup_interval = 
 # dag_cache_size = 
 # dag_cache_ttl = 
+# pending_partitioned_dag_run_timeout = 
 # pool_metrics_interval = 
 # ti_metrics_interval = 
 # dagrun_metrics_interval = 
@@ -393,6 +394,7 @@
 # subnets = 
 # task_definition = 
 # max_run_task_attempts = 
+# run_task_concurrency = 
 # run_task_kwargs = 
 # check_health_on_startup = 
 [aws_eks_executor]

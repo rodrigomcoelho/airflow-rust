@@ -101,16 +101,22 @@ pub fn DagsNav(current_path: String) -> Element {
     rsx! {
         div { class: "airflow-nav-tabs",
             for (href, key) in tabs {
-                a {
-                    href: airflow_ui_api::with_base(href),
-                    class: if same_path(href, &current_path) {
-                        "airflow-nav-tab airflow-nav-tab--active"
-                    } else {
-                        "airflow-nav-tab"
-                    },
-                    "aria-current": if same_path(href, &current_path) { "page" },
-                    title: shell.t("common", key),
-                    {shell.t("common", key)}
+                {
+                    let label = shell.t("common", key);
+                    let active = same_path(href, &current_path);
+                    rsx! {
+                        a {
+                            href: airflow_ui_api::with_base(href),
+                            class: if active {
+                                "airflow-nav-tab airflow-nav-tab--active"
+                            } else {
+                                "airflow-nav-tab"
+                            },
+                            "aria-current": if active { "page" },
+                            title: label.clone(),
+                            span { class: "airflow-nav-tab__label", "data-label": label.clone(), "{label}" }
+                        }
+                    }
                 }
             }
         }

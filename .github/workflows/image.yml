@@ -266,14 +266,14 @@ jobs:
           platforms: ${{ matrix.platform }}
           labels: |
             org.opencontainers.image.title=rust-airflow
-            org.opencontainers.image.description=Apache Airflow 3.4.0 rewritten in Rust
+            org.opencontainers.image.description=Apache Airflow 3.4.1 rewritten in Rust
             org.opencontainers.image.url=https://github.com/rodrigomcoelho/airflow-rust
             org.opencontainers.image.source=https://github.com/rodrigomcoelho/airflow-rust
             org.opencontainers.image.licenses=Apache-2.0
             org.opencontainers.image.revision=${{ needs.meta.outputs.revision }}
             org.opencontainers.image.version=${{ needs.meta.outputs.version }}
             org.opencontainers.image.ref.name=${{ needs.meta.outputs.ref_name }}
-            io.github.rodrigomcoelho.airflow-rust.airflow-version=3.4.0
+            io.github.rodrigomcoelho.airflow-rust.airflow-version=3.4.1
           outputs: type=image,name=ghcr.io/rodrigomcoelho/airflow-rust,push-by-digest=true,name-canonical=true,push=true
           provenance: mode=max
           sbom: true

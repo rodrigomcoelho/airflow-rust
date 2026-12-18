@@ -8,8 +8,8 @@
 //! - `get_grid_runs` over-fetches only on the client (`limit + 1`); the endpoint returns exactly
 //!   `limit` rows. `duration` is `(end_date ?? now) - start_date` in seconds and 0 without a
 //!   start date.
-//! - The run's `dag_versions` are its created version when `bundle_version` is set, otherwise
-//!   the distinct versions of its task instances, sorted by id (`models/dagrun.py:556-570`).
+//! - The run's `dag_versions` are the distinct versions across every attempt of its task
+//!   instances, sorted by id (`models/dagrun.py` 3.4.1).
 //! - `get_dag_structure` starts from the latest serialized Dag and merges the trees of every
 //!   other Dag version that ran in the selected runs; a node already present keeps the latest
 //!   structure and only gains children (`_merge_node_dicts`).
@@ -442,7 +442,7 @@ pub async fn grid_runs(
     let sql = format!(
         r#"
         select dr.dag_id, dr.run_id, dr.queued_at, dr.start_date, dr.end_date, dr.run_after,
-               dr.state, dr.run_type, dr.bundle_version, dr.created_dag_version_id::text as created_dag_version_id,
+               dr.state, dr.run_type, dr.bundle_version,
                exists (
                    select 1 from deadline dl where dl.dagrun_id = dr.id and dl.missed
                ) as has_missed_deadline,
@@ -513,43 +513,17 @@ async fn run_versions(
         return Ok(HashMap::new());
     }
     let mut by_run: HashMap<String, Vec<GridRunVersion>> = HashMap::new();
-    // A versioned bundle pins the created version; otherwise the versions are the distinct
-    // versions of the run's task instances (`models/dagrun.py:556-570`).
-    let bundle_rows = sqlx::query(
-        r#"
-        select dr.run_id, v.id::text as id, v.version_number, v.dag_id, v.bundle_name,
-               v.bundle_version, v.created_at,
-               coalesce(d.dag_display_name, d.dag_id) as dag_display_name
-        from dag_run dr
-        join dag_version v on v.id = dr.created_dag_version_id
-        join dag d on d.dag_id = v.dag_id
-        where dr.dag_id = $1 and dr.run_id = any($2) and dr.bundle_version is not null
-        order by dr.run_id, v.id
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_ids)
-    .fetch_all(pool)
-    .await
-    .map_err(internal)?;
-    for row in &bundle_rows {
-        let run_id: String = row.try_get("run_id").map_err(internal)?;
-        by_run
-            .entry(run_id)
-            .or_default()
-            .push(version_from_row(row)?);
-    }
-
+    // Airflow 3.4.1 `DagRun.dag_versions`: distinct versions across every attempt of each run's
+    // task instances, including bundle-versioned runs.
     let ti_rows = sqlx::query(
         r#"
         select distinct ti.run_id, v.id::text as id, v.version_number, v.dag_id, v.bundle_name,
                v.bundle_version, v.created_at,
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name
         from task_instance ti
-        join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
         join dag_version v on v.id = ti.dag_version_id
         join dag d on d.dag_id = v.dag_id
-        where ti.dag_id = $1 and ti.run_id = any($2) and dr.bundle_version is null
+        where ti.dag_id = $1 and ti.run_id = any($2)
         order by ti.run_id, v.id::text
         "#,
     )

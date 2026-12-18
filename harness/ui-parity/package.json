@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Airflow 3.4.0 React vs Rust UI parity harness (fixtures + Playwright)",
+  "description": "Airflow 3.4.1 React vs Rust UI parity harness (fixtures + Playwright)",
   "scripts": {
     "test": "playwright test",
     "test:unit": "node --experimental-strip-types --test tests/unit/*.test.ts",

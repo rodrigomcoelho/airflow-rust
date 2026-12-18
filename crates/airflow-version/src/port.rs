@@ -1,14 +1,14 @@
-//! Behaviour of the Airflow 3.4.0 version surface.
+//! Behaviour of the Airflow 3.4.1 version surface.
 //!
 //! Sources: `airflow-core/src/airflow/api_fastapi/core_api/routes/public/version.py:31-33`,
 //! `airflow-core/src/airflow/utils/platform.py:55-63` (git_version comes from the packaged
 //! `airflow/git_version` file, i.e. build metadata), and `airflow version` printing
-//! `3.4.0\n` (measured in the reference container).
+//! `3.4.1\n` (measured in the reference container).
 
 use serde::Serialize;
 
-pub const VERSION: &str = "3.4.0";
-pub const GIT_VERSION: &str = ".release:619a787ac81e8b7c8a9102fc78e3f0b00625d04e";
+pub const VERSION: &str = "3.4.1";
+pub const GIT_VERSION: &str = ".release:d598b0dce41b5718769a4162c76da183246ab84b";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VersionInfo {
@@ -42,7 +42,7 @@ mod tests {
         let json = serde_json::to_string(&version_info()).expect("serialises");
         assert_eq!(
             json,
-            r#"{"version":"3.4.0","git_version":".release:619a787ac81e8b7c8a9102fc78e3f0b00625d04e"}"#
+            r#"{"version":"3.4.1","git_version":".release:d598b0dce41b5718769a4162c76da183246ab84b"}"#
         );
     }
 
@@ -53,6 +53,6 @@ mod tests {
 
     #[test]
     fn cli_prints_version_and_newline() {
-        assert_eq!(cli_line(), "3.4.0\n");
+        assert_eq!(cli_line(), "3.4.1\n");
     }
 }

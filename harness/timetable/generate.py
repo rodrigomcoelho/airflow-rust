@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Generate ``reference.json`` for the ``airflow-timetable`` port.
 
-Runs the pinned 3.4.0 reference (``reference/airflow``, installed in ``.venv``) over every
+Runs the pinned 3.4.1 reference (``reference/airflow``, installed in ``.venv``) over every
 corpus timetable plus a handful of synthetic timetables that the corpus does not contain
 (``Continuous``, ``CronDataInterval``, ``DeltaDataInterval``), and records the exact
 microsecond instants the reference produces.

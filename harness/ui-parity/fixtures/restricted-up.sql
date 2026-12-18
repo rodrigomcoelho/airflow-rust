@@ -10,7 +10,7 @@ begin;
 insert into ab_role (id, name) values
     (990001, 'ui_parity_one_dag'), (990002, 'ui_parity_bare');
 
--- A new id on every load: the 3.4.0 auth manager caches a user and its grants by id for 30 seconds
+-- A new id on every load: the 3.4.1 auth manager caches a user and its grants by id for 30 seconds
 -- (`[fab] cache_ttl`), so a reused id would answer with the grants of the previous spec.
 insert into ab_user (id, first_name, last_name, username, password, active, email)
 select nextval('ab_user_id_seq'), 'UI', 'Parity', r.name, u.password, true, r.name || '@example.com'
