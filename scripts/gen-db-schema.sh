@@ -13,6 +13,6 @@ docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.
   | awk '!/^\\restrict/ && !/^\\unrestrict/' > crates/airflow-db/assets/schema.sql
 cat > crates/airflow-db/assets/stamp.sql <<'SQL'
 insert into alembic_version (version_num) values ('b4f1a7d2c903') on conflict do nothing;
-insert into alembic_version_fab (version_num) values ('02ca36b0235b') on conflict do nothing;
+insert into alembic_version_fab (version_num) values ('20f2f9e27083') on conflict do nothing;
 SQL
 wc -c crates/airflow-db/assets/schema.sql

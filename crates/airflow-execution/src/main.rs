@@ -1756,6 +1756,7 @@ mod tests {
             jti: None,
             role: None,
             teams: None,
+            token_generation: None,
         }
     }
 

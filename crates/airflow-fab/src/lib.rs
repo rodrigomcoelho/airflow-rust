@@ -7,5 +7,5 @@ pub mod port;
 
 pub use port::{
     CreateUserOutcome, accept, authenticate, create_user, csrf_token, hash_password, profile,
-    username, verify_csrf, verify_password,
+    token_generation, username, verify_csrf, verify_password,
 };

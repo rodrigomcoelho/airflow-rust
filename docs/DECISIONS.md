@@ -363,6 +363,8 @@ Consequences: um banco criado pelo Rust é indistinguível do criado pelo origin
 objetos de índice, 77 FKs). Migração incremental (upgrade de um banco existente) não está portada:
 hoje `db migrate` num banco já carimbado é no-op, e num banco sem carimbo cria o schema.
 
+Upgrade note (2026-12-18): the 3.4.1 image ships FAB provider 3.12.0. Its `0002_3_12_0` migration adds `ab_user.token_generation integer DEFAULT 0 NOT NULL` and moves `alembic_version_fab` to `20f2f9e27083`; the golden schema includes the column.
+
 ## ADR-027: Auth é verificada de verdade nas rotas nativas
 
 Status: accepted (2026-11-19)
