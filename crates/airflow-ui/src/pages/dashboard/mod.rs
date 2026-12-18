@@ -119,20 +119,18 @@ pub(crate) fn DashboardPage(#[props(default)] landing: bool) -> Element {
     let title = format!("{} - {instance_name}", shell.t("common", "nav.home"));
 
     let now = shell.data.read().now();
-    let default_start =
-        (now - chrono::Duration::hours(24)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let default_end = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    // One server-cached instant seeds every time-keyed query and the displayed range, so the
+    // client's first render names the same query keys as the SSR bootstrap (and hydrates cleanly).
+    let default_end = use_server_cached(|| now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    let server_now = chrono::DateTime::parse_from_rfc3339(&default_end)
+        .map(|value| value.with_timezone(&chrono::Utc))
+        .unwrap_or(now);
+    let (default_start, default_end, pending_now) = dashboard_window(server_now);
     let mut start_date = use_signal(|| default_start.clone());
     let mut end_date = use_signal(|| default_end.clone());
     let mut asset_order = use_signal(|| "-timestamp".to_string());
     let start = start_date();
     let end = end_date();
-    // `useDashboardDeadlines.ts:17`: pending deadlines compare against the start of the minute.
-    let pending_now = now
-        .with_second(0)
-        .and_then(|value| value.with_nanosecond(0))
-        .unwrap_or(now)
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let interval = auto_refresh.check_pending(true, false, true);
 
     let stats_query = use_query(
@@ -401,6 +399,25 @@ pub(crate) fn DashboardPage(#[props(default)] landing: bool) -> Element {
     }
 }
 
+/// The initial Dashboard window from one instant: the 24 h start, the end, and the minute-truncated
+/// pending-deadline cutoff (`useDashboardDeadlines.ts:17`).
+fn dashboard_window(
+    now: chrono::DateTime<chrono::Utc>,
+) -> (String, String, String) {
+    let format = |value: chrono::DateTime<chrono::Utc>| {
+        value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let pending = now
+        .with_second(0)
+        .and_then(|value| value.with_nanosecond(0))
+        .unwrap_or(now);
+    (
+        format(now - chrono::Duration::hours(24)),
+        format(now),
+        format(pending),
+    )
+}
+
 /// Options with a fixed polling interval, or no polling when the config is unset.
 fn live<T>(interval: Option<Duration>) -> QueryOptions<T> {
     QueryOptions {
@@ -621,5 +638,16 @@ mod tests {
         assert!(crate::route_ownership::owned("/home"));
         assert!(!crate::route_ownership::owned("/home/canary"));
         assert!(!crate::route_ownership::owned("/homepage"));
+    }
+
+    #[test]
+    fn dashboard_window_derives_the_range_and_minute_cutoff_from_one_instant() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-04T15:01:47.123Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let (start, end, pending) = dashboard_window(now);
+        assert_eq!(start, "2026-12-03T15:01:47.123Z");
+        assert_eq!(end, "2026-12-04T15:01:47.123Z");
+        assert_eq!(pending, "2026-12-04T15:01:00.000Z");
     }
 }
