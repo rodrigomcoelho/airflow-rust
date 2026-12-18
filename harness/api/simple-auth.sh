@@ -80,7 +80,8 @@ answer() {
 }
 
 probe() {
-  local base="$1" other="$2" user token body
+  local base="$1" other="$2" user token body hostport
+  hostport="${base#http://}"
   for body in '{"username":"viewer_a","password":"vpw"}' '{"username":"viewer_a","password":"x"}' \
     '{"username":"nobody","password":"x"}' '{"username":"","password":"x"}' '{"username":"a"}' \
     '{"username":"a","password":"b","c":1}' '{"username":1,"password":"b"}' '[]' '{x'; do
@@ -95,8 +96,20 @@ probe() {
   call "all admins login" "$base/auth/token/login"
   call "all admins login next" "$base/auth/token/login?next=/dags"
   call "all admins login unsafe" "$base/auth/token/login?next=//evil.example/"
+  call "all admins login triple slash" \
+    "$base/auth/token/login?next=https%3A%2F%2F%2F$hostport%2Fdags"
   call "login redirect" "$base/api/v2/auth/login"
   call "login redirect next" "$base/api/v2/auth/login?next=/dags"
+  call "login redirect empty next" "$base/api/v2/auth/login?next="
+  call "login redirect backslash path" "$base/api/v2/auth/login?next=%5Cdags"
+  call "login redirect triple slash" \
+    "$base/api/v2/auth/login?next=https%3A%2F%2F%2F$hostport%2Fdags"
+  call "login redirect single slash" \
+    "$base/api/v2/auth/login?next=https%3A%2F$hostport%2Fdags"
+  call "login redirect encoded authority" \
+    "$base/api/v2/auth/login?next=https%3A%2F%2F$hostport%255C%40evil.example%2F"
+  call "login redirect backslash host" \
+    "$base/api/v2/auth/login?next=https%3A%2F%2F$hostport%5C%2Fevil.example%2F"
   for user in root:rootpw viewer_a:vpw multi:mpw; do
     token="$(login "$other" "${user%%:*}" "${user##*:}")"
     call "me $user" -H "Authorization: Bearer $token" "$base/ui/auth/me"

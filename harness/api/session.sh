@@ -25,6 +25,17 @@ fi
 cleanup() { kill_own target/debug/run-original-stack; }
 trap cleanup EXIT
 
+next_probe() {
+  local label="$1" next="$2" status
+  echo "### next $label"
+  status="$(curl -sS -o /tmp/session-body.json -D /tmp/session-headers \
+    -w '%{http_code}' -G --data-urlencode "next=$next" "$BASE/api/v2/auth/login")"
+  tr -d '\r' < /tmp/session-headers | grep -iE '^location:' || true
+  printf 'status=%s\n' "$status"
+  cat /tmp/session-body.json
+  echo
+}
+
 sh scripts/db-reset.sh >/dev/null
 {
   echo '### login redirect'
@@ -35,6 +46,15 @@ sh scripts/db-reset.sh >/dev/null
   curl -sS -o /tmp/session-body.json -w 'status=%{http_code}\n' "$BASE/api/v2/auth/login?next=https%3A%2F%2Fevil.example%2F"
   cat /tmp/session-body.json
   echo
+  next_probe double-slash '//evil.example/'
+  next_probe triple-slash 'https:///evil.example/'
+  next_probe scheme-backslashes 'https:\\evil.example'
+  next_probe encoded-authority 'https://requesting_server_base_url.com%5C@evil.example'
+  next_probe raw-authority 'https://requesting_server_base_url.com\@evil.example'
+  next_probe encoded-triple-slash 'https%3A%2F%2F%2Fevil.example'
+  next_probe allowed-backslash '\ui/dags'
+  next_probe query-only '?next=/ui/'
+  next_probe empty ''
   echo '### logout'
   # Normalise the cookie's expires date; the rest of the header is the contract.
   curl -sS -o /dev/null -D - "$BASE/api/v2/auth/logout" \
