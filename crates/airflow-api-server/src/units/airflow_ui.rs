@@ -420,12 +420,10 @@ fn page_under_root(page: &str, root: &str) -> String {
 /// The capability gate from `docs/research/ui-dioxus-fullstack.md` sections 3.5 and 4.4: a
 /// deployment the Dioxus UI cannot represent correctly stays on React.
 ///
-/// - `core.multi_team` needs a team-aware auth manager, and native authorization is FAB's, which
-///   has no teams. `units::app` also keeps the data routes and server functions off in that case;
-/// - a user without the global `DAGs` read has per-Dag grants, and native lists would leak or
-///   omit rows until the filtering is ported. This check is applied to every owned page while the
-///   manifest is empty; the unit that owns a non-DAG page can narrow it to the DAG-scoped
-///   families if that page's native authorization is already exact.
+/// `core.multi_team` needs a team-aware auth manager, and native authorization is FAB's, which has
+/// no teams. `units::app` also keeps the data routes and server functions off in that case. A user
+/// with per-Dag grants stays native: every server function checks the caller's Dag grants and
+/// filters its rows (ADR-117).
 fn environment_supported(multi_team: bool) -> bool {
     !multi_team
 }
@@ -453,8 +451,7 @@ pub async fn page_or_proxy(original: Original, req: Request) -> Response {
         && !airflow_auth::simple::enabled()
         && req.method() == Method::GET
         && ::airflow_ui::route_ownership::owned(req.uri().path())
-        && supported
-        && auth::reads_all_dags(caller).await;
+        && supported;
     let router = (mode.is_rust() && supported).then(server_router);
     page_or_proxy_with(
         PageInputs {

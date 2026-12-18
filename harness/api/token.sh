@@ -54,6 +54,7 @@ docker run -d --name "$NET-api" --network "$NET" -p "127.0.0.1:$REF_PORT:8080" "
   -e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@$NET-pg/airflow" \
   --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
   'airflow db migrate; airflow users create -u root -p rootpw -f a -l b -r Admin -e a@example.com
+   airflow users create -u gone -p gonepw -f a -l b -r Admin -e gone@example.com
    exec airflow api-server --workers 1' >/dev/null
 wait_for "$REF"
 env "${settings[@]}" PORT="$RUST_PORT" AIRFLOW__RUST_UI__MODE=rust \
@@ -80,6 +81,11 @@ PY
 GOOD="$(mint "$SECRET" '{}')"
 EXPIRED="$(mint "$SECRET" '{"iat": 1000, "nbf": 1000, "exp": 2000}')"
 REVOKED="$(mint "$SECRET" '{"jti": "0123456789abcdef0123456789abcdef"}')"
+# An account deactivated after its token was issued; it is never used while active, so the
+# reference's 30 s user cache cannot answer for it.
+GONE_ID="$(docker exec "$NET-pg" psql -U airflow -At -c \
+  "update ab_user set active = false where username = 'gone' returning id" | head -1)"
+INACTIVE="$(mint "$SECRET" "{\"sub\": \"$GONE_ID\"}")"
 curl -sS -o /dev/null -H "Authorization: Bearer $REVOKED" "$REF/api/v2/auth/logout"
 
 # name|Authorization header|_token cookie
@@ -94,6 +100,8 @@ not valid yet|Bearer $(mint "$SECRET" '{"nbf": 4000000000}')|
 expired|Bearer $EXPIRED|
 expired and wrong audience|Bearer $(mint "$SECRET" '{"aud": "other", "exp": 2000}')|
 revoked|Bearer $REVOKED|
+inactive account|Bearer $INACTIVE|
+inactive account cookie||$INACTIVE
 empty bearer|Bearer |
 other scheme|Basic abc|
 garbage cookie||not.a.token
@@ -151,13 +159,14 @@ GET /api/v2/variables
 GET /ui/auth/me
 POST /ui/auth/token"
 
-# call <base> <method> <path> <authorization> <cookie>: the status, then the body
+# call <base> <method> <path> <authorization> <cookie>: the body, the status, then the cookies set
 call() {
   local args=(-X "$2")
   [ "$2" = GET ] || args+=(-H 'Content-Type: application/json' -d '{}')
   [ -z "$4" ] || args+=(-H "Authorization: $4")
   [ -z "$5" ] || args+=(-H "Cookie: _token=$5")
-  curl -sS -m 20 -w '\n%{http_code}\n' "${args[@]}" "$1$3"
+  curl -sS -m 20 -D "$TMP/headers" -w '\n%{http_code}\n' "${args[@]}" "$1$3"
+  tr -d '\r' < "$TMP/headers" | grep -i '^set-cookie:' | sed -E 's/expires=[^;]*;/expires=*;/I' | sort || true
 }
 
 rest() {
@@ -188,7 +197,7 @@ while read -r path; do
     got="$(call "$RUST" GET "$path" "$header" "$cookie")"
     detail="$(head -1 <<< "$want" | python3 -c 'import json, sys; print(json.load(sys.stdin)["detail"])')"
     checked=$((checked + 1))
-    if [ "$(tail -1 <<< "$want")" != "$(tail -1 <<< "$got")" ] || ! grep -qF "$detail" <<< "$got"; then
+    if [ "$(sed -n 2p <<< "$want")" != "$(sed -n 2p <<< "$got")" ] || ! grep -qF "$detail" <<< "$got"; then
       echo "$path: $name: want $(tr '\n' ' ' <<< "$want") got $(tr '\n' ' ' <<< "$got" | cut -c1-200)"
       failed=$((failed + 1))
     fi

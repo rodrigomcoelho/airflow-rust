@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Task logs: the NDJSON and JSON bodies over a frozen log file, the no-log messages, the route's
 # 404/422/406, a rotated file, mapped and loop-region tries (real worker files under their
-# region address) and the shapes the unit declines to the reference (token, running task, missing
-# file, custom template).
+# region address), custom Jinja and str.format templates, logs from the real worker log server
+# (served, 404, empty hostname, unresolvable host, running with a continuation token) and the
+# shapes the unit declines to the reference (token, format spec).
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -11,10 +12,17 @@ cd "$(dirname "$0")/../.."
 MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
+# The worker log server both stacks call for a try on `localhost` (harness/api/compose.log-server.yaml).
+LOG_SERVER="$COMPOSE -f harness/api/compose.log-server.yaml"
+mkdir -p logs/.served
+$LOG_SERVER up -d --wait airflow-apiserver airflow-log-server >/dev/null 2>&1
+export AIRFLOW__LOGGING__WORKER_LOG_SERVER_PORT=18793
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
-  (PORT=18080 sh scripts/run-rust-server.sh > /tmp/logs-front-harness.log 2>&1 &)
+  # Forward to the running reference instead of re-upping compose, which would drop the overlay.
+  (PORT=18080 RUST_ORIGINAL_COMMAND="python3 scripts/port-forward.py {port} 127.0.0.1 8080" \
+    sh scripts/run-rust-server.sh > /tmp/logs-front-harness.log 2>&1 &)
   for _ in $(seq 1 90); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
     [ "$code" = "200" ] && break
@@ -25,6 +33,10 @@ if [ "$MODE" = "--rust" ]; then
 fi
 cleanup() {
   kill_own target/debug/run-original-stack
+  rm -rf logs/custom logs/.served
+  # Put the api-server back without the log server's port and settings.
+  $LOG_SERVER rm -sf airflow-log-server >/dev/null 2>&1 || true
+  $COMPOSE up -d --wait airflow-apiserver >/dev/null 2>&1 || true
   psql_q "update log_template set filename='dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/{% if ti.map_index >= 0 %}map_index={{ ti.map_index }}/{% endif %}attempt={{ try_number|default(ti.try_number) }}.log' where id=2" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -113,6 +125,15 @@ hit() {
   echo
 }
 
+# A pinned template and the file it names, with frozen content.
+tmpl() {
+  psql_q "update log_template set filename='$1' where id=2" >/dev/null
+  mkdir -p "$(dirname "logs/$2")"
+  printf '{"timestamp":"2026-11-19T00:00:01Z","event":"custom %s"}\n' "$2" > "logs/$2"
+  hit '' "$3"
+  rm -f "logs/$2"
+}
+
 {
   hit '' "$TI/logs/1"
   hit 'application/x-ndjson' "$TI/logs/1"
@@ -147,22 +168,55 @@ hit() {
   miss bash skipped "$TI"
   miss consume upstream_failed '/api/v2/dags/canary/dagRuns/logs_1/taskInstances/consume'
 
-  # Declined shapes keep the reference: a running task reads served logs, a missing file falls
-  # back to the worker and a custom template is rendered by Jinja. A rotated file is native.
-  psql_q "update task_instance set state='running' where dag_id='canary' and run_id='logs_1' and task_id='bash'" >/dev/null
+  # The worker log server: 3.4.0 calls it for a running or deferred try, and for a finished one
+  # (or one waiting to retry) without a local file. It serves logs/.served, apart from the local log.
+  SERVED="logs/.served/${LOG#logs/}"
+  mkdir -p "$(dirname "$SERVED")"
+  cat > "$SERVED" <<'EOF2'
+{"timestamp":"2026-11-19T00:00:01.500000Z","event":"served between"}
+{"timestamp":"2026-11-19T00:00:01Z","event":"first"}
+[2026-11-19T00:00:04Z] served plain
+EOF2
+  bash_ti() {
+    psql_q "update task_instance set state=$1, hostname=$2 where dag_id='canary' and run_id='logs_1' and task_id='bash'" >/dev/null
+  }
+  bash_ti "'running'" "'localhost'"
   hit '' "$TI/logs/1"
-  psql_q "update task_instance set state='success' where dag_id='canary' and run_id='logs_1' and task_id='bash'" >/dev/null
-
+  hit 'application/x-ndjson' "$TI/logs/1"
+  bash_ti "'deferred'" "'localhost'"
+  hit '' "$TI/logs/1"
+  bash_ti "'running'" "''"
+  hit '' "$TI/logs/1"
   mv "$LOG" /tmp/logs-attempt.log
+  bash_ti "'success'" "'localhost'"
+  hit '' "$TI/logs/1"
+  bash_ti "'up_for_retry'" "'localhost'"
+  hit '' "$TI/logs/1"
+  bash_ti "'queued'" "'localhost'"
+  hit '' "$TI/logs/1"
+  bash_ti "'success'" "'logs-harness.invalid'"
+  hit '' "$TI/logs/1"
+  bash_ti "'failed'" "null"
+  hit '' "$TI/logs/1"
+  rm "$SERVED"
+  bash_ti "'success'" "'localhost'"
   hit '' "$TI/logs/1"
   mv /tmp/logs-attempt.log "$LOG"
+  bash_ti "'success'" "null"
 
   cp "$LOG" "$LOG.1"
   hit '' "$TI/logs/1"
   rm "$LOG.1"
 
-  psql_q "update log_template set filename='custom/{{ ti.dag_id }}.log' where id=2" >/dev/null
-  hit '' "$TI/logs/1"
+  # Custom templates: Jinja (filters, a string method, Python's None), str.format, a template that
+  # places log_position itself, and a format spec, which still proxies.
+  tmpl 'custom/{{ ti.dag_id|upper }}/{{ ti.run_id.replace("_", "-") }}/{% if ti.map_index >= 0 %}m{{ ti.map_index }}/{% endif %}{{ ts }}/{{ ti.pool }}-{{ ti.rendered_map_index }}-{{ try_number }}.log' \
+    'custom/CANARY/logs-1/2026-11-19T00:00:00+00:00/default_pool-None-1.log' "$TI/logs/1"
+  tmpl 'custom/{dag_id}/{run_id}/{logical_date}/{try_number}.log' \
+    'custom/canary/logs_1/2026-11-19T00:00:00+00:00/1.log' "$TI/logs/1"
+  tmpl 'custom/{{ ti.dag_id }}/{{ log_position }}/{{ try_number }}.log' \
+    'custom/fixed_task_loop/pass=1/1.log' "$LOOP/logs/1?region_id=$LOOP_REGION&region_index=1"
+  tmpl 'custom/{dag_id}/{try_number:03d}.log' 'custom/canary/001.log' "$TI/logs/1"
   psql_q "update log_template set filename='dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/{% if ti.map_index >= 0 %}map_index={{ ti.map_index }}/{% endif %}attempt={{ try_number|default(ti.try_number) }}.log' where id=2" >/dev/null
 } > /tmp/logs-out.txt
 cat /tmp/logs-out.txt

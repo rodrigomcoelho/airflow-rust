@@ -37,8 +37,9 @@ pub(crate) fn TaskOverview(dag_id: String, task_id: Option<String>, group_id: Op
     let shell = use_shell();
     let timezone = shell.timezone();
     let clock = shell.data.read().now();
-    let start = use_hook(|| hours_ago(clock, DEFAULT_HOURS));
-    let end = use_hook(|| iso(clock));
+    // The server's range, also on the client (see the Dag overview).
+    let start = use_server_cached(|| hours_ago(clock, DEFAULT_HOURS));
+    let end = use_server_cached(|| iso(clock));
     let mut hours = use_signal(|| DEFAULT_HOURS);
     let mut start_date = use_signal(|| start.clone());
     let mut end_date = use_signal(|| end.clone());
@@ -146,7 +147,9 @@ pub(crate) fn TaskOverview(dag_id: String, task_id: Option<String>, group_id: Op
         .unwrap_or_default();
     let mut time_open = use_signal(|| false);
     let duration_label = shell.t("common", "duration");
-    let chart_now_ms = Some(clock.timestamp_millis());
+    let chart_now_ms = chrono::DateTime::parse_from_rfc3339(&end_date())
+        .ok()
+        .map(|value| value.timestamp_millis());
     let shell_for_click = shell;
 
     rsx! {

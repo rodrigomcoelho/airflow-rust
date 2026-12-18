@@ -534,6 +534,12 @@ pub fn file_token(secret: &str, bundle_name: &str, relative_fileloc: &str) -> St
         relative_fileloc,
     })
     .expect("Payload always serialises");
+    url_safe_dumps(secret, &payload)
+}
+
+/// itsdangerous `URLSafeSerializer(secret).dumps` of an already compact JSON payload. itsdangerous
+/// only compresses when zlib saves more than a byte, which the short payloads here never do.
+pub(crate) fn url_safe_dumps(secret: &str, payload: &str) -> String {
     let data = base64_url(payload.as_bytes());
 
     let mut salt_hasher = Sha1::new();
