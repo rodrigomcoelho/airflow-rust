@@ -91,6 +91,17 @@ fn request_headers() -> Result<HeaderMap, ServerFnError> {
     Ok(context.parts_mut().headers.clone())
 }
 
+/// The configured JWT settings for middleware tests, once per test binary.
+#[cfg(test)]
+pub(crate) fn configure_test_jwt() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        std::env::set_var("AIRFLOW__API_AUTH__JWT_SECRET", "ui-data-test-secret");
+        std::env::set_var("AIRFLOW__API_AUTH__JWT_AUDIENCE", "apache-airflow");
+        std::env::remove_var("AIRFLOW__API_AUTH__JWT_ISSUER");
+    });
+}
+
 /// The verified, non-revoked claims of a token, or the reference's status and `detail`
 /// (`core_api/security.py:124-133`).
 pub(crate) async fn verified(token: &str) -> Result<Claims, (u16, &'static str)> {

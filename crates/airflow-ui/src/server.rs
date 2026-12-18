@@ -246,7 +246,6 @@ pub(crate) mod test_ssr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Once;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use axum::body::Body;
@@ -371,14 +370,9 @@ mod tests {
         }
     }
 
-    /// A valid `_token` without a `jti`, so the middleware does not need the database.
-    fn valid_token() -> String {
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| unsafe {
-            std::env::set_var("AIRFLOW__API_AUTH__JWT_SECRET", "ui-data-test-secret");
-            std::env::set_var("AIRFLOW__API_AUTH__JWT_AUDIENCE", "apache-airflow");
-            std::env::remove_var("AIRFLOW__API_AUTH__JWT_ISSUER");
-        });
+    /// A signed `_token`, so the middleware does not need the database unless a `jti` is set.
+    fn signed_token(exp_offset: i64, role: Option<&str>, jti: Option<&str>) -> String {
+        crate::data::auth::configure_test_jwt();
         #[derive(Serialize)]
         struct Claims {
             sub: String,
@@ -386,6 +380,10 @@ mod tests {
             iat: i64,
             nbf: i64,
             aud: String,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            role: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            jti: Option<String>,
         }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -394,10 +392,12 @@ mod tests {
         let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS512);
         let claims = Claims {
             sub: "1".into(),
-            exp: now + 600,
+            exp: now + exp_offset,
             iat: now,
             nbf: now,
             aud: "apache-airflow".into(),
+            role: role.map(str::to_string),
+            jti: jti.map(str::to_string),
         };
         jsonwebtoken::encode(
             &header,
@@ -405,6 +405,19 @@ mod tests {
             &jsonwebtoken::EncodingKey::from_secret(b"ui-data-test-secret").expect("key"),
         )
         .expect("token")
+    }
+
+    /// A valid token without a role: not a Simple user, so the middleware clears it.
+    fn valid_token() -> String {
+        signed_token(600, None, None)
+    }
+
+    fn valid_simple_token() -> String {
+        signed_token(600, Some("ADMIN"), None)
+    }
+
+    fn expired_token() -> String {
+        signed_token(-60, Some("ADMIN"), None)
     }
 
     #[tokio::test]
@@ -438,6 +451,113 @@ mod tests {
             .expect("body");
         let body = String::from_utf8_lossy(&bytes);
         assert!(body.contains("principal=false"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_valid_cookie_injects_the_principal_without_setting_a_cookie() {
+        let token = valid_simple_token();
+        let response = axum::Router::new()
+            .serve_api_application(ServeConfig::new(), PrincipalProbe)
+            .layer(axum::middleware::from_fn(
+                crate::data::middleware::refresh_jwt,
+            ))
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(header::COOKIE, format!("_token={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("render");
+        assert_eq!(response.status(), StatusCode::OK);
+        let token_cookies: Vec<String> = set_cookies(&response)
+            .into_iter()
+            .filter(|cookie| cookie.starts_with("_token="))
+            .collect();
+        assert!(token_cookies.is_empty(), "{token_cookies:?}");
+        let bytes = axum::body::to_bytes(response.into_body(), 2 << 20)
+            .await
+            .expect("body");
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains("principal=true"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_transient_revoked_lookup_error_leaves_the_cookie_and_principal_alone() {
+        // Port 1 refuses immediately, so the revocation lookup fails like a dropped DB connection.
+        unsafe {
+            std::env::set_var(
+                "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN",
+                "postgres://airflow:airflow@127.0.0.1:1/airflow",
+            );
+        }
+        let token = signed_token(600, Some("ADMIN"), Some("transient-revoked-lookup"));
+        let response = axum::Router::new()
+            .serve_api_application(ServeConfig::new(), PrincipalProbe)
+            .layer(axum::middleware::from_fn(
+                crate::data::middleware::refresh_jwt,
+            ))
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(header::COOKIE, format!("_token={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("render");
+        assert_eq!(response.status(), StatusCode::OK);
+        let token_cookies: Vec<String> = set_cookies(&response)
+            .into_iter()
+            .filter(|cookie| cookie.starts_with("_token="))
+            .collect();
+        assert!(token_cookies.is_empty(), "{token_cookies:?}");
+        let bytes = axum::body::to_bytes(response.into_body(), 2 << 20)
+            .await
+            .expect("body");
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains("principal=false"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn an_expired_cookie_is_cleared() {
+        let cookie = format!("_token={}", expired_token());
+        let response = response_with_cookie("/home", Some(&cookie)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookies = set_cookies(&response);
+        assert!(
+            cookies
+                .iter()
+                .any(|cookie| cookie.starts_with("_token=") && cookie.contains("Max-Age=0")),
+            "expected a clearing cookie, got {cookies:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_clear_cookie_precedes_ssr_route_cookies() {
+        let response = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/home")
+                    .header(header::COOKIE, "_token=not.a.jwt")
+                    .header(header::ACCEPT_LANGUAGE, "de-DE,de;q=0.9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("render");
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookies = set_cookies(&response);
+        let clear = cookies
+            .iter()
+            .position(|cookie| cookie.starts_with("_token=") && cookie.contains("Max-Age=0"))
+            .unwrap_or_else(|| panic!("expected a clearing cookie, got {cookies:?}"));
+        let locale = cookies
+            .iter()
+            .position(|cookie| cookie.starts_with("airflow_ui_locale=de"))
+            .unwrap_or_else(|| panic!("expected the route locale cookie, got {cookies:?}"));
+        assert!(clear < locale, "{cookies:?}");
     }
 
     #[tokio::test]

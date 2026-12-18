@@ -298,10 +298,13 @@ pub async fn create_user(
 /// front door layer and the route each check; add a cache if this shows in request latency.
 pub async fn accept(claims: &airflow_auth::Claims) -> Result<(), (u16, &'static str)> {
     const INVALID: (u16, &str) = (403, "Invalid JWT token");
-    if let Some(jti) = claims.jti.as_deref()
-        && airflow_db::revoked(jti).await.unwrap_or(true)
-    {
-        return Err(INVALID);
+    if let Some(jti) = claims.jti.as_deref() {
+        match airflow_db::revoked(jti).await {
+            Ok(true) => return Err(INVALID),
+            Ok(false) => {}
+            // A database failure is transient, not proof the token was revoked.
+            Err(_) => return Err((500, "Internal Server Error")),
+        }
     }
     if airflow_auth::simple::enabled() {
         return airflow_auth::simple::User::from_claims(claims)
