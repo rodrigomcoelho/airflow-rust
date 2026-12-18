@@ -314,6 +314,7 @@ pub fn parse_params_with(
 pub fn needs_reference(route: &str, query: &str) -> bool {
     let keys: &[&str] = match route {
         "GET /api/v2/dags" => &["limit", "offset", "order_by"],
+        "GET /api/v2/dagTags" => &[],
         "GET /api/v2/dagStats" => &["dag_ids"],
         "GET /api/v2/dagWarnings" => &["limit", "offset", "order_by", "dag_id", "warning_type"],
         "GET /api/v2/dags/{dag_id}/dagRuns" => crate::dag_runs::APPLIED_KEYS,
@@ -626,10 +627,35 @@ pub async fn list_dags(params: &ListParams) -> Result<DagCollection, String> {
     list(pool, params).await.map_err(|err| err.to_string())
 }
 
+/// `GET /api/v2/dags` for a caller with `readable_dags` (`None` = every Dag).
+pub async fn list_dags_scoped(
+    params: &ListParams,
+    readable_dags: Option<&std::collections::HashSet<String>>,
+) -> Result<DagCollection, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    list_scoped(pool, params, readable_dags)
+        .await
+        .map_err(|err| err.to_string())
+}
+
 pub async fn list(pool: &PgPool, params: &ListParams) -> Result<DagCollection, sqlx::Error> {
-    let total_entries: i64 = sqlx::query_scalar("select count(*) from dag")
-        .fetch_one(pool)
-        .await?;
+    list_scoped(pool, params, None).await
+}
+
+pub async fn list_scoped(
+    pool: &PgPool,
+    params: &ListParams,
+    readable_dags: Option<&std::collections::HashSet<String>>,
+) -> Result<DagCollection, sqlx::Error> {
+    let scope: Option<Vec<String>> = readable_dags.map(|ids| ids.iter().cloned().collect());
+    let total_entries: i64 = sqlx::query_scalar(
+        "select count(*) from dag where ($1::text[] is null or dag_id = any($1))",
+    )
+    .bind(&scope)
+    .fetch_one(pool)
+    .await?;
 
     // Without `order_by` the original still returns Dag id order: its query joins the latest Dag
     // run and paginates in that order. Ordering by dag_id reproduces the recorded sequence.
@@ -646,8 +672,11 @@ pub async fn list(pool: &PgPool, params: &ListParams) -> Result<DagCollection, s
         format!("order by {}", clauses.join(", "))
     };
 
-    let sql = format!("{DAG_SELECT} {order} limit $1 offset $2");
+    let sql = format!(
+        "{DAG_SELECT} where ($1::text[] is null or dag_id = any($1)) {order} limit $2 offset $3"
+    );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(&scope)
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)

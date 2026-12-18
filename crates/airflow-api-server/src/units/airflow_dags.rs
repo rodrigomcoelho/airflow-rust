@@ -1,6 +1,6 @@
 //! Glue from the front door to `airflow-dags`: dag tags, Dag bundles and the Dag list.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::Request;
 use axum::http::{StatusCode, header};
@@ -19,6 +19,18 @@ fn json(status: StatusCode, body: String) -> Response {
         );
     }
     response
+}
+
+async fn caller_readable_dags(
+    caller: Option<airflow_auth::Claims>,
+) -> Result<Option<HashSet<String>>, Response> {
+    let Some(caller) = caller else {
+        return Ok(None);
+    };
+    airflow_fab::authorize::Permissions::for_claims(&caller)
+        .await
+        .map(|permissions| permissions.readable_dags())
+        .map_err(|err| json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)))
 }
 
 /// A query integer: `Ok(None)` when absent, `Err(())` when it does not parse.
@@ -334,10 +346,16 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if route == "GET /api/v2/dagWarnings" {
         let query = req.uri().query().unwrap_or_default();
         return match airflow_dags::parse_warning_params(query) {
-            Ok(params) => match airflow_dags::warnings(&params).await {
-                Ok(collection) => json(StatusCode::OK, collection.to_json()),
-                Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
-            },
+            Ok(params) => {
+                let readable = match caller_readable_dags(crate::auth::caller(&req)).await {
+                    Ok(readable) => readable,
+                    Err(response) => return response,
+                };
+                match airflow_dags::warnings_scoped(&params, readable.as_ref()).await {
+                    Ok(collection) => json(StatusCode::OK, collection.to_json()),
+                    Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+                }
+            }
             Err(err) => json(
                 StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST),
                 err.body(),
@@ -536,7 +554,11 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(value) => value,
             Err(()) => return query_int_error(query, "version_number"),
         };
-        return match airflow_dags::dag_source(dag_id, version_number, None).await {
+        let readable = match caller_readable_dags(crate::auth::caller(&req)).await {
+            Ok(readable) => readable,
+            Err(response) => return response,
+        };
+        return match airflow_dags::dag_source(dag_id, version_number, readable.as_ref()).await {
             Ok(source) => match accept {
                 airflow_dags::Accept::Json => json(StatusCode::OK, source.to_json()),
                 airflow_dags::Accept::Text => {
@@ -860,7 +882,11 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     }
 
     if path.ends_with("dagTags") {
-        return match airflow_dags::tags().await {
+        let readable = match caller_readable_dags(crate::auth::caller(&req)).await {
+            Ok(readable) => readable,
+            Err(response) => return response,
+        };
+        return match airflow_dags::tags_scoped(readable.as_ref()).await {
             Ok(tags) => json(StatusCode::OK, tags.to_json()),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
@@ -2042,7 +2068,13 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(status, err.body());
             }
         };
-        return match airflow_dags::dag_versions(dag_id, &list_params).await {
+        let readable = match caller_readable_dags(crate::auth::caller(&req)).await {
+            Ok(readable) => readable,
+            Err(response) => return response,
+        };
+        return match airflow_dags::dag_versions_scoped(dag_id, &list_params, readable.as_ref())
+            .await
+        {
             Ok(versions) => json(StatusCode::OK, versions.to_json()),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
@@ -2072,8 +2104,12 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         }
     };
 
+    let readable = match caller_readable_dags(crate::auth::caller(&req)).await {
+        Ok(readable) => readable,
+        Err(response) => return response,
+    };
     // Shared with the Dioxus server functions instead of calling the crate directly.
-    match airflow_api_core::dags::list(&params).await {
+    match airflow_api_core::dags::list_scoped(&params, readable.as_ref()).await {
         Ok(dags) => json(StatusCode::OK, dags.to_json()),
         Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
     }
