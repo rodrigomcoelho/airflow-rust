@@ -23,6 +23,7 @@ mod airflow_ui;
 mod airflow_version;
 pub mod permissions;
 pub(crate) mod simple_auth;
+mod teams;
 
 /// Build the Dioxus router at startup when `[rust_ui] mode = rust`, so a missing or malformed
 /// `DIOXUS_PUBLIC_PATH` fails before the listener opens instead of on the first page request.
@@ -151,12 +152,94 @@ async fn without_native_data(
     if shell || path.starts_with("/static/") {
         return next.run(req).await;
     }
+    if team_native_request(&req) {
+        return next.run(req).await;
+    }
     original::proxy(State(original), req).await
+}
+
+/// GET routes whose native answer already applies the caller's teams. Each multi-team unit
+/// appends its own lines; everything else stays on the original.
+const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/api/v2/connections"),
+    ("GET", "/api/v2/connections/{connection_id}"),
+    ("GET", "/api/v2/dags"),
+    ("GET", "/api/v2/dags/{dag_id}"),
+    ("GET", "/api/v2/dags/{dag_id}/details"),
+    ("GET", "/api/v2/dags/{dag_id}/tasks"),
+    ("GET", "/api/v2/dags/{dag_id}/tasks/{task_id}"),
+    ("GET", "/api/v2/dags/{dag_id}/dagVersions"),
+    ("GET", "/api/v2/dags/{dag_id}/dagVersions/diff"),
+    ("GET", "/api/v2/dags/{dag_id}/dagVersions/{version_number}"),
+    ("GET", "/api/v2/dagSources/{dag_id}"),
+    ("GET", "/api/v2/dagTags"),
+    ("GET", "/api/v2/dagWarnings"),
+    ("GET", "/api/v2/pools"),
+    ("GET", "/api/v2/pools/{pool_name}"),
+    ("GET", "/api/v2/variables"),
+    ("GET", "/api/v2/variables/{*variable_key}"),
+];
+
+fn team_native_request(req: &Request) -> bool {
+    if !::airflow_auth::simple::enabled()
+        || !team_native_route(req.method().as_str(), req.uri().path())
+    {
+        return false;
+    }
+    crate::auth::caller(req)
+        .as_ref()
+        .and_then(::airflow_auth::simple::User::from_claims)
+        .is_some()
+}
+
+fn team_native_route(method: &str, path: &str) -> bool {
+    // The token polling literal is declared before `/{connection_id}` upstream and FastAPI routes
+    // the percent-decoded path.
+    let decoded = decode(path);
+    if method == "GET"
+        && (decoded == "/api/v2/connections/enqueue-test"
+            || decoded.starts_with("/api/v2/connections/enqueue-test/"))
+    {
+        return false;
+    }
+    TEAM_NATIVE_ROUTES
+        .iter()
+        .any(|(expected, pattern)| *expected == method && path_matches(pattern, path))
+}
+
+fn path_matches(pattern: &str, path: &str) -> bool {
+    match_path(
+        &pattern
+            .trim_start_matches('/')
+            .split('/')
+            .collect::<Vec<_>>(),
+        &path.trim_start_matches('/').split('/').collect::<Vec<_>>(),
+    )
+}
+
+fn match_path(pattern: &[&str], path: &[&str]) -> bool {
+    let Some((head, rest)) = pattern.split_first() else {
+        return path.is_empty();
+    };
+    if head.starts_with("{*") && head.ends_with('}') {
+        return rest.is_empty()
+            && !path.is_empty()
+            && path.iter().all(|segment| !segment.is_empty());
+    }
+    let Some((segment, tail)) = path.split_first() else {
+        return false;
+    };
+    if head.starts_with('{') && head.ends_with('}') {
+        !segment.is_empty() && match_path(rest, tail)
+    } else {
+        *head == *segment && match_path(rest, tail)
+    }
 }
 
 pub fn router() -> Router<Original> {
     Router::new()
         .route("/ui", get(route_59).fallback(original::proxy))
+        .route("/ui/teams", get(route_ui_teams).fallback(original::proxy))
         .route("/ui/{*path}", get(route_60).fallback(original::proxy))
         .route("/ui/api/{*path}", any(route_111))
         .route("/static/{*path}", get(route_61).fallback(original::proxy))
@@ -426,12 +509,7 @@ async fn route_4(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     // One source file can define Dags the caller cannot read; the reference redacts it unless the
-    // file's Dag set is a subset of the caller's readable Dags (`dag_sources.py:96-107`), and only
-    // the original can compute that set here.
-    let req = match require_all_dags(original.clone(), req).await {
-        Ok(req) => req,
-        Err(response) => return response,
-    };
+    // file's Dag set is a subset of the caller's readable Dags (`dag_sources.py:96-107`).
     airflow_dags::handle(
         "GET /api/v2/dagSources/{dag_id}",
         path_params("/api/v2/dagSources/{dag_id}", req.uri().path()),
@@ -672,11 +750,6 @@ async fn route_19(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagVersions", req.uri().path());
-    if params.get("dag_id").map(String::as_str) == Some("~")
-        && !crate::auth::reads_everything(crate::auth::caller(&req), None).await
-    {
-        return original::proxy(State(original), req).await;
-    }
     dags_or_proxy(
         original,
         "GET /api/v2/dags/{dag_id}/dagVersions",
@@ -705,10 +778,6 @@ async fn route_21(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    let req = match require_all_dags(original.clone(), req).await {
-        Ok(req) => req,
-        Err(response) => return response,
-    };
     dags_or_proxy(original, "GET /api/v2/dags", HashMap::new(), req).await
 }
 
@@ -752,11 +821,7 @@ async fn route_25(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    let req = match require_all_dags(original.clone(), req).await {
-        Ok(req) => req,
-        Err(response) => return response,
-    };
-    airflow_dags::handle("GET /api/v2/dagTags", HashMap::new(), req).await
+    dags_or_proxy(original, "GET /api/v2/dagTags", HashMap::new(), req).await
 }
 
 async fn route_26(State(original): State<Original>, req: Request) -> Response {
@@ -1082,6 +1147,10 @@ async fn route_59(State(original): State<Original>, req: Request) -> Response {
     airflow_ui::ui_or_proxy(original, req).await
 }
 
+async fn route_ui_teams(State(original): State<Original>, req: Request) -> Response {
+    teams::handle_teams(original, req).await
+}
+
 async fn route_60(State(original): State<Original>, req: Request) -> Response {
     // Upstream registers its UI API router before the SPA catch-all, so an API path must never
     // get `index.html`; the front door proxies those to the fallback and only unmatched paths
@@ -1123,10 +1192,6 @@ async fn route_62(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    let req = match require_all_dags(original.clone(), req).await {
-        Ok(req) => req,
-        Err(response) => return response,
-    };
     dags_or_proxy(original, "GET /api/v2/dagWarnings", HashMap::new(), req).await
 }
 
@@ -1375,9 +1440,7 @@ async fn route_77(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    let query = req.uri().query().unwrap_or_default().to_string();
-    if !::airflow_dags::logs::external_supported() || ::airflow_dags::logs::has_scope_param(&query)
-    {
+    if !::airflow_dags::logs::external_supported() {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle(
@@ -2123,6 +2186,54 @@ async fn route_110(State(original): State<Original>, req: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_native_routes_match_only_the_ported_reads() {
+        for (method, path) in [
+            ("GET", "/api/v2/connections"),
+            ("GET", "/api/v2/connections/some-id"),
+            ("GET", "/api/v2/pools"),
+            ("GET", "/api/v2/pools/ui_parity_pool"),
+            ("GET", "/api/v2/variables"),
+            ("GET", "/api/v2/variables/a%2Fb"),
+            ("GET", "/api/v2/dags"),
+            ("GET", "/api/v2/dags/ui_parity_healthy"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/details"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/tasks"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/tasks/extract"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/dagVersions"),
+            ("GET", "/api/v2/dags/~/dagVersions"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/dagVersions/diff"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/dagVersions/1"),
+            ("GET", "/api/v2/dagSources/ui_parity_healthy"),
+            ("GET", "/api/v2/dagTags"),
+            ("GET", "/api/v2/dagWarnings"),
+        ] {
+            assert!(team_native_route(method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            ("POST", "/api/v2/dags"),
+            ("PATCH", "/api/v2/dags/ui_parity_healthy"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/dagRuns"),
+            ("GET", "/api/v2/dags/~/dagRuns"),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances",
+            ),
+            ("GET", "/api/v2/dagStats"),
+            ("GET", "/api/v2/dagBundles"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/"),
+            ("POST", "/api/v2/pools"),
+            ("PATCH", "/api/v2/variables"),
+            ("GET", "/api/v2/pools/"),
+            ("GET", "/api/v2/jobs"),
+            ("GET", "/api/v2/connections/a/b"),
+            ("GET", "/api/v2/connections/enqueue-test"),
+            ("GET", "/api/v2/connections/%65nqueue-test"),
+        ] {
+            assert!(!team_native_route(method, path), "{method} {path}");
+        }
+    }
 
     #[test]
     fn only_the_hitl_wildcard_needs_the_readable_dag_filter() {

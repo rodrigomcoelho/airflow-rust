@@ -312,7 +312,23 @@ pub async fn details(
             .fetch_one(pool)
             .await?;
     fields.insert("active_runs_count".into(), json!(active_runs));
-    fields.insert("team_name".into(), Value::Null);
+    let team_name: Option<String> = if airflow_config::multi_team() {
+        sqlx::query_scalar(
+            "select bt.team_name from dag d
+               left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
+              where d.dag_id = $1",
+        )
+        .bind(dag_id)
+        .fetch_optional(pool)
+        .await?
+        .flatten()
+    } else {
+        None
+    };
+    fields.insert(
+        "team_name".into(),
+        team_name.map_or(Value::Null, Value::String),
+    );
     fields.insert(
         "latest_dag_version".into(),
         latest_version(pool, dag_id)

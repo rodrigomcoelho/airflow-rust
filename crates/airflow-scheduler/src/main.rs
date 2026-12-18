@@ -1,34 +1,34 @@
 //! `airflow-scheduler`: the native scheduler process.
 //!
-//! Flags: `--num-runs N` stops after N passes; `--only-idle` stops on the first pass that writes
-//! nothing (both make the daemon finite for the harness).
+//! Flags: `--num-runs N` stops after N passes; `-i`/`--only-idle` counts only idle passes toward
+//! `num_runs` and `--no-only-idle` overrides `[scheduler] only_idle`.
 
-use airflow_scheduler::{Scheduler, SchedulerConfig, SchedulerError, run_loop};
+use std::process::exit;
 
-fn parse_args() -> (Option<u64>, bool) {
-    let mut num_runs = None;
-    let mut only_idle = false;
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--only-idle" => only_idle = true,
-            "--num-runs" => {
-                num_runs = args.next().and_then(|value| value.parse().ok());
-            }
-            _ => {
-                if let Some(value) = arg.strip_prefix("--num-runs=") {
-                    num_runs = value.parse().ok();
-                }
-            }
-        }
-    }
-    (num_runs, only_idle)
-}
+use airflow_scheduler::{
+    Scheduler, SchedulerConfig, SchedulerError, parse_run_options, resolve_run_options, run_loop,
+};
 
 #[tokio::main]
 async fn main() {
-    let (num_runs, only_idle) = parse_args();
+    let options = match parse_run_options(std::env::args().skip(1)) {
+        Ok(options) => options,
+        Err(err) => {
+            eprintln!("airflow-scheduler: {err}");
+            exit(2);
+        }
+    };
     let config = SchedulerConfig::from_config();
+    let resolved = match resolve_run_options(&config, options) {
+        Ok(resolved) => resolved,
+        Err(err) => {
+            eprintln!("airflow-scheduler: {err}");
+            exit(1);
+        }
+    };
+    if let Some(warning) = resolved.warning {
+        eprintln!("airflow-scheduler: {warning}");
+    }
     let scheduler = match Scheduler::start(config).await {
         Ok(scheduler) => scheduler,
         Err(err) => {
@@ -36,7 +36,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    if let Err(err) = run_loop(&scheduler, num_runs, only_idle).await {
+    if let Err(err) = run_loop(&scheduler, resolved.num_runs, resolved.only_idle).await {
         report(err);
         std::process::exit(1);
     }

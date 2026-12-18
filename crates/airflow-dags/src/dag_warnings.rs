@@ -5,6 +5,8 @@
 //! order and `dag_display_name` from the joined Dag). A repeated filter key keeps the last value,
 //! as FastAPI's scalar query parameters do.
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
@@ -137,10 +139,17 @@ pub fn parse_warning_params(query: &str) -> Result<WarningParams, WarningError> 
 }
 
 pub async fn warnings(params: &WarningParams) -> Result<DagWarningCollection, String> {
+    warnings_scoped(params, None).await
+}
+
+pub async fn warnings_scoped(
+    params: &WarningParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<DagWarningCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    list_warnings(pool, params)
+    list_warnings(pool, params, readable_dags)
         .await
         .map_err(|err| err.to_string())
 }
@@ -168,14 +177,18 @@ fn order_clause(params: &ListParams) -> String {
 async fn list_warnings(
     pool: &PgPool,
     params: &WarningParams,
+    readable_dags: Option<&HashSet<String>>,
 ) -> Result<DagWarningCollection, sqlx::Error> {
+    let scope: Option<Vec<String>> = readable_dags.map(|ids| ids.iter().cloned().collect());
     let total_entries: i64 = sqlx::query_scalar(
         "select count(*) from dag_warning
           where ($1::text is null or dag_id = $1)
-            and ($2::text is null or warning_type = $2)",
+            and ($2::text is null or warning_type = $2)
+            and ($3::text[] is null or dag_id = any($3))",
     )
     .bind(&params.dag_id)
     .bind(&params.warning_type)
+    .bind(&scope)
     .fetch_one(pool)
     .await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -186,13 +199,15 @@ async fn list_warnings(
           left join dag d on d.dag_id = w.dag_id
          where ($1::text is null or w.dag_id = $1)
            and ($2::text is null or w.warning_type = $2)
+           and ($3::text[] is null or w.dag_id = any($3))
          order by {}
-         limit $3 offset $4
+         limit $4 offset $5
         "#,
         order_clause(&params.list)
     )))
     .bind(&params.dag_id)
     .bind(&params.warning_type)
+    .bind(&scope)
     .bind(params.list.limit)
     .bind(params.list.offset)
     .fetch_all(pool)

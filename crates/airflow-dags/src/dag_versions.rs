@@ -6,6 +6,8 @@
 //! same `DagVersionResponse` item. `bundle_url` is null without a signed URL template, as in
 //! `dagBundles`.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -76,17 +78,31 @@ pub async fn versions(
     dag_id: &str,
     params: &ListParams,
 ) -> Result<DagVersionCollection, sqlx::Error> {
+    versions_scoped(pool, dag_id, params, None).await
+}
+
+pub async fn versions_scoped(
+    pool: &PgPool,
+    dag_id: &str,
+    params: &ListParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<DagVersionCollection, sqlx::Error> {
     let filter = dag_filter(dag_id);
-    let count_sql = if filter.is_some() {
-        "select count(*) from dag_version where dag_id = $1"
+    let scope: Option<Vec<String>> = if filter.is_none() {
+        readable_dags.map(|ids| ids.iter().cloned().collect())
     } else {
-        "select count(*) from dag_version"
+        None
     };
-    let mut count = sqlx::query_scalar(count_sql);
-    if let Some(dag_id) = filter {
-        count = count.bind(dag_id);
-    }
-    let total_entries: i64 = count.fetch_one(pool).await?;
+    let total_entries: i64 = sqlx::query_scalar(
+        "select count(*) from dag_version v
+          join dag d on d.dag_id = v.dag_id
+         where ($1::text is null or v.dag_id = $1)
+           and ($2::text[] is null or v.dag_id = any($2))",
+    )
+    .bind(filter)
+    .bind(&scope)
+    .fetch_one(pool)
+    .await?;
 
     let order = if params.order.is_empty() {
         // No ORDER BY in the original either; the table's own order is creation order.
@@ -102,29 +118,21 @@ pub async fn versions(
         format!("order by {}", clauses.join(", "))
     };
 
-    let where_clause = if filter.is_some() {
-        "where v.dag_id = $1"
-    } else {
-        ""
-    };
-    let limit_at = usize::from(filter.is_some()) + 1;
-    let offset_at = limit_at + 1;
     let sql = format!(
         r#"
         select v.id::text as id, v.version_number, v.dag_id, v.bundle_name, v.bundle_version,
                v.created_at, coalesce(d.dag_display_name, d.dag_id) as dag_display_name
         from dag_version v
         join dag d on d.dag_id = v.dag_id
-        {where_clause}
+        where ($1::text is null or v.dag_id = $1)
+          and ($2::text[] is null or v.dag_id = any($2))
         {order}
-        limit ${limit_at} offset ${offset_at}
+        limit $3 offset $4
         "#
     );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-    if let Some(dag_id) = filter {
-        query = query.bind(dag_id);
-    }
-    let rows = query
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(filter)
+        .bind(&scope)
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)
@@ -168,10 +176,18 @@ pub async fn dag_versions(
     dag_id: &str,
     params: &ListParams,
 ) -> Result<DagVersionCollection, String> {
+    dag_versions_scoped(dag_id, params, None).await
+}
+
+pub async fn dag_versions_scoped(
+    dag_id: &str,
+    params: &ListParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<DagVersionCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    versions(pool, dag_id, params)
+    versions_scoped(pool, dag_id, params, readable_dags)
         .await
         .map_err(|err| err.to_string())
 }
