@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Row};
 
+use crate::router::HEAD_VERSION;
+
 /// `TIEnterRunningPayload` (`datamodels/taskinstance.py:262-275`), `extra="forbid"`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +48,8 @@ pub enum ExecutionError {
     Forbidden(String),
     Gone(Value),
     BadRequest(String),
+    /// A 422 whose `detail` is a JSON value (Pydantic's error list or the `{reason, message}` body).
+    InvalidPayload(Value),
     /// A 400 whose `detail` is a `{reason, message}` object (the executing routes' shape).
     Refused(Value),
     Unprocessable(String),
@@ -62,7 +66,7 @@ impl ExecutionError {
             ExecutionError::Forbidden(_) => 403,
             ExecutionError::Gone(_) => 410,
             ExecutionError::BadRequest(_) | ExecutionError::Refused(_) => 400,
-            ExecutionError::Unprocessable(_) => 422,
+            ExecutionError::Unprocessable(_) | ExecutionError::InvalidPayload(_) => 422,
             ExecutionError::NotPorted(_) => 501,
             ExecutionError::Internal(_) => 500,
             ExecutionError::Database(_) => 500,
@@ -74,7 +78,8 @@ impl ExecutionError {
             ExecutionError::NotFound(detail)
             | ExecutionError::Conflict(detail)
             | ExecutionError::Gone(detail)
-            | ExecutionError::Refused(detail) => json!({ "detail": detail }).to_string(),
+            | ExecutionError::Refused(detail)
+            | ExecutionError::InvalidPayload(detail) => json!({ "detail": detail }).to_string(),
             // FastAPI's unhandled-error body names nothing (`starlette`'s 500 handler).
             ExecutionError::Internal(message) => {
                 eprintln!("airflow-execution: {message}");
@@ -406,16 +411,88 @@ pub struct StateOutcome {
     pub duplicate: bool,
 }
 
+/// Validates `trigger_kwargs` for the negotiated API version and returns the JSON object to store.
+///
+/// `RemoveStringTriggerKwargs` (`execution_api/versions/v2026_12_01.py:28-49`) rejects strings
+/// only for clients on older API versions; head rejects them through the body schema
+/// (`TIDeferredStatePayload.trigger_kwargs: dict[str, JsonValue]`, `datamodels/taskinstance.py:156-180`).
+fn validate_deferred_trigger_kwargs(
+    body: &Value,
+    api_version: &str,
+) -> Result<Value, ExecutionError> {
+    match body.get("trigger_kwargs") {
+        None => Ok(json!({})),
+        Some(Value::Object(map)) => Ok(Value::Object(map.clone())),
+        Some(Value::String(_)) if api_version != HEAD_VERSION => {
+            Err(ExecutionError::InvalidPayload(json!({
+                "reason": "invalid_trigger_kwargs",
+                "message": "trigger_kwargs must be a serialized dict, not a string",
+            })))
+        }
+        Some(other) => {
+            let detail = if api_version == HEAD_VERSION {
+                json!([{
+                    "type": "dict_type",
+                    "loc": ["body", "deferred", "trigger_kwargs"],
+                    "msg": "Input should be a valid dictionary",
+                    "input": other,
+                }])
+            } else {
+                // `ModifyDeferredTaskKwargsToJsonValue` landed in 2026-04-06; before it the old
+                // schema's dict branch was `dict[str, any]` (`versions/v2026_04_06.py`).
+                let dictionary = if api_version <= "2025-11-05" {
+                    "dict[str,any]"
+                } else {
+                    "dict[str,json-or-python[json=any,python=tagged-union[list[...],dict[str,...],str,bool,int,float,none]]]"
+                };
+                json!([
+                    {
+                        "type": "dict_type",
+                        "loc": ["body", "deferred", "trigger_kwargs", dictionary],
+                        "msg": "Input should be a valid dictionary",
+                        "input": other,
+                    },
+                    {
+                        "type": "string_type",
+                        "loc": ["body", "deferred", "trigger_kwargs", "str"],
+                        "msg": "Input should be a valid string",
+                        "input": other,
+                    }
+                ])
+            };
+            Err(ExecutionError::InvalidPayload(detail))
+        }
+    }
+}
+
+/// Serializes validated `trigger_kwargs` for `trigger.kwargs`: Fernet-encrypted JSON when
+/// `[core] fernet_key` is set, else plain JSON (`models/trigger.py:162-167`).
+fn encode_deferred_trigger_kwargs(
+    kwargs: &Value,
+    fernet_key: Option<&str>,
+) -> Result<String, ExecutionError> {
+    let plaintext = python_json(kwargs);
+    match fernet_key.filter(|keys| !keys.trim().is_empty()) {
+        Some(keys) => airflow_fernet::encrypt_new(plaintext.as_bytes(), keys).map_err(|err| {
+            ExecutionError::Internal(format!("cannot encrypt trigger kwargs: {err:?}"))
+        }),
+        None => Ok(plaintext),
+    }
+}
+
 /// `PATCH /execution/task-instances/{id}/state` for the canary's four transitions.
 ///
 /// Sources: `execution_api/routes/task_instances.py:895-1000` (terminal/retry/deferred), the
 /// duration SQL at `models/taskinstance.py:3481-3487`, the retry archive/successor at
-/// `models/taskinstance.py:1773-1812` and the duplicate/invalid guards at `:605-631`.
+/// `models/taskinstance.py:1773-1812`, the duplicate/invalid guards at `:605-631`,
+/// `execution_api/versions/v2026_12_01.py:28-49` (string kwargs rejected for older versions) and
+/// `models/trigger.py:162-167` (Fernet-encrypted JSON kwargs).
 pub async fn update_state(
     pool: &PgPool,
     id: &str,
     scope: &str,
     body: &Value,
+    api_version: &str,
 ) -> Result<StateOutcome, ExecutionError> {
     // Only `/run` opts into workload tokens (`task_instances.py:138`).
     if scope != "execution" {
@@ -425,6 +502,10 @@ pub async fn update_state(
     }
     let Some(state) = body.get("state").and_then(Value::as_str) else {
         return Err(ExecutionError::BadRequest("state is required".to_string()));
+    };
+    let deferred_kwargs = match state {
+        "deferred" => Some(validate_deferred_trigger_kwargs(body, api_version)?),
+        _ => None,
     };
     let ti_id = uuid::Uuid::parse_str(id).map_err(|_| {
         ExecutionError::NotFound(
@@ -596,14 +677,22 @@ pub async fn update_state(
                 .get("classpath")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ExecutionError::BadRequest("classpath is required".to_string()))?;
-            let trigger_kwargs = body.get("trigger_kwargs").cloned().unwrap_or(Value::Null);
-            let kwargs = match &trigger_kwargs {
-                Value::String(text) => text.clone(),
-                other => python_json(other),
+            let kwargs = match deferred_kwargs.as_ref() {
+                Some(kwargs) => {
+                    let keys = airflow_config::get("core", "fernet_key")
+                        .filter(|keys| !keys.trim().is_empty());
+                    encode_deferred_trigger_kwargs(kwargs, keys.as_deref())?
+                }
+                None => {
+                    return Err(ExecutionError::Internal(
+                        "deferred trigger kwargs were not validated".to_string(),
+                    ));
+                }
             };
             let queue = body.get("queue").and_then(Value::as_str);
-            // `kwargs` is the text column the model maps as `encrypted_kwargs`; plain JSON is
-            // accepted when it starts with `{` (`models/trigger.py:169-186`).
+            // `kwargs` is the text column the model maps as `encrypted_kwargs`: a Fernet token
+            // when `[core] fernet_key` is set, else plain JSON starting with `{`
+            // (`models/trigger.py:162-185`).
             let trigger_id: i32 = sqlx::query_scalar(
                 r#"
                 insert into trigger (classpath, kwargs, queue, created_date)
@@ -612,7 +701,7 @@ pub async fn update_state(
                 "#,
             )
             .bind(classpath)
-            .bind(&kwargs)
+            .bind(kwargs)
             .bind(queue)
             .fetch_one(&mut *tx)
             .await?;
@@ -1060,6 +1149,136 @@ pub async fn get_xcom_slice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TEST_FERNET_KEY: &str = "qyOVWl55xel275gBI9LtIWNMYOHDJvmj6XGX2HavK6A=";
+    const LEGACY_VERSION: &str = "2026-10-30";
+
+    fn deferred_body(trigger_kwargs: Option<Value>) -> Value {
+        let mut body = json!({
+            "state": "deferred",
+            "classpath": "my-classpath",
+            "next_method": "execute_callback",
+        });
+        if let Some(trigger_kwargs) = trigger_kwargs {
+            body.as_object_mut()
+                .expect("object")
+                .insert("trigger_kwargs".to_string(), trigger_kwargs);
+        }
+        body
+    }
+
+    fn validated(trigger_kwargs: Option<Value>, version: &str) -> Value {
+        validate_deferred_trigger_kwargs(&deferred_body(trigger_kwargs), version).expect("valid")
+    }
+
+    #[test]
+    fn deferred_trigger_kwargs_default_to_an_empty_object() {
+        let empty = validated(None, HEAD_VERSION);
+        assert_eq!(empty, json!({}));
+        assert_eq!(
+            encode_deferred_trigger_kwargs(&empty, None).expect("encode"),
+            "{}"
+        );
+        let explicit = validated(Some(json!({})), HEAD_VERSION);
+        assert_eq!(explicit, json!({}));
+        assert_eq!(
+            encode_deferred_trigger_kwargs(&explicit, None).expect("encode"),
+            "{}"
+        );
+    }
+
+    #[test]
+    fn deferred_trigger_kwargs_are_plain_json_without_a_key() {
+        let value = validated(Some(json!({"key": "value", "n": 1})), HEAD_VERSION);
+        assert_eq!(
+            encode_deferred_trigger_kwargs(&value, None).expect("encode"),
+            r#"{"key": "value", "n": 1}"#
+        );
+        assert_eq!(
+            encode_deferred_trigger_kwargs(&value, Some("  ")).expect("encode"),
+            r#"{"key": "value", "n": 1}"#
+        );
+    }
+
+    #[test]
+    fn deferred_trigger_kwargs_are_encrypted_with_fresh_tokens() {
+        let value = validated(
+            Some(json!({"key": "value", "nested": {"n": 1}})),
+            HEAD_VERSION,
+        );
+        let plaintext = python_json(&value);
+        let first = encode_deferred_trigger_kwargs(&value, Some(TEST_FERNET_KEY)).expect("first");
+        let second = encode_deferred_trigger_kwargs(&value, Some(TEST_FERNET_KEY)).expect("second");
+        assert!(!first.starts_with('{'));
+        assert_ne!(first, second);
+        for stored in [&first, &second] {
+            let decrypted = airflow_fernet::decrypt(stored, TEST_FERNET_KEY).expect("decrypt");
+            assert_eq!(decrypted, plaintext.as_bytes());
+        }
+    }
+
+    #[test]
+    fn head_deferred_trigger_kwargs_reject_non_objects() {
+        for (value, expected_input) in [
+            (json!("{\"key\": \"value\"}"), r#""{\"key\": \"value\"}""#),
+            (json!(null), "null"),
+            (json!([1, 2]), "[1,2]"),
+            (json!(123), "123"),
+            (json!(true), "true"),
+        ] {
+            let err = validate_deferred_trigger_kwargs(&deferred_body(Some(value)), HEAD_VERSION)
+                .expect_err("rejects");
+            assert_eq!(err.status(), 422);
+            assert_eq!(
+                err.body(),
+                format!(
+                    r#"{{"detail":[{{"type":"dict_type","loc":["body","deferred","trigger_kwargs"],"msg":"Input should be a valid dictionary","input":{expected_input}}}]}}"#
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_deferred_trigger_kwargs_reject_strings_with_the_converter_body() {
+        let err = validate_deferred_trigger_kwargs(
+            &deferred_body(Some(json!("{\"key\": \"value\"}"))),
+            LEGACY_VERSION,
+        )
+        .expect_err("rejects");
+        assert_eq!(err.status(), 422);
+        assert_eq!(
+            err.body(),
+            r#"{"detail":{"reason":"invalid_trigger_kwargs","message":"trigger_kwargs must be a serialized dict, not a string"}}"#
+        );
+    }
+
+    #[test]
+    fn legacy_deferred_trigger_kwargs_reject_non_objects_with_both_union_errors() {
+        let err =
+            validate_deferred_trigger_kwargs(&deferred_body(Some(json!([1, 2]))), LEGACY_VERSION)
+                .expect_err("rejects");
+        assert_eq!(err.status(), 422);
+        assert_eq!(
+            err.body(),
+            r#"{"detail":[{"type":"dict_type","loc":["body","deferred","trigger_kwargs","dict[str,json-or-python[json=any,python=tagged-union[list[...],dict[str,...],str,bool,int,float,none]]]"],"msg":"Input should be a valid dictionary","input":[1,2]},{"type":"string_type","loc":["body","deferred","trigger_kwargs","str"],"msg":"Input should be a valid string","input":[1,2]}]}"#
+        );
+
+        let err = validate_deferred_trigger_kwargs(&deferred_body(Some(json!(null))), "2025-11-05")
+            .expect_err("rejects");
+        assert_eq!(
+            err.body(),
+            r#"{"detail":[{"type":"dict_type","loc":["body","deferred","trigger_kwargs","dict[str,any]"],"msg":"Input should be a valid dictionary","input":null},{"type":"string_type","loc":["body","deferred","trigger_kwargs","str"],"msg":"Input should be a valid string","input":null}]}"#
+        );
+    }
+
+    #[test]
+    fn malformed_fernet_key_fails_before_storing() {
+        let value = validated(Some(json!({"key": "value"})), HEAD_VERSION);
+        let err =
+            encode_deferred_trigger_kwargs(&value, Some("not-a-fernet-key")).expect_err("rejects");
+        assert_eq!(err.status(), 500);
+        assert_eq!(err.body(), r#"{"detail":"Internal Server Error"}"#);
+    }
 
     #[test]
     fn enums_lowercase_except_backfill() {
