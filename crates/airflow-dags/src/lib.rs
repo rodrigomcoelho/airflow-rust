@@ -26,6 +26,7 @@ pub mod parse;
 pub mod port;
 pub mod query;
 mod served_logs;
+pub mod stringify;
 pub mod task_coordinates;
 pub mod task_instance_history;
 pub mod task_instance_patch;
@@ -84,4 +85,7 @@ pub use task_instances::{
     parse_ti_params, task_instances, task_instances_for,
 };
 pub use tasks::{TaskCollection, dag_task, dag_tasks};
-pub use xcoms::{XcomCollection, XcomDetail, parse_xcom_params, xcom_detail, xcom_entries};
+pub use xcoms::{
+    XcomCollection, XcomDetail, XcomDetailOptions, parse_xcom_params, xcom_detail,
+    xcom_detail_scoped, xcom_entries,
+};

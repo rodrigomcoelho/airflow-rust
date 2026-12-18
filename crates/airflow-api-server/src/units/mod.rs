@@ -1331,20 +1331,6 @@ async fn route_66(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    // `deserialize`/`stringify` render the SDK stringifier; until it is ported they keep proxying.
-    let wants_rendered = req
-        .uri()
-        .query()
-        .unwrap_or_default()
-        .split('&')
-        .any(|pair| {
-            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            matches!(key, "deserialize" | "stringify")
-                && matches!(value, "true" | "True" | "1" | "on" | "yes")
-        });
-    if wants_rendered {
-        return original::proxy(State(original), req).await;
-    }
     let params = path_params(
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
         req.uri().path(),

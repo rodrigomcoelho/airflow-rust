@@ -289,6 +289,8 @@ pub async fn xcom_entries(
             timestamp: isoformat_z(row.try_get("timestamp")?),
             logical_date: isoformat_z(row.try_get("logical_date")?),
             map_index: row.try_get("map_index")?,
+            region_id: None,
+            region_index: None,
             task_id: row.try_get("task_id")?,
             dag_id: row.try_get("dag_id")?,
             run_id: row.try_get("run_id")?,

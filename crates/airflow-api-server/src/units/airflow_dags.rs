@@ -292,6 +292,40 @@ fn scope_error(err: airflow_dags::task_scope::Error) -> Response {
     json(status, err.body())
 }
 
+/// `get_xcom_entry`'s `XComEntryOptionsDep`: pydantic boolean query options in declaration order,
+/// keeping parsed values and any `bool_parsing` errors for the handler's dependency ordering.
+fn xcom_detail_options(
+    query: &str,
+) -> (
+    airflow_dags::XcomDetailOptions,
+    Vec<airflow_dags::query::QueryParamError>,
+) {
+    let pairs = airflow_dags::query::pairs(query);
+    let mut option_errors = Vec::new();
+    let flag =
+        |name: &str, option_errors: &mut Vec<airflow_dags::query::QueryParamError>| -> bool {
+            match airflow_dags::query::last(&pairs, name) {
+                None => false,
+                Some(raw) => match airflow_dags::query::bool_value(raw) {
+                    Some(value) => value,
+                    None => {
+                        option_errors.push(airflow_dags::query::bool_parsing(name, raw));
+                        false
+                    }
+                },
+            }
+        };
+    let deserialize = flag("deserialize", &mut option_errors);
+    let stringify = flag("stringify", &mut option_errors);
+    (
+        airflow_dags::XcomDetailOptions {
+            deserialize,
+            stringify,
+        },
+        option_errors,
+    )
+}
+
 pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) -> Response {
     let (method, path) = route.split_once(' ').unwrap_or(("GET", route));
 
@@ -1987,11 +2021,47 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let query = req.uri().query().unwrap_or_default();
-        let map_index = match query_int(query, "map_index") {
-            Ok(value) => value.unwrap_or(-1),
-            Err(()) => return query_int_error(query, "map_index"),
+        let (options, option_errors) = xcom_detail_options(query);
+        // FastAPI validates `TaskScopeDep` first: a pydantic array is combined with the option
+        // errors, while the dependency's own 400/422 runs before options validation.
+        let scope = match airflow_dags::task_scope::parse(
+            query,
+            airflow_dags::task_scope::MapIndex::Query,
+            &[],
+        ) {
+            Err(err) if err.is_query_validation() => {
+                let err = airflow_dags::task_scope::parse(
+                    query,
+                    airflow_dags::task_scope::MapIndex::Query,
+                    &option_errors,
+                )
+                .expect_err("scope field validation still fails");
+                return scope_error(err);
+            }
+            Err(err) => return scope_error(err),
+            Ok(scope) => scope,
         };
-        return match airflow_dags::xcom_detail(dag_id, run_id, task_id, key, map_index).await {
+        let resolved = match airflow_dags::resolve_scope(dag_id, run_id, task_id, scope).await {
+            Ok(resolved) => resolved,
+            Err(err) => return scope_error(err),
+        };
+        if !option_errors.is_empty() {
+            return json(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                airflow_dags::query::invalid_body(&option_errors),
+            );
+        }
+        return match airflow_dags::xcom_detail_scoped(
+            dag_id,
+            run_id,
+            task_id,
+            key,
+            resolved.region_id,
+            resolved.region_index,
+            options,
+        )
+        .await
+        {
             Ok(Some(detail)) => json(StatusCode::OK, detail.to_json()),
             Ok(None) => json(
                 StatusCode::NOT_FOUND,
@@ -2301,5 +2371,73 @@ mod tests {
         assert!(!all_dags_editable(&dags, |dag_id| dag_id == "a"));
         assert!(all_dags_editable(&dags, |_| true));
         assert!(all_dags_editable(&[], |_| false));
+    }
+
+    #[test]
+    fn xcom_detail_options_collect_scope_then_option_errors() {
+        let query = "map_index=x&deserialize=bogus&stringify=bogus";
+        let (_, option_errors) = xcom_detail_options(query);
+        assert_eq!(option_errors.len(), 2);
+        let scope_err =
+            airflow_dags::task_scope::parse(query, airflow_dags::task_scope::MapIndex::Query, &[])
+                .expect_err("scope validation fails");
+        assert!(scope_err.is_query_validation());
+        let err = airflow_dags::task_scope::parse(
+            query,
+            airflow_dags::task_scope::MapIndex::Query,
+            &option_errors,
+        )
+        .expect_err("all invalid parameters are reported");
+        assert_eq!(err.status(), 422);
+        let body: serde_json::Value = serde_json::from_str(&err.body()).expect("JSON body");
+        let fields: Vec<&str> = body["detail"]
+            .as_array()
+            .expect("detail array")
+            .iter()
+            .map(|error| error["loc"][1].as_str().expect("query field"))
+            .collect();
+        assert_eq!(fields, vec!["map_index", "deserialize", "stringify"]);
+
+        let (options, option_errors) =
+            xcom_detail_options("deserialize=false&deserialize=true&stringify=off");
+        assert!(option_errors.is_empty());
+        assert_eq!(
+            options,
+            airflow_dags::XcomDetailOptions {
+                deserialize: true,
+                stringify: false,
+            }
+        );
+
+        let (_, bare_errors) = xcom_detail_options("deserialize");
+        assert_eq!(bare_errors.len(), 1);
+        let bare = airflow_dags::query::invalid_body(&bare_errors);
+        let body: serde_json::Value = serde_json::from_str(&bare).expect("JSON body");
+        assert_eq!(body["detail"][0]["type"], "bool_parsing");
+        assert_eq!(body["detail"][0]["input"], "");
+
+        let below = airflow_dags::task_scope::parse(
+            "map_index=-2",
+            airflow_dags::task_scope::MapIndex::Query,
+            &[],
+        )
+        .expect_err("below -1");
+        assert!(!below.is_query_validation());
+        assert_eq!(
+            below.body(),
+            r#"{"detail":"map_index must be greater than or equal to -1"}"#
+        );
+        let unpaired = airflow_dags::task_scope::parse(
+            "region_index=3",
+            airflow_dags::task_scope::MapIndex::Query,
+            &[],
+        )
+        .expect_err("region_index needs region_id");
+        assert!(!unpaired.is_query_validation());
+        assert_eq!(unpaired.status(), 400);
+        assert_eq!(
+            unpaired.body(),
+            r#"{"detail":"region_index requires region_id"}"#
+        );
     }
 }
