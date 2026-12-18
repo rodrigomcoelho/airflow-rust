@@ -137,7 +137,7 @@ services:
     restart: "no"
 
   # One-shot helper that runs the image's own dag-processor child; `seed.sh` uses it to turn the
-  # fixture DAG files into the exact `serialized_dag` payloads the 3.4.0 stack stores.
+  # fixture DAG files into the exact `serialized_dag` payloads the 3.4.1 stack stores.
   ui-parity-tools:
     <<: *airflow
     profiles: ["tools"]

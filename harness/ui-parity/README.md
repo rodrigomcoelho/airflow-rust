@@ -52,7 +52,7 @@ npm run typecheck
 `scripts/seed.sh` is idempotent and owns everything the pages read. `fixtures/seed.sql` inserts the
 entities, DAG rows, runs and task instances; the `serialized_dag` rows are produced at load time by
 the image's own `dagproc_child.py` from `fixtures/dags/*.py`, so the fixture cannot drift from the
-3.4.0 serializer.
+3.4.1 serializer.
 
 | Fixture | Contents |
 |---|---|
@@ -120,7 +120,7 @@ arch-specific golden PNGs are committed; the CI job uploads the artifacts for re
 
 ## Adapted upstream tests
 
-`tests/upstream/` adapts the read-only cases of these 3.4.0 specs (Apache header retained, source
+`tests/upstream/` adapts the read-only cases of these 3.4.1 specs (Apache header retained, source
 noted in the file) and runs each assertion against both deployments:
 
 | Upstream spec | Unit | Run when |
@@ -147,11 +147,11 @@ fixture Dag may appear in the body.
 ## Teams
 
 FAB has no multi-team support, so the default stack cannot show a team. `run.sh teams` starts the
-same fixtures on `apache/airflow:3.4.0` with SimpleAuthManager and `core.multi_team`
+same fixtures on `apache/airflow:3.4.1` with SimpleAuthManager and `core.multi_team`
 (`compose.teams.yaml`), and `fixtures/teams.sql` splits the rows between `team_a` and `team_b`.
 `tests/teams/teams.spec.ts` then checks the reference as an admin and as `team_a_op`, an `op` of
 `team_a`: team columns, the Dag list filter, the team field of the forms, the rows each list hides and
-the 403s. 3.4.0 does not scope `/jobs` to the caller's teams.
+the 403s. 3.4.1 does not scope `/jobs` to the caller's teams.
 
 Only React runs here. `core.multi_team` still keeps the Rust UI's native data off, so the Rust half
 joins this stack when that gate is removed. Both stacks use port 8080: stop a kept one first.

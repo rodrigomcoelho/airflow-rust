@@ -43,7 +43,7 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
                                 } else if tab.href.contains("/plugin/") {
                                     span { class: "detail-tab__icon", aria_hidden: "true", {plug_icon()} }
                                 }
-                                span { class: "detail-tab__label", "{label}" }
+                                span { class: "detail-tab__label", "data-label": label.clone(), "{label}" }
                             }
                         }
                     }
@@ -66,6 +66,7 @@ mod tests {
             NavTabs { tabs, current_path: "/dags/canary/details".to_string() }
         });
         assert!(html.contains("class=\"detail-tabs\""));
+        assert!(html.contains("data-label=\"Details\""));
         assert_eq!(html.matches("aria-current=\"page\"").count(), 1);
         assert!(html.contains("Details"));
     }

@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-// Adapted from apache/airflow@3.4.0:airflow-core/src/airflow/ui/tests/e2e/specs/home-dashboard.spec.ts
+// Adapted from apache/airflow@3.4.1:airflow-core/src/airflow/ui/tests/e2e/specs/home-dashboard.spec.ts
 // (stats and health display; the HITL modal case stays upstream).
 import { expect, test } from "@playwright/test";
 

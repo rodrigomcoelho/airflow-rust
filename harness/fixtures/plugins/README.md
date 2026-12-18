@@ -1,6 +1,6 @@
 # Plugin fixture for the Dioxus UI plugin host
 
-One Airflow 3.4.0 plugin that exercises every UI extension type the Rust UI has to keep working.
+One Airflow 3.4.1 plugin that exercises every UI extension type the Rust UI has to keep working.
 It is the parity fixture for ADR-110 and MAP open question 3; the HITL Review action is the first
 parity case because it is the plugin that externalises Chakra and Emotion.
 

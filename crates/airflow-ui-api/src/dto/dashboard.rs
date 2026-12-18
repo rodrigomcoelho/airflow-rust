@@ -211,6 +211,10 @@ pub struct AssetEvent {
     pub source_map_index: i32,
     #[serde(default)]
     pub source_task_instance_id: Option<String>,
+    #[serde(default)]
+    pub source_region_id: Option<String>,
+    #[serde(default)]
+    pub source_region_index: Option<i32>,
     pub created_dagruns: Vec<DagRunAssetReference>,
     pub timestamp: String,
     #[serde(default)]

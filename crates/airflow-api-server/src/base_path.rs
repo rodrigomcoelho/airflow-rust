@@ -126,7 +126,7 @@ mod tests {
 
         let (status, native) = get(&app, "/airflow/api/v2/version").await;
         assert_eq!(status, StatusCode::OK);
-        assert!(native.contains("3.4.0"), "{native}");
+        assert!(native.contains("3.4.1"), "{native}");
         assert_eq!(get(&app, "/api/v2/version").await.1, native);
 
         let (_, proxied) = get(&app, "/airflow/auth/login/?next=%2Fairflow%2Fdags").await;

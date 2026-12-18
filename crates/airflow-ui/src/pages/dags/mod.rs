@@ -224,7 +224,7 @@ pub(crate) fn DagsPage() -> Element {
     let selected_folder = current.get(QueryKey::DagFolder).map(str::to_string);
     let selected_bundle = current.get(QueryKey::DagBundle).map(str::to_string);
     let has_folder_tree = folders_loading
-        || !folders.is_empty()
+        || has_folder_tree_nodes(&folders)
         || selected_folder.is_some()
         || selected_bundle.is_some();
     let show_folder_tree = has_folder_tree && show_folders();
@@ -509,6 +509,16 @@ pub(crate) fn DagsPage() -> Element {
     }
 }
 
+/// The reference's `buildFolderTreeNodes(folders).length > 0`: a single flat bundle produces no
+/// nodes, while a folder path in one bundle or more than one bundle (even root-only) does.
+fn has_folder_tree_nodes(folders: &[DagFolder]) -> bool {
+    let bundles: std::collections::BTreeSet<&str> = folders
+        .iter()
+        .map(|folder| folder.bundle_name.as_str())
+        .collect();
+    bundles.len() > 1 || folders.iter().any(|folder| !folder.folder.is_empty())
+}
+
 /// The folder tree panel (`DagFolderTree.tsx`), flattened to the folder list the reference builds.
 #[component]
 fn FolderTree(
@@ -570,7 +580,10 @@ fn FolderTree(
                     }
                 }
             }
-            for folder in folders.iter().filter(|folder| !multi_bundle || selected_bundle.as_deref() == Some(folder.bundle_name.as_str())) {
+            for folder in folders.iter().filter(|folder| {
+                !folder.folder.is_empty()
+                    && (!multi_bundle || selected_bundle.as_deref() == Some(folder.bundle_name.as_str()))
+            }) {
                 {
                     let bundle = folder.bundle_name.clone();
                     let path = folder.folder.clone();
@@ -898,6 +911,21 @@ mod tests {
     fn page_title_is_the_dags_nav_label() {
         let i18n = airflow_ui_i18n::I18n::new("en");
         assert_eq!(i18n.t("common", "nav.dags", &TranslateArgs::new()), "Dags");
+    }
+
+    #[test]
+    fn a_folder_tree_needs_a_folder_or_multiple_bundles() {
+        let folder = |bundle_name: &str, folder: &str| DagFolder {
+            bundle_name: bundle_name.to_string(),
+            folder: folder.to_string(),
+        };
+        assert!(!has_folder_tree_nodes(&[]));
+        assert!(!has_folder_tree_nodes(&[folder("dags-folder", "")]));
+        assert!(has_folder_tree_nodes(&[folder("dags-folder", "team_a")]));
+        assert!(has_folder_tree_nodes(&[
+            folder("bundle_a", ""),
+            folder("bundle_b", "")
+        ]));
     }
 
     #[test]

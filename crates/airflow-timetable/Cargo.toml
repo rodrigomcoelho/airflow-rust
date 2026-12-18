@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Airflow 3.4.0 core timetables: cron/delta schedules and their next-run instant"
+description = "Airflow 3.4.1 core timetables: cron/delta schedules and their next-run instant"
 
 [lib]
 name = "airflow_timetable"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SimpleAuthManager login: Airflow 3.4.0 and the front door must give the same answers with two
+# SimpleAuthManager login: Airflow 3.4.1 and the front door must give the same answers with two
 # teams, without teams and with all_admins, and each must accept the other's token. Without teams it
 # also compares what each role may read and write and what the Rust UI's server functions answer
 # for each role; under all_admins it checks the anonymous admin's answers too.
@@ -219,7 +219,7 @@ run_case() {
     -e PASSWORDS="$PASSWORDS" -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
     -e AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE=/tmp/passwords.json \
     -e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@$NET-pg/airflow" \
-    --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}" -c \
+    --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
     'echo "$PASSWORDS" > /tmp/passwords.json; airflow db migrate; exec airflow api-server --workers 1' >/dev/null
   wait_for "$REF"
   start_front
@@ -239,7 +239,7 @@ start_front() {
   wait_for "$RUST"
 }
 
-# The Rust UI's server functions must refuse and allow what 3.4.0's routes do for each role, list
+# The Rust UI's server functions must refuse and allow what 3.4.1's routes do for each role, list
 # the same rows and return the same shell and token claims. Only the status is compared for most:
 # the two answer with different shapes.
 ui_roles() {
@@ -325,7 +325,7 @@ PY
       failed=$((failed + 1))
     fi
   done
-  echo "ui-roles: $((checked - failed)) of $checked server function answers as 3.4.0's"
+  echo "ui-roles: $((checked - failed)) of $checked server function answers as 3.4.1's"
   start_front
   [ "$failed" = 0 ]
 }
@@ -390,7 +390,7 @@ PY
     echo "anonymous: the shell differs"
     failed=$((failed + 1))
   fi
-  echo "ui-anonymous: $((checked - failed)) of $checked server function answers as 3.4.0's"
+  echo "ui-anonymous: $((checked - failed)) of $checked server function answers as 3.4.1's"
   start_front
   [ "$failed" = 0 ]
 }

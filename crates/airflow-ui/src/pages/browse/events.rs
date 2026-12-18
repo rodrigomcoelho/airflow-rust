@@ -197,6 +197,9 @@ pub(crate) fn EventsTable(
     let rendered = data.clone().unwrap_or(EventLogCollection {
         event_logs: Vec::new(),
         total_entries: 0,
+        total_entries_limit: None,
+        next_cursor: None,
+        previous_cursor: None,
     });
     let timezone = shell.timezone();
     let is_open = open();

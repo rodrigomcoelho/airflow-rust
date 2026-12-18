@@ -158,10 +158,10 @@ jobs:
           gh release upload "$TAG" out/docker-compose.yaml out/SHA256SUMS --clobber
 
           body=$(gh release view "$TAG" --json body --jq .body)
-          if ! grep -Fq 'Apache Airflow compatibility: 3.4.0' <<< "$body"; then
+          if ! grep -Fq 'Apache Airflow compatibility: 3.4.1' <<< "$body"; then
             {
               printf '%s\n\n' "$body"
-              printf 'Apache Airflow compatibility: 3.4.0.\n\n'
+              printf 'Apache Airflow compatibility: 3.4.1.\n\n'
               printf 'Container image: ghcr.io/rodrigomcoelho/airflow-rust:%s.\n' "$VERSION"
             } > out/body.md
             gh release edit "$TAG" --notes-file out/body.md
@@ -175,5 +175,5 @@ jobs:
             echo "| Version | \`$VERSION\` |"
             echo "| RC source | \`${{ steps.check.outputs.rc_tag }}\` |"
             echo "| Digest | \`${{ steps.check.outputs.digest }}\` |"
-            echo "| Apache Airflow | \`3.4.0\` |"
+            echo "| Apache Airflow | \`3.4.1\` |"
           } >> "$GITHUB_STEP_SUMMARY"

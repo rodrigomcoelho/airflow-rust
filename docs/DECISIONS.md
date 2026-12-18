@@ -3,7 +3,7 @@
 Source of truth do port. Uma decisão mudada ganha um ADR novo que supersede o antigo; números nunca
 são reaproveitados. Nada aqui é `accepted` sem aprovação explícita dos mantenedores do projeto.
 
-Referência congelada: `reference/airflow` @ `619a787ac81e8b7c8a9102fc78e3f0b00625d04e` (tag `3.4.0`).
+Referência congelada: `reference/airflow` @ `d598b0dce41b5718769a4162c76da183246ab84b` (tag `3.4.1`).
 
 ---
 
@@ -2029,17 +2029,19 @@ Consequences: os JSON do upstream entram sem conversão e a atribuição Apache-
 resolvedor tem teste contra os arquivos reais; o locale do SSR vem de cookie + `Accept-Language`
 (ADR-119); RTL entra junto com o CSS lógico.
 
-## ADR-113: Comportamento congelado no 3.4.0, upgrade vira checklist
+## ADR-113: Comportamento congelado no 3.4.1, upgrade vira checklist
 
 Status: accepted (2026-12-04)
-Context: o comportamento alvo é o do Airflow 3.4.0 (commit
-`619a787ac81e8b7c8a9102fc78e3f0b00625d04e`), e o upstream continua mudando a UI. Sem uma regra, a
+Context: o comportamento alvo é o do Airflow 3.4.1 (commit
+`d598b0dce41b5718769a4162c76da183246ab84b`), e o upstream continua mudando a UI. Sem uma regra, a
 UI Rust persegue três versões ao mesmo tempo e o gate visual perde a baseline.
-Decision: o comportamento é pinado no 3.4.0. Cada upgrade do Airflow transforma o diff da UI do
+Decision: o comportamento é pinado no 3.4.1. Cada upgrade do Airflow transforma o diff da UI do
 upstream (rotas, strings, tokens, chamadas de API, testes) num checklist de atualização da UI Rust,
 executado como um pacote de PR próprio.
 Consequences: o upgrade é um diff revisável, não uma reinterpretação; a baseline visual acompanha
 a versão pinada; nenhuma mudança de comportamento do upstream entra por acidente.
+
+Upgrade note (2026-12-18): the pinned target moved from 3.4.0 (`619a787ac81e8b7c8a9102fc78e3f0b00625d04e`) to 3.4.1 (`d598b0dce41b5718769a4162c76da183246ab84b`); the checklist applies to each Airflow tag move.
 
 ## ADR-114: Sem checkpoints por fase; paralelismo máximo; um PR por pacote de rota
 

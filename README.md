@@ -2,21 +2,21 @@ English | [Português (Brasil)](README.pt-BR.md)
 
 # rust-airflow
 
-Apache Airflow 3.4.0 rewritten in Rust.
+Apache Airflow 3.4.1 rewritten in Rust.
 
-The repository implements the stack defined by the Apache Airflow 3.4.0 quickstart compose:
+The repository implements the stack defined by the Apache Airflow 3.4.1 quickstart compose:
 api-server (API v2, UI and `/execution/`), CLI, PostgreSQL schema, authentication, scheduler,
 dag-processor, worker and triggerer. Every long-running service is a Rust binary. **DAGs and tasks
-stay in Python**: DAG parsing and task execution run on the CPython of the 3.4.0 image, which
+stay in Python**: DAG parsing and task execution run on the CPython of the 3.4.1 image, which
 remains part of the stack. Releases use the project's own SemVer (see
 [Versions and releases](#versions-and-releases)); release images are published at
 `ghcr.io/rodrigomcoelho/airflow-rust` for linux/amd64 and linux/arm64.
 
 ## Status
 
-The observable contract is tested against Apache Airflow 3.4.0: 387/387 recorded HTTP cases with
+The observable contract is tested against Apache Airflow 3.4.1: 387/387 recorded HTTP cases with
 0% fallback, 183/183 recorded CLI cases (unported subcommands are replayed through the Python CLI),
-and 73/73 harness goldens. The UI is the 3.4.0 UI served by the api-server. State, decisions and
+and 73/73 harness goldens. The UI is the 3.4.1 UI served by the api-server. State, decisions and
 accepted gaps are in [`docs/MAP.md`](docs/MAP.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 | Part | Implementation |
@@ -27,7 +27,7 @@ accepted gaps are in [`docs/MAP.md`](docs/MAP.md) and [`docs/DECISIONS.md`](docs
 | worker | Rust worker; a CPython child runs each task |
 | triggerer | Rust manager; a CPython child runs each trigger |
 | CLI | Rust binary for the commands the stack uses |
-| init (`db migrate`, admin user) | Rust; the one-time `config/airflow.cfg` seed uses the 3.4.0 Python CLI |
+| init (`db migrate`, admin user) | Rust; the one-time `config/airflow.cfg` seed uses the 3.4.1 Python CLI |
 | DAGs and tasks | Python, unchanged `airflow.sdk` code |
 
 ## Quick start
@@ -177,12 +177,12 @@ The commands above are the same sequence as [`scripts/quickstart.sh`](scripts/qu
 
 rust-airflow uses its own [Semantic Versioning](https://semver.org/), starting at `0.1.0`. The
 Apache Airflow version is compatibility metadata, not the project version: `airflow version` and
-`GET /api/v2/version` keep reporting `3.4.0` for parity, and the same value is in the
+`GET /api/v2/version` keep reporting `3.4.1` for parity, and the same value is in the
 `io.github.rodrigomcoelho.airflow-rust.airflow-version` image label.
 
 | rust-airflow | Apache Airflow | Status |
 | --- | --- | --- |
-| `0.1.x` | `3.4.0` | supported |
+| `0.1.x` | `3.4.1` | supported |
 
 Release images are published for linux/amd64 and linux/arm64 under
 `ghcr.io/rodrigomcoelho/airflow-rust`:
@@ -247,7 +247,7 @@ published stack needs only `docker-compose.yaml`.
 
 Put a `.py` file in `dags/` (bind mount). The dag-processor parses the `dags-folder` bundle and the
 DAG shows up in the UI/API after the next parse. Use `airflow.sdk` and the providers already in the
-3.4.0 image. The packaged compose pins `_PIP_ADDITIONAL_REQUIREMENTS` to empty; to add Python
+3.4.1 image. The packaged compose pins `_PIP_ADDITIONAL_REQUIREMENTS` to empty; to add Python
 packages, extend the `Dockerfile` and build with `compose.build.yaml`.
 
 ## CLI
@@ -281,9 +281,9 @@ packaged stack implements the commands above.
 
 ## Development
 
-The port is checked by replay and goldens against the frozen Apache Airflow 3.4.0 (tag 3.4.0). A
+The port is checked by replay and goldens against the frozen Apache Airflow 3.4.1 (tag 3.4.1). A
 full gate needs the reference stack on port 8080 (compose project `airflow-original`) and the
-repository `.venv` (the 3.4.0 Python environment used by the scripts):
+repository `.venv` (the 3.4.1 Python environment used by the scripts):
 
 ```bash
 sh harness/all.sh            # 73 goldens; each harness resets the DB
@@ -321,7 +321,7 @@ docker compose -p airflow-rust -f docker-compose.yaml up -d
 
 ### `compose.reference.yaml`
 
-The unmodified Apache Airflow 3.4.0 quickstart compose. It is the reference stack the port is
+The unmodified Apache Airflow 3.4.1 quickstart compose. It is the reference stack the port is
 compared against and runs as project `airflow-original`:
 
 ```bash
@@ -369,5 +369,5 @@ value, used only for replay and tests: **never use it in a deployment**. The pac
 ## License
 
 Apache License 2.0. This is an independent implementation that reuses parts derived from Apache
-Airflow 3.4.0; copied files keep their original headers. See [`LICENSE`](LICENSE) and
+Airflow 3.4.1; copied files keep their original headers. See [`LICENSE`](LICENSE) and
 [`NOTICE`](NOTICE) for the full attribution.

@@ -1,15 +1,15 @@
-# Pinned Airflow 3.4.0 OpenAPI documents
+# Pinned Airflow 3.4.1 OpenAPI documents
 
 `crates/airflow-ui-api/tests/openapi_drift.rs` checks the hand-transcribed DTOs and the
 operations the port consumes against the OpenAPI documents of the pinned reference.
 
-Source: `apache/airflow` tag `3.4.0`, commit `619a787ac81e8b7c8a9102fc78e3f0b00625d04e`
+Source: `apache/airflow` tag `3.4.1`, commit `d598b0dce41b5718769a4162c76da183246ab84b`
 (`reference/airflow` in the working tree), files:
 
 - `airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml`
-  (sha256 `f738b072239d7ec60dc6a88fff8049ed5c01908400390a8b606e95b816454b0f`)
+  (sha256 `afbb63bf061e154f0097b7f98d76c5473d5a5f537a30b4c2c0096f4295d6443f`)
 - `airflow-core/src/airflow/api_fastapi/core_api/openapi/_private_ui.yaml`
-  (sha256 `c6b0e4e9cbe50f65bc25b815b98170b899cec64de9eb249dd2e3e38a6d29b497`)
+  (sha256 `2bd2817a7d3bafd265359db5aa5d5d093f417c9cad2c9e0d448717288e9bec8c`)
 
 `v2-rest-api.json` and `private-ui.json` are a direct YAML-to-JSON conversion of those
 files (same keys, order and values), committed so the test never downloads anything.

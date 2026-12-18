@@ -1,4 +1,4 @@
-// The multi-team reference: what React 3.4.0 shows with SimpleAuthManager, `core.multi_team` and two
+// The multi-team reference: what React 3.4.1 shows with SimpleAuthManager, `core.multi_team` and two
 // teams (`fixtures/teams.sql`). Runs with `run.sh teams`; the Rust side joins when its gate falls.
 import { expect, test, type Page } from "@playwright/test";
 
@@ -21,7 +21,7 @@ const pages = [
   { id: "events", path: "/events", ready: '[data-testid="data-table-header"]', a: "ui_parity_healthy", b: "ui_parity_failed" },
   { id: "jobs", path: "/jobs", ready: '[data-testid="data-table-header"]', a: "triggerer-a", b: "triggerer-b" },
 ];
-// These lists have no team column in 3.4.0.
+// These lists have no team column in 3.4.1.
 const NO_COLUMN = ["dag-runs", "events"];
 
 test.describe("multi-team reference", () => {
@@ -40,7 +40,7 @@ test.describe("multi-team reference", () => {
       }
     });
 
-    // 3.4.0 does not scope the job list to the caller's teams (`routes/public/job.py`).
+    // 3.4.1 does not scope the job list to the caller's teams (`routes/public/job.py`).
     if (id !== "jobs") {
       test(`${path} hides team_b from a team_a user`, async ({ browser }) => {
         const page = await capture(browser, "react", { id: `teams-op-${id}`, path, ready }, LIGHT, TEAM_A);

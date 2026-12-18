@@ -237,12 +237,13 @@ pub async fn handle_me(req: Request) -> Response {
         return match simple_auth::teams(&user).await {
             Ok(teams) => json(
                 StatusCode::OK,
-                serde_json::json!({
-                    "id": user.username,
-                    "username": user.username,
-                    "teams": teams,
-                })
-                .to_string(),
+                format!(
+                    r#"{{"id":{},"username":{},"display_name":{},"teams":{}}}"#,
+                    serde_json::to_string(&user.username).unwrap_or_default(),
+                    serde_json::to_string(&user.username).unwrap_or_default(),
+                    serde_json::to_string(&user.username).unwrap_or_default(),
+                    serde_json::to_string(&teams).unwrap_or_default()
+                ),
             ),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
@@ -250,13 +251,14 @@ pub async fn handle_me(req: Request) -> Response {
     let Some(sub) = claims.sub else {
         return crate::auth::invalid_token();
     };
-    match airflow_fab::username(&sub).await {
-        Ok(Some(username)) => json(
+    match airflow_fab::profile(&sub).await {
+        Ok(Some((username, display_name))) => json(
             StatusCode::OK,
             format!(
-                r#"{{"id":{},"username":{},"teams":null}}"#,
+                r#"{{"id":{},"username":{},"display_name":{},"teams":null}}"#,
                 serde_json::to_string(&sub).unwrap_or_default(),
-                serde_json::to_string(&username).unwrap_or_default()
+                serde_json::to_string(&username).unwrap_or_default(),
+                serde_json::to_string(&display_name).unwrap_or_default()
             ),
         ),
         Ok(None) => crate::auth::invalid_token(),

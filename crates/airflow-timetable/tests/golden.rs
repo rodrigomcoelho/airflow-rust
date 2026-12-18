@@ -1,5 +1,5 @@
 //! Golden check against `harness/timetable/reference.json`, produced by
-//! `harness/timetable/generate.py` from the pinned Airflow 3.4.0 reference.
+//! `harness/timetable/generate.py` from the pinned Airflow 3.4.1 reference.
 //!
 //! Every instant is compared to the microsecond: the fixture stores integer microseconds since
 //! the epoch, so no float parsing or tolerance is involved.

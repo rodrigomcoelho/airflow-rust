@@ -603,6 +603,23 @@ a.detail-crumb__naming:hover,
 .detail-tab--active:hover .detail-tab__box { color: var(--chakra-colors-fg); }
 .detail-tab__icon { flex-shrink: 0; width: 16px; height: 16px; object-fit: contain; }
 
+/* NavTabs.tsx reserves the bold width so a tab does not grow when selected. */
+.detail-tab__label,
+.airflow-nav-tab__label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.detail-tab__label::after,
+.airflow-nav-tab__label::after {
+  content: attr(data-label);
+  font-weight: var(--chakra-font-weights-bold);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
 @media (max-width: 600px) {
   .detail-tab__icon + .detail-tab__label { display: none; }
 }

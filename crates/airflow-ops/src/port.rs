@@ -127,6 +127,9 @@ pub struct EventLog {
 pub struct EventLogCollection {
     pub event_logs: Vec<EventLog>,
     pub total_entries: i64,
+    pub total_entries_limit: Option<i64>,
+    pub next_cursor: Option<String>,
+    pub previous_cursor: Option<String>,
 }
 
 impl ImportError {
@@ -1186,6 +1189,9 @@ async fn list_event_logs(
     Ok(EventLogCollection {
         event_logs,
         total_entries,
+        total_entries_limit: None,
+        next_cursor: None,
+        previous_cursor: None,
     })
 }
 
@@ -1234,9 +1240,12 @@ mod tests {
             EventLogCollection {
                 event_logs: Vec::new(),
                 total_entries: 0,
+                total_entries_limit: None,
+                next_cursor: None,
+                previous_cursor: None,
             }
             .to_json(),
-            r#"{"event_logs":[],"total_entries":0}"#
+            r#"{"event_logs":[],"total_entries":0,"total_entries_limit":null,"next_cursor":null,"previous_cursor":null}"#
         );
     }
 

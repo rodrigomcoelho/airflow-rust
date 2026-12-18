@@ -155,7 +155,7 @@ mod tests {
             multi_team: false,
             dashboard_alert: Vec::new(),
             test_connection: "Disabled".into(),
-            version: "3.4.0".into(),
+            version: "3.4.1".into(),
         };
         let json = serde_json::to_value(&config).unwrap();
         for field in [
@@ -188,7 +188,7 @@ mod tests {
             multi_team: false,
             dashboard_alert: Vec::new(),
             test_connection: "Disabled".into(),
-            version: "3.4.0".into(),
+            version: "3.4.1".into(),
         };
         assert_eq!(config.auto_refresh().base(), None);
         config.auto_refresh_interval = 7;

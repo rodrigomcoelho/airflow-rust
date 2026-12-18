@@ -2,21 +2,21 @@
 
 # rust-airflow
 
-O Apache Airflow 3.4.0 reescrito em Rust.
+O Apache Airflow 3.4.1 reescrito em Rust.
 
-O repositório implementa o stack definido pelo compose quickstart do Apache Airflow 3.4.0:
+O repositório implementa o stack definido pelo compose quickstart do Apache Airflow 3.4.1:
 api-server (API v2, UI e `/execution/`), CLI, schema do PostgreSQL, autenticação, scheduler,
 dag-processor, worker e triggerer. Todo serviço de longa duração é um binário Rust. **DAGs e tasks
-continuam em Python**: o parsing das DAGs e a execução das tasks rodam no CPython da imagem 3.4.0,
+continuam em Python**: o parsing das DAGs e a execução das tasks rodam no CPython da imagem 3.4.1,
 que continua fazendo parte do stack. As releases usam o SemVer do projeto (veja
 [Versões e releases](#versões-e-releases)); as imagens de release são publicadas em
 `ghcr.io/rodrigomcoelho/airflow-rust` para linux/amd64 e linux/arm64.
 
 ## Status
 
-O contrato observável é testado contra o Apache Airflow 3.4.0: 387/387 casos HTTP gravados com 0%
+O contrato observável é testado contra o Apache Airflow 3.4.1: 387/387 casos HTTP gravados com 0%
 de fallback, 183/183 casos de CLI gravados (subcomandos não portados são reproduzidos pela CLI
-Python) e 73/73 goldens do harness. A UI é a do Airflow 3.4.0, servida pelo api-server. Estado,
+Python) e 73/73 goldens do harness. A UI é a do Airflow 3.4.1, servida pelo api-server. Estado,
 decisões e gaps aceitos estão em [`docs/MAP.md`](docs/MAP.md) e [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 | Parte | Implementação |
@@ -27,7 +27,7 @@ decisões e gaps aceitos estão em [`docs/MAP.md`](docs/MAP.md) e [`docs/DECISIO
 | worker | Worker Rust; um filho CPython executa cada task |
 | triggerer | Gerenciador Rust; um filho CPython executa cada trigger |
 | CLI | Binário Rust para os comandos que o stack usa |
-| init (`db migrate`, usuário admin) | Rust; a criação única do `config/airflow.cfg` usa a CLI Python 3.4.0 |
+| init (`db migrate`, usuário admin) | Rust; a criação única do `config/airflow.cfg` usa a CLI Python 3.4.1 |
 | DAGs e tasks | Python, código `airflow.sdk` sem alteração |
 
 ## Início rápido
@@ -177,12 +177,12 @@ Os comandos acima são a mesma sequência de [`scripts/quickstart.sh`](scripts/q
 
 O rust-airflow usa o [SemVer](https://semver.org/) do próprio projeto, começando em `0.1.0`. A
 versão do Apache Airflow é metadado de compatibilidade, não a versão do projeto: `airflow version`
-e `GET /api/v2/version` continuam reportando `3.4.0` por paridade, e o mesmo valor aparece na label
+e `GET /api/v2/version` continuam reportando `3.4.1` por paridade, e o mesmo valor aparece na label
 `io.github.rodrigomcoelho.airflow-rust.airflow-version` da imagem.
 
 | rust-airflow | Apache Airflow | Status |
 | --- | --- | --- |
-| `0.1.x` | `3.4.0` | suportado |
+| `0.1.x` | `3.4.1` | suportado |
 
 As imagens de release são publicadas para linux/amd64 e linux/arm64 em
 `ghcr.io/rodrigomcoelho/airflow-rust`:
@@ -248,7 +248,7 @@ O stack publicado precisa só do `docker-compose.yaml`.
 
 Coloque um arquivo `.py` em `dags/` (bind mount). O dag-processor faz o parse do bundle
 `dags-folder` e a DAG aparece na UI/API no próximo parse. Use `airflow.sdk` e os providers que já
-vêm na imagem 3.4.0. O compose empacotado fixa `_PIP_ADDITIONAL_REQUIREMENTS` como vazio; para
+vêm na imagem 3.4.1. O compose empacotado fixa `_PIP_ADDITIONAL_REQUIREMENTS` como vazio; para
 adicionar pacotes Python, estenda o `Dockerfile` e compile com o `compose.build.yaml`.
 
 ## CLI
@@ -282,9 +282,9 @@ de referência; o stack empacotado implementa os comandos acima.
 
 ## Desenvolvimento
 
-O port é verificado por replay e goldens contra o Apache Airflow 3.4.0 congelado (tag 3.4.0). Um
+O port é verificado por replay e goldens contra o Apache Airflow 3.4.1 congelado (tag 3.4.1). Um
 gate completo precisa do stack de referência na porta 8080 (projeto compose `airflow-original`) e
-do `.venv` do repositório (o ambiente Python 3.4.0 usado pelos scripts):
+do `.venv` do repositório (o ambiente Python 3.4.1 usado pelos scripts):
 
 ```bash
 sh harness/all.sh            # 73 goldens; cada harness reseta o DB
@@ -319,7 +319,7 @@ docker compose -p airflow-rust -f docker-compose.yaml up -d
 
 ### `compose.reference.yaml`
 
-O compose quickstart do Apache Airflow 3.4.0, sem modificações. É o stack de referência com o qual
+O compose quickstart do Apache Airflow 3.4.1, sem modificações. É o stack de referência com o qual
 o port é comparado e roda como projeto `airflow-original`:
 
 ```bash
@@ -366,5 +366,5 @@ empacotado exige `AIRFLOW__API_AUTH__JWT_SECRET` no `.env`.
 ## Licença
 
 Apache License 2.0. Esta é uma implementação independente que reutiliza partes derivadas do Apache
-Airflow 3.4.0; os arquivos copiados mantêm os cabeçalhos originais. Veja [`LICENSE`](LICENSE) e
+Airflow 3.4.1; os arquivos copiados mantêm os cabeçalhos originais. Veja [`LICENSE`](LICENSE) e
 [`NOTICE`](NOTICE) para a atribuição completa.

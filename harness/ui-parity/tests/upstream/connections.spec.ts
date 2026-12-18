@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-// Adapted from apache/airflow@3.4.0:airflow-core/src/airflow/ui/tests/e2e/specs/connections.spec.ts
+// Adapted from apache/airflow@3.4.1:airflow-core/src/airflow/ui/tests/e2e/specs/connections.spec.ts
 // (read-only list assertions; the CRUD suite stays upstream because the fixture stack is read-only).
 import { expect, test } from "@playwright/test";
 

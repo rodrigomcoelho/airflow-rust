@@ -324,6 +324,33 @@ pub async fn username(user_id: &str) -> Result<Option<String>, String> {
         .transpose()
 }
 
+/// `User.get_name()` + `User.get_display_name()` for `/ui/auth/me`: FAB reports the full name
+/// (`first_name last_name`, `models/__init__.py:366-371`); SimpleAuth has no FAB row, so the
+/// caller keeps its username for both.
+pub async fn profile(user_id: &str) -> Result<Option<(String, String)>, String> {
+    if airflow_auth::simple::enabled() {
+        return Ok(None);
+    }
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let row = sqlx::query(
+        "select username, coalesce(first_name, '') || ' ' || coalesce(last_name, '') as display_name \
+         from ab_user where id = $1::int and active limit 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    row.map(|row| {
+        Ok((
+            row.try_get("username").map_err(|err| err.to_string())?,
+            row.try_get("display_name").map_err(|err| err.to_string())?,
+        ))
+    })
+    .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

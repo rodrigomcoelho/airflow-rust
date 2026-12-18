@@ -1,4 +1,4 @@
-// The log of a try whose file is missing, empty or split, against the 3.4.0 answer.
+// The log of a try whose file is missing, empty or split, against the 3.4.1 answer.
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
 import { callAs, withRestrictedUsers } from "../support/access.ts";
@@ -56,7 +56,7 @@ test.describe("task logs without a single local file", () => {
     });
   }
 
-  // 3.4.0 calls the worker and prints its connection error; the native page says it does not call.
+  // 3.4.1 calls the worker and prints its connection error; the native page says it does not call.
   test("an unreachable worker: the reason is in the source group", async ({ request }) => {
     for (const content of await logs(request, "missing_log_worker")) {
       expect(content).toEqual([

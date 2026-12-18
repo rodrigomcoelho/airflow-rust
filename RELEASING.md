@@ -11,14 +11,14 @@ compatibility metadata.
   `version.workspace = true`.
 - The project version starts at `0.1.0`. Until `1.0.0`, a breaking change bumps the minor version
   (`bump-minor-pre-major`), a feature bumps the minor and a fix bumps the patch.
-- `airflow version` and `GET /api/v2/version` keep reporting `3.4.0` for Airflow parity. Our version
+- `airflow version` and `GET /api/v2/version` keep reporting `3.4.1` for Airflow parity. Our version
   is exposed in the OCI labels (`org.opencontainers.image.version`), in the release notes and in the
   image tags. The Airflow version is in
-  `io.github.rodrigomcoelho.airflow-rust.airflow-version=3.4.0`.
+  `io.github.rodrigomcoelho.airflow-rust.airflow-version=3.4.1`.
 
 | rust-airflow | Apache Airflow |
 | --- | --- |
-| `0.1.x` | `3.4.0` |
+| `0.1.x` | `3.4.1` |
 
 ## The flow
 
@@ -181,7 +181,7 @@ released tree.
    automatically. If it fails, the error says why; cut a new RC and repeat.
 4. Verify the release assets, the tags `0.1.0`, `0.1`, `latest`, the signature on
    `ghcr.io/rodrigomcoelho/airflow-rust:0.1.0`, and the OCI label
-   `io.github.rodrigomcoelho.airflow-rust.airflow-version=3.4.0`.
+   `io.github.rodrigomcoelho.airflow-rust.airflow-version=3.4.1`.
 5. From then on, `main` is validated on every push but publishes nothing; the next release PR
    starts from `0.1.0`.
 

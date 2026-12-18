@@ -109,6 +109,8 @@ pub async fn create_asset_event(
         source_run_id: None,
         source_map_index: -1,
         source_task_instance_id: None,
+        source_region_id: None,
+        source_region_index: None,
         created_dagruns: Vec::new(),
         timestamp: created.timestamp,
         partition_key: created.partition_key,

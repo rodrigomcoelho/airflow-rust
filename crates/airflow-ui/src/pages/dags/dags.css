@@ -355,11 +355,11 @@ body {
   white-space: nowrap;
 }
 
-/* `DagCard.tsx:91-183`: 4 columns, 2 rows, gap 1, px 3 py 2. */
+/* `DagCard.tsx:94-101`: 3 info columns plus the fixed recent-runs column, 2 rows. */
 .dags-card-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  grid-template-rows: auto auto;
+  grid-template-columns: repeat(3, 1fr) auto;
+  grid-template-rows: 1fr auto;
   gap: var(--chakra-spacing-1);
   padding-block: var(--chakra-spacing-2);
   padding-inline: var(--chakra-spacing-3);
@@ -403,6 +403,11 @@ body {
   align-items: flex-end;
   justify-content: flex-end;
   min-width: 0;
+  width: 194px;
+}
+
+@media (min-width: 992px) {
+  .dags-card-runs { width: 220px; }
 }
 
 /* `RecentRuns.tsx:70-108`: row-reverse bars, 65 px plot area, 12 px wide. */
