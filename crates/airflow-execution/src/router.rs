@@ -17,10 +17,41 @@ use crate::{
 };
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{Extension, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, put};
+
+/// `bundle.versions[0].value` in Airflow 3.4.1 (`execution_api/versions/__init__.py:73-121`).
+pub(crate) const HEAD_VERSION: &str = "2026-12-01";
+const OLDEST_VERSION: &str = "2025-04-11";
+const API_VERSION_HEADER: &str = "airflow-api-version";
+/// `VersionBundle` slots in 3.4.1, oldest first so a date waterfall picks the closest `<=`.
+const SUPPORTED_VERSIONS: [&str; 11] = [
+    "2025-04-11",
+    "2025-04-28",
+    "2025-05-20",
+    "2025-08-10",
+    "2025-09-23",
+    "2025-10-27",
+    "2025-11-05",
+    "2026-04-06",
+    "2026-06-30",
+    "2026-10-30",
+    "2026-12-01",
+];
+
+/// The negotiated Execution API version inserted into request extensions.
+#[derive(Clone, Copy)]
+pub(crate) struct ApiVersion(pub(crate) &'static str);
+
+#[derive(Debug, PartialEq, Eq)]
+enum ApiVersionResolution {
+    Negotiated(&'static str),
+    OlderThanOldest { header: String },
+    Invalid { header: String, body: String },
+}
 
 struct App {
     pool: &'static sqlx::PgPool,
@@ -153,6 +184,161 @@ pub fn router(pool: &'static sqlx::PgPool, refresh: Option<Refresh>) -> Router {
         )
         .route("/execution/connections/{*id}", get(get_connection))
         .with_state(std::sync::Arc::new(App { pool, refresh }))
+        .layer(middleware::from_fn(api_version_middleware))
+}
+
+/// `VersionPickingMiddleware` (`cadwyn/middleware.py` + `execution_api/versions/__init__.py`):
+/// validate `Airflow-API-Version` as a strict ISO date, waterfall to a supported version, and echo
+/// the picked version. Missing header -> head; valid dates below the oldest -> 404 Not Found.
+fn resolve_api_version(headers: &HeaderMap) -> ApiVersionResolution {
+    let Some(value) = headers.get("Airflow-API-Version") else {
+        return ApiVersionResolution::Negotiated(HEAD_VERSION);
+    };
+    let raw = value.to_str().unwrap_or_default();
+    if parse_iso_date(raw).is_none() {
+        return ApiVersionResolution::Invalid {
+            header: closest_version_header(raw),
+            body: invalid_date_body(raw).to_string(),
+        };
+    }
+    if raw < OLDEST_VERSION {
+        return ApiVersionResolution::OlderThanOldest {
+            header: raw.to_string(),
+        };
+    }
+    let negotiated = SUPPORTED_VERSIONS
+        .iter()
+        .rev()
+        .find(|version| **version <= raw)
+        .copied()
+        .unwrap_or(HEAD_VERSION);
+    ApiVersionResolution::Negotiated(negotiated)
+}
+
+fn parse_iso_date(value: &str) -> Option<chrono::NaiveDate> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+        || bytes[4] != b'-'
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || bytes[7] != b'-'
+        || !bytes[8..].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+}
+
+/// Earliest supported version at or below an unparseable header, as Cadwyn's date waterfall
+/// selects before the route's header validation runs. Anything below the oldest echoes the raw
+/// header (Cadwyn serves no routes, so its response header is not a supported version).
+fn closest_version_header(raw: &str) -> String {
+    let index = SUPPORTED_VERSIONS.partition_point(|version| *version < raw);
+    if index == 0 {
+        raw.to_string()
+    } else {
+        SUPPORTED_VERSIONS[index - 1].to_string()
+    }
+}
+
+fn invalid_date_body(input: &str) -> serde_json::Value {
+    let (kind, error) = date_error(input);
+    let msg = format!("Input should be a valid date or datetime, {error}");
+    serde_json::json!({
+        "detail": [{
+            "type": kind,
+            "loc": ["header", "Airflow-API-Version"],
+            "msg": msg,
+            "input": input,
+            "ctx": {"error": error},
+        }]
+    })
+}
+
+/// Pydantic `date` validation error wording (`TypeAdapter(date)` on 3.4.1) for the common invalid
+/// forms, so the 422 body matches the reference.
+fn date_error(input: &str) -> (&'static str, &'static str) {
+    let bytes = input.as_bytes();
+    if bytes.len() < 10 {
+        return ("date_from_datetime_parsing", "input is too short");
+    }
+    if !bytes[..4].iter().all(u8::is_ascii_digit) {
+        return ("date_from_datetime_parsing", "invalid character in year");
+    }
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return (
+            "date_from_datetime_parsing",
+            "invalid date separator, expected `-`",
+        );
+    }
+    if !bytes[5..7].iter().all(u8::is_ascii_digit) || !bytes[8..10].iter().all(u8::is_ascii_digit) {
+        return ("date_from_datetime_parsing", "input is too short");
+    }
+    let number = |part: &[u8]| -> u32 {
+        part.iter()
+            .fold(0, |acc, digit| acc * 10 + u32::from(digit - b'0'))
+    };
+    let month = number(&bytes[5..7]);
+    let day = number(&bytes[8..10]);
+    if !(1..=12).contains(&month) {
+        return (
+            "date_from_datetime_parsing",
+            "month value is outside expected range of 1-12",
+        );
+    }
+    let year = number(&bytes[..4]) as i32;
+    if chrono::NaiveDate::from_ymd_opt(year, month, day).is_none() {
+        return (
+            "date_from_datetime_parsing",
+            "day value is outside expected range",
+        );
+    }
+    if !matches!(bytes.get(10), Some(b'T' | b't' | b'_' | b' ')) {
+        return (
+            "date_from_datetime_parsing",
+            "invalid datetime separator, expected `T`, `t`, `_` or space",
+        );
+    }
+    ("date_from_datetime_parsing", "input is too short")
+}
+
+fn set_api_version_header(response: &mut Response, version: &str) {
+    if let Ok(value) = HeaderValue::from_str(version) {
+        response
+            .headers_mut()
+            .insert(HeaderName::from_static(API_VERSION_HEADER), value);
+    }
+}
+
+async fn api_version_middleware(mut request: Request, next: Next) -> Response {
+    match resolve_api_version(request.headers()) {
+        ApiVersionResolution::Negotiated(version) => {
+            request.extensions_mut().insert(ApiVersion(version));
+            let mut response = next.run(request).await;
+            set_api_version_header(&mut response, version);
+            response
+        }
+        ApiVersionResolution::OlderThanOldest { header } => {
+            let mut response = (
+                StatusCode::NOT_FOUND,
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"detail":"Not Found"}"#,
+            )
+                .into_response();
+            set_api_version_header(&mut response, &header);
+            response
+        }
+        ApiVersionResolution::Invalid { header, body } => {
+            let mut response = (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                [(header::CONTENT_TYPE, "application/json")],
+                body,
+            )
+                .into_response();
+            set_api_version_header(&mut response, &header);
+            response
+        }
+    }
 }
 
 async fn health() -> Response {
@@ -247,6 +433,7 @@ async fn run(
 async fn state(
     State(app): State<std::sync::Arc<App>>,
     Path(id): Path<String>,
+    Extension(api_version): Extension<ApiVersion>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -266,7 +453,7 @@ async fn state(
         }
     };
     let scope = claims.scope.as_deref().unwrap_or("execution");
-    match update_state(app.pool, &id, scope, &payload).await {
+    match update_state(app.pool, &id, scope, &payload, api_version.0).await {
         Ok(outcome) => {
             let status = if outcome.duplicate {
                 StatusCode::OK
@@ -1748,5 +1935,113 @@ mod tests {
     fn database_errors_do_not_reach_the_response() {
         let body = ExecutionError::Database(sqlx::Error::RowNotFound).body();
         assert_eq!(body, r#"{"detail":"Internal Server Error"}"#);
+    }
+
+    fn version_headers(name: &str, value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_bytes(name.as_bytes()).expect("header name"),
+            HeaderValue::from_str(value).expect("header value"),
+        );
+        headers
+    }
+
+    #[test]
+    fn missing_and_supported_versions_negotiate() {
+        assert_eq!(
+            resolve_api_version(&HeaderMap::new()),
+            ApiVersionResolution::Negotiated("2026-12-01")
+        );
+        assert_eq!(
+            resolve_api_version(&version_headers("Airflow-API-Version", "2026-10-30")),
+            ApiVersionResolution::Negotiated("2026-10-30")
+        );
+        assert_eq!(
+            resolve_api_version(&version_headers("airflow-api-version", "2025-04-11")),
+            ApiVersionResolution::Negotiated("2025-04-11")
+        );
+        assert_eq!(
+            resolve_api_version(&version_headers("AIRFLOW-API-VERSION", "2026-12-01")),
+            ApiVersionResolution::Negotiated("2026-12-01")
+        );
+    }
+
+    #[test]
+    fn dates_waterfall_to_the_closest_supported_version() {
+        for (requested, expected) in [
+            ("2025-05-01", "2025-04-28"),
+            ("2026-11-15", "2026-10-30"),
+            ("2026-12-02", "2026-12-01"),
+            ("2027-01-01", "2026-12-01"),
+        ] {
+            assert_eq!(
+                resolve_api_version(&version_headers("airflow-api-version", requested)),
+                ApiVersionResolution::Negotiated(expected),
+                "requested {requested}"
+            );
+        }
+    }
+
+    #[test]
+    fn dates_before_the_oldest_version_are_not_found() {
+        for requested in ["2025-04-10", "1999-01-01"] {
+            assert_eq!(
+                resolve_api_version(&version_headers("airflow-api-version", requested)),
+                ApiVersionResolution::OlderThanOldest {
+                    header: requested.to_string()
+                },
+                "requested {requested}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_dates_are_422_with_pydantic_style_detail() {
+        let ApiVersionResolution::Invalid { header, body } =
+            resolve_api_version(&version_headers("airflow-api-version", "garbage"))
+        else {
+            panic!("expected invalid");
+        };
+        assert_eq!(header, "2026-12-01");
+        let body: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(body["detail"][0]["type"], "date_from_datetime_parsing");
+        assert_eq!(
+            body["detail"][0]["loc"],
+            serde_json::json!(["header", "Airflow-API-Version"])
+        );
+        assert_eq!(
+            body["detail"][0]["msg"],
+            "Input should be a valid date or datetime, input is too short"
+        );
+        assert_eq!(body["detail"][0]["input"], "garbage");
+
+        let ApiVersionResolution::Invalid { header, body } =
+            resolve_api_version(&version_headers("airflow-api-version", "2026-02-30"))
+        else {
+            panic!("expected invalid");
+        };
+        assert_eq!(header, "2025-11-05");
+        assert!(body.contains("day value is outside expected range"));
+
+        let ApiVersionResolution::Invalid { header, body } =
+            resolve_api_version(&version_headers("airflow-api-version", "2026-13-01"))
+        else {
+            panic!("expected invalid");
+        };
+        assert_eq!(header, "2026-12-01");
+        assert!(body.contains("month value is outside expected range of 1-12"));
+    }
+
+    #[test]
+    fn response_processor_echoes_the_negotiated_version() {
+        let mut response = StatusCode::OK.into_response();
+        set_api_version_header(&mut response, "2026-10-30");
+        assert_eq!(
+            response
+                .headers()
+                .get("airflow-api-version")
+                .and_then(|value| value.to_str().ok()),
+            Some("2026-10-30")
+        );
     }
 }
