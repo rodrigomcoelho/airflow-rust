@@ -188,6 +188,9 @@ async fn without_native_data(
 /// appends its own lines; everything else stays on the original.
 const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/assets/events"),
+    ("GET", "/api/v2/backfills"),
+    ("GET", "/api/v2/backfills/{backfill_id}"),
+    ("GET", "/api/v2/backfills/{backfill_id}/dag_runs"),
     ("GET", "/api/v2/connections"),
     ("GET", "/api/v2/connections/{connection_id}"),
     ("GET", "/api/v2/dagBundles"),
@@ -196,6 +199,29 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/dagStats"),
     ("GET", "/api/v2/dags"),
     ("GET", "/api/v2/dags/{dag_id}"),
+    ("GET", "/api/v2/dags/{dag_id}/dagRuns"),
+    ("GET", "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}"),
+    (
+        "GET",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+    ),
+    (
+        "GET",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+    ),
+    (
+        "GET",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped",
+    ),
+    (
+        "GET",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries",
+    ),
+    (
+        "GET",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{task_try_number}",
+    ),
+    ("GET", "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/wait"),
     ("GET", "/api/v2/dags/{dag_id}/details"),
     ("GET", "/api/v2/dags/{dag_id}/tasks"),
     ("GET", "/api/v2/dags/{dag_id}/tasks/{task_id}"),
@@ -236,8 +262,12 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/pools/{pool_name}"),
     ("GET", "/api/v2/variables"),
     ("GET", "/api/v2/variables/{*variable_key}"),
+    ("GET", "/ui/api/backfills"),
+    ("GET", "/ui/api/backfills/{backfill_id}"),
+    ("GET", "/ui/api/backfills/{backfill_id}/dag_runs"),
     ("GET", "/ui/api/calendar/{dag_id}"),
     ("GET", "/ui/api/calendar/{dag_id}/deadlines"),
+    ("GET", "/ui/api/dag/{dag_id}/runs"),
     ("GET", "/ui/api/dag_code/{dag_id}/source"),
     ("GET", "/ui/api/dag_code/{dag_id}/versions"),
     ("GET", "/ui/api/dag_code/{dag_id}/versions/diff"),
@@ -245,6 +275,9 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
         "GET",
         "/ui/api/dag_run/{dag_id}/{run_id}/callbacks/{callback_id}/logs",
     ),
+    ("GET", "/ui/api/dag_run/{dag_id}/{run_id}"),
+    ("GET", "/ui/api/dag_run/{dag_id}/{run_id}/stats"),
+    ("GET", "/ui/api/dag_runs"),
     ("GET", "/ui/api/dags"),
     ("GET", "/ui/api/dags/folders"),
     ("GET", "/ui/api/dags/recent_task_state_counts"),
@@ -252,7 +285,18 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/ui/api/dags/timetable_types"),
     ("GET", "/ui/api/deadlines"),
     ("GET", "/ui/api/detail/dag/{dag_id}"),
+    ("GET", "/ui/api/detail/dag/{dag_id}/run/{run_id}"),
+    (
+        "GET",
+        "/ui/api/detail/dag/{dag_id}/run/{run_id}/task/{task_id}/instance",
+    ),
+    (
+        "GET",
+        "/ui/api/detail/dag/{dag_id}/run/{run_id}/task/{task_id}/mapped",
+    ),
+    ("GET", "/ui/api/detail/dag/{dag_id}/runs"),
     ("GET", "/ui/api/detail/dag/{dag_id}/task/{task_id}"),
+    ("GET", "/ui/api/detail/dag/{dag_id}/task_instances"),
     ("GET", "/ui/api/detail/dag/{dag_id}/tasks"),
     ("GET", "/ui/api/detail/dags"),
     ("GET", "/ui/api/detail/grid_summaries/{dag_id}"),
@@ -262,6 +306,7 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/ui/api/grid/ti_summaries/{dag_id}"),
     ("GET", "/ui/api/required_actions"),
     ("GET", "/ui/api/required_actions/{dag_id}/{run_id}"),
+    ("GET", "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}"),
     (
         "GET",
         "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl",
@@ -272,13 +317,23 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ),
     (
         "GET",
+        "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/tries",
+    ),
+    (
+        "GET",
+        "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/try/{try_number}",
+    ),
+    (
+        "GET",
         "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/xcom_entries",
     ),
     (
         "GET",
         "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/xcom_entry",
     ),
+    ("GET", "/ui/api/task_instances"),
     ("GET", "/ui/api/task_pages/hitl/{dag_id}"),
+    ("GET", "/ui/api/task_pages/task_instances/{dag_id}/{run_id}"),
     ("GET", "/ui/api/xcoms"),
 ];
 
@@ -765,9 +820,10 @@ async fn route_9(State(original): State<Original>, req: Request) -> Response {
         Ok(global) => global,
         Err(response) => return response,
     };
-    // The wildcard must apply the reference's readable-Dag filter; only a global reader gets the
-    // native unfiltered page.
-    if params.get("dag_id").map(String::as_str) == Some("~") && !global {
+    if params.get("dag_id").map(String::as_str) == Some("~")
+        && !global
+        && !simple_auth::multi_team_enabled()
+    {
         return original::proxy(State(original), req).await;
     }
     dags_or_proxy(
@@ -875,7 +931,10 @@ async fn route_15(State(original): State<Original>, req: Request) -> Response {
         Ok(global) => global,
         Err(response) => return response,
     };
-    if params.get("dag_id").map(String::as_str) == Some("~") && !global {
+    if params.get("dag_id").map(String::as_str) == Some("~")
+        && !global
+        && !simple_auth::multi_team_enabled()
+    {
         return original::proxy(State(original), req).await;
     }
     dags_or_proxy(original, "GET /api/v2/dags/{dag_id}/dagRuns", params, req).await
@@ -1211,10 +1270,6 @@ async fn route_38(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
-    let req = match require_all_dags(original.clone(), req).await {
-        Ok(req) => req,
-        Err(response) => return response,
-    };
     airflow_ops::handle("GET /api/v2/backfills", HashMap::new(), req).await
 }
 
@@ -2573,6 +2628,9 @@ mod tests {
     #[test]
     fn team_native_routes_match_only_the_ported_reads() {
         for (method, path) in [
+            ("GET", "/api/v2/backfills"),
+            ("GET", "/api/v2/backfills/1"),
+            ("GET", "/api/v2/backfills/1/dag_runs"),
             ("GET", "/api/v2/connections"),
             ("GET", "/api/v2/connections/some-id"),
             ("GET", "/api/v2/pools"),
@@ -2581,6 +2639,31 @@ mod tests {
             ("GET", "/api/v2/variables/a%2Fb"),
             ("GET", "/api/v2/dags"),
             ("GET", "/api/v2/dags/ui_parity_healthy"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/dagRuns"),
+            ("GET", "/api/v2/dags/~/dagRuns"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/dagRuns/seed"),
+            ("GET", "/api/v2/dags/ui_parity_healthy/dagRuns/seed/wait"),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances",
+            ),
+            ("GET", "/api/v2/dags/~/dagRuns/~/taskInstances"),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract",
+            ),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/tries",
+            ),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/tries/1",
+            ),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/listMapped",
+            ),
             ("GET", "/api/v2/dags/ui_parity_healthy/details"),
             ("GET", "/api/v2/dags/ui_parity_healthy/tasks"),
             ("GET", "/api/v2/dags/ui_parity_healthy/tasks/extract"),
@@ -2597,11 +2680,14 @@ mod tests {
         for (method, path) in [
             ("POST", "/api/v2/dags"),
             ("PATCH", "/api/v2/dags/ui_parity_healthy"),
-            ("GET", "/api/v2/dags/ui_parity_healthy/dagRuns"),
-            ("GET", "/api/v2/dags/~/dagRuns"),
+            ("POST", "/api/v2/dags/ui_parity_healthy/dagRuns"),
+            ("PATCH", "/api/v2/dags/ui_parity_healthy/dagRuns/seed"),
+            ("DELETE", "/api/v2/dags/ui_parity_healthy/dagRuns/seed"),
+            ("PATCH", "/api/v2/backfills/1/pause"),
+            ("PUT", "/api/v2/backfills/1/pause"),
             (
                 "GET",
-                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/logs/1",
             ),
             (
                 "GET",
@@ -2657,12 +2743,7 @@ mod tests {
         for (method, path) in [
             ("POST", "/ui/api/dags"),
             ("PATCH", "/ui/api/dags"),
-            ("GET", "/ui/api/detail/dag/ui_parity_healthy/runs"),
-            ("GET", "/ui/api/detail/dag/ui_parity_healthy/task_instances"),
             ("GET", "/ui/api/detail/dag/ui_parity_healthy/asset_events"),
-            ("GET", "/ui/api/detail/dag/ui_parity_healthy/run/seed"),
-            ("GET", "/ui/api/task_instances"),
-            ("GET", "/ui/api/dag_runs"),
             ("GET", "/ui/api/pools"),
             ("GET", "/ui/api/shell"),
             ("GET", "/ui/api/graph/structure/ui_parity_healthy"),
@@ -2793,6 +2874,67 @@ mod tests {
             .expect("body");
         assert_ne!(body.as_ref(), b"original GET /api/v2/monitor/health");
     }
+    #[test]
+    fn team_run_ui_reads_are_allowlisted_only_as_get() {
+        for (method, path) in [
+            ("GET", "/ui/api/backfills"),
+            ("GET", "/ui/api/backfills/981001"),
+            ("GET", "/ui/api/backfills/981001/dag_runs"),
+            ("GET", "/ui/api/dag/ui_parity_healthy/runs"),
+            ("GET", "/ui/api/dag_run/ui_parity_healthy/seed"),
+            ("GET", "/ui/api/dag_run/ui_parity_healthy/seed/stats"),
+            ("GET", "/ui/api/dag_runs"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/run/seed"),
+            (
+                "GET",
+                "/ui/api/detail/dag/ui_parity_healthy/run/seed/task/extract/instance",
+            ),
+            (
+                "GET",
+                "/ui/api/detail/dag/ui_parity_healthy/run/seed/task/extract/mapped",
+            ),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/runs"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/task_instances"),
+            (
+                "GET",
+                "/ui/api/task_instance/ui_parity_healthy/seed/extract",
+            ),
+            (
+                "GET",
+                "/ui/api/task_instance/ui_parity_healthy/seed/extract/tries",
+            ),
+            (
+                "GET",
+                "/ui/api/task_instance/ui_parity_healthy/seed/extract/try/1",
+            ),
+            ("GET", "/ui/api/task_instances"),
+            (
+                "GET",
+                "/ui/api/task_pages/task_instances/ui_parity_healthy/seed",
+            ),
+        ] {
+            assert!(team_native_route(method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            ("POST", "/ui/api/backfills"),
+            ("PUT", "/ui/api/backfills/981001/pause"),
+            ("POST", "/ui/api/dag_runs/patch"),
+            ("POST", "/ui/api/dag_runs/bulk"),
+            ("POST", "/ui/api/dag_runs/clear"),
+            ("POST", "/ui/api/task_instances"),
+            (
+                "POST",
+                "/ui/api/task_instance/ui_parity_healthy/seed/extract",
+            ),
+            (
+                "GET",
+                "/ui/api/dag_run/ui_parity_healthy/seed/upstream_asset_events",
+            ),
+        ] {
+            assert!(!team_native_route(method, path), "{method} {path}");
+        }
+    }
+
     #[test]
     fn only_the_hitl_wildcard_needs_the_readable_dag_filter() {
         assert!(hitl_wildcard_needs_proxy(Some("~")));

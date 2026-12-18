@@ -2095,7 +2095,35 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         if dag_id == "~" && list_params.task_group_id.is_some() {
             return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
         }
-        return match airflow_dags::task_instances_for(dag_id, run_id, &list_params).await {
+        if dag_id != "~" {
+            match airflow_dags::has_serialized_dag(dag_id).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return json(
+                        StatusCode::NOT_FOUND,
+                        format!(r#"{{"detail":"The Dag with ID: `{dag_id}` was not found"}}"#),
+                    );
+                }
+                Err(err) => {
+                    return json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        crate::error::body(err.to_string()),
+                    );
+                }
+            }
+        }
+        let readable = match caller_readable_dags(crate::auth::caller(&req)).await {
+            Ok(readable) => readable,
+            Err(response) => return response,
+        };
+        return match airflow_dags::task_instances_for_scoped(
+            dag_id,
+            run_id,
+            &list_params,
+            readable.as_ref(),
+        )
+        .await
+        {
             Ok(instances) => json(StatusCode::OK, instances.to_json()),
             Err(err) => api_error(err),
         };
@@ -2223,7 +2251,28 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(status, err.body());
             }
         };
-        return match airflow_dags::dag_runs(dag_id, &list_params).await {
+        if dag_id != "~" {
+            match airflow_dags::has_serialized_dag(dag_id).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return json(
+                        StatusCode::NOT_FOUND,
+                        format!(r#"{{"detail":"The Dag with ID: `{dag_id}` was not found"}}"#),
+                    );
+                }
+                Err(err) => {
+                    return json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        crate::error::body(err.to_string()),
+                    );
+                }
+            }
+        }
+        let readable = match caller_readable_dags(crate::auth::caller(&req)).await {
+            Ok(readable) => readable,
+            Err(response) => return response,
+        };
+        return match airflow_dags::dag_runs_scoped(dag_id, &list_params, readable.as_ref()).await {
             Ok(runs) => json(StatusCode::OK, runs.to_json()),
             Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         };
