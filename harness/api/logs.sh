@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Task logs: the NDJSON and JSON bodies over a frozen log file, the no-log messages, the route's
 # 404/422/406, a rotated file, mapped and loop-region tries (real worker files under their
-# region address) and the shapes the unit declines to the reference (token, running task, missing
-# file, custom template).
+# region address), custom Jinja and str.format templates and the shapes the unit declines to the
+# reference (token, running task, missing file, format spec).
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -24,6 +24,7 @@ if [ "$MODE" = "--rust" ]; then
 fi
 cleanup() {
   pkill -f "run-original-stack" 2>/dev/null || true
+  rm -rf logs/custom
   psql_q "update log_template set filename='dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/{% if ti.map_index >= 0 %}map_index={{ ti.map_index }}/{% endif %}attempt={{ try_number|default(ti.try_number) }}.log' where id=2" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -112,6 +113,15 @@ hit() {
   echo
 }
 
+# A pinned template and the file it names, with frozen content.
+tmpl() {
+  psql_q "update log_template set filename='$1' where id=2" >/dev/null
+  mkdir -p "$(dirname "logs/$2")"
+  printf '{"timestamp":"2026-11-19T00:00:01Z","event":"custom %s"}\n' "$2" > "logs/$2"
+  hit '' "$3"
+  rm -f "logs/$2"
+}
+
 {
   hit '' "$TI/logs/1"
   hit 'application/x-ndjson' "$TI/logs/1"
@@ -146,8 +156,8 @@ hit() {
   miss bash skipped "$TI"
   miss consume upstream_failed '/api/v2/dags/canary/dagRuns/logs_1/taskInstances/consume'
 
-  # Declined shapes keep the reference: a running task reads served logs, a missing file falls
-  # back to the worker and a custom template is rendered by Jinja. A rotated file is native.
+  # Declined shapes keep the reference: a running task reads served logs and a missing file falls
+  # back to the worker. A rotated file is native.
   psql_q "update task_instance set state='running' where dag_id='canary' and run_id='logs_1' and task_id='bash'" >/dev/null
   hit '' "$TI/logs/1"
   psql_q "update task_instance set state='success' where dag_id='canary' and run_id='logs_1' and task_id='bash'" >/dev/null
@@ -160,8 +170,15 @@ hit() {
   hit '' "$TI/logs/1"
   rm "$LOG.1"
 
-  psql_q "update log_template set filename='custom/{{ ti.dag_id }}.log' where id=2" >/dev/null
-  hit '' "$TI/logs/1"
+  # Custom templates: Jinja (filters, a string method, Python's None), str.format, a template that
+  # places log_position itself, and a format spec, which still proxies.
+  tmpl 'custom/{{ ti.dag_id|upper }}/{{ ti.run_id.replace("_", "-") }}/{% if ti.map_index >= 0 %}m{{ ti.map_index }}/{% endif %}{{ ts }}/{{ ti.pool }}-{{ ti.rendered_map_index }}-{{ try_number }}.log' \
+    'custom/CANARY/logs-1/2026-11-19T00:00:00+00:00/default_pool-None-1.log' "$TI/logs/1"
+  tmpl 'custom/{dag_id}/{run_id}/{logical_date}/{try_number}.log' \
+    'custom/canary/logs_1/2026-11-19T00:00:00+00:00/1.log' "$TI/logs/1"
+  tmpl 'custom/{{ ti.dag_id }}/{{ log_position }}/{{ try_number }}.log' \
+    'custom/fixed_task_loop/pass=1/1.log' "$LOOP/logs/1?region_id=$LOOP_REGION&region_index=1"
+  tmpl 'custom/{dag_id}/{try_number:03d}.log' 'custom/canary/001.log' "$TI/logs/1"
   psql_q "update log_template set filename='dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/{% if ti.map_index >= 0 %}map_index={{ ti.map_index }}/{% endif %}attempt={{ try_number|default(ti.try_number) }}.log' where id=2" >/dev/null
 } > /tmp/logs-out.txt
 cat /tmp/logs-out.txt

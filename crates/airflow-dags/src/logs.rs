@@ -7,8 +7,8 @@
 //!
 //! Only the shapes this hybrid can serve identically are native, and the route glue asks
 //! [`supported`] first: the task must have a local log file (rotated or split files are
-//! interleaved), be finished (a running or deferred task reads the worker's log server), use one
-//! of the two built-in filename templates, not carry a continuation token and not depend on remote
+//! interleaved), be finished (a running or deferred task reads the worker's log server), use a
+//! template [`crate::log_template`] renders, not carry a continuation token and not depend on remote
 //! logging or a custom logging config. A dynamic region adds its loop position to the path.
 //! Everything else proxies (ADR-073). The native UI calls [`read`] without that check, so `read` also answers for
 //! a missing or split log; only the worker's log server stays out of reach.
@@ -27,21 +27,14 @@ use crate::task_scope::MapIndex;
 
 const DEFAULT_SORT_MILLIS: i128 = 946_684_800_000;
 const SORT_KEY_OFFSET: i128 = 10_000_000;
-const TEMPLATE_2: &str = "dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/\
-{% if ti.map_index >= 0 %}map_index={{ ti.map_index }}/{% endif %}\
-attempt={{ try_number|default(ti.try_number) }}.log";
-const TEMPLATE_1: &str = "{{ ti.dag_id }}/{{ ti.task_id }}/{{ ts }}/{{ try_number }}.log";
-
-/// `log_template.filename` rows shipped by Airflow; any other template is declined.
-fn builtin_template(filename: &str) -> bool {
-    filename == TEMPLATE_1 || filename == TEMPLATE_2
-}
-
 #[derive(Debug)]
 struct RunInfo {
     log_template_id: Option<i32>,
     logical_date: Option<DateTime<Utc>>,
     run_after: Option<DateTime<Utc>>,
+    data_interval_start: Option<DateTime<Utc>>,
+    data_interval_end: Option<DateTime<Utc>>,
+    ti_id: String,
     state: Option<String>,
     hostname: Option<String>,
     region_id: Uuid,
@@ -63,6 +56,7 @@ async fn load(
     let row = sqlx::query(
         r#"
         select dr.log_template_id, dr.logical_date, dr.run_after,
+               dr.data_interval_start, dr.data_interval_end, ti.id::text as ti_id,
                ti.state, ti.hostname, ti.region_id::text as region_id, ti.region_index, ti.try_number,
                ti.updated_at,
                coalesce(ti.dag_version_id, dr.created_dag_version_id)::text as version
@@ -87,6 +81,9 @@ async fn load(
         log_template_id: row.try_get("log_template_id")?,
         logical_date: row.try_get("logical_date")?,
         run_after: row.try_get("run_after")?,
+        data_interval_start: row.try_get("data_interval_start")?,
+        data_interval_end: row.try_get("data_interval_end")?,
+        ti_id: row.try_get("ti_id")?,
         state: row.try_get("state")?,
         hostname: row.try_get("hostname")?,
         region_id: Uuid::parse_str(&row.try_get::<String, _>("region_id")?)
@@ -121,33 +118,8 @@ fn display_folder() -> String {
     std::env::var("RUST_LOG_DISPLAY_FOLDER").unwrap_or_else(|_| logs_folder())
 }
 
-fn render(
-    template: &str,
-    info: &RunInfo,
-    dag_id: &str,
-    run_id: &str,
-    task_id: &str,
-    try_number: i32,
-    map_index: i32,
-) -> String {
-    if template == TEMPLATE_1 {
-        let ts = info
-            .logical_date
-            .or(info.run_after)
-            .map(crate::dags_write::python_isoformat)
-            .unwrap_or_default();
-        return format!("{dag_id}/{task_id}/{ts}/{try_number}.log");
-    }
-    let map_index = if map_index >= 0 {
-        format!("map_index={map_index}/")
-    } else {
-        String::new()
-    };
-    format!("dag_id={dag_id}/run_id={run_id}/task_id={task_id}/{map_index}attempt={try_number}.log")
-}
-
-/// `render_task_log_filename` (`utils/log/task_log_address.py`): the pinned template, with the
-/// regional `log_position` inserted as the parent folder (no built-in template consumes it).
+/// `render_task_log_filename` (`utils/log/task_log_address.py`) for one try, with its regional
+/// address (ADR-073).
 async fn relative_path(
     pool: &PgPool,
     template: &str,
@@ -167,22 +139,37 @@ async fn relative_path(
         info.region_index,
     )
     .await?;
-    let filename = render(
-        template, info, dag_id, run_id, task_id, try_number, map_index,
-    );
-    Ok(with_position(&filename, &position))
-}
-
-/// `PurePosixPath(filename).parent / position / name`.
-fn with_position(filename: &str, position: &str) -> String {
-    if position.is_empty() {
-        return filename.to_string();
-    }
-    match filename.rsplit_once('/') {
-        Some((parent, name)) if !parent.is_empty() => format!("{parent}/{position}/{name}"),
-        Some((_, name)) => format!("/{position}/{name}"),
-        None => format!("{position}/{filename}"),
-    }
+    // `ti` is the stored row; only a Jinja template reads it.
+    let ti = if template.contains("{{") {
+        sqlx::query_scalar::<_, Value>(
+            "select row_to_json(ti) from task_instance ti where id = $1::uuid",
+        )
+        .bind(&info.ti_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| err.to_string())?
+    } else {
+        Value::Null
+    };
+    let iso = |when: Option<DateTime<Utc>>| {
+        when.map(crate::dags_write::python_isoformat)
+            .unwrap_or_default()
+    };
+    crate::log_template::render(
+        template,
+        &crate::log_template::Context {
+            ti: &ti,
+            dag_id,
+            task_id,
+            run_id,
+            try_number,
+            map_index,
+            logical_date: iso(info.logical_date.or(info.run_after)),
+            data_interval_start: iso(info.data_interval_start),
+            data_interval_end: iso(info.data_interval_end),
+            log_position: &position,
+        },
+    )
 }
 
 /// `_read_from_local` (`file_task_handler.py:852-889`), the matches by name, each with its resolved
@@ -370,7 +357,7 @@ pub async fn supported(
     let Ok(Some(filename)) = template(pool, info.log_template_id).await else {
         return false;
     };
-    if !builtin_template(&filename) {
+    if !crate::log_template::supported(&filename) {
         return false;
     }
     let Ok(relative) =
@@ -699,12 +686,6 @@ pub async fn read(
             500,
             json!({ "detail": "No log_template entry found" }).to_string(),
         ))?;
-    if !builtin_template(&filename) {
-        return Err((
-            500,
-            json!({ "detail": "unsupported log template" }).to_string(),
-        ));
-    }
     let relative = relative_path(pool, &filename, &info, dag_id, run_id, task_id, try_number)
         .await
         .map_err(|err| (500, json!({ "detail": err }).to_string()))?;
@@ -821,19 +802,6 @@ mod tests {
             .collect();
         assert_eq!(events, ["plain", "a", "b", "c"]);
         assert_eq!(parsed[0].timestamp, None);
-    }
-
-    #[test]
-    fn the_log_position_becomes_the_parent_folder() {
-        assert_eq!(with_position("a/b/attempt=1.log", ""), "a/b/attempt=1.log");
-        assert_eq!(
-            with_position("a/b/attempt=1.log", "pass=1/map=2"),
-            "a/b/pass=1/map=2/attempt=1.log"
-        );
-        assert_eq!(
-            with_position("attempt=1.log", "pass=0"),
-            "pass=0/attempt=1.log"
-        );
     }
 
     #[test]
