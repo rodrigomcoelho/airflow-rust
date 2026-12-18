@@ -1440,9 +1440,7 @@ async fn route_77(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    let query = req.uri().query().unwrap_or_default().to_string();
-    if !::airflow_dags::logs::external_supported() || ::airflow_dags::logs::has_scope_param(&query)
-    {
+    if !::airflow_dags::logs::external_supported() {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle(
