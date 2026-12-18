@@ -39,6 +39,12 @@ fn config_int(section: &str, key: &str) -> Option<u64> {
     airflow_config::get(section, key).and_then(|value| value.trim().parse().ok())
 }
 
+/// Both integer settings parse; an invalid one is proxied, and never means "no timeout".
+pub(crate) fn config_valid() -> bool {
+    config_int("api", "log_fetch_timeout_sec").is_some()
+        && config_int("webserver", "log_request_clock_grace").is_some()
+}
+
 /// `urljoin(f"http://{hostname}:{port}/log/", relative)` for the paths log templates render.
 /// shortcut: `..`, `?` and `#` in a rendered path are not resolved like urljoin; upgrade if a
 /// template produces them.
@@ -235,7 +241,7 @@ async fn fetch(
     url: &str,
     relative: &str,
 ) -> Result<(reqwest::StatusCode, Option<String>), String> {
-    let timeout = config_int("api", "log_fetch_timeout_sec");
+    let timeout = config_int("api", "log_fetch_timeout_sec").or(Some(5));
     let requoted = requote(url);
     let path = requoted
         .splitn(4, '/')

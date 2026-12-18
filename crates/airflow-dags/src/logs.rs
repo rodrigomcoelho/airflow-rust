@@ -279,6 +279,8 @@ fn config_supported() -> bool {
         && !config_set("logging", "interleave_timestamp_parser")
         && airflow_config::get("logging", "task_log_reader")
             .is_none_or(|value| value.trim() == "task")
+        // `conf.getint` raises for these, and 3.4.0 prints that error as the served-log source.
+        && crate::served_logs::config_valid()
 }
 
 /// The route's `TaskScopeDep`, in FastAPI's order: the dependency's own pydantic errors join the
@@ -737,7 +739,9 @@ pub async fn read(
         state,
         None | Some("scheduled" | "queued" | "restarting" | "awaiting_input")
     );
-    if live || (finished && read.sources.is_empty()) {
+    // A trigger's log lives on the triggerer's server (an ADR-073 follow-up); the UI path, which
+    // skips `supported`, keeps reading only the local file for it.
+    if info.triggerer_id.is_none() && (live || (finished && read.sources.is_empty())) {
         let served = crate::served_logs::read(info.hostname.as_deref(), &relative, || {
             read_local(&relative)
         })
