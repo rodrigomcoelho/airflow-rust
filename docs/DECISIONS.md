@@ -2115,6 +2115,21 @@ cliente em `<meta name="airflow-base-path">`. No app, `airflow-ui::base_path` en
 document, as server functions usam o path no URL do servidor e os links crus passam por `with_base`.
 Com `base_url` na raiz nada disso é instalado e a resposta não muda. Isso também vale para o
 "cai no React" da ADR-116. Continuam no fallback os grants por DAG e o `core.multi_team`.
+Update (2026-12-17, grants por DAG): o usuário com grants por DAG fica na UI Rust. Cada server
+function confere o grant do DAG e da sub-entidade como a 3.4.0 (403 antes de ler o banco) e filtra
+as linhas e os totais pelos DAGs legíveis (`harness/ui-parity/tests/access`). As rotas REST que
+ainda não filtram continuam indo ao Python. Fica no fallback só o `core.multi_team`. Onde a 3.4.0
+mostra um DAG que o usuário não lê, a UI nativa diverge de propósito (regra: nenhuma resposta nativa
+cita um DAG ilegível):
+- `admin/jobs`: pede só `Jobs`, como a 3.4.0, mas um usuário sem leitura de DAG vê apenas os jobs
+  sem DAG.
+- Lista de jobs: linhas e total omitem os jobs de DAGs ilegíveis; a 3.4.0 lista todos com o
+  `dag_id`.
+- State store de asset: a entrada fica, mas `last_updated_by` sai vazio quando o DAG que escreveu é
+  ilegível; a 3.4.0 o cita.
+- Materializar um asset por um DAG ilegível: 403 com texto genérico; o da 3.4.0 cita o DAG.
+- Filtro `dag_ids=` da lista de assets: um DAG ilegível conta como inexistente (0 linhas); na 3.4.0
+  o filtro confirma que o DAG existe.
 
 ## ADR-118: Cada PR de página porta os endpoints `/ui/*` que usa para `airflow-api-core`
 

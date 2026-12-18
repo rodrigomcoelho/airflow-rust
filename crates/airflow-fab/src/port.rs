@@ -278,6 +278,35 @@ pub async fn create_user(
 }
 
 /// The user behind a verified token's `sub`, for `/ui/auth/me`; inactive or missing is `None`.
+/// `get_user_from_token` after the signature (`base_auth_manager.py:157-174`): a revoked `jti`, or
+/// a user the auth manager cannot rebuild from the token (a FAB account that is gone or inactive,
+/// a Simple token without a role), makes the token invalid.
+///
+/// shortcut: two lookups per check and no 30 s user cache like FAB's (`[fab] cache_ttl`), and the
+/// front door layer and the route each check; add a cache if this shows in request latency.
+pub async fn accept(claims: &airflow_auth::Claims) -> Result<(), (u16, &'static str)> {
+    const INVALID: (u16, &str) = (403, "Invalid JWT token");
+    if let Some(jti) = claims.jti.as_deref()
+        && airflow_db::revoked(jti).await.unwrap_or(true)
+    {
+        return Err(INVALID);
+    }
+    if airflow_auth::simple::enabled() {
+        return airflow_auth::simple::User::from_claims(claims)
+            .map(|_| ())
+            .ok_or(INVALID);
+    }
+    let sub = claims.sub.as_deref().unwrap_or_default();
+    if sub.parse::<i32>().is_err() {
+        return Err(INVALID);
+    }
+    match username(sub).await {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(INVALID),
+        Err(_) => Err((500, "Internal Server Error")),
+    }
+}
+
 pub async fn username(user_id: &str) -> Result<Option<String>, String> {
     // A Simple username may be a number, which must not select the FAB account with that id.
     if airflow_auth::simple::enabled() {

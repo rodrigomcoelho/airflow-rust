@@ -31,22 +31,20 @@ pub const UNAUTHENTICATED_PATHS: &[&str] = &[
 /// `skip_path_prefixes=(f"{_STATIC_URL_PATH}/",)` (`core_api/app.py:307-309`).
 pub const SKIP_PREFIXES: &[&str] = &["/static/"];
 
-/// `_token=; Max-Age=0` at the deployment root and, below a base path, also at `/`, where an older
-/// deployment may have left a token (`refresh_token.py:115-145`).
+/// `set_cookie(max_age=0)` at the deployment root, which sets no `expires`, and below a base path
+/// `delete_cookie` at `/`, where an older deployment may have left a token (`refresh_token.py:115-145`).
 fn clear_token_cookies(base: &str) -> Vec<String> {
-    let mut paths = vec![format!("{base}/")];
+    let mut cookies = vec![format!(
+        "_token=\"\"; HttpOnly; Max-Age=0; Path={base}/; SameSite=lax"
+    )];
     if !base.is_empty() {
-        paths.push("/".to_string());
+        cookies.push(
+            "_token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Max-Age=0; Path=/; \
+             SameSite=lax"
+                .to_string(),
+        );
     }
-    paths
-        .iter()
-        .map(|path| {
-            format!(
-                "_token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Max-Age=0; \
-                 Path={path}; SameSite=lax"
-            )
-        })
-        .collect()
+    cookies
 }
 
 fn is_skipped(path: &str) -> bool {
@@ -64,18 +62,12 @@ pub async fn refresh_jwt(mut request: Request, next: Next) -> Response {
     let token = cookie_token(request.headers());
     let mut clear = false;
     if let Some(token) = token {
-        match airflow_auth::verify(&token) {
+        match crate::data::auth::verified(&token).await {
             Ok(claims) => {
-                let revoked = match claims.jti.as_deref() {
-                    Some(jti) => airflow_db::revoked(jti).await.unwrap_or(true),
-                    None => false,
-                };
-                if revoked {
-                    clear = true;
-                } else {
-                    request.extensions_mut().insert(CurrentUser(claims));
-                }
+                request.extensions_mut().insert(CurrentUser(claims));
             }
+            // A failed account lookup escapes the reference middleware as a 500: the cookie stays.
+            Err((500, _)) => {}
             // `HTTPException` from the token validator: `new_token = ""` (`refresh_token.py:83-88`).
             Err(_) => clear = true,
         }
@@ -111,9 +103,7 @@ mod tests {
     fn a_bad_token_is_cleared_at_the_base_path_and_at_the_root() {
         assert_eq!(
             clear_token_cookies(""),
-            [
-                "_token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Max-Age=0; Path=/; SameSite=lax"
-            ]
+            ["_token=\"\"; HttpOnly; Max-Age=0; Path=/; SameSite=lax"]
         );
         let prefixed = clear_token_cookies("/airflow");
         assert_eq!(prefixed.len(), 2);

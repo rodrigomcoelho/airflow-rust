@@ -100,15 +100,22 @@ pub fn app(original: Original) -> Router {
 
 fn build_app(original: Original, multi_team: bool, rust_ui: bool) -> Router {
     let app = router().with_state(original.clone());
-    if !multi_team {
+    let app = if !multi_team {
         if !::airflow_auth::simple::enabled() {
-            return app;
+            app
+        } else {
+            app.layer(middleware::from_fn_with_state(original, without_team_rows))
         }
-        return app.layer(middleware::from_fn_with_state(original, without_team_rows));
-    }
-    app.layer(middleware::from_fn_with_state(
-        (original, rust_ui),
-        without_native_data,
+    } else {
+        app.layer(middleware::from_fn_with_state(
+            (original, rust_ui),
+            without_native_data,
+        ))
+    };
+    // `JWTRefreshMiddleware` wraps the whole app: a bad `_token` cookie is cleared on every answer
+    // that does not set its own (an original answer or a Dioxus route already does).
+    app.layer(middleware::from_fn(
+        ::airflow_ui::data::middleware::refresh_jwt,
     ))
 }
 

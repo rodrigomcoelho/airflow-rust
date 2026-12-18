@@ -406,7 +406,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_valid_token_puts_the_principal_in_the_render_context() {
+    async fn a_signed_token_without_a_user_is_not_a_principal() {
+        // A signature is not enough: the auth manager must rebuild a user from the token. The
+        // test configuration's default is the Simple manager, and this token has no role.
         let token = valid_token();
         let response = axum::Router::new()
             .serve_api_application(ServeConfig::new(), PrincipalProbe)
@@ -423,12 +425,17 @@ mod tests {
             .await
             .expect("render");
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(set_cookies(&response).is_empty());
+        assert!(
+            set_cookies(&response)
+                .iter()
+                .any(|cookie| cookie.starts_with("_token=") && cookie.contains("Max-Age=0")),
+            "the cookie is cleared"
+        );
         let bytes = axum::body::to_bytes(response.into_body(), 2 << 20)
             .await
             .expect("body");
         let body = String::from_utf8_lossy(&bytes);
-        assert!(body.contains("principal=true"), "{body}");
+        assert!(body.contains("principal=false"), "{body}");
     }
 
     #[tokio::test]
