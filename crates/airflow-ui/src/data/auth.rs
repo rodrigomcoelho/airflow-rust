@@ -163,19 +163,28 @@ pub async fn require_dag_read() -> Result<airflow_fab::authorize::Permissions, S
 /// `requires_access_dag(method, access_entity, dag_id)` for every entity in `entities`.
 ///
 /// `None` and `~` name no Dag: a read then needs any Dag read (`security.py:213-215`) and the
-/// caller must narrow the rows with `readable_dags()`. Call it before any database read, so an
-/// unreadable Dag and a missing one give the same 403.
+/// caller must narrow the rows with `readable_dags()`. A team-restricted Simple caller's role
+/// check runs before the team check: a list with no readable Dag still passes (the handlers
+/// filter by `readable_dags()`), and a missing concrete Dag passes too so the handler answers
+/// 404 (or the reference's empty payload). Another team's existing Dag stays forbidden.
 pub async fn require_dag_access(
     method: &str,
     dag_id: Option<&str>,
     entities: &[airflow_fab::authorize::Entity],
 ) -> Result<airflow_fab::authorize::Permissions, ServerFnError> {
     let permissions = permissions().await?;
-    if dag_access(&permissions, method, dag_id, entities) {
-        Ok(permissions)
-    } else {
-        Err(server_error(403, "Forbidden"))
+    if dag_access(&permissions, method, dag_id, entities)
+        || airflow_fab::authorize::missing_dag_allowed(
+            &permissions,
+            method,
+            dag_id.filter(|dag_id| *dag_id != "~"),
+        )
+        .await
+        .unwrap_or(false)
+    {
+        return Ok(permissions);
     }
+    Err(server_error(403, "Forbidden"))
 }
 
 /// [`require_dag_access`] for a function about one Dag. The core reads take `~` as every Dag, so it
