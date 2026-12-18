@@ -87,15 +87,24 @@ jobs:
           retention-days: 14
 
   parity:
-    name: Route parity (${{ matrix.shard }}/4)
+    name: Route parity (${{ matrix.name }})
     # A manual run only refreshes the React baseline; dispatch "Build the image" for full parity.
     if: inputs.build-artifacts != ''
     # Four runners split the tests one by one (`--fully-parallel` only sets the shard granularity:
-    # each runner still uses the config's single worker).
+    # each runner still uses the config's single worker). A fifth serves both UIs below a path, like
+    # `[api] base_url = https://host/airflow/`, and compares a few routes there.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        include:
+          - { name: 1/4, id: "1", args: --fully-parallel --shard=1/4 }
+          - { name: 2/4, id: "2", args: --fully-parallel --shard=2/4 }
+          - { name: 3/4, id: "3", args: --fully-parallel --shard=3/4 }
+          - { name: 4/4, id: "4", args: --fully-parallel --shard=4/4 }
+          - name: under /airflow
+            id: base-path
+            base-path: /airflow
+            args: --grep=@base-path|RT-(01|02|05-overview|12-run|14|22|23-asset-events|24|26|32-security|34-pools-unknown)[^-].*light
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -150,13 +159,17 @@ jobs:
         if: steps.manifest.outputs.count != '0'
         env:
           UI_PARITY_IMAGE: rust-airflow:ci
-        run: bash harness/ui-parity/run.sh parity --fully-parallel --shard=${{ matrix.shard }}/4
+          UI_PARITY_BASE_PATH: ${{ matrix.base-path }}
+          ARGS: ${{ matrix.args }}
+        run: |
+          read -ra args <<< "$ARGS"
+          bash harness/ui-parity/run.sh parity "${args[@]}"
 
       - name: Upload the parity artifacts
         if: always() && steps.manifest.outputs.count != '0'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ui-parity-parity-${{ matrix.shard }}
+          name: ui-parity-parity-${{ matrix.id }}
           path: harness/ui-parity/artifacts
           if-no-files-found: ignore
           retention-days: 14
