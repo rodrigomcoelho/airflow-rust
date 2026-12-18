@@ -106,7 +106,8 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
         .collect::<Vec<_>>()
         .join("\0");
     // (container width, one measured width per tab, measured More width).
-    let dimensions = use_signal(|| (0.0_f64, Vec::<f64>::new(), 0.0_f64));
+    #[allow(unused_mut)]
+    let mut dimensions = use_signal(|| (0.0_f64, Vec::<f64>::new(), 0.0_f64));
     let mut menu_open = use_signal(|| false);
     let (container_width, widths, more_width) = dimensions();
     // Treat the pre-measurement width as desktop so first paint/SSR keeps the labels.
