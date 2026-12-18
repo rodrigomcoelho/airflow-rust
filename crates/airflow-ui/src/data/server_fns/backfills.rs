@@ -38,18 +38,17 @@ pub async fn backfills(query: Option<String>) -> Result<BackfillCollection, Serv
         if let Some(dag_id) = params
             .get_raw("dag_id")
             .filter(|dag_id| !dag_id.is_empty() && *dag_id != "~")
-        {
-            if !airflow_fab::authorize::authorize_dag(
+            && !airflow_fab::authorize::authorize_dag(
                 &permissions,
                 "GET",
                 Some(dag_id),
                 airflow_fab::authorize::Entity::Run,
-            ) && !airflow_fab::authorize::missing_dag_allowed(&permissions, "GET", Some(dag_id))
+            )
+            && !airflow_fab::authorize::missing_dag_allowed(&permissions, "GET", Some(dag_id))
                 .await
                 .unwrap_or(false)
-            {
-                return Err(auth::server_error(403, "Forbidden"));
-            }
+        {
+            return Err(auth::server_error(403, "Forbidden"));
         }
         let readable = permissions.readable_dags();
         airflow_api_core::ui::backfills::list(query, readable.as_ref())
