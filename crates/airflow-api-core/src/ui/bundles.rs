@@ -84,6 +84,24 @@ impl BundleListParams {
         Ok(parsed)
     }
 
+    /// `GET /dagBundles/{bundle_name}/files` declares only `limit` and `offset`; FastAPI ignores
+    /// every other query key (`order_by`, unknown filters), so the file listing does too.
+    pub fn parse_files(query: &str) -> Result<Self, ApiError> {
+        let params = QueryParams::parse(query);
+        Ok(Self {
+            limit: params
+                .get_raw("limit")
+                .map(|value| parse_non_negative("limit", value))
+                .transpose()?,
+            offset: params
+                .get_raw("offset")
+                .map(|value| parse_non_negative("offset", value))
+                .transpose()?
+                .unwrap_or(0),
+            order_by: Vec::new(),
+        })
+    }
+
     /// `limit` clamped by `[api] maximum_page_limit`, defaulting to `fallback_page_limit`.
     fn page_size(&self) -> i64 {
         let maximum = config_int("api", "maximum_page_limit", 100);
@@ -197,7 +215,7 @@ pub async fn files(
     can_read_import_errors: bool,
     all_import_errors: bool,
 ) -> Result<DagBundleFileCollection, ApiError> {
-    let params = BundleListParams::parse(query)?;
+    let params = BundleListParams::parse_files(query)?;
     let pool = pool().await?;
     // A bundle the caller cannot see answers 404 rather than an empty file list.
     if readable_bundle(pool, bundle_name, readable_dags, all_import_errors)
@@ -620,6 +638,31 @@ mod tests {
             BundleListParams::parse("dag_id=canary"),
             Err(ApiError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn file_queries_parse_only_limit_and_offset_and_ignore_undeclared_keys() {
+        let params =
+            BundleListParams::parse_files("limit=25&offset=50&order_by=not_a_column&dag_id=canary")
+                .unwrap();
+        assert_eq!(params.limit, Some(25));
+        assert_eq!(params.offset, 50);
+        assert!(params.order_by.is_empty());
+        let defaults = BundleListParams::parse_files("order_by=bogus").unwrap();
+        assert_eq!(defaults.limit, None);
+        assert_eq!(defaults.offset, 0);
+        assert!(matches!(
+            BundleListParams::parse_files("limit=-1"),
+            Err(ApiError::Invalid { .. })
+        ));
+        assert!(matches!(
+            BundleListParams::parse_files("offset=x"),
+            Err(ApiError::Invalid { .. })
+        ));
+        assert_eq!(
+            BundleListParams::parse_files("limit=0").unwrap().limit,
+            Some(0)
+        );
     }
 
     #[test]
