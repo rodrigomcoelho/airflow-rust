@@ -212,6 +212,14 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ),
     (
         "GET",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dependencies",
+    ),
+    (
+        "GET",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dependencies",
+    ),
+    (
+        "GET",
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped",
     ),
     (
@@ -263,6 +271,7 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/pools/{pool_name}"),
     ("GET", "/api/v2/variables"),
     ("GET", "/api/v2/variables/{*variable_key}"),
+    ("GET", "/ui/api/assets/dependencies"),
     ("GET", "/ui/api/backfills"),
     ("GET", "/ui/api/backfills/{backfill_id}"),
     ("GET", "/ui/api/backfills/{backfill_id}/dag_runs"),
@@ -305,9 +314,14 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/ui/api/grid/runs/{dag_id}"),
     ("GET", "/ui/api/grid/structure/{dag_id}"),
     ("GET", "/ui/api/grid/ti_summaries/{dag_id}"),
+    ("GET", "/ui/api/graph/structure/{dag_id}"),
     ("GET", "/ui/api/required_actions"),
     ("GET", "/ui/api/required_actions/{dag_id}/{run_id}"),
     ("GET", "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}"),
+    (
+        "GET",
+        "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/dependencies",
+    ),
     (
         "GET",
         "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/hitl",
@@ -2768,6 +2782,7 @@ mod tests {
             ("GET", "/ui/api/grid/runs/ui_parity_healthy"),
             ("GET", "/ui/api/grid/structure/ui_parity_healthy"),
             ("GET", "/ui/api/grid/ti_summaries/ui_parity_healthy"),
+            ("GET", "/ui/api/graph/structure/ui_parity_healthy"),
         ] {
             assert!(team_native_route(method, path), "{method} {path}");
         }
@@ -2777,7 +2792,47 @@ mod tests {
             ("GET", "/ui/api/detail/dag/ui_parity_healthy/asset_events"),
             ("GET", "/ui/api/pools"),
             ("GET", "/ui/api/shell"),
+        ] {
+            assert!(!team_native_route(method, path), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn team_graph_reads_are_allowlisted_only_as_get() {
+        for (method, path) in [
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/dependencies",
+            ),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0/dependencies",
+            ),
+            ("GET", "/ui/api/assets/dependencies"),
             ("GET", "/ui/api/graph/structure/ui_parity_healthy"),
+            (
+                "GET",
+                "/ui/api/task_instance/ui_parity_healthy/seed/extract/dependencies",
+            ),
+        ] {
+            assert!(team_native_route(method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            (
+                "POST",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/dependencies",
+            ),
+            (
+                "POST",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0/dependencies",
+            ),
+            ("POST", "/ui/api/assets/dependencies"),
+            ("POST", "/ui/api/graph/structure/ui_parity_healthy"),
+            (
+                "POST",
+                "/ui/api/task_instance/ui_parity_healthy/seed/extract/dependencies",
+            ),
+            ("GET", "/ui/api/assets/dependencies/extra"),
         ] {
             assert!(!team_native_route(method, path), "{method} {path}");
         }

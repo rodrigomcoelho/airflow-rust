@@ -73,6 +73,23 @@ fn dag_filter(dag_id: &str) -> Option<&str> {
     (dag_id != "~").then_some(dag_id)
 }
 
+/// `SortParam` order: primary key last unless already chosen, with the first term's direction.
+fn order_clause(params: &ListParams) -> String {
+    if params.order.is_empty() {
+        return "order by v.id asc".to_string();
+    }
+    let mut clauses: Vec<String> = params
+        .order
+        .iter()
+        .map(|(name, descending)| format!("v.{name} {}", if *descending { "desc" } else { "asc" }))
+        .collect();
+    if !params.order.iter().any(|(name, _)| name == "id") {
+        let descending = params.order[0].1;
+        clauses.push(format!("v.id {}", if descending { "desc" } else { "asc" }));
+    }
+    format!("order by {}", clauses.join(", "))
+}
+
 pub async fn versions(
     pool: &PgPool,
     dag_id: &str,
@@ -88,11 +105,7 @@ pub async fn versions_scoped(
     readable_dags: Option<&HashSet<String>>,
 ) -> Result<DagVersionCollection, sqlx::Error> {
     let filter = dag_filter(dag_id);
-    let scope: Option<Vec<String>> = if filter.is_none() {
-        readable_dags.map(|ids| ids.iter().cloned().collect())
-    } else {
-        None
-    };
+    let scope: Option<Vec<String>> = readable_dags.map(|ids| ids.iter().cloned().collect());
     let total_entries: i64 = sqlx::query_scalar(
         "select count(*) from dag_version v
           join dag d on d.dag_id = v.dag_id
@@ -104,19 +117,7 @@ pub async fn versions_scoped(
     .fetch_one(pool)
     .await?;
 
-    let order = if params.order.is_empty() {
-        // No ORDER BY in the original either; the table's own order is creation order.
-        String::new()
-    } else {
-        let clauses: Vec<String> = params
-            .order
-            .iter()
-            .map(|(name, descending)| {
-                format!("{name} {}", if *descending { "desc" } else { "asc" })
-            })
-            .collect();
-        format!("order by {}", clauses.join(", "))
-    };
+    let order = order_clause(params);
 
     let sql = format!(
         r#"
@@ -215,6 +216,22 @@ mod tests {
     fn order_allow_list_is_the_route_s_own() {
         assert!(parse_version_params("order_by=version_number").is_ok());
         assert!(parse_version_params("order_by=dag_id").is_err());
+    }
+
+    #[test]
+    fn order_appends_the_primary_key_with_the_first_direction() {
+        assert_eq!(
+            order_clause(&parse_version_params("").unwrap()),
+            "order by v.id asc"
+        );
+        assert_eq!(
+            order_clause(&parse_version_params("order_by=-version_number").unwrap()),
+            "order by v.version_number desc, v.id desc"
+        );
+        assert_eq!(
+            order_clause(&parse_version_params("order_by=version_number&order_by=id").unwrap()),
+            "order by v.version_number asc, v.id asc"
+        );
     }
 
     #[test]

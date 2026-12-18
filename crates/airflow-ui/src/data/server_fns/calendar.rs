@@ -45,7 +45,7 @@ pub async fn calendar(
     {
         use crate::data::auth;
 
-        auth::require_one_dag(
+        auth::require_dag_or_wildcard(
             "GET",
             &dag_id,
             &[auth::Entity::TaskInstance, auth::Entity::Run],

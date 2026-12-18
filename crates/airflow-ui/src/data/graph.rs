@@ -98,7 +98,7 @@ pub async fn structure_data(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require_one_dag(
+        auth::require_dag_or_wildcard(
             "GET",
             &dag_id,
             &[auth::Entity::None, auth::Entity::TaskInstance],

@@ -17,7 +17,8 @@
 //! - Alias-produced assets have no static `TaskOutletAssetReference`; the reference recovers their
 //!   producing task from `asset_alias_asset_event` in the data graph. That recovery pass is not
 //!   ported, so those assets keep their incoming event edge only.
-//! - The team line on a node is never emitted (`core.multi_team` routes to React).
+//! - The team line on a node follows `core.multi_team`'s Dag-bundle association (`service/ui/
+//!   dependencies.py` sets it from `DagModel.get_dag_id_to_team_name_mapping`).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -107,6 +108,34 @@ pub async fn dependencies(
 
 fn is_readable(readable_dags: Option<&HashSet<String>>, dag_id: &str) -> bool {
     readable_dags.is_none_or(|ids| ids.contains(dag_id))
+}
+
+/// `DagModel.get_dag_id_to_team_name_mapping`: one team per Dag through its bundle.
+async fn dag_teams(
+    pool: &PgPool,
+    dag_ids: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>, ApiError> {
+    if dag_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let ids: Vec<String> = dag_ids.iter().cloned().collect();
+    let rows = sqlx::query(
+        "select d.dag_id, bt.team_name from dag d \
+         join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+         where d.dag_id = any($1)",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await
+    .map_err(internal)?;
+    let mut teams = BTreeMap::new();
+    for row in &rows {
+        teams.insert(
+            row.try_get("dag_id").map_err(internal)?,
+            row.try_get("team_name").map_err(internal)?,
+        );
+    }
+    Ok(teams)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -279,6 +308,21 @@ async fn scheduling_graph(
         })
         .collect();
     let mut graph = build_scheduling_graph(&resolved, &asset_expressions, &index);
+    let dag_ids: BTreeSet<String> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.node_type == NodeType::Dag)
+        .map(|node| node.label.clone())
+        .collect();
+    let teams = dag_teams(pool, &dag_ids).await?;
+    for node in &mut graph.nodes {
+        if node.node_type == NodeType::Dag {
+            node.team = teams
+                .get(&node.label)
+                .filter(|team| !team.is_empty())
+                .cloned();
+        }
+    }
 
     if let Some(node_id) = node_id {
         graph = single_component(node_id, &graph)?;
@@ -1177,6 +1221,23 @@ async fn data_graph(
 
     let mut graph = graph(edges, nodes);
     hide_unreadable_assets(&mut graph.nodes, &mut BTreeSet::new(), &all_ids);
+    let dag_ids: BTreeSet<String> = graph
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let rest = node.id.strip_prefix("task:")?;
+            rest.split_once(SEPARATOR)
+                .map(|(dag_id, _)| dag_id.to_string())
+        })
+        .collect();
+    let teams = dag_teams(pool, &dag_ids).await?;
+    for node in &mut graph.nodes {
+        if let Some(rest) = node.id.strip_prefix("task:")
+            && let Some((dag_id, _)) = rest.split_once(SEPARATOR)
+        {
+            node.team = teams.get(dag_id).filter(|team| !team.is_empty()).cloned();
+        }
+    }
     Ok(graph)
 }
 

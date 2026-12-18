@@ -2328,6 +2328,21 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(status, err.body());
             }
         };
+        if dag_id != "~" {
+            match airflow_dags::dag_exists::serialized_dag_exists(dag_id).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return json(
+                        StatusCode::NOT_FOUND,
+                        serde_json::json!({
+                            "detail": format!("The Dag with ID: `{dag_id}` was not found")
+                        })
+                        .to_string(),
+                    );
+                }
+                Err(err) => return api_error(err),
+            }
+        }
         let readable = match caller_readable_dags(crate::auth::caller(&req)).await {
             Ok(readable) => readable,
             Err(response) => return response,
