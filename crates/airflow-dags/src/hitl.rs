@@ -10,8 +10,8 @@
 //! `|` means OR and `~` means match-all; a prefix pattern is a case-sensitive range scan; repeated
 //! `state`/`responded_by_*` values are `ANY_EQUAL`. Explicit `region_id`/`region_index` coordinates
 //! address one row. Region resolution is the known gap: without them a `map_index` addresses a row
-//! by `region_index` (sentinel-only for `-1`) instead of resolving a dynamic region. `teams` is
-//! not implemented (multi-team is off, ADR-031).
+//! by `region_index` (sentinel-only for `-1`) instead of resolving a dynamic region. `teams`
+//! filters through the Dag's bundle association and `team_name` follows `core.multi_team`.
 
 use std::collections::HashSet;
 
@@ -414,6 +414,7 @@ pub fn parse_params(query: &str) -> Result<ListParams, ParamError> {
     let mut states: Vec<String> = Vec::new();
     let mut responded_ids: Vec<String> = Vec::new();
     let mut responded_names: Vec<String> = Vec::new();
+    let mut teams: Vec<String> = Vec::new();
     // `state`'s transform raises inside its dependency, before pydantic reports query errors.
     for (key, value) in &pairs {
         if key == "state" {
@@ -429,6 +430,9 @@ pub fn parse_params(query: &str) -> Result<ListParams, ParamError> {
         }
         if key == "responded_by_user_name" {
             responded_names.push(value.clone());
+        }
+        if key == "teams" {
+            teams.push(value.clone());
         }
     }
     let last = |name: &str| query::last(&pairs, name);
@@ -630,6 +634,16 @@ pub fn parse_params(query: &str) -> Result<ListParams, ParamError> {
             &mut params.filters,
             "ti.region_index = ?".to_string(),
             vec![Bind::Int(index)],
+        );
+    }
+    if !teams.is_empty() {
+        push(
+            &mut params.filters,
+            "ti.dag_id in (select d.dag_id from dag d \
+             join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+             where bt.team_name = any(?))"
+                .to_string(),
+            vec![Bind::Texts(teams)],
         );
     }
 
@@ -975,10 +989,19 @@ pub async fn hitl_details(
     run_id: &str,
     params: &ListParams,
 ) -> Result<Collection<TaskInstance>, String> {
+    hitl_details_scoped(dag_id, run_id, params, None).await
+}
+
+pub async fn hitl_details_scoped(
+    dag_id: &str,
+    run_id: &str,
+    params: &ListParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<Collection<TaskInstance>, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    details(pool, dag_id, run_id, params, None)
+    details(pool, dag_id, run_id, params, readable_dags)
         .await
         .map_err(|err| err.to_string())
 }
@@ -1200,5 +1223,16 @@ mod tests {
         let (sql, binds) = render(params.filters);
         assert_eq!(sql, " where true and (ti.task_id = $1)");
         assert!(matches!(&binds[0], Bind::Text(value) if value == "consume"));
+    }
+
+    #[test]
+    fn teams_filter_uses_the_bundle_association() {
+        let params = parse_params("teams=team_a&teams=team_b").expect("valid");
+        let (sql, binds) = render(params.filters);
+        assert!(sql.contains("dag_bundle_team"));
+        assert!(matches!(
+            binds.as_slice(),
+            [Bind::Texts(teams)] if teams == &["team_a".to_string(), "team_b".to_string()]
+        ));
     }
 }

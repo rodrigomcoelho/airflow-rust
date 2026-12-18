@@ -10,6 +10,8 @@ use axum::response::{IntoResponse, Response};
 
 use airflow_auth::{Claims, simple};
 
+const MAX_TOKENS_REVOKED_PER_LOGOUT: usize = 5;
+
 fn rejected(status: u16, detail: &str) -> Response {
     (
         StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED),
@@ -36,12 +38,19 @@ pub fn token(req: &Request) -> Option<String> {
     {
         return Some(token.to_string());
     }
-    let cookies = req.headers().get(header::COOKIE)?.to_str().ok()?;
-    cookies
-        .split(';')
-        .filter_map(|cookie| cookie.trim().split_once('='))
-        .find_map(|(name, value)| (name == "_token").then(|| value.to_string()))
+    token_cookies(req)
+        .into_iter()
+        .next()
         .filter(|token| !token.is_empty())
+}
+
+fn token_cookies(req: &Request) -> Vec<String> {
+    airflow_auth::token_cookies(
+        req.headers()
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok()),
+    )
 }
 
 /// Every distinct credential on the request, bearer first (`collect_request_tokens`): logout ends
@@ -53,20 +62,14 @@ pub fn tokens(req: &Request) -> Vec<String> {
         .and_then(|value| value.to_str().ok())
         .and_then(airflow_auth::bearer)
         .map(str::to_string);
-    let cookie = req
-        .headers()
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|cookies| {
-            cookies
-                .split(';')
-                .filter_map(|cookie| cookie.trim().split_once('='))
-                .find_map(|(name, value)| (name == "_token").then(|| value.to_string()))
-        });
-    let mut tokens = Vec::with_capacity(2);
-    for token in [bearer, cookie].into_iter().flatten() {
-        if !tokens.contains(&token) {
-            tokens.push(token);
+    let mut tokens = Vec::new();
+    for token in bearer.into_iter().chain(token_cookies(req)) {
+        if token.is_empty() || tokens.contains(&token) {
+            continue;
+        }
+        tokens.push(token);
+        if tokens.len() == MAX_TOKENS_REVOKED_PER_LOGOUT {
+            break;
         }
     }
     tokens
@@ -253,6 +256,39 @@ mod tests {
             .body(Body::empty())
             .expect("request");
         assert_eq!(token(&request).as_deref(), Some("xyz"));
+
+        // A browser sends the most specific cookie path first, across one or several Cookie
+        // headers; the first `_token` wins, and an empty first one does not fall back.
+        let request = Request::builder()
+            .header(header::COOKIE, "_token=first; _token=second")
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(token(&request).as_deref(), Some("first"));
+
+        let request = Request::builder()
+            .header(header::COOKIE, "a=1")
+            .header(header::COOKIE, "_token=from-second")
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(token(&request).as_deref(), Some("from-second"));
+
+        let request = Request::builder()
+            .header(header::COOKIE, "  _token = \"abc\" ; b=2")
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(token(&request).as_deref(), Some("abc"));
+
+        let request = Request::builder()
+            .header(header::COOKIE, "_token=; _token=second")
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(token(&request), None);
+
+        let request = Request::builder()
+            .header(header::COOKIE, "_token; _token=second")
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(token(&request).as_deref(), Some("second"));
     }
 
     #[test]
@@ -270,6 +306,23 @@ mod tests {
             .body(Body::empty())
             .expect("request");
         assert_eq!(tokens(&request), ["abc"]);
+
+        // Every `_token` in every Cookie header is revoked, bearer first and deduplicated,
+        // capped at five credentials per logout.
+        let request = Request::builder()
+            .header(header::AUTHORIZATION, "Bearer b")
+            .header(header::COOKIE, "_token=a; _token=b; _token=c")
+            .header(header::COOKIE, "_token=d; _token=e; _token=f; _token=g")
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(tokens(&request), ["b", "a", "c", "d", "e"]);
+
+        let request = Request::builder()
+            .header(header::COOKIE, "_token=1; _token=2; _token=3")
+            .header(header::COOKIE, "_token=4; _token=5; _token=6")
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(tokens(&request), ["1", "2", "3", "4", "5"]);
     }
 
     #[tokio::test]

@@ -386,11 +386,18 @@ pub async fn task_instance_hitl(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require_one_dag("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
-        let body =
-            airflow_api_core::ui::detail::task_instance_hitl(&dag_id, &run_id, &task_id, &query)
-                .await
-                .map_err(server_fns::api_error)?;
+        let permissions =
+            auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
+        let readable = permissions.readable_dags();
+        let body = airflow_api_core::ui::detail::task_instance_hitl(
+            &dag_id,
+            &run_id,
+            &task_id,
+            &query,
+            readable.as_ref(),
+        )
+        .await
+        .map_err(server_fns::api_error)?;
 
         #[derive(Deserialize)]
         struct Collection {
@@ -758,11 +765,18 @@ pub async fn task_instance_xcom_entries(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Xcom]).await?;
-        let body =
-            airflow_api_core::ui::task_instance::xcom_entries(&dag_id, &run_id, &task_id, &query)
-                .await
-                .map_err(server_fns::api_error)?;
+        let permissions =
+            auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::Xcom]).await?;
+        let readable = permissions.readable_dags();
+        let body = airflow_api_core::ui::task_instance::xcom_entries(
+            &dag_id,
+            &run_id,
+            &task_id,
+            &query,
+            readable.as_ref(),
+        )
+        .await
+        .map_err(server_fns::api_error)?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
     }
     #[cfg(not(feature = "server"))]
@@ -784,7 +798,7 @@ pub async fn task_instance_xcom_entry(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require_one_dag("GET", &dag_id, &[auth::Entity::Xcom]).await?;
+        auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::Xcom]).await?;
         let body = airflow_api_core::ui::task_instance::xcom_entry(
             &dag_id, &run_id, &task_id, &key, map_index,
         )
@@ -1044,7 +1058,7 @@ pub async fn task_instance_hitl_try(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require_one_dag("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
+        auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
         let body = airflow_api_core::ui::task_instance::task_instance_hitl_try(
             &dag_id, &run_id, &task_id, map_index, try_number, &query,
         )

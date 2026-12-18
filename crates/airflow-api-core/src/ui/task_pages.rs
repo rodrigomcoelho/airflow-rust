@@ -82,16 +82,25 @@ pub async fn mapped_instances(
 /// The task page asks with `task_id` (exact) or `task_id_prefix_pattern` (a group), the pair
 /// `useRequiredActionTabs.ts` builds from the route. The answer has the same collection shape as
 /// the global list, so the caller only reads `total_entries` and the row states.
-pub async fn task_hitl(dag_id: &str, query: &str) -> Result<String, ApiError> {
-    task_hitl_scoped(dag_id, "~", query).await
+pub async fn task_hitl(
+    dag_id: &str,
+    query: &str,
+    readable_dags: Option<&std::collections::HashSet<String>>,
+) -> Result<String, ApiError> {
+    task_hitl_scoped(dag_id, "~", query, readable_dags).await
 }
 
 /// `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/hitlDetails` for a detail table scoped to a run.
-pub async fn task_hitl_scoped(dag_id: &str, run_id: &str, query: &str) -> Result<String, ApiError> {
+pub async fn task_hitl_scoped(
+    dag_id: &str,
+    run_id: &str,
+    query: &str,
+    readable_dags: Option<&std::collections::HashSet<String>>,
+) -> Result<String, ApiError> {
     let params = airflow_dags::hitl::parse_params(query)
         .map_err(|error| ApiError::BadRequest(error.body()))?;
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
-    airflow_dags::hitl::details(pool, dag_id, run_id, &params, None)
+    airflow_dags::hitl::details(pool, dag_id, run_id, &params, readable_dags)
         .await
         .map(|collection| collection.to_json())
         .map_err(|error| ApiError::Internal(error.to_string()))

@@ -6,13 +6,18 @@
 //! `task_display_name` lives in the serialized Dag (`data->'dag'->'tasks'[*]->'__var'`); it falls
 //! back to `task_id`, which is what the serialized form stores when the names are equal.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::dag_list::{ListError, ListParams, parse_params_query, validation_error};
+use crate::dag_list::{
+    Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, clause as new_clause,
+    parse_params_query, render, validation_error,
+};
 use crate::query::{bool_parsing, bool_value, last as query_last, pairs as query_pairs};
 use crate::stringify;
 use crate::task_scope::SENTINEL;
@@ -20,7 +25,13 @@ use crate::task_scope::SENTINEL;
 const ORDER_FIELDS: [&str; 0] = [];
 
 /// The query keys the native list applies; anything else defers to the reference.
-pub(crate) const APPLIED_KEYS: &[&str] = &["limit", "offset", "map_index", "exclude_internal_keys"];
+pub(crate) const APPLIED_KEYS: &[&str] = &[
+    "limit",
+    "offset",
+    "map_index",
+    "exclude_internal_keys",
+    "teams",
+];
 
 /// `LOOP_XCOM_PREFIX` (`models/dynamic_region.py:56`).
 const LOOP_XCOM_PREFIX: &str = "_airflow_loop_";
@@ -78,7 +89,7 @@ pub fn parse_xcom_params(query: &str) -> Result<XcomListParams, ListError> {
     let parsed = parse_params_query(
         query,
         &ORDER_FIELDS,
-        &["map_index", "exclude_internal_keys"],
+        &["map_index", "exclude_internal_keys", "teams"],
     )?;
     let mut errors = parsed.validation;
     let pairs = query_pairs(query);
@@ -118,24 +129,32 @@ fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
 }
 
 /// `~` is the match-all alias: omit that scope from the query.
-fn xcom_scope<'a>(
-    dag_id: &'a str,
-    run_id: &'a str,
-    task_id: &'a str,
-) -> (Vec<String>, Vec<&'a str>) {
+fn xcom_scope(dag_id: &str, run_id: &str, task_id: &str) -> Vec<Clause> {
     let mut clauses = Vec::new();
-    let mut binds = Vec::new();
     for (column, value) in [
         ("t.dag_id", (dag_id != "~").then_some(dag_id)),
         ("t.run_id", (run_id != "~").then_some(run_id)),
         ("t.task_id", (task_id != "~").then_some(task_id)),
     ] {
         if let Some(value) = value {
-            binds.push(value);
-            clauses.push(format!("{column} = ${}", binds.len()));
+            clauses.push(new_clause(
+                format!("{column} = ?"),
+                vec![Bind::Text(value.to_string())],
+            ));
         }
     }
-    (clauses, binds)
+    clauses
+}
+
+fn team_clause(teams: Vec<String>) -> Option<Clause> {
+    (!teams.is_empty()).then(|| {
+        new_clause(
+            "t.dag_id in (select d.dag_id from dag d \
+             join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+             where bt.team_name = any(?))",
+            vec![Bind::Texts(teams)],
+        )
+    })
 }
 
 pub async fn entries(
@@ -144,37 +163,52 @@ pub async fn entries(
     run_id: &str,
     task_id: &str,
     params: &XcomListParams,
+    readable_dags: Option<&HashSet<String>>,
 ) -> Result<XcomCollection, sqlx::Error> {
-    let (mut clauses, scope_binds) = xcom_scope(dag_id, run_id, task_id);
-    if params.map_index.is_some() {
-        clauses.push(format!("{PUBLIC_MAP_INDEX} = ${}", scope_binds.len() + 1));
-    }
-    if params.exclude_internal_keys {
-        clauses.push(format!(
-            "left(x.key, {}) <> '{LOOP_XCOM_PREFIX}'",
-            LOOP_XCOM_PREFIX.len()
+    let mut clauses = xcom_scope(dag_id, run_id, task_id);
+    if let Some(map_index) = params.map_index {
+        clauses.push(new_clause(
+            format!("{PUBLIC_MAP_INDEX} = ?"),
+            vec![Bind::Int(map_index)],
         ));
     }
-    let where_clause = if clauses.is_empty() {
-        String::new()
-    } else {
-        format!("where {}", clauses.join(" and "))
-    };
+    if params.exclude_internal_keys {
+        clauses.push(new_clause(
+            format!(
+                "left(x.key, {}) <> '{LOOP_XCOM_PREFIX}'",
+                LOOP_XCOM_PREFIX.len()
+            ),
+            Vec::new(),
+        ));
+    }
+    let teams: Vec<String> = params
+        .list
+        .filters
+        .iter()
+        .filter(|(key, _)| key == "teams")
+        .map(|(_, value)| value.clone())
+        .collect();
+    if let Some(clause) = team_clause(teams) {
+        clauses.push(clause);
+    }
+    if let Some(ids) = readable_dags {
+        clauses.push(new_clause(
+            "t.dag_id = any(?)",
+            vec![Bind::Texts(ids.iter().cloned().collect())],
+        ));
+    }
+    let (where_clause, binds) = render(clauses);
     let count_sql = format!(
         "select count(*) from xcom_v2 x join task_instance t on t.id = x.task_instance_id {where_clause}"
     );
-    let mut count = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql));
-    for value in &scope_binds {
-        count = count.bind(*value);
-    }
-    if let Some(value) = params.map_index {
-        count = count.bind(value);
-    }
+    let count = bind_all_scalar(
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql)),
+        &binds,
+    );
     let total_entries: i64 = count.fetch_one(pool).await?;
 
-    let bind_count = scope_binds.len() + usize::from(params.map_index.is_some());
-    let limit_at = bind_count + 1;
-    let offset_at = bind_count + 2;
+    let limit_at = binds.len() + 1;
+    let offset_at = binds.len() + 2;
     let sql = format!(
         r#"
         select x.key, x.timestamp, dr.logical_date, {PUBLIC_MAP_INDEX} as map_index, t.task_id,
@@ -187,28 +221,21 @@ pub async fn entries(
                       and task->'__var'->>'task_id' = t.task_id),
                    t.task_id
                ) as task_display_name,
-               dr.run_after
+               dr.run_after, bt.team_name as team_name
         from xcom_v2 x
         join task_instance t on t.id = x.task_instance_id
         join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id
         join dag d on d.dag_id = t.dag_id
+        left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
         {where_clause}
         order by t.dag_id, t.task_id, t.run_id, t.region_id, t.region_index, x.key, x.id
         limit ${limit_at} offset ${offset_at}
         "#
     );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-    for value in &scope_binds {
-        query = query.bind(*value);
-    }
-    if let Some(value) = params.map_index {
-        query = query.bind(value);
-    }
-    let rows = query
+    let query = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
         .bind(params.list.limit)
-        .bind(params.list.offset)
-        .fetch_all(pool)
-        .await?;
+        .bind(params.list.offset);
+    let rows = query.fetch_all(pool).await?;
 
     let mut xcom_entries = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -225,7 +252,11 @@ pub async fn entries(
             dag_display_name: row.try_get("dag_display_name")?,
             task_display_name: row.try_get("task_display_name")?,
             run_after: isoformat_z(row.try_get("run_after")?),
-            team_name: None,
+            team_name: if airflow_config::multi_team() {
+                row.try_get("team_name")?
+            } else {
+                None
+            },
         });
     }
 
@@ -289,11 +320,12 @@ async fn query_detail(
                       and task->'__var'->>'task_id' = t.task_id),
                    t.task_id
                ) as task_display_name,
-               dr.run_after
+               dr.run_after, bt.team_name as team_name
         from xcom_v2 x
         join task_instance t on t.id = x.task_instance_id
         join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id
         join dag d on d.dag_id = t.dag_id
+        left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
         where t.dag_id = $1 and t.run_id = $2 and t.task_id = $3
           and x.key = $4
           and t.working_set
@@ -343,7 +375,11 @@ async fn query_detail(
                 .try_get("task_display_name")
                 .map_err(|err| err.to_string())?,
             run_after: isoformat_z(row.try_get("run_after").map_err(|err| err.to_string())?),
-            team_name: None,
+            team_name: if airflow_config::multi_team() {
+                row.try_get("team_name").map_err(|err| err.to_string())?
+            } else {
+                None
+            },
         },
         value,
     }))
@@ -427,10 +463,20 @@ pub async fn xcom_entries(
     task_id: &str,
     params: &XcomListParams,
 ) -> Result<XcomCollection, String> {
+    xcom_entries_scoped(dag_id, run_id, task_id, params, None).await
+}
+
+pub async fn xcom_entries_scoped(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    params: &XcomListParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<XcomCollection, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    entries(pool, dag_id, run_id, task_id, params)
+    entries(pool, dag_id, run_id, task_id, params, readable_dags)
         .await
         .map_err(|err| err.to_string())
 }
@@ -441,15 +487,20 @@ mod tests {
 
     #[test]
     fn wildcard_scope_drops_the_dag_run_and_task_filters() {
-        let (clauses, binds) = xcom_scope("~", "~", "~");
+        let clauses = xcom_scope("~", "~", "~");
         assert!(clauses.is_empty());
-        assert!(binds.is_empty());
 
-        let (clauses, binds) = xcom_scope("canary", "~", "consume");
-        assert!(clauses.iter().any(|clause| clause == "t.dag_id = $1"));
-        assert!(!clauses.iter().any(|clause| clause.starts_with("t.run_id")));
-        assert!(clauses.iter().any(|clause| clause == "t.task_id = $2"));
-        assert_eq!(binds, vec!["canary", "consume"]);
+        let clauses = xcom_scope("canary", "~", "consume");
+        assert!(clauses.iter().any(|clause| clause.sql == "t.dag_id = ?"));
+        assert!(
+            !clauses
+                .iter()
+                .any(|clause| clause.sql.starts_with("t.run_id"))
+        );
+        assert!(clauses.iter().any(|clause| clause.sql == "t.task_id = ?"));
+        assert_eq!(clauses.len(), 2);
+        assert!(matches!(&clauses[0].binds[0], Bind::Text(v) if v == "canary"));
+        assert!(matches!(&clauses[1].binds[0], Bind::Text(v) if v == "consume"));
     }
 
     #[test]
@@ -482,6 +533,25 @@ mod tests {
     #[test]
     fn unknown_order_is_rejected() {
         assert!(parse_xcom_params("order_by=key").is_err());
+    }
+
+    #[test]
+    fn teams_filter_uses_the_bundle_association() {
+        let params = parse_xcom_params("teams=team_a&teams=team_b").expect("valid");
+        assert_eq!(
+            params.list.filters,
+            [
+                ("teams".to_string(), "team_a".to_string()),
+                ("teams".to_string(), "team_b".to_string()),
+            ]
+        );
+        let clause = team_clause(vec!["team_a".to_string(), "team_b".to_string()]).unwrap();
+        assert!(clause.sql.contains("dag_bundle_team"));
+        assert!(matches!(
+            clause.binds.as_slice(),
+            [Bind::Texts(teams)] if teams == &["team_a".to_string(), "team_b".to_string()]
+        ));
+        assert!(team_clause(Vec::new()).is_none());
     }
 
     #[test]

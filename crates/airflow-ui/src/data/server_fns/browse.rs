@@ -20,7 +20,7 @@ pub async fn event_logs(query: Option<String>) -> Result<EventLogCollection, Ser
         use crate::data::auth;
 
         let query = query.unwrap_or_default();
-        // `requires_access_event_log` also reads the Dag from the query string.
+        // `requires_access_event_log` also authorizes the Dag named by the query string.
         let params = airflow_ui_api::query::QueryParams::parse(&query);
         let permissions = auth::require_dag_access(
             "GET",
