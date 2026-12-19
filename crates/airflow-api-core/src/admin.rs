@@ -5,6 +5,7 @@
 //! in-process entry point so both callers cannot drift. The bodies are byte-identical to the REST
 //! responses because they return the same domain types.
 
+use airflow_auth::Claims;
 use airflow_conn::{
     ConnectionCollection, ConnectionListParams, ConnectionResponse, PoolCollection, PoolResponse,
     VariableCollection, VariableResponse,
@@ -409,35 +410,152 @@ pub async fn hook_meta() -> Result<String, ApiError> {
         .map_err(ApiError::Internal)
 }
 
-/// The child's error for a failed test connection (`HTTPException` in the reference).
+/// The child's error for a failed test connection (`HTTPException`/`RequestValidationError` in the
+/// reference). `body` carries the complete FastAPI validation response when the child rejected
+/// the body shape.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionTestError {
     pub status: u16,
     pub message: String,
+    pub body: Option<serde_json::Value>,
 }
 
-/// `POST /api/v2/connections/test` (`routes/public/connections.py:337-435`).
+/// The per-connection half of `is_authorized_connection(method="GET", details=ConnectionDetails)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionTestAccess {
+    pub can_read: bool,
+    /// Teams of a non-admin SimpleAuthManager caller; `None` is admin/FAB/unrestricted.
+    pub team_scope: Option<Vec<String>>,
+}
+
+impl ConnectionTestAccess {
+    /// Whether the caller may test/read a stored connection owned by `team_name`.
+    pub fn allows_team(&self, team_name: Option<&str>) -> bool {
+        if !self.can_read {
+            return false;
+        }
+        match (self.team_scope.as_deref(), team_name) {
+            (Some(teams), Some(team)) if !team.is_empty() => teams.iter().any(|item| item == team),
+            _ => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionTestPermissions {
+    /// `requires_access_connection(method="POST")`: FAB's `can_create`, or Simple's OP role.
+    pub route_allowed: bool,
+    pub access: ConnectionTestAccess,
+}
+
+/// Authorization facts for both the REST route and the `/ui/api/connections/test` server function.
+pub async fn connection_test_permissions(
+    claims: &Claims,
+) -> Result<ConnectionTestPermissions, ApiError> {
+    let permissions = airflow_fab::authorize::Permissions::for_claims(claims)
+        .await
+        .map_err(ApiError::Internal)?;
+    let simple = airflow_auth::simple::enabled();
+    let route_allowed = if simple {
+        // SimpleAuthManager's Connections read and write role is OP; team-restricted writes are
+        // stripped from `Permissions`, so the read grant is the route's role check.
+        permissions.has("can_read", "Connections")
+    } else {
+        permissions.has("can_create", "Connections")
+    };
+    let team_scope = if simple && airflow_config::multi_team() {
+        match airflow_auth::simple::User::from_claims(claims) {
+            Some(user) if !user.is_admin() => Some(user.teams),
+            Some(_) => None,
+            None => Some(Vec::new()),
+        }
+    } else {
+        None
+    };
+    Ok(ConnectionTestPermissions {
+        route_allowed,
+        access: ConnectionTestAccess {
+            can_read: permissions.has("can_read", "Connections"),
+            team_scope,
+        },
+    })
+}
+
+#[derive(Debug)]
+enum ChildConnectionTest {
+    Response(ConnectionTestResponse),
+    Stored {
+        connection_id: String,
+        team_name: Option<String>,
+    },
+}
+
+fn connection_test_internal() -> ConnectionTestError {
+    ConnectionTestError {
+        status: 500,
+        message: "Internal Server Error".to_string(),
+        body: None,
+    }
+}
+
+fn connection_test_not_found(connection_id: &str) -> ConnectionTestError {
+    ConnectionTestError {
+        status: 404,
+        message: format!("The Connection with connection_id: `{connection_id}` was not found"),
+        body: None,
+    }
+}
+
+/// `POST /api/v2/connections/test` (`routes/public/connections.py:324-390`).
 ///
-/// shortcut: provider hooks are Python-defined; the test runs in `scripts/metadata_child.py`
-/// with the same stored-secret merge, like the providers list. Upgrade when hooks have a native
+/// shortcut: provider hooks are Python-defined; validation, secret lookup and the test run in
+/// `scripts/metadata_child.py` against the upstream datamodel. Upgrade when hooks have a native
 /// registry in the shared crates.
 pub async fn test_connection(
     body: serde_json::Value,
+    access: &ConnectionTestAccess,
 ) -> Result<ConnectionTestResponse, ConnectionTestError> {
-    let raw = airflow_dags::metadata::connection_test(body)
+    let raw = airflow_dags::metadata::connection_test(body.clone(), false)
         .await
         .map_err(|error| ConnectionTestError {
             status: 500,
             message: error,
+            body: None,
         })?;
-    parse_connection_test(&raw)
+    match parse_connection_test(&raw)? {
+        ChildConnectionTest::Response(response) => Ok(response),
+        ChildConnectionTest::Stored {
+            connection_id,
+            team_name,
+        } => {
+            let stored_team = airflow_conn::connection_team(&connection_id)
+                .await
+                .map_err(|_| connection_test_internal())?;
+            let effective_team = stored_team.filter(|team| !team.is_empty()).or(team_name);
+            if !access.allows_team(effective_team.as_deref()) {
+                return Err(connection_test_not_found(&connection_id));
+            }
+            let raw = airflow_dags::metadata::connection_test(body, true)
+                .await
+                .map_err(|error| ConnectionTestError {
+                    status: 500,
+                    message: error,
+                    body: None,
+                })?;
+            match parse_connection_test(&raw)? {
+                ChildConnectionTest::Response(response) => Ok(response),
+                ChildConnectionTest::Stored { .. } => Err(connection_test_internal()),
+            }
+        }
+    }
 }
 
-fn parse_connection_test(raw: &str) -> Result<ConnectionTestResponse, ConnectionTestError> {
+fn parse_connection_test(raw: &str) -> Result<ChildConnectionTest, ConnectionTestError> {
     let value: serde_json::Value =
         serde_json::from_str(raw).map_err(|error| ConnectionTestError {
             status: 500,
             message: format!("connection test child returned invalid JSON: {error}"),
+            body: None,
         })?;
     if let Some(error) = value.get("error") {
         return Err(ConnectionTestError {
@@ -451,12 +569,37 @@ fn parse_connection_test(raw: &str) -> Result<ConnectionTestResponse, Connection
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("connection test failed")
                 .to_string(),
+            body: error.get("body").cloned(),
         });
     }
-    serde_json::from_value(value).map_err(|error| ConnectionTestError {
-        status: 500,
-        message: format!("connection test child returned an unexpected body: {error}"),
-    })
+    if let Some(stored) = value.get("stored") {
+        let connection_id = stored
+            .get("connection_id")
+            .and_then(serde_json::Value::as_str);
+        let team_name = match stored.get("team_name") {
+            None | Some(serde_json::Value::Null) => Some(None),
+            Some(serde_json::Value::String(name)) => Some(Some(name.clone())),
+            Some(_) => None,
+        };
+        return match (connection_id, team_name) {
+            (Some(connection_id), Some(team_name)) => Ok(ChildConnectionTest::Stored {
+                connection_id: connection_id.to_string(),
+                team_name,
+            }),
+            _ => Err(ConnectionTestError {
+                status: 500,
+                message: "connection test child returned an unexpected body".to_string(),
+                body: None,
+            }),
+        };
+    }
+    serde_json::from_value(value)
+        .map(ChildConnectionTest::Response)
+        .map_err(|error| ConnectionTestError {
+            status: 500,
+            message: format!("connection test child returned an unexpected body: {error}"),
+            body: None,
+        })
 }
 
 #[cfg(test)]
@@ -542,12 +685,39 @@ mod tests {
 
     #[test]
     fn connection_test_bodies_map_to_the_response_or_the_child_error() {
-        let success = parse_connection_test(r#"{"status":true,"message":"ok"}"#).unwrap();
+        let ChildConnectionTest::Response(success) =
+            parse_connection_test(r#"{"status":true,"message":"ok"}"#).unwrap()
+        else {
+            panic!("expected response");
+        };
         assert!(success.status);
         assert_eq!(success.message, "ok");
 
-        let failed = parse_connection_test(r#"{"status":false,"message":"no route"}"#).unwrap();
+        let ChildConnectionTest::Response(failed) =
+            parse_connection_test(r#"{"status":false,"message":"no route"}"#).unwrap()
+        else {
+            panic!("expected response");
+        };
         assert!(!failed.status);
+
+        let ChildConnectionTest::Stored {
+            connection_id,
+            team_name,
+        } = parse_connection_test(
+            r#"{"stored":{"connection_id":"stored_conn","team_name":"team_a"}}"#,
+        )
+        .unwrap()
+        else {
+            panic!("expected stored classification");
+        };
+        assert_eq!(connection_id, "stored_conn");
+        assert_eq!(team_name.as_deref(), Some("team_a"));
+        let ChildConnectionTest::Stored { team_name, .. } =
+            parse_connection_test(r#"{"stored":{"connection_id":"c","team_name":null}}"#).unwrap()
+        else {
+            panic!("expected stored classification");
+        };
+        assert_eq!(team_name, None);
 
         let error = parse_connection_test(
             r#"{"error":{"status":403,"message":"Testing connections is disabled"}}"#,
@@ -555,8 +725,42 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.status, 403);
         assert_eq!(error.message, "Testing connections is disabled");
+        assert_eq!(error.body, None);
+
+        let validation = parse_connection_test(
+            r#"{"error":{"status":422,"message":"bad","body":{"detail":[{"type":"missing"}]}}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(validation.status, 422);
+        assert_eq!(
+            validation.body,
+            Some(serde_json::json!({"detail":[{"type":"missing"}]}))
+        );
 
         assert_eq!(parse_connection_test("not json").unwrap_err().status, 500);
         assert_eq!(parse_connection_test("{}").unwrap_err().status, 500);
+    }
+
+    #[test]
+    fn connection_test_access_checks_readability_and_team_scope() {
+        let admin = ConnectionTestAccess {
+            can_read: true,
+            team_scope: None,
+        };
+        assert!(admin.allows_team(Some("team_b")));
+        let team_a_op = ConnectionTestAccess {
+            can_read: true,
+            team_scope: Some(vec!["team_a".to_string()]),
+        };
+        assert!(team_a_op.allows_team(Some("team_a")));
+        assert!(team_a_op.allows_team(None));
+        assert!(team_a_op.allows_team(Some("")));
+        assert!(!team_a_op.allows_team(Some("team_b")));
+        let no_read = ConnectionTestAccess {
+            can_read: false,
+            team_scope: None,
+        };
+        assert!(!no_read.allows_team(Some("team_a")));
+        assert!(!no_read.allows_team(None));
     }
 }

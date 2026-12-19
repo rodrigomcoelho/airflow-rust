@@ -647,7 +647,8 @@ pub async fn update_variable(
 }
 
 /// `patch_variable` with `update_mask`: `value` `None` keeps the stored (possibly encrypted) value,
-/// `description` `Some(None)` clears the column.
+/// `description` `Some(None)` clears the column. A masked `value` restores the stored secret
+/// (`services/public/variables.py:67-88`).
 pub async fn update_variable_masked(
     key: &str,
     value: Option<&str>,
@@ -657,7 +658,11 @@ pub async fn update_variable_masked(
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
     let stored = match value {
-        Some(value) => Some(stored_value(value)?),
+        Some(value) => {
+            let old = stored_variable_plain(key, pool).await?;
+            let merged = restore_redacted_variable_value(key, value, old.as_deref());
+            Some(stored_value(&merged)?)
+        }
         None => None,
     };
     sqlx::query(
@@ -677,6 +682,78 @@ pub async fn update_variable_masked(
     .await
     .map_err(database_error)?;
     variable(key).await
+}
+
+/// The stored variable value decrypted like `Variable.val`; `None` when the row is missing or the
+/// ciphertext cannot be decrypted with the configured keys.
+async fn stored_variable_plain(key: &str, pool: &PgPool) -> Result<Option<String>, String> {
+    let row = sqlx::query("select val, is_encrypted from variable where key = $1")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stored: Option<String> = row.try_get("val").map_err(database_error)?;
+    let encrypted: bool = row.try_get("is_encrypted").map_err(database_error)?;
+    Ok(match (stored, encrypted) {
+        (Some(value), true) => decrypt_to_string(&value),
+        (value, false) => value,
+        (None, true) => None,
+    })
+}
+
+/// `update_orm_from_pydantic` (`services/public/variables.py:67-88`): a `***` left by the redacted
+/// response restores the stored secret at any depth; a changed JSON value is re-dumped with
+/// `indent=2`, while an unchanged one keeps the caller's exact layout.
+fn restore_redacted_variable_value(key: &str, new_value: &str, old_value: Option<&str>) -> String {
+    let Some(old_value) = old_value else {
+        return new_value.to_string();
+    };
+    let (Ok(new_obj), Ok(old_obj)) = (
+        serde_json::from_str::<Value>(new_value),
+        serde_json::from_str::<Value>(old_value),
+    ) else {
+        if should_hide_value_for_key(key) && new_value == MASK {
+            return old_value.to_string();
+        }
+        return new_value.to_string();
+    };
+    let merged = merge_masked(&new_obj, &old_obj, should_hide_value_for_key(key));
+    if merged == new_obj {
+        new_value.to_string()
+    } else {
+        py_json_pretty(&merged)
+    }
+}
+
+/// `Connection.get_team_name` (`models/connection.py:633-635`): the stored row's team, metadata
+/// only (no secrets backend).
+pub async fn connection_team(name: &str) -> Result<Option<String>, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let team: Option<String> =
+        sqlx::query_scalar("select team_name from connection where conn_id = $1")
+            .bind(name)
+            .fetch_optional(pool)
+            .await
+            .map_err(database_error)?
+            .flatten();
+    Ok(team)
+}
+
+/// Whether a multi-team request names an existing team (`security.py:_collect_teams_to_check`).
+pub async fn team_exists(name: &str) -> Result<bool, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query_scalar("select exists(select 1 from team where name = $1)")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .map_err(database_error)
 }
 
 /// `delete_variable` (`routes/public/variables.py:61-78`); `false` means the key was not there.
@@ -1600,11 +1677,34 @@ const SENSITIVE_FIELDS: [&str; 22] = [
     "webhook_url",
 ];
 
-/// `SecretsMasker.should_hide_value_for_key` (`secrets_masker.py:588-602`): a substring match on the
-/// separator-normalised lowercase name and on its camelCase-split form.
-fn should_hide_value_for_key(name: &str) -> bool {
+/// Field names sensitive only as a whole name or with an `extra__<type>__` prefix
+/// (`shared/secrets_masker/.../secrets_masker.py:79-100`).
+const SENSITIVE_FIELD_NAMES: [&str; 9] = [
+    "app_key",
+    "certificate",
+    "credential",
+    "keytab",
+    "kube_config",
+    "oauth",
+    "routing_key",
+    "thumbprint",
+    "write_key",
+];
+
+/// `SecretsMasker.should_hide_value_for_key` (`secrets_masker.py:608-623`): whole field names on
+/// the separator-normalised and camelCase-split forms, then the substring match on the default
+/// sensitive fields.
+pub fn should_hide_value_for_key(name: &str) -> bool {
     let normalized = normalize_name(name, false);
     let split = normalize_name(name, true);
+    let whole_name = |form: &str| {
+        form.rsplit("__")
+            .next()
+            .is_some_and(|last| SENSITIVE_FIELD_NAMES.contains(&last))
+    };
+    if whole_name(&normalized) || whole_name(&split) {
+        return true;
+    }
     SENSITIVE_FIELDS
         .iter()
         .any(|field| normalized.contains(field) || split.contains(field))
@@ -1639,6 +1739,11 @@ fn normalize_name(name: &str, split_camel: bool) -> String {
         }
     }
     out
+}
+
+/// `SecretsMasker.redact` over a JSON value for the shared audit-log masker.
+pub fn redact_value(value: &Value, name: &str) -> Value {
+    redact(value, Some(name))
 }
 
 /// `SecretsMasker._redact` (`secrets_masker.py:362-427`) over a JSON value.
@@ -1707,6 +1812,48 @@ fn py_json_dumps(value: &Value) -> String {
                 .collect();
             format!("{{{}}}", parts.join(", "))
         }
+    }
+}
+
+/// Python `json.dumps(value, indent=2)`: insertion order, `": "` after keys and `ensure_ascii=True`
+/// (`services/public/variables.py:84`).
+fn py_json_pretty(value: &Value) -> String {
+    let mut out = String::new();
+    write_py_json_pretty(&mut out, value, 0);
+    out
+}
+
+fn write_py_json_pretty(out: &mut String, value: &Value, depth: usize) {
+    match value {
+        Value::Array(items) if !items.is_empty() => {
+            out.push_str("[\n");
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(",\n");
+                }
+                out.push_str(&"  ".repeat(depth + 1));
+                write_py_json_pretty(out, item, depth + 1);
+            }
+            out.push('\n');
+            out.push_str(&"  ".repeat(depth));
+            out.push(']');
+        }
+        Value::Object(map) if !map.is_empty() => {
+            out.push_str("{\n");
+            for (index, (key, item)) in map.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(",\n");
+                }
+                out.push_str(&"  ".repeat(depth + 1));
+                out.push_str(&py_json_string(key));
+                out.push_str(": ");
+                write_py_json_pretty(out, item, depth + 1);
+            }
+            out.push('\n');
+            out.push_str(&"  ".repeat(depth));
+            out.push('}');
+        }
+        scalar => out.push_str(&py_json_dumps(scalar)),
     }
 }
 
@@ -1859,12 +2006,134 @@ mod tests {
             "privateKey",
             "APIKey",
             "proxy_url",
+            // Whole-name fields added in 3.4.1, with camelCase and extra__ prefixes.
+            "app_key",
+            "APP_KEY",
+            "certificate",
+            "credential",
+            "keytab",
+            "kube_config",
+            "KUBE_CONFIG",
+            "oauth",
+            "routing_key",
+            "thumbprint",
+            "write_key",
+            "extra__kubernetes__kube_config",
+            "kubeConfig",
+            "routingKey",
+            "extra__aws__appKey",
         ] {
             assert!(should_hide_value_for_key(name), "{name} should be hidden");
         }
-        for name in ["host", "username", "monkey", "schema"] {
+        for name in [
+            "host",
+            "username",
+            "monkey",
+            "schema",
+            "kube_config_path",
+            "kubeConfigPath",
+            "extra__kubernetes__kube_config_path",
+            "credential_config_file",
+            "certificate_path",
+            "service_principal_oauth",
+        ] {
             assert!(!should_hide_value_for_key(name), "{name} should be visible");
         }
+    }
+
+    #[test]
+    fn whole_name_fields_mask_and_merge_in_connection_extra() {
+        let extra = r#"{"kube_config":"secret","kube_config_path":"/k","routingKey":"rk","credential":"c","host":"h"}"#;
+        assert_eq!(
+            connection_extra(Some(extra), false),
+            Ok(Some(
+                r#"{"kube_config": "***", "kube_config_path": "/k", "routingKey": "***", "credential": "***", "host": "h"}"#
+                    .to_string()
+            ))
+        );
+        assert_eq!(
+            merge_masked_extra(
+                r#"{"kube_config":"***","kube_config_path":"/new","host":"new"}"#,
+                Some(extra)
+            )
+            .unwrap(),
+            r#"{"kube_config":"secret","kube_config_path":"/new","host":"new"}"#
+        );
+    }
+
+    #[test]
+    fn redacted_variable_patch_restores_secrets_and_keeps_edits() {
+        let stored = r#"{"config":{"password":"secret","next":{"api_key":"k","next_again":{"token":"t"}}},"host":"old"}"#;
+        let redacted = variable_value("conf", stored, false).unwrap();
+        assert!(redacted.contains("***"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&restore_redacted_variable_value(
+                "conf",
+                &redacted,
+                Some(stored)
+            ))
+            .unwrap(),
+            json(stored)
+        );
+
+        let edited = r#"{"config":{"password":"new","next":{"api_key":"***","next_again":{"token":"***"},"added":"x"}},"host":"old"}"#;
+        let expected = r#"{"config":{"password":"new","next":{"api_key":"k","next_again":{"token":"t"},"added":"x"}},"host":"old"}"#;
+        let restored = restore_redacted_variable_value("conf", edited, Some(stored));
+        assert_eq!(
+            serde_json::from_str::<Value>(&restored).unwrap(),
+            json(expected)
+        );
+        assert!(restored.contains("\n  \"config\": {\n"));
+
+        // Sensitive variable keys restore a top-level mask at any depth.
+        assert_eq!(
+            restore_redacted_variable_value("db_password", "***", Some("hunter2")),
+            "hunter2"
+        );
+        assert_eq!(
+            restore_redacted_variable_value("plain", "***", Some("old")),
+            "***"
+        );
+        assert_eq!(
+            restore_redacted_variable_value("plain", "new", Some("old")),
+            "new"
+        );
+        let deep_old =
+            r#"{"a":{"b":{"c":{"d":{"e":{"f":{"token":"some_token"}}}}}},"schedule":"0 7 * * *"}"#;
+        let deep_redacted = variable_value("deep", deep_old, false).unwrap();
+        assert!(deep_redacted.contains("***"));
+        let deep_edited = deep_redacted.replace("0 7 * * *", "0 6 * * *");
+        let deep_restored = restore_redacted_variable_value("deep", &deep_edited, Some(deep_old));
+        let mut deep_expected = json(deep_old);
+        deep_expected["schedule"] = serde_json::json!("0 6 * * *");
+        assert_eq!(
+            serde_json::from_str::<Value>(&deep_restored).unwrap(),
+            deep_expected
+        );
+
+        // A deleted key stays deleted; a new key comes from the new value.
+        assert_eq!(
+            serde_json::from_str::<Value>(&restore_redacted_variable_value(
+                "conf",
+                r#"{"host":"new"}"#,
+                Some(r#"{"host":"old","password":"s"}"#)
+            ))
+            .unwrap(),
+            json(r#"{"host":"new"}"#)
+        );
+        assert_eq!(
+            restore_redacted_variable_value("conf", r#"{"a":1}"#, None),
+            r#"{"a":1}"#
+        );
+    }
+
+    #[test]
+    fn python_pretty_json_matches_json_dumps_indent_two() {
+        let value = json(r#"{"a":1,"b":[1,"é",{"c":null}],"d":{}}"#);
+        assert_eq!(
+            py_json_pretty(&value),
+            "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    \"\\u00e9\",\n    {\n      \"c\": null\n    }\n  ],\n  \"d\": {}\n}"
+        );
     }
 
     #[test]

@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use airflow_ui_api::dto::admin::{
-    ConnectionCollection, ConnectionResponse, ConnectionTestResponse,
+    ConnectionCollection, ConnectionResponse, ConnectionTestBody, ConnectionTestResponse,
 };
 use airflow_ui_kit::forms::ConnectionHookMetaData;
 
@@ -195,29 +195,26 @@ pub async fn bulk_delete_connections(
     })
 }
 
-/// `POST /api/v2/connections/test` (`routes/public/connections.py:337-435`).
+/// `POST /api/v2/connections/test` (`routes/public/connections.py:324-390`).
+///
+/// The body is either `{connection_id}` (plus an optional `team_name`) to test the stored
+/// connection, or a complete connection to test as sent; the metadata child validates the
+/// upstream `ConnectionTestBody` and runs the provider hook.
 #[post("/ui/api/connections/test")]
 pub async fn test_connection(
-    body: ConnectionBody,
+    body: ConnectionTestBody,
 ) -> Result<ConnectionTestResponse, ServerFnError> {
     auth::require_same_origin()?;
-    auth::require("can_create", "Connections").await?;
-    auth::require("can_read", "Connections").await?;
-    reject_team(&body.team_name)?;
-    validate_connection_id(&body.connection_id)?;
-    let extra = normalized_extra(body.extra.clone())?;
-    let request = serde_json::json!({
-        "connection_id": body.connection_id,
-        "conn_type": body.conn_type,
-        "description": body.description,
-        "host": body.host,
-        "login": body.login,
-        "password": body.password,
-        "schema": body.schema,
-        "port": body.port,
-        "extra": extra,
-    });
-    airflow_api_core::admin::test_connection(request)
+    let claims = auth::claims().await?;
+    let permissions = airflow_api_core::admin::connection_test_permissions(&claims)
+        .await
+        .map_err(api_error)?;
+    if !permissions.route_allowed {
+        return Err(server_error(403, "Forbidden"));
+    }
+    let request =
+        serde_json::to_value(&body).map_err(|_| server_error(500, "Internal Server Error"))?;
+    airflow_api_core::admin::test_connection(request, &permissions.access)
         .await
         .map_err(|error| server_error(error.status, error.message))
 }
@@ -448,7 +445,7 @@ mod tests {
 
         let parts = cross_site_request("POST");
         let error = FullstackContext::new(parts)
-            .scope(test_connection(body()))
+            .scope(test_connection(ConnectionTestBody::stored("c")))
             .await
             .expect_err("cross-site test");
         assert_forbidden(error);
