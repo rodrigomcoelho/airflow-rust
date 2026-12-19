@@ -716,3 +716,23 @@ pub async fn asset_events(
         asset_events,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_and_match_all_name_filters_are_kept() {
+        let params = parse("name_pattern=&name_prefix_pattern=~")
+            .ok()
+            .expect("valid params");
+        assert_eq!(params.name_pattern.as_deref(), Some(""));
+        assert_eq!(params.name_prefix_pattern.as_deref(), Some("~"));
+        assert!(asset_events_supported(
+            "name_pattern=&name_prefix_pattern=~"
+        ));
+
+        let params = parse("name_prefix_pattern=").ok().expect("valid params");
+        assert_eq!(params.name_prefix_pattern.as_deref(), Some(""));
+    }
+}

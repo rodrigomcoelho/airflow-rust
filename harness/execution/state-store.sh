@@ -25,12 +25,16 @@ mint() {
   printf '%s.%s.%s' "$header" "$payload" "$sig"
 }
 request() {
-  local base="$1" token="$2" method="$3" path="$4" body="${5:-}"
+  local base="$1" token="$2" method="$3" path="$4" body="${5:-}" version="${6:-}"
+  local -a headers=(-H "Authorization: Bearer $token")
+  if [ -n "$version" ]; then
+    headers+=(-H "Airflow-API-Version: $version")
+  fi
   if [ -n "$body" ]; then
-    curl -sS -X "$method" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    curl -sS -X "$method" "${headers[@]}" -H 'Content-Type: application/json' \
       -d "$body" -w '\n<<%{http_code}>>\n' "$base$path"
   else
-    curl -sS -X "$method" -H "Authorization: Bearer $token" -w '\n<<%{http_code}>>\n' "$base$path"
+    curl -sS -X "$method" "${headers[@]}" -w '\n<<%{http_code}>>\n' "$base$path"
   fi
 }
 
@@ -89,6 +93,54 @@ check "$(request "$NATIVE" "$TOKEN" DELETE "/execution/store/ti/$TI/progress" | 
 check "$(request "$BASE" "$TOKEN" GET "/execution/store/ti/$TI/progress" | code)" "404" "reference sees the delete"
 check "$(request "$BASE" "$TOKEN" DELETE "/execution/store/ti/$TI" | code)" "204" "reference clear"
 check "$(request "$NATIVE" "$TOKEN" GET "/execution/store/ti/$TI/other" | code)" "404" "native sees the clear"
+check "$(request "$BASE" "$TOKEN" PUT "/execution/store/ti/$TI/versioned" '{"value":1}' 2026-06-30 | code)" "204" "reference old-version PUT"
+check "$(request "$NATIVE" "$TOKEN" PUT "/execution/store/ti/$TI/versioned" '{"value":1}' 2026-06-30 | code)" "204" "native old-version PUT"
+check "$(request "$BASE" "$TOKEN" PUT "/execution/store/ti/$TI/versioned" '{"value":1}' 2026-10-30 | code)" "204" "reference 2026-10-30 PUT"
+check "$(request "$NATIVE" "$TOKEN" PUT "/execution/store/ti/$TI/versioned" '{"value":1}' 2026-10-30 | code)" "204" "native 2026-10-30 PUT"
+
+# A DagRun that disappears during a task write: `/run` returns the reference's 404 and rolls
+# back the trigger's deletion and the TI update.
+psql_q "update task_instance
+           set state='queued', hostname='', unixname='', pid=null, start_date=null,
+               end_date=null, next_method=null, next_kwargs=null, working_set=true
+         where id='$TI'::uuid" >/dev/null
+psql_q "alter table task_instance drop constraint task_instance_dag_run_fkey" >/dev/null
+psql_q "create or replace function harness_delete_dag_run() returns trigger language plpgsql as \$\$
+        begin
+          if NEW.id = '$TI'::uuid then
+            delete from dag_run where dag_id = NEW.dag_id and run_id = NEW.run_id;
+          end if;
+          return NEW;
+        end \$\$" >/dev/null
+psql_q "create trigger harness_delete_dag_run before update on task_instance
+        for each row execute function harness_delete_dag_run()" >/dev/null
+RUN_BODY='{"state":"running","hostname":"h","unixname":"u","pid":123,"start_date":"2026-11-19T00:00:00Z"}'
+RUN_MISSING='{"detail":{"reason":"not_found","message":"DagRun with dag_id=canary and run_id=state_1 not found"}}
+<<404>>'
+check "$(request "$BASE" "$TOKEN" PATCH "/execution/task-instances/$TI/run" "$RUN_BODY")" "$RUN_MISSING" "reference /run missing DagRun"
+check "$(psql_q "select state from task_instance where id='$TI'::uuid")" "queued" "reference /run rolled back"
+check "$(request "$NATIVE" "$TOKEN" PATCH "/execution/task-instances/$TI/run" "$RUN_BODY")" "$RUN_MISSING" "native /run missing DagRun"
+check "$(psql_q "select state from task_instance where id='$TI'::uuid")" "queued" "native /run rolled back"
+check "$(psql_q "select count(*) from dag_run where run_id='state_1'")" "1" "dag run restored after /run"
+psql_q "drop trigger harness_delete_dag_run on task_instance" >/dev/null
+psql_q "drop function harness_delete_dag_run()" >/dev/null
+
+# With the FK out of the way, an orphan attempt still has the reference scope behavior: the
+# eager DagRun join makes every verb answer the task-instance 404 before touching the store.
+psql_q "delete from dag_run where dag_id='canary' and run_id='state_1'" >/dev/null
+ORPHAN_MISSING='{"detail":{"reason":"not_found","message":"Task instance '"$TI"' not found"}}
+<<404>>'
+check "$(request "$BASE" "$TOKEN" PUT "/execution/store/ti/$TI/after_run" '{"value":1}')" "$ORPHAN_MISSING" "reference orphan PUT"
+check "$(request "$NATIVE" "$TOKEN" PUT "/execution/store/ti/$TI/after_run" '{"value":1}')" "$ORPHAN_MISSING" "native orphan PUT"
+check "$(request "$BASE" "$TOKEN" GET "/execution/store/ti/$TI/after_run")" "$ORPHAN_MISSING" "reference orphan GET"
+check "$(request "$NATIVE" "$TOKEN" GET "/execution/store/ti/$TI/after_run")" "$ORPHAN_MISSING" "native orphan GET"
+check "$(request "$BASE" "$TOKEN" DELETE "/execution/store/ti/$TI/after_run" | code)" "404" "reference orphan DELETE key"
+check "$(request "$NATIVE" "$TOKEN" DELETE "/execution/store/ti/$TI/after_run" | code)" "404" "native orphan DELETE key"
+check "$(request "$BASE" "$TOKEN" DELETE "/execution/store/ti/$TI" | code)" "404" "reference orphan clear"
+check "$(request "$NATIVE" "$TOKEN" DELETE "/execution/store/ti/$TI" | code)" "404" "native orphan clear"
+psql_q "delete from task_instance where dag_id='canary' and run_id='state_1'" >/dev/null
+psql_q "alter table task_instance add constraint task_instance_dag_run_fkey
+        foreign key (dag_id, run_id) references dag_run(dag_id, run_id) on delete cascade" >/dev/null
 
 pkill -f airflow-execution 2>/dev/null || true
 $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true

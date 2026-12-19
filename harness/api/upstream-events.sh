@@ -82,6 +82,9 @@ hit() {
   hit "/api/v2/assets/events?source_dag_id=canary&name_pattern=$NAME"
   hit "/api/v2/assets/events?source_dag_id=canary&name_prefix_pattern=shared_"
   hit '/api/v2/assets/events?source_dag_id=canary&name_pattern=~'
+  hit '/api/v2/assets/events?source_dag_id=canary&name_prefix_pattern=~'
+  hit '/api/v2/assets/events?source_dag_id=canary&name_pattern='
+  hit '/api/v2/assets/events?source_dag_id=canary&name_prefix_pattern='
   hit '/api/v2/assets/events?source_dag_id=canary&source_task_id=bash'
   hit '/api/v2/assets/events?source_dag_id=canary&source_task_id=produce'
   hit '/api/v2/assets/events?source_dag_id=canary&source_map_index=-1'

@@ -1816,6 +1816,7 @@ async fn get_task_state(
 async fn put_task_state(
     State(app): State<std::sync::Arc<App>>,
     Path((id, key)): Path<(String, String)>,
+    Extension(api_version): Extension<ApiVersion>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1833,7 +1834,7 @@ async fn put_task_state(
                 .into_response();
         }
     };
-    match set_state(app.pool, &id, &key, &body).await {
+    match set_state(app.pool, &id, &key, &body, api_version.0).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => execution_error(err),
     }

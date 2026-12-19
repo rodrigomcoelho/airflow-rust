@@ -25,6 +25,7 @@ cleanup() { kill_own target/debug/run-original-stack; }
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
+psql_q "update dag set is_paused=false where dag_id='canary'" >/dev/null
 REST="$(cat .dev-token)"
 curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
   -d '{"dag_run_id":"ss_1","logical_date":"2026-11-19T00:00:00Z"}' \
@@ -106,5 +107,15 @@ call() {
   call PUT "$CONSUME/new" '{"value":1}'
   call DELETE "$CONSUME"
   psql_q "update task_instance set working_set=true where dag_id='canary' and run_id='ss_1' and task_id='consume'" >/dev/null
+
+  # A DagRun absent at the store write while the attempt and key still exist: PUT and PATCH
+  # answer the reference's missing-DagRun 404 instead of a store key error. The FKs are dropped
+  # so the orphan attempt and existing key survive the run deletion.
+  call PUT "$STORE/orphan" '{"value":"before","expires_at":null}'
+  psql_q "alter table task_instance drop constraint task_instance_dag_run_fkey" >/dev/null
+  psql_q "alter table task_state_store drop constraint task_state_store_dag_run_fkey" >/dev/null
+  psql_q "delete from dag_run where dag_id='canary' and run_id='ss_1'" >/dev/null
+  call PUT "$STORE/orphan2" '{"value":2}'
+  call PATCH "$STORE/orphan" '{"value":3}'
 } > /tmp/task-state-store-out.txt
 cat /tmp/task-state-store-out.txt
