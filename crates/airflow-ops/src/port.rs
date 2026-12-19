@@ -1,13 +1,15 @@
 //! `GET /api/v2/importErrors` and `GET /api/v2/eventLogs`.
 //!
 //! Sources: `core_api/routes/public/import_error.py:133-328`,
-//! `core_api/routes/public/event_logs.py:105-274`, `core_api/datamodels/import_error.py:28-51`,
-//! `core_api/datamodels/event_logs.py:29-58`, `common/parameters/sort.py:38-131`,
-//! `common/parameters/filter.py:112-212`, `common/parameters/search.py:43-219` and
-//! `common/parameters/base.py:99-137`.
+//! `core_api/routes/public/event_logs.py:121-342` of Airflow 3.4.1,
+//! `core_api/datamodels/import_error.py:28-51`, `core_api/datamodels/event_logs.py:29-70`,
+//! `common/parameters/sort.py:38-131`, `common/parameters/filter.py:112-212`,
+//! `common/parameters/search.py:43-219`, `common/parameters/base.py:99-137`,
+//! `common/db/common.py:41-89` and `common/cursors.py:26-176`.
 //!
-//! Both envelopes are `<family> + total_entries` in declaration order, with `total_entries` counted
-//! before `limit`/`offset` (`common/db/common.py:126-150`).
+//! Both envelopes are `<family> + total_entries` (plus the cursor fields on event logs) in
+//! declaration order; offset `total_entries` is counted before `limit`/`offset`, cursor
+//! `total_entries` stops at `EXACT_COUNT_LIMIT` (`common/db/common.py:126-150`).
 //!
 //! The lists take the caller's [`ReadScope`]: the readable-Dag filters and the stacktrace redaction
 //! run in SQL, so hidden rows leave the count too. The glue decides the scope (ADR-027).
@@ -17,6 +19,10 @@ use std::collections::HashSet;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
+
+use crate::cursor::{
+    self, CursorBind, CursorValue, EXACT_COUNT_LIMIT, PreparedCursor, SortColumn, SortKind,
+};
 
 /// `[api] fallback_page_limit` and `maximum_page_limit` (`config_templates/config.yml:1946-1963`),
 /// applied as `min(limit, maximum)` by `LimitFilter.depends` (`common/parameters/base.py:106-117`).
@@ -62,6 +68,7 @@ const EVENT_LOG_SELECT: &str = r#"
                l.dag_id as dag_id, l.task_id as task_id, l.run_id as run_id,
                l.map_index as map_index, l.try_number as try_number, l.event as event,
                l.logical_date as logical_date,
+               l.owner_display_name as raw_owner_display_name,
                coalesce(nullif(l.owner_display_name, ''), l.owner) as owner_display_name,
                l.owner as owner, l.extra as extra,
                coalesce(nullif(d.dag_display_name, ''), d.dag_id) as dag_display_name,
@@ -293,6 +300,8 @@ pub struct EventLogParams {
     pub order: Vec<(&'static str, bool)>,
     /// `and`-joined after [`EVENT_LOG_WHERE`].
     pub filters: Vec<LogFilter>,
+    /// `Some` when the request carries `cursor` (empty string included).
+    pub(crate) cursor: Option<PreparedCursor>,
 }
 
 pub fn parse_import_error_params(query: &str) -> Result<ListParams, QueryError> {
@@ -304,11 +313,33 @@ pub fn parse_event_log_params(query: &str) -> Result<EventLogParams, QueryError>
     let params = parse(query, EVENT_LOG_ORDER, EVENT_LOG_PK, |key, value| {
         filters.push(key, value)
     })?;
+    let raw_cursor = filters.cursor.clone();
+    let filters = filters.finish()?;
+    let cursor = match raw_cursor {
+        None => None,
+        Some(raw) => {
+            if params
+                .order
+                .iter()
+                .any(|(column, _)| *column == r#"l."extra""#)
+            {
+                return Err(QueryError::BadRequest(
+                    "Sorting by `extra` is not supported with cursor pagination".to_string(),
+                ));
+            }
+            let columns = event_log_sort_columns(&params.order);
+            Some(
+                cursor::prepare_cursor(&raw, &columns)
+                    .map_err(|error| QueryError::BadRequest(error.message().to_string()))?,
+            )
+        }
+    };
     Ok(EventLogParams {
         limit: params.limit,
         offset: params.offset,
         order: params.order,
-        filters: filters.finish()?,
+        filters,
+        cursor,
     })
 }
 
@@ -321,6 +352,7 @@ struct EventLogQuery {
     teams: Vec<String>,
     region_id: Option<String>,
     region_index: Option<i64>,
+    cursor: Option<String>,
 }
 
 impl EventLogQuery {
@@ -353,6 +385,7 @@ impl EventLogQuery {
             "teams" => self.teams.push(value.to_string()),
             "region_id" => self.region_id = Some(parse_uuid("region_id", value)?),
             "region_index" => self.region_index = Some(parse_region_index(value)?),
+            "cursor" => self.cursor = Some(value.to_string()),
             _ => self.pattern(key, value),
         }
         Ok(())
@@ -682,6 +715,46 @@ enum Bind {
     Int(i64),
     Timestamp(DateTime<Utc>),
     Texts(Vec<String>),
+}
+
+fn event_log_sort_kind(column: &'static str) -> SortKind {
+    match column {
+        r#"l."id""# => SortKind::Int,
+        r#"l."dttm""# | r#"l."logical_date""# => SortKind::Timestamp,
+        _ => SortKind::Text,
+    }
+}
+
+fn event_log_sort_columns(order: &[(&'static str, bool)]) -> Vec<SortColumn> {
+    order
+        .iter()
+        .map(|(column, desc)| SortColumn {
+            column,
+            desc: *desc,
+            kind: event_log_sort_kind(column),
+        })
+        .collect()
+}
+
+fn event_log_cursor_clause(
+    columns: &[SortColumn],
+    prepared: &PreparedCursor,
+    out: &mut Where,
+) -> Result<(), String> {
+    if prepared.values.is_empty() {
+        return Ok(());
+    }
+    let predicate =
+        cursor::keyset_predicate(columns, &prepared.values, prepared.backward, &mut |bind| {
+            match bind {
+                CursorBind::Int(value) => out.bind(Bind::Int(value)),
+                CursorBind::Text(value) => out.bind(Bind::Text(value)),
+                CursorBind::Timestamp(value) => out.bind(Bind::Timestamp(value)),
+            }
+        })
+        .map_err(|error| error.message().to_string())?;
+    out.clause(format!("({predicate})"));
+    Ok(())
 }
 
 fn event_log_where(filters: &[LogFilter]) -> (String, Vec<Bind>) {
@@ -1172,6 +1245,11 @@ async fn list_event_logs(
 ) -> Result<EventLogCollection, sqlx::Error> {
     let mut filters = params.filters.clone();
     filters.extend(scope_filter(scope));
+
+    if let Some(cursor) = &params.cursor {
+        return list_event_logs_cursor(pool, params, cursor, &filters).await;
+    }
+
     let (where_sql, binds) = event_log_where(&filters);
 
     let count_sql = format!("select count(*) from log l {EVENT_LOG_WHERE}{where_sql}");
@@ -1204,6 +1282,108 @@ async fn list_event_logs(
         next_cursor: None,
         previous_cursor: None,
     })
+}
+
+async fn list_event_logs_cursor(
+    pool: &PgPool,
+    params: &EventLogParams,
+    prepared: &PreparedCursor,
+    filters: &[LogFilter],
+) -> Result<EventLogCollection, sqlx::Error> {
+    let (where_sql, binds) = event_log_where(filters);
+    let count_sql = format!(
+        "select count(*) from (select l.id from log l {EVENT_LOG_WHERE}{where_sql} \
+         limit {EXACT_COUNT_LIMIT}) bounded"
+    );
+    let total_entries: i64 = apply_binds(sqlx::query(sqlx::AssertSqlSafe(count_sql)), &binds)
+        .fetch_one(pool)
+        .await?
+        .try_get(0)?;
+
+    let columns = event_log_sort_columns(&params.order);
+    let mut out = Where::default();
+    for filter in filters {
+        render_filter(filter, &mut out);
+    }
+    event_log_cursor_clause(&columns, prepared, &mut out).map_err(sqlx::Error::Protocol)?;
+    let page_limit = params.limit;
+    let limit_placeholder = out.bind(Bind::Int(page_limit + 1));
+    let (where_sql, binds) = out.finish();
+    let sql = format!(
+        "{EVENT_LOG_SELECT} {EVENT_LOG_WHERE}{where_sql} order by {} limit {limit_placeholder}",
+        cursor::order_sql(&columns, prepared.backward)
+    );
+    let rows = apply_binds(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
+        .fetch_all(pool)
+        .await?;
+
+    let mut page = rows;
+    let has_more = page.len() as i64 > page_limit;
+    page.truncate(page_limit.max(0) as usize);
+    let (has_prev, has_next) = if prepared.backward {
+        page.reverse();
+        (has_more, true)
+    } else {
+        (prepared.raw_non_empty, has_more)
+    };
+
+    let next_cursor = if has_next && !page.is_empty() {
+        let values = event_log_cursor_values(page.last().expect("non-empty page"), &columns)?;
+        Some(cursor::encode_cursor(&values))
+    } else {
+        None
+    };
+    let previous_cursor = if has_prev && !page.is_empty() {
+        let values = event_log_cursor_values(page.first().expect("non-empty page"), &columns)?;
+        Some(cursor::make_backward_cursor(&cursor::encode_cursor(
+            &values,
+        )))
+    } else {
+        None
+    };
+
+    let mut event_logs = Vec::with_capacity(page.len());
+    for row in &page {
+        event_logs.push(event_log_from_row(row)?);
+    }
+
+    Ok(EventLogCollection {
+        event_logs,
+        total_entries,
+        total_entries_limit: Some(EXACT_COUNT_LIMIT),
+        next_cursor,
+        previous_cursor,
+    })
+}
+
+fn event_log_cursor_values(
+    row: &sqlx::postgres::PgRow,
+    columns: &[SortColumn],
+) -> Result<Vec<CursorValue>, sqlx::Error> {
+    let mut values = Vec::with_capacity(columns.len());
+    for column in columns {
+        let value = match column.column {
+            r#"l."id""# => CursorValue::Int(row.try_get::<i32, _>("id")? as i128),
+            r#"l."dttm""# => CursorValue::Timestamp(row.try_get("dttm")?),
+            r#"l."dag_id""# => CursorValue::text(row.try_get("dag_id")?),
+            r#"l."task_id""# => CursorValue::text(row.try_get("task_id")?),
+            r#"l."run_id""# => CursorValue::text(row.try_get("run_id")?),
+            r#"l."event""# => CursorValue::Str(row.try_get("event")?),
+            r#"l."logical_date""# => CursorValue::timestamp(row.try_get("logical_date")?),
+            r#"l."owner""# => CursorValue::text(row.try_get("owner")?),
+            r#"l."owner_display_name""# => {
+                CursorValue::text(row.try_get("raw_owner_display_name")?)
+            }
+            r#"l."extra""# => CursorValue::text(row.try_get("extra")?),
+            other => {
+                return Err(sqlx::Error::Protocol(format!(
+                    "unknown event-log cursor column: {other}"
+                )));
+            }
+        };
+        values.push(value);
+    }
+    Ok(values)
 }
 
 fn event_log_from_row(row: &sqlx::postgres::PgRow) -> Result<EventLog, sqlx::Error> {
@@ -1759,5 +1939,192 @@ mod tests {
             file_token("secret", Some("ui_parity"), "team_a/broken.py"),
             "eyJidW5kbGVfbmFtZSI6InVpX3Bhcml0eSIsInJlbGF0aXZlX2ZpbGVsb2MiOiJ0ZWFtX2EvYnJva2VuLnB5In0.R_PxR023bJoYgrDC0sAROYVCoHA"
         );
+    }
+
+    #[test]
+    fn cursor_is_present_only_when_the_query_parameter_is() {
+        let plain = parse_event_log_params("limit=2").expect("ok");
+        assert_eq!(plain.cursor, None);
+        assert_eq!(plain.offset, 0);
+
+        let first = parse_event_log_params("limit=2&offset=5&cursor=").expect("ok");
+        assert_eq!(
+            first.cursor,
+            Some(PreparedCursor {
+                backward: false,
+                raw_non_empty: false,
+                values: Vec::new(),
+            })
+        );
+        assert_eq!(first.offset, 5);
+
+        let token = cursor::encode_cursor(&[CursorValue::Int(7)]);
+        let forward = parse_event_log_params(&format!("order_by=id&cursor={token}")).expect("ok");
+        assert_eq!(
+            forward.cursor,
+            Some(PreparedCursor {
+                backward: false,
+                raw_non_empty: true,
+                values: vec![CursorValue::Int(7)],
+            })
+        );
+        let backward =
+            parse_event_log_params(&format!("order_by=id&cursor=~{token}")).expect("encoded tilde");
+        assert!(backward.cursor.expect("cursor").backward);
+        let encoded = parse_event_log_params(&format!("order_by=id&cursor=%7E{token}"))
+            .expect("percent encoded tilde");
+        assert!(encoded.cursor.expect("cursor").backward);
+    }
+
+    #[test]
+    fn repeated_cursor_parameters_take_the_last_value() {
+        let invalid_then_empty =
+            parse_event_log_params("cursor=this-is-not-valid&cursor=").expect("last ok");
+        assert!(!invalid_then_empty.cursor.expect("cursor").raw_non_empty);
+        let err = parse_event_log_params("cursor=&cursor=this-is-not-valid").expect_err("last");
+        assert_eq!(err.status(), 400);
+        assert_eq!(err.body(), r#"{"detail":"Invalid cursor token"}"#);
+    }
+
+    #[test]
+    fn cursor_rejects_sorting_by_extra_with_the_route_detail() {
+        for query in [
+            "order_by=extra&cursor=",
+            "order_by=-extra&cursor=",
+            "order_by=id&order_by=-extra&cursor=",
+            "order_by=extra&cursor=this-is-not-valid",
+        ] {
+            let err = parse_event_log_params(query).expect_err("rejected");
+            assert_eq!(err.status(), 400, "{query}");
+            assert_eq!(
+                err.body(),
+                r#"{"detail":"Sorting by `extra` is not supported with cursor pagination"}"#,
+                "{query}"
+            );
+        }
+        let offset = parse_event_log_params("order_by=extra").expect("offset allows extra");
+        assert_eq!(offset.cursor, None);
+    }
+
+    #[test]
+    fn cursor_error_precedence_matches_the_route() {
+        let region = parse_event_log_params("region_index=0&cursor=this-is-not-valid")
+            .expect_err("region first");
+        assert_eq!(
+            region.body(),
+            r#"{"detail":"region_index requires region_id"}"#
+        );
+        let disallowed =
+            parse_event_log_params("order_by=nope&cursor=this-is-not-valid").expect_err("order");
+        assert_eq!(disallowed.status(), 400);
+        assert!(
+            disallowed
+                .body()
+                .contains("Ordering with 'nope' is disallowed")
+        );
+        let bad_limit =
+            parse_event_log_params("limit=-1&cursor=this-is-not-valid").expect_err("limit first");
+        assert_eq!(bad_limit.status(), 422);
+        let bad_offset = parse_event_log_params("offset=-1&cursor=").expect_err("offset first");
+        assert_eq!(bad_offset.status(), 422);
+    }
+
+    #[test]
+    fn cursor_token_errors_are_400_with_the_reference_details() {
+        for (query, status, body) in [
+            (
+                "cursor=this-is-not-valid",
+                400,
+                r#"{"detail":"Invalid cursor token"}"#,
+            ),
+            ("cursor=~", 400, r#"{"detail":"Invalid cursor token"}"#),
+            (
+                "cursor=gaFhAQ",
+                400,
+                r#"{"detail":"Invalid cursor token structure"}"#,
+            ),
+            (
+                "cursor=wA",
+                400,
+                r#"{"detail":"Invalid cursor token structure"}"#,
+            ),
+            (
+                "cursor=kgAB",
+                400,
+                r#"{"detail":"Cursor token does not match current query shape"}"#,
+            ),
+            (
+                "order_by=owner&order_by=id&cursor=kA",
+                400,
+                r#"{"detail":"Cursor token does not match current query shape"}"#,
+            ),
+        ] {
+            let err = parse_event_log_params(query).expect_err(query);
+            assert_eq!(err.status(), status, "{query}");
+            assert_eq!(err.body(), body, "{query}");
+        }
+        let mismatch_type = cursor::encode_cursor(&[CursorValue::Str("x".into())]);
+        let err = parse_event_log_params(&format!("cursor={mismatch_type}")).expect_err("type");
+        assert_eq!(err.status(), 400);
+        assert_eq!(err.body(), r#"{"detail":"Invalid cursor token"}"#);
+    }
+
+    #[test]
+    fn cursor_clause_continues_placeholder_numbering_after_filters() {
+        let mut out = Where::default();
+        render_filter(&LogFilter::Equal("dag_id", "d".into()), &mut out);
+        render_filter(&LogFilter::Equal("event", "e".into()), &mut out);
+        let columns =
+            event_log_sort_columns(&[(r#"l."owner_display_name""#, false), (r#"l."id""#, false)]);
+        let prepared = PreparedCursor {
+            backward: false,
+            raw_non_empty: true,
+            values: vec![CursorValue::Str("a".into()), CursorValue::Int(7)],
+        };
+        event_log_cursor_clause(&columns, &prepared, &mut out).expect("clause");
+        let limit = out.bind(Bind::Int(3));
+        let (sql, binds) = out.finish();
+        assert_eq!(
+            sql,
+            r#" and l.dag_id = $1 and l.event = $2 and (((l."owner_display_name" >= $3 OR l."owner_display_name" IS NULL) AND ((l."owner_display_name" > $4 OR l."owner_display_name" IS NULL) OR (l."id" > $5 OR l."id" IS NULL))))"#
+        );
+        assert_eq!(limit, "$6");
+        assert_eq!(
+            binds,
+            vec![
+                Bind::Text("d".into()),
+                Bind::Text("e".into()),
+                Bind::Text("a".into()),
+                Bind::Text("a".into()),
+                Bind::Int(7),
+                Bind::Int(3),
+            ]
+        );
+
+        let mut out = Where::default();
+        render_filter(&LogFilter::Equal("dag_id", "d".into()), &mut out);
+        let backward = PreparedCursor {
+            backward: true,
+            raw_non_empty: true,
+            values: vec![CursorValue::Null, CursorValue::Int(7)],
+        };
+        event_log_cursor_clause(&columns, &backward, &mut out).expect("clause");
+        let (sql, binds) = out.finish();
+        assert_eq!(
+            sql,
+            r#" and l.dag_id = $1 and ((TRUE AND (l."owner_display_name" IS NOT NULL OR l."id" < $2)))"#
+        );
+        assert_eq!(binds, vec![Bind::Text("d".into()), Bind::Int(7)]);
+    }
+
+    #[test]
+    fn the_event_log_select_keeps_the_raw_owner_display_name_for_cursors() {
+        assert!(EVENT_LOG_SELECT.contains("l.owner_display_name as raw_owner_display_name"));
+        assert!(
+            EVENT_LOG_SELECT.contains(
+                "coalesce(nullif(l.owner_display_name, ''), l.owner) as owner_display_name"
+            )
+        );
+        assert_eq!(EXACT_COUNT_LIMIT, 50_000);
     }
 }
