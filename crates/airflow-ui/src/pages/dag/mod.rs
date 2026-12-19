@@ -202,6 +202,7 @@ pub(crate) fn DagPage(
         .as_ref()
         .map(|config| config.fallback_page_limit.max(1) as usize)
         .unwrap_or(50);
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
 
     let dag_query = use_query(
         detail::dag_details_key(&dag_id),
@@ -259,7 +260,7 @@ pub(crate) fn DagPage(
         }
     });
     let header = rsx! {
-        DagHeader { dag: dag.clone(), latest_run }
+        DagHeader { dag: dag.clone(), latest_run, multi_team }
     };
 
     rsx! {
@@ -292,7 +293,7 @@ pub(crate) fn DagPage(
                     DagTab::Versions => rsx! { VersionsTab { dag_id: dag_id.clone() } },
                     DagTab::Details => rsx! {
                         if let Some(dag) = dag.clone() {
-                            DagDetailsTable { dag }
+                            DagDetailsTable { dag, multi_team }
                         }
                     },
                     DagTab::Backfills => rsx! {

@@ -227,6 +227,16 @@
   text-decoration: none;
 }
 
+.asset-node__team {
+  margin: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-xs);
+  font-style: italic;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .asset-graph-options { position: relative; }
 
 .asset-graph-options__popover {
@@ -375,6 +385,10 @@
 }
 
 .asset-popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-2);
   margin: 0;
   padding-block: var(--chakra-spacing-2);
 }

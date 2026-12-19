@@ -12,7 +12,7 @@
 //!   (FND-19) still owns the complete key set;
 //! - `RenderedJsonField` renders a pretty-printed block instead of the expandable tree (same
 //!   stand-in as RT-11);
-//! - the loop iteration row and the team column are not surfaced yet.
+//! - the loop iteration row is not surfaced yet.
 
 use std::collections::BTreeMap;
 
@@ -41,6 +41,7 @@ pub(crate) fn TaskInstanceDetailsTab(
     #[props(default)] live_task_instance: Option<TaskInstanceResponse>,
     #[props(default)] historical_try: Option<server::TaskTry>,
     #[props(default)] historical: bool,
+    #[props(default)] multi_team: bool,
 ) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
@@ -307,6 +308,11 @@ pub(crate) fn TaskInstanceDetailsTab(
                     }
                     Row { label: shell.t("common", "mapIndex"),
                         {try_text.map(|_| displayed_map_index.to_string()).unwrap_or_default()}
+                    }
+                    if multi_team && let Some(team) = live.team_name.clone() {
+                        Row { label: shell.t("common", "dagDetails.team"),
+                            crate::pages::teams::TeamName { team_name: Some(team) }
+                        }
                     }
                     Row { label: shell.t("common", "task.operator"),
                         {try_text.and_then(|instance| instance.operator_name.clone()).unwrap_or_default()}
@@ -602,5 +608,82 @@ mod tests {
         assert!(safe_link("javascript:alert(1)").is_none());
         assert_eq!(link_target("https://example.com"), "_blank");
         assert_eq!(link_target("/dags/canary"), "_self");
+    }
+
+    fn instance(team_name: Option<&str>) -> TaskInstanceResponse {
+        serde_json::from_value(json!({
+            "id": "ti-1",
+            "task_id": "extract",
+            "dag_id": "canary",
+            "dag_run_id": "run",
+            "map_index": -1,
+            "in_loop": false,
+            "logical_date": null,
+            "run_after": null,
+            "start_date": "2026-01-01T00:00:00Z",
+            "end_date": "2026-01-01T00:00:30Z",
+            "duration": 30.0,
+            "state": "success",
+            "try_number": 1,
+            "max_tries": 1,
+            "task_display_name": "Extract",
+            "dag_display_name": "Canary",
+            "hostname": null,
+            "unixname": null,
+            "pool": "default_pool",
+            "pool_slots": 1,
+            "queue": null,
+            "priority_weight": 1,
+            "operator": null,
+            "operator_name": "PythonOperator",
+            "queued_when": null,
+            "scheduled_when": null,
+            "pid": null,
+            "executor": null,
+            "executor_config": "{}",
+            "note": null,
+            "rendered_map_index": null,
+            "trigger": null,
+            "triggerer_job": null,
+            "dag_version": null,
+            "team_name": team_name,
+            "state_reason": null,
+            "retry_at": null
+        }))
+        .expect("fixture TaskInstanceResponse")
+    }
+
+    #[test]
+    fn the_details_table_shows_the_team_row_only_in_multi_team() {
+        let ti = instance(Some("team_a"));
+        let render = |multi_team, live: Option<TaskInstanceResponse>, selected| {
+            crate::pages::runs::test_support::render_with_shell(rsx! {
+                TaskInstanceDetailsTab {
+                    dag_id: "canary".to_string(),
+                    run_id: "run".to_string(),
+                    task_id: "extract".to_string(),
+                    map_index: -1,
+                    path: "/dags/canary/runs/run/tasks/extract/details".to_string(),
+                    task_instance: selected,
+                    live_task_instance: live,
+                    multi_team,
+                }
+            })
+        };
+        let html = render(true, Some(ti.clone()), ti.clone());
+        let map_index = html.find("Map Index").expect("map index row");
+        let team = html.find(">Team<").expect("team row");
+        let operator = html.find("Operator").expect("operator row");
+        assert!(map_index < team && team < operator, "{html}");
+        assert!(html.contains("airflow-team-link"), "{html}");
+        assert!(html.contains("href=\"/dags?teams=team_a\""), "{html}");
+
+        let off = render(false, Some(ti.clone()), ti.clone());
+        assert!(!off.contains("airflow-team-link"), "{off}");
+        assert!(!off.contains(">Team<"), "{off}");
+
+        let historical = render(true, None, instance(None));
+        assert!(!historical.contains("airflow-team-link"), "{historical}");
+        assert!(!historical.contains(">Team<"), "{historical}");
     }
 }

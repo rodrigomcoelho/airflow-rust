@@ -132,6 +132,7 @@ pub(crate) fn AssetPage(
         .as_ref()
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
 
     let asset_query = use_query(
         asset_api::asset_key(&asset_id),
@@ -275,7 +276,7 @@ pub(crate) fn AssetPage(
                             if let Some(error) = page_error.clone() {
                                 airflow_ui_kit::ErrorAlert { error: Some(error) }
                             }
-                            AssetHeaderCard { asset: asset.clone() }
+                            AssetHeaderCard { asset: asset.clone(), multi_team }
                             if let Some(extra) = asset.as_ref().and_then(|asset| asset.extra.clone())
                                 && extra.as_object().is_some_and(|extra| !extra.is_empty())
                             {
@@ -354,7 +355,7 @@ fn CreateAssetEventButton(#[props(default)] asset: Option<AssetResponse>) -> Ele
 
 /// `components/HeaderCard.tsx` with the asset stats.
 #[component]
-fn AssetHeaderCard(#[props(default)] asset: Option<AssetResponse>) -> Element {
+fn AssetHeaderCard(#[props(default)] asset: Option<AssetResponse>, #[props(default)] multi_team: bool) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
     let aliases = asset
@@ -401,6 +402,7 @@ fn AssetHeaderCard(#[props(default)] asset: Option<AssetResponse>) -> Element {
                         PopoverList {
                             items: producing.into_iter().map(Dependency::Task).collect::<Vec<_>>(),
                             kind: DependencyKind::Task,
+                            multi_team,
                         }
                     },
                 }
@@ -410,6 +412,7 @@ fn AssetHeaderCard(#[props(default)] asset: Option<AssetResponse>) -> Element {
                         PopoverList {
                             items: consuming.into_iter().map(Dependency::Inlet).collect::<Vec<_>>(),
                             kind: DependencyKind::Task,
+                            multi_team,
                         }
                     },
                 }
@@ -419,6 +422,7 @@ fn AssetHeaderCard(#[props(default)] asset: Option<AssetResponse>) -> Element {
                         PopoverList {
                             items: scheduled.into_iter().map(Dependency::Dag).collect::<Vec<_>>(),
                             kind: DependencyKind::Dag,
+                            multi_team,
                         }
                     },
                 }
@@ -481,6 +485,15 @@ impl Dependency {
             Self::Inlet(task) => format!("{}.{}", task.dag_id, task.task_id),
         }
     }
+
+    /// Only the Dag and outlet-task references carry a team; an inlet reference has no team.
+    fn team_name(&self) -> Option<&str> {
+        match self {
+            Self::Dag(dag) => dag.team_name.as_deref(),
+            Self::Task(task) => task.team_name.as_deref(),
+            Self::Inlet(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -490,9 +503,14 @@ enum DependencyKind {
 }
 
 /// `DependencyPopover.tsx`: an outline button with the count and plural noun; the content is the
-/// Dag or `Dag.task` links. The button is disabled without dependencies, like upstream.
+/// Dag or `Dag.task` links with the owning team in multi-team mode. The button is disabled
+/// without dependencies, like upstream.
 #[component]
-fn PopoverList(items: Vec<Dependency>, kind: DependencyKind) -> Element {
+fn PopoverList(
+    items: Vec<Dependency>,
+    kind: DependencyKind,
+    #[props(default)] multi_team: bool,
+) -> Element {
     let shell = use_shell();
     let noun_key = match kind {
         DependencyKind::Dag => "dag",
@@ -509,8 +527,10 @@ fn PopoverList(items: Vec<Dependency>, kind: DependencyKind) -> Element {
         .into_iter()
         .map(|item| {
             rsx! {
-                div { key: "{item.key()}", class: "asset-popover-row",
-                    a { href: airflow_ui_api::with_base(item.href()), "{item.label()}" }
+                PopoverRow {
+                    key: "{item.key()}",
+                    item,
+                    multi_team,
                 }
             }
         })
@@ -531,6 +551,19 @@ fn PopoverList(items: Vec<Dependency>, kind: DependencyKind) -> Element {
                 div { class: "asset-popover-content", role: "dialog", aria_label: label.clone(),
                     {rows.into_iter()}
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn PopoverRow(item: Dependency, #[props(default)] multi_team: bool) -> Element {
+    rsx! {
+        div { class: "asset-popover-row",
+            a { href: airflow_ui_api::with_base(item.href()), "{item.label()}" }
+            crate::pages::teams::TeamNameWithIcon {
+                team_name: item.team_name().map(str::to_string),
+                multi_team,
             }
         }
     }
@@ -856,6 +889,48 @@ mod tests {
         });
         assert_eq!(task.href(), "/dags/d/tasks/t");
         assert_eq!(task.label(), "d.t");
+    }
+
+    use crate::shell::context::provide_shell_with;
+    use crate::shell::model::ShellData;
+    use crate::shell::preferences::Bootstrap;
+
+    #[component]
+    fn Fixture(children: Element) -> Element {
+        let _ = provide_shell_with(Bootstrap::default(), ShellData::default());
+        rsx! { {children} }
+    }
+
+    #[test]
+    fn popover_rows_show_the_team_only_in_multi_team() {
+        let task = Dependency::Task(airflow_ui_api::dto::assets::TaskOutletAssetReference {
+            dag_id: "d".into(),
+            task_id: "t".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            team_name: Some("team_a".into()),
+        });
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture { PopoverRow { item: task.clone(), multi_team: true } }
+        });
+        assert!(html.contains("airflow-team-link"), "{html}");
+        assert!(html.contains("href=\"/dags?teams=team_a\""), "{html}");
+        assert!(html.contains("airflow-visually-hidden"), "{html}");
+        let off = dioxus_ssr::render_element(rsx! {
+            Fixture { PopoverRow { item: task, multi_team: false } }
+        });
+        assert!(!off.contains("airflow-team-link"), "{off}");
+        assert!(!off.contains("airflow-icon"), "{off}");
+        let inlet = Dependency::Inlet(airflow_ui_api::dto::assets::TaskInletAssetReference {
+            dag_id: "d".into(),
+            task_id: "t".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        });
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture { PopoverRow { item: inlet, multi_team: true } }
+        });
+        assert!(!html.contains("airflow-team-link"), "{html}");
     }
 }
 

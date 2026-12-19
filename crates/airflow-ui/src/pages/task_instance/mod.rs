@@ -25,7 +25,7 @@
 //! - like the reference, the required actions tab's visibility and count follow one map index only
 //!   when the URL carries both region coordinates; a plain mapped URL reads the whole task;
 //! - the log display toggles are not persisted in `localStorage` yet (FND-19 owns the write side);
-//! - the loop iteration stat/row, team and plugin actions are not surfaced yet.
+//! - the loop iteration stat/row and plugin actions are not surfaced yet.
 
 mod asset_events;
 mod code;
@@ -756,6 +756,7 @@ fn TaskInstancePage(
         .as_ref()
         .map(|config| config.fallback_page_limit.max(1) as usize)
         .unwrap_or(50);
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
     let mapped = map_index >= 0;
 
     let params = current_query();
@@ -997,7 +998,7 @@ fn TaskInstancePage(
             rsx! { TaskInstanceHistoryHeader { task_instance: instance.clone() } }
         })
     } else if let Some(instance) = &task_instance {
-        Some(rsx! { TaskInstanceHeader { task_instance: instance.clone() } })
+        Some(rsx! { TaskInstanceHeader { task_instance: instance.clone(), multi_team } })
     } else if view_loading {
         None
     } else {
@@ -1040,6 +1041,7 @@ fn TaskInstancePage(
                     live_task_instance: live_task_instance.clone(),
                     historical_try: historical_try.clone(),
                     historical,
+                    multi_team,
                 }
             },
         (TaskInstanceTab::XCom, _) => rsx! {

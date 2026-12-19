@@ -5,7 +5,6 @@
 //! file table with its note, and the import-error dialog behind a file's count.
 //!
 //! Named stand-ins:
-//! - Multi-team is not a native capability (ADR-117), so the Team stat never renders.
 //! - The import-error dialog's reparse action belongs to the Dag actions family; the dialog shows
 //!   the file, timestamp and stack trace without a mutation.
 //!
@@ -46,6 +45,7 @@ pub(crate) fn BundleDetailPage(bundle_name: String) -> Element {
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
     let title = format!("{bundle_name} - {instance_name}");
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
     let interval = config
         .data
         .as_ref()
@@ -95,7 +95,7 @@ pub(crate) fn BundleDetailPage(bundle_name: String) -> Element {
             // Nothing below renders without a bundle: a header built from undefined would assert
             // an inactive, never-refreshed bundle and the file list would repeat the same 404.
             if !is_loading && let Some(data) = bundle.data.clone() {
-                BundleHeader { bundle: data }
+                BundleHeader { bundle: data, multi_team }
                 BundleFiles { bundle_name: bundle_name.clone(), page_size: config.data.as_ref().map(|config| config.fallback_page_limit.max(1) as usize).unwrap_or(50) }
             }
         }
@@ -104,7 +104,7 @@ pub(crate) fn BundleDetailPage(bundle_name: String) -> Element {
 
 /// `components/HeaderCard.tsx` with `pages/DagBundle/Header.tsx`'s stats.
 #[component]
-fn BundleHeader(bundle: DagBundleDetail) -> Element {
+fn BundleHeader(bundle: DagBundleDetail, #[props(default)] multi_team: bool) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
     let active_label = shell.t("browse", "dagBundles.active");
@@ -162,6 +162,14 @@ fn BundleHeader(bundle: DagBundleDetail) -> Element {
                 Stat {
                     label: errors_label,
                     value: import_error_count(bundle.import_error_count),
+                }
+                if multi_team && let Some(team) = bundle.team_name.clone() {
+                    Stat {
+                        label: shell.t("common", "dagDetails.team"),
+                        value: rsx! {
+                            crate::pages::teams::TeamName { team_name: Some(team) }
+                        },
+                    }
                 }
             }
         }
@@ -765,5 +773,32 @@ mod tests {
         assert!(html.contains("Never"), "{html}");
         assert!(html.contains("Inactive"), "{html}");
         assert!(html.contains(">0<"), "{html}");
+    }
+
+    #[test]
+    fn the_team_stat_follows_import_errors_only_in_multi_team() {
+        let bundle = DagBundleDetail {
+            name: "ui_parity".into(),
+            active: Some(true),
+            version: Some("fixture-1".into()),
+            last_refreshed: Some("2026-01-15T11:59:00Z".into()),
+            bundle_url: None,
+            team_name: Some("team_a".into()),
+            import_error_count: 0,
+            dag_count: 3,
+        };
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture { BundleHeader { bundle: bundle.clone(), multi_team: true } }
+        });
+        let errors = html.find("Import Errors").expect("import errors stat");
+        let team = html.find(">Team<").expect("team stat");
+        assert!(errors < team, "{html}");
+        assert!(html.contains("airflow-team-link"), "{html}");
+        assert!(html.contains("href=\"/dags?teams=team_a\""), "{html}");
+        let off = dioxus_ssr::render_element(rsx! {
+            Fixture { BundleHeader { bundle, multi_team: false } }
+        });
+        assert!(!off.contains("airflow-team-link"), "{off}");
+        assert!(!off.contains(">Team<"), "{off}");
     }
 }

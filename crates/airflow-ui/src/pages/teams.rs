@@ -1,10 +1,14 @@
-//! Team surfaces shared by the list pages when `core.multi_team` is on.
+//! Team surfaces shared by the list and detail pages when `core.multi_team` is on.
 //!
-//! Mirrors React 3.4.1's `components/TeamName.tsx`, the `teams` entry of
-//! `constants/filterConfigs.tsx` and `useTeamsServiceListTeams({ orderBy: ["name"] })`.
+//! Mirrors React 3.4.1's `components/TeamName.tsx`, `DependencyPopover.tsx`'s `IconTeamName`,
+//! the `teams` entry of `constants/filterConfigs.tsx` and
+//! `useTeamsServiceListTeams({ orderBy: ["name"] })`.
 
 use airflow_ui_api::{QueryKey, QueryParams};
-use airflow_ui_kit::filters::{FilterConfig, FilterIcon, FilterOption, FilterValue, FilterValues};
+use airflow_ui_kit::Tooltip;
+use airflow_ui_kit::filters::{
+    FilterConfig, FilterIcon, FilterOption, FilterValue, FilterValues, icons::icon,
+};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +118,37 @@ pub(crate) fn TeamName(team_name: Option<String>) -> Element {
     }
 }
 
+/// `TeamName` with the users icon and screen-reader label of `DependencyPopover.tsx`'s
+/// `IconTeamName`; only rendered with `core.multi_team` on and an owning team.
+#[component]
+pub(crate) fn TeamNameWithIcon(
+    #[props(default)] team_name: Option<String>,
+    #[props(default)] multi_team: bool,
+) -> Element {
+    let shell = crate::shell::use_shell();
+    if !multi_team {
+        return rsx! {};
+    }
+    let Some(team) = team_name else {
+        return rsx! {};
+    };
+    let label = shell.t("common", "dagDetails.team");
+    rsx! {
+        Tooltip { content: rsx! { "{label}" },
+            span {
+                class: "airflow-team-with-icon",
+                style: "display:inline-flex;align-items:center;gap:var(--chakra-spacing-1);",
+                span {
+                    style: "display:inline-flex;color:var(--chakra-colors-fg-muted);",
+                    {icon(FilterIcon::Users, None)}
+                }
+                span { class: "airflow-visually-hidden", "{label}" }
+                TeamName { team_name: Some(team) }
+            }
+        }
+    }
+}
+
 /// The `teams` multiselect filter config.
 pub(crate) fn filter_config(shell: &ShellContext, options: &[FilterOption]) -> FilterConfig {
     FilterConfig::multi_select(
@@ -193,6 +228,40 @@ mod tests {
             crate::shell::model::ShellData::default(),
         );
         rsx! { FilterProbe { options } }
+    }
+
+    #[component]
+    fn TeamIconProbe(team_name: Option<String>, multi_team: bool) -> Element {
+        let _ = crate::shell::provide_shell_with(
+            crate::shell::preferences::Bootstrap::default(),
+            crate::shell::model::ShellData::default(),
+        );
+        rsx! { TeamNameWithIcon { team_name, multi_team } }
+    }
+
+    #[test]
+    fn team_name_with_icon_renders_the_marked_link_only_in_multi_team() {
+        let html = dioxus_ssr::render_element(rsx! {
+            TeamIconProbe { team_name: Some("team a&b".to_string()), multi_team: true }
+        });
+        assert!(html.contains("airflow-team-link"), "{html}");
+        assert!(html.contains("href=\"/dags?teams=team%20a%26b\""), "{html}");
+        assert!(html.contains("airflow-team-with-icon"), "{html}");
+        assert!(html.contains("airflow-icon"), "{html}");
+        assert!(html.contains("airflow-visually-hidden"), "{html}");
+        assert!(html.contains(">Team<"), "{html}");
+        for html in [
+            dioxus_ssr::render_element(rsx! {
+                TeamIconProbe { team_name: Some("team_a".to_string()), multi_team: false }
+            }),
+            dioxus_ssr::render_element(rsx! {
+                TeamIconProbe { team_name: None, multi_team: true }
+            }),
+        ] {
+            assert!(!html.contains("airflow-team-link"), "{html}");
+            assert!(!html.contains("airflow-icon"), "{html}");
+            assert!(!html.contains("airflow-visually-hidden"), "{html}");
+        }
     }
 
     #[component]

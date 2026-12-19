@@ -3,11 +3,11 @@
 //! Ports `pages/TaskInstance/Header.tsx` and `components/HeaderCard.tsx` (Apache Airflow 3.4.0):
 //! the task-instance type label, display name (with the map index), the state badge, the stat row
 //! — state reason, Operator, Map Index (only mapped), Try Number (only after a retry), Start,
-//! End, Duration, Dag Version — and the Clear / Mark as actions.
+//! End, Duration, Team (with `core.multi_team` on), Dag Version — and the Clear / Mark as actions.
 //!
 //! Named stand-ins, owned by later units:
 //! - the note preview and its markdown editor are not ported (the list action still edits notes);
-//! - the loop iteration stat and the team stat are not surfaced yet;
+//! - the loop iteration stat is not surfaced yet;
 //! - plugin actions stay with the plugin host until a page uses them.
 
 use chrono::{DateTime, Utc};
@@ -35,7 +35,10 @@ const MAX_REASON_LENGTH: usize = 64;
 /// The header card. The page renders the "no task instance found" heading instead when the query
 /// comes back empty, like the reference.
 #[component]
-pub(crate) fn TaskInstanceHeader(task_instance: TaskInstanceResponse) -> Element {
+pub(crate) fn TaskInstanceHeader(
+    task_instance: TaskInstanceResponse,
+    #[props(default)] multi_team: bool,
+) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
     let state = task_instance.state.as_deref().and_then(TaskState::from_api);
@@ -171,6 +174,13 @@ pub(crate) fn TaskInstanceHeader(task_instance: TaskInstanceResponse) -> Element
                 if task_instance.start_date.is_some() {
                     Stat { label: shell.t("common", "duration"),
                         value: rsx! { {duration.unwrap_or_default()} }
+                    }
+                }
+                if multi_team && let Some(team) = task_instance.team_name.clone() {
+                    Stat { label: shell.t("common", "dagDetails.team"),
+                        value: rsx! {
+                            crate::pages::teams::TeamName { team_name: Some(team) }
+                        }
                     }
                 }
                 Stat { label: shell.t("common", "taskInstance.dagVersion"),
@@ -635,6 +645,25 @@ mod tests {
         });
         assert!(html.contains("Extract [gamma]"), "{html}");
         assert!(html.contains("Map Index"), "{html}");
+    }
+
+    #[test]
+    fn the_team_stat_follows_duration_only_in_multi_team() {
+        let ti = task_instance(json!({"team_name": "team_a"}));
+        let html = crate::pages::runs::test_support::render_with_shell(rsx! {
+            TaskInstanceHeader { task_instance: ti.clone(), multi_team: true }
+        });
+        let duration = html.find("Duration").expect("duration stat");
+        let team = html.find(">Team<").expect("team stat");
+        let version = html.find("Dag Version").expect("dag version stat");
+        assert!(duration < team && team < version, "{html}");
+        assert!(html.contains("airflow-team-link"), "{html}");
+        assert!(html.contains("href=\"/dags?teams=team_a\""), "{html}");
+        let off = crate::pages::runs::test_support::render_with_shell(rsx! {
+            TaskInstanceHeader { task_instance: ti, multi_team: false }
+        });
+        assert!(!off.contains("airflow-team-link"), "{off}");
+        assert!(!off.contains(">Team<"), "{off}");
     }
 
     #[test]

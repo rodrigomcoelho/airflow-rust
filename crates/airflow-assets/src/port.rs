@@ -14,8 +14,8 @@
 //!
 //! The nested reference lists keep the order their tables return: the reference issues no
 //! ORDER BY for `scheduled_dags`, `producing_tasks`, `consuming_tasks`, `aliases` or `watchers`.
-//! `team_name` is answered as `null` because the deployment runs with `[core] multi_team` off
-//! (`models/asset.py:621-627`).
+//! `team_name` comes from the Dag's bundle team only when `core.multi_team` is on
+//! (`models/asset.py:621-627,688-693`).
 //!
 //! `GET /assets/{asset_id}` shares the list's select and hydration, so its body is the matching
 //! entry of the list. Where two events hold the same highest timestamp it takes the higher id; the
@@ -1247,9 +1247,13 @@ async fn references_scheduled(
         return Ok(out);
     }
     // No ORDER BY, like the reference's subqueryload: rows keep the table's own order.
+    let multi_team = airflow_config::multi_team();
     let rows = sqlx::query(
-        r#"select asset_id, dag_id, created_at, updated_at
-           from dag_schedule_asset_reference where asset_id = any($1)"#,
+        r#"select r.asset_id, r.dag_id, r.created_at, r.updated_at, bt.team_name as team_name
+           from dag_schedule_asset_reference r
+           left join dag d on d.dag_id = r.dag_id
+           left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
+           where r.asset_id = any($1)"#,
     )
     .bind(ids)
     .fetch_all(pool)
@@ -1261,7 +1265,11 @@ async fn references_scheduled(
                 dag_id: row.try_get("dag_id")?,
                 created_at: isoformat_z(row.try_get("created_at")?),
                 updated_at: isoformat_z(row.try_get("updated_at")?),
-                team_name: None,
+                team_name: if multi_team {
+                    row.try_get("team_name")?
+                } else {
+                    None
+                },
             });
     }
     Ok(out)
@@ -1275,9 +1283,15 @@ async fn references_producing(
     if ids.is_empty() {
         return Ok(out);
     }
+    // No ORDER BY, like the reference's subqueryload: rows keep the table's own order.
+    let multi_team = airflow_config::multi_team();
     let rows = sqlx::query(
-        r#"select asset_id, dag_id, task_id, created_at, updated_at
-           from task_outlet_asset_reference where asset_id = any($1)"#,
+        r#"select r.asset_id, r.dag_id, r.task_id, r.created_at, r.updated_at,
+                  bt.team_name as team_name
+           from task_outlet_asset_reference r
+           left join dag d on d.dag_id = r.dag_id
+           left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
+           where r.asset_id = any($1)"#,
     )
     .bind(ids)
     .fetch_all(pool)
@@ -1290,7 +1304,11 @@ async fn references_producing(
                 task_id: row.try_get("task_id")?,
                 created_at: isoformat_z(row.try_get("created_at")?),
                 updated_at: isoformat_z(row.try_get("updated_at")?),
-                team_name: None,
+                team_name: if multi_team {
+                    row.try_get("team_name")?
+                } else {
+                    None
+                },
             });
     }
     Ok(out)
