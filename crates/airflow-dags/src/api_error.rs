@@ -104,8 +104,22 @@ pub fn parse_body(bytes: &[u8]) -> Result<Map<String, Value>, ApiError> {
         // bytes consumed, which equals the offset at end of input.
         let position = err.column();
         let message = err.to_string();
+        let last = bytes
+            .iter()
+            .rev()
+            .find(|byte| !byte.is_ascii_whitespace())
+            .copied();
         let reason = if message.starts_with("EOF while parsing an object") {
-            "Expecting property name enclosed in double quotes"
+            match last {
+                Some(b'{') | Some(b',') => "Expecting property name enclosed in double quotes",
+                Some(b':') => "Expecting value",
+                _ => "Expecting ',' delimiter",
+            }
+        } else if message.starts_with("EOF while parsing a list") {
+            match last {
+                Some(b'[') | Some(b',') => "Expecting value",
+                _ => "Expecting ',' delimiter",
+            }
         } else {
             "Expecting value"
         };
@@ -126,6 +140,46 @@ pub fn parse_body(bytes: &[u8]) -> Result<Map<String, Value>, ApiError> {
             "input": other,
         })])),
     }
+}
+
+/// Python `int(text)` on a string: surrounding whitespace, optional sign, and single underscores
+/// only between digits. Returns the canonical decimal spelling.
+pub fn normalize_int_text(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let (negative, digits) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut previous_digit = false;
+    for ch in digits.chars() {
+        if ch == '_' {
+            if !previous_digit {
+                return None;
+            }
+            previous_digit = false;
+        } else if ch.is_ascii_digit() {
+            out.push(ch);
+            previous_digit = true;
+        } else {
+            return None;
+        }
+    }
+    if !previous_digit {
+        return None;
+    }
+    let digits = out.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some("0".to_string());
+    }
+    Some(if negative {
+        format!("-{digits}")
+    } else {
+        digits.to_string()
+    })
 }
 
 /// Every key of the body that the model does not declare: `extra_forbidden`, body order.
@@ -218,6 +272,22 @@ mod tests {
             Some("2026-05-01T00:00:00+00:00".to_string())
         );
         assert!(as_datetime(&json!("yesterday")).is_none());
+    }
+
+    #[test]
+    fn python_int_text_accepts_only_single_underscores_between_digits() {
+        for (raw, expected) in [
+            (" 10 ", "10"),
+            ("+1_0", "10"),
+            ("-1_0", "-10"),
+            ("0007", "7"),
+            ("-0", "0"),
+        ] {
+            assert_eq!(normalize_int_text(raw).as_deref(), Some(expected), "{raw}");
+        }
+        for raw in ["", " ", "_1", "1_", "1__0", "+", "-", "1e3", "0x10", "abc"] {
+            assert_eq!(normalize_int_text(raw), None, "{raw}");
+        }
     }
 
     #[test]

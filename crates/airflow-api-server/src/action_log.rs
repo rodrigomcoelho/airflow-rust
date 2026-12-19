@@ -413,6 +413,50 @@ fn valid_team_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
+type TeamCache =
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Option<String>)>>;
+
+fn team_cache() -> &'static TeamCache {
+    static CACHE: std::sync::OnceLock<TeamCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn team_cache_ttl() -> std::time::Duration {
+    let seconds = airflow_config::get("core", "team_name_cache_ttl")
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .unwrap_or(30);
+    std::time::Duration::from_secs(seconds.max(0) as u64)
+}
+
+fn cached_dag_team(dag_id: &str) -> Option<Option<String>> {
+    let ttl = team_cache_ttl();
+    if ttl.is_zero() {
+        return None;
+    }
+    let cache = team_cache().lock().ok()?;
+    let (at, team) = cache.get(dag_id)?;
+    (at.elapsed() < ttl).then(|| team.clone())
+}
+
+fn store_dag_team(dag_id: &str, team: Option<String>) -> Option<String> {
+    let ttl = team_cache_ttl();
+    if ttl.is_zero() {
+        return team;
+    }
+    if let Ok(mut cache) = team_cache().lock() {
+        let expired = cache.get(dag_id).is_none_or(|(at, _)| at.elapsed() >= ttl);
+        if expired {
+            cache.insert(
+                dag_id.to_string(),
+                (std::time::Instant::now(), team.clone()),
+            );
+            return team;
+        }
+        return cache.get(dag_id).and_then(|(_, stored)| stored.clone());
+    }
+    team
+}
+
 async fn dag_team(
     pool: &sqlx::PgPool,
     dag_id: Option<&str>,
@@ -423,14 +467,20 @@ async fn dag_team(
     if !airflow_config::multi_team() {
         return Ok(None);
     }
-    sqlx::query_scalar(
+    // `DagModel.get_team_name` caches per dag_id for `[core] team_name_cache_ttl` (default 30s),
+    // including None, so a second audit row after a Dag delete keeps the first team.
+    if let Some(team) = cached_dag_team(dag_id) {
+        return Ok(team);
+    }
+    let team: Option<String> = sqlx::query_scalar(
         "select bt.team_name from dag d \
            join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
           where d.dag_id = $1 limit 1",
     )
     .bind(dag_id)
     .fetch_optional(pool)
-    .await
+    .await?;
+    Ok(store_dag_team(dag_id, team))
 }
 
 /// `_resolve_team_name` (`decorators.py:204-231`) plus the `Log` before-insert hook for a Dag
@@ -971,5 +1021,34 @@ mod tests {
         assert_eq!(extra["credential"], Value::String(MASK.into()));
         assert_eq!(extra["kube_config_path"], Value::String("/k".into()));
         assert_eq!(extra["service_principal_oauth"], Value::String("x".into()));
+    }
+
+    #[test]
+    fn dag_team_cache_keeps_the_first_value() {
+        let dag = "test-team-cache-dag";
+        assert_eq!(cached_dag_team(dag), None);
+        assert_eq!(
+            store_dag_team(dag, Some("team_a".into())),
+            Some("team_a".into())
+        );
+        assert_eq!(cached_dag_team(dag), Some(Some("team_a".into())));
+        assert_eq!(
+            store_dag_team(dag, Some("team_b".into())),
+            Some("team_a".into())
+        );
+        assert_eq!(cached_dag_team(dag), Some(Some("team_a".into())));
+        let expired_dag = "test-team-cache-expired-dag";
+        team_cache().lock().expect("cache").insert(
+            expired_dag.to_string(),
+            (
+                std::time::Instant::now() - std::time::Duration::from_secs(60),
+                Some("team_old".into()),
+            ),
+        );
+        assert_eq!(
+            store_dag_team(expired_dag, Some("team_new".into())),
+            Some("team_new".into())
+        );
+        assert_eq!(cached_dag_team(expired_dag), Some(Some("team_new".into())));
     }
 }

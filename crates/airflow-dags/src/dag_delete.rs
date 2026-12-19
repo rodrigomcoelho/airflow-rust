@@ -1,13 +1,16 @@
 //! `DELETE /api/v2/dags/{dag_id}` (`api/common/delete_dag.py:44-95`).
 //!
-//! Airflow's metadata tables do not use foreign keys, so deleting the `dag` row alone leaves the
-//! runs, task instances, versions and every other extension table behind. The reference loops
-//! over the SQLAlchemy models that carry `dag_id` and deletes the matching rows; this port reads
-//! the same set from `information_schema` so a table a future migration adds is covered without
-//! a code change. `log` is kept as an audit record (`keep_records_in_log=True`), and import
-//! errors are matched by file location instead of `dag_id`.
+//! Deleting the `dag` row alone leaves the runs, task instances, versions and every other extension
+//! table behind. The reference loops over the SQLAlchemy models that carry `dag_id` and deletes
+//! the matching rows; this port reads the same set from `information_schema` so a table a future
+//! migration adds is covered without a code change, and orders the deletes children-first so
+//! foreign keys between metadata tables stay valid. `log` is kept as an audit record
+//! (`keep_records_in_log=True`), and import errors are matched by file location instead of
+//! `dag_id`.
 //!
 //! A Dag with a running task instance is refused with 409 before anything is deleted.
+
+use std::collections::{HashMap, HashSet};
 
 use sqlx::PgPool;
 
@@ -21,6 +24,37 @@ pub enum DeleteDagError {
 pub async fn delete_dag(dag_id: &str) -> Result<(), DeleteDagError> {
     let pool = airflow_db::pool().await.ok_or(DeleteDagError::NotFound)?;
     delete_dag_in(pool, dag_id).await
+}
+
+/// Children before parents, so foreign keys between the metadata tables stay valid.
+fn dependency_order(tables: Vec<String>, edges: &[(String, String)]) -> Vec<String> {
+    let names: HashSet<&str> = tables.iter().map(String::as_str).collect();
+    let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (child, parent) in edges {
+        if child != parent && names.contains(child.as_str()) && names.contains(parent.as_str()) {
+            parents
+                .entry(parent.as_str())
+                .or_default()
+                .push(child.as_str());
+        }
+    }
+    let mut remaining: Vec<String> = tables;
+    let mut ordered = Vec::with_capacity(remaining.len());
+    while !remaining.is_empty() {
+        let ready = remaining.iter().position(|table| {
+            parents.get(table.as_str()).is_none_or(|children| {
+                children
+                    .iter()
+                    .all(|child| !remaining.iter().any(|left| left == child))
+            })
+        });
+        let Some(index) = ready else {
+            ordered.extend(remaining);
+            break;
+        };
+        ordered.push(remaining.remove(index));
+    }
+    ordered
 }
 
 async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError> {
@@ -45,13 +79,28 @@ async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError
     }
 
     let tables: Vec<String> = sqlx::query_scalar(
-        "select table_name::text from information_schema.columns \
-         where table_schema = 'public' and column_name = 'dag_id' \
-           and table_name <> 'log' order by table_name",
+        "select distinct c.table_name::text from information_schema.columns c \
+         join information_schema.tables t \
+           on t.table_schema = c.table_schema and t.table_name = c.table_name \
+          and t.table_type = 'BASE TABLE' \
+         where c.table_schema = 'public' and c.column_name = 'dag_id' \
+           and c.table_name <> 'log' order by 1",
     )
     .fetch_all(pool)
     .await
     .map_err(|_| DeleteDagError::NotFound)?;
+    let edges: Vec<(String, String)> = sqlx::query_as(
+        "select child.relname::text, parent.relname::text \
+         from pg_constraint con \
+         join pg_class child on child.oid = con.conrelid \
+         join pg_class parent on parent.oid = con.confrelid \
+         join pg_namespace ns on ns.oid = child.relnamespace \
+         where con.contype = 'f' and ns.nspname = 'public'",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|_| DeleteDagError::NotFound)?;
+    let tables = dependency_order(tables, &edges);
 
     let mut transaction = pool.begin().await.map_err(|_| DeleteDagError::NotFound)?;
     for table in tables {
@@ -82,4 +131,18 @@ async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError
         .await
         .map_err(|_| DeleteDagError::NotFound)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parents_are_deleted_after_their_children() {
+        let tables = vec!["dag".into(), "dag_version".into(), "task_instance".into()];
+        let edges = vec![("task_instance".into(), "dag_version".into())];
+        let ordered = dependency_order(tables, &edges);
+        let position = |name: &str| ordered.iter().position(|left| left == name).unwrap();
+        assert!(position("task_instance") < position("dag_version"));
+    }
 }

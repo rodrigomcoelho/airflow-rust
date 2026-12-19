@@ -18,8 +18,9 @@ use airflow_ui_api::dto::assets::{
     AssetCollection, AssetEventResponse, AssetPartitionCollection, AssetResponse,
     CreateAssetEventBody,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::error::ApiError;
 
@@ -87,20 +88,68 @@ pub async fn assets(
     convert(collection)
 }
 
+/// The REST `CreateAssetEventsBody` with its optional `access_control` (`datamodels/assets.py:257-272`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestCreateAssetEventBody {
+    pub asset_id: i32,
+    #[serde(default)]
+    pub partition_key: Option<String>,
+    #[serde(default)]
+    pub extra: Map<String, Value>,
+    #[serde(default)]
+    pub access_control: Option<AssetEventAccessControl>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetEventAccessControl {
+    #[serde(default)]
+    pub consumer_teams: Option<Vec<String>>,
+    #[serde(default = "allow_global_default")]
+    pub allow_global: bool,
+}
+
+fn allow_global_default() -> bool {
+    true
+}
+
 /// `POST /api/v2/assets/events` as the create-event dialog calls it.
 pub async fn create_asset_event(
     body: &CreateAssetEventBody,
 ) -> Result<AssetEventResponse, ApiError> {
+    let rest = RestCreateAssetEventBody {
+        asset_id: body.asset_id,
+        partition_key: body.partition_key.clone(),
+        extra: body.extra.clone(),
+        access_control: None,
+    };
+    let mut response = create_asset_event_rest(&rest, None).await?;
+    // The Rust UI DTO keeps its pre-multi-team response for non-multi-team deployments.
+    response.uri = None;
+    response.name = None;
+    response.group = None;
+    Ok(response)
+}
+
+/// The REST route's create with the caller's team filtering under multi-team.
+pub async fn create_asset_event_rest(
+    body: &RestCreateAssetEventBody,
+    teams: Option<airflow_assets::CreateEventTeams>,
+) -> Result<AssetEventResponse, ApiError> {
     if let Some(partition_key) = &body.partition_key {
         validate_partition_key(partition_key)?;
     }
-    let extra = body.stored_extra();
+    let mut extra = body.extra.clone();
+    extra.insert("from_rest_api".to_string(), Value::Bool(true));
+    let extra = Value::Object(extra);
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
     let created = airflow_assets::create_asset_event(
         pool,
         body.asset_id,
         &extra,
         body.partition_key.as_deref(),
+        teams.as_ref(),
     )
     .await
     .map_err(|error| match error {
@@ -120,9 +169,9 @@ pub async fn create_asset_event(
     Ok(AssetEventResponse {
         id: created.id,
         asset_id: created.asset_id,
-        uri: None,
-        name: None,
-        group: None,
+        uri: Some(created.uri),
+        name: Some(created.name),
+        group: Some(created.group),
         extra: Some(created.extra),
         source_task_id: None,
         source_dag_id: None,

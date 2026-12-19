@@ -50,7 +50,7 @@ pub async fn create_asset_event(
 /// defaults (generated run id, logical date now, empty conf). The Dag-run grant is the same check
 /// the REST route applies before starting the materialization.
 #[post("/ui/api/assets/materialize?asset_id")]
-pub async fn materialize_asset(asset_id: i32) -> Result<String, ServerFnError> {
+pub async fn materialize_asset(asset_id: i32) -> Result<serde_json::Value, ServerFnError> {
     auth::require_same_origin()?;
     let claims = auth::require("can_create", "Assets").await?;
     let permissions = auth::permissions_of(&claims).await?;
@@ -77,5 +77,6 @@ pub async fn materialize_asset(asset_id: i32) -> Result<String, ServerFnError> {
     }
     airflow_api_core::ui::assets::materialize(&dag_id, b"{}", Some(&user_id))
         .await
+        .map(serde_json::Value::String)
         .map_err(api_error)
 }

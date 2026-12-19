@@ -44,9 +44,11 @@ fn forbidden() -> Response {
 pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) -> Response {
     let is_state_store = route.contains("/state-store");
     let is_queued_events = route.ends_with("/queuedEvents");
+    let is_create_event = route == "POST /api/v2/assets/events";
     if req.method() != Method::GET
         && !is_state_store
         && !(is_queued_events && req.method() == Method::DELETE)
+        && !is_create_event
     {
         return not_allowed(if is_queued_events {
             "GET, DELETE"
@@ -57,13 +59,14 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
-    if let Some(response) = crate::auth::authorize(
-        route,
-        req.method().as_str(),
-        crate::auth::caller(&req),
-        &params,
-    )
-    .await
+    if !is_create_event
+        && let Some(response) = crate::auth::authorize(
+            route,
+            req.method().as_str(),
+            crate::auth::caller(&req),
+            &params,
+        )
+        .await
     {
         return response;
     }
@@ -72,6 +75,10 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         if let Some(response) = require_asset_permission(&method, crate::auth::caller(&req)).await {
             return response;
         }
+    }
+
+    if is_create_event {
+        return create_event_route(params, req).await;
     }
 
     if is_state_store {
@@ -482,6 +489,341 @@ fn query_error(err: airflow_assets::QueryError) -> Response {
         StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST),
         err.body(),
     )
+}
+
+fn create_event_error(err: airflow_dags::ApiError) -> Response {
+    let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    json(status, err.body())
+}
+
+fn create_event_core_error(err: airflow_api_core::ApiError) -> Response {
+    let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    json(status, err.body())
+}
+
+async fn record_create_event(query: &str, body: &[u8], json_content: bool, user_id: Option<&str>) {
+    let logged: &[u8] = if json_content { body } else { &[] };
+    crate::action_log::record_parts(
+        "create_asset_event",
+        "POST",
+        query,
+        &HashMap::new(),
+        logged,
+        user_id,
+    )
+    .await;
+}
+
+async fn create_event_route(params: HashMap<String, String>, req: Request) -> Response {
+    use airflow_dags::api_error::{as_bool, parse_body, unprocessable};
+    use serde_json::{Map, Value, json};
+    let query = req.uri().query().unwrap_or_default().to_string();
+    let caller = crate::auth::caller(&req);
+    let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
+    let json_content = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("application/json"));
+    let body = match axum::body::to_bytes(req.into_body(), BODY_LIMIT).await {
+        Ok(body) => body,
+        Err(_) => {
+            return json(
+                StatusCode::BAD_REQUEST,
+                r#"{"detail":"body too large"}"#.to_string(),
+            );
+        }
+    };
+    let map = match parse_body(&body) {
+        Ok(map) => map,
+        Err(err) => return create_event_error(err),
+    };
+    let mut errors = Vec::new();
+    let int_error = |value: &Value| -> Value {
+        let (kind, message) = match value {
+            Value::Number(number) if number.as_f64().is_some_and(|float| float.fract() != 0.0) => (
+                "int_from_float",
+                "Input should be a valid integer, got a number with a fractional part",
+            ),
+            Value::String(_) => (
+                "int_parsing",
+                "Input should be a valid integer, unable to parse string as an integer",
+            ),
+            _ => ("int_type", "Input should be a valid integer"),
+        };
+        json!({
+            "type": kind,
+            "loc": ["body", "asset_id"],
+            "msg": message,
+            "input": value,
+        })
+    };
+    let parse_asset_id = |value: &Value| -> Result<i32, Option<String>> {
+        let from_integer = |number: i64| match i32::try_from(number) {
+            Ok(id) => Ok(id),
+            Err(_) => Err(Some(number.to_string())),
+        };
+        match value {
+            Value::Number(number) => {
+                if let Some(number) = number.as_i64() {
+                    return from_integer(number);
+                }
+                if let Some(number) = number.as_u64() {
+                    return Err(Some(number.to_string()));
+                }
+                match number.as_f64() {
+                    Some(float) if float.is_finite() && float.fract() == 0.0 => {
+                        if float >= i32::MIN as f64 && float <= i32::MAX as f64 {
+                            Ok(float as i32)
+                        } else {
+                            Err(Some(format!("{float:.0}")))
+                        }
+                    }
+                    _ => Err(None),
+                }
+            }
+            Value::String(text) => {
+                let Some(normalized) = airflow_dags::api_error::normalize_int_text(text) else {
+                    return Err(None);
+                };
+                match normalized.parse::<i64>() {
+                    Ok(number) => from_integer(number),
+                    Err(_) => Err(Some(normalized)),
+                }
+            }
+            _ => Err(None),
+        }
+    };
+    let mut large_asset_id: Option<String> = None;
+    let asset_id = match map.get("asset_id") {
+        None => {
+            errors.push(json!({
+                "type": "missing",
+                "loc": ["body", "asset_id"],
+                "msg": "Field required",
+                "input": Value::Object(map.clone()),
+            }));
+            None
+        }
+        Some(value) => match parse_asset_id(value) {
+            Ok(id) => Some(id),
+            Err(Some(id)) => {
+                large_asset_id = Some(id);
+                None
+            }
+            Err(None) => {
+                errors.push(int_error(value));
+                None
+            }
+        },
+    };
+    let partition_key = match map.get("partition_key") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            if text.chars().count() > 250 {
+                errors.push(json!({
+                    "type": "string_too_long",
+                    "loc": ["body", "partition_key"],
+                    "msg": "String should have at most 250 characters",
+                    "input": text,
+                    "ctx": { "max_length": 250 },
+                }));
+            }
+            if !text.chars().any(|ch| !ch.is_whitespace()) {
+                errors.push(json!({
+                    "type": "string_pattern_mismatch",
+                    "loc": ["body", "partition_key"],
+                    "msg": "String should match pattern '\\S'",
+                    "input": text,
+                    "ctx": { "pattern": "\\S" },
+                }));
+            }
+            Some(text.clone())
+        }
+        Some(value) => {
+            errors.push(json!({
+                "type": "string_type",
+                "loc": ["body", "partition_key"],
+                "msg": "Input should be a valid string",
+                "input": value,
+            }));
+            None
+        }
+    };
+    let extra: Map<String, Value> = match map.get("extra") {
+        None => Map::new(),
+        Some(Value::Object(object)) => object.clone(),
+        Some(value) => {
+            errors.push(json!({
+                "type": "dict_type",
+                "loc": ["body", "extra"],
+                "msg": "Input should be a valid dictionary",
+                "input": value,
+            }));
+            Map::new()
+        }
+    };
+    let mut access_control = None;
+    match map.get("access_control") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(object)) => {
+            let consumer_teams = match object.get("consumer_teams") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(items)) => {
+                    let mut teams = Vec::new();
+                    let mut ok = true;
+                    for (index, item) in items.iter().enumerate() {
+                        match item {
+                            Value::String(text) => teams.push(text.clone()),
+                            other => {
+                                ok = false;
+                                errors.push(json!({
+                                    "type": "string_type",
+                                    "loc": ["body", "access_control", "consumer_teams", index],
+                                    "msg": "Input should be a valid string",
+                                    "input": other,
+                                }));
+                            }
+                        }
+                    }
+                    ok.then_some(teams)
+                }
+                Some(value) => {
+                    errors.push(json!({
+                        "type": "list_type",
+                        "loc": ["body", "access_control", "consumer_teams"],
+                        "msg": "Input should be a valid list",
+                        "input": value,
+                    }));
+                    None
+                }
+            };
+            let allow_global = match object.get("allow_global") {
+                None => true,
+                Some(value) => match as_bool(value) {
+                    Some(flag) => flag,
+                    None => {
+                        let (kind, message) = match value {
+                            Value::Null | Value::Object(_) | Value::Array(_) => {
+                                ("bool_type", "Input should be a valid boolean")
+                            }
+                            _ => (
+                                "bool_parsing",
+                                "Input should be a valid boolean, unable to interpret input",
+                            ),
+                        };
+                        errors.push(json!({
+                            "type": kind,
+                            "loc": ["body", "access_control", "allow_global"],
+                            "msg": message,
+                            "input": value,
+                        }));
+                        true
+                    }
+                },
+            };
+            for (key, value) in object {
+                if !matches!(key.as_str(), "consumer_teams" | "allow_global") {
+                    errors.push(json!({
+                        "type": "extra_forbidden",
+                        "loc": ["body", "access_control", key],
+                        "msg": "Extra inputs are not permitted",
+                        "input": value,
+                    }));
+                }
+            }
+            access_control = Some(airflow_api_core::ui::assets::AssetEventAccessControl {
+                consumer_teams,
+                allow_global,
+            });
+        }
+        Some(value) => {
+            errors.push(json!({
+                "type": "model_attributes_type",
+                "loc": ["body", "access_control"],
+                "msg": "Input should be a valid dictionary or object to extract fields from",
+                "input": value,
+            }));
+        }
+    }
+    for (key, value) in &map {
+        if !matches!(
+            key.as_str(),
+            "asset_id" | "partition_key" | "extra" | "access_control"
+        ) {
+            errors.push(json!({
+                "type": "extra_forbidden",
+                "loc": ["body", key],
+                "msg": "Extra inputs are not permitted",
+                "input": value,
+            }));
+        }
+    }
+    if !errors.is_empty() {
+        record_create_event(&query, &body, json_content, user_id.as_deref()).await;
+        // FastAPI validates the shared body once for `requires_access_asset` and once for the route.
+        let first = errors.clone();
+        errors.extend(first);
+        return create_event_error(unprocessable(errors));
+    }
+    if let Some(response) = crate::auth::authorize(
+        "POST /api/v2/assets/events",
+        "POST",
+        caller.clone(),
+        &params,
+    )
+    .await
+    {
+        return response;
+    }
+    record_create_event(&query, &body, json_content, user_id.as_deref()).await;
+    if let Some(id) = large_asset_id {
+        return json(
+            StatusCode::NOT_FOUND,
+            serde_json::json!({"detail": format!("Asset with ID: `{id}` was not found")})
+                .to_string(),
+        );
+    }
+    let rest_body = airflow_api_core::ui::assets::RestCreateAssetEventBody {
+        asset_id: asset_id.unwrap_or_default(),
+        partition_key,
+        extra,
+        access_control: access_control.clone(),
+    };
+    let teams = if airflow_config::multi_team() && airflow_auth::simple::enabled() {
+        let source_teams = match caller
+            .as_ref()
+            .and_then(airflow_auth::simple::User::from_claims)
+        {
+            Some(user) => match super::simple_auth::teams(&user).await {
+                Ok(Some(teams)) => teams.into_iter().collect(),
+                Ok(None) => std::collections::HashSet::new(),
+                Err(err) => {
+                    return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+                }
+            },
+            None => std::collections::HashSet::new(),
+        };
+        Some(airflow_assets::CreateEventTeams {
+            source_teams,
+            allow_consumer_teams: access_control
+                .as_ref()
+                .and_then(|control| control.consumer_teams.clone()),
+            allow_global_consumers: access_control
+                .as_ref()
+                .map(|control| control.allow_global)
+                .unwrap_or(true),
+        })
+    } else {
+        None
+    };
+    match airflow_api_core::ui::assets::create_asset_event_rest(&rest_body, teams).await {
+        Ok(response) => json(
+            StatusCode::OK,
+            serde_json::to_string(&response).expect("AssetEventResponse always serialises"),
+        ),
+        Err(err) => create_event_core_error(err),
+    }
 }
 
 /// `/api/v2/assets/{asset_id}/state-store[...]`.

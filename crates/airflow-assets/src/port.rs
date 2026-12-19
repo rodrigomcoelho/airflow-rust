@@ -33,10 +33,11 @@
 //! Not ported, by decision: the readable-asset/readable-Dag filters (admin sees everything) and
 //! the secrets-masker redaction of `extra` (the seeded `extra` values carry no secret).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, TimeZone, Utc};
 use serde::Serialize;
+use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
@@ -1442,6 +1443,9 @@ pub async fn alias(pool: &PgPool, id: i32) -> Result<Option<AssetAlias>, sqlx::E
 pub struct CreatedAssetEvent {
     pub id: i32,
     pub asset_id: i32,
+    pub name: String,
+    pub uri: String,
+    pub group: String,
     pub extra: serde_json::Value,
     pub timestamp: String,
     pub partition_key: Option<String>,
@@ -1462,6 +1466,17 @@ impl From<sqlx::Error> for CreateEventError {
     }
 }
 
+/// The multi-team consumer filtering of an API asset event (`AssetManager._filter_dags_by_team`).
+#[derive(Debug, Clone, Default)]
+pub struct CreateEventTeams {
+    /// `get_authorized_teams(user)`: teams of the API caller (empty = teamless).
+    pub source_teams: HashSet<String>,
+    /// `CreateAssetEventsBody.access_control.consumer_teams`.
+    pub allow_consumer_teams: Option<Vec<String>>,
+    /// `CreateAssetEventsBody.access_control.allow_global`.
+    pub allow_global_consumers: bool,
+}
+
 /// `register_asset_change(source_is_api=True)`: insert the event and queue the non-partitioned
 /// consumers whose Dag rows listen to it by id, name or uri.
 ///
@@ -1473,15 +1488,17 @@ pub async fn create_asset_event(
     asset_id: i32,
     extra: &serde_json::Value,
     partition_key: Option<&str>,
+    teams: Option<&CreateEventTeams>,
 ) -> Result<Option<CreatedAssetEvent>, CreateEventError> {
     let mut tx = pool.begin().await?;
-    let exists: Option<String> = sqlx::query_scalar("select name from asset where id = $1")
-        .bind(asset_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if exists.is_none() {
+    let asset_row: Option<(String, String, String)> =
+        sqlx::query_as("select name, uri, \"group\" from asset where id = $1")
+            .bind(asset_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((asset_name, asset_uri, asset_group)) = asset_row else {
         return Ok(None);
-    }
+    };
 
     // The consumers narrow by the paused/draining flags; partitioning decides whether the event
     // queues them (`AssetManager.register_asset_change`:305-423).
@@ -1529,6 +1546,80 @@ pub async fn create_asset_event(
         .bind(asset_id)
         .fetch_all(&mut *tx)
         .await?;
+        let dags = match teams {
+            Some(teams) if !dags.is_empty() => {
+                let mut dag_teams: HashMap<String, Option<String>> = HashMap::new();
+                let rows = sqlx::query(
+                    "select d.dag_id, bt.team_name from dag d \
+                     left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+                     where d.dag_id = any($1::varchar[])",
+                )
+                .bind(&dags)
+                .fetch_all(&mut *tx)
+                .await?;
+                for row in rows {
+                    let dag_id: String = row.try_get("dag_id")?;
+                    dag_teams.insert(dag_id, row.try_get("team_name")?);
+                }
+                let mut allow_producer_teams: HashMap<String, Vec<String>> = HashMap::new();
+                let rows = sqlx::query(
+                    "select dag_id, allow_producer_teams \
+                     from dag_schedule_asset_reference where asset_id = $1",
+                )
+                .bind(asset_id)
+                .fetch_all(&mut *tx)
+                .await?;
+                for row in rows {
+                    let dag_id: String = row.try_get("dag_id")?;
+                    let producers: Option<Value> = row.try_get("allow_producer_teams")?;
+                    allow_producer_teams.insert(
+                        dag_id.clone(),
+                        producers
+                            .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+                            .unwrap_or_default(),
+                    );
+                }
+                let is_teamless_source = teams.source_teams.is_empty();
+                let has_consumer_team_filter =
+                    teams.allow_consumer_teams.is_some() || !teams.allow_global_consumers;
+                let mut filtered = Vec::new();
+                for dag_id in dags {
+                    let consumer_team = dag_teams.get(&dag_id).cloned().flatten();
+                    let producer_pass = match &consumer_team {
+                        None => true,
+                        Some(_) if is_teamless_source => false,
+                        Some(team) if teams.source_teams.contains(team) => true,
+                        Some(_) => allow_producer_teams.get(&dag_id).is_some_and(|allowed| {
+                            allowed.iter().any(|team| teams.source_teams.contains(team))
+                        }),
+                    };
+                    if !producer_pass {
+                        continue;
+                    }
+                    if has_consumer_team_filter {
+                        match &consumer_team {
+                            None => {
+                                if !teams.allow_global_consumers {
+                                    continue;
+                                }
+                            }
+                            Some(team) if !teams.source_teams.contains(team) => {
+                                if let Some(allowed) = &teams.allow_consumer_teams
+                                    && !allowed.iter().any(|item| item == team)
+                                {
+                                    continue;
+                                }
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                    filtered.push(dag_id);
+                }
+                filtered.sort();
+                filtered
+            }
+            _ => dags,
+        };
         if !dags.is_empty() {
             sqlx::query(
                 r#"insert into asset_dag_run_queue (target_dag_id, asset_event_id, asset_id, created_at)
@@ -1547,6 +1638,9 @@ pub async fn create_asset_event(
     Ok(Some(CreatedAssetEvent {
         id,
         asset_id,
+        name: asset_name,
+        uri: asset_uri,
+        group: asset_group,
         extra: extra.clone(),
         timestamp: isoformat_z(timestamp),
         partition_key: partition_key.map(str::to_string),

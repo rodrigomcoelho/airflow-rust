@@ -885,6 +885,36 @@ pub async fn update_connection(
     extra: Option<Option<&str>>,
     team_name: Option<Option<&str>>,
 ) -> Result<ConnectionResponse, String> {
+    update_connection_masked(
+        name,
+        Some(conn_type),
+        description,
+        host,
+        login,
+        password,
+        schema,
+        port,
+        extra,
+        team_name,
+    )
+    .await
+}
+
+/// [`update_connection`] with the route's `update_mask`: `conn_type` `None` keeps the stored
+/// value (`services/public/connections.py:40-68`).
+#[expect(clippy::too_many_arguments)]
+pub async fn update_connection_masked(
+    name: &str,
+    conn_type: Option<&str>,
+    description: Option<Option<&str>>,
+    host: Option<Option<&str>>,
+    login: Option<Option<&str>>,
+    password: Option<&str>,
+    schema: Option<Option<&str>>,
+    port: Option<Option<i32>>,
+    extra: Option<Option<&str>>,
+    team_name: Option<Option<&str>>,
+) -> Result<ConnectionResponse, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
@@ -917,7 +947,7 @@ pub async fn update_connection(
     sqlx::query(
         r#"
         update connection
-           set conn_type = $2,
+           set conn_type = coalesce($2, conn_type),
                description = case when $3::bool then $4::text else description end,
                host = case when $5::bool then $6::text else host end,
                login = case when $7::bool then $8::text else login end,
@@ -1839,6 +1869,11 @@ fn py_json_pretty(value: &Value) -> String {
     let mut out = String::new();
     write_py_json_pretty(&mut out, value, 0);
     out
+}
+
+/// `json.dumps(value, indent=2)` as `VariableBody` stores non-string values.
+pub fn python_json_pretty(value: &Value) -> String {
+    py_json_pretty(value)
 }
 
 fn write_py_json_pretty(out: &mut String, value: &Value, depth: usize) {
