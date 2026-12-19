@@ -168,6 +168,7 @@ pub enum FilterIcon {
     Filter,
     Tag,
     User,
+    Users,
     Search,
     Clock,
     CheckCircle,

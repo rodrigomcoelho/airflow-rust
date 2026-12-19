@@ -2,8 +2,8 @@
 //!
 //! Ports `pages/DagBundles/DagBundles.tsx`: name (link), version, last refreshed (relative, with
 //! the absolute time on hover), import errors and the active badge; URL-backed pagination and
-//! multi-sort. There is no filter bar upstream, and the team column is absent because multi-team
-//! deployments fall back to React (ADR-117).
+//! multi-sort. There is no filter bar upstream; with `core.multi_team` on, the Team column
+//! follows the name.
 //!
 //! Data comes from the native `/ui/api/dag_bundles` server function backed by
 //! `airflow-api-core` in process (ADR-118).
@@ -50,6 +50,7 @@ pub(crate) fn BundlesPage() -> Element {
         "{} - {instance_name}",
         shell.t("common", "browse.dagBundles")
     );
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
 
     let initial_url = use_hook(current_query);
     let mut table = use_signal(|| list_url_state(&initial_url, page_size, PAGE_NAME));
@@ -124,32 +125,37 @@ pub(crate) fn BundlesPage() -> Element {
                     }
                 })
             });
-            DataTableRow::new(
-                bundle.name.clone(),
-                vec![
-                    rsx! {
-                        a { class: "dag-bundle-link", href: airflow_ui_api::with_base(&href), "{name}" }
-                    },
-                    rsx! {
-                        DagBundleVersion {
-                            bundle_url: bundle.bundle_url.clone(),
-                            last_refreshed: bundle.last_refreshed.clone(),
-                            version: bundle.version.clone(),
-                            not_refreshed_yet: not_refreshed_yet.clone(),
-                            not_versioned: not_versioned.clone(),
-                        }
-                    },
-                    refreshed.unwrap_or_else(|| rsx! {
-                        p { class: "dag-bundle-text dag-bundle-muted", "{never_refreshed}" }
-                    }),
-                    import_error_count(bundle.import_error_count),
-                    active_badge(
-                        bundle.active,
-                        active_label.clone(),
-                        inactive_label.clone(),
-                    ),
-                ],
-            )
+            let mut cells = vec![
+                rsx! {
+                    a { class: "dag-bundle-link", href: airflow_ui_api::with_base(&href), "{name}" }
+                },
+            ];
+            if multi_team {
+                cells.push(rsx! {
+                    crate::pages::teams::TeamName { team_name: bundle.team_name.clone() }
+                });
+            }
+            cells.extend([
+                rsx! {
+                    DagBundleVersion {
+                        bundle_url: bundle.bundle_url.clone(),
+                        last_refreshed: bundle.last_refreshed.clone(),
+                        version: bundle.version.clone(),
+                        not_refreshed_yet: not_refreshed_yet.clone(),
+                        not_versioned: not_versioned.clone(),
+                    }
+                },
+                refreshed.unwrap_or_else(|| rsx! {
+                    p { class: "dag-bundle-text dag-bundle-muted", "{never_refreshed}" }
+                }),
+                import_error_count(bundle.import_error_count),
+                active_badge(
+                    bundle.active,
+                    active_label.clone(),
+                    inactive_label.clone(),
+                ),
+            ]);
+            DataTableRow::new(bundle.name.clone(), cells)
         })
         .collect();
     let total = data.as_ref().map(|data| data.total_entries.max(0) as usize);
@@ -175,7 +181,7 @@ pub(crate) fn BundlesPage() -> Element {
         style { dangerous_inner_html: BUNDLES_CSS }
         div { style: "padding: var(--chakra-spacing-2)",
             DataTable {
-                columns: columns(shell),
+                columns: columns(shell, multi_team),
                 rows,
                 model_name: model,
                 model_name_for_count: Some(model_for_count),
@@ -191,13 +197,22 @@ pub(crate) fn BundlesPage() -> Element {
     }
 }
 
-fn columns(shell: crate::shell::ShellContext) -> Vec<DataTableColumn> {
-    column_defs(|namespace, key| shell.t(namespace, key))
+fn columns(shell: crate::shell::ShellContext, multi_team: bool) -> Vec<DataTableColumn> {
+    column_defs(|namespace, key| shell.t(namespace, key), multi_team)
 }
 
-fn column_defs(translate: impl Fn(&str, &str) -> String) -> Vec<DataTableColumn> {
-    vec![
-        DataTableColumn::text("name", translate("browse", "dagBundles.columns.name")),
+fn column_defs(translate: impl Fn(&str, &str) -> String, multi_team: bool) -> Vec<DataTableColumn> {
+    let mut columns = vec![DataTableColumn::text(
+        "name",
+        translate("browse", "dagBundles.columns.name"),
+    )];
+    if multi_team {
+        columns.push(
+            DataTableColumn::text("team_name", translate("common", "dagDetails.team"))
+                .not_sortable(),
+        );
+    }
+    columns.extend([
         DataTableColumn::text("version", translate("browse", "dagBundles.columns.version")),
         DataTableColumn::text(
             "last_refreshed",
@@ -209,7 +224,8 @@ fn column_defs(translate: impl Fn(&str, &str) -> String) -> Vec<DataTableColumn>
         )
         .not_sortable(),
         DataTableColumn::text("active", translate("browse", "dagBundles.columns.active")),
-    ]
+    ]);
+    columns
 }
 
 /// The `/ui/api/dag_bundles` query: pagination and the first sort term, like the reference.
@@ -278,7 +294,7 @@ mod tests {
 
     #[test]
     fn the_five_reference_columns_render_with_their_sort_flags() {
-        let columns = column_defs(|_, key| key.to_string());
+        let columns = column_defs(|_, key| key.to_string(), false);
         assert_eq!(
             columns.iter().map(|column| column.id.as_str()).collect::<Vec<_>>(),
             [
@@ -290,6 +306,19 @@ mod tests {
             ]
         );
         assert!(!columns[3].sortable);
+        let team = column_defs(|_, key| key.to_string(), true);
+        assert_eq!(
+            team.iter().map(|column| column.id.as_str()).collect::<Vec<_>>(),
+            [
+                "name",
+                "team_name",
+                "version",
+                "last_refreshed",
+                "import_error_count",
+                "active",
+            ]
+        );
+        assert!(!team[1].sortable);
     }
 
     #[test]

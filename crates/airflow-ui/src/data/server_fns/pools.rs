@@ -58,10 +58,11 @@ pub struct PoolUpdate {
 /// resolve through one parser and one SQL path.
 #[get("/ui/api/pools?query")]
 pub async fn pools(query: Option<String>) -> Result<PoolCollection, ServerFnError> {
-    auth::require("can_read", "Pools").await?;
+    let claims = auth::require("can_read", "Pools").await?;
     let params = airflow_conn::PoolListParams::parse(query.as_deref().unwrap_or_default())
         .map_err(pool_list_error)?;
-    let pools = airflow_api_core::admin::pools_page(&params)
+    let scope = airflow_api_core::teams::team_scope(Some(&claims));
+    let pools = airflow_api_core::admin::pools_page_scoped(&params, scope.as_deref())
         .await
         .map_err(api_error)?;
     ui(pools)

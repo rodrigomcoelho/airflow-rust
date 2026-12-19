@@ -71,6 +71,7 @@ pub(crate) fn DagsPage() -> Element {
         .as_ref()
         .is_some_and(|config| config.require_confirmation_dag_change);
     let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
+    let team_options = crate::pages::teams::use_team_options(multi_team)?;
 
     let settings = use_hook(default_settings);
     let mut show_table = use_signal(|| settings.dags_list_is_table());
@@ -121,6 +122,9 @@ pub(crate) fn DagsPage() -> Element {
     let current = url();
     let table: TableState = read_table_state(&current, fallback_page_size);
     let (dag_key, dag_query_string) = query::api_query(&current, fallback_page_size, show_table());
+    let team_pairs = crate::pages::teams::pairs_from_params(&current);
+    let dag_key = dag_key.params(team_pairs.clone());
+    let dag_query_string = crate::pages::teams::append_pairs(dag_query_string, &team_pairs);
     let dags_query = use_query(
         dag_key,
         move || {
@@ -228,7 +232,10 @@ pub(crate) fn DagsPage() -> Element {
         || selected_folder.is_some()
         || selected_bundle.is_some();
     let show_folder_tree = has_folder_tree && show_folders();
-    let configs = filters::filter_configs(&shell);
+    let mut configs = filters::filter_configs(&shell);
+    if multi_team {
+        configs.push(crate::pages::teams::filter_config(&shell, &team_options));
+    }
     let initial_filters = airflow_ui_kit::filters::read_filter_values(&configs, &current);
     let match_modes = vec![(
         QueryKey::TagsMatchMode,
@@ -342,6 +349,7 @@ pub(crate) fn DagsPage() -> Element {
                     show_recent_tasks: show_recent_tasks(),
                     current: current.clone(),
                     confirm_pause,
+                    multi_team,
                 }
             };
             columns::row(

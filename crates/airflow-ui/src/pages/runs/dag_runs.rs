@@ -51,7 +51,7 @@ fn initial_visibility() -> BTreeMap<String, bool> {
     .collect()
 }
 
-fn columns(shell: &ShellContext, hide_dag: bool) -> Vec<DataTableColumn> {
+fn columns(shell: &ShellContext, hide_dag: bool, multi_team: bool) -> Vec<DataTableColumn> {
     let mut columns = vec![
         DataTableColumn::text("dag_display_name", shell.t("common", "dagId")).not_sortable(),
         DataTableColumn::text("dag_run_id", shell.t("common", "dagRunId")),
@@ -77,6 +77,17 @@ fn columns(shell: &ShellContext, hide_dag: bool) -> Vec<DataTableColumn> {
             .not_hideable()
             .skeleton_width(10),
     ];
+    if multi_team {
+        let position = columns
+            .iter()
+            .position(|column| column.id == "triggering_user_name")
+            .unwrap_or(columns.len());
+        columns.insert(
+            position,
+            DataTableColumn::text("team_name", shell.t("common", "dagDetails.team"))
+                .not_sortable(),
+        );
+    }
     // `DagRuns.tsx:122-135`: the Dag-scoped tab drops the Dag link column.
     if hide_dag {
         columns.remove(0);
@@ -102,6 +113,7 @@ fn cells_for(
     run: &DagRunResponse,
     expanded_all: bool,
     hide_dag: bool,
+    multi_team: bool,
 ) -> Vec<Element> {
     let timezone = shell.timezone();
     let dag_href = format!("/dags/{}", run.dag_id);
@@ -110,7 +122,7 @@ fn cells_for(
     let run_type = cells::run_type_cell(shell, &run.run_type);
     let versions = cells::dag_versions_cell(shell, &run.dag_versions);
     let plugin_entity = serde_json::to_value(run).unwrap_or(Value::Null);
-    let mut cells = Vec::with_capacity(14);
+    let mut cells = Vec::with_capacity(15);
     if !hide_dag {
         cells.push(rsx! { a { href: airflow_ui_api::with_base(&dag_href), {truncated(run.dag_display_name.clone())} } });
     }
@@ -120,6 +132,13 @@ fn cells_for(
         rsx! { Time { datetime: run.logical_date.clone(), timezone: timezone.clone() } },
         rsx! { {state} },
         rsx! { {run_type} },
+    ]);
+    if multi_team {
+        cells.push(rsx! {
+            crate::pages::teams::TeamName { team_name: run.team_name.clone() }
+        });
+    }
+    cells.extend([
         rsx! {
             p { class: "runs-text", "{run.triggering_user_name.clone().unwrap_or_default()}" }
         },
@@ -240,8 +259,18 @@ pub(crate) fn DagRunsTable(
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
     let title = format!("{} - {instance_name}", shell.t("common", "dagRun_other"));
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
+    let team_options = crate::pages::teams::use_team_options(multi_team)?;
 
-    let configs = table_configs(&shell, embedded);
+    let mut configs = table_configs(&shell, embedded);
+    if multi_team {
+        let team = crate::pages::teams::filter_config(&shell, &team_options);
+        let position = configs
+            .iter()
+            .position(|config| config.key == QueryKey::Tags)
+            .unwrap_or(configs.len());
+        configs.insert(position, team);
+    }
     let initial_url = use_hook(current_query);
     let initial_state = RunsUrlState::read(&initial_url, &configs, &page_path, fallback_page_size);
     let mut state = use_signal(|| initial_state.clone());
@@ -249,7 +278,11 @@ pub(crate) fn DagRunsTable(
     let mut selected = use_signal(Vec::<String>::new);
     let mut expanded_all = use_signal(|| false);
 
-    let (key, query_string) = api_query(&state(), ListKind::DagRuns);
+    let current_state = state();
+    let (key, query_string) = api_query(&current_state, ListKind::DagRuns);
+    let team_pairs = crate::pages::teams::pairs(&current_state.filters);
+    let key = key.params(team_pairs.clone());
+    let query_string = crate::pages::teams::append_pairs(query_string, &team_pairs);
     let key = match dag_id.as_deref() {
         Some(dag_id) => key.param("dag_id", dag_id),
         None => key,
@@ -363,7 +396,7 @@ pub(crate) fn DagRunsTable(
         .map(|run| {
             DataTableRow::new(
                 dag_run_key(run),
-                cells_for(&shell, run, expanded_all(), embedded),
+                cells_for(&shell, run, expanded_all(), embedded, multi_team),
             )
         })
         .collect();
@@ -429,7 +462,7 @@ pub(crate) fn DagRunsTable(
                         airflow_ui_kit::ErrorAlert { error }
                     }
                     DataTable {
-                        columns: columns(&shell, embedded),
+                        columns: columns(&shell, embedded, multi_team),
                         rows,
                         model_name: model,
                         storage_model_name: Some("common:dagRun".to_string()),
@@ -537,9 +570,9 @@ mod tests {
     }
 
     #[component]
-    fn ColumnsProbe(hide_dag: bool) -> Element {
+    fn ColumnsProbe(hide_dag: bool, multi_team: bool) -> Element {
         let shell = use_shell();
-        let ids = columns(&shell, hide_dag)
+        let ids = columns(&shell, hide_dag, multi_team)
             .iter()
             .map(|column| column.id.clone())
             .collect::<Vec<_>>()
@@ -548,10 +581,10 @@ mod tests {
     }
 
     #[component]
-    fn RowProbe(run: DagRunResponse) -> Element {
+    fn RowProbe(run: DagRunResponse, multi_team: bool) -> Element {
         let shell = use_shell();
         rsx! {
-            table { tbody { tr { {cells_for(&shell, &run, false, false).into_iter()} } } }
+            table { tbody { tr { {cells_for(&shell, &run, false, false, multi_team).into_iter()} } } }
         }
     }
 
@@ -568,10 +601,20 @@ mod tests {
 
     #[test]
     fn columns_match_the_reference_order_and_defaults() {
-        let html = super::super::test_support::render_with_shell(rsx! { ColumnsProbe { hide_dag: false } });
+        let html = super::super::test_support::render_with_shell(rsx! {
+            ColumnsProbe { hide_dag: false, multi_team: false }
+        });
         assert_eq!(
             html,
             "dag_display_name,dag_run_id,run_after,logical_date,state,run_type,\
+             triggering_user_name,start_date,end_date,duration,dag_versions,partition_key,conf,actions"
+        );
+        let with_team = super::super::test_support::render_with_shell(rsx! {
+            ColumnsProbe { hide_dag: false, multi_team: true }
+        });
+        assert_eq!(
+            with_team,
+            "dag_display_name,dag_run_id,run_after,logical_date,state,run_type,team_name,\
              triggering_user_name,start_date,end_date,duration,dag_versions,partition_key,conf,actions"
         );
         let visibility = initial_visibility();
@@ -583,7 +626,9 @@ mod tests {
 
     #[test]
     fn a_dag_scoped_table_drops_the_dag_column() {
-        let html = super::super::test_support::render_with_shell(rsx! { ColumnsProbe { hide_dag: true } });
+        let html = super::super::test_support::render_with_shell(rsx! {
+            ColumnsProbe { hide_dag: true, multi_team: false }
+        });
         assert_eq!(
             html,
             "dag_run_id,run_after,logical_date,state,run_type,triggering_user_name,\
@@ -604,7 +649,7 @@ mod tests {
     #[test]
     fn a_row_renders_links_state_and_the_note_action() {
         let html = super::super::test_support::render_with_shell(rsx! {
-            RowProbe { run: run() }
+            RowProbe { run: run(), multi_team: false }
         });
         println!("HTML:{html}");
         assert!(html.contains("manual__2026-01-15T12:00:00+00:00"));

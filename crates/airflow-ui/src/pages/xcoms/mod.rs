@@ -12,8 +12,8 @@
 //!
 //! Stand-ins inherited from RT-16: the expanded JSON value is a pretty-printed text block instead
 //! of the Monaco tree, clipboard writes use the browser API, and the filter pills use the kit's
-//! nearest icon (no Dag/task glyphs yet). `core.multi_team` deployments keep the React page
-//! (ADR-117), so the team column and filter are not rendered.
+//! nearest icon (no Dag/task glyphs yet). With `core.multi_team` on, the global list shows the
+//! Team column after the Dag column and the `teams` filter after the Dag display name.
 
 pub(crate) mod fns;
 mod query;
@@ -75,8 +75,19 @@ pub(crate) fn XComsPage() -> Element {
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
     let title = format!("{} - {instance_name}", shell.t("common", "browse.xcoms"));
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
+    let team_options = crate::pages::teams::use_team_options(multi_team)?;
 
-    let filters = query::filter_configs(|namespace, key| shell.t(namespace, key));
+    let mut filters = query::filter_configs(|namespace, key| shell.t(namespace, key));
+    if multi_team {
+        let team = crate::pages::teams::filter_config(&shell, &team_options);
+        let position = filters
+            .iter()
+            .position(|config| config.key == QueryKey::DagDisplayNamePattern)
+            .map(|index| index + 1)
+            .unwrap_or(filters.len());
+        filters.insert(position, team);
+    }
     let initial_url = use_hook(current_query);
     let mut table = use_signal(|| list_url_state(&initial_url, page_size, PAGE_NAME));
     let mut values = use_signal(|| read_filter_values(&filters, &initial_url));
@@ -87,7 +98,8 @@ pub(crate) fn XComsPage() -> Element {
     let mut editor = use_signal(|| Option::<Editing>::None);
     let mut deleting = use_signal(|| Option::<server::TaskXComEntry>::None);
 
-    let pairs = query::api_pairs(&table(), &values(), &advanced());
+    let mut pairs = query::api_pairs(&table(), &values(), &advanced());
+    pairs.extend(crate::pages::teams::pairs(&values()));
     let key = CacheKey::new(TASK_INSTANCE_XCOM).params(pairs.clone());
     let query_string = api_query(&pairs);
     let entries = use_query(
@@ -185,11 +197,18 @@ pub(crate) fn XComsPage() -> Element {
             let delete_entry = entry.clone();
             let edit_label = shell.t("browse", "xcom.edit.title");
             let delete_label = shell.t("browse", "xcom.delete.title");
-            DataTableRow::new(row_id, vec![
+            let mut cells = vec![
                 rsx! { "{entry.key}" },
                 rsx! {
                     a { class: "xcoms-link xcoms-link--strong", href: airflow_ui_api::with_base(&dag_href), "{entry.dag_display_name}" }
                 },
+            ];
+            if multi_team {
+                cells.push(rsx! {
+                    crate::pages::teams::TeamName { team_name: entry.team_name.clone() }
+                });
+            }
+            cells.extend([
                 rsx! {
                     a { class: "xcoms-link xcoms-link--strong", href: airflow_ui_api::with_base(&run_href),
                         TruncatedText { text: entry.run_id.clone() }
@@ -246,7 +265,8 @@ pub(crate) fn XComsPage() -> Element {
                         }
                     }
                 },
-            ])
+            ]);
+            DataTableRow::new(row_id, cells)
         })
         .collect();
     let error = entries.error.clone().map(|error| ApiError {
@@ -268,7 +288,7 @@ pub(crate) fn XComsPage() -> Element {
         style { dangerous_inner_html: XCOMS_CSS }
             div { class: "xcoms-page",
             DataTable {
-                columns: columns(|namespace, key| shell.t(namespace, key)),
+                columns: columns(|namespace, key| shell.t(namespace, key), multi_team),
                 rows,
                 model_name: shell.t("browse", "xcom.entry"),
                 storage_model_name: Some("browse:xcom.entry".to_string()),
@@ -351,10 +371,18 @@ struct Editing {
 
 /// `getColumns` of `XCom.tsx:64-180` for the global shape: the task-instance columns plus Dag,
 /// Run ID, Run After, Task and Map Index, in reference order.
-fn columns(translate: impl Fn(&str, &str) -> String) -> Vec<DataTableColumn> {
-    vec![
+fn columns(translate: impl Fn(&str, &str) -> String, multi_team: bool) -> Vec<DataTableColumn> {
+    let mut columns = vec![
         DataTableColumn::text("key", translate("browse", "xcom.columns.key")),
         DataTableColumn::text("dag_id", translate("browse", "xcom.columns.dag")),
+    ];
+    if multi_team {
+        columns.push(
+            DataTableColumn::text("team_name", translate("common", "dagDetails.team"))
+                .not_sortable(),
+        );
+    }
+    columns.extend([
         DataTableColumn::text("run_id", translate("common", "dagRunId")),
         DataTableColumn::text("run_after", translate("common", "dagRun.runAfter")),
         DataTableColumn::text("task_display_name", translate("common", "task_one")),
@@ -364,7 +392,8 @@ fn columns(translate: impl Fn(&str, &str) -> String) -> Vec<DataTableColumn> {
         DataTableColumn::text("actions", "")
             .not_sortable()
             .not_hideable(),
-    ]
+    ]);
+    columns
 }
 
 /// `getTaskInstanceLink`: the mapped path carries the index; an unmapped entry links to the task.
@@ -423,8 +452,8 @@ mod tests {
 
     #[test]
     fn the_columns_keep_the_reference_order_and_sortability() {
-        let columns = columns(|_, key| key.to_string());
-        let ids: Vec<&str> = columns.iter().map(|column| column.id.as_str()).collect();
+        let plain = columns(|_, key| key.to_string(), false);
+        let ids: Vec<&str> = plain.iter().map(|column| column.id.as_str()).collect();
         assert_eq!(
             ids,
             [
@@ -439,10 +468,27 @@ mod tests {
                 "actions",
             ]
         );
-        assert!(!columns[7].sortable);
-        assert!(!columns[8].sortable);
-        assert!(!columns[8].hideable);
-        assert!(columns[5].sortable);
+        assert!(!plain[7].sortable);
+        assert!(!plain[8].sortable);
+        assert!(!plain[8].hideable);
+        assert!(plain[5].sortable);
+        let team = columns(|_, key| key.to_string(), true);
+        assert_eq!(
+            team.iter().map(|column| column.id.as_str()).collect::<Vec<_>>(),
+            [
+                "key",
+                "dag_id",
+                "team_name",
+                "run_id",
+                "run_after",
+                "task_display_name",
+                "map_index",
+                "timestamp",
+                "Value",
+                "actions",
+            ]
+        );
+        assert!(!team[2].sortable);
     }
 }
 

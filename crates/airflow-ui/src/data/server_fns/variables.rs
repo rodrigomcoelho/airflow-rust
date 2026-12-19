@@ -148,10 +148,11 @@ impl From<airflow_api_core::admin::BulkVariableResult> for VariableBulkResult {
 /// `limit`/`offset`/`order_by`/key-pattern parameters as the REST route.
 #[get("/ui/api/variables?query")]
 pub async fn variables(query: Option<String>) -> Result<VariableCollection, ServerFnError> {
-    auth::require("can_read", "Variables").await?;
+    let claims = auth::require("can_read", "Variables").await?;
     let params = airflow_conn::VariableListParams::parse(query.as_deref().unwrap_or_default())
         .map_err(variable_list_error)?;
-    let variables = airflow_api_core::admin::variables_page(&params)
+    let scope = airflow_api_core::teams::team_scope(Some(&claims));
+    let variables = airflow_api_core::admin::variables_page_scoped(&params, scope.as_deref())
         .await
         .map_err(api_error)?;
     ui(variables)

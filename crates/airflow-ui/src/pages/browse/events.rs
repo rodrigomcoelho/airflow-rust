@@ -4,8 +4,8 @@
 //! extra, Dag/Run/Task id, map index, try number), URL-backed pagination/sorting, the eight
 //! `FilterBar` filters from `constants/filterConfigs.tsx`, and the expandable `extra` JSON.
 //!
-//! `core.multi_team` deployments fall back to React (ADR-117), so the team column and the `teams`
-//! filter are not rendered. The JSON preview reproduces `JsonPreviewBadges`' collapsed badges and
+//! With `core.multi_team` on, the Team column follows the owner column and the `teams` filter
+//! follows the base filters. The JSON preview reproduces `JsonPreviewBadges`' collapsed badges and
 //! swaps in a plain pretty-printed block when expanded instead of mounting Monaco.
 
 use airflow_ui_api::dto::browse::EventLogCollection;
@@ -76,6 +76,8 @@ pub(crate) fn EventsTable(
         .unwrap_or_else(|| "Airflow".to_string());
     let title = format!("{} - {instance_name}", shell.t("common", "browse.auditLog"));
 
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
+    let team_options = crate::pages::teams::use_team_options(multi_team)?;
     let mut hidden = hidden_filters;
     for (id, key) in [
         (dag_id.as_ref(), QueryKey::DagId),
@@ -86,7 +88,17 @@ pub(crate) fn EventsTable(
             hidden.push(key);
         }
     }
-    let filters = filter_configs(|namespace, key| shell.t(namespace, key))
+    let mut filters = filter_configs(|namespace, key| shell.t(namespace, key));
+    if multi_team {
+        let team = crate::pages::teams::filter_config(&shell, &team_options);
+        let position = filters
+            .iter()
+            .position(|config| config.key == QueryKey::TryNumber)
+            .map(|index| index + 1)
+            .unwrap_or(filters.len());
+        filters.insert(position, team);
+    }
+    let filters = filters
         .into_iter()
         .filter(|config| !hidden.contains(&config.key))
         .collect::<Vec<_>>();
@@ -205,14 +217,22 @@ pub(crate) fn EventsTable(
     });
     let timezone = shell.timezone();
     let is_open = open();
+    let column_order = event_column_order(multi_team);
     let rows: Vec<DataTableRow> = rendered
         .event_logs
         .iter()
         .map(|log| {
-            let cells = vec![
+            let mut cells = vec![
                 rsx! { Time { datetime: Some(log.when.clone()), timezone: timezone.clone() } },
                 rsx! { "{log.event}" },
                 rsx! { "{text(log.owner_display_name.as_deref())}" },
+            ];
+            if multi_team {
+                cells.push(rsx! {
+                    crate::pages::teams::TeamName { team_name: log.team_name.clone() }
+                });
+            }
+            cells.extend([
                 rsx! {
                     JsonField {
                         extra: log.extra.clone(),
@@ -225,10 +245,10 @@ pub(crate) fn EventsTable(
                 rsx! { "{text(log.task_id.as_deref())}" },
                 rsx! { "{number(log.map_index)}" },
                 rsx! { "{number(log.try_number)}" },
-            ];
+            ]);
             DataTableRow::new(
                 log.event_log_id.to_string(),
-                visible_cells(cells, &hidden_columns, &EVENT_COLUMNS),
+                visible_cells(cells, &hidden_columns, &column_order),
             )
         })
         .collect();
@@ -267,7 +287,7 @@ pub(crate) fn EventsTable(
         }
         style { dangerous_inner_html: BROWSE_CSS }
         DataTable {
-            columns: columns(shell, &hidden_columns),
+            columns: columns(shell, &hidden_columns, multi_team),
             rows,
             model_name: model,
             model_name_for_count: Some(model_for_count),
@@ -319,6 +339,14 @@ const EVENT_COLUMNS: [&str; 9] = [
     "try_number",
 ];
 
+fn event_column_order(multi_team: bool) -> Vec<&'static str> {
+    let mut order = EVENT_COLUMNS.to_vec();
+    if multi_team {
+        order.insert(3, "team_name");
+    }
+    order
+}
+
 /// Drops the cells of hidden columns so the row stays aligned with `columns()`.
 fn visible_cells(cells: Vec<Element>, hidden: &[String], order: &[&str]) -> Vec<Element> {
     cells
@@ -329,14 +357,27 @@ fn visible_cells(cells: Vec<Element>, hidden: &[String], order: &[&str]) -> Vec<
         .collect()
 }
 
-fn columns(shell: crate::shell::ShellContext, hidden: &[String]) -> Vec<DataTableColumn> {
-    vec![
+fn columns(
+    shell: crate::shell::ShellContext,
+    hidden: &[String],
+    multi_team: bool,
+) -> Vec<DataTableColumn> {
+    let mut columns = vec![
         DataTableColumn::text("when", shell.t("browse", "auditLog.columns.when"))
             .skeleton_width(10),
         DataTableColumn::text("event", shell.t("browse", "auditLog.columns.event"))
             .skeleton_width(10),
         DataTableColumn::text("owner", shell.t("browse", "auditLog.columns.user"))
             .skeleton_width(10),
+    ];
+    if multi_team {
+        columns.push(
+            DataTableColumn::text("team_name", shell.t("common", "dagDetails.team"))
+                .not_sortable()
+                .skeleton_width(10),
+        );
+    }
+    columns.extend([
         DataTableColumn::text("extra", shell.t("browse", "auditLog.columns.extra"))
             .not_sortable()
             .skeleton_width(200),
@@ -349,10 +390,11 @@ fn columns(shell: crate::shell::ShellContext, hidden: &[String]) -> Vec<DataTabl
         DataTableColumn::text("try_number", shell.t("common", "tryNumber"))
             .not_sortable()
             .skeleton_width(10),
-    ]
-    .into_iter()
-    .filter(|column| !hidden.contains(&column.id))
-    .collect()
+    ]);
+    columns
+        .into_iter()
+        .filter(|column| !hidden.contains(&column.id))
+        .collect()
 }
 
 /// The standalone page's filters in `EventsFilters.tsx:24-45` order.
@@ -454,6 +496,7 @@ fn api_pairs(
             pairs.push((name.to_string(), (*value as i64).to_string()));
         }
     }
+    pairs.extend(crate::pages::teams::pairs(values));
     pairs
 }
 
@@ -890,9 +933,9 @@ mod tests {
     }
 
     #[component]
-    fn ColumnsProbe(hidden: Vec<String>) -> Element {
+    fn ColumnsProbe(hidden: Vec<String>, multi_team: bool) -> Element {
         let shell = use_shell();
-        let ids = columns(shell, &hidden)
+        let ids = columns(shell, &hidden, multi_team)
             .iter()
             .map(|column| column.id.clone())
             .collect::<Vec<_>>()
@@ -916,10 +959,22 @@ mod tests {
         assert!(pairs.contains(&("task_id".into(), "task".into())));
         let html = dioxus_ssr::render_element(rsx! {
             Fixture {
-                ColumnsProbe { hidden: vec!["dag_id".into(), "run_id".into(), "task_id".into()] }
+                ColumnsProbe {
+                    hidden: vec!["dag_id".into(), "run_id".into(), "task_id".into()],
+                    multi_team: false,
+                }
             }
         });
         assert_eq!(html, "when,event,owner,extra,map_index,try_number");
+        let with_team = dioxus_ssr::render_element(rsx! {
+            Fixture {
+                ColumnsProbe { hidden: Vec::new(), multi_team: true }
+            }
+        });
+        assert_eq!(
+            with_team,
+            "when,event,owner,team_name,extra,dag_id,run_id,task_id,map_index,try_number"
+        );
     }
 
     #[test]

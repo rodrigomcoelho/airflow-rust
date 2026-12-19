@@ -165,11 +165,7 @@ pub fn handle_all_admins_login(req: &Request) -> Response {
 /// team (admin, FAB, or multi-team off), `Some(teams)` restricts rows to the caller's teams plus
 /// the global (team-less) ones (`SimpleAuthManager._is_authorized` and `get_authorized_*`).
 pub fn row_scope(claims: Option<&Claims>) -> Option<Vec<String>> {
-    if !airflow_config::multi_team() || !airflow_auth::simple::enabled() {
-        return None;
-    }
-    let user = User::from_claims(claims?)?;
-    (!user.is_admin()).then_some(user.teams)
+    airflow_api_core::teams::team_scope(claims)
 }
 
 /// Whether a row of `team_name` is outside `scope` (`_is_authorized`'s team check).
@@ -300,20 +296,10 @@ pub async fn teams(user: &User) -> Result<Option<Vec<String>>, String> {
     if !airflow_config::multi_team() {
         return Ok(None);
     }
-    let pool = airflow_db::pool()
+    airflow_api_core::teams::authorized_teams(user)
         .await
-        .ok_or_else(|| "database unavailable".to_string())?;
-    let existing: Vec<String> = sqlx::query_scalar("select name from team")
-        .fetch_all(pool)
-        .await
-        .map_err(|err| err.to_string())?;
-    Ok(Some(authorized(user, existing)))
-}
-
-fn authorized(user: &User, mut teams: Vec<String>) -> Vec<String> {
-    teams.retain(|team| user.is_admin() || user.teams.contains(team));
-    teams.sort();
-    teams
+        .map(Some)
+        .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
@@ -404,13 +390,15 @@ mod tests {
         };
         let existing = || vec!["team_b".to_string(), "team_a".to_string()];
         assert_eq!(
-            authorized(&user("admin", &[]), existing()),
+            airflow_api_core::teams::authorized_from(&user("admin", &[]), existing()),
             ["team_a", "team_b"]
         );
         assert_eq!(
-            authorized(&user("op", &["team_b", "ghost"]), existing()),
+            airflow_api_core::teams::authorized_from(&user("op", &["team_b", "ghost"]), existing()),
             ["team_b"]
         );
-        assert!(authorized(&user("viewer", &[]), existing()).is_empty());
+        assert!(
+            airflow_api_core::teams::authorized_from(&user("viewer", &[]), existing()).is_empty()
+        );
     }
 }

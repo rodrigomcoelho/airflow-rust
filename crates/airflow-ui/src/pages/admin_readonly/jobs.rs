@@ -2,8 +2,8 @@
 //!
 //! Ports `pages/Jobs.tsx`: sortable columns, the six `FilterBar` filters from
 //! `constants/filterConfigs.tsx`, URL-backed pagination and sorting, state badges and `Time`
-//! cells. `core.multi_team` deployments fall back to React (ADR-117), so the team column and the
-//! `teams` filter are not rendered.
+//! cells. With `core.multi_team` on, the Team column follows the job type and the `teams` filter
+//! comes last.
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 use airflow_ui_api::LocalStorage;
@@ -52,8 +52,13 @@ pub(crate) fn JobsPage() -> Element {
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
     let title = format!("{} - {instance_name}", shell.t("common", "browse.jobs"));
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
+    let team_options = crate::pages::teams::use_team_options(multi_team)?;
 
-    let filters = filter_configs(|namespace, key| shell.t(namespace, key));
+    let mut filters = filter_configs(|namespace, key| shell.t(namespace, key));
+    if multi_team {
+        filters.push(crate::pages::teams::filter_config(&shell, &team_options));
+    }
     let initial_url = use_hook(current_query);
     let initial_table =
         TableUrlState::new(page_size).read(&initial_url, PAGE_NAME, &MemoryStorage::new());
@@ -186,20 +191,29 @@ pub(crate) fn JobsPage() -> Element {
         .jobs
         .iter()
         .map(|job| {
-            DataTableRow::new(
-                job.id.to_string(),
-                vec![
-                    rsx! { "{job.id}" },
-                    rsx! { "{empty(&job.job_type)}" },
-                    state_cell(shell, job.state.as_deref()),
-                    rsx! { "{empty(&job.hostname)}" },
-                    rsx! { Time { datetime: job.start_date.clone(), timezone: timezone.clone() } },
-                    rsx! { Time { datetime: job.end_date.clone(), timezone: timezone.clone() } },
-                    rsx! { Time { datetime: job.latest_heartbeat.clone(), timezone: timezone.clone() } },
-                    rsx! { "{empty(&job.executor_class)}" },
-                    rsx! { "{empty(&job.unixname)}" },
-                ],
-            )
+            let mut cells = vec![
+                rsx! { "{job.id}" },
+                rsx! { "{empty(&job.job_type)}" },
+            ];
+            if multi_team {
+                cells.push(rsx! {
+                    div { style: "display:flex;gap:var(--chakra-spacing-2);flex-wrap:wrap",
+                        for team in &job.team_names {
+                            crate::pages::teams::TeamName { team_name: Some(team.clone()) }
+                        }
+                    }
+                });
+            }
+            cells.extend([
+                state_cell(shell, job.state.as_deref()),
+                rsx! { "{empty(&job.hostname)}" },
+                rsx! { Time { datetime: job.start_date.clone(), timezone: timezone.clone() } },
+                rsx! { Time { datetime: job.end_date.clone(), timezone: timezone.clone() } },
+                rsx! { Time { datetime: job.latest_heartbeat.clone(), timezone: timezone.clone() } },
+                rsx! { "{empty(&job.executor_class)}" },
+                rsx! { "{empty(&job.unixname)}" },
+            ]);
+            DataTableRow::new(job.id.to_string(), cells)
         })
         .collect();
     let total = data.as_ref().map(|data| data.total_entries.max(0) as usize);
@@ -230,7 +244,7 @@ pub(crate) fn JobsPage() -> Element {
         // `<Box p={2}>` around the DataTable.
         div { style: "padding: var(--chakra-spacing-2)",
             DataTable {
-                columns: columns(shell),
+                columns: columns(shell, multi_team),
                 rows,
                 model_name: model,
                 model_name_for_count: Some(model_for_count),
@@ -267,10 +281,18 @@ pub(crate) fn JobsPage() -> Element {
     }
 }
 
-fn columns(shell: ShellContext) -> Vec<DataTableColumn> {
-    vec![
+fn columns(shell: ShellContext, multi_team: bool) -> Vec<DataTableColumn> {
+    let mut columns = vec![
         DataTableColumn::text("id", shell.t("admin", "jobs.columns.id")),
         DataTableColumn::text("job_type", shell.t("admin", "jobs.columns.jobType")),
+    ];
+    if multi_team {
+        columns.push(
+            DataTableColumn::text("team_names", shell.t("common", "dagDetails.team"))
+                .not_sortable(),
+        );
+    }
+    columns.extend([
         DataTableColumn::text("state", shell.t("common", "state")),
         DataTableColumn::text("hostname", shell.t("admin", "jobs.columns.hostname")),
         DataTableColumn::text("start_date", shell.t("common", "startDate")),
@@ -284,7 +306,8 @@ fn columns(shell: ShellContext) -> Vec<DataTableColumn> {
             shell.t("admin", "jobs.columns.executorClass"),
         ),
         DataTableColumn::text("unixname", shell.t("admin", "jobs.columns.unixname")),
-    ]
+    ]);
+    columns
 }
 
 fn state_cell(shell: ShellContext, state: Option<&str>) -> Element {
@@ -391,6 +414,11 @@ fn api_pairs(table: &TableState, values: &FilterValues) -> Vec<(String, String)>
                     if let Some(value) = range.end_date.as_ref().filter(|value| !value.is_empty()) {
                         pairs.push((end.as_str().to_string(), value.clone()));
                     }
+                }
+            }
+            airflow_ui_kit::FilterValue::MultiSelect(values) => {
+                for value in values.iter().filter(|value| !value.is_empty()) {
+                    pairs.push((key.as_str().to_string(), value.clone()));
                 }
             }
             _ => {}
