@@ -7,6 +7,13 @@
     "locales": ["en-US"]
   },
   {
+    "id": "RT-23-asset-partitions",
+    "path": "/assets/920002/partitions",
+    "ready": "[data-testid=\"table-list\"]",
+    "themes": ["light", "dark"],
+    "locales": ["en-US"]
+  },
+  {
     "id": "RT-23-asset-state-store",
     "path": "/assets/920001/asset-state-store",
     "ready": "[data-testid=\"header-card\"]",

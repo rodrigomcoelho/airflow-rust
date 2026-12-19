@@ -462,8 +462,11 @@ fn json_block(value: &serde_json::Map<String, serde_json::Value>) -> Element {
 
 /// `components/Assets/TriggeredRuns.tsx`: created runs split into triggering and included.
 #[component]
-fn TriggeredRuns(runs: Vec<AssetEventDagRun>) -> Element {
+pub(crate) fn TriggeredRuns(runs: Vec<AssetEventDagRun>) -> Element {
     let shell = use_shell();
+    if runs.is_empty() {
+        return rsx! {};
+    }
     let triggered = runs
         .iter()
         .filter(|run| run.triggering)

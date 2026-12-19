@@ -1,4 +1,4 @@
-//! The 129 query keys of the 3.4.0 UI and the URL read/write helpers built on them.
+//! The 131 query keys of the 3.4.1 UI and the URL read/write helpers built on them.
 //!
 //! Source: `airflow-core/src/airflow/ui/src/constants/searchParams.ts` (the `SearchParamsKeys`
 //! enum). The UI treats the URL as the state store: filters, table pagination/sorting and some
@@ -41,7 +41,7 @@ macro_rules! query_keys {
     };
 }
 
-// Keep this list in the same order as `SearchParamsKeys`; `cargo test` pins the count at 129.
+// Keep this list in the same order as `SearchParamsKeys`; `cargo test` pins the count at 131.
 query_keys! {
     AdvancedSearch => "advanced_search",
     After => "after",
@@ -126,7 +126,9 @@ query_keys! {
     Operator => "operator",
     OperatorNamePattern => "operator_name_pattern",
     Owners => "owners",
+    PartitionKey => "partition_key",
     PartitionKeyPattern => "partition_key_pattern",
+    PartitionStatus => "partition_status",
     Paused => "paused",
     Pool => "pool",
     PoolNamePattern => "pool_name_pattern",
@@ -506,13 +508,13 @@ mod tests {
     }
 
     #[test]
-    fn contract_has_exactly_129_unique_keys() {
+    fn contract_has_exactly_131_unique_keys() {
         let keys = keys();
-        assert_eq!(keys.len(), 129);
+        assert_eq!(keys.len(), 131);
         let mut sorted = keys.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), 129, "duplicate query key in the contract");
+        assert_eq!(sorted.len(), 131, "duplicate query key in the contract");
     }
 
     #[test]

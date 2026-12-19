@@ -148,6 +148,43 @@ impl CreateAssetEventBody {
     }
 }
 
+/// `AssetPartitionProducerRunResponse` (`datamodels/ui/assets.py`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssetPartitionProducerRunResponse {
+    pub dag_id: String,
+    pub run_id: String,
+    pub state: String,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+}
+
+/// `AssetPartitionResponse` (`datamodels/ui/assets.py`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssetPartitionResponse {
+    pub partition_key: String,
+    pub status: String,
+    pub last_event_id: Option<i32>,
+    pub last_event_timestamp: Option<String>,
+    pub last_producer_run: Option<AssetPartitionProducerRunResponse>,
+    pub consumer_runs: Vec<DagRunAssetReference>,
+}
+
+/// `AssetPartitionStatusCounts` (`datamodels/ui/assets.py`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetPartitionStatusCounts {
+    pub materialized: i64,
+    pub in_progress: i64,
+    pub failed: i64,
+}
+
+/// `AssetPartitionCollectionResponse` (`datamodels/ui/assets.py`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssetPartitionCollection {
+    pub partitions: Vec<AssetPartitionResponse>,
+    pub total_entries: i64,
+    pub status_counts: AssetPartitionStatusCounts,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

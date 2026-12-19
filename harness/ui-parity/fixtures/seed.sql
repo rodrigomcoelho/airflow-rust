@@ -42,6 +42,7 @@ delete from dagrun_asset_event where dag_run_id in (
     select id from dag_run where dag_id like 'ui_parity_%'
 );
 delete from asset_event where source_dag_id like 'ui_parity_%';
+delete from asset_event where id in (970010, 970011);
 delete from dag_run_note where dag_run_id in (
     select id from dag_run where dag_id like 'ui_parity_%'
 );
@@ -135,7 +136,14 @@ insert into dag (
      'CronTriggerTimetable', 'At 07:00', 'At 07:00', false, true, false, '{}', null, null,
      16, 1, 0, false, false, false, null,
      '2026-01-16 07:00:00+00', '2026-01-16 07:00:00+00', '2026-01-16 07:00:00+00', null, null,
-     '2026-01-16 07:00:00+00');
+     '2026-01-16 07:00:00+00'),
+    ('ui_parity_partitioned', false, false, false, false, '2026-01-15 11:59:00+00', 0.02, null,
+     '/opt/airflow/dags/ui_parity_partitioned.py', 'ui_parity_partitioned.py', 'ui_parity',
+     'fixture-1', 'ui-parity', 'UI parity partitioned',
+     'Fixture DAG: partitioned runs for the asset partitions tab.',
+     'PartitionedAssetTimetable', 'Partitioned Asset', 'Partitioned Asset', true, false, true,
+     '[]', null, null, 16, 1, 0, false, false, false, null,
+     null, null, null, null, null, null);
 
 -- The assets list filters on `asset_active`, which is derived from these producer/consumer rows.
 insert into task_outlet_asset_reference (asset_id, dag_id, task_id, allow_consumer_teams,
@@ -143,6 +151,8 @@ insert into task_outlet_asset_reference (asset_id, dag_id, task_id, allow_consum
     (920001, 'ui_parity_healthy', 'load', null, true, '2026-01-10 09:00:00+00',
      '2026-01-15 06:00:30+00'),
     (920002, 'ui_parity_healthy', 'load', null, true, '2026-01-10 09:00:00+00',
+     '2026-01-15 06:00:40+00'),
+    (920002, 'ui_parity_partitioned', 'load', null, true, '2026-01-10 09:00:00+00',
      '2026-01-15 06:00:40+00');
 
 insert into asset_active (name, uri) values
@@ -153,12 +163,14 @@ insert into dag_owner_attributes (dag_id, owner, link) values
     ('ui_parity_healthy', 'ui-parity', 'https://airflow.apache.org/'),
     ('ui_parity_failed', 'ui-parity', 'https://airflow.apache.org/'),
     ('ui_parity_states', 'ui-parity', 'https://airflow.apache.org/'),
-    ('ui_parity_mapped', 'ui-parity', 'https://airflow.apache.org/');
+    ('ui_parity_mapped', 'ui-parity', 'https://airflow.apache.org/'),
+    ('ui_parity_partitioned', 'ui-parity', 'https://airflow.apache.org/');
 
 insert into dag_tag (name, dag_id)
 select tag.name, dag.dag_id
 from (values ('ui-parity'), ('fixture')) as tag(name)
-cross join (values ('ui_parity_healthy'), ('ui_parity_failed'), ('ui_parity_states'), ('ui_parity_mapped')) as dag(dag_id);
+cross join (values ('ui_parity_healthy'), ('ui_parity_failed'), ('ui_parity_states'),
+            ('ui_parity_mapped'), ('ui_parity_partitioned')) as dag(dag_id);
 
 insert into dag_version (id, version_number, dag_id, bundle_name, bundle_version, version_data,
                          created_at, last_updated) values
@@ -169,7 +181,9 @@ insert into dag_version (id, version_number, dag_id, bundle_name, bundle_version
     ('00000000-0000-4000-8000-000000000003', 1, 'ui_parity_states', 'ui_parity', 'fixture-1',
      null, '2026-01-15 11:59:00+00', '2026-01-15 11:59:00+00'),
     ('00000000-0000-4000-8000-000000000004', 1, 'ui_parity_mapped', 'ui_parity', 'fixture-1',
-     null, '2026-01-15 11:59:00+00', '2026-01-15 11:59:00+00');
+     null, '2026-01-15 11:59:00+00', '2026-01-15 11:59:00+00'),
+    ('00000000-0000-4000-8000-000000000005', 1, 'ui_parity_partitioned', 'ui_parity',
+     'fixture-1', null, '2026-01-15 11:59:00+00', '2026-01-15 11:59:00+00');
 
 insert into dag_run (
     id, dag_id, queued_at, logical_date, start_date, end_date, state, run_id, creating_job_id,
@@ -206,7 +220,33 @@ insert into dag_run (
      'scheduled__2026-01-15T07:00:00+00:00', null, 'scheduled', 'TIMETABLE', null, null,
      '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00',
      '2026-01-15 07:00:02+00', 2, '2026-01-15 07:00:00+00', '2026-01-15 07:00:30+00', 0,
-     null, 'fixture-1', null, null, '00000000-0000-4000-8000-000000000004', null, null);
+     null, 'fixture-1', null, null, '00000000-0000-4000-8000-000000000004', null, null),
+    (910011, 'ui_parity_partitioned', '2026-01-14 06:00:00+00', '2026-01-14 06:00:00+00',
+     '2026-01-14 06:00:03+00', '2026-01-14 06:10:00+00', 'success',
+     'partitioned__2026-01-14', null, 'scheduled', 'TIMETABLE', null, null,
+     '2026-01-14 06:00:00+00', '2026-01-14 06:00:00+00', '2026-01-14 06:00:00+00',
+     '2026-01-14 06:00:02+00', 2, '2026-01-14 06:00:00+00', '2026-01-14 06:10:00+00', 0,
+     null, 'fixture-1', null, null, '00000000-0000-4000-8000-000000000005',
+     '2026-01-14', null),
+    (910012, 'ui_parity_partitioned', '2026-01-15 11:00:00+00', '2026-01-15 11:00:00+00',
+     '2026-01-15 11:00:05+00', null, 'running', 'partitioned__2026-01-15', null,
+     'scheduled', 'TIMETABLE', null, null, '2026-01-15 11:00:00+00',
+     '2026-01-15 11:00:00+00', '2026-01-15 11:00:00+00', '2026-01-15 11:00:02+00', 2,
+     '2026-01-15 11:00:00+00', '2026-01-15 11:00:05+00', 0, null, 'fixture-1', null, null,
+     '00000000-0000-4000-8000-000000000005', '2026-01-15', null),
+    (910013, 'ui_parity_partitioned', '2026-01-13 08:00:00+00', '2026-01-13 08:00:00+00',
+     '2026-01-13 08:00:03+00', '2026-01-13 08:05:00+00', 'failed',
+     'partitioned__2026-01-13', null, 'scheduled', 'TIMETABLE', null, null,
+     '2026-01-13 08:00:00+00', '2026-01-13 08:00:00+00', '2026-01-13 08:00:00+00',
+     '2026-01-13 08:00:02+00', 2, '2026-01-13 08:00:00+00', '2026-01-13 08:05:00+00', 0,
+     null, 'fixture-1', null, null, '00000000-0000-4000-8000-000000000005',
+     '2026-01-13', null),
+    (910014, 'ui_parity_partitioned', '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00',
+     '2026-01-15 07:00:03+00', '2026-01-15 07:05:00+00', 'success',
+     'partitioned_consumer__2026-01-14', null, 'scheduled', 'TIMETABLE', null, null,
+     '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00', '2026-01-15 07:00:00+00',
+     '2026-01-15 07:00:02+00', 2, '2026-01-15 07:00:00+00', '2026-01-15 07:05:00+00', 0,
+     null, 'fixture-1', null, null, '00000000-0000-4000-8000-000000000005', null, null);
 
 insert into dag_run_note (dag_run_id, user_id, content, created_at, updated_at) values
     (910002, '1', 'Fixture note: the failure is intentional.', '2026-01-15 05:03:00+00',
@@ -461,11 +501,15 @@ insert into asset_event (id, asset_id, extra, source_task_id, source_dag_id, sou
     (970001, 920001, '{}', 'load', 'ui_parity_healthy', 'scheduled__2026-01-15T06:00:00+00:00',
      '20000000-0000-4000-8000-000000000004', -1, '2026-01-15 06:00:30+00', null),
     (970002, 920002, '{}', 'load', 'ui_parity_healthy', 'scheduled__2026-01-15T06:00:00+00:00',
-     '20000000-0000-4000-8000-000000000004', -1, '2026-01-15 06:00:40+00', null);
+     '20000000-0000-4000-8000-000000000004', -1, '2026-01-15 06:00:40+00', null),
+    (970010, 920002, '{}', 'load', 'ui_parity_partitioned', 'partitioned__2026-01-14',
+     null, -1, '2026-01-14 06:10:30+00', '2026-01-14'),
+    (970011, 920002, '{}', null, null, null, null, -1, '2026-01-12 12:00:00+00', '2026-01-12');
 
 insert into dagrun_asset_event (dag_run_id, event_id) values
     (910001, 970001),
-    (910001, 970002);
+    (910001, 970002),
+    (910014, 970010);
 
 insert into log (id, dttm, dag_id, task_id, map_index, event, logical_date, run_id, owner,
                  owner_display_name, extra, try_number, task_instance_id, team_name) values
@@ -526,12 +570,12 @@ insert into backfill_dag_run (id, backfill_id, dag_run_id, sort_ordinal, excepti
     (985003, 980002, 910002, 1, null, '2026-01-13 00:00:00+00', null);
 
 -- Explicit ids were used above; keep the sequences ahead of them so later writes cannot collide.
-select setval('dag_run_id_seq', (select greatest(coalesce(max(id), 1), 910004) from dag_run));
+select setval('dag_run_id_seq', (select greatest(coalesce(max(id), 1), 910014) from dag_run));
 select setval('slot_pool_id_seq', (select greatest(coalesce(max(id), 1), 950001) from slot_pool));
 select setval('variable_id_seq', (select greatest(coalesce(max(id), 1), 940002) from variable));
 select setval('connection_id_seq', (select greatest(coalesce(max(id), 1), 930002) from connection));
 select setval('asset_id_seq', (select greatest(coalesce(max(id), 1), 920002) from asset));
-select setval('asset_event_id_seq', (select greatest(coalesce(max(id), 1), 970002) from asset_event));
+select setval('asset_event_id_seq', (select greatest(coalesce(max(id), 1), 970011) from asset_event));
 select setval('log_id_seq', (select greatest(coalesce(max(id), 1), 960005) from log));
 select setval('backfill_id_seq', (select greatest(coalesce(max(id), 1), 980002) from backfill));
 select setval('backfill_dag_run_id_seq', (select greatest(coalesce(max(id), 1), 985003) from backfill_dag_run));

@@ -2,23 +2,25 @@
 //!
 //! Ports `pages/Asset/{Asset,AssetLayout,AssetGraph,AssetPanelButtons,Header,CreateAssetEvent}.tsx`
 //! (Apache Airflow 3.4.0): the breadcrumb and create-event row, the split graph/panel layout, the
-//! optional extra-data block, the header card and the two owned tabs — the asset events card list
-//! and the asset state store table. Plugin tabs come from the shared catalog.
+//! optional extra-data block, the header card and the three owned tabs — the asset events card
+//! list, the partitions status table and the asset state store table. Plugin tabs come from the
+//! shared catalog.
 //!
-//! `OWNED_ROUTES` names the two parameterized shapes exactly; `OWNED_PREFIXES` owns the plugin
+//! `OWNED_ROUTES` names the three parameterized shapes exactly; `OWNED_PREFIXES` owns the plugin
 //! subtree below the shell, which mounts the shared [`crate::pages::plugin::PluginView`] in the
 //! same right panel, so a plugin tab keeps the asset header and graph.
 //!
-//! Data: `/ui/api/assets/detail`, `/ui/api/assets/asset-events`, `/ui/api/assets/state-store` and
-//! `/ui/api/assets/dependencies` (the native `/ui/dependencies` port), all in-process through
-//! `airflow-api-core` (ADR-118). The mutation dialogs and the state store writes live in
-//! `state_store_modal`.
+//! Data: `/ui/api/assets/detail`, `/ui/api/assets/asset-events`, `/ui/api/assets/partitions`,
+//! `/ui/api/assets/state-store` and `/ui/api/assets/dependencies` (the native `/ui/dependencies`
+//! port), all in-process through `airflow-api-core` (ADR-118). The mutation dialogs and the state
+//! store writes live in `state_store_modal`.
 //!
 //! Stand-ins: the graph downloads as SVG instead of PNG (ADR-111); the state store value editor is
 //! a textarea instead of Monaco.
 
 pub(crate) mod events;
 mod graph;
+mod partitions;
 mod query;
 mod state_store;
 mod state_store_modal;
@@ -42,6 +44,7 @@ use crate::shell::{ColorMode, use_shell};
 
 use events::AssetEventsTab;
 use graph::AssetGraphPanel;
+use partitions::AssetPartitionsTab;
 use state_store::AssetStateStoreTab;
 
 /// Shared with the task-instance Asset Events tab (RT-18), which renders the same card list.
@@ -51,6 +54,7 @@ pub(crate) const ASSET_CSS: &str = include_str!("asset.css");
 pub(crate) const OWNED_PREFIXES: &[&str] = &["/assets/:asset_id/plugin"];
 pub(crate) const OWNED_ROUTES: &[&str] = &[
     "/assets/:asset_id",
+    "/assets/:asset_id/partitions",
     "/assets/:asset_id/asset-state-store",
 ];
 
@@ -58,6 +62,9 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
     match route {
         Route::AssetEvents { asset_id } => Some(rsx! {
             AssetPage { asset_id: asset_id.clone(), tab: AssetTab::Events }
+        }),
+        Route::AssetPartitions { asset_id } => Some(rsx! {
+            AssetPage { asset_id: asset_id.clone(), tab: AssetTab::Partitions }
         }),
         Route::AssetStateStore { asset_id } => Some(rsx! {
             AssetPage { asset_id: asset_id.clone(), tab: AssetTab::StateStore }
@@ -82,6 +89,7 @@ pub(crate) fn page(route: &Route) -> Option<Element> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AssetTab {
     Events,
+    Partitions,
     StateStore,
     /// A plugin tab below the asset shell; `AssetPage` builds its full URL from the route.
     Plugin,
@@ -92,6 +100,7 @@ impl AssetTab {
     pub(crate) fn path(self, asset_id: &str) -> String {
         match self {
             Self::Events => format!("/assets/{asset_id}"),
+            Self::Partitions => format!("/assets/{asset_id}/partitions"),
             Self::StateStore => format!("/assets/{asset_id}/asset-state-store"),
             Self::Plugin => format!("/assets/{asset_id}/plugin"),
         }
@@ -288,6 +297,9 @@ pub(crate) fn AssetPage(
                                 match tab {
                                     AssetTab::Events => rsx! {
                                         AssetEventsTab { asset_id: asset_id.clone(), path: path.clone() }
+                                    },
+                                    AssetTab::Partitions => rsx! {
+                                        AssetPartitionsTab { asset_id: asset_id.clone(), path: path.clone() }
                                     },
                                     AssetTab::StateStore => rsx! {
                                         AssetStateStoreTab { asset_id: asset_id.clone(), path: path.clone() }
@@ -594,7 +606,7 @@ fn WatchersPopover(
     }
 }
 
-/// `NavTabs.tsx`: the two owned tabs plus the plugin tabs, with the reference icons.
+/// `NavTabs.tsx`: the three owned tabs plus the plugin tabs, with the reference icons.
 #[component]
 fn AssetTabStrip(
     asset_id: String,
@@ -606,11 +618,12 @@ fn AssetTabStrip(
     let shell = use_shell();
     let current_path = current_path.trim_end_matches('/').to_string();
     let events = AssetTab::Events;
+    let partitions = AssetTab::Partitions;
     let store = AssetTab::StateStore;
     let mut container = use_signal(|| 0.0f64);
     let show_labels = container() > 600.0;
     let events_label = events.label(&shell);
-    let partitions_label = shell.t("common", "partition_other");
+    let partitions_label = partitions.label(&shell);
     let store_label = store.label(&shell);
     let tabs = [
         (
@@ -620,8 +633,8 @@ fn AssetTabStrip(
             TabIcon::Timeline,
         ),
         (
-            false,
-            format!("/assets/{asset_id}/partitions"),
+            current == partitions,
+            partitions.path(&asset_id),
             partitions_label,
             TabIcon::ViewModule,
         ),
@@ -696,6 +709,7 @@ impl AssetTab {
     fn label(self, shell: &crate::shell::ShellContext) -> String {
         match self {
             Self::Events => shell.t("assets", "events"),
+            Self::Partitions => shell.t("common", "partition_other"),
             Self::StateStore => shell.t("assets", "assetStateStore.title"),
             Self::Plugin => shell.t("common", "nav.plugins"),
         }
@@ -791,13 +805,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_owned_routes_are_the_two_tab_shapes() {
+    fn the_owned_routes_are_the_three_tab_shapes() {
         assert_eq!(
             OWNED_ROUTES,
-            ["/assets/:asset_id", "/assets/:asset_id/asset-state-store"]
+            [
+                "/assets/:asset_id",
+                "/assets/:asset_id/partitions",
+                "/assets/:asset_id/asset-state-store"
+            ]
         );
         assert_eq!(OWNED_PREFIXES, ["/assets/:asset_id/plugin"]);
         assert_eq!(AssetTab::Events.path("1"), "/assets/1");
+        assert_eq!(AssetTab::Partitions.path("1"), "/assets/1/partitions");
         assert_eq!(AssetTab::StateStore.path("1"), "/assets/1/asset-state-store");
         assert_eq!(AssetTab::Plugin.path("1"), "/assets/1/plugin");
         assert_eq!(
@@ -866,6 +885,20 @@ mod server_tests {
     }
 
     #[tokio::test]
+    async fn ssr_renders_the_partitions_tab_shell() {
+        let (status, _, body) = get("/assets/920001/partitions").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(r#"class="asset-page""#), "{body}");
+        assert!(body.contains(r#"data-testid="asset-details""#), "{body}");
+        assert!(body.contains(r#"class="asset-partitions-tab""#), "{body}");
+        assert!(
+            body.contains(r#"data-testid="partition-status-materialized""#),
+            "{body}"
+        );
+        assert!(body.contains("401"), "{body}");
+    }
+
+    #[tokio::test]
     async fn ssr_renders_the_state_store_tab_shell() {
         let (status, _, body) = get("/assets/920001/asset-state-store").await;
         assert_eq!(status, StatusCode::OK);
@@ -890,6 +923,7 @@ mod server_tests {
     fn the_asset_endpoints_are_registered() {
         assert!(is_server_fn(&Method::GET, "/ui/api/assets/detail"));
         assert!(is_server_fn(&Method::GET, "/ui/api/assets/asset-events"));
+        assert!(is_server_fn(&Method::GET, "/ui/api/assets/partitions"));
         assert!(is_server_fn(&Method::GET, "/ui/api/assets/dependencies"));
         assert!(is_server_fn(&Method::GET, "/ui/api/assets/state-store"));
         assert!(is_server_fn(&Method::PUT, "/ui/api/assets/state-store"));
