@@ -18,6 +18,8 @@ pub enum Need {
     /// method when the reference authorizes a different one (favorites authorize as GET).
     Dag {
         entity: Entity,
+        /// Further entities every `requires_access_dag` dependency on the route requires.
+        extra: &'static [Entity],
         dag: bool,
         method: Option<&'static str>,
     },
@@ -69,6 +71,7 @@ pub fn need(route: &str) -> Need {
     if path == "/api/v2/dagStats" {
         return Need::Dag {
             entity: Entity::Run,
+            extra: &[],
             dag: false,
             method: None,
         };
@@ -76,6 +79,7 @@ pub fn need(route: &str) -> Need {
     if path == "/api/v2/dagWarnings" {
         return Need::Dag {
             entity: Entity::Warning,
+            extra: &[],
             dag: false,
             method: None,
         };
@@ -83,6 +87,7 @@ pub fn need(route: &str) -> Need {
     if path == "/api/v2/dagTags" || path.starts_with("/api/v2/dagBundles") {
         return Need::Dag {
             entity: Entity::None,
+            extra: &[],
             dag: false,
             method: None,
         };
@@ -90,6 +95,7 @@ pub fn need(route: &str) -> Need {
     if path.starts_with("/api/v2/dagSources/") {
         return Need::Dag {
             entity: Entity::Code,
+            extra: &[],
             dag: true,
             method: None,
         };
@@ -97,6 +103,7 @@ pub fn need(route: &str) -> Need {
     if path == "/api/v2/dags" {
         return Need::Dag {
             entity: Entity::None,
+            extra: &[],
             dag: false,
             method: None,
         };
@@ -107,6 +114,7 @@ pub fn need(route: &str) -> Need {
     {
         return Need::Dag {
             entity: Entity::None,
+            extra: &[],
             dag: true,
             method: (method == "DELETE").then_some("PUT"),
         };
@@ -116,6 +124,7 @@ pub fn need(route: &str) -> Need {
             // `dag_run.py:480-485`: PUT/RUN on the URL Dag.
             return Need::Dag {
                 entity: Entity::Run,
+                extra: &[],
                 dag: true,
                 method: Some("PUT"),
             };
@@ -128,6 +137,7 @@ pub fn need(route: &str) -> Need {
         if path.ends_with("/dagRuns/{dag_run_id}/clear") {
             return Need::Dag {
                 entity: Entity::Run,
+                extra: &[],
                 dag: true,
                 method: Some("PUT"),
             };
@@ -136,6 +146,7 @@ pub fn need(route: &str) -> Need {
             // `task_instances.py:1030-1041`: PUT semantics (edit), not POST.
             return Need::Dag {
                 entity: Entity::TaskInstance,
+                extra: &[],
                 dag: true,
                 method: Some("PUT"),
             };
@@ -143,13 +154,22 @@ pub fn need(route: &str) -> Need {
         if path.ends_with("/favorite") || path.ends_with("/unfavorite") {
             return Need::Dag {
                 entity: Entity::None,
+                extra: &[],
                 dag: true,
                 method: Some("GET"),
             };
         }
         if path.ends_with("/hitlDetails") || path.contains("/hitlDetails/tries/") {
+            // The three GET reads add `TASK_INSTANCE` alongside `HITL_DETAIL`; PATCH needs only
+            // `HITL_DETAIL` (`hitl.py:206,345-347,386-388,426-428`).
+            let extra: &'static [Entity] = if method == "GET" {
+                &[Entity::TaskInstance]
+            } else {
+                &[]
+            };
             return Need::Dag {
                 entity: Entity::HitlDetail,
+                extra,
                 dag: true,
                 method: None,
             };
@@ -157,6 +177,7 @@ pub fn need(route: &str) -> Need {
         if path.contains("/logs/") || path.contains("/externalLogUrl/") {
             return Need::Dag {
                 entity: Entity::TaskLogs,
+                extra: &[],
                 dag: true,
                 method: None,
             };
@@ -176,6 +197,7 @@ pub fn need(route: &str) -> Need {
         };
         return Need::Dag {
             entity,
+            extra: &[],
             dag: true,
             method: None,
         };
@@ -193,6 +215,7 @@ mod tests {
             need("POST /api/v2/dags/{dag_id}/dagRuns"),
             Need::Dag {
                 entity: Entity::Run,
+                extra: &[],
                 dag: true,
                 ..
             }
@@ -201,6 +224,7 @@ mod tests {
             need("PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}"),
             Need::Dag {
                 entity: Entity::TaskInstance,
+                extra: &[],
                 dag: true,
                 ..
             }
@@ -209,6 +233,7 @@ mod tests {
             need("PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}"),
             Need::Dag {
                 entity: Entity::TaskInstance,
+                extra: &[],
                 dag: true,
                 ..
             }
@@ -217,6 +242,7 @@ mod tests {
             need("GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/wait"),
             Need::Dag {
                 entity: Entity::Run,
+                extra: &[],
                 dag: true,
                 ..
             }
@@ -225,6 +251,7 @@ mod tests {
             need("GET /api/v2/dags/{dag_id}/details"),
             Need::Dag {
                 entity: Entity::None,
+                extra: &[],
                 dag: true,
                 ..
             }
@@ -233,6 +260,7 @@ mod tests {
             need("GET /api/v2/dags"),
             Need::Dag {
                 entity: Entity::None,
+                extra: &[],
                 dag: false,
                 ..
             }
@@ -241,6 +269,7 @@ mod tests {
             need("GET /api/v2/dagBundles/ui_parity/files"),
             Need::Dag {
                 entity: Entity::None,
+                extra: &[],
                 dag: false,
                 ..
             }
@@ -249,6 +278,7 @@ mod tests {
             need("GET /api/v2/dags/{dag_id}/assets/queuedEvents"),
             Need::Dag {
                 entity: Entity::None,
+                extra: &[],
                 dag: true,
                 method: None,
                 ..
@@ -258,6 +288,7 @@ mod tests {
             need("DELETE /api/v2/dags/{dag_id}/assets/{asset_id}/queuedEvents"),
             Need::Dag {
                 entity: Entity::None,
+                extra: &[],
                 dag: true,
                 method: Some("PUT"),
                 ..
@@ -270,25 +301,33 @@ mod tests {
     }
 
     #[test]
-    fn hitl_reads_need_the_hitl_detail_entity() {
-        assert!(matches!(
-            need("GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails"),
-            Need::Dag {
-                entity: Entity::HitlDetail,
-                dag: true,
-                ..
-            }
-        ));
-        assert!(matches!(
-            need(
-                "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}"
-            ),
-            Need::Dag {
-                entity: Entity::HitlDetail,
-                dag: true,
-                ..
-            }
-        ));
+    fn hitl_reads_need_the_hitl_detail_and_task_instance_entities() {
+        for route in [
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails",
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails",
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}",
+        ] {
+            let Need::Dag {
+                entity, extra, dag, ..
+            } = need(route)
+            else {
+                panic!("expected a Dag need for {route}");
+            };
+            assert_eq!(entity, Entity::HitlDetail, "{route}");
+            assert_eq!(extra, &[Entity::TaskInstance], "{route}");
+            assert!(dag, "{route}");
+        }
+    }
+
+    #[test]
+    fn hitl_writes_need_only_the_hitl_detail_entity() {
+        let Need::Dag { entity, extra, .. } = need(
+            "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails",
+        ) else {
+            panic!("expected a Dag need");
+        };
+        assert_eq!(entity, Entity::HitlDetail);
+        assert!(extra.is_empty());
     }
 
     #[test]
@@ -299,6 +338,7 @@ mod tests {
             ),
             Need::Dag {
                 entity: Entity::TaskLogs,
+                extra: &[],
                 dag: true,
                 ..
             }
@@ -309,6 +349,7 @@ mod tests {
             ),
             Need::Dag {
                 entity: Entity::TaskLogs,
+                extra: &[],
                 dag: true,
                 ..
             }
@@ -325,6 +366,7 @@ mod tests {
                 need(&route),
                 Need::Dag {
                     entity: Entity::TaskInstance,
+                    extra: &[],
                     dag: true,
                     ..
                 }
@@ -338,6 +380,7 @@ mod tests {
             need("POST /api/v2/dags/{dag_id}/favorite"),
             Need::Dag {
                 entity: Entity::None,
+                extra: &[],
                 dag: true,
                 method: Some("GET")
             }
@@ -351,6 +394,7 @@ mod tests {
             need("GET /api/v2/dags/canary"),
             Need::Dag {
                 entity: Entity::None,
+                extra: &[],
                 dag: true,
                 method: None
             }

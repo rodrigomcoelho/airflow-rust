@@ -8,7 +8,8 @@
 //!
 //! Authorization copies the REST dependencies: the stats/history/deadline reads need
 //! `requires_access_dag(GET)`, import errors only authentication, plugin import errors the
-//! `Plugins` view, asset events the `Assets` view, and the pending-HITL count `HITL Detail`.
+//! `Plugins` view, asset events the `Assets` view, and the pending-HITL count `HITL Detail` and
+//! `Task Instances`.
 
 use dioxus::prelude::*;
 
@@ -174,9 +175,15 @@ pub async fn asset_events(query: Option<String>) -> Result<AssetEventCollection,
 pub async fn hitl_pending() -> Result<HitlPending, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        let permissions =
-            auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::HitlDetail])
-                .await?;
+        let permissions = auth::require_dag_access(
+            "GET",
+            None,
+            &[
+                airflow_fab::authorize::Entity::HitlDetail,
+                airflow_fab::authorize::Entity::TaskInstance,
+            ],
+        )
+        .await?;
         let readable = permissions.readable_dags();
         airflow_api_core::ui::dashboard::pending_hitl_count(readable.as_ref())
             .await

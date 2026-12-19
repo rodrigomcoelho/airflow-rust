@@ -637,6 +637,29 @@ mod tests {
     }
 
     #[test]
+    fn simple_roles_read_both_hitl_entities_including_team_restricted() {
+        for role in ["viewer", "user", "op", "admin"] {
+            let permissions = Permissions::for_role(role);
+            for entity in [Entity::HitlDetail, Entity::TaskInstance] {
+                assert!(
+                    authorize_dag(&permissions, "GET", Some("canary"), entity),
+                    "{role} {entity:?}"
+                );
+            }
+        }
+        let mut restricted = Permissions::for_role("viewer");
+        restricted.team_role = Role::parse("viewer");
+        restricted.restrict_to_dags(&HashSet::from(["ours".to_string()]));
+        for entity in [Entity::HitlDetail, Entity::TaskInstance] {
+            assert!(authorize_dag(&restricted, "GET", Some("ours"), entity));
+            assert!(!authorize_dag(&restricted, "GET", Some("theirs"), entity));
+            // The list wildcard maps to no Dag and passes the role half; the handler narrows rows.
+            assert!(authorize_dag(&restricted, "GET", None, entity));
+            assert!(restricted.missing_dag_role_allowed("GET"));
+        }
+    }
+
+    #[test]
     fn xcom_and_warning_need_their_entity() {
         let reader = perms(&[("can_read", "DAGs"), ("can_read", "XComs")]);
         assert!(authorize_dag(&reader, "GET", Some("canary"), Entity::Xcom));

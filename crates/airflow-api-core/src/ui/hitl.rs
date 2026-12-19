@@ -69,7 +69,12 @@ pub async fn respond(
             message: "chosen_options must contain at least one option".to_string(),
         });
     }
-    if let Some(keys) = reserved_keys(&request.params_input, "params_input") {
+    let params_input = if request.params_input.is_null() {
+        json!({})
+    } else {
+        request.params_input.clone()
+    };
+    if let Some(keys) = reserved_keys(&params_input, "params_input") {
         return Err(ApiError::Response {
             status: 422,
             message: format!(
@@ -182,6 +187,15 @@ pub async fn respond(
             message: "Multiple options chosen but this Human-in-the-loop task accepts only a single option.".to_string(),
         });
     }
+    let params = detail
+        .try_get::<Option<Value>, _>("params")?
+        .unwrap_or_else(|| json!({}));
+    if let Err(message) = airflow_dags::hitl_params::validate_params_input(&params, &params_input) {
+        return Err(ApiError::Response {
+            status: 400,
+            message,
+        });
+    }
 
     let state: Option<String> = task_instance.try_get("state")?;
     if !matches!(state.as_deref(), Some("awaiting_input" | "deferred")) {
@@ -192,11 +206,6 @@ pub async fn respond(
     }
 
     let responded_by = json!({ "name": user_name, "id": user_id });
-    let params_input = if request.params_input.is_null() {
-        json!({})
-    } else {
-        request.params_input.clone()
-    };
     sqlx::query(
         r#"
         update hitl_detail
@@ -352,7 +361,7 @@ async fn lock_detail(
 ) -> Result<Option<sqlx::postgres::PgRow>, sqlx::Error> {
     sqlx::query(
         r#"
-        select created_at, responded_at, options, assignees, multiple
+        select created_at, responded_at, options, assignees, multiple, params
           from hitl_detail
          where ti_id = $1::uuid
            for update of hitl_detail
