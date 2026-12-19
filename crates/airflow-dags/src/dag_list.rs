@@ -565,7 +565,7 @@ fn base64_url(data: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
 }
 
-/// itsdangerous `URLSafeSerializer(secret).dumps({"bundle_name", "relative_fileloc"})`, uncompressed.
+/// itsdangerous `URLSafeSerializer(secret).dumps({"bundle_name", "relative_fileloc"})`.
 pub fn file_token(secret: &str, bundle_name: &str, relative_fileloc: &str) -> String {
     #[derive(Serialize)]
     struct Payload<'a> {
@@ -580,10 +580,23 @@ pub fn file_token(secret: &str, bundle_name: &str, relative_fileloc: &str) -> St
     url_safe_dumps(secret, &payload)
 }
 
-/// itsdangerous `URLSafeSerializer(secret).dumps` of an already compact JSON payload. itsdangerous
-/// only compresses when zlib saves more than a byte, which the short payloads here never do.
+/// itsdangerous `URLSafeSerializer.dumps` of an already compact payload: zlib compression (level 6)
+/// when it saves more than one byte, flagged by the leading `.` (`URLSafeSerializerMixin`), then
+/// base64url and the HMAC-SHA1 signature.
 pub(crate) fn url_safe_dumps(secret: &str, payload: &str) -> String {
-    let data = base64_url(payload.as_bytes());
+    use std::io::Write;
+
+    let raw = payload.as_bytes();
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    let compressed = encoder
+        .write_all(raw)
+        .and_then(|()| encoder.finish())
+        .unwrap_or_default();
+    let data = if compressed.len() + 1 < raw.len() {
+        format!(".{}", base64_url(&compressed))
+    } else {
+        base64_url(raw)
+    };
 
     let mut salt_hasher = Sha1::new();
     salt_hasher.update(FILE_TOKEN_SALT);
@@ -628,16 +641,31 @@ fn url_safe_payload<'a>(secret: &str, token: &'a str) -> Result<&'a str, LoadErr
     Ok(payload)
 }
 
-/// `URLSafeSerializer(secret).loads` for a token this project or 3.4.0 emits. Only the
-/// uncompressed payload is decoded; a compressed one is `BadPayload`.
+/// `URLSafeSerializer(secret).loads`: itsdangerous signs and loads both the uncompressed and the
+/// `.`-flagged zlib-compressed payload its `URLSafeSerializerMixin` produces.
 pub(crate) fn url_safe_loads(secret: &str, token: &str) -> Result<serde_json::Value, LoadError> {
     use base64::Engine;
+    use std::io::Read;
+
     let payload = url_safe_payload(secret, token)?;
-    let bytes = match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload) {
+    let (compressed, encoded) = match payload.strip_prefix('.') {
+        Some(rest) => (true, rest),
+        None => (false, payload),
+    };
+    let bytes = match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded) {
         Ok(bytes) => bytes,
         Err(_) => base64::engine::general_purpose::URL_SAFE
-            .decode(payload)
+            .decode(encoded)
             .map_err(|_| LoadError::BadPayload)?,
+    };
+    let bytes = if compressed {
+        let mut out = Vec::new();
+        flate2::read::ZlibDecoder::new(bytes.as_slice())
+            .read_to_end(&mut out)
+            .map_err(|_| LoadError::BadPayload)?;
+        out
+    } else {
+        bytes
     };
     serde_json::from_slice(&bytes).map_err(|_| LoadError::BadPayload)
 }
@@ -1097,7 +1125,31 @@ mod tests {
         assert_eq!(file_token_loads("secret", "abc.def"), None);
         assert_eq!(
             token,
-            "eyJidW5kbGVfbmFtZSI6ImV4YW1wbGVfZGFncyIsInJlbGF0aXZlX2ZpbGVsb2MiOiJleGFtcGxlX2Fzc2V0X3BhcnRpdGlvbi5weSJ9.dJZQF6OmW_-zAjgrMYkFF0LiB2I"
+            ".eJyrVkoqzUvJSY3PS8xNVbJSSq1IzC0AclMS04uVdJSKUnMSSzLLUuPTMnNSc_KTkVQkFhenlsQXJBaVZJZk5ufpFVQq1QIAdKAdYQ.LZ3sozydvyWAvzezqdocIlssXqg"
+        );
+        let long = file_token(
+            "secret",
+            "ui_parity",
+            "ui_parity_fixture_with_a_long_enough_payload_name.py",
+        );
+        assert!(long.starts_with('.'));
+        assert_eq!(
+            file_token_loads("secret", &long),
+            Some((
+                Some("ui_parity".to_string()),
+                "ui_parity_fixture_with_a_long_enough_payload_name.py".to_string()
+            ))
+        );
+        // Reference itsdangerous output for `ui_parity`/`ui_parity_healthy.py`.
+        assert_eq!(
+            file_token_loads(
+                "teams-writes-harness",
+                ".eJyrVkoqzUvJSY3PS8xNVbJSKs2ML0gsyiypVNJRKkrNSSzJLEuNT8vMSc3JT0aWjs9ITcwpyajUK6hUqgUAe54ZzQ.nIggnLkvPGGacYzUHaUoKg_bPDE"
+            ),
+            Some((
+                Some("ui_parity".to_string()),
+                "ui_parity_healthy.py".to_string()
+            ))
         );
     }
 
