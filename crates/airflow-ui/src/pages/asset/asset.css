@@ -641,6 +641,7 @@
 
 .asset-event__run p {
   margin: 0;
+  flex-shrink: 0;
 }
 
 .asset-event__json-pre {

@@ -14,7 +14,7 @@ use airflow_ui_kit::filters::{apply_filter_values, read_filter_values};
 use airflow_ui_kit::{
     ApiError, BadgeSize, DataTable, DataTableColumn, DataTableRow, ErrorAlert, FilterBar,
     FilterConfig, FilterIcon, FilterOption, PresetFilter, PresetFiltersMenu, StateBadge,
-    TableDisplay, TaskState, Time, Tooltip,
+    TableDisplay, TaskState, Time,
 };
 use dioxus::prelude::*;
 
@@ -312,9 +312,10 @@ fn columns(shell: &crate::shell::ShellContext) -> Vec<DataTableColumn> {
         DataTableColumn::new(
             "consumer_runs",
             rsx! {
-                Tooltip {
-                    content: rsx! { "{shell.t(\"assets\", \"partitions.consumerRunsHelp\")}" },
-                    span { "{shell.t(\"assets\", \"partitions.consumerRuns\")}" }
+                // shortcut: native title tooltip keeps the closed header line box identical to the reference.
+                span {
+                    title: shell.t("assets", "partitions.consumerRunsHelp"),
+                    "{shell.t(\"assets\", \"partitions.consumerRuns\")}"
                 }
             },
         )
