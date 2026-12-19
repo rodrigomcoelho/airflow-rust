@@ -38,6 +38,7 @@ dependencies = [
  "airflow-conn",
  "airflow-dags",
  "airflow-db",
+ "airflow-fab",
  "airflow-ops",
  "airflow-ui-api",
  "chrono",

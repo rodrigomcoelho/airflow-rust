@@ -102,6 +102,17 @@ fi
   hit GET /api/v2/variables/harness_var
   hit POST /api/v2/variables '{"key":"db_password","value":"hunter2"}'
   hit GET /api/v2/variables/db_password
+  hit POST /api/v2/variables '{"key":"masked_secret","value":"hunter2"}'
+  hit GET /api/v2/variables/masked_secret
+  hit PATCH /api/v2/variables/masked_secret '{"key":"masked_secret","value":"***","description":"kept"}'
+  hit GET /api/v2/variables/masked_secret
+  hit POST /api/v2/variables '{"key":"masked_conf","value":"{\"password\":\"secret\",\"host\":\"old\"}","description":"orig"}'
+  hit GET /api/v2/variables/masked_conf
+  hit PATCH /api/v2/variables/masked_conf '{"key":"masked_conf","value":"{\"password\": \"***\", \"host\": \"new\"}","description":"changed"}'
+  hit GET /api/v2/variables/masked_conf
+  echo '### masked variable values'
+  sh scripts/run-original-cli.sh variables get masked_secret
+  sh scripts/run-original-cli.sh variables get masked_conf
   hit PATCH /api/v2/variables/harness_var '{"key":"harness_var","value":"updated"}'
   hit GET /api/v2/variables/harness_var
   hit PATCH /api/v2/variables/harness_var '{"key":"other","value":"x"}'
@@ -133,6 +144,11 @@ fi
   hit DELETE /api/v2/connections/harness_conn
   hit DELETE /api/v2/connections/harness_conn
   hit GET /api/v2/connections/harness_conn
+  hit POST /api/v2/connections '{"connection_id":"sensitive_conn","conn_type":"http","extra":"{\"kube_config\":\"secret\",\"kube_config_path\":\"/k\",\"routingKey\":\"rk\",\"extra__aws__app_key\":\"ak\",\"credential_config_file\":\"/c\",\"host\":\"h\"}"}'
+  hit GET /api/v2/connections/sensitive_conn
+  hit PATCH /api/v2/connections/sensitive_conn '{"connection_id":"sensitive_conn","conn_type":"http","extra":"{\"kube_config\": \"***\", \"kube_config_path\": \"/new\"}"}'
+  hit GET /api/v2/connections/sensitive_conn
+  hit DELETE /api/v2/connections/sensitive_conn
   echo '### connection rows'
   psql_q "select conn_id || '|' || conn_type || '|' || coalesce(host, 'null') || '|'
                  || coalesce(port::text, 'null') || '|'

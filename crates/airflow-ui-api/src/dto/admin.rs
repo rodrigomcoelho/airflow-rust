@@ -68,6 +68,88 @@ pub struct ConnectionCollection {
     pub total_entries: i64,
 }
 
+/// `ConnectionTestBody` (`core_api/datamodels/connections.py:291-340`).
+///
+/// `conn_type` is optional; the other nullable fields keep absent (`None`) distinct from an
+/// explicit JSON `null` (`Some(None)`) because `is_stored_connection()` checks `model_fields_set`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionTestBody {
+    pub connection_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub conn_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub description: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub host: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub login: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub schema: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub port: Option<Option<i32>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub password: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub extra: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub team_name: Option<Option<String>>,
+}
+
+impl ConnectionTestBody {
+    /// The stored-connection form: only `connection_id`, every other field omitted.
+    pub fn stored(connection_id: impl Into<String>) -> Self {
+        Self {
+            connection_id: connection_id.into(),
+            ..Self::default()
+        }
+    }
+}
+
+fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// `ConfigOption` (`core_api/datamodels/config.py:25-35`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigOption {
@@ -193,6 +275,33 @@ mod tests {
         let parsed: VariableResponse = serde_json::from_str(value).unwrap();
         assert_eq!(parsed.key, "k");
         assert_eq!(serde_json::to_string(&parsed).unwrap(), value);
+    }
+
+    #[test]
+    fn connection_test_body_preserves_absent_and_null_fields() {
+        let stored: ConnectionTestBody = serde_json::from_str(r#"{"connection_id":"c"}"#).unwrap();
+        assert_eq!(stored, ConnectionTestBody::stored("c"));
+        assert_eq!(
+            serde_json::to_string(&stored).unwrap(),
+            r#"{"connection_id":"c"}"#
+        );
+
+        let complete: ConnectionTestBody = serde_json::from_str(
+            r#"{"connection_id":"c","conn_type":"http","host":null,"login":null,"schema":null,"port":null,"password":null,"extra":null}"#,
+        )
+        .unwrap();
+        assert_eq!(complete.conn_type, Some(Some("http".to_string())));
+        assert_eq!(complete.host, Some(None));
+        assert_eq!(complete.description, None);
+        assert_eq!(complete.team_name, None);
+        assert_eq!(
+            serde_json::to_string(&complete).unwrap(),
+            r#"{"connection_id":"c","conn_type":"http","host":null,"login":null,"schema":null,"port":null,"password":null,"extra":null}"#
+        );
+        assert!(
+            serde_json::from_str::<ConnectionTestBody>(r#"{"connection_id":"c","unknown":1}"#)
+                .is_err()
+        );
     }
 
     #[test]

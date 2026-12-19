@@ -30,35 +30,6 @@ const DRY_RUN_EVENTS: [&str; 2] = ["clear_dag_run", "post_clear_task_instances"]
 /// The replacement `secrets_masker` writes.
 const MASK: &str = "***";
 
-/// `SecretsMasker.MAX_RECURSION_DEPTH` (`secrets_masker.py:203`).
-const MAX_REDACTION_DEPTH: usize = 5;
-
-/// Field names deemed sensitive (`secrets_masker.py:51-76`).
-const SENSITIVE_FIELDS: [&str; 22] = [
-    "access_key",
-    "access_token",
-    "api_key",
-    "apikey",
-    "auth_header",
-    "authorization",
-    "bearer",
-    "connection_string",
-    "dsn",
-    "passphrase",
-    "passwd",
-    "password",
-    "private_key",
-    "proxy",
-    "proxy_password",
-    "proxies",
-    "secret",
-    "service_account",
-    "service_key",
-    "token",
-    "keyfile_dict",
-    "webhook_url",
-];
-
 pub struct Action<'a> {
     pub event: &'a str,
     pub method: &'a str,
@@ -517,84 +488,10 @@ async fn resolve_team_name(
     Ok(None)
 }
 
-/// `SecretsMasker.should_hide_value_for_key` (`secrets_masker.py:588-602`): a substring match on the
-/// separator-normalised lowercase name and on its camelCase-split form.
-fn hide_value_for_key(name: &str) -> bool {
-    let normalized = normalize_name(name, false);
-    let split = normalize_name(name, true);
-    SENSITIVE_FIELDS
-        .iter()
-        .any(|field| normalized.contains(field) || split.contains(field))
-}
-
-/// Lowercase, non-word runs to `_`, and (when `split_camel`) `privateKey`/`APIKey` → `private_Key`
-/// before lowercasing (`secrets_masker.py:85-87,596-598`).
-fn normalize_name(name: &str, split_camel: bool) -> String {
-    let chars: Vec<char> = name.trim().chars().collect();
-    let mut out = String::with_capacity(chars.len() + 4);
-    let mut after_non_word = false;
-    for (index, &c) in chars.iter().enumerate() {
-        if split_camel && c.is_ascii_uppercase() {
-            let previous = index.checked_sub(1).map(|at| chars[at]);
-            let next = chars.get(index + 1).copied();
-            let boundary = match (previous, next) {
-                (Some(p), _) if p.is_ascii_lowercase() || p.is_ascii_digit() => true,
-                (Some(p), Some(n)) if p.is_ascii_uppercase() && n.is_ascii_lowercase() => true,
-                _ => false,
-            };
-            if boundary {
-                out.push('_');
-                after_non_word = false;
-            }
-        }
-        if c.is_alphanumeric() || c == '_' {
-            out.extend(c.to_lowercase());
-            after_non_word = false;
-        } else if !after_non_word {
-            out.push('_');
-            after_non_word = true;
-        }
-    }
-    out
-}
-
-/// `SecretsMasker._redact` (`secrets_masker.py:362-427`): a sensitive key hides its whole value;
-/// every object and array is walked so a nested key is still caught.
-fn redact(value: &Value, name: &str, depth: usize) -> Value {
-    if hide_value_for_key(name) {
-        return redact_all(value, depth);
-    }
-    match value {
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, sub)| (key.clone(), redact(sub, key, depth + 1)))
-                .collect(),
-        ),
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|sub| redact(sub, "", depth + 1)).collect())
-        }
-        other => other.clone(),
-    }
-}
-
-/// `SecretsMasker._redact_all` (`secrets_masker.py:336-360`): every string, and anything deeper than
-/// the recursion limit, becomes the mask; other scalars are kept.
-fn redact_all(value: &Value, depth: usize) -> Value {
-    if depth > MAX_REDACTION_DEPTH {
-        return Value::String(MASK.to_string());
-    }
-    match value {
-        Value::String(_) => Value::String(MASK.to_string()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, sub)| (key.clone(), redact_all(sub, depth + 1)))
-                .collect(),
-        ),
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|sub| redact_all(sub, depth + 1)).collect())
-        }
-        other => other.clone(),
-    }
+/// `SecretsMasker._redact` (`secrets_masker.py:362-427`) shared with `airflow-conn` so the redaction
+/// library and the audit log agree on sensitive names.
+fn redact(value: &Value, name: &str, _depth: usize) -> Value {
+    airflow_conn::redact_value(value, name)
 }
 
 /// `_mask_variable_entity` (`decorators.py:149-169`): the value is masked under any key name, so a
@@ -1041,5 +938,38 @@ mod tests {
         );
         assert_eq!(extra["conf"], serde_json::json!({"api_token": MASK}));
         assert_eq!(extra["note"], Value::String("n".into()));
+
+        let (extra, _) = masked_extra(
+            "patch_connection_dummy",
+            "",
+            &HashMap::new(),
+            Some(
+                &parse_body(
+                    br#"{"kube_config":"secret","kubeConfigPath":"/k","routingKey":"rk","extra__aws__app_key":"ak","oauth":"o"}"#,
+                )
+                .expect("body"),
+            ),
+        );
+        assert_eq!(extra["kube_config"], Value::String(MASK.into()));
+        assert_eq!(extra["kubeConfigPath"], Value::String("/k".into()));
+        assert_eq!(extra["routingKey"], Value::String(MASK.into()));
+        assert_eq!(extra["extra__aws__app_key"], Value::String(MASK.into()));
+        assert_eq!(extra["oauth"], Value::String(MASK.into()));
+
+        let (extra, _) = masked_extra(
+            "patch_dag_dummy",
+            "",
+            &HashMap::new(),
+            Some(
+                &parse_body(
+                    br#"{"keytab":"kt","kube_config_path":"/k","service_principal_oauth":"x","credential":"c"}"#,
+                )
+                .expect("body"),
+            ),
+        );
+        assert_eq!(extra["keytab"], Value::String(MASK.into()));
+        assert_eq!(extra["credential"], Value::String(MASK.into()));
+        assert_eq!(extra["kube_config_path"], Value::String("/k".into()));
+        assert_eq!(extra["service_principal_oauth"], Value::String("x".into()));
     }
 }

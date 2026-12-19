@@ -37,8 +37,8 @@ pub async fn hook_meta() -> Result<String, String> {
 }
 
 /// `POST /api/v2/connections/test`: provider hooks implement the test, so it runs in the child.
-pub async fn connection_test(body: Value) -> Result<String, String> {
-    request(json!({"mode": "connection_test", "body": body})).await
+pub async fn connection_test(body: serde_json::Value, execute: bool) -> Result<String, String> {
+    request(json!({"mode": "connection_test", "body": body, "execute": execute})).await
 }
 
 async fn request(request: Value) -> Result<String, String> {
