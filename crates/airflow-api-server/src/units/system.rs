@@ -50,7 +50,9 @@ fn bundle_response<T: serde::Serialize>(value: &T) -> Response {
     }
 }
 
-/// `GET /api/v2/dagBundles` from the metadata database, scoped to the caller's readable Dags.
+/// `GET /api/v2/dagBundles` from the metadata database. `requires_access_dag_bundles` needs
+/// `can_read` on `Dag Bundles`; multi-team Simple callers only see their teams' bundles plus
+/// team-less ones.
 pub async fn dag_bundles_list(original: Original, req: Request) -> Response {
     if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
@@ -60,19 +62,12 @@ pub async fn dag_bundles_list(original: Original, req: Request) -> Response {
         Ok(permissions) => permissions,
         Err(response) => return response,
     };
-    if !authorize_dag(&permissions, "GET", None, Entity::None) {
+    if !permissions.has("can_read", "Dag Bundles") {
         return forbidden();
     }
-    let readable = permissions.readable_dags();
+    let bundle_teams = permissions.readable_bundle_teams();
     let query = req.uri().query().unwrap_or_default().to_string();
-    match airflow_api_core::ui::bundles::bundles(
-        &query,
-        readable.as_ref(),
-        permissions.has("can_read", "ImportError"),
-        permissions.has("can_read", "All Import Errors"),
-    )
-    .await
-    {
+    match airflow_api_core::ui::bundles::bundles(&query, bundle_teams.as_ref()).await {
         Ok(body) => bundle_response(&body),
         Err(airflow_api_core::ApiError::Unsupported(_)) => {
             original::proxy(State(original), req).await
@@ -81,7 +76,7 @@ pub async fn dag_bundles_list(original: Original, req: Request) -> Response {
     }
 }
 
-/// `GET /api/v2/dagBundles/{bundle_name}` when `core.multi_team` is on with SimpleAuthManager.
+/// `GET /api/v2/dagBundles/{bundle_name}`.
 pub async fn dag_bundle(original: Original, bundle_name: String, req: Request) -> Response {
     if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
@@ -91,18 +86,11 @@ pub async fn dag_bundle(original: Original, bundle_name: String, req: Request) -
         Ok(permissions) => permissions,
         Err(response) => return response,
     };
-    if !authorize_dag(&permissions, "GET", None, Entity::None) {
+    if !permissions.has("can_read", "Dag Bundles") {
         return forbidden();
     }
-    let readable = permissions.readable_dags();
-    match airflow_api_core::ui::bundles::bundle(
-        &bundle_name,
-        readable.as_ref(),
-        permissions.has("can_read", "ImportError"),
-        permissions.has("can_read", "All Import Errors"),
-    )
-    .await
-    {
+    let bundle_teams = permissions.readable_bundle_teams();
+    match airflow_api_core::ui::bundles::bundle(&bundle_name, bundle_teams.as_ref()).await {
         Ok(body) => bundle_response(&body),
         Err(airflow_api_core::ApiError::Unsupported(_)) => {
             original::proxy(State(original), req).await
@@ -111,9 +99,32 @@ pub async fn dag_bundle(original: Original, bundle_name: String, req: Request) -
     }
 }
 
-/// `GET /api/v2/dagBundles/{bundle_name}/files` when `core.multi_team` is on with
-/// SimpleAuthManager.
+/// `GET /api/v2/dagBundles/{bundle_name}/files`.
 pub async fn dag_bundle_files(original: Original, bundle_name: String, req: Request) -> Response {
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
+        return response;
+    }
+    let caller = crate::auth::caller(&req);
+    let permissions = match permissions(caller).await {
+        Ok(permissions) => permissions,
+        Err(response) => return response,
+    };
+    if !permissions.has("can_read", "Dag Bundles") {
+        return forbidden();
+    }
+    let bundle_teams = permissions.readable_bundle_teams();
+    let query = req.uri().query().unwrap_or_default().to_string();
+    match airflow_api_core::ui::bundles::files(&query, &bundle_name, bundle_teams.as_ref()).await {
+        Ok(body) => bundle_response(&body),
+        Err(airflow_api_core::ApiError::Unsupported(_)) => {
+            original::proxy(State(original), req).await
+        }
+        Err(err) => api_error(err),
+    }
+}
+
+/// `GET /ui/dagBundles/count`: readable by anyone who can read a Dag, unlike `GET /dagBundles`.
+pub async fn dag_bundles_count(req: Request) -> Response {
     if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
@@ -126,20 +137,16 @@ pub async fn dag_bundle_files(original: Original, bundle_name: String, req: Requ
         return forbidden();
     }
     let readable = permissions.readable_dags();
-    let query = req.uri().query().unwrap_or_default().to_string();
-    match airflow_api_core::ui::bundles::files(
-        &query,
-        &bundle_name,
+    match airflow_api_core::ui::bundles::count(
         readable.as_ref(),
-        permissions.has("can_read", "ImportError"),
         permissions.has("can_read", "All Import Errors"),
     )
     .await
     {
-        Ok(body) => bundle_response(&body),
-        Err(airflow_api_core::ApiError::Unsupported(_)) => {
-            original::proxy(State(original), req).await
-        }
+        Ok(total_entries) => json(
+            StatusCode::OK,
+            serde_json::json!({ "total_entries": total_entries }).to_string(),
+        ),
         Err(err) => api_error(err),
     }
 }

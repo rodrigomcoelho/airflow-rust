@@ -198,6 +198,7 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/dagBundles"),
     ("GET", "/api/v2/dagBundles/{bundle_name}"),
     ("GET", "/api/v2/dagBundles/{bundle_name}/files"),
+    ("GET", "/ui/dagBundles/count"),
     ("GET", "/api/v2/dagStats"),
     ("GET", "/api/v2/dags"),
     ("GET", "/api/v2/dags/{dag_id}"),
@@ -519,6 +520,10 @@ pub fn router() -> Router<Original> {
         .route(
             "/ui/dashboard/historical_metrics_data",
             get(route_ui_dashboard_historical_metrics).fallback(original::proxy),
+        )
+        .route(
+            "/ui/dagBundles/count",
+            get(route_ui_dag_bundles_count).fallback(original::proxy),
         )
         .route("/ui/{*path}", get(route_60).fallback(original::proxy))
         .route("/ui/api/{*path}", any(route_111))
@@ -1192,13 +1197,6 @@ async fn route_26(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    if simple_auth::multi_team_enabled() {
-        return system::dag_bundles_list(original, req).await;
-    }
-    let req = match require_unfiltered(original.clone(), req, Some("All Import Errors")).await {
-        Ok(req) => req,
-        Err(response) => return response,
-    };
     system::dag_bundles_list(original, req).await
 }
 
@@ -1680,6 +1678,10 @@ async fn route_ui_dashboard_historical_metrics(
     req: Request,
 ) -> Response {
     system::dashboard_historical_metrics(original, req).await
+}
+
+async fn route_ui_dag_bundles_count(req: Request) -> Response {
+    system::dag_bundles_count(req).await
 }
 
 async fn route_60(State(original): State<Original>, req: Request) -> Response {
@@ -3250,6 +3252,7 @@ mod tests {
             ("GET", "/api/v2/dagBundles"),
             ("GET", "/api/v2/dagBundles/ui_parity"),
             ("GET", "/api/v2/dagBundles/ui_parity/files"),
+            ("GET", "/ui/dagBundles/count"),
             ("GET", "/api/v2/dagStats"),
             ("GET", "/api/v2/importErrors"),
             ("GET", "/api/v2/importErrors/1"),

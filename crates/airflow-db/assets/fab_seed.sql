@@ -309,6 +309,7 @@ COPY public.ab_view_menu (id, name) FROM stdin;
 296	DAG Run:example_params_trigger_ui
 297	DAG:canary
 298	DAG Run:canary
+299	Dag Bundles
 \.
 
 COPY public.ab_permission_view (id, permission_id, view_menu_id) FROM stdin;
@@ -1271,6 +1272,8 @@ COPY public.ab_permission_view (id, permission_id, view_menu_id) FROM stdin;
 957	3	298
 958	4	298
 959	2	298
+960	4	299
+961	2	299
 \.
 
 COPY public.ab_role (id, name) FROM stdin;
@@ -1540,6 +1543,10 @@ COPY public.ab_permission_view_role (id, permission_view_id, role_id) FROM stdin
 256	103	1
 257	104	1
 258	105	1
+259	960	5
+260	961	5
+261	960	1
+262	961	1
 \.
 
 COPY public.slot_pool (id, pool, slots, description, include_deferred, team_name) FROM stdin;

@@ -174,6 +174,16 @@ pub async fn require_dag_read() -> Result<airflow_fab::authorize::Permissions, S
     Ok(permissions)
 }
 
+/// `requires_access_dag_bundles()`: `can_read` on the `Dag Bundles` resource.
+pub async fn require_dag_bundles_read() -> Result<airflow_fab::authorize::Permissions, ServerFnError>
+{
+    let permissions = permissions().await?;
+    if !permissions.has("can_read", "Dag Bundles") {
+        return Err(server_error(403, "Forbidden"));
+    }
+    Ok(permissions)
+}
+
 /// `requires_access_dag(method, access_entity, dag_id)` for every entity in `entities`.
 ///
 /// `None` and `~` name no Dag: a read then needs any Dag read (`security.py:213-215`) and the

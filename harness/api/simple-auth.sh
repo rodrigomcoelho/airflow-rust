@@ -332,7 +332,12 @@ shell, menus, me = (json.load(open(path)) for path in sys.argv[1:])
 want = {
     "authorized_menu_items": menus["authorized_menu_items"],
     "extra_menu_items": menus["extra_menu_items"],
-    "current_user": {"id": me["id"], "username": me["username"], "teams": me["teams"]},
+    "current_user": {
+        "id": me["id"],
+        "username": me["username"],
+        "display_name": me["display_name"],
+        "teams": me["teams"],
+    },
 }
 got = {key: shell.get(key) for key in want}
 if got != want:
@@ -410,7 +415,12 @@ shell, menus, me = (json.load(open(path)) for path in sys.argv[1:])
 want = {
     "authorized_menu_items": menus["authorized_menu_items"],
     "extra_menu_items": menus["extra_menu_items"],
-    "current_user": {"id": me["id"], "username": me["username"], "teams": me["teams"]},
+    "current_user": {
+        "id": me["id"],
+        "username": me["username"],
+        "display_name": me["display_name"],
+        "teams": me["teams"],
+    },
 }
 got = {key: shell.get(key) for key in want}
 if got != want:

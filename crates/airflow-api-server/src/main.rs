@@ -14,6 +14,11 @@ use original::shutdown_signal;
 #[tokio::main]
 async fn main() {
     original::report_fallbacks();
+    if let Some(pool) = airflow_db::pool().await
+        && let Err(err) = airflow_db::sync_fab_permissions(pool).await
+    {
+        eprintln!("airflow: syncing FAB permissions: {err}");
+    }
     units::init_ui();
     let original = original::Original::start().await;
     let execution = native_execution().await;

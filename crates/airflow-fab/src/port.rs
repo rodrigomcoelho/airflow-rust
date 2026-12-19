@@ -238,6 +238,10 @@ pub async fn create_user(
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
+    // `airflow users create` initializes the FAB app, which syncs the built-in roles first.
+    airflow_db::sync_fab_permissions(pool)
+        .await
+        .map_err(|err| format!("syncing FAB permissions: {err}"))?;
     let role_id: Option<i32> = sqlx::query_scalar("select id from ab_role where name = $1")
         .bind(role)
         .fetch_optional(pool)

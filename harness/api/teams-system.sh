@@ -201,6 +201,7 @@ probe() {
     /api/v2/dagBundles/ui_parity_team_b/files \
     /api/v2/dagBundles/ui_parity_teamless/files \
     /api/v2/dagBundles/ui_parity_empty/files \
+    /ui/dagBundles/count \
     /api/v2/importErrors \
     '/api/v2/importErrors?limit=2&offset=1&order_by=-id' \
     /api/v2/importErrors/990001 \
@@ -303,7 +304,7 @@ FAB_VIEWER="$(login fab_viewer fabvpw)"
   call "$RUST" fab_viewer "$FAB_VIEWER" /api/v2/plugins/importErrors
 } > "$TMP/rust-fab"
 diff "$TMP/ref-fab" "$TMP/rust-fab"
-if grep -Eq '^GET /api/v2/(dagBundles/|plugins/importErrors)' "$TMP/fallback-fab"; then
+if grep -Eq '^GET (/api/v2/dagBundles|/ui/dagBundles/count|/api/v2/plugins/importErrors)' "$TMP/fallback-fab"; then
   echo "the FAB front door proxied native bundle/plugin reads to the original:" >&2
   cat "$TMP/fallback-fab" >&2
   exit 1

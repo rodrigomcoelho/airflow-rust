@@ -162,6 +162,7 @@ const UI_API_PATTERNS: &[&str] = &[
     "calendar/{dag_id}/deadlines",
     "config",
     "connections/hook_meta",
+    "dagBundles/count",
     "dags",
     "dags/timetable_types",
     "dags/folders",
@@ -568,6 +569,7 @@ mod tests {
         for path in [
             "assets/920002/partitions",
             "config",
+            "dagBundles/count",
             "dags",
             "dags/timetable_types",
             "dashboard/dag_stats",

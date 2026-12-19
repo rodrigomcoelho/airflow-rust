@@ -1,17 +1,18 @@
 //! `/ui/api/dag_bundles*`: the Dag bundles list, detail and file reads (RT-28).
 //!
 //! Sources: `core_api/routes/public/dag_bundles.py:186-441` (`GET /dagBundles`,
-//! `GET /dagBundles/{bundle_name}`, `GET /dagBundles/{bundle_name}/files`) and
-//! `core_api/datamodels/dag_bundles.py:29-113`.
+//! `GET /dagBundles/{bundle_name}`, `GET /dagBundles/{bundle_name}/files`),
+//! `core_api/routes/ui/dag_bundles.py` (`GET /ui/dagBundles/count`) and
+//! `core_api/datamodels/dag_bundles.py:29-113` of Apache Airflow 3.4.1.
 //!
-//! Visibility copies `PermittedDagBundleFilter` (`core_api/security.py:397-423`): a bundle is
-//! listed when it holds a Dag the caller may read, and a bundle holding no Dag row at all only for
-//! a caller with the admin-by-default `All Import Errors` view. Import-error counts use the same
-//! two-part authorization as `GET /importErrors` and stay `null` for a caller without the
-//! `ImportError` read.
+//! Visibility copies `PermittedDagBundleFilter` (`core_api/security.py`): in multi-team mode a
+//! Simple caller sees the bundles of its teams plus team-less bundles; outside multi-team mode
+//! `requires_access_dag_bundles` decides the unitary view and no filter applies. A bundle is
+//! authorized as a whole, so its files and counts cover every Dag and import error in it,
+//! regardless of per-Dag readability or import-error permissions.
 //!
 //! `team_name` comes from `dag_bundle_team` only when `core.multi_team` is on, as
-//! `dag_bundles.py:219-223,292-300` does; the readable-Dag set already carries the team scope.
+//! `dag_bundles.py:219-223,292-300` does.
 
 use std::collections::{HashMap, HashSet};
 
@@ -113,9 +114,7 @@ impl BundleListParams {
 /// `GET /dagBundles` for the `/dag_bundles` table.
 pub async fn bundles(
     query: &str,
-    readable_dags: Option<&HashSet<String>>,
-    can_read_import_errors: bool,
-    all_import_errors: bool,
+    bundle_teams: Option<&HashSet<Option<String>>>,
 ) -> Result<DagBundleCollection, ApiError> {
     let params = BundleListParams::parse(query)?;
     let pool = pool().await?;
@@ -123,7 +122,7 @@ pub async fn bundles(
     let total_entries = {
         let mut count: QueryBuilder<Postgres> =
             QueryBuilder::new("select count(*) from dag_bundle b where ");
-        push_visible(&mut count, readable_dags, all_import_errors);
+        push_visible(&mut count, bundle_teams);
         count
             .build_query_scalar()
             .fetch_one(pool)
@@ -134,7 +133,7 @@ pub async fn bundles(
     let mut select: QueryBuilder<Postgres> = QueryBuilder::new(
         "select b.name, b.active, b.version, b.last_refreshed from dag_bundle b where ",
     );
-    push_visible(&mut select, readable_dags, all_import_errors);
+    push_visible(&mut select, bundle_teams);
     select.push(" order by ");
     for (index, (column, descending)) in order_terms(&params.order_by).iter().enumerate() {
         if index > 0 {
@@ -152,14 +151,7 @@ pub async fn bundles(
         .map_err(ApiError::from)?;
 
     let names: Vec<String> = rows.iter().map(|row| row.get("name")).collect();
-    let counts = import_error_counts(
-        pool,
-        &names,
-        readable_dags,
-        can_read_import_errors,
-        all_import_errors,
-    )
-    .await?;
+    let counts = import_error_counts(pool, &names).await?;
     let team_names = bundle_team_names(pool, &names).await?;
     let bundles = rows
         .iter()
@@ -171,28 +163,20 @@ pub async fn bundles(
     })
 }
 
-/// `GET /dagBundles/{bundle_name}`: 404 when the caller may not see the bundle.
+/// `GET /dagBundles/{bundle_name}`: 404 when the bundle does not exist or is outside the caller's
+/// team scope.
 pub async fn bundle(
     bundle_name: &str,
-    readable_dags: Option<&HashSet<String>>,
-    can_read_import_errors: bool,
-    all_import_errors: bool,
+    bundle_teams: Option<&HashSet<Option<String>>>,
 ) -> Result<DagBundleDetail, ApiError> {
     let pool = pool().await?;
-    let row = readable_bundle(pool, bundle_name, readable_dags, all_import_errors)
+    let row = readable_bundle(pool, bundle_name, bundle_teams)
         .await?
         .ok_or_else(|| not_found(bundle_name))?;
 
-    let dag_count = live_dag_count(pool, bundle_name, readable_dags).await?;
+    let dag_count = live_dag_count(pool, bundle_name).await?;
     let names = [bundle_name.to_string()];
-    let counts = import_error_counts(
-        pool,
-        &names,
-        readable_dags,
-        can_read_import_errors,
-        all_import_errors,
-    )
-    .await?;
+    let counts = import_error_counts(pool, &names).await?;
     let team_names = bundle_team_names(pool, &names).await?;
     let response = bundle_response(&row, &counts, &team_names);
     Ok(DagBundleDetail {
@@ -211,36 +195,30 @@ pub async fn bundle(
 pub async fn files(
     query: &str,
     bundle_name: &str,
-    readable_dags: Option<&HashSet<String>>,
-    can_read_import_errors: bool,
-    all_import_errors: bool,
+    bundle_teams: Option<&HashSet<Option<String>>>,
 ) -> Result<DagBundleFileCollection, ApiError> {
     let params = BundleListParams::parse_files(query)?;
     let pool = pool().await?;
     // A bundle the caller cannot see answers 404 rather than an empty file list.
-    if readable_bundle(pool, bundle_name, readable_dags, all_import_errors)
+    if readable_bundle(pool, bundle_name, bundle_teams)
         .await?
         .is_none()
     {
         return Err(not_found(bundle_name));
     }
 
-    let mut select: QueryBuilder<Postgres> = QueryBuilder::new(
+    let rows = sqlx::query(
         "select d.relative_fileloc, \
          count(case when d.is_stale = false then d.dag_id end) as dag_count, \
          max(d.last_parsed_time) as last_parsed_time, \
          max(case when d.is_stale = false then d.last_parse_duration end) as last_parse_duration \
-         from dag d where d.bundle_name = ",
-    );
-    select.push_bind(bundle_name.to_string());
-    select.push(" and d.relative_fileloc is not null");
-    push_readable_dags(&mut select, readable_dags);
-    select.push(" group by d.relative_fileloc");
-    let rows = select
-        .build()
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::from)?;
+         from dag d where d.bundle_name = $1 and d.relative_fileloc is not null \
+         group by d.relative_fileloc",
+    )
+    .bind(bundle_name)
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::from)?;
 
     let mut files: HashMap<String, DagBundleFileResponse> = HashMap::new();
     for row in &rows {
@@ -252,65 +230,40 @@ pub async fn files(
                 dag_count: row.get("dag_count"),
                 last_parsed_time: timestamp(row.get("last_parsed_time")),
                 last_parse_duration: row.get("last_parse_duration"),
-                // Permission unknown until below; zero would read as "nothing wrong".
-                import_error_count: None,
+                import_error_count: 0,
             },
         );
     }
 
-    let mut error_filenames: HashSet<String> = HashSet::new();
-    if can_read_import_errors {
-        for file in files.values_mut() {
-            file.import_error_count = Some(0);
-        }
-        error_filenames = sqlx::query_scalar::<_, String>(
-            "select filename from import_error where bundle_name = $1",
-        )
-        .bind(bundle_name)
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::from)?
-        .into_iter()
-        .collect();
-        for filename in &error_filenames {
-            if let Some(file) = files.get_mut(filename) {
-                // `import_error` holds one row per file, so this is 0 or 1.
-                file.import_error_count = Some(1);
-            }
-        }
-        let unregistered: Vec<String> = error_filenames
-            .iter()
-            .filter(|filename| !files.contains_key(*filename))
-            .cloned()
-            .collect();
-        if !unregistered.is_empty() && all_import_errors {
-            let files_with_any_dags: Vec<String> = sqlx::query_scalar(
-                "select distinct relative_fileloc from dag \
-                 where bundle_name = $1 and relative_fileloc is not null",
-            )
-            .bind(bundle_name)
-            .fetch_all(pool)
-            .await
-            .map_err(ApiError::from)?;
-            for filename in unregistered {
-                if files_with_any_dags.contains(&filename) {
-                    continue;
-                }
+    let error_filenames: HashSet<String> = sqlx::query_scalar::<_, Option<String>>(
+        "select filename from import_error where bundle_name = $1",
+    )
+    .bind(bundle_name)
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::from)?
+    .into_iter()
+    .flatten()
+    .collect();
+    for filename in &error_filenames {
+        match files.get_mut(filename) {
+            Some(file) => file.import_error_count = 1,
+            None => {
                 files.insert(
                     filename.clone(),
                     DagBundleFileResponse {
-                        relative_fileloc: filename,
+                        relative_fileloc: filename.clone(),
                         dag_count: 0,
                         last_parsed_time: None,
                         last_parse_duration: None,
-                        import_error_count: Some(1),
+                        import_error_count: 1,
                     },
                 );
             }
         }
     }
 
-    // A file with no live Dag and no error the caller can see is one the bundle no longer has.
+    // A file with no live Dag and no error is one the bundle no longer has.
     let mut ordered: Vec<DagBundleFileResponse> = files
         .into_iter()
         .filter(|(path, file)| file.dag_count > 0 || error_filenames.contains(path))
@@ -333,25 +286,63 @@ pub async fn files(
     })
 }
 
+/// `GET /ui/dagBundles/count` (`routes/ui/dag_bundles.py:39-80`): the number of bundles holding a
+/// Dag or an import error the caller may read. `readable_dags` is already team-narrowed;
+/// `all_import_errors` adds error-only bundles for holders of `IMPORT_ERRORS_ALL`.
+pub async fn count(
+    readable_dags: Option<&HashSet<String>>,
+    all_import_errors: bool,
+) -> Result<i64, ApiError> {
+    let pool = pool().await?;
+    let mut query: QueryBuilder<Postgres> =
+        QueryBuilder::new("select distinct d.bundle_name from dag d where true");
+    if let Some(ids) = readable_dags {
+        query
+            .push(" and d.dag_id = any(")
+            .push_bind(ids.iter().cloned().collect::<Vec<_>>())
+            .push(")");
+    }
+    let mut names: HashSet<String> = query
+        .build_query_scalar()
+        .fetch_all(pool)
+        .await
+        .map_err(ApiError::from)?
+        .into_iter()
+        .collect();
+    if all_import_errors {
+        let dagless: Vec<String> = sqlx::query_scalar(
+            "select distinct e.bundle_name from import_error e \
+             where e.bundle_name is not null \
+               and not exists (select 1 from dag d \
+                               where d.bundle_name = e.bundle_name \
+                                 and d.relative_fileloc = e.filename)",
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(ApiError::from)?;
+        names.extend(dagless);
+    }
+    Ok(names.len() as i64)
+}
+
 async fn pool() -> Result<&'static PgPool, ApiError> {
     airflow_db::pool()
         .await
         .ok_or_else(|| ApiError::Internal("database unavailable".into()))
 }
 
-/// The visible bundle row, or `None` when the name does not exist or is not readable.
+/// The visible bundle row, or `None` when the name does not exist or is outside the team scope.
 async fn readable_bundle(
     pool: &PgPool,
     bundle_name: &str,
-    readable_dags: Option<&HashSet<String>>,
-    all_import_errors: bool,
+    bundle_teams: Option<&HashSet<Option<String>>>,
 ) -> Result<Option<PgRow>, ApiError> {
     let mut select: QueryBuilder<Postgres> = QueryBuilder::new(
         "select b.name, b.active, b.version, b.last_refreshed from dag_bundle b where b.name = ",
     );
     select.push_bind(bundle_name.to_string());
     select.push(" and ");
-    push_visible(&mut select, readable_dags, all_import_errors);
+    push_visible(&mut select, bundle_teams);
     select
         .build()
         .fetch_optional(pool)
@@ -420,139 +411,82 @@ fn order_terms(order_by: &[String]) -> Vec<(&str, bool)> {
     terms
 }
 
-/// `PermittedDagBundleFilter.to_orm`: the bundle holds a readable Dag, or has no Dag at all and
-/// the caller may read import errors for it. `b` is the `dag_bundle` alias.
+/// `PermittedDagBundleFilter.to_orm` (`security.py:404-424`): a team-restricted caller sees the
+/// bundles of its allowed teams plus team-less bundles when the scope contains `None`. `None` is
+/// the unfiltered admin/non-multi-team view. `b` is the `dag_bundle` alias.
 fn push_visible(
     builder: &mut QueryBuilder<Postgres>,
-    readable_dags: Option<&HashSet<String>>,
-    all_import_errors: bool,
+    bundle_teams: Option<&HashSet<Option<String>>>,
 ) {
-    builder.push("(exists (select 1 from dag vd where vd.bundle_name = b.name");
-    if let Some(ids) = readable_dags {
+    let Some(teams) = bundle_teams else {
+        builder.push("true");
+        return;
+    };
+    builder.push("(");
+    let named: Vec<String> = teams.iter().flatten().cloned().collect();
+    let mut any = false;
+    if !named.is_empty() {
         builder
-            .push(" and vd.dag_id = any(")
-            .push_bind(ids.iter().cloned().collect::<Vec<_>>())
-            .push(")");
+            .push(
+                "exists (select 1 from dag_bundle_team bt where bt.dag_bundle_name = b.name \
+                   and bt.team_name = any(",
+            )
+            .push_bind(named)
+            .push("))");
+        any = true;
     }
-    builder.push(")");
-    if all_import_errors {
-        builder.push(" or not exists (select 1 from dag vd2 where vd2.bundle_name = b.name)");
+    if teams.iter().any(Option::is_none) {
+        if any {
+            builder.push(" or ");
+        }
+        builder.push(
+            "not exists (select 1 from dag_bundle_team bt where bt.dag_bundle_name = b.name)",
+        );
+        any = true;
+    }
+    if !any {
+        builder.push("false");
     }
     builder.push(")");
 }
 
-/// The readable-Dag scope of the `dag` rows, `d` being the alias. `None` is the global read.
-fn push_readable_dags(
-    builder: &mut QueryBuilder<Postgres>,
-    readable_dags: Option<&HashSet<String>>,
-) {
-    if let Some(ids) = readable_dags {
-        builder
-            .push(" and d.dag_id = any(")
-            .push_bind(ids.iter().cloned().collect::<Vec<_>>())
-            .push(")");
-    }
-}
-
-async fn live_dag_count(
-    pool: &PgPool,
-    bundle_name: &str,
-    readable_dags: Option<&HashSet<String>>,
-) -> Result<i64, ApiError> {
-    match readable_dags {
-        None => sqlx::query_scalar(
-            "select count(*) from dag d where d.bundle_name = $1 and d.is_stale = false",
-        )
+async fn live_dag_count(pool: &PgPool, bundle_name: &str) -> Result<i64, ApiError> {
+    sqlx::query_scalar("select count(*) from dag d where d.bundle_name = $1 and d.is_stale = false")
         .bind(bundle_name)
         .fetch_one(pool)
         .await
-        .map_err(ApiError::from),
-        Some(ids) => sqlx::query_scalar(
-            "select count(*) from dag d where d.bundle_name = $1 and d.is_stale = false \
-             and d.dag_id = any($2)",
-        )
-        .bind(bundle_name)
-        .bind(ids.iter().cloned().collect::<Vec<_>>())
-        .fetch_one(pool)
-        .await
-        .map_err(ApiError::from),
-    }
+        .map_err(ApiError::from)
 }
 
-/// The two-part `_import_error_counts` (`dag_bundles.py:53-150`); `None` without the read.
+/// `_count_import_errors` (`dag_bundles.py:58-67`): every import error counted against the bundle,
+/// not narrowed to the caller's readable Dags or import-error permission.
 async fn import_error_counts(
     pool: &PgPool,
     bundle_names: &[String],
-    readable_dags: Option<&HashSet<String>>,
-    can_read_import_errors: bool,
-    all_import_errors: bool,
-) -> Result<Option<HashMap<String, i64>>, ApiError> {
-    if !can_read_import_errors {
-        return Ok(None);
-    }
+) -> Result<HashMap<String, i64>, ApiError> {
     if bundle_names.is_empty() {
-        return Ok(Some(HashMap::new()));
+        return Ok(HashMap::new());
     }
-    let names = bundle_names.to_vec();
-
-    // Errors in files where the caller can read a Dag: the file set is distinct, so a file with
-    // several Dags still counts its single error once.
-    let mut readable_files = QueryBuilder::<Postgres>::new(
-        "select e.bundle_name, count(*) from import_error e join (select distinct d.relative_fileloc, \
-         d.bundle_name from dag d where d.bundle_name = any(",
-    );
-    readable_files.push_bind(names.clone());
-    readable_files.push(")");
-    if let Some(ids) = readable_dags {
-        readable_files
-            .push(" and d.dag_id = any(")
-            .push_bind(ids.iter().cloned().collect::<Vec<_>>())
-            .push(")");
-    }
-    readable_files.push(
-        ") rf on rf.relative_fileloc = e.filename and rf.bundle_name = e.bundle_name \
-         where e.bundle_name = any(",
-    );
-    readable_files.push_bind(names.clone());
-    readable_files.push(") group by e.bundle_name");
-    let mut counts: HashMap<String, i64> = readable_files
-        .build()
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::from)?
+    let rows = sqlx::query(
+        "select bundle_name, count(*) as count from import_error \
+         where bundle_name = any($1) group by bundle_name",
+    )
+    .bind(bundle_names.to_vec())
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::from)?;
+    Ok(rows
         .iter()
-        .map(|row| {
-            (
-                row.get::<String, _>("bundle_name"),
-                row.get::<i64, _>("count"),
-            )
+        .filter_map(|row| {
+            row.get::<Option<String>, _>("bundle_name")
+                .map(|name| (name, row.get::<i64, _>("count")))
         })
-        .collect();
-
-    if all_import_errors {
-        let unregistered = sqlx::query(
-            "select e.bundle_name, count(*) as count from import_error e \
-             where e.bundle_name = any($1) \
-             and not exists (select 1 from dag d \
-                 where d.relative_fileloc = e.filename and d.bundle_name = e.bundle_name) \
-             group by e.bundle_name",
-        )
-        .bind(names)
-        .fetch_all(pool)
-        .await
-        .map_err(ApiError::from)?;
-        for row in &unregistered {
-            let name: Option<String> = row.get("bundle_name");
-            let Some(name) = name else { continue };
-            *counts.entry(name).or_default() += row.get::<i64, _>("count");
-        }
-    }
-    Ok(Some(counts))
+        .collect())
 }
 
 fn bundle_response(
     row: &PgRow,
-    counts: &Option<HashMap<String, i64>>,
+    counts: &HashMap<String, i64>,
     team_names: &HashMap<String, String>,
 ) -> DagBundleResponse {
     let name: String = row.get("name");
@@ -561,9 +495,7 @@ fn bundle_response(
         // no native stack configures one, so both answer null. Upgrade when the parity stack adds
         // a bundle with a view URL.
         bundle_url: None,
-        import_error_count: counts
-            .as_ref()
-            .map(|counts| counts.get(&name).copied().unwrap_or(0)),
+        import_error_count: counts.get(&name).copied().unwrap_or(0),
         team_name: team_names.get(&name).cloned(),
         last_refreshed: timestamp(row.get("last_refreshed")),
         active: row.get("active"),
@@ -676,5 +608,41 @@ mod tests {
             order_terms(&["name".to_string(), "version".to_string()]),
             [("b.name", false), ("b.version", false)]
         );
+    }
+
+    #[test]
+    fn the_team_filter_covers_teams_and_teamless_or_is_unfiltered() {
+        let unfiltered = {
+            let mut builder = QueryBuilder::<Postgres>::new("where ");
+            push_visible(&mut builder, None);
+            builder.sql().as_str().to_string()
+        };
+        assert_eq!(unfiltered, "where true");
+
+        let only_team = HashSet::from([Some("team_a".to_string())]);
+        let filtered = {
+            let mut builder = QueryBuilder::<Postgres>::new("where ");
+            push_visible(&mut builder, Some(&only_team));
+            builder.sql().as_str().to_string()
+        };
+        assert!(filtered.contains("exists (select 1 from dag_bundle_team bt"));
+        assert!(!filtered.contains("not exists"));
+
+        let teams = HashSet::from([Some("team_a".to_string()), None]);
+        let with_teamless = {
+            let mut builder = QueryBuilder::<Postgres>::new("where ");
+            push_visible(&mut builder, Some(&teams));
+            builder.sql().as_str().to_string()
+        };
+        assert!(with_teamless.contains("exists (select 1 from dag_bundle_team bt"));
+        assert!(with_teamless.contains("not exists (select 1 from dag_bundle_team bt"));
+
+        let empty = HashSet::new();
+        let none = {
+            let mut builder = QueryBuilder::<Postgres>::new("where ");
+            push_visible(&mut builder, Some(&empty));
+            builder.sql().as_str().to_string()
+        };
+        assert_eq!(none, "where (false)");
     }
 }
