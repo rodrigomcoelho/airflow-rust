@@ -432,10 +432,21 @@ pub async fn grid_summaries(
     dag_id: &str,
     run_ids: &[String],
 ) -> Result<Vec<GridTISummaries>, ApiError> {
+    grid_summaries_filtered(dag_id, run_ids, &super::grid::TiSummaryFilters::default()).await
+}
+
+/// The buffered `ti_summaries` read with the Gantt task-instance date bounds.
+pub async fn grid_summaries_filtered(
+    dag_id: &str,
+    run_ids: &[String],
+    filters: &super::grid::TiSummaryFilters,
+) -> Result<Vec<GridTISummaries>, ApiError> {
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
     let mut summaries = Vec::with_capacity(run_ids.len());
     for run_id in run_ids {
-        if let Some(summary) = super::grid::grid_ti_summaries_for_run(pool, dag_id, run_id).await? {
+        if let Some(summary) =
+            super::grid::grid_ti_summaries_for_run_filtered(pool, dag_id, run_id, filters).await?
+        {
             summaries.push(summary);
         }
     }

@@ -901,7 +901,7 @@ fn TaskInstancePage(
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 async move {
-                    crate::data::detail::grid_summaries(dag_id, run_id)
+                    crate::data::detail::grid_summaries(dag_id, run_id, None)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }

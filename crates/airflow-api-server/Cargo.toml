@@ -24,6 +24,7 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 chrono = { workspace = true }
 form_urlencoded = { workspace = true }
+uuid = { workspace = true }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 airflow-version = { workspace = true }

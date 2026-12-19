@@ -50,6 +50,7 @@ pub fn SearchBar(
         }
     };
 
+    let aria_label = placeholder.clone();
     let placeholder = match (hotkey_disabled, hotkey.as_deref()) {
         (false, Some(hotkey)) if !hotkey.is_empty() => format!("{placeholder} ({hotkey})"),
         _ => placeholder,
@@ -64,6 +65,7 @@ pub fn SearchBar(
             input {
                 r#type: "text",
                 "data-testid": "search-dags",
+                "aria-label": aria_label,
                 placeholder,
                 value: current.clone(),
                 oninput: move |event| emit(event.value()),
@@ -111,6 +113,7 @@ mod tests {
             SearchBar { placeholder: "Search Dags".to_string(), hotkey: Some("Ctrl+K".to_string()) }
         });
         assert!(html.contains(r#"data-testid="search-dags""#));
+        assert!(html.contains(r#"aria-label="Search Dags""#));
         assert!(html.contains(r#"placeholder="Search Dags (Ctrl+K)""#));
         assert!(html.contains("airflow-search-bar-leading"));
         assert!(!html.contains(r#"data-testid="clear-search""#));
@@ -126,6 +129,7 @@ mod tests {
             }
         });
         assert!(html.contains(r#"placeholder="Search Dags""#));
+        assert!(html.contains(r#"aria-label="Search Dags""#));
     }
 
     #[test]

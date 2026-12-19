@@ -28,9 +28,10 @@ const STATES: [&str; 16] = [
 ];
 
 /// The run types of the legend (`RunTypeLegend.tsx:28-34`).
-pub const LEGEND_RUN_TYPES: [&str; 5] = [
+pub const LEGEND_RUN_TYPES: [&str; 6] = [
     "scheduled",
     "manual",
+    "operator_triggered",
     "backfill",
     "asset_triggered",
     "asset_materialization",
@@ -177,7 +178,27 @@ mod tests {
         assert_eq!(strings.state(None), "No Status");
         assert_eq!(strings.state(Some("none")), "No Status");
         assert_eq!(strings.run_type("manual"), "Manual");
-        assert_eq!(strings.legend().len(), 5);
+        assert_eq!(strings.run_type("operator_triggered"), "Operator Triggered");
+        assert_eq!(strings.legend().len(), 6);
+        let legend_ids: Vec<String> = strings
+            .legend()
+            .into_iter()
+            .map(|(run_type, _)| run_type)
+            .collect();
+        assert_eq!(
+            legend_ids,
+            LEGEND_RUN_TYPES
+                .iter()
+                .map(|run_type| (*run_type).to_string())
+                .collect::<Vec<_>>()
+        );
+        for run_type in airflow_ui_kit::RunType::ALL {
+            assert!(
+                LEGEND_RUN_TYPES.contains(&run_type.as_str()),
+                "legend is missing {}",
+                run_type.as_str()
+            );
+        }
     }
 
     #[test]

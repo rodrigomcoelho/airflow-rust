@@ -657,6 +657,187 @@ pub async fn grid_structure(
     Ok(nodes)
 }
 
+/// One nullable-datetime range filter (`NullableDatetimeRangeFilter` in `parameters/range.py`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DateTimeRangeFilter {
+    pub gte: Option<DateTime<Utc>>,
+    pub gt: Option<DateTime<Utc>>,
+    pub lte: Option<DateTime<Utc>>,
+    pub lt: Option<DateTime<Utc>>,
+}
+
+impl DateTimeRangeFilter {
+    /// Whether any bound is set.
+    pub fn is_active(&self) -> bool {
+        self.gte.is_some() || self.gt.is_some() || self.lte.is_some() || self.lt.is_some()
+    }
+}
+
+/// The task-instance date filters accepted by `/ui/grid/ti_summaries/{dag_id}`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TiSummaryFilters {
+    pub start_date: DateTimeRangeFilter,
+    pub end_date: DateTimeRangeFilter,
+}
+
+impl TiSummaryFilters {
+    /// Whether any bound is set.
+    pub fn is_active(&self) -> bool {
+        self.start_date.is_active() || self.end_date.is_active()
+    }
+
+    /// Parses the eight datetime query params; unrelated keys are ignored and later duplicates win.
+    pub fn parse_pairs<I>(pairs: I) -> Result<Self, ApiError>
+    where
+        I: IntoIterator<Item = (String, String)>,
+    {
+        let mut filters = Self::default();
+        for (key, value) in pairs {
+            let parsed = match key.as_str() {
+                "start_date_gte" | "start_date_gt" | "start_date_lte" | "start_date_lt"
+                | "end_date_gte" | "end_date_gt" | "end_date_lte" | "end_date_lt" => {
+                    parse_datetime(&key, &value)?
+                }
+                _ => continue,
+            };
+            let target = match key.as_str() {
+                "start_date_gte" => &mut filters.start_date.gte,
+                "start_date_gt" => &mut filters.start_date.gt,
+                "start_date_lte" => &mut filters.start_date.lte,
+                "start_date_lt" => &mut filters.start_date.lt,
+                "end_date_gte" => &mut filters.end_date.gte,
+                "end_date_gt" => &mut filters.end_date.gt,
+                "end_date_lte" => &mut filters.end_date.lte,
+                _ => &mut filters.end_date.lt,
+            };
+            *target = Some(parsed);
+        }
+        Ok(filters)
+    }
+}
+
+fn push_nullable_datetime_filter(
+    clauses: &mut Vec<String>,
+    binds: &mut Vec<Bind>,
+    column: &str,
+    range: &DateTimeRangeFilter,
+) {
+    if let Some(value) = range.gte {
+        binds.push(Bind::Timestamp(value));
+        let position = binds.len();
+        clauses.push(format!("({column} >= ${position} or {column} is null)"));
+    }
+    if let Some(value) = range.gt {
+        binds.push(Bind::Timestamp(value));
+        let position = binds.len();
+        clauses.push(format!("({column} > ${position} or {column} is null)"));
+    }
+    if let Some(value) = range.lte {
+        binds.push(Bind::Timestamp(value));
+        let lower = binds.len();
+        binds.push(Bind::Timestamp(value));
+        let now = binds.len();
+        clauses.push(format!(
+            "({column} <= ${lower} or ({column} is null and now() <= ${now}))"
+        ));
+    }
+    if let Some(value) = range.lt {
+        binds.push(Bind::Timestamp(value));
+        let lower = binds.len();
+        binds.push(Bind::Timestamp(value));
+        let now = binds.len();
+        clauses.push(format!(
+            "({column} < ${lower} or ({column} is null and now() < ${now}))"
+        ));
+    }
+}
+
+/// The filtered/unfiltered `ti_summaries` select and its flat binds.
+fn ti_summaries_sql(dag_id: &str, run_id: &str, filters: &TiSummaryFilters) -> (String, Vec<Bind>) {
+    let has_date_filter = filters.is_active();
+    let mut binds = vec![
+        Bind::Text(dag_id.to_string()),
+        Bind::Text(run_id.to_string()),
+    ];
+    let mut clauses = vec![
+        "ti.dag_id = $1".to_string(),
+        "ti.run_id = $2".to_string(),
+        if has_date_filter {
+            "(ti.state <> 'up_for_retry' or ti.state is null)".to_string()
+        } else {
+            "ti.working_set".to_string()
+        },
+    ];
+    if has_date_filter {
+        push_nullable_datetime_filter(
+            &mut clauses,
+            &mut binds,
+            "ti.start_date",
+            &filters.start_date,
+        );
+        push_nullable_datetime_filter(&mut clauses, &mut binds, "ti.end_date", &filters.end_date);
+    }
+    let where_sql = clauses.join(" and ");
+    let columns = "ti.task_id, ti.region_id::text as region_id, ti.region_index, ti.state, \
+        ti.dag_version_id::text as dag_version_id, ti.retry_at, v.version_number, \
+        exists (select 1 from task_instance_note n where n.ti_id = ti.id and n.content is not null) as has_note";
+    let from_sql = "from task_instance ti \
+        left join dag_version v on v.id = ti.dag_version_id";
+    let sql = if has_date_filter {
+        format!(
+            "select attempts.task_id, attempts.region_id, attempts.region_index, attempts.state, \
+             attempts.dag_version_id, attempts.retry_at, attempts.version_number, attempts.has_note, \
+             attempts.start_date, attempts.end_date \
+             from (select {columns}, \
+             min(ti.start_date) over (partition by ti.task_id, ti.region_id, ti.region_index) as start_date, \
+             max(ti.end_date) over (partition by ti.task_id, ti.region_id, ti.region_index) as end_date, \
+             row_number() over (partition by ti.task_id, ti.region_id, ti.region_index order by ti.try_number desc) as attempt_rank \
+             {from_sql} where {where_sql}) attempts \
+             where attempts.attempt_rank = 1 order by attempts.task_id"
+        )
+    } else {
+        format!(
+            "select {columns}, ti.start_date, ti.end_date {from_sql} where {where_sql} order by ti.task_id"
+        )
+    };
+    (sql, binds)
+}
+
+/// The newest serialized Dag version among the run's working-set task instances.
+async fn latest_working_version_id(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+) -> Result<Option<String>, ApiError> {
+    sqlx::query_scalar(
+        r#"
+        select ti.dag_version_id::text
+        from task_instance ti
+        join dag_version v on v.id = ti.dag_version_id
+        where ti.dag_id = $1 and ti.run_id = $2 and ti.working_set is true
+        order by v.version_number desc
+        limit 1
+        "#,
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(internal)
+}
+
+/// Whether the run itself exists (`is_filtered_existing_run`, `common/db/dag_runs.py`).
+async fn run_exists(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<bool, ApiError> {
+    let found: Option<i32> =
+        sqlx::query_scalar("select 1 from dag_run where dag_id = $1 and run_id = $2 limit 1")
+            .bind(dag_id)
+            .bind(run_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(internal)?;
+    Ok(found.is_some())
+}
+
 /// `GET /ui/grid/ti_summaries/{dag_id}` for one run: one `GridTISummaries` or `None` when the
 /// run has no task instances. A raw route loops the requested `run_ids` and writes
 /// [`GridTISummaries::to_ndjson_line`] per result, so the client renders columns progressively.
@@ -665,25 +846,30 @@ pub async fn grid_ti_summaries_for_run(
     dag_id: &str,
     run_id: &str,
 ) -> Result<Option<GridTISummaries>, ApiError> {
-    let rows = sqlx::query(
-        r#"
-        select ti.task_id, ti.region_id::text as region_id, ti.region_index, ti.state,
-               ti.dag_version_id::text as dag_version_id, ti.start_date, ti.end_date, ti.retry_at,
-               v.version_number,
-               (n.content is not null) as has_note
-        from task_instance ti
-        left join dag_version v on v.id = ti.dag_version_id
-        left join task_instance_note n on n.ti_id = ti.id
-        where ti.dag_id = $1 and ti.run_id = $2 and ti.working_set
-        order by ti.task_id
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .fetch_all(pool)
-    .await
-    .map_err(internal)?;
+    grid_ti_summaries_for_run_filtered(pool, dag_id, run_id, &TiSummaryFilters::default()).await
+}
+
+/// The date-filtered `ti_summaries` read: applies `NullableDatetimeRangeFilter` semantics across
+/// every attempt, including archived ones, and aggregates each coordinate to one span.
+pub async fn grid_ti_summaries_for_run_filtered(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+    filters: &TiSummaryFilters,
+) -> Result<Option<GridTISummaries>, ApiError> {
+    let (sql, binds) = ti_summaries_sql(dag_id, run_id, filters);
+    let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
+        .fetch_all(pool)
+        .await
+        .map_err(internal)?;
     if rows.is_empty() {
+        if filters.is_active() && run_exists(pool, dag_id, run_id).await? {
+            return Ok(Some(GridTISummaries {
+                run_id: run_id.to_string(),
+                dag_id: dag_id.to_string(),
+                task_instances: Vec::new(),
+            }));
+        }
         return Ok(None);
     }
 
@@ -705,7 +891,11 @@ pub async fn grid_ti_summaries_for_run(
         );
     }
 
-    let dag_version_id = match dag_version_id {
+    let structure_version_id = latest_working_version_id(pool, dag_id, run_id).await?;
+    let dag_version_id = match structure_version_id
+        .filter(|id| !id.is_empty())
+        .or(dag_version_id)
+    {
         Some(id) => id,
         None => oldest_version_id(pool, dag_id).await?.unwrap_or_default(),
     };
@@ -766,9 +956,21 @@ pub async fn grid_ti_summaries(
     dag_id: &str,
     run_ids: &[String],
 ) -> Result<Vec<GridTISummaries>, ApiError> {
+    grid_ti_summaries_filtered(pool, dag_id, run_ids, &TiSummaryFilters::default()).await
+}
+
+/// Date-filtered NDJSON summaries for all requested runs.
+pub async fn grid_ti_summaries_filtered(
+    pool: &PgPool,
+    dag_id: &str,
+    run_ids: &[String],
+    filters: &TiSummaryFilters,
+) -> Result<Vec<GridTISummaries>, ApiError> {
     let mut summaries = Vec::new();
     for run_id in run_ids {
-        if let Some(summary) = grid_ti_summaries_for_run(pool, dag_id, run_id).await? {
+        if let Some(summary) =
+            grid_ti_summaries_for_run_filtered(pool, dag_id, run_id, filters).await?
+        {
             summaries.push(summary);
         }
     }
@@ -1893,6 +2095,97 @@ mod tests {
         assert_eq!(
             group.min_start_date.as_deref(),
             Some("2026-01-15T11:56:30Z")
+        );
+    }
+
+    #[test]
+    fn summary_filters_parse_all_bounds_and_reject_invalid_datetimes() {
+        let filters = TiSummaryFilters::parse_pairs(
+            [
+                ("run_ids", "run_1"),
+                ("start_date_gte", "2024-12-01T00:00:00Z"),
+                ("start_date_gt", "2024-12-01T00:00:01Z"),
+                ("start_date_lte", "2024-12-31T00:00:00Z"),
+                ("start_date_lt", "2024-12-31T00:00:01Z"),
+                ("end_date_gte", "2024-12-02T00:00:00Z"),
+                ("end_date_gt", "2024-12-02T00:00:01Z"),
+                ("end_date_lte", "2025-01-01T00:00:00Z"),
+                ("end_date_lt", "2025-01-01T00:00:01Z"),
+                ("end_date_lte", "2024-12-30T00:00:00Z"),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value.to_string())),
+        )
+        .unwrap();
+        assert!(filters.is_active());
+        assert_eq!(filters.start_date.gte, instant("2024-12-01T00:00:00Z"));
+        assert_eq!(filters.start_date.gt, instant("2024-12-01T00:00:01Z"));
+        assert_eq!(filters.start_date.lte, instant("2024-12-31T00:00:00Z"));
+        assert_eq!(filters.start_date.lt, instant("2024-12-31T00:00:01Z"));
+        assert_eq!(filters.end_date.gte, instant("2024-12-02T00:00:00Z"));
+        assert_eq!(filters.end_date.gt, instant("2024-12-02T00:00:01Z"));
+        // Later duplicates win.
+        assert_eq!(filters.end_date.lte, instant("2024-12-30T00:00:00Z"));
+        assert_eq!(filters.end_date.lt, instant("2025-01-01T00:00:01Z"));
+
+        let error = TiSummaryFilters::parse_pairs([(
+            "start_date_gte".to_string(),
+            "not-a-date".to_string(),
+        )])
+        .unwrap_err();
+        assert_eq!(error.status(), 422);
+        assert!(error.body().contains("start_date_gte"));
+    }
+
+    #[test]
+    fn summary_sql_keeps_the_unfiltered_working_set_read() {
+        let (sql, binds) = ti_summaries_sql("dag", "run", &TiSummaryFilters::default());
+        assert!(sql.contains("ti.working_set"));
+        assert!(!sql.contains("up_for_retry"));
+        assert!(!sql.contains("attempt_rank"));
+        assert!(sql.contains("order by ti.task_id"));
+        assert!(
+            sql.contains("exists (select 1 from task_instance_note n where n.ti_id = ti.id and n.content is not null) as has_note")
+        );
+        assert_eq!(
+            binds,
+            vec![Bind::Text("dag".to_string()), Bind::Text("run".to_string())]
+        );
+    }
+
+    #[test]
+    fn summary_sql_filters_all_attempts_with_nullable_bounds_and_latest_try_window() {
+        let filters = TiSummaryFilters {
+            start_date: DateTimeRangeFilter {
+                gte: instant("2024-12-01T00:00:00Z"),
+                ..DateTimeRangeFilter::default()
+            },
+            end_date: DateTimeRangeFilter {
+                lte: instant("2024-12-02T00:00:00Z"),
+                ..DateTimeRangeFilter::default()
+            },
+        };
+        let (sql, binds) = ti_summaries_sql("dag", "run", &filters);
+        assert!(!sql.contains("ti.working_set"));
+        assert!(sql.contains("(ti.state <> 'up_for_retry' or ti.state is null)"));
+        assert!(sql.contains("(ti.start_date >= $3 or ti.start_date is null)"));
+        assert!(sql.contains("(ti.end_date <= $4 or (ti.end_date is null and now() <= $5))"));
+        assert!(sql.contains("min(ti.start_date) over (partition by ti.task_id, ti.region_id, ti.region_index) as start_date"));
+        assert!(sql.contains("max(ti.end_date) over (partition by ti.task_id, ti.region_id, ti.region_index) as end_date"));
+        assert!(sql.contains("row_number() over (partition by ti.task_id, ti.region_id, ti.region_index order by ti.try_number desc) as attempt_rank"));
+        assert!(sql.contains("where attempts.attempt_rank = 1 order by attempts.task_id"));
+        assert_eq!(binds.len(), 5);
+        assert_eq!(
+            binds[2],
+            Bind::Timestamp(instant("2024-12-01T00:00:00Z").unwrap())
+        );
+        assert_eq!(
+            binds[3],
+            Bind::Timestamp(instant("2024-12-02T00:00:00Z").unwrap())
+        );
+        assert_eq!(
+            binds[4],
+            Bind::Timestamp(instant("2024-12-02T00:00:00Z").unwrap())
         );
     }
 }

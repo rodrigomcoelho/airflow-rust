@@ -172,8 +172,8 @@ impl Permissions {
         if team_restricted(&user).await? {
             permissions.team_role = Role::parse(&user.role);
             permissions.restrict_to_dags(&team_dags(&user.teams).await?);
-            // shortcut: the team-aware reads filter by team; team-scoped writes are still refused
-            // until the writes unit covers them.
+            // shortcut: Connections/Pools/Variables writes are still refused until their slice
+            // covers them.
             permissions.allowed = without_team_owned_writes(permissions.allowed);
         }
         Ok(permissions)
@@ -373,6 +373,31 @@ pub async fn missing_dag_allowed(
     Ok(!exists)
 }
 
+/// `missing_dag_allowed` with the no-concrete-Dag wildcard (`~`, passed as `None`): the reference
+/// team lookup has no team to compare for a wildcard, so only the role minimum decides.
+pub fn no_dag_allowed(permissions: &Permissions, method: &str) -> bool {
+    permissions.missing_dag_role_allowed(method)
+}
+
+/// [`authorize_dag`] plus the reference's missing/wildcard Dag role check for team-restricted
+/// Simple users.
+pub async fn authorize_dag_or_missing(
+    permissions: &Permissions,
+    method: &str,
+    dag_id: Option<&str>,
+    entity: Entity,
+) -> bool {
+    if authorize_dag(permissions, method, dag_id, entity) {
+        return true;
+    }
+    match dag_id {
+        None => no_dag_allowed(permissions, method),
+        Some(dag_id) => missing_dag_allowed(permissions, method, Some(dag_id))
+            .await
+            .unwrap_or(false),
+    }
+}
+
 /// The Dags a member of `teams` may see: those of its teams and those without a team
 /// (`DagModel.get_team_name`, `models/dag.py:900`; a bundle has at most one team).
 async fn team_dags(teams: &[String]) -> Result<HashSet<String>, String> {
@@ -554,6 +579,20 @@ mod tests {
         assert!(user.missing_dag_role_allowed("PATCH"));
         let plain = Permissions::for_role("admin");
         assert!(!plain.missing_dag_role_allowed("GET"));
+    }
+
+    #[test]
+    fn a_wildcard_dag_passes_only_the_team_restricted_role_check() {
+        let mut user = perms(&[("can_edit", "DAG:ours")]);
+        user.team_role = Some(Role::User);
+        assert!(authorize_dag(&user, "PATCH", Some("ours"), Entity::None));
+        assert!(no_dag_allowed(&user, "PATCH"));
+        let mut viewer = perms(&[("can_read", "DAG:ours")]);
+        viewer.team_role = Some(Role::Viewer);
+        assert!(no_dag_allowed(&viewer, "GET"));
+        assert!(!no_dag_allowed(&viewer, "PATCH"));
+        let fab = perms(&[("can_edit", "DAGs")]);
+        assert!(!no_dag_allowed(&fab, "PATCH"));
     }
 
     #[test]

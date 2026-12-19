@@ -169,17 +169,13 @@ pub async fn authorize(
             dag,
         } => {
             let method = auth_method.unwrap_or(method);
-            let allowed =
-                dag_entities_allowed(&permissions, method, dag_id.as_deref(), entity, extra);
-            if allowed || !dag {
-                allowed
-            } else {
-                // A team-restricted Simple caller passes the role check for a Dag that does not
-                // exist (its team is unknown) and the route answers 404. Both HITL entities are
-                // Viewer-minimum in SIMPLE_ROLES, so the entity checks cannot be what failed.
-                airflow_fab::authorize::missing_dag_allowed(&permissions, method, dag_id.as_deref())
+            if dag {
+                // A team-restricted Simple caller passes the role check for a wildcard or missing
+                // Dag (its team is unknown) and the route answers its own 404.
+                dag_entities_or_missing(&permissions, method, dag_id.as_deref(), entity, extra)
                     .await
-                    .unwrap_or(false)
+            } else {
+                dag_entities_allowed(&permissions, method, dag_id.as_deref(), entity, extra)
             }
         }
         _ => true,
@@ -198,6 +194,29 @@ fn dag_entities_allowed(
     std::iter::once(entity)
         .chain(extra.iter().copied())
         .all(|entity| airflow_fab::authorize::authorize_dag(permissions, method, dag_id, entity))
+}
+
+/// [`dag_entities_allowed`] plus the missing/wildcard Dag role check once after all entities fail.
+async fn dag_entities_or_missing(
+    permissions: &airflow_fab::authorize::Permissions,
+    method: &str,
+    dag_id: Option<&str>,
+    entity: airflow_fab::authorize::Entity,
+    extra: &[airflow_fab::authorize::Entity],
+) -> bool {
+    if dag_entities_allowed(permissions, method, dag_id, entity, extra) {
+        return true;
+    }
+    // Only a team-restricted Simple caller can pass this role check; its roles grant both HITL
+    // entities at the same minimum, so the entity checks cannot be what failed.
+    match dag_id {
+        None => airflow_fab::authorize::no_dag_allowed(permissions, method),
+        Some(dag_id) => {
+            airflow_fab::authorize::missing_dag_allowed(permissions, method, Some(dag_id))
+                .await
+                .unwrap_or(false)
+        }
+    }
 }
 
 fn forbidden() -> Response {

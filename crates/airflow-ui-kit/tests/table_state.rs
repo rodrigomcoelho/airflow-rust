@@ -6,8 +6,8 @@ use airflow_ui_api::{
     LocalStorage, MemoryStorage, QueryKey, QueryParams, Sort, TableDefaults, TableState,
 };
 use airflow_ui_kit::{
-    PageItem, TableUrlState, all_rows_selected, column_visibility_key, format_number,
-    has_cursor_pagination, has_offset_pagination, is_capped, is_column_visible,
+    PageItem, RetainedSelection, TableUrlState, all_rows_selected, column_visibility_key,
+    format_number, has_cursor_pagination, has_offset_pagination, is_capped, is_column_visible,
     load_column_visibility, load_table_sorting, merge_column_visibility, next_sorting, page_items,
     select_all_rows, selection_keys, sort_desc, sort_index, store_column_visibility,
     store_table_sorting, toggle_selected, total_pages,
@@ -84,6 +84,105 @@ fn selection_only_changes_keys_that_are_passed_in() {
 
     toggle_selected(&mut selected, "a", false);
     assert!(selected.is_empty());
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SelectionItem {
+    id: &'static str,
+    state: &'static str,
+}
+
+fn selection_key(item: &SelectionItem) -> String {
+    item.id.to_string()
+}
+
+#[test]
+fn retained_selection_keeps_rows_from_previous_pages() {
+    let first = SelectionItem {
+        id: "first",
+        state: "queued",
+    };
+    let second = SelectionItem {
+        id: "second",
+        state: "success",
+    };
+    let first_page = std::slice::from_ref(&first);
+    let second_page = std::slice::from_ref(&second);
+    let mut selection = RetainedSelection::<SelectionItem>::new();
+    selection.sync(&[first.id.to_string()], first_page, selection_key);
+    selection.sync(
+        &[first.id.to_string(), second.id.to_string()],
+        second_page,
+        selection_key,
+    );
+    assert_eq!(
+        selection.selected_items(second_page, selection_key),
+        vec![first.clone(), second.clone()]
+    );
+
+    selection.sync(&[first.id.to_string()], second_page, selection_key);
+    assert_eq!(
+        selection.selected_items(second_page, selection_key),
+        vec![first.clone()]
+    );
+}
+
+#[test]
+fn retained_selection_removes_items_with_deselect_and_clear() {
+    let first = SelectionItem {
+        id: "first",
+        state: "queued",
+    };
+    let second = SelectionItem {
+        id: "second",
+        state: "success",
+    };
+    let mut selection = RetainedSelection::new();
+    selection.sync(
+        &["first".to_string()],
+        std::slice::from_ref(&first),
+        selection_key,
+    );
+    selection.sync(
+        &["first".to_string(), "second".to_string()],
+        std::slice::from_ref(&second),
+        selection_key,
+    );
+    selection.deselect(&["first".to_string()]);
+    assert_eq!(selection.keys(), ["second"]);
+    selection.clear();
+    assert!(selection.is_empty());
+    assert_eq!(selection.len(), 0);
+}
+
+#[test]
+fn retained_selection_uses_fresh_data_for_current_rows() {
+    let first = SelectionItem {
+        id: "first",
+        state: "queued",
+    };
+    let updated = SelectionItem {
+        id: "first",
+        state: "success",
+    };
+    let mut selection = RetainedSelection::new();
+    selection.sync(&["first".to_string()], &[first], selection_key);
+    assert_eq!(
+        selection.selected_items(std::slice::from_ref(&updated), selection_key),
+        vec![updated]
+    );
+}
+
+#[test]
+fn retained_selection_ignores_keys_absent_from_current_data() {
+    let first = SelectionItem {
+        id: "first",
+        state: "queued",
+    };
+    let mut selection = RetainedSelection::new();
+    selection.sync(&["missing".to_string()], &[first], selection_key);
+    assert!(selection.is_empty());
+    assert!(selection.keys().is_empty());
 }
 
 #[test]

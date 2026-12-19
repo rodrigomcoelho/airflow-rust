@@ -6,6 +6,18 @@ use axum::extract::Request;
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
+/// Routes whose reference dependencies put `action_logging()` before `requires_access_dag`, so a
+/// 403 is audited before the rejection (`task_instances.py:1030-1041,1341-1348,1549-1554`).
+fn logs_before_auth(route: &str) -> bool {
+    matches!(
+        route,
+        "POST /api/v2/dags/{dag_id}/clearTaskInstances"
+            | "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}"
+            | "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}"
+            | "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}"
+    )
+}
+
 /// `GZipMiddleware(minimum_size=1024)` (`core_api/app.py:319`): eligible responses advertise it.
 const GZIP_MINIMUM_SIZE: usize = 1024;
 
@@ -350,13 +362,14 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return response;
     }
-    if let Some(response) = crate::auth::authorize(
-        route,
-        req.method().as_str(),
-        crate::auth::caller(&req),
-        &params,
-    )
-    .await
+    if !logs_before_auth(route)
+        && let Some(response) = crate::auth::authorize(
+            route,
+            req.method().as_str(),
+            crate::auth::caller(&req),
+            &params,
+        )
+        .await
     {
         return response;
     }
@@ -377,6 +390,21 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let favorite = route.ends_with("/favorite");
+        let query = req.uri().query().unwrap_or_default().to_string();
+        let body = crate::action_log::json_body(req).await;
+        crate::action_log::record_parts(
+            if favorite {
+                "favorite_dag"
+            } else {
+                "unfavorite_dag"
+            },
+            "POST",
+            &query,
+            &params,
+            &body,
+            Some(&user),
+        )
+        .await;
         return match airflow_dags::set_favorite(dag_id, &user, favorite).await {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(err) => json(
@@ -413,6 +441,18 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 r#"{"error":"API route not found"}"#.to_string(),
             );
         };
+        let query = req.uri().query().unwrap_or_default().to_string();
+        let user = crate::auth::user_id(&req);
+        let body = crate::action_log::json_body(req).await;
+        crate::action_log::record_parts(
+            "delete_dag_run",
+            "DELETE",
+            &query,
+            &params,
+            &body,
+            user.as_deref(),
+        )
+        .await;
         return match airflow_dags::delete_run(dag_id, run_id).await {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(airflow_dags::DeleteRunError::NotFound) => json(
@@ -713,28 +753,9 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 r#"{"error":"API route not found"}"#.to_string(),
             );
         };
-        let query = req.uri().query().unwrap_or_default();
-        let map_index = match params.get("map_index") {
-            Some(raw) => match raw.parse::<i32>() {
-                Ok(value) => Some(value),
-                Err(_) => return path_int_error("map_index", raw),
-            },
-            None => match query_int(query, "map_index") {
-                Ok(value) => value,
-                Err(()) => return query_int_error(query, "map_index"),
-            },
-        };
-        let region_index = match query_int(query, "region_index") {
-            Ok(value) => value,
-            Err(()) => return query_int_error(query, "region_index"),
-        };
-        let region_id = query_param(query, "region_id").map(str::to_string);
-        let update_mask = {
-            let mask: Vec<String> = urlencoded_values(query, "update_mask");
-            (!mask.is_empty()).then_some(mask)
-        };
         let raw_query = req.uri().query().unwrap_or_default().to_string();
-        let user = crate::auth::user_id(&req);
+        let caller = crate::auth::caller(&req);
+        let user = caller.as_ref().and_then(|caller| caller.sub.clone());
         let body = match axum::body::to_bytes(req.into_body(), BODY_LIMIT).await {
             Ok(body) => body,
             Err(_) => {
@@ -754,7 +775,30 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 user.as_deref(),
             )
             .await;
+            if let Some(response) = crate::auth::authorize(route, "PATCH", caller, &params).await {
+                return response;
+            }
         }
+        let query = raw_query.as_str();
+        let map_index = match params.get("map_index") {
+            Some(raw) => match raw.parse::<i32>() {
+                Ok(value) => Some(value),
+                Err(_) => return path_int_error("map_index", raw),
+            },
+            None => match query_int(query, "map_index") {
+                Ok(value) => value,
+                Err(()) => return query_int_error(query, "map_index"),
+            },
+        };
+        let region_index = match query_int(query, "region_index") {
+            Ok(value) => value,
+            Err(()) => return query_int_error(query, "region_index"),
+        };
+        let region_id = query_param(query, "region_id").map(str::to_string);
+        let update_mask = {
+            let mask: Vec<String> = urlencoded_values(query, "update_mask");
+            (!mask.is_empty()).then_some(mask)
+        };
         return match airflow_dags::patch_task_instance(
             dag_id,
             run_id,
@@ -789,18 +833,9 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 r#"{"error":"API route not found"}"#.to_string(),
             );
         };
-        let query = req.uri().query().unwrap_or_default();
-        let region_index = match query_int(query, "region_index") {
-            Ok(value) => value,
-            Err(()) => return query_int_error(query, "region_index"),
-        };
-        let region_id = query_param(query, "region_id").map(str::to_string);
-        let update_mask = {
-            let mask: Vec<String> = urlencoded_values(query, "update_mask");
-            (!mask.is_empty()).then_some(mask)
-        };
-        let raw_query = query.to_string();
-        let user = crate::auth::user_id(&req);
+        let raw_query = req.uri().query().unwrap_or_default().to_string();
+        let caller = crate::auth::caller(&req);
+        let user = caller.as_ref().and_then(|caller| caller.sub.clone());
         let body = match axum::body::to_bytes(req.into_body(), BODY_LIMIT).await {
             Ok(body) => body,
             Err(_) => {
@@ -820,7 +855,20 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 user.as_deref(),
             )
             .await;
+            if let Some(response) = crate::auth::authorize(route, "PATCH", caller, &params).await {
+                return response;
+            }
         }
+        let query = raw_query.as_str();
+        let region_index = match query_int(query, "region_index") {
+            Ok(value) => value,
+            Err(()) => return query_int_error(query, "region_index"),
+        };
+        let region_id = query_param(query, "region_id").map(str::to_string);
+        let update_mask = {
+            let mask: Vec<String> = urlencoded_values(query, "update_mask");
+            (!mask.is_empty()).then_some(mask)
+        };
         return match airflow_dags::patch_task_group(
             dag_id,
             run_id,
@@ -847,7 +895,8 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let raw_query = req.uri().query().unwrap_or_default().to_string();
-        let user = crate::auth::user_id(&req);
+        let caller = crate::auth::caller(&req);
+        let user = caller.as_ref().and_then(|caller| caller.sub.clone());
         let body = match axum::body::to_bytes(req.into_body(), BODY_LIMIT).await {
             Ok(body) => body,
             Err(_) => {
@@ -866,6 +915,9 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             user.as_deref(),
         )
         .await;
+        if let Some(response) = crate::auth::authorize(route, "POST", caller, &params).await {
+            return response;
+        }
         return match airflow_dags::clear_task_instances(dag_id, &body, user.as_deref()).await {
             Ok(collection) => json(StatusCode::OK, collection),
             Err(err) => api_error(err),
@@ -920,12 +972,14 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                     return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
                 }
             };
-            if !airflow_fab::authorize::authorize_dag(
+            if !airflow_fab::authorize::authorize_dag_or_missing(
                 &permissions,
                 "PUT",
                 Some(dag_id),
                 airflow_fab::authorize::Entity::None,
-            ) {
+            )
+            .await
+            {
                 return json(
                     StatusCode::FORBIDDEN,
                     serde_json::json!({
@@ -1427,12 +1481,14 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             }
         };
         for entity_dag_id in airflow_dags::bulk_clear_entities(dag_id, &body) {
-            if !airflow_fab::authorize::authorize_dag(
+            if !airflow_fab::authorize::authorize_dag_or_missing(
                 &permissions,
                 "PUT",
                 Some(&entity_dag_id),
                 airflow_fab::authorize::Entity::Run,
-            ) {
+            )
+            .await
+            {
                 return json(
                     StatusCode::FORBIDDEN,
                     r#"{"detail":"Forbidden"}"#.to_string(),
@@ -1688,12 +1744,14 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         if let Some(token) = logged.get_mut("file_token") {
             *token = "***".to_string();
         }
+        let query = req.uri().query().unwrap_or_default().to_string();
+        let body = crate::action_log::json_body(req).await;
         crate::action_log::record_parts(
             "reparse_dag_file",
             "PUT",
-            req.uri().query().unwrap_or_default(),
+            &query,
             &logged,
-            b"",
+            &body,
             caller.sub.as_deref(),
         )
         .await;

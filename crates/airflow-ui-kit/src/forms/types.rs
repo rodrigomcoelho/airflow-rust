@@ -410,6 +410,7 @@ pub fn field_kind(spec: &ParamSpec) -> FieldKind {
                 FieldKind::AdvancedArray
             }
         }
+        "object" if spec.schema.r#enum.is_some() => FieldKind::Select,
         "object" => FieldKind::Object,
         "number" | "integer" => FieldKind::Number,
         _ => FieldKind::String,
@@ -489,6 +490,24 @@ mod tests {
                 json!([])
             )),
             FieldKind::AdvancedArray
+        );
+        assert_eq!(
+            field_kind(&spec(
+                json!({"type": "object", "enum": [{"name": "dev"}]}),
+                json!({"name": "dev"})
+            )),
+            FieldKind::Select
+        );
+        assert_eq!(
+            field_kind(&spec(
+                json!({"enum": [{"name": "inferred"}]}),
+                json!({"name": "inferred"})
+            )),
+            FieldKind::Select
+        );
+        assert_eq!(
+            field_kind(&spec(json!({}), json!({"name": "inferred"}))),
+            FieldKind::Object
         );
         assert_eq!(
             field_kind(&spec(json!({"type": "object"}), json!({}))),

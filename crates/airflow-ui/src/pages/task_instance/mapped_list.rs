@@ -71,7 +71,7 @@ pub(crate) fn MappedTaskInstancesPage(
                 let dag_id = dag_id.clone();
                 let run_id = run_id.clone();
                 async move {
-                    detail::grid_summaries(dag_id, run_id)
+                    detail::grid_summaries(dag_id, run_id, None)
                         .await
                         .map_err(QueryError::from_server_fn)
                 }

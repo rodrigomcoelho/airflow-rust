@@ -162,6 +162,43 @@ fn text_width_estimate(text: &str) -> f64 {
     text.chars().count() as f64 * CHAR_WIDTH
 }
 
+/// `TaskName.tsx` `MiddleTruncatedLabel` in SVG: keep the last 12 characters visible and
+/// ellipsize only the start of a long label.
+///
+/// The fallback to the plain end ellipsis for short labels or a narrow budget matches the
+/// component's `label.length <= TAIL_LENGTH * 2` rule and avoids a tail wider than the card.
+pub fn truncate_middle(text: &str, max_width: f64) -> String {
+    const TAIL_LENGTH: usize = 12;
+    if text_width_estimate(text) <= max_width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= TAIL_LENGTH * 2 {
+        return truncate(text, max_width);
+    }
+    let budget = (max_width / CHAR_WIDTH).floor().max(1.0) as usize;
+    if budget <= TAIL_LENGTH + 1 {
+        return truncate(text, max_width);
+    }
+    let head_budget = budget - TAIL_LENGTH;
+    let mut truncated: String = chars[..chars.len() - TAIL_LENGTH]
+        .iter()
+        .take(head_budget - 1)
+        .collect();
+    truncated.push('\u{2026}');
+    truncated.extend(&chars[chars.len() - TAIL_LENGTH..]);
+    truncated
+}
+
+/// The task/group card label: middle-truncate the name and append the loop/setup markers at
+/// their fixed width, like `TaskName.tsx`'s non-shrinking suffix spans.
+pub fn card_label(node: &LayoutNode) -> String {
+    let full = display_label(node);
+    let suffix = full.strip_prefix(&node.label).unwrap_or_default();
+    let available = (label_width(node) - text_width_estimate(suffix)).max(0.0);
+    format!("{}{}", truncate_middle(&node.label, available), suffix)
+}
+
 /// The node label width available inside the card after the icon and padding.
 pub fn label_width(node: &LayoutNode) -> f64 {
     let reserve = if node.is_group { 92.0 } else { 44.0 };
@@ -223,6 +260,36 @@ mod tests {
     fn truncate_fits_the_budget() {
         assert_eq!(truncate("short", 100.0), "short");
         assert_eq!(truncate("a very long task name", 90.0), "a very lo…");
+    }
+
+    #[test]
+    fn middle_truncation_keeps_the_tail_of_long_names() {
+        let long = "mysql___d___dashboard___commerce___vbp___d___0";
+        assert_eq!(
+            truncate_middle(long, long.chars().count() as f64 * CHAR_WIDTH),
+            long
+        );
+        let truncated = truncate_middle(long, 19.0 * CHAR_WIDTH);
+        assert_eq!(truncated, "mysql_…_vbp___d___0");
+        // Short labels and narrow budgets keep the plain end ellipsis.
+        assert_eq!(truncate_middle("extract", 45.0), "extr…");
+        assert_eq!(truncate_middle(long, 13.0 * CHAR_WIDTH), "mysql___d___…");
+    }
+
+    #[test]
+    fn card_label_reserves_space_for_the_markers() {
+        let node = LayoutNode {
+            label: "mysql___d___dashboard___commerce___vbp___d___0".to_string(),
+            width: 280.0,
+            is_loop: true,
+            loop_max_iterations: Some(10),
+            setup_teardown_type: Some(SetupTeardownType::Setup),
+            ..LayoutNode::default()
+        };
+        let label = card_label(&node);
+        assert!(label.ends_with(" \u{21bb} 10 \u{2197}"), "{label}");
+        assert!(label.contains('\u{2026}'), "{label}");
+        assert!(label.contains("_vbp___d___"), "{label}");
     }
 
     #[test]

@@ -77,6 +77,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tower",
+ "uuid",
 ]
 
 [[package]]
@@ -192,6 +193,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "fancy-regex",
+ "flate2",
  "hmac",
  "jsonwebtoken",
  "md-5",

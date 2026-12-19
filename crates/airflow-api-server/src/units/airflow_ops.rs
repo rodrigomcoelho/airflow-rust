@@ -377,6 +377,7 @@ async fn backfill(
     } else {
         "GET"
     };
+    let query = req.uri().query().unwrap_or_default().to_string();
     let caller = crate::auth::caller(&req);
     let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
     // The write routes list `action_logging()` before the access dependency
@@ -389,8 +390,8 @@ async fn backfill(
         } else {
             "cancel_backfill"
         };
-        let query = req.uri().query().unwrap_or_default().to_string();
-        crate::action_log::record_parts(event, "PUT", &query, &params, b"", user_id.as_deref())
+        let body = crate::action_log::json_body(req).await;
+        crate::action_log::record_parts(event, "PUT", &query, &params, &body, user_id.as_deref())
             .await;
     }
     let Some(caller) = caller else {
@@ -415,26 +416,28 @@ async fn backfill(
         }
     };
     // `_authorize_backfill_in_path` (`security.py:565-584`).
-    if !airflow_fab::authorize::authorize_dag(
+    if !airflow_fab::authorize::authorize_dag_or_missing(
         &permissions,
         method,
         Some(&dag_id),
         airflow_fab::authorize::Entity::Run,
-    ) {
+    )
+    .await
+    {
         if method != "GET"
-            && airflow_fab::authorize::authorize_dag(
+            && airflow_fab::authorize::authorize_dag_or_missing(
                 &permissions,
                 "GET",
                 Some(&dag_id),
                 airflow_fab::authorize::Entity::Run,
             )
+            .await
         {
             return forbidden();
         }
         return backfill_not_found();
     }
     if route.ends_with("/dag_runs") {
-        let query = req.uri().query().unwrap_or_default().to_string();
         let params = match airflow_ops::parse_backfill_dag_run_params(&query) {
             Ok(params) => params,
             Err(err) => {
