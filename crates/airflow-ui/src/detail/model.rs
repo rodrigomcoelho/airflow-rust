@@ -45,6 +45,8 @@ pub struct NavTab {
     pub match_paths: Vec<String>,
     /// A plugin contribution's light-mode icon; plugin tabs fall back to the LuPlug icon.
     pub icon: Option<String>,
+    /// `show_icon_with_label` of a plugin tab: keep its icon beside the label at full width.
+    pub show_icon_with_label: bool,
 }
 
 impl NavTab {
@@ -54,7 +56,13 @@ impl NavTab {
             href: href.into(),
             match_paths: Vec::new(),
             icon: None,
+            show_icon_with_label: false,
         }
+    }
+
+    pub fn with_show_icon_with_label(mut self, show: bool) -> Self {
+        self.show_icon_with_label = show;
+        self
     }
 
     pub fn matching(mut self, paths: impl IntoIterator<Item = impl Into<String>>) -> Self {

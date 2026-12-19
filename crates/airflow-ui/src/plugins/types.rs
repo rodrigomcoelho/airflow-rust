@@ -91,6 +91,8 @@ pub struct ExternalView {
     #[serde(default)]
     pub applies_to: Option<AppliesTo>,
     #[serde(default)]
+    pub show_icon_with_label: Option<bool>,
+    #[serde(default)]
     pub href: String,
     #[serde(default)]
     pub destination: Option<ExternalViewDestination>,
@@ -170,6 +172,8 @@ pub struct ReactApp {
     pub nav_top_level: Option<bool>,
     #[serde(default)]
     pub applies_to: Option<AppliesTo>,
+    #[serde(default)]
+    pub show_icon_with_label: Option<bool>,
     #[serde(default)]
     pub bundle_url: String,
     #[serde(default)]

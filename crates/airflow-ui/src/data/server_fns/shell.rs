@@ -132,14 +132,23 @@ async fn load_shell() -> ShellData {
         return shell_base();
     }
     let simple = simple_user.is_some();
-    let username = match &simple_user {
-        Some(user) => Some(user.username.clone()),
-        None => airflow_fab::username(&user_id).await.ok().flatten(),
+    let profile = match &simple_user {
+        Some(user) => Some((user.username.clone(), user.username.clone())),
+        None => airflow_fab::profile(&user_id).await.ok().flatten(),
     };
-    let current_user = username.map(|username| CurrentUser {
-        id: user_id,
-        username,
-        teams: None,
+    let current_user = profile.map(|(username, display_name)| {
+        let display_name = if display_name.trim().is_empty() {
+            // `get_display_name() or get_name()`: FAB reports `" "` for a nameless user.
+            username.clone()
+        } else {
+            display_name
+        };
+        CurrentUser {
+            id: user_id,
+            username,
+            display_name,
+            teams: None,
+        }
     });
     ShellData {
         authorized_menu_items: MENU_ITEMS

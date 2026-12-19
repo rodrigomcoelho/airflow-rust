@@ -374,7 +374,8 @@ fn TokenResult(token: GeneratedToken) -> Element {
                     onclick: move |_| {
                         copy_to_clipboard(&token_value);
                     },
-                    "aria-label": copy_label,
+                    "aria-label": copy_label.clone(),
+                    title: copy_label,
                     {fi_clipboard(16)}
                 }
             }

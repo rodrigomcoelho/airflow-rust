@@ -33,14 +33,15 @@
  * resolution (the `globalThis[name]` slot, then `AirflowPlugin`) and failure behaviour (an empty
  * slot plus a console error).
  *
- * Sources (Airflow 3.4.0): `ui/src/main.tsx:48-55`, `ui/src/pages/ReactPlugin.tsx:36-107`,
+ * Sources (Airflow 3.4.1): `ui/src/main.tsx:48-55`, `ui/src/pages/ReactPlugin.tsx:36-107`,
  * `ui/src/components/PluginActions/PluginReactAction.tsx`,
- * `ui/src/components/PluginActions/PluginActionBoundary.tsx`,
+ * `ui/src/components/PluginBoundary.tsx`,
  * `ui/src/context/ChakraCustomProvider.tsx`.
  */
 import {
   Component,
   type ComponentType,
+  type ErrorInfo,
   type ReactNode,
   useCallback,
   useEffect,
@@ -192,6 +193,11 @@ function PluginSurface({
   );
 }
 
+/** The route coordinates, joined like upstream `ReactPlugin.tsx`'s boundary `resetKey`. */
+function resetKeyFor(props: ReactPluginProps): string {
+  return [props.assetId, props.dagId, props.runId, props.taskId, props.mapIndex].join("/");
+}
+
 function View({ payload }: { readonly payload: MountPayload }) {
   const Plugin = usePluginComponent(payload.bundleUrl, payload.name);
   if (Plugin === null) {
@@ -202,12 +208,21 @@ function View({ payload }: { readonly payload: MountPayload }) {
       </Box>
     );
   }
-  return <PluginSurface component={Plugin} props={payload.props} theme={payload.theme} />;
+  return (
+    // The route element stays mounted across Dags, runs and tasks, so a plugin that failed on one
+    // gets another try on the next instead of staying hidden until a full reload.
+    <PluginBoundary name={payload.name} resetKey={resetKeyFor(payload.props)}>
+      <PluginSurface component={Plugin} props={payload.props} theme={payload.theme} />
+    </PluginBoundary>
+  );
 }
 
-/** `PluginActionBoundary.tsx`: a render error hides the action instead of taking the page down. */
-class ActionBoundary extends Component<
-  { readonly name: string; readonly children: ReactNode },
+/**
+ * `PluginBoundary.tsx`: keeps a plugin's render or effect failure inside its own slot. Renders
+ * nothing once it has caught, matching how a bundle that fails to load behaves.
+ */
+class PluginBoundary extends Component<
+  { readonly name: string; readonly resetKey?: string; readonly children: ReactNode },
   { readonly failed: boolean }
 > {
   state = { failed: false };
@@ -216,8 +231,14 @@ class ActionBoundary extends Component<
     return { failed: true };
   }
 
-  componentDidCatch(error: unknown) {
-    console.error(`Plugin action ${this.props.name} failed to render:`, error);
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    console.error(`Plugin "${this.props.name}" failed to render`, error, info.componentStack);
+  }
+
+  componentDidUpdate(previous: { readonly resetKey?: string }) {
+    if (this.state.failed && previous.resetKey !== this.props.resetKey) {
+      this.setState({ failed: false });
+    }
   }
 
   render() {
@@ -268,9 +289,9 @@ function ActionSurface({
   return (
     <ChakraProvider value={system}>
       <MemoryRouter initialEntries={[routerEntry()]}>
-        <ActionBoundary name={payload.name}>
+        <PluginBoundary name={payload.name}>
           <Plugin {...payload.props} open={open} onClose={onClose} triggerRef={triggerRef} />
-        </ActionBoundary>
+        </PluginBoundary>
       </MemoryRouter>
     </ChakraProvider>
   );

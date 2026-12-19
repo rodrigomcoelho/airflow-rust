@@ -608,7 +608,7 @@ fn AssetTabStrip(
     let events = AssetTab::Events;
     let store = AssetTab::StateStore;
     let mut container = use_signal(|| 0.0f64);
-    let show_label = move |has_icon: bool| !has_icon || container() > 600.0;
+    let show_labels = container() > 600.0;
     let events_label = events.label(&shell);
     let partitions_label = shell.t("common", "partition_other");
     let store_label = store.label(&shell);
@@ -655,8 +655,11 @@ fn AssetTabStrip(
                     href: airflow_ui_api::with_base(&href),
                     title: label.clone(),
                     "aria-current": if active { "page" },
-                    span { class: "asset-tab__icon", aria_hidden: "true", {tab_icon(icon)} }
-                    if show_label(true) {
+                    // Core tabs carry an icon for the narrow panel only, like `NavTabs.tsx`.
+                    if !show_labels {
+                        span { class: "asset-tab__icon", aria_hidden: "true", {tab_icon(icon)} }
+                    }
+                    if show_labels {
                         span { class: "asset-tab__label", "{label}" }
                     }
                 }
@@ -671,14 +674,16 @@ fn AssetTabStrip(
                     },
                     href: airflow_ui_api::with_base(format!("/assets/{asset_id}/plugin/{}", plugin.route)),
                     title: "{plugin.name}",
-                    span { class: "asset-tab__icon", aria_hidden: "true",
-                        if let Some(icon) = plugin_icon(&plugin, dark) {
-                            img { src: "{icon}", alt: "" }
-                        } else {
-                            {crate::plugins::icons::plug_icon()}
+                    if !show_labels || plugin.show_icon_with_label {
+                        span { class: "asset-tab__icon", aria_hidden: "true",
+                            if let Some(icon) = plugin_icon(&plugin, dark) {
+                                img { src: "{icon}", alt: "" }
+                            } else {
+                                {crate::plugins::icons::plug_icon()}
+                            }
                         }
                     }
-                    if show_label(plugin_icon(&plugin, dark).is_some()) {
+                    if show_labels {
                         span { class: "asset-tab__label", "{plugin.name}" }
                     }
                 }

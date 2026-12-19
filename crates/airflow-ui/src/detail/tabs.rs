@@ -16,20 +16,26 @@ fn tab_box(tab: &NavTab, show_labels: bool) -> Element {
     let label = tab.label.clone();
     let icon = tab.icon.clone();
     let plugin_icon = icon.is_none() && tab.href.contains("/plugin/");
-    let hide_label = !show_labels && (icon.is_some() || plugin_icon);
+    let has_icon = icon.is_some() || plugin_icon;
+    // `NavTabs.tsx:112-137`: icons show alone in a narrow panel; at full width the label shows
+    // alone unless the plugin opted into `show_icon_with_label`.
+    let show_icon = has_icon && (!show_labels || tab.show_icon_with_label);
+    let show_label = show_labels || !has_icon;
     rsx! {
         span { class: "detail-tab__box",
-            if let Some(icon) = icon {
-                img {
-                    class: "detail-tab__icon",
-                    src: icon,
-                    alt: "",
-                    "aria-hidden": "true",
+            if show_icon {
+                if let Some(icon) = icon {
+                    img {
+                        class: "detail-tab__icon",
+                        src: icon,
+                        alt: "",
+                        "aria-hidden": "true",
+                    }
+                } else {
+                    span { class: "detail-tab__icon", "aria-hidden": "true", {plug_icon()} }
                 }
-            } else if plugin_icon {
-                span { class: "detail-tab__icon", "aria-hidden": "true", {plug_icon()} }
             }
-            if !hide_label {
+            if show_label {
                 span { class: "detail-tab__label", "data-label": label.clone(), "{label}" }
             }
         }
@@ -283,5 +289,45 @@ mod tests {
         assert_eq!(html.matches("aria-current=\"page\"").count(), 1);
         assert!(html.contains("Details"));
         assert!(html.contains("detail-tabs__measure-row"));
+    }
+
+    #[test]
+    fn a_plugin_tab_keeps_its_icon_beside_the_label_only_when_asked() {
+        use super::*;
+        let tabs = vec![
+            NavTab::new("Warehouse", "/dags/canary/plugin/warehouse")
+                .with_icon(Some("/icon.svg".to_string()))
+                .with_show_icon_with_label(true),
+            NavTab::new("Plain", "/dags/canary/plugin/plain")
+                .with_icon(Some("/icon.svg".to_string())),
+        ];
+        let html = dioxus_ssr::render_element(rsx! {
+            NavTabs { tabs, current_path: "/dags/canary/details".to_string() }
+        });
+        let warehouse = html.find("Warehouse").expect("warehouse tab");
+        let start = html[..warehouse].rfind("<a ").expect("warehouse anchor");
+        let end = html[warehouse..]
+            .find("</a>")
+            .map(|offset| warehouse + offset)
+            .unwrap_or(html.len());
+        assert!(
+            html[start..end].contains("detail-tab__icon"),
+            "{}",
+            &html[start..end]
+        );
+        assert!(html[start..end].contains("detail-tab__label"));
+
+        let plain = html.find("Plain").expect("plain tab");
+        let start = html[..plain].rfind("<a ").expect("plain anchor");
+        let end = html[plain..]
+            .find("</a>")
+            .map(|offset| plain + offset)
+            .unwrap_or(html.len());
+        assert!(
+            !html[start..end].contains("detail-tab__icon"),
+            "{}",
+            &html[start..end]
+        );
+        assert!(html[start..end].contains("detail-tab__label"));
     }
 }

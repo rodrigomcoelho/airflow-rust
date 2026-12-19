@@ -324,6 +324,21 @@ impl<'a> ViewRef<'a> {
             Self::React(view) => view.icon_for(dark),
         }
     }
+
+    /// The light-mode `icon` field, which is what upstream requires for `show_icon_with_label`.
+    pub fn icon(&self) -> Option<&'a str> {
+        match self {
+            Self::External(view) => view.icon.as_deref(),
+            Self::React(view) => view.icon.as_deref(),
+        }
+    }
+
+    pub fn show_icon_with_label(&self) -> bool {
+        match self {
+            Self::External(view) => view.show_icon_with_label == Some(true),
+            Self::React(view) => view.show_icon_with_label == Some(true),
+        }
+    }
 }
 
 impl ScopableView for ViewRef<'_> {

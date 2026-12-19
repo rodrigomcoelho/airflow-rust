@@ -394,33 +394,6 @@
   line-height: 1.5rem;
 }
 
-/* components/Assets/AssetEvent.tsx. */
-.run-asset-event {
-  display: flex;
-  flex-direction: column;
-  gap: var(--chakra-spacing-1);
-  padding-bottom: var(--chakra-spacing-2);
-  border-bottom: 1px solid var(--chakra-colors-border);
-  font-size: 13px;
-}
-
-.run-asset-event__time {
-  font-weight: var(--chakra-font-weights-bold);
-}
-
-.run-asset-event__asset,
-.run-asset-event__source {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--chakra-spacing-2);
-}
-
-.run-asset-event a {
-  color: var(--chakra-colors-fg-info);
-  overflow-wrap: anywhere;
-}
-
 .run-callback-logs {
   display: flex;
   flex-direction: column;

@@ -132,7 +132,8 @@ fn ShellFixture() -> Element {
                 NavTab::new("Overview", "/dags/canary"),
                 NavTab::new("Details", "/dags/canary/details"),
                 NavTab::new("Review", "/dags/canary/plugin/review")
-                    .with_icon(Some("/static/rust-ui/plugin.svg".into())),
+                    .with_icon(Some("/static/rust-ui/plugin.svg".into()))
+                    .with_show_icon_with_label(true),
             ],
             current_path: "/dags/canary".to_string(),
             view: DagView::Grid,

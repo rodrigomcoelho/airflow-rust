@@ -532,11 +532,16 @@ pub fn DetailsLayout(
                 tab.icon.clone()
             };
             let name = tab.name.clone();
+            let show_icon_with_label = tab.show_icon_with_label;
             let mut href = tab.href(&prefix, "/");
             if !plugin_search.is_empty() {
                 href = format!("{href}?{plugin_search}");
             }
-            tabs.push(NavTab::new(name, href).with_icon(icon));
+            tabs.push(
+                NavTab::new(name, href)
+                    .with_icon(icon)
+                    .with_show_icon_with_label(show_icon_with_label),
+            );
         }
     }
 

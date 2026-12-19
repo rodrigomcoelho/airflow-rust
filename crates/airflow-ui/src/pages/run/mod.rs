@@ -40,6 +40,7 @@ use crate::detail::model::NavTab;
 use crate::pages::browse::events::EventsTable;
 use crate::pages::dag::CodeTab;
 use crate::pages::hitl::HitlReviewModal;
+use crate::pages::asset::ASSET_CSS;
 use crate::pages::runs::{RUNS_CSS, TaskInstancesTable};
 use crate::shell::use_shell;
 
@@ -245,7 +246,7 @@ pub(crate) fn RunPage(
 
     rsx! {
         Title { "{run_id} - {instance_name}" }
-        style { dangerous_inner_html: "{RUN_CSS}\n{RUNS_CSS}" }
+        style { dangerous_inner_html: "{RUN_CSS}\n{RUNS_CSS}\n{ASSET_CSS}" }
         DetailsLayout {
                 dag_id: dag_id.clone(),
                 run_id: run_id.clone(),

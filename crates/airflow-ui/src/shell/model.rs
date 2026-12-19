@@ -50,6 +50,9 @@ pub struct CurrentUser {
     /// The FAB account id, or the Simple username.
     pub id: String,
     pub username: String,
+    /// `get_display_name() or get_name()`, as `/ui/auth/me` returns it.
+    #[serde(default)]
+    pub display_name: String,
     /// Absent for deployments without a team-aware auth manager.
     pub teams: Option<Vec<String>>,
 }
@@ -244,10 +247,19 @@ pub fn security_items(extra: &[ExtraMenuItem], i18n: &I18n) -> Vec<SecurityItem>
         .iter()
         .map(|item| {
             let key = item.text.to_lowercase().replacen(' ', "-", 1);
+            // Only the five items FAB sends have a `security.*` key; a custom auth manager's item
+            // falls back to its own text like `translate(key, { defaultValue: text })`.
+            let translation_key = format!("security.{key}");
+            let translated = i18n.t("common", &translation_key, &Default::default());
+            let label = if translated == translation_key {
+                item.text.clone()
+            } else {
+                translated
+            };
             SecurityItem {
                 text: item.text.clone(),
                 href: format!("/security/{key}"),
-                label: i18n.t("common", &format!("security.{key}"), &Default::default()),
+                label,
                 key,
             }
         })
@@ -542,8 +554,17 @@ mod tests {
         assert_eq!(items[0].href, "/security/users");
         assert_eq!(items[0].label, "Users");
         assert_eq!(items[1].key, "audit-log");
-        // Upstream has no `security.audit-log` key, so i18next falls back to the key itself.
-        assert_eq!(items[1].label, "security.audit-log");
+        // Upstream has no `security.audit-log` key, so the defaultValue carries the item's text.
+        assert_eq!(items[1].label, "Audit Log");
+
+        let translated = security_items(
+            &[ExtraMenuItem {
+                text: "Users".to_string(),
+                href: "/auth/users/list/".to_string(),
+            }],
+            &I18n::new("de"),
+        );
+        assert_eq!(translated[0].label, "Benutzer");
     }
 
     #[test]
