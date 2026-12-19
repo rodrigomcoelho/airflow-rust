@@ -84,7 +84,20 @@ pub fn need(route: &str) -> Need {
             method: None,
         };
     }
-    if path == "/api/v2/dagTags" || path.starts_with("/api/v2/dagBundles") {
+    if path == "/api/v2/dagTags" {
+        return Need::Dag {
+            entity: Entity::None,
+            extra: &[],
+            dag: false,
+            method: None,
+        };
+    }
+    // `requires_access_dag_bundles` reads `AccessView.DAG_BUNDLES`, a resource separate from Dags.
+    if path.starts_with("/api/v2/dagBundles") {
+        return Need::Resource("Dag Bundles");
+    }
+    // `GET /ui/dagBundles/count` uses `requires_access_dag(method="GET")` (any readable Dag).
+    if path == "/ui/dagBundles/count" {
         return Need::Dag {
             entity: Entity::None,
             extra: &[],
@@ -267,6 +280,10 @@ mod tests {
         ));
         assert!(matches!(
             need("GET /api/v2/dagBundles/ui_parity/files"),
+            Need::Resource("Dag Bundles")
+        ));
+        assert!(matches!(
+            need("GET /ui/dagBundles/count"),
             Need::Dag {
                 entity: Entity::None,
                 extra: &[],

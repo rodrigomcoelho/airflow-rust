@@ -77,6 +77,8 @@ const SIMPLE_ROLES: &[(&[&str], Role, Option<Role>)] = &[
         Role::Viewer,
         None,
     ),
+    // `is_authorized_view`: `DAG_BUNDLES` shows every deployed file, so it is operator-level.
+    (&["Dag Bundles"], Role::Op, None),
     (
         &["All Audit Logs", "All Import Errors", "All Reparses"],
         Role::Admin,
@@ -140,6 +142,10 @@ pub struct Permissions {
     had_dag_read: bool,
     /// The Simple role of a team-restricted caller; `None` otherwise.
     team_role: Option<Role>,
+    /// The Simple multi-team Dag bundle scope (`PermittedDagBundleFilter`): `None` leaves every
+    /// bundle visible, `Some` holds the allowed `team_name`s plus `None` for bundles without a
+    /// team.
+    bundle_teams: Option<HashSet<Option<String>>>,
 }
 
 impl PartialEq for Permissions {
@@ -158,6 +164,7 @@ impl<'a> FromIterator<(&'a str, &'a str)> for Permissions {
                 .collect(),
             had_dag_read: false,
             team_role: None,
+            bundle_teams: None,
         }
     }
 }
@@ -175,6 +182,8 @@ impl Permissions {
             return Ok(Permissions::default());
         };
         let mut permissions = Self::for_role(&user.role);
+        permissions.bundle_teams =
+            bundle_team_scope(&permissions, &user, airflow_config::multi_team());
         if team_restricted(&user).await? {
             permissions.team_role = Role::parse(&user.role);
             permissions.restrict_to_dags(&team_dags(&user.teams).await?);
@@ -205,6 +214,7 @@ impl Permissions {
             allowed,
             had_dag_read: false,
             team_role: None,
+            bundle_teams: None,
         }
     }
 
@@ -274,6 +284,7 @@ impl Permissions {
             allowed,
             had_dag_read: false,
             team_role: None,
+            bundle_teams: None,
         })
     }
 
@@ -307,6 +318,12 @@ impl Permissions {
         role >= minimum
     }
 
+    /// `PermittedDagBundleFilter.value`: `None` leaves every bundle visible; `Some` restricts them
+    /// to the allowed team names plus team-less bundles when it contains `None`.
+    pub fn readable_bundle_teams(&self) -> Option<HashSet<Option<String>>> {
+        self.bundle_teams.clone()
+    }
+
     /// `readable_dags`: `None` when the global read makes every Dag readable, otherwise the
     /// concrete `DAG:<id>` grants the list may show.
     pub fn readable_dags(&self) -> Option<HashSet<String>> {
@@ -338,6 +355,27 @@ impl Permissions {
                 .collect(),
         )
     }
+}
+
+/// `readable_dag_bundles_filter_factory`: outside multi-team mode the route's
+/// `requires_access_dag_bundles` decides the global read; in multi-team mode a Simple caller's
+/// bundles are narrowed to its teams plus team-less bundles, and only for a role allowed
+/// `AccessView.DAG_BUNDLES`. FAB and admin callers stay unfiltered.
+fn bundle_team_scope(
+    permissions: &Permissions,
+    user: &User,
+    multi_team: bool,
+) -> Option<HashSet<Option<String>>> {
+    if !multi_team || user.is_admin() {
+        return None;
+    }
+    if !permissions.has("can_read", "Dag Bundles") {
+        return Some(HashSet::new());
+    }
+    let mut teams = HashSet::new();
+    teams.insert(None);
+    teams.extend(user.teams.iter().cloned().map(Some));
+    Some(teams)
 }
 
 /// Whether another team may own rows this user must not see. `_is_authorized` compares the teams
@@ -499,6 +537,7 @@ mod tests {
             ("Assets", 0, 2),
             ("Connections", 2, 2),
             ("Variables", 2, 2),
+            ("Dag Bundles", 2, 4),
             ("Jobs", 0, 4),
             ("All Import Errors", 3, 4),
             ("All Audit Logs", 3, 4),
@@ -522,6 +561,60 @@ mod tests {
             }
         }
         assert!(Permissions::for_role("superuser").allowed.is_empty());
+    }
+
+    #[test]
+    fn dag_bundles_read_is_op_and_admin_only_and_has_no_writes() {
+        for (role, allowed) in [
+            ("viewer", false),
+            ("user", false),
+            ("op", true),
+            ("admin", true),
+        ] {
+            let permissions = Permissions::for_role(role);
+            assert_eq!(
+                permissions.has("can_read", "Dag Bundles"),
+                allowed,
+                "{role}"
+            );
+            for action in WRITES {
+                assert!(!permissions.has(action, "Dag Bundles"), "{role} {action}");
+            }
+        }
+    }
+
+    #[test]
+    fn dag_bundle_teams_follow_the_reference_filter() {
+        let op = Permissions::for_role("op");
+        let viewer = Permissions::for_role("viewer");
+        let team_a = User {
+            username: "a".into(),
+            role: "op".into(),
+            teams: vec!["team_a".into()],
+        };
+        assert_eq!(bundle_team_scope(&op, &team_a, false), None);
+        assert_eq!(
+            bundle_team_scope(&op, &team_a, true),
+            Some(HashSet::from([None, Some("team_a".to_string())]))
+        );
+        let teamless = User {
+            teams: Vec::new(),
+            ..team_a.clone()
+        };
+        assert_eq!(
+            bundle_team_scope(&op, &teamless, true),
+            Some(HashSet::from([None]))
+        );
+        // A role without the view gets an empty filter (and the route answers 403 first).
+        assert_eq!(
+            bundle_team_scope(&viewer, &team_a, true),
+            Some(HashSet::new())
+        );
+        let admin = User {
+            role: "admin".into(),
+            ..team_a
+        };
+        assert_eq!(bundle_team_scope(&op, &admin, true), None);
     }
 
     #[test]

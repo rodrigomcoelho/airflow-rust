@@ -1,8 +1,7 @@
 //! `/ui/api/dag_bundles*` server functions (RT-28), calls into `airflow-api-core`.
 //!
-//! Auth matches `GET /dagBundles*` (`requires_access_dag(method="GET")`): the global `DAGs` read
-//! or a per-Dag grant. The readable-Dag scope and the two import-error views are passed to the
-//! native read, which applies the same filtering as the reference.
+//! Auth matches `GET /dagBundles*` (`requires_access_dag_bundles()`): `can_read` on the
+//! `Dag Bundles` resource. The caller's team scope is passed to the native read.
 
 use dioxus::prelude::*;
 
@@ -15,13 +14,11 @@ pub async fn dag_bundles(query: Option<String>) -> Result<DagBundleCollection, S
     {
         use crate::data::{auth, server_fns};
 
-        let permissions = auth::require_dag_read().await?;
-        let readable = permissions.readable_dags();
+        let permissions = auth::require_dag_bundles_read().await?;
+        let bundle_teams = permissions.readable_bundle_teams();
         airflow_api_core::ui::bundles::bundles(
             query.as_deref().unwrap_or_default(),
-            readable.as_ref(),
-            permissions.has("can_read", "ImportError"),
-            permissions.has("can_read", "All Import Errors"),
+            bundle_teams.as_ref(),
         )
         .await
         .map_err(server_fns::api_error)
@@ -39,16 +36,11 @@ pub async fn dag_bundle(bundle_name: String) -> Result<DagBundleDetail, ServerFn
     {
         use crate::data::{auth, server_fns};
 
-        let permissions = auth::require_dag_read().await?;
-        let readable = permissions.readable_dags();
-        airflow_api_core::ui::bundles::bundle(
-            &bundle_name,
-            readable.as_ref(),
-            permissions.has("can_read", "ImportError"),
-            permissions.has("can_read", "All Import Errors"),
-        )
-        .await
-        .map_err(server_fns::api_error)
+        let permissions = auth::require_dag_bundles_read().await?;
+        let bundle_teams = permissions.readable_bundle_teams();
+        airflow_api_core::ui::bundles::bundle(&bundle_name, bundle_teams.as_ref())
+            .await
+            .map_err(server_fns::api_error)
     }
     #[cfg(not(feature = "server"))]
     {
@@ -66,14 +58,12 @@ pub async fn dag_bundle_files(
     {
         use crate::data::{auth, server_fns};
 
-        let permissions = auth::require_dag_read().await?;
-        let readable = permissions.readable_dags();
+        let permissions = auth::require_dag_bundles_read().await?;
+        let bundle_teams = permissions.readable_bundle_teams();
         airflow_api_core::ui::bundles::files(
             query.as_deref().unwrap_or_default(),
             &bundle_name,
-            readable.as_ref(),
-            permissions.has("can_read", "ImportError"),
-            permissions.has("can_read", "All Import Errors"),
+            bundle_teams.as_ref(),
         )
         .await
         .map_err(server_fns::api_error)

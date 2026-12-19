@@ -2,9 +2,10 @@
 //!
 //! Sources: `airflow-core/src/airflow/api_fastapi/core_api/datamodels/dag_bundles.py`
 //! (`DagBundleResponse`, `DagBundleCollectionResponse`, `DagBundleDetailResponse`,
-//! `DagBundleFileResponse`, `DagBundleFileCollectionResponse`) of Apache Airflow 3.4.0. Field order
-//! and wire names match the serializers, so a payload from the REST route and one from the UI BFF
-//! are interchangeable.
+//! `DagBundleFileResponse`, `DagBundleFileCollectionResponse`) and
+//! `datamodels/ui/dag_bundles.py` (`DagBundleCountResponse`) of Apache Airflow 3.4.1. Field
+//! order and wire names match the serializers, so a payload from the REST route and one from the
+//! UI BFF are interchangeable.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +18,7 @@ pub struct DagBundleResponse {
     pub last_refreshed: Option<String>,
     pub bundle_url: Option<String>,
     pub team_name: Option<String>,
-    pub import_error_count: Option<i64>,
+    pub import_error_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35,7 +36,7 @@ pub struct DagBundleDetail {
     pub last_refreshed: Option<String>,
     pub bundle_url: Option<String>,
     pub team_name: Option<String>,
-    pub import_error_count: Option<i64>,
+    pub import_error_count: i64,
     pub dag_count: i64,
 }
 
@@ -46,11 +47,17 @@ pub struct DagBundleFileResponse {
     pub dag_count: i64,
     pub last_parsed_time: Option<String>,
     pub last_parse_duration: Option<f64>,
-    pub import_error_count: Option<i64>,
+    pub import_error_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DagBundleFileCollection {
     pub dag_bundle_files: Vec<DagBundleFileResponse>,
+    pub total_entries: i64,
+}
+
+/// `DagBundleCountResponse` (`datamodels/ui/dag_bundles.py:24-28`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DagBundleCountResponse {
     pub total_entries: i64,
 }

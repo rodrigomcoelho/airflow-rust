@@ -74,6 +74,7 @@ const DTO_SCHEMAS: &[(&str, &[&str])] = &[
     ("ConnectionTestResponse", &["ConnectionTestResponse"]),
     ("CreateAssetEventBody", &["CreateAssetEventsBody"]),
     ("DagBundleCollection", &["DagBundleCollectionResponse"]),
+    ("DagBundleCountResponse", &["DagBundleCountResponse"]),
     ("DagBundleDetail", &["DagBundleDetailResponse"]),
     (
         "DagBundleFileCollection",
@@ -318,6 +319,7 @@ const OPERATIONS: &[(&str, &str)] = &[
     ("GET", "/api/v2/dagBundles"),
     ("GET", "/api/v2/dagBundles/{bundle_name}"),
     ("GET", "/api/v2/dagBundles/{bundle_name}/files"),
+    ("GET", "/ui/dagBundles/count"),
     ("GET", "/api/v2/dagSources/{dag_id}"),
     ("GET", "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}"),
     (
