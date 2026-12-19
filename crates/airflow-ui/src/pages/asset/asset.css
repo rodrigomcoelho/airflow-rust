@@ -420,6 +420,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: var(--chakra-spacing-2);
   height: 40px;
   margin-block-end: -2px;
   padding-inline: var(--chakra-spacing-4);

@@ -28,6 +28,7 @@ pub struct PluginTab {
     pub route: String,
     pub icon: Option<String>,
     pub icon_dark_mode: Option<String>,
+    pub show_icon_with_label: bool,
 }
 
 impl PluginTab {
@@ -60,6 +61,8 @@ pub fn plugin_tabs(
             route: view.url_route().to_string(),
             icon: view.icon_for(dark).map(str::to_string),
             icon_dark_mode: view.icon_for(true).map(str::to_string),
+            // `show_icon_with_label` without an `icon` for both themes has no effect.
+            show_icon_with_label: view.show_icon_with_label() && view.icon().is_some(),
         })
         .collect()
 }
@@ -201,12 +204,41 @@ mod tests {
     }
 
     #[test]
+    fn show_icon_with_label_needs_the_flag_and_a_theme_independent_icon() {
+        use crate::plugins::types::{ExternalView, ExternalViewDestination};
+        let view = |icon: Option<&str>, dark: Option<&str>, flag: Option<bool>| PluginResponse {
+            name: "p".into(),
+            external_views: vec![ExternalView {
+                name: "Tab".into(),
+                url_route: Some("tab".into()),
+                href: "/tab".into(),
+                destination: Some(ExternalViewDestination::Dag),
+                icon: icon.map(str::to_string),
+                icon_dark_mode: dark.map(str::to_string),
+                show_icon_with_label: flag,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let tabs = |response: PluginResponse| {
+            plugin_tabs(&[response], "dag", &context(&[]), false)
+                .remove(0)
+                .show_icon_with_label
+        };
+        assert!(!tabs(view(Some("/icon.svg"), None, None)));
+        assert!(tabs(view(Some("/icon.svg"), None, Some(true))));
+        assert!(!tabs(view(None, None, Some(true))));
+        assert!(!tabs(view(None, Some("/dark.svg"), Some(true))));
+    }
+
+    #[test]
     fn a_tab_href_is_under_the_entity_prefix_and_base_path() {
         let tab = PluginTab {
             name: "Review".into(),
             route: "review".into(),
             icon: None,
             icon_dark_mode: None,
+            show_icon_with_label: false,
         };
         assert_eq!(tab.href("/dags/etl", "/"), "/dags/etl/plugin/review");
         assert_eq!(
@@ -223,6 +255,7 @@ mod tests {
             route: "review".into(),
             icon: None,
             icon_dark_mode: None,
+            show_icon_with_label: false,
         }];
         let html = dioxus_ssr::render_element(rsx! {
             PluginTabs {

@@ -347,6 +347,30 @@ fn chevron_down() -> Element {
     }
 }
 
+/// `getTaskInstanceLink` (`utils/links.ts:31-60`) for a hand-built task instance. The region
+/// query addresses the iteration that emitted a task-loop event; both coordinates come from the
+/// same `task_instance` left join, so they are present together.
+pub(crate) fn task_instance_link(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: i32,
+    region_id: Option<&str>,
+    region_index: Option<i32>,
+) -> String {
+    let path = if map_index > -1 {
+        format!("/dags/{dag_id}/runs/{run_id}/tasks/{task_id}/mapped/{map_index}")
+    } else {
+        format!("/dags/{dag_id}/runs/{run_id}/tasks/{task_id}")
+    };
+    match (region_id, region_index) {
+        (Some(region_id), Some(region_index)) => {
+            format!("{path}?region_id={region_id}&region_index={region_index}")
+        }
+        _ => path,
+    }
+}
+
 /// `components/Assets/AssetEvent.tsx`: the shared event card. The asset link block is only shown
 /// when the page does not scope the list to one asset (`assetId` undefined upstream).
 #[component]
@@ -403,16 +427,13 @@ pub(crate) fn AssetEventCard(
                     "{source}"
                 } else {
                     a {
-                        href: airflow_ui_api::with_base(format!(
-                            "/dags/{}/runs/{}/tasks/{}{}",
-                            row.source_dag_id.clone().unwrap_or_default(),
-                            row.source_run_id.clone().unwrap_or_default(),
-                            row.source_task_id.clone().unwrap_or_default(),
-                            if row.source_map_index > -1 {
-                                format!("/mapped/{}", row.source_map_index)
-                            } else {
-                                String::new()
-                            }
+                        href: airflow_ui_api::with_base(task_instance_link(
+                            row.source_dag_id.as_deref().unwrap_or_default(),
+                            row.source_run_id.as_deref().unwrap_or_default(),
+                            row.source_task_id.as_deref().unwrap_or_default(),
+                            row.source_map_index,
+                            row.source_region_id.as_deref(),
+                            row.source_region_index,
                         )),
                         div { "{row.source_dag_id.clone().unwrap_or_default()}" }
                     }
@@ -564,5 +585,62 @@ mod tests {
         assert_eq!(keys[0].as_str(), "asset_event_date_range");
         assert_eq!(keys[1].as_str(), "dag_id");
         assert_eq!(keys[2].as_str(), "task_id");
+    }
+
+    #[test]
+    fn the_source_link_addresses_the_loop_iteration() {
+        assert_eq!(
+            task_instance_link("producer", "run_1", "body.produce", -1, None, None),
+            "/dags/producer/runs/run_1/tasks/body.produce"
+        );
+        assert_eq!(
+            task_instance_link("producer", "run_1", "body.produce", -1, Some("r"), Some(2)),
+            "/dags/producer/runs/run_1/tasks/body.produce?region_id=r&region_index=2"
+        );
+        assert_eq!(
+            task_instance_link("producer", "run_1", "t", 3, Some("r"), Some(0)),
+            "/dags/producer/runs/run_1/tasks/t/mapped/3?region_id=r&region_index=0"
+        );
+    }
+
+    #[component]
+    fn Fixture(children: Element) -> Element {
+        use_context_provider(crate::data::QueryClient::new);
+        let _ = crate::shell::provide_shell_with(
+            crate::shell::preferences::Bootstrap::default(),
+            crate::shell::model::ShellData::default(),
+        );
+        rsx! { {children} }
+    }
+
+    #[test]
+    fn the_event_card_links_the_source_to_its_iteration() {
+        let row = AssetEventRow {
+            id: 1,
+            asset_id: 2,
+            name: None,
+            uri: None,
+            timestamp: "2026-01-15T06:00:40Z".into(),
+            source_dag_id: Some("producer".into()),
+            source_run_id: Some("run_1".into()),
+            source_task_id: Some("body.produce".into()),
+            source_map_index: -1,
+            source_region_id: Some("01a1c466-2f84-76be-aac3-2aca74761c14".into()),
+            source_region_index: Some(2),
+            partition_key: None,
+            extra: Some(serde_json::json!({})),
+            created_dagruns: Vec::new(),
+        };
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture {
+                AssetEventCard { row, timezone: "UTC".to_string() }
+            }
+        });
+        assert!(
+            html.contains(
+                r#"href="/dags/producer/runs/run_1/tasks/body.produce?region_id=01a1c466-2f84-76be-aac3-2aca74761c14&#38;region_index=2""#
+            ),
+            "{html}"
+        );
     }
 }

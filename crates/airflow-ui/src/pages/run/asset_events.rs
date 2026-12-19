@@ -8,13 +8,14 @@
 //! renders the empty list, exactly like the reference.
 
 use airflow_ui_i18n::TranslateArgs;
-use airflow_ui_kit::{DataTable, DataTableColumn, DataTableRow, TableDisplay, Time};
+use airflow_ui_kit::{DataTable, DataTableColumn, DataTableRow, TableDisplay};
 use dioxus::prelude::*;
 
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
-use crate::data::server_fns::dag::{AssetEventCollection, AssetEventRow};
+use crate::data::server_fns::dag::AssetEventCollection;
 use crate::data::server_fns::run as run_api;
+use crate::pages::asset::events::{database_icon, AssetEventCard};
 use crate::shell::{table_labels, use_shell};
 
 /// The Asset Events tab.
@@ -63,8 +64,13 @@ pub(crate) fn AssetEventsTab(
         .asset_events
         .iter()
         .map(|event| {
-            DataTableRow::new(event.id.to_string(), Vec::new())
-                .with_card(rsx! { AssetEventCard { event: event.clone(), timezone: timezone.clone() } })
+            DataTableRow::new(event.id.to_string(), Vec::new()).with_card(rsx! {
+                AssetEventCard {
+                    row: event.clone(),
+                    timezone: timezone.clone(),
+                    show_asset: true,
+                }
+            })
         })
         .collect();
     let title = shell.t_args(
@@ -120,94 +126,6 @@ pub(crate) fn AssetEventsTab(
                 }),
                 labels: table_labels(&shell),
             }
-        }
-    }
-}
-
-/// `components/Assets/AssetEvent.tsx`: time, asset link, source and created runs.
-#[component]
-fn AssetEventCard(event: AssetEventRow, timezone: String) -> Element {
-    let extra = event
-        .extra
-        .as_ref()
-        .and_then(|value| value.as_object())
-        .cloned()
-        .unwrap_or_default();
-    let source = if extra
-        .get("from_rest_api")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-    {
-        Some("API")
-    } else if extra
-        .get("from_trigger")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-    {
-        Some("Trigger")
-    } else {
-        None
-    };
-    let name = event.name.clone().unwrap_or_default();
-    let uri = event.uri.clone().unwrap_or_default();
-    rsx! {
-        div { class: "run-asset-event",
-            div { class: "run-asset-event__time",
-                Time { datetime: Some(event.timestamp.clone()), timezone: timezone.clone() }
-            }
-            div { class: "run-asset-event__asset",
-                {database_icon()}
-                a {
-                    href: airflow_ui_api::with_base(format!("/assets/{}", event.asset_id)),
-                    title: "URI: {uri}",
-                    "{name}"
-                }
-            }
-            div { class: "run-asset-event__source",
-                span { "Source: " }
-                if let Some(source) = source {
-                    "{source}"
-                } else {
-                    a {
-                        href: airflow_ui_api::with_base(format!(
-                            "/dags/{}/runs/{}/tasks/{}{}",
-                            event.source_dag_id.clone().unwrap_or_default(),
-                            event.source_run_id.clone().unwrap_or_default(),
-                            event.source_task_id.clone().unwrap_or_default(),
-                            if event.source_map_index > -1 {
-                                format!("/mapped/{}", event.source_map_index)
-                            } else {
-                                String::new()
-                            },
-                        )),
-                        "{event.source_dag_id.clone().unwrap_or_default()}"
-                    }
-                }
-            }
-            if let Some(partition_key) = event.partition_key.clone() {
-                div { class: "run-asset-event__partition",
-                    "Partition Key: {partition_key}"
-                }
-            }
-        }
-    }
-}
-
-fn database_icon() -> Element {
-    rsx! {
-        svg {
-            class: "airflow-icon",
-            width: "16",
-            height: "16",
-            view_box: "0 0 24 24",
-            fill: "none",
-            stroke: "currentColor",
-            stroke_width: "2",
-            stroke_linecap: "round",
-            "aria-hidden": "true",
-            ellipse { cx: "12", cy: "5", rx: "8", ry: "3" }
-            path { d: "M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5" }
-            path { d: "M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" }
         }
     }
 }

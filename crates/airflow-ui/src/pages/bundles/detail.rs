@@ -13,6 +13,7 @@
 //! `/ui/api/dashboard/import_errors` (the same `GET /importErrors` read the dashboard uses).
 
 use airflow_ui_api::dto::bundles::{DagBundleDetail, DagBundleFileCollection};
+use airflow_ui_api::dto::dashboard::ImportError;
 use airflow_ui_api::TableState;
 use airflow_ui_kit::{
     ApiError, Button, ButtonSize, ButtonVariant, Dialog, DialogSize, DurationCell, DataTable,
@@ -30,6 +31,7 @@ use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::operations::{BUNDLE_DETAIL, BUNDLE_FILES};
 use crate::data::refresh::RefetchInterval;
 use crate::pages::browse::{api_query, current_query, list_url_state, replace_url, write_table};
+use crate::shell::icons::fi_clipboard;
 use crate::shell::{table_labels, use_shell};
 
 const IMPORT_ERRORS: &str = "ImportErrorServiceGetImportErrors";
@@ -402,7 +404,6 @@ fn FileImportErrorDialog(
         .cloned();
     let title = shell.t("dashboard", "importErrors.dagImportError");
     let close_label = shell.t("components", "close");
-    let timestamp_label = shell.t("dashboard", "importErrors.timestamp");
     let gone = shell.t("browse", "dagBundles.files.importErrorGone");
     let timezone = shell.timezone();
     let on_dismiss = move |_: ()| on_close.call(());
@@ -418,21 +419,56 @@ fn FileImportErrorDialog(
                 }
             },
             if let Some(import_error) = import_error {
-                div { class: "dag-bundle-import-error__file",
-                    {file_warning_icon()}
-                    span { "{import_error.filename}" }
-                }
-                div { class: "dag-bundle-import-error__timestamp",
-                    "{timestamp_label}: "
-                    Time { datetime: Some(import_error.timestamp.clone()), timezone: timezone.clone() }
-                }
-                pre { class: "dag-bundle-import-error__stacktrace",
-                    code { "{import_error.stacktrace}" }
-                }
+                DagImportErrorDetails { import_error, timezone: timezone.clone() }
             } else {
                 p { class: "dag-bundle-muted", "{gone}" }
             }
         }
+    }
+}
+
+/// `components/DagImportErrorDetails.tsx`: the parse failure itself — file, copy, timestamp,
+/// traceback — shared by the dashboard modal and the bundle file dialog.
+#[component]
+fn DagImportErrorDetails(import_error: ImportError, timezone: String) -> Element {
+    let shell = use_shell();
+    let copy_label = shell.t("dashboard", "importErrors.copyStackTrace");
+    let timestamp_label = shell.t("dashboard", "importErrors.timestamp");
+    let stacktrace = import_error.stacktrace.clone();
+    rsx! {
+        div { class: "dag-bundle-import-error__file",
+            {file_warning_icon()}
+            span { "{import_error.filename}" }
+            Button {
+                size: ButtonSize::Xs,
+                variant: ButtonVariant::Outline,
+                "aria-label": copy_label.clone(),
+                title: copy_label,
+                onclick: move |_| copy_to_clipboard(&stacktrace),
+                {fi_clipboard(16)}
+            }
+        }
+        div { class: "dag-bundle-import-error__timestamp",
+            "{timestamp_label}: "
+            Time { datetime: Some(import_error.timestamp.clone()), timezone: timezone.clone() }
+        }
+        pre { class: "dag-bundle-import-error__stacktrace",
+            code { "{import_error.stacktrace}" }
+        }
+    }
+}
+
+fn copy_to_clipboard(value: &str) {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        let value = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
+        let _ = dioxus::document::eval(&format!(
+            "if (navigator.clipboard) {{ navigator.clipboard.writeText({value}); }}"
+        ));
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    {
+        let _ = value;
     }
 }
 
@@ -486,6 +522,30 @@ mod tests {
     use super::*;
     use crate::shell::model::ShellData;
     use crate::shell::preferences::Bootstrap;
+
+    #[test]
+    fn the_import_error_details_copy_the_stack_trace_with_a_tooltip() {
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture {
+                DagImportErrorDetails {
+                    import_error: ImportError {
+                        id: 1,
+                        timestamp: "2026-01-15T11:59:00Z".into(),
+                        filename: "dags/broken_dag.py".into(),
+                        source_reference: None,
+                        bundle_name: Some("ui_parity".into()),
+                        stacktrace: "Traceback (most recent call last):".into(),
+                        file_token: "token".into(),
+                    },
+                    timezone: "UTC".to_string(),
+                }
+            }
+        });
+        assert!(html.contains(r#"aria-label="Copy stack trace""#), "{html}");
+        assert!(html.contains(r#"title="Copy stack trace""#), "{html}");
+        assert!(html.contains("dags/broken_dag.py"), "{html}");
+        assert!(html.contains("Traceback (most recent call last):"), "{html}");
+    }
 
     #[test]
     fn the_one_sort_term_matches_the_table_contract() {

@@ -12,6 +12,7 @@ use airflow_ui_kit::components::{BadgeSize, StateBadge, Time};
 use airflow_ui_kit::state::TaskState;
 use airflow_ui_kit::table::{DataTable, DataTableRow, TableDisplay, format_number};
 
+use crate::pages::asset::events::task_instance_link;
 use crate::shell::context::use_shell;
 use crate::shell::table_labels;
 
@@ -142,15 +143,13 @@ fn AssetEventCard(event: AssetEvent) -> Element {
         None
     };
     let task_href = event.source_run_id.as_ref().map(|run_id| {
-        let map_index = if event.source_map_index > -1 {
-            format!("/mapped/{}", event.source_map_index)
-        } else {
-            String::new()
-        };
-        format!(
-            "/dags/{}/runs/{run_id}/tasks/{}{map_index}",
+        task_instance_link(
             event.source_dag_id.as_deref().unwrap_or_default(),
+            run_id,
             event.source_task_id.as_deref().unwrap_or_default(),
+            event.source_map_index,
+            event.source_region_id.as_deref(),
+            event.source_region_index,
         )
     });
     let triggered: Vec<DagRunAssetReference> = event

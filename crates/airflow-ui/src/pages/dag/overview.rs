@@ -34,6 +34,7 @@ use crate::data::hooks::{QueryOptions, use_query};
 use crate::data::server_fns::{
     AssetEventCollection, AssetEventRow, TaskInstanceCollection, TaskInstanceRow,
 };
+use crate::pages::asset::events::task_instance_link;
 use crate::shell::use_shell;
 
 /// `const defaultHour = "24"`.
@@ -540,16 +541,13 @@ fn AssetEventCard(event: AssetEventRow, timezone: String) -> Element {
                     "{source}"
                 } else {
                     a {
-                        href: airflow_ui_api::with_base(format!(
-                            "/dags/{}/runs/{}/tasks/{}{}",
-                            event.source_dag_id.clone().unwrap_or_default(),
-                            event.source_run_id.clone().unwrap_or_default(),
-                            event.source_task_id.clone().unwrap_or_default(),
-                            if event.source_map_index > -1 {
-                                format!("/mapped/{}", event.source_map_index)
-                            } else {
-                                String::new()
-                            }
+                        href: airflow_ui_api::with_base(task_instance_link(
+                            event.source_dag_id.as_deref().unwrap_or_default(),
+                            event.source_run_id.as_deref().unwrap_or_default(),
+                            event.source_task_id.as_deref().unwrap_or_default(),
+                            event.source_map_index,
+                            event.source_region_id.as_deref(),
+                            event.source_region_index,
                         )),
                         {event.source_dag_id.clone().unwrap_or_default()}
                     }

@@ -97,6 +97,10 @@ pub struct AssetEventRow {
     #[serde(default)]
     pub source_map_index: i32,
     #[serde(default)]
+    pub source_region_id: Option<String>,
+    #[serde(default)]
+    pub source_region_index: Option<i32>,
+    #[serde(default)]
     pub partition_key: Option<String>,
     #[serde(default)]
     pub extra: Option<Value>,

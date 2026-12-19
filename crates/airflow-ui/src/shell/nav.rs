@@ -441,7 +441,7 @@ fn SecurityMenuEntry(item: SecurityItem) -> Element {
             class: "airflow-nav-menu-item",
             role: "menuitem",
             href: airflow_ui_api::with_base(&item.href),
-            "aria-label": item.text,
+            "aria-label": item.label.clone(),
             span { class: "airflow-nav-menu-item-label", "{item.label}" }
         }
     }
@@ -651,7 +651,7 @@ fn UserMenuPanel(
         if let Some(user) = data.current_user.clone() {
             div { class: "airflow-user-summary",
                 p { class: "airflow-user-muted", {shell.t("common", "signedInAs")} }
-                p { class: "airflow-user-name", "{user.username} (id: {user.id})" }
+                p { class: "airflow-user-name", "{user.display_name} (id: {user.id})" }
                 if let Some(teams) = user.teams {
                     p { class: "airflow-user-muted airflow-user-teams-title",
                         {shell.t("common", "teams.title")}
@@ -793,6 +793,23 @@ mod tests {
     use crate::shell::preferences::Bootstrap;
 
     #[test]
+    fn security_menu_entry_names_the_link_by_its_translated_label() {
+        let html = dioxus_ssr::render_element(rsx! {
+            SecurityMenuEntry {
+                item: SecurityItem {
+                    text: "Users".into(),
+                    key: "users".into(),
+                    href: "/security/users".into(),
+                    label: "Benutzer".into(),
+                },
+            }
+        });
+        assert!(html.contains(r#"aria-label="Benutzer""#), "{html}");
+        assert!(!html.contains(r#"aria-label="Users""#), "{html}");
+        assert!(html.contains(">Benutzer<"), "{html}");
+    }
+
+    #[test]
     fn nav_button_class_marks_active() {
         assert_eq!(
             nav_button_class(true),
@@ -807,6 +824,7 @@ mod tests {
             current_user: Some(CurrentUser {
                 id: "7".into(),
                 username: "airflow".to_string(),
+                display_name: "Air Flow".to_string(),
                 teams: Some(
                     (0..7)
                         .map(|index| format!("team-{index}"))
@@ -841,7 +859,7 @@ mod tests {
         });
 
         assert!(html.contains("Signed in as"), "{html}");
-        assert!(html.contains("airflow (id: 7)"));
+        assert!(html.contains("Air Flow (id: 7)"));
         assert!(html.contains("Teams"));
         for team in 0..5 {
             assert!(
