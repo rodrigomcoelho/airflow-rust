@@ -164,21 +164,19 @@ pub async fn authorize(
         ),
         crate::units::permissions::Need::Dag {
             entity,
+            extra,
             method: auth_method,
             dag,
         } => {
             let method = auth_method.unwrap_or(method);
-            let allowed = airflow_fab::authorize::authorize_dag(
-                &permissions,
-                method,
-                dag_id.as_deref(),
-                entity,
-            );
+            let allowed =
+                dag_entities_allowed(&permissions, method, dag_id.as_deref(), entity, extra);
             if allowed || !dag {
                 allowed
             } else {
                 // A team-restricted Simple caller passes the role check for a Dag that does not
-                // exist (its team is unknown) and the route answers 404.
+                // exist (its team is unknown) and the route answers 404. Both HITL entities are
+                // Viewer-minimum in SIMPLE_ROLES, so the entity checks cannot be what failed.
                 airflow_fab::authorize::missing_dag_allowed(&permissions, method, dag_id.as_deref())
                     .await
                     .unwrap_or(false)
@@ -187,6 +185,19 @@ pub async fn authorize(
         _ => true,
     };
     (!allowed).then(forbidden)
+}
+
+/// Every `requires_access_dag` dependency on a route must pass for the same Dag.
+fn dag_entities_allowed(
+    permissions: &airflow_fab::authorize::Permissions,
+    method: &str,
+    dag_id: Option<&str>,
+    entity: airflow_fab::authorize::Entity,
+    extra: &[airflow_fab::authorize::Entity],
+) -> bool {
+    std::iter::once(entity)
+        .chain(extra.iter().copied())
+        .all(|entity| airflow_fab::authorize::authorize_dag(permissions, method, dag_id, entity))
 }
 
 fn forbidden() -> Response {
@@ -234,6 +245,66 @@ mod tests {
         let request = Request::builder().body(Body::empty()).expect("request");
         let response = require(token(&request)).await.expect("must reject");
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn hitl_reads_require_every_entity_and_the_dag() {
+        use crate::units::permissions::{Need, need};
+        use airflow_fab::authorize::{Entity, Permissions};
+
+        let route = "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails";
+        let Need::Dag { entity, extra, .. } = need(route) else {
+            panic!("expected a Dag need");
+        };
+        assert_eq!(entity, Entity::HitlDetail);
+        assert_eq!(extra, &[Entity::TaskInstance]);
+
+        let grants = [
+            ("can_read", "DAG:a"),
+            ("can_read", "HITL Detail"),
+            ("can_read", "DAG Runs"),
+            ("can_read", "Task Instances"),
+        ];
+        let allowed = |items: &[(&str, &str)]| {
+            let permissions: Permissions = items.iter().copied().collect();
+            dag_entities_allowed(&permissions, "GET", Some("a"), entity, extra)
+        };
+        assert!(allowed(&grants));
+        for missing in [
+            ("can_read", "DAG:a"),
+            ("can_read", "HITL Detail"),
+            ("can_read", "DAG Runs"),
+            ("can_read", "Task Instances"),
+        ] {
+            let remaining: Vec<_> = grants
+                .iter()
+                .copied()
+                .filter(|grant| *grant != missing)
+                .collect();
+            assert!(!allowed(&remaining), "missing {missing:?}");
+        }
+        // The list wildcard (`~`) maps to no Dag: any readable Dag plus both entities passes.
+        let permissions: Permissions = grants.iter().copied().collect();
+        assert!(dag_entities_allowed(
+            &permissions,
+            "GET",
+            None,
+            entity,
+            extra
+        ));
+        let no_entity: Vec<_> = grants
+            .iter()
+            .copied()
+            .filter(|grant| grant.1 != "HITL Detail")
+            .collect();
+        let permissions: Permissions = no_entity.into_iter().collect();
+        assert!(!dag_entities_allowed(
+            &permissions,
+            "GET",
+            Some("a"),
+            entity,
+            extra
+        ));
     }
 
     #[test]

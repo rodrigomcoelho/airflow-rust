@@ -4,10 +4,11 @@
 //! response writes through `airflow-api-core::ui::hitl::respond`, which mirrors the Core API PATCH
 //! (`hitl.py:172-293`) including the task resume.
 //!
-//! Authorization mirrors the REST route: a read needs `can_read` on both `DAGs` and `HITL Detail`
-//! (`requires_access_dag(method="GET", access_entity=HITL_DETAIL)`); a response needs `can_edit` on
-//! `HITL Detail` and on the row's Dag. Mutations also run the same-origin check from
-//! `docs/research/ui-dioxus-fullstack.md` §2.4.
+//! Authorization mirrors the REST route: a read needs `can_read` on `HITL Detail` and on
+//! `Task Instances` (`DAG Runs` + `Task Instances`) as well as the Dag
+//! (`requires_access_dag(method="GET", access_entity=HITL_DETAIL|TASK_INSTANCE)`); a response
+//! needs `can_edit` on `HITL Detail` and on the row's Dag. Mutations also run the same-origin
+//! check from `docs/research/ui-dioxus-fullstack.md` §2.4.
 
 #[cfg(feature = "server")]
 use dioxus::prelude::ServerFnError;
@@ -24,10 +25,16 @@ pub async fn required_actions(
     {
         use crate::data::auth;
 
-        let readable =
-            auth::require_dag_access("GET", None, &[airflow_fab::authorize::Entity::HitlDetail])
-                .await?
-                .readable_dags();
+        let readable = auth::require_dag_access(
+            "GET",
+            None,
+            &[
+                airflow_fab::authorize::Entity::HitlDetail,
+                airflow_fab::authorize::Entity::TaskInstance,
+            ],
+        )
+        .await?
+        .readable_dags();
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| auth::server_error(500, "Internal Server Error"))?;
@@ -56,8 +63,12 @@ pub async fn required_actions_scoped(
     {
         use crate::data::auth;
 
-        let permissions =
-            auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
+        let permissions = auth::require_dag_or_wildcard(
+            "GET",
+            &dag_id,
+            &[auth::Entity::HitlDetail, auth::Entity::TaskInstance],
+        )
+        .await?;
         let readable = permissions.readable_dags();
         let body = airflow_api_core::ui::task_pages::task_hitl_scoped(
             &dag_id,

@@ -397,8 +397,12 @@ pub async fn task_instance_hitl(
     {
         use crate::data::{auth, server_fns};
 
-        let permissions =
-            auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
+        let permissions = auth::require_dag_or_wildcard(
+            "GET",
+            &dag_id,
+            &[auth::Entity::HitlDetail, auth::Entity::TaskInstance],
+        )
+        .await?;
         let readable = permissions.readable_dags();
         let body = airflow_api_core::ui::detail::task_instance_hitl(
             &dag_id,
@@ -1069,7 +1073,12 @@ pub async fn task_instance_hitl_try(
     {
         use crate::data::{auth, server_fns};
 
-        auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
+        auth::require_dag_or_wildcard(
+            "GET",
+            &dag_id,
+            &[auth::Entity::HitlDetail, auth::Entity::TaskInstance],
+        )
+        .await?;
         let body = airflow_api_core::ui::task_instance::task_instance_hitl_try(
             &dag_id, &run_id, &task_id, map_index, try_number, &query,
         )

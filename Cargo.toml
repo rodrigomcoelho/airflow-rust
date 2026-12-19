@@ -20,6 +20,7 @@ chrono-tz = "0.10"
 cipher = { version = "0.5", features = ["alloc"] }
 croner = "5"
 dioxus = { version = "=0.7.10", features = ["fullstack", "router"] }
+fancy-regex = "0.16"
 flate2 = { version = "1", default-features = false, features = ["zlib"] }
 form_urlencoded = "1"
 futures-core = "0.3"

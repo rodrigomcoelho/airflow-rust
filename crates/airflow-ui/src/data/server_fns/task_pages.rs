@@ -71,8 +71,12 @@ pub async fn task_hitl(
     {
         use crate::data::auth;
 
-        let permissions =
-            auth::require_dag_or_wildcard("GET", &dag_id, &[auth::Entity::HitlDetail]).await?;
+        let permissions = auth::require_dag_or_wildcard(
+            "GET",
+            &dag_id,
+            &[auth::Entity::HitlDetail, auth::Entity::TaskInstance],
+        )
+        .await?;
         let readable = permissions.readable_dags();
         let body = airflow_api_core::ui::task_pages::task_hitl(
             &dag_id,

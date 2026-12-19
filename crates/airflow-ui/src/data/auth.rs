@@ -353,6 +353,34 @@ mod tests {
     }
 
     #[test]
+    fn hitl_reads_need_hitl_detail_and_task_instance() {
+        use airflow_fab::authorize::{Entity, Permissions};
+
+        let entities = [Entity::HitlDetail, Entity::TaskInstance];
+        let grants = [
+            ("can_read", "DAG:a"),
+            ("can_read", "HITL Detail"),
+            ("can_read", "DAG Runs"),
+            ("can_read", "Task Instances"),
+        ];
+        let allowed = |items: &[(&str, &str)]| {
+            let permissions: Permissions = items.iter().copied().collect();
+            dag_access(&permissions, "GET", Some("a"), &entities)
+        };
+        assert!(allowed(&grants));
+        for missing in grants {
+            let remaining: Vec<_> = grants
+                .iter()
+                .copied()
+                .filter(|grant| *grant != missing)
+                .collect();
+            assert!(!allowed(&remaining), "missing {missing:?}");
+        }
+        let permissions: Permissions = grants.iter().copied().collect();
+        assert!(dag_access(&permissions, "GET", None, &entities));
+    }
+
+    #[test]
     fn bearer_wins_over_the_cookie() {
         let headers = headers(&[
             ("authorization", "Bearer abc"),

@@ -191,6 +191,7 @@ dependencies = [
  "airflow-timetable",
  "base64 0.23.1",
  "chrono",
+ "fancy-regex",
  "hmac",
  "jsonwebtoken",
  "md-5",
