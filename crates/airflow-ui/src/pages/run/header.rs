@@ -2,8 +2,9 @@
 //!
 //! Ports `pages/Run/Header.tsx`, `components/HeaderCard.tsx` and `components/NotePreview.tsx`
 //! (Apache Airflow 3.4.0): the run type icon and type label, the state badge, the stat row
-//! (logical date, partition key, run type, dates, duration, triggering user, Dag versions, conf)
-//! and the clear/mark/delete actions, with the run note under the card.
+//! (logical date, partition key, run type, dates, duration, triggering user, Team with
+//! `core.multi_team` on, Dag versions, conf) and the clear/mark/delete actions, with the run note
+//! under the card.
 //!
 //! Named stand-ins:
 //! - Plugin actions render nothing without plugins; the plugin host owns the button list.
@@ -38,6 +39,7 @@ use crate::shell::use_shell;
 pub(crate) fn RunHeader(
     run: DagRunResponse,
     #[props(default)] on_review: Option<EventHandler<()>>,
+    #[props(default)] multi_team: bool,
 ) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
@@ -173,6 +175,14 @@ pub(crate) fn RunHeader(
                                 )),
                                 "{user}"
                             }
+                        },
+                    }
+                }
+                if multi_team && let Some(team) = run.team_name.clone() {
+                    Stat {
+                        label: shell.t("common", "dagDetails.team"),
+                        value: rsx! {
+                            crate::pages::teams::TeamName { team_name: Some(team) }
                         },
                     }
                 }
@@ -435,6 +445,27 @@ mod tests {
             partition_date: None,
             team_name: None,
         }
+    }
+
+    #[test]
+    fn the_header_shows_the_team_stat_only_in_multi_team() {
+        let mut with_team = run(Some("2026-01-15T11:00:05Z"), None);
+        with_team.triggering_user_name = Some("airflow".into());
+        with_team.team_name = Some("team_a".into());
+        let html = crate::pages::runs::test_support::render_with_shell(rsx! {
+            RunHeader { run: with_team.clone(), multi_team: true }
+        });
+        let user = html.find("Triggering User").expect("triggering user");
+        let team = html.find(">Team<").expect("team stat");
+        let versions = html.find("Dag Version(s)").expect("versions stat");
+        assert!(user < team && team < versions, "{html}");
+        assert!(html.contains("airflow-team-link"), "{html}");
+        assert!(html.contains("href=\"/dags?teams=team_a\""), "{html}");
+        let off = crate::pages::runs::test_support::render_with_shell(rsx! {
+            RunHeader { run: with_team, multi_team: false }
+        });
+        assert!(!off.contains("airflow-team-link"), "{off}");
+        assert!(!off.contains(">Team<"), "{off}");
     }
 
     #[test]

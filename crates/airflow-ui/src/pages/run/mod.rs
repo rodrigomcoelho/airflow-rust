@@ -161,6 +161,7 @@ pub(crate) fn RunPage(
         .as_ref()
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
 
     let run_query = use_query(
         run_api::dag_run_key(&dag_id, &run_id),
@@ -240,7 +241,7 @@ pub(crate) fn RunPage(
     let open_review_from_header = EventHandler::new(move |_| review_open.set(true));
     let header = run.as_ref().map(|run| {
         rsx! {
-            RunHeader { run: run.clone(), on_review: open_review_from_header }
+            RunHeader { run: run.clone(), on_review: open_review_from_header, multi_team }
         }
     });
 
@@ -266,7 +267,7 @@ pub(crate) fn RunPage(
                                 }
                             },
                             RunTab::Details => rsx! {
-                                RunDetailsTable { dag_id: dag_id.clone(), run_id: run_id.clone(), run: run.clone() }
+                                RunDetailsTable { dag_id: dag_id.clone(), run_id: run_id.clone(), run: run.clone(), multi_team }
                             },
                             RunTab::AssetEvents => rsx! {
                                 AssetEventsTab {

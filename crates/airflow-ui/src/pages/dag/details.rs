@@ -1,8 +1,8 @@
 //! RT-11: the Dag Details tab.
 //!
 //! Ports `pages/Dag/Details.tsx` (Apache Airflow 3.4.0): a striped key/value table with the same
-//! `data-testid` per row and the same conditional rows (team only with multi-team, default args
-//! and params only when the API returns them, max-active-runs only when set).
+//! `data-testid` per row and the same conditional rows (team only with multi-team and a team,
+//! default args and params only when the API returns them, max-active-runs only when set).
 //!
 //! Stand-ins:
 //! - `RenderedJsonField` is rendered as a collapsible pretty-printed block instead of the
@@ -27,7 +27,7 @@ struct Version {
 }
 
 #[component]
-pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
+pub(crate) fn DagDetailsTable(dag: DagDetails, #[props(default)] multi_team: bool) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
     let extra = &dag.extra;
@@ -40,7 +40,10 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
     };
     let number = |key: &str| extra.get(key).and_then(Value::as_i64);
     let boolean = |key: &str| extra.get(key).and_then(Value::as_bool).unwrap_or(false);
-    let team = text("team_name");
+    let team = extra
+        .get("team_name")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let description = text("description");
     let timezone_name = text("timezone");
     let fileloc = text("fileloc");
@@ -99,9 +102,9 @@ pub(crate) fn DagDetailsTable(dag: DagDetails) -> Element {
                             CopyButton { value: dag.dag_id.clone() }
                         }
                     }
-                    if let Some(team) = team {
+                    if multi_team && let Some(team) = team {
                         Row { test_id: "team-row", label: shell.t("common", "dagDetails.team"),
-                            "{team}"
+                            crate::pages::teams::TeamName { team_name: Some(team) }
                         }
                     }
                     Row { test_id: "description-row", label: shell.t("common", "dagDetails.description"),
@@ -379,6 +382,24 @@ mod tests {
             "the JSON field has a copy button: {html}"
         );
         assert!(!html.contains("team-row"), "no multi-team row: {html}");
+    }
+
+    #[test]
+    fn the_team_row_links_the_team_only_in_multi_team() {
+        let mut dag = dag();
+        dag.extra.insert("team_name".into(), json!("team_a"));
+        let on = dioxus_ssr::render_element(rsx! {
+            Fixture { DagDetailsTable { dag: dag.clone(), multi_team: true } }
+        });
+        assert!(on.contains(r#"data-testid="team-row""#), "{on}");
+        assert!(on.contains("airflow-team-link"), "{on}");
+        assert!(on.contains("href=\"/dags?teams=team_a\""), "{on}");
+        assert!(on.contains(">team_a<"), "{on}");
+        let off = dioxus_ssr::render_element(rsx! {
+            Fixture { DagDetailsTable { dag, multi_team: false } }
+        });
+        assert!(!off.contains("team-row"), "{off}");
+        assert!(!off.contains("airflow-team-link"), "{off}");
     }
 
     #[test]

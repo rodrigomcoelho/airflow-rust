@@ -2,15 +2,14 @@
 //!
 //! Ports `pages/Dag/Header.tsx` and `components/HeaderCard.tsx` (Apache Airflow 3.4.0): the
 //! Dag-type label and display name, the Dag icon, the action row (docs, favorite, reparse,
-//! delete) and the stat row — Schedule, Latest Run, Next Run, Active Runs, Owner, Tags and Latest
-//! Dag Version.
+//! delete) and the stat row — Schedule, Latest Run, Next Run, Active Runs, Owner, Team (with
+//! `core.multi_team` on), Tags and Latest Dag Version.
 //!
 //! Named stand-ins, all owned by later units:
 //! - Deadline alerts, needs-review and plugin actions belong to the Dag actions family; the
 //!   header renders no empty buttons for them.
 //! - The asset-expression popover (`AssetSchedule`) needs the FND-11 asset graph; the schedule
 //!   shows the timetable summary with its description as the tooltip.
-//! - Multi-team is not a native capability (ADR-117), so the Team stat never renders.
 
 use dioxus::prelude::*;
 use serde_json::Value;
@@ -38,6 +37,7 @@ const MAX_ITEMS: usize = 3;
 pub(crate) fn DagHeader(
     #[props(default)] dag: Option<DagDetails>,
     #[props(default)] latest_run: Option<DagRunSummary>,
+    #[props(default)] multi_team: bool,
 ) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
@@ -45,6 +45,12 @@ pub(crate) fn DagHeader(
         .as_ref()
         .map(|dag| dag.dag_display_name.clone())
         .unwrap_or_default();
+    let team = dag
+        .as_ref()
+        .and_then(|dag| dag.extra.get("team_name"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let team_label = shell.t("common", "dagDetails.team");
     let stale = dag.as_ref().is_some_and(|dag| dag.is_stale);
     let paused = dag.as_ref().is_some_and(|dag| dag.is_paused);
     let draining = dag
@@ -228,6 +234,14 @@ pub(crate) fn DagHeader(
                     value: rsx! {
                         LimitedList { items: owners.clone(), kind: "owner" }
                     },
+                }
+                if multi_team && let Some(team) = team {
+                    Stat {
+                        label: team_label,
+                        value: rsx! {
+                            crate::pages::teams::TeamName { team_name: Some(team) }
+                        },
+                    }
                 }
                 Stat {
                     label: shell.t("common", "dagDetails.tags"),
@@ -838,6 +852,25 @@ mod tests {
             assert!(html.contains(text), "missing {text:?}: {html}");
         }
         assert!(!html.contains("draining-badge"), "{html}");
+    }
+
+    #[test]
+    fn the_team_stat_follows_owner_only_in_multi_team() {
+        let dag = dag(json!({"team_name": "team_a"}));
+        let on = dioxus_ssr::render_element(rsx! {
+            Fixture { DagHeader { dag: Some(dag.clone()), multi_team: true } }
+        });
+        let owner = on.find("Owner").expect("owner stat");
+        let team = on.find(">Team<").expect("team stat");
+        let tags = on.find("Tags").expect("tags stat");
+        assert!(owner < team && team < tags, "{on}");
+        assert!(on.contains("airflow-team-link"), "{on}");
+        assert!(on.contains("href=\"/dags?teams=team_a\""), "{on}");
+        let off = dioxus_ssr::render_element(rsx! {
+            Fixture { DagHeader { dag: Some(dag), multi_team: false } }
+        });
+        assert!(!off.contains("airflow-team-link"), "{off}");
+        assert!(!off.contains(">Team<"), "{off}");
     }
 
     #[test]

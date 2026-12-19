@@ -1,9 +1,9 @@
 //! RT-12: the Dag run Details tab.
 //!
 //! Ports `pages/Run/Details.tsx` (Apache Airflow 3.4.0): a striped key/value table with the same
-//! conditional rows (conf only when non-empty, partition date only when set, bundle version only
-//! when set, expected duration only when the Dag has completed runs) and the `dag-run-state`
-//! test id.
+//! conditional rows (conf only when non-empty, Team with `core.multi_team` on, partition date only
+//! when set, bundle version only when set, expected duration only when the Dag has completed runs)
+//! and the `dag-run-state` test id.
 //!
 //! Stand-ins: the conf and per-version tables render as pretty-printed JSON/code instead of the
 //! reference's collapsible JSON tree; the clipboard uses `navigator.clipboard` after hydration.
@@ -25,6 +25,7 @@ pub(crate) fn RunDetailsTable(
     dag_id: String,
     run_id: String,
     #[props(default)] run: Option<DagRunResponse>,
+    #[props(default)] multi_team: bool,
 ) -> Element {
     let shell = use_shell();
     let timezone = shell.timezone();
@@ -95,6 +96,11 @@ pub(crate) fn RunDetailsTable(
                     div { class: "run-details-run-type",
                         RunTypeIcon { run_type: parsed_type }
                         p { "{run_type}" }
+                    }
+                }
+                if multi_team && let Some(team) = run.team_name.clone() {
+                    Row { label: shell.t("common", "dagDetails.team"),
+                        crate::pages::teams::TeamName { team_name: Some(team) }
                     }
                 }
                 Row { label: shell.t("common", "duration"),
@@ -274,5 +280,66 @@ fn clipboard_icon() -> Element {
             rect { width: "8", height: "4", x: "8", y: "2", rx: "1", ry: "1" }
             path { d: "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(team_name: Option<&str>) -> DagRunResponse {
+        DagRunResponse {
+            dag_run_id: "run".into(),
+            dag_id: "dag".into(),
+            logical_date: None,
+            queued_at: None,
+            start_date: Some("2026-01-15T11:00:00Z".into()),
+            end_date: Some("2026-01-15T11:00:30Z".into()),
+            duration: Some(30.0),
+            data_interval_start: None,
+            data_interval_end: None,
+            run_after: None,
+            last_scheduling_decision: None,
+            run_type: "manual".into(),
+            state: Some("success".into()),
+            triggered_by: None,
+            triggering_user_name: None,
+            conf: None,
+            note: None,
+            dag_versions: Vec::new(),
+            bundle_version: None,
+            dag_display_name: "dag".into(),
+            partition_key: None,
+            partition_date: None,
+            team_name: team_name.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn the_details_table_shows_the_team_row_only_in_multi_team() {
+        let html = crate::pages::runs::test_support::render_with_shell(rsx! {
+            RunDetailsTable {
+                dag_id: "dag".to_string(),
+                run_id: "run".to_string(),
+                run: Some(run(Some("team_a"))),
+                multi_team: true,
+            }
+        });
+        let run_type = html.find("Run Type").expect("run type row");
+        let team = html.find(">Team<").expect("team row");
+        let duration = html.find("Duration").expect("duration row");
+        assert!(run_type < team && team < duration, "{html}");
+        assert!(html.contains("airflow-team-link"), "{html}");
+        assert!(html.contains("href=\"/dags?teams=team_a\""), "{html}");
+        let off = crate::pages::runs::test_support::render_with_shell(rsx! {
+            RunDetailsTable {
+                dag_id: "dag".to_string(),
+                run_id: "run".to_string(),
+                run: Some(run(Some("team_a"))),
+                multi_team: false,
+            }
+        });
+        assert!(!off.contains("airflow-team-link"), "{off}");
+        assert!(!off.contains(">Team<"), "{off}");
     }
 }

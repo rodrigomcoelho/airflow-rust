@@ -24,7 +24,7 @@ pub async fn config() -> Result<UiConfig, ServerFnError> {
 /// `/ui/auth/menus` + `/ui/auth/me` for the shell.
 ///
 /// Plugin nav entries come from the client plugin catalog, like upstream. Not filled yet: the
-/// `[api] theme` logo and teams (multi-team deployments stay on React). The menus are filtered
+/// `[api] theme` logo. The menus are filtered
 /// with the same FAB `menu_access` permissions as `fab_auth_manager.filter_authorized_menu_items`.
 /// A failed lookup falls back to the static admin menu so a transient DB error cannot blank the sidebar; page data still
 /// enforces its own permissions.
@@ -124,14 +124,20 @@ async fn load_shell() -> ShellData {
         return shell_base();
     };
     // `SimpleAuthManager` names the user by its username and shows every menu entry and no extra
-    // ones (`simple_auth_manager.py:403-406`, `base_auth_manager.py:952-962`); the Rust UI only
-    // runs without multi-team, so no teams.
+    // ones (`simple_auth_manager.py:403-406`, `base_auth_manager.py:952-962`). Its teams follow
+    // `/ui/auth/me` (`routes/ui/auth.py:62-64`): `get_authorized_teams` only in multi-team mode.
     let simple_user = airflow_auth::simple::User::from_claims(&claims)
         .filter(|_| airflow_auth::simple::enabled());
     if airflow_auth::simple::enabled() && simple_user.is_none() {
         return shell_base();
     }
     let simple = simple_user.is_some();
+    let teams = match simple_user.as_ref() {
+        Some(user) if airflow_config::multi_team() => {
+            airflow_api_core::teams::authorized_teams(user).await.ok()
+        }
+        _ => None,
+    };
     let profile = match &simple_user {
         Some(user) => Some((user.username.clone(), user.username.clone())),
         None => airflow_fab::profile(&user_id).await.ok().flatten(),
@@ -147,7 +153,7 @@ async fn load_shell() -> ShellData {
             id: user_id,
             username,
             display_name,
-            teams: None,
+            teams,
         }
     });
     ShellData {

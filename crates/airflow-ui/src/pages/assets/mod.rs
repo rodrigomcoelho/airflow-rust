@@ -10,10 +10,8 @@
 //! (ADR-118). The list keeps the previous page while a filter change loads, like
 //! `placeholderData: (prev) => prev`.
 //!
-//! Stand-ins: multi-team columns and team links stay out (the capability gate routes
-//! `core.multi_team` deployments to React); the materialize tab triggers the upstream Dag with
-//! the reference defaults instead of the full TriggerDAGForm (that form belongs to the Dag
-//! routes).
+//! Stand-ins: the materialize tab triggers the upstream Dag with the reference defaults instead
+//! of the full TriggerDAGForm (that form belongs to the Dag routes).
 
 mod modal;
 mod query;
@@ -74,6 +72,7 @@ pub(crate) fn AssetsPage() -> Element {
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
     let title = format!("{} - {instance_name}", shell.t("common", "nav.assets"));
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
 
     let initial_url = use_hook(current_query);
     let initial_state = AssetsUrlState::read(&initial_url, fallback_page_size);
@@ -237,7 +236,7 @@ pub(crate) fn AssetsPage() -> Element {
     let rows: Vec<DataTableRow> = data
         .assets
         .iter()
-        .map(|asset| row(asset, &timezone))
+        .map(|asset| row(asset, &timezone, multi_team))
         .collect();
 
     let current = state();
@@ -336,7 +335,7 @@ fn columns(shell: &crate::shell::ShellContext) -> Vec<DataTableColumn> {
     ]
 }
 
-fn row(asset: &AssetResponse, timezone: &str) -> DataTableRow {
+fn row(asset: &AssetResponse, timezone: &str, multi_team: bool) -> DataTableRow {
     let last_event = asset
         .last_asset_event
         .as_ref()
@@ -374,9 +373,9 @@ fn row(asset: &AssetResponse, timezone: &str) -> DataTableRow {
                 Time { datetime: last_event, timezone: timezone.clone() }
             },
             rsx! { "{asset.group}" },
-            rsx! { DependenciesPopover { dependencies: scheduled, kind: DependencyKind::Dag } },
-            rsx! { DependenciesPopover { dependencies: producing, kind: DependencyKind::Task } },
-            rsx! { DependenciesPopover { dependencies: consuming, kind: DependencyKind::Task } },
+            rsx! { DependenciesPopover { dependencies: scheduled, kind: DependencyKind::Dag, multi_team } },
+            rsx! { DependenciesPopover { dependencies: producing, kind: DependencyKind::Task, multi_team } },
+            rsx! { DependenciesPopover { dependencies: consuming, kind: DependencyKind::Task, multi_team } },
             rsx! { AliasesPopover { aliases } },
             rsx! { WatchersPopover { watchers } },
             rsx! {
@@ -442,6 +441,15 @@ impl Dependency {
             Self::Inlet(task) => format!("{}.{}", task.dag_id, task.task_id),
         }
     }
+
+    /// Only the Dag and outlet-task references carry a team; an inlet reference has no team.
+    fn team_name(&self) -> Option<&str> {
+        match self {
+            Self::Dag(dag) => dag.team_name.as_deref(),
+            Self::Task(task) => task.team_name.as_deref(),
+            Self::Inlet(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -451,9 +459,14 @@ enum DependencyKind {
 }
 
 /// `DependencyPopover.tsx`: an outline button with the count and the plural noun; the content is
-/// a list of Dag or Dag.task links. The button is only rendered with dependencies, like upstream.
+/// a list of Dag or Dag.task links with the owning team in multi-team mode. The button is only
+/// rendered with dependencies, like upstream.
 #[component]
-fn DependenciesPopover(dependencies: Vec<Dependency>, kind: DependencyKind) -> Element {
+fn DependenciesPopover(
+    dependencies: Vec<Dependency>,
+    kind: DependencyKind,
+    #[props(default)] multi_team: bool,
+) -> Element {
     let shell = use_shell();
     if dependencies.is_empty() {
         return rsx! {};
@@ -482,11 +495,26 @@ fn DependenciesPopover(dependencies: Vec<Dependency>, kind: DependencyKind) -> E
             if open() {
                 div { class: "assets-popover-content", role: "dialog", aria_label: label.clone(),
                     for dependency in dependencies {
-                        div { key: "{dependency.key()}", class: "assets-popover-row",
-                            a { href: airflow_ui_api::with_base(dependency.href()), "{dependency.label()}" }
+                        DependencyRow {
+                            key: "{dependency.key()}",
+                            dependency,
+                            multi_team,
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn DependencyRow(dependency: Dependency, #[props(default)] multi_team: bool) -> Element {
+    rsx! {
+        div { class: "assets-popover-row",
+            a { href: airflow_ui_api::with_base(dependency.href()), "{dependency.label()}" }
+            crate::pages::teams::TeamNameWithIcon {
+                team_name: dependency.team_name().map(str::to_string),
+                multi_team,
             }
         }
     }
@@ -615,6 +643,49 @@ mod tests {
             updated_at: String::new(),
         });
         assert_eq!(inlet.label(), "d.t");
+    }
+
+    use crate::shell::context::provide_shell_with;
+    use crate::shell::model::ShellData;
+    use crate::shell::preferences::Bootstrap;
+
+    #[component]
+    fn Fixture(children: Element) -> Element {
+        let _ = provide_shell_with(Bootstrap::default(), ShellData::default());
+        rsx! { {children} }
+    }
+
+    fn dependency_row(dependency: Dependency, multi_team: bool) -> String {
+        dioxus_ssr::render_element(rsx! {
+            Fixture { DependencyRow { dependency, multi_team } }
+        })
+    }
+
+    #[test]
+    fn dependency_rows_show_the_team_only_in_multi_team() {
+        let dag = Dependency::Dag(DagScheduleAssetReference {
+            dag_id: "d".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            team_name: Some("team_a".into()),
+        });
+        let html = dependency_row(dag.clone(), true);
+        assert!(html.contains("airflow-team-link"), "{html}");
+        assert!(html.contains("href=\"/dags?teams=team_a\""), "{html}");
+        assert!(html.contains("airflow-visually-hidden"), "{html}");
+        let off = dependency_row(dag, false);
+        assert!(!off.contains("airflow-team-link"), "{off}");
+        assert!(!off.contains("airflow-icon"), "{off}");
+
+        let inlet = Dependency::Inlet(TaskInletAssetReference {
+            dag_id: "d".into(),
+            task_id: "t".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        });
+        let html = dependency_row(inlet, true);
+        assert!(!html.contains("airflow-team-link"), "{html}");
+        assert!(!html.contains("airflow-icon"), "{html}");
     }
 }
 

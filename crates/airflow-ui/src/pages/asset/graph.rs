@@ -106,6 +106,7 @@ pub(crate) fn AssetGraphPanel(
         NodeType::Dag => rsx! {
             GraphDagNode {
                 dag_id: node.label.clone(),
+                team: node.team.clone(),
                 on_toggle: move |dag_id| pause_requested.set(Some(dag_id)),
                 pending: pause_pending,
             }
@@ -283,10 +284,11 @@ fn GraphAssetNode(asset_id: String, label: String, selected: bool) -> Element {
     }
 }
 
-/// `DagNode.tsx`. The team line never renders: multi-team deployments use the React UI.
+/// `DagNode.tsx`, including the muted italic team line of multi-team deployments.
 #[component]
 fn GraphDagNode(
     dag_id: String,
+    #[props(default)] team: Option<String>,
     on_toggle: EventHandler<String>,
     pending: Signal<BTreeSet<String>>,
 ) -> Element {
@@ -310,6 +312,9 @@ fn GraphDagNode(
                 }
             }
             Link { class: "asset-node__link", to: "/dags/{dag_id}", "{display_name}" }
+            if let Some(team) = team {
+                p { class: "asset-node__team", "{team}" }
+            }
         }
     }
 }
@@ -461,6 +466,7 @@ mod tests {
                     id: "dag:d".to_string(),
                     label: "d".to_string(),
                     node_type: NodeType::Dag,
+                    team: Some("team_a".to_string()),
                     ..DependencyNode::default()
                 },
             ],
@@ -473,5 +479,6 @@ mod tests {
         assert_eq!(structure.nodes.len(), 2);
         assert_eq!(structure.edges.len(), 1);
         assert_eq!(structure.edges[0].source_id, "asset:1");
+        assert_eq!(structure.nodes[1].team.as_deref(), Some("team_a"));
     }
 }

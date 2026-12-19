@@ -22,13 +22,25 @@ const pages = [
   { id: "events", path: "/events", ready: '[data-testid="data-table-header"]', a: "ui_parity_healthy", b: "ui_parity_failed" },
   { id: "jobs", path: "/jobs", ready: '[data-testid="data-table-header"]', a: "triggerer-a", b: "triggerer-b" },
 ];
-// The 3.4.1 pages that show the team column, team card field or team filter.
+// The 3.4.1 pages that show the team column, team field, team link or team filter.
 const RUST_PAGES = [
   ...pages,
   { id: "task-instances", path: "/task_instances", ready: '[data-testid="table-list"]' },
   { id: "deadlines", path: "/deadlines", ready: '[data-testid="data-table-header"]' },
   { id: "xcoms", path: "/xcoms", ready: '[data-testid="data-table-header"]' },
   { id: "required-actions", path: "/required_actions", ready: '[data-testid="data-table-header"]' },
+  { id: "run-header", path: "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00", ready: '[data-testid="header-card"]' },
+  { id: "run-details", path: "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/details", ready: '[data-testid="dag-run-state"]' },
+  { id: "task-instance-header", path: "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract", ready: '[data-testid="header-card"]' },
+  { id: "task-instance-details", path: "/dags/ui_parity_healthy/runs/scheduled__2026-01-15T06:00:00+00:00/tasks/extract/details", ready: '[data-testid="header-card"]' },
+  { id: "dag-bundle-detail", path: "/dag_bundles/ui_parity", ready: '[data-testid="header-card"]' },
+  { id: "assets", path: "/assets", ready: '[data-testid="table-list"]' },
+  { id: "asset-detail", path: "/assets/920001", ready: '[data-testid="header-card"]' },
+];
+// Team-b details are only visible to the admin.
+const RUST_ADMIN_PAGES = [
+  { id: "run-details-failed", path: "/dags/ui_parity_failed/runs/scheduled__2026-01-15T05:00:00+00:00/details", ready: '[data-testid="dag-run-state"]' },
+  { id: "dag-bundle-detail-team-b", path: "/dag_bundles/ui_parity_team_b", ready: '[data-testid="header-card"]' },
 ];
 const RUST_TEAMS = process.env.UI_PARITY_TEAMS_RUST === "1";
 
@@ -116,6 +128,53 @@ test.describe("multi-team reference", () => {
       }
     }
 
+    for (const { id, path, ready } of RUST_ADMIN_PAGES) {
+      test(`${path} matches React for the team_b admin`, async ({ browser }) => {
+        const react = await capture(browser, "react", { id: `teams-react-${id}-admin`, path, ready }, LIGHT, ADMIN);
+        const rust = await capture(browser, "rust", { id: `teams-rust-${id}-admin`, path, ready }, LIGHT, ADMIN);
+        expect(react.pageErrors, `React page errors on ${path}`).toEqual([]);
+        expect(rust.pageErrors, `Rust page errors on ${path}`).toEqual([]);
+        expect(react.httpProblems, `React HTTP errors on ${path}`).toEqual([]);
+        expect(rust.httpProblems, `Rust HTTP errors on ${path}`).toEqual([]);
+        expect(rust.title).toBe(react.title);
+        const diff = compareText(react.text, rust.text);
+        expect(diff, diff ? formatTextDiff(diff) : "").toBeNull();
+      });
+    }
+
+    test("Dag details header and team row match React", async ({ browser }) => {
+      const routes = [
+        { dag: "ui_parity_healthy", team: "team_a", users: [ADMIN, TEAM_A] },
+        { dag: "ui_parity_failed", team: "team_b", users: [ADMIN] },
+      ];
+      for (const { dag, team, users } of routes) {
+        for (const username of users) {
+          const texts: Array<[string, string]> = [];
+          for (const target of ["react", "rust"] as const) {
+            const baseURL = target === "react" ? REACT_UI_URL : RUST_UI_URL;
+            const context = await browser.newContext({
+              baseURL,
+              storageState: await loginState(browser, baseURL, username),
+            });
+            try {
+              const page = await context.newPage();
+              await page.goto(`/dags/${dag}/details`);
+              await page.locator('[data-testid="dag-details-table"]').waitFor({ state: "visible" });
+              await page.waitForLoadState("networkidle");
+              texts.push([
+                flattenText(await page.locator('[data-testid="header-card"]').innerText()),
+                flattenText(await page.locator('[data-testid="team-row"]').innerText()),
+              ]);
+            } finally {
+              await context.close();
+            }
+          }
+          expect(texts[0][1], `${targetLabel(username)} ${dag} team row`).toContain(`Team ${team}`);
+          expect(texts[1], `${targetLabel(username)} ${dag}`).toEqual(texts[0]);
+        }
+      }
+    });
+
     for (const path of ["/dags?teams=team_a", "/events?teams=team_b"]) {
       const ready = path.startsWith("/dags")
         ? '[data-testid="card-list"]'
@@ -158,6 +217,7 @@ test.describe("multi-team reference", () => {
           const page = await context.newPage();
           await page.goto("/dags");
           await page.locator('[data-testid="card-list"]').first().waitFor({ state: "visible" });
+          await page.waitForLoadState("networkidle");
           await page.locator('[data-testid="add-filter-button"]').click();
           await page.locator('[data-testid="add-filter-teams"]').click();
           await expect(page.locator('[data-testid^="teams-filter-"]')).toHaveCount(teams.length);
@@ -169,6 +229,83 @@ test.describe("multi-team reference", () => {
         }
       }
     });
+
+    test("asset dependency popovers show the team the same way", async ({ browser }) => {
+      const places = [
+        {
+          path: "/assets",
+          ready: '[data-testid="table-list"]',
+          button: (page: Page) => page.locator("tr").filter({ hasText: "ui_parity_raw_orders" }).getByRole("button", { name: "1 Task" }),
+        },
+        {
+          path: "/assets/920001",
+          ready: '[data-testid="header-card"]',
+          button: (page: Page) => page.getByRole("button", { name: "1 Task" }),
+        },
+      ];
+      for (const username of [ADMIN, TEAM_A]) {
+        for (const { path, ready, button } of places) {
+          const texts: string[] = [];
+          for (const target of ["react", "rust"] as const) {
+            const baseURL = target === "react" ? REACT_UI_URL : RUST_UI_URL;
+            const context = await browser.newContext({
+              baseURL,
+              storageState: await loginState(browser, baseURL, username),
+            });
+            try {
+              const page = await context.newPage();
+              await page.goto(path);
+              await page.locator(ready).waitFor({ state: "visible" });
+              await page.waitForLoadState("networkidle");
+              const trigger = button(page);
+              await trigger.click();
+              const dialog = page.locator('[role="dialog"]:not([data-state="closed"])');
+              await expect(dialog).toBeVisible();
+              texts.push(flattenText(await dialog.innerText()));
+            } finally {
+              await context.close();
+            }
+          }
+          expect(texts[0], `${targetLabel(username)} ${path}`).toContain("team_a");
+          expect(texts[1], `${targetLabel(username)} ${path}`).toBe(texts[0]);
+        }
+      }
+    });
+
+    test("the user menu lists the caller's teams in both UIs", async ({ browser }) => {
+      for (const [username, teams] of [[ADMIN, ["team_a", "team_b"]], [TEAM_A, ["team_a"]]] as const) {
+        for (const target of ["react", "rust"] as const) {
+          const baseURL = target === "react" ? REACT_UI_URL : RUST_UI_URL;
+          const context = await browser.newContext({
+            baseURL,
+            storageState: await loginState(browser, baseURL, username),
+          });
+          try {
+            const page = await context.newPage();
+            await page.goto("/home");
+            await page.locator('[data-testid="stats-card"]').first().waitFor({ state: "visible" });
+            await page.waitForLoadState("networkidle");
+            const trigger = page.getByRole("button", { name: "User" });
+            const box = await trigger.boundingBox();
+            expect(box).not.toBeNull();
+            // A raw pointer move opens the menu on hover; clicking a trigger whose backdrop is
+            // already open (Rust) or whose hover dwell fires mid-click (React) would be racy.
+            await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+            const menu = page.getByRole("menu");
+            await expect(menu).toBeVisible();
+            await expect(menu).toContainText("Teams");
+            for (const team of teams) {
+              await expect(menu).toContainText(team);
+            }
+            if (username === TEAM_A) {
+              await expect(menu).not.toContainText("team_b");
+            }
+          } finally {
+            await context.close();
+          }
+        }
+      }
+    });
   });
 
   function flattenText(text: string): string {
@@ -176,6 +313,10 @@ test.describe("multi-team reference", () => {
       .replace(/\s+/g, " ")
       .replace(/\s*:\s*/g, ": ")
       .trim();
+  }
+
+  function targetLabel(username: string): string {
+    return username === ADMIN ? "admin" : "team_a_op";
   }
 
   const forms = [
