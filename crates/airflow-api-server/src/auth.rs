@@ -168,20 +168,23 @@ pub async fn authorize(
             dag,
         } => {
             let method = auth_method.unwrap_or(method);
-            let allowed = airflow_fab::authorize::authorize_dag(
-                &permissions,
-                method,
-                dag_id.as_deref(),
-                entity,
-            );
-            if allowed || !dag {
-                allowed
+            if dag {
+                // A team-restricted Simple caller passes the role check for a wildcard or missing
+                // Dag (its team is unknown) and the route answers its own 404.
+                airflow_fab::authorize::authorize_dag_or_missing(
+                    &permissions,
+                    method,
+                    dag_id.as_deref(),
+                    entity,
+                )
+                .await
             } else {
-                // A team-restricted Simple caller passes the role check for a Dag that does not
-                // exist (its team is unknown) and the route answers 404.
-                airflow_fab::authorize::missing_dag_allowed(&permissions, method, dag_id.as_deref())
-                    .await
-                    .unwrap_or(false)
+                airflow_fab::authorize::authorize_dag(
+                    &permissions,
+                    method,
+                    dag_id.as_deref(),
+                    entity,
+                )
             }
         }
         _ => true,

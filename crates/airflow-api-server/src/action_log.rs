@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 use sqlx::Row;
+use uuid::Uuid;
 
 /// Fields the reference never copies into `extra` (`decorators.py:281-289`).
 const SKIP: [&str; 8] = [
@@ -64,6 +65,22 @@ pub struct Action<'a> {
     pub query: &'a str,
     pub path_params: &'a HashMap<String, String>,
     pub body: &'a [u8],
+}
+
+/// The body bytes `action_logging()` would read: the reference parses a JSON body even on handlers
+/// that declare none (`decorators.py:239-243`), only when the request declares JSON.
+pub async fn json_body(req: axum::extract::Request) -> axum::body::Bytes {
+    let json = req
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("application/json"));
+    if !json {
+        return axum::body::Bytes::new();
+    }
+    axum::body::to_bytes(req.into_body(), 1 << 20)
+        .await
+        .unwrap_or_default()
 }
 
 /// `record` for a handler that already read the request body.
@@ -190,12 +207,164 @@ async fn owner(
     })
 }
 
-/// The one live attempt a task-scoped request addresses, if it names exactly one.
+/// Reference `request.query_params`: percent/plus decoded, repeated keys keep their last value.
+fn query_params(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode(key), decode(value))
+        })
+        .collect()
+}
+
+/// Reference `params = {**query, **path, **body}` in the decorator's order (`decorators.py:265`).
+/// JSON values keep their types so `int()`/`UUID()`/truthiness follow Python below.
+fn action_params(
+    query: &str,
+    path_params: &HashMap<String, String>,
+    body: Option<&Map<String, Value>>,
+) -> HashMap<String, Value> {
+    let mut params: HashMap<String, Value> = query_params(query)
+        .into_iter()
+        .map(|(key, value)| (key, Value::String(value)))
+        .collect();
+    for (key, value) in path_params {
+        params.insert(key.clone(), Value::String(value.clone()));
+    }
+    if let Some(map) = body {
+        for (key, value) in map {
+            params.insert(key.clone(), value.clone());
+        }
+    }
+    params
+}
+
+/// Python truthiness for the values `params` can hold.
+fn python_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|float| float != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+/// Python decimal `int(text)`: surrounding whitespace, an optional sign, and single underscores
+/// between digits.
+fn python_int_str(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(digits) => ("-", digits),
+        None => ("", text.strip_prefix('+').unwrap_or(text)),
+    };
+    if digits.is_empty()
+        || digits.starts_with('_')
+        || digits.ends_with('_')
+        || digits.contains("__")
+    {
+        return None;
+    }
+    let mut cleaned = String::with_capacity(digits.len() + sign.len());
+    cleaned.push_str(sign);
+    cleaned.extend(digits.chars().filter(|c| *c != '_'));
+    cleaned.parse().ok()
+}
+
+/// Python `int(value)`, narrowed to the SQL coordinate type.
+fn python_int(value: &Value) -> Option<i32> {
+    let integer = match value {
+        Value::Bool(flag) => {
+            if *flag {
+                1
+            } else {
+                0
+            }
+        }
+        Value::Number(number) => match number.as_i64() {
+            Some(integer) => integer,
+            None => number.as_f64().filter(|f| f.is_finite())?.trunc() as i64,
+        },
+        Value::String(text) => python_int_str(text)?,
+        _ => return None,
+    };
+    i32::try_from(integer).ok()
+}
+
+/// Python `UUID(str)`: drops `urn:`/`uuid:` anywhere, trims braces at the ends, and removes every
+/// hyphen before parsing 32 hex digits (`uuid.py:UUID.__init__`).
+fn python_uuid(text: &str) -> Option<Uuid> {
+    let text = text.replace("urn:", "").replace("uuid:", "");
+    let hex = text.trim_matches(|c| c == '{' || c == '}').replace('-', "");
+    if hex.len() != 32 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Uuid::parse_str(&hex).ok()
+}
+
+/// A path/query/body value written to a Log string column.
+fn log_column_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// `scope.get("run_id") or scope.get("dag_run_id")` with Python truthiness.
+fn pick_run_id(scope: &HashMap<String, Value>) -> Option<String> {
+    ["run_id", "dag_run_id"]
+        .iter()
+        .find_map(|key| scope.get(*key).filter(|value| python_truthy(value)))
+        .and_then(log_column_text)
+}
+
+/// `public_map_index_expression` (`models/task_coordinates.py:106-112`).
+const PUBLIC_MAP_INDEX: &str = "(case when ti.region_id = '00000000-0000-0000-0000-000000000000'::uuid \
+     or exists (select 1 from dynamic_region r where r.id = ti.region_id and r.node_id = ti.task_id) \
+     then ti.region_index else -1 end)";
+
+enum CoordinateFilter {
+    PublicIndex(i32),
+    Region(Uuid, Option<i32>),
+}
+
+/// `build_coordinate_filters` + the `int()`/`UUID()` parsing `_find_addressed_attempt` does.
+fn coordinate_filter(params: &HashMap<String, Value>) -> Option<CoordinateFilter> {
+    let map_index = match params.get("map_index") {
+        None => -1,
+        Some(value) => python_int(value)?,
+    };
+    let region_id = match params.get("region_id") {
+        None => None,
+        Some(value) if !python_truthy(value) => None,
+        Some(Value::String(text)) => Some(python_uuid(text)?),
+        // `UUID(str(<non-string>))` raises, which the decorator turns into no attempt.
+        Some(_) => return None,
+    };
+    let region_index = match params.get("region_index") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(python_int(value)?),
+    };
+    if region_index.is_some() && region_id.is_none() {
+        return None;
+    }
+    match region_id {
+        None => Some(CoordinateFilter::PublicIndex(map_index)),
+        Some(id) => Some(CoordinateFilter::Region(id, region_index)),
+    }
+}
+
+/// The one live attempt a task-scoped request addresses, if it names exactly one
+/// (`_find_addressed_attempt`, `decorators.py:201-234`) and its real public `map_index`.
 async fn addressed_attempt(
     pool: &sqlx::PgPool,
     path_params: &HashMap<String, String>,
-    query: &str,
-) -> Result<Option<(String, i32)>, sqlx::Error> {
+    params: &HashMap<String, Value>,
+) -> Result<Option<(String, Option<i32>)>, sqlx::Error> {
     let (Some(dag_id), Some(run_id), Some(task_id)) = (
         path_params.get("dag_id"),
         path_params.get("dag_run_id"),
@@ -203,25 +372,149 @@ async fn addressed_attempt(
     ) else {
         return Ok(None);
     };
-    let map_index = query
-        .split('&')
-        .filter_map(|pair| pair.split_once('='))
-        .find(|(key, _)| *key == "map_index")
-        .and_then(|(_, value)| decode(value).parse::<i32>().ok())
-        .unwrap_or(-1);
-    let rows = sqlx::query(
-        "select id::text, region_index from task_instance where dag_id = $1 and run_id = $2 and task_id = $3 and working_set and region_index = $4 limit 2",
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(task_id)
-    .bind(map_index)
-    .fetch_all(pool)
-    .await?;
+    let Some(filter) = coordinate_filter(params) else {
+        return Ok(None);
+    };
+    let rows = match filter {
+        CoordinateFilter::PublicIndex(map_index) => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "select ti.id::text as id, {PUBLIC_MAP_INDEX} as public_map_index \
+                 from task_instance ti \
+                 where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and ti.working_set \
+                   and {PUBLIC_MAP_INDEX} = $4 limit 2"
+            )))
+            .bind(dag_id)
+            .bind(run_id)
+            .bind(task_id)
+            .bind(map_index)
+            .fetch_all(pool)
+            .await?
+        }
+        CoordinateFilter::Region(region_id, region_index) => {
+            let sql = if region_index.is_some() {
+                format!(
+                    "select ti.id::text as id, {PUBLIC_MAP_INDEX} as public_map_index \
+                     from task_instance ti \
+                     where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and ti.working_set \
+                       and ti.region_id = $4 and ti.region_index = $5 limit 2"
+                )
+            } else {
+                format!(
+                    "select ti.id::text as id, {PUBLIC_MAP_INDEX} as public_map_index \
+                     from task_instance ti \
+                     where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and ti.working_set \
+                       and ti.region_id = $4 limit 2"
+                )
+            };
+            let query = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(dag_id)
+                .bind(run_id)
+                .bind(task_id)
+                .bind(region_id);
+            let query = match region_index {
+                Some(index) => query.bind(index),
+                None => query,
+            };
+            query.fetch_all(pool).await?
+        }
+    };
+    single_attempt(&rows)
+}
+
+fn single_attempt(
+    rows: &[sqlx::postgres::PgRow],
+) -> Result<Option<(String, Option<i32>)>, sqlx::Error> {
     if rows.len() != 1 {
         return Ok(None);
     }
-    Ok(Some((rows[0].get("id"), rows[0].get("region_index"))))
+    let id: String = rows[0].try_get("id")?;
+    let index: Option<i32> = rows[0].try_get("public_map_index")?;
+    Ok(Some((id, index)))
+}
+
+/// Reference `TEAM_NAME_PATTERN` (`models/team.py:45`).
+fn valid_team_name(name: &str) -> bool {
+    let count = name.chars().count();
+    (3..=50).contains(&count)
+        && !name.contains("__")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+async fn dag_team(
+    pool: &sqlx::PgPool,
+    dag_id: Option<&str>,
+) -> Result<Option<String>, sqlx::Error> {
+    let Some(dag_id) = dag_id.filter(|dag_id| !dag_id.is_empty()) else {
+        return Ok(None);
+    };
+    if !airflow_config::multi_team() {
+        return Ok(None);
+    }
+    sqlx::query_scalar(
+        "select bt.team_name from dag d \
+           join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+          where d.dag_id = $1 limit 1",
+    )
+    .bind(dag_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// `_resolve_team_name` (`decorators.py:204-231`) plus the `Log` before-insert hook for a Dag
+/// (`models/log.py:174-203`), so the audit row carries the team the reference stamps on it.
+async fn resolve_team_name(
+    pool: &sqlx::PgPool,
+    params: &HashMap<String, Value>,
+    dag_id: Option<&str>,
+) -> Result<Option<String>, sqlx::Error> {
+    // `params` merges query/path/body, so a non-string team_name shadows them; only a JSON
+    // string is a team name to the reference (`isinstance(team_name, str)`).
+    if let Some(Value::String(name)) = params.get("team_name") {
+        if valid_team_name(name) {
+            return Ok(Some(name.clone()));
+        }
+        // An invalid string logs none before the handler rejects it; the Log hook still stamps
+        // a Dag-scoped row from its Dag.
+        return dag_team(pool, dag_id).await;
+    }
+    if dag_id.is_some_and(|dag_id| !dag_id.is_empty()) {
+        return dag_team(pool, dag_id).await;
+    }
+    if !airflow_config::multi_team() {
+        return Ok(None);
+    }
+    for (param, sql) in [
+        (
+            "pool_name",
+            "select team_name from slot_pool where pool = $1 limit 1",
+        ),
+        (
+            "variable_key",
+            "select team_name from variable where key = $1 limit 1",
+        ),
+        (
+            "connection_id",
+            "select team_name from connection where conn_id = $1 limit 1",
+        ),
+    ] {
+        let Some(resource_id) = params.get(param).filter(|value| !value.is_null()) else {
+            continue;
+        };
+        // The reference returns the first present resource's team, even when the lookup is None.
+        let team: Option<Option<String>> = match resource_id {
+            Value::String(resource_id) => {
+                sqlx::query_scalar(sql)
+                    .bind(resource_id)
+                    .fetch_optional(pool)
+                    .await?
+            }
+            _ => return Ok(None),
+        };
+        return Ok(team.flatten());
+    }
+    Ok(None)
 }
 
 /// `SecretsMasker.should_hide_value_for_key` (`secrets_masker.py:588-602`): a substring match on the
@@ -448,32 +741,43 @@ pub async fn record(action: Action<'_>, user_id: Option<&str>) {
     }
     extra.insert("method".into(), Value::String(action.method.to_string()));
 
+    let params = action_params(action.query, action.path_params, body.as_ref());
     let (owner, owner_display) = owner(pool, user_id).await.unwrap_or((None, None));
-    let attempt = addressed_attempt(pool, action.path_params, action.query)
+    let attempt = addressed_attempt(pool, action.path_params, &params)
         .await
         .unwrap_or(None);
     let (task_instance_id, map_index) = match attempt {
-        Some((id, index)) => (Some(id), Some(index)),
+        Some((id, index)) => (Some(id), index),
         None => (None, None),
     };
-    // `scope = path_params + body`: a bulk endpoint (clear) names its run only in the body.
-    let body_text = |key: &str| {
-        body.as_ref()
-            .and_then(|map| map.get(key))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
-    let dag_id = body_text("dag_id").or_else(|| action.path_params.get("dag_id").cloned());
-    let task_id = body_text("task_id").or_else(|| action.path_params.get("task_id").cloned());
-    let run_id = body_text("run_id")
-        .or_else(|| body_text("dag_run_id"))
-        .or_else(|| action.path_params.get("dag_run_id").cloned());
+    // `scope = path_params + body`: a bulk endpoint (clear) names its run only in the body, and
+    // the reference applies Python truthiness when reading `run_id`/`dag_id` from it.
+    let mut scope: HashMap<String, Value> = action
+        .path_params
+        .iter()
+        .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+        .collect();
+    if let Some(map) = &body {
+        for (key, value) in map {
+            scope.insert(key.clone(), value.clone());
+        }
+    }
+    let dag_id = scope.get("dag_id").and_then(log_column_text);
+    let task_id = scope.get("task_id").and_then(log_column_text);
+    let run_id = pick_run_id(&scope);
+    let resolved_dag = scope
+        .get("dag_id")
+        .filter(|value| python_truthy(value))
+        .and_then(log_column_text);
+    let team_name = resolve_team_name(pool, &params, resolved_dag.as_deref())
+        .await
+        .unwrap_or(None);
 
     let _ = sqlx::query(
         r#"
         insert into log (dttm, dag_id, task_id, map_index, event, run_id, owner, owner_display_name,
-                         extra, task_instance_id)
-        values (now(), $1, $2, $3, $4, $5, $6, $7, $8, $9::uuid)
+                         extra, task_instance_id, team_name)
+        values (now(), $1, $2, $3, $4, $5, $6, $7, $8, $9::uuid, $10)
         "#,
     )
     .bind(dag_id)
@@ -485,6 +789,7 @@ pub async fn record(action: Action<'_>, user_id: Option<&str>) {
     .bind(owner_display)
     .bind(python_json(&Value::Object(extra)))
     .bind(task_instance_id)
+    .bind(team_name)
     .execute(pool)
     .await
     .map(|_| ())
@@ -515,6 +820,192 @@ mod tests {
             &parse_body(br#"{"dry_run": false}"#)
         ));
         assert!(is_dry_run("post_clear_task_instances", &None));
+    }
+
+    #[test]
+    fn coordinate_filters_follow_the_addressed_attempt() {
+        let text = |pairs: &[(&str, &str)]| -> HashMap<String, Value> {
+            pairs
+                .iter()
+                .map(|(key, value)| (key.to_string(), Value::String(value.to_string())))
+                .collect()
+        };
+        let values = |pairs: &[(&str, Value)]| -> HashMap<String, Value> {
+            pairs
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.clone()))
+                .collect()
+        };
+        assert!(matches!(
+            coordinate_filter(&text(&[])),
+            Some(CoordinateFilter::PublicIndex(-1))
+        ));
+        assert!(matches!(
+            coordinate_filter(&text(&[("map_index", "2")])),
+            Some(CoordinateFilter::PublicIndex(2))
+        ));
+        assert!(coordinate_filter(&text(&[("map_index", "x")])).is_none());
+        // Python `int()` accepts single underscores between digits.
+        assert!(matches!(
+            coordinate_filter(&text(&[("map_index", "1_0")])),
+            Some(CoordinateFilter::PublicIndex(10))
+        ));
+        for invalid in ["_1", "1_", "1__0"] {
+            assert!(coordinate_filter(&text(&[("map_index", invalid)])).is_none());
+        }
+        // Python `int()` on JSON numbers/bools truncates and accepts `True` as 1.
+        assert!(matches!(
+            coordinate_filter(&values(&[("map_index", serde_json::json!(2.9))])),
+            Some(CoordinateFilter::PublicIndex(2))
+        ));
+        assert!(matches!(
+            coordinate_filter(&values(&[("map_index", serde_json::json!(true))])),
+            Some(CoordinateFilter::PublicIndex(1))
+        ));
+        assert!(coordinate_filter(&values(&[("map_index", Value::Null)])).is_none());
+        let id = Uuid::parse_str("00000000-0000-4000-8000-000000000001").expect("uuid");
+        assert!(matches!(
+            coordinate_filter(&text(&[
+                ("region_id", "00000000-0000-4000-8000-000000000001"),
+                ("region_index", "3")
+            ])),
+            Some(CoordinateFilter::Region(region, Some(3))) if region == id
+        ));
+        assert!(matches!(
+            coordinate_filter(&text(&[(
+                "region_id",
+                "00000000-0000-4000-8000-000000000001"
+            )])),
+            Some(CoordinateFilter::Region(_, None))
+        ));
+        // `UUID()` does not trim whitespace but ignores hyphens and optional braces/URN prefix.
+        assert!(
+            coordinate_filter(&text(&[(
+                "region_id",
+                " 00000000-0000-4000-8000-000000000001"
+            )]))
+            .is_none()
+        );
+        for shape in [
+            "0000-0000-0000-4000-8000-000000000001",
+            "{00000000-0000-4000-8000-000000000001}",
+            "urn:uuid:00000000-0000-4000-8000-000000000001",
+        ] {
+            assert!(matches!(
+                coordinate_filter(&text(&[("region_id", shape)])),
+                Some(CoordinateFilter::Region(region, None)) if region == id
+            ));
+        }
+        // `region_index` without `region_id` raises in `build_coordinate_filters`: no attempt.
+        assert!(coordinate_filter(&text(&[("region_index", "3")])).is_none());
+        assert!(coordinate_filter(&text(&[("region_id", "nope")])).is_none());
+        // `int(params.get("map_index", -1))` is evaluated first even with valid region filters.
+        assert!(
+            coordinate_filter(&text(&[
+                ("map_index", "x"),
+                ("region_id", "00000000-0000-4000-8000-000000000001"),
+                ("region_index", "0")
+            ]))
+            .is_none()
+        );
+        // An empty string or falsy JSON `region_id` falls back to the public map index.
+        assert!(matches!(
+            coordinate_filter(&text(&[("map_index", "2"), ("region_id", "")])),
+            Some(CoordinateFilter::PublicIndex(2))
+        ));
+        assert!(matches!(
+            coordinate_filter(&values(&[
+                ("map_index", serde_json::json!(2)),
+                ("region_id", serde_json::json!(0))
+            ])),
+            Some(CoordinateFilter::PublicIndex(2))
+        ));
+        // A JSON null `region_index` is omitted like Python `None`; an empty string fails `int()`.
+        assert!(matches!(
+            coordinate_filter(&values(&[
+                ("map_index", serde_json::json!(2)),
+                ("region_id", Value::Null),
+                ("region_index", Value::Null)
+            ])),
+            Some(CoordinateFilter::PublicIndex(2))
+        ));
+        assert!(matches!(
+            coordinate_filter(&values(&[
+                (
+                    "region_id",
+                    serde_json::json!("00000000-0000-4000-8000-000000000001")
+                ),
+                ("region_index", Value::Null)
+            ])),
+            Some(CoordinateFilter::Region(_, None))
+        ));
+        assert!(coordinate_filter(&text(&[("map_index", "2"), ("region_index", "")])).is_none());
+    }
+
+    #[test]
+    fn scope_value_truthiness_matches_python() {
+        let scope = |pairs: &[(&str, Value)]| -> HashMap<String, Value> {
+            pairs
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.clone()))
+                .collect()
+        };
+        let dag_run = ("dag_run_id", serde_json::json!("path_run"));
+        assert_eq!(
+            pick_run_id(&scope(&[dag_run.clone(), ("run_id", serde_json::json!(0))])),
+            Some("path_run".to_string())
+        );
+        assert_eq!(
+            pick_run_id(&scope(&[
+                ("dag_run_id", serde_json::json!("path_run")),
+                ("run_id", serde_json::json!(""))
+            ])),
+            Some("path_run".to_string())
+        );
+        assert_eq!(
+            pick_run_id(&scope(&[
+                ("dag_run_id", serde_json::json!("path_run")),
+                ("run_id", Value::Null)
+            ])),
+            Some("path_run".to_string())
+        );
+        assert_eq!(
+            pick_run_id(&scope(&[
+                ("dag_run_id", serde_json::json!("path_run")),
+                ("run_id", serde_json::json!("body_run"))
+            ])),
+            Some("body_run".to_string())
+        );
+        assert_eq!(
+            pick_run_id(&scope(&[("run_id", serde_json::json!(5))])),
+            Some("5".to_string())
+        );
+    }
+
+    #[test]
+    fn team_names_use_the_reference_pattern() {
+        assert!(valid_team_name("team_a"));
+        assert!(valid_team_name("a-b_1"));
+        assert!(!valid_team_name("ab"));
+        assert!(!valid_team_name("Team_a"));
+        assert!(!valid_team_name("team__a"));
+        assert!(!valid_team_name(&"a".repeat(51)));
+    }
+
+    #[test]
+    fn action_params_merge_query_path_and_body_in_order() {
+        let path = HashMap::from([
+            ("dag_id".to_string(), "dag".to_string()),
+            ("map_index".to_string(), "1".to_string()),
+        ]);
+        let body = parse_body(br#"{"map_index":2.5,"region_id":null,"flag":true,"note":"n"}"#)
+            .expect("body");
+        let params = action_params("map_index=0&limit=2", &path, Some(&body));
+        assert_eq!(params.get("map_index"), Some(&serde_json::json!(2.5)));
+        assert_eq!(params.get("region_id"), Some(&Value::Null));
+        assert_eq!(params.get("flag"), Some(&serde_json::json!(true)));
+        assert_eq!(params.get("dag_id"), Some(&serde_json::json!("dag")));
+        assert_eq!(params.get("limit"), Some(&serde_json::json!("2")));
     }
 
     #[test]

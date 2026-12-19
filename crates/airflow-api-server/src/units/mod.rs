@@ -350,6 +350,63 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/ui/api/task_pages/hitl/{dag_id}"),
     ("GET", "/ui/api/task_pages/task_instances/{dag_id}/{run_id}"),
     ("GET", "/ui/api/xcoms"),
+    // SimpleAuthManager multi-team write routes (Slice 1: Dag, Dag Run, Task Instance, backfills).
+    ("POST", "/api/v2/backfills"),
+    ("POST", "/api/v2/backfills/dry_run"),
+    ("PUT", "/api/v2/backfills/{backfill_id}/cancel"),
+    ("PUT", "/api/v2/backfills/{backfill_id}/pause"),
+    ("PUT", "/api/v2/backfills/{backfill_id}/unpause"),
+    ("POST", "/api/v2/dags/{dag_id}/clearDagRuns"),
+    ("POST", "/api/v2/dags/{dag_id}/clearPartitions"),
+    ("POST", "/api/v2/dags/{dag_id}/clearTaskInstances"),
+    ("POST", "/api/v2/dags/{dag_id}/dagRuns"),
+    ("DELETE", "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}"),
+    ("PATCH", "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}"),
+    ("POST", "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/clear"),
+    (
+        "PATCH",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}",
+    ),
+    (
+        "PATCH",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}/dry_run",
+    ),
+    (
+        "PATCH",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+    ),
+    (
+        "DELETE",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store",
+    ),
+    (
+        "PUT",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+    ),
+    (
+        "PATCH",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+    ),
+    (
+        "DELETE",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/state-store/{*key}",
+    ),
+    (
+        "PATCH",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dry_run",
+    ),
+    (
+        "PATCH",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
+    ),
+    (
+        "PATCH",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dry_run",
+    ),
+    ("POST", "/api/v2/dags/{dag_id}/favorite"),
+    ("PATCH", "/api/v2/dags/{dag_id}"),
+    ("POST", "/api/v2/dags/{dag_id}/unfavorite"),
+    ("PUT", "/api/v2/parseDagFile/{file_token}"),
 ];
 
 fn team_native_request(req: &Request) -> bool {
@@ -2370,7 +2427,19 @@ async fn route_102(State(original): State<Original>, req: Request) -> Response {
     let Some(create) = ::airflow_ops::parse_create_backfill(&bytes) else {
         return original::proxy(State(original), rebuild(&parts, bytes)).await;
     };
+    let query = parts.uri.query().unwrap_or_default().to_string();
     if let Some(response) = authorize_backfill_body(&create.dag_id, caller.as_ref()).await {
+        // The reference lists `action_logging()` before `requires_access_backfill`: a refused
+        // attempt is audited with the addressed Dag's team.
+        crate::action_log::record_parts(
+            "create_backfill",
+            "POST",
+            &query,
+            &HashMap::new(),
+            &bytes,
+            user_id.as_deref(),
+        )
+        .await;
         return response;
     }
     let user_name = crate::action_log::user_display_name(user_id.as_deref())
@@ -2380,7 +2449,6 @@ async fn route_102(State(original): State<Original>, req: Request) -> Response {
     if let Err(::airflow_ops::BackfillError::Unsupported) = result {
         return original::proxy(State(original), rebuild(&parts, bytes)).await;
     }
-    let query = parts.uri.query().unwrap_or_default().to_string();
     crate::action_log::record_parts(
         "create_backfill",
         "POST",
@@ -2458,12 +2526,14 @@ async fn authorize_backfill_body(
             ));
         }
     };
-    if ::airflow_fab::authorize::authorize_dag(
+    if ::airflow_fab::authorize::authorize_dag_or_missing(
         &permissions,
         "POST",
         Some(dag_id),
         ::airflow_fab::authorize::Entity::Run,
-    ) {
+    )
+    .await
+    {
         None
     } else {
         Some(json_response(
@@ -2708,12 +2778,6 @@ mod tests {
         }
         for (method, path) in [
             ("POST", "/api/v2/dags"),
-            ("PATCH", "/api/v2/dags/ui_parity_healthy"),
-            ("POST", "/api/v2/dags/ui_parity_healthy/dagRuns"),
-            ("PATCH", "/api/v2/dags/ui_parity_healthy/dagRuns/seed"),
-            ("DELETE", "/api/v2/dags/ui_parity_healthy/dagRuns/seed"),
-            ("PATCH", "/api/v2/backfills/1/pause"),
-            ("PUT", "/api/v2/backfills/1/pause"),
             (
                 "GET",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/logs/1",
@@ -2730,10 +2794,6 @@ mod tests {
                 "GET",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0/tries/1",
             ),
-            (
-                "PATCH",
-                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0",
-            ),
             ("GET", "/api/v2/dags/ui_parity_healthy/"),
             ("POST", "/api/v2/pools"),
             ("PATCH", "/api/v2/variables"),
@@ -2741,6 +2801,96 @@ mod tests {
             ("GET", "/api/v2/connections/a/b"),
             ("GET", "/api/v2/connections/enqueue-test"),
             ("GET", "/api/v2/connections/%65nqueue-test"),
+        ] {
+            assert!(!team_native_route(method, path), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn team_dag_writes_are_allowlisted() {
+        for (method, path) in [
+            ("POST", "/api/v2/backfills"),
+            ("POST", "/api/v2/backfills/dry_run"),
+            ("PUT", "/api/v2/backfills/1/cancel"),
+            ("PUT", "/api/v2/backfills/1/pause"),
+            ("PUT", "/api/v2/backfills/1/unpause"),
+            ("POST", "/api/v2/dags/ui_parity_healthy/favorite"),
+            ("POST", "/api/v2/dags/ui_parity_healthy/unfavorite"),
+            ("PATCH", "/api/v2/dags/ui_parity_healthy"),
+            ("POST", "/api/v2/dags/ui_parity_healthy/clearDagRuns"),
+            ("POST", "/api/v2/dags/ui_parity_healthy/clearPartitions"),
+            ("POST", "/api/v2/dags/ui_parity_healthy/clearTaskInstances"),
+            ("POST", "/api/v2/dags/ui_parity_healthy/dagRuns"),
+            ("PATCH", "/api/v2/dags/ui_parity_healthy/dagRuns/seed"),
+            ("DELETE", "/api/v2/dags/ui_parity_healthy/dagRuns/seed"),
+            ("POST", "/api/v2/dags/ui_parity_healthy/dagRuns/seed/clear"),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract",
+            ),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/dry_run",
+            ),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0",
+            ),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0/dry_run",
+            ),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskGroupInstances/group_a",
+            ),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskGroupInstances/group_a/dry_run",
+            ),
+            (
+                "DELETE",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/state-store",
+            ),
+            (
+                "PUT",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/state-store/a/b",
+            ),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/state-store/key",
+            ),
+            (
+                "DELETE",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/state-store/key",
+            ),
+            ("PUT", "/api/v2/parseDagFile/token"),
+        ] {
+            assert!(team_native_route(method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            ("DELETE", "/api/v2/dags/ui_parity_healthy"),
+            ("PATCH", "/api/v2/backfills/1/pause"),
+            ("DELETE", "/api/v2/backfills/1/pause"),
+            ("POST", "/api/v2/parseDagFile/token"),
+            ("PATCH", "/api/v2/dags"),
+            ("PATCH", "/api/v2/pools/ui_parity_pool"),
+            ("POST", "/api/v2/variables"),
+            ("DELETE", "/api/v2/connections/ui_parity_http"),
+            (
+                "POST",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/xcomEntries",
+            ),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/-1/hitlDetails",
+            ),
+            ("POST", "/ui/api/dag_runs/patch"),
+            ("POST", "/ui/api/required_actions/respond"),
+            (
+                "PUT",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/state-store/",
+            ),
         ] {
             assert!(!team_native_route(method, path), "{method} {path}");
         }
@@ -3076,6 +3226,13 @@ mod tests {
             ("POST", "/api/v2/variables"),
             ("PATCH", "/api/v2/connections/c"),
             ("DELETE", "/api/v2/pools/p"),
+            ("PATCH", "/api/v2/dags/a"),
+            ("POST", "/api/v2/dags/a/dagRuns"),
+            ("DELETE", "/api/v2/dags/a/dagRuns/r"),
+            ("POST", "/api/v2/dags/a/clearTaskInstances"),
+            ("PUT", "/api/v2/parseDagFile/token"),
+            ("POST", "/api/v2/backfills"),
+            ("PUT", "/api/v2/backfills/1/pause"),
             ("GET", "/api/v2/eventLogs"),
             ("GET", "/api/v2/plugins"),
             ("GET", "/ui/auth/me"),
