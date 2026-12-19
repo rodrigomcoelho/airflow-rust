@@ -609,6 +609,7 @@ pub async fn insert_variable(
     key: &str,
     value: &str,
     description: Option<&str>,
+    team_name: Option<&str>,
 ) -> Result<VariableResponse, String> {
     let pool = airflow_db::pool()
         .await
@@ -616,12 +617,13 @@ pub async fn insert_variable(
     let (stored, is_encrypted) = stored_value(value)?;
     sqlx::query(
         "insert into variable (key, val, description, is_encrypted, team_name)
-         values ($1, $2, $3, $4, null)",
+         values ($1, $2, $3, $4, $5)",
     )
     .bind(key)
     .bind(&stored)
     .bind(description)
     .bind(is_encrypted)
+    .bind(team_name)
     .execute(pool)
     .await
     .map_err(database_error)?;
@@ -630,7 +632,7 @@ pub async fn insert_variable(
         value: variable_value(key, &stored, is_encrypted),
         description: description.map(str::to_string),
         is_encrypted,
-        team_name: None,
+        team_name: team_name.map(str::to_string),
     })
 }
 
@@ -641,18 +643,19 @@ pub async fn update_variable(
     value: &str,
     description: Option<Option<&str>>,
 ) -> Result<VariableResponse, String> {
-    update_variable_masked(key, Some(value), description)
+    update_variable_masked(key, Some(value), description, None)
         .await?
         .ok_or_else(|| "the variable disappeared after the update".to_string())
 }
 
 /// `patch_variable` with `update_mask`: `value` `None` keeps the stored (possibly encrypted) value,
-/// `description` `Some(None)` clears the column. A masked `value` restores the stored secret
-/// (`services/public/variables.py:67-88`).
+/// `description` `Some(None)` clears the column; `team_name` `Some(None)` clears the team. A masked
+/// `value` restores the stored secret (`services/public/variables.py:67-88`).
 pub async fn update_variable_masked(
     key: &str,
     value: Option<&str>,
     description: Option<Option<&str>>,
+    team_name: Option<Option<&str>>,
 ) -> Result<Option<VariableResponse>, String> {
     let pool = airflow_db::pool()
         .await
@@ -669,7 +672,8 @@ pub async fn update_variable_masked(
         "update variable
             set val = case when $4 then $2 else val end,
                 is_encrypted = case when $4 then $3 else is_encrypted end,
-                description = case when $5 then $6 else description end
+                description = case when $5 then $6 else description end,
+                team_name = case when $7 then $8 else team_name end
           where key = $1",
     )
     .bind(key)
@@ -678,6 +682,8 @@ pub async fn update_variable_masked(
     .bind(stored.is_some())
     .bind(description.is_some())
     .bind(description.flatten())
+    .bind(team_name.is_some())
+    .bind(team_name.flatten())
     .execute(pool)
     .await
     .map_err(database_error)?;
@@ -810,6 +816,7 @@ pub async fn insert_connection(
     schema: Option<&str>,
     port: Option<i32>,
     extra: Option<&str>,
+    team_name: Option<&str>,
 ) -> Result<ConnectionResponse, String> {
     let pool = airflow_db::pool()
         .await
@@ -826,7 +833,7 @@ pub async fn insert_connection(
         r#"
         insert into connection (conn_id, conn_type, description, host, login, schema, port,
                                 password, is_encrypted, extra, is_extra_encrypted, team_name)
-        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, null)
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         "#,
     )
     .bind(name)
@@ -840,6 +847,7 @@ pub async fn insert_connection(
     .bind(is_encrypted)
     .bind(&stored_extra)
     .bind(is_extra_encrypted)
+    .bind(team_name)
     .execute(pool)
     .await
     .map_err(database_error)?;
@@ -875,6 +883,7 @@ pub async fn update_connection(
     schema: Option<Option<&str>>,
     port: Option<Option<i32>>,
     extra: Option<Option<&str>>,
+    team_name: Option<Option<&str>>,
 ) -> Result<ConnectionResponse, String> {
     let pool = airflow_db::pool()
         .await
@@ -917,7 +926,8 @@ pub async fn update_connection(
                password = coalesce($13::text, password),
                is_encrypted = coalesce($14::bool, is_encrypted),
                extra = case when $15::bool then $16::text else extra end,
-               is_extra_encrypted = coalesce($17::bool, is_extra_encrypted)
+               is_extra_encrypted = coalesce($17::bool, is_extra_encrypted),
+               team_name = case when $18::bool then $19::text else team_name end
          where conn_id = $1
         "#,
     )
@@ -938,6 +948,8 @@ pub async fn update_connection(
     .bind(extra.is_some())
     .bind(&stored_extra)
     .bind(is_extra_encrypted)
+    .bind(team_name.is_some())
+    .bind(team_name.flatten())
     .execute(pool)
     .await
     .map_err(database_error)?;
@@ -1081,18 +1093,20 @@ pub async fn insert_pool(
     slots: i64,
     description: Option<&str>,
     include_deferred: bool,
+    team_name: Option<&str>,
 ) -> Result<PoolResponse, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
     sqlx::query(
         "insert into slot_pool (pool, slots, description, include_deferred, team_name)
-         values ($1, $2, $3, $4, null)",
+         values ($1, $2, $3, $4, $5)",
     )
     .bind(name)
     .bind(slots as i32)
     .bind(description)
     .bind(include_deferred)
+    .bind(team_name)
     .execute(pool)
     .await
     .map_err(database_error)?;
@@ -1107,7 +1121,7 @@ pub async fn insert_pool(
         scheduled_slots: 0,
         open_slots: open_slots(slots, 0),
         deferred_slots: 0,
-        team_name: None,
+        team_name: team_name.map(str::to_string),
     })
 }
 
@@ -1118,6 +1132,7 @@ pub async fn update_pool(
     slots: Option<i64>,
     description: Option<Option<&str>>,
     include_deferred: Option<bool>,
+    team_name: Option<Option<&str>>,
 ) -> Result<PoolResponse, String> {
     let pool = airflow_db::pool()
         .await
@@ -1127,7 +1142,8 @@ pub async fn update_pool(
         update slot_pool
            set slots = coalesce($2::int, slots),
                description = case when $3::bool then $4::text else description end,
-               include_deferred = coalesce($5::bool, include_deferred)
+               include_deferred = coalesce($5::bool, include_deferred),
+               team_name = case when $6::bool then $7::text else team_name end
          where pool = $1
         "#,
     )
@@ -1136,6 +1152,8 @@ pub async fn update_pool(
     .bind(description.is_some())
     .bind(description.flatten())
     .bind(include_deferred)
+    .bind(team_name.is_some())
+    .bind(team_name.flatten())
     .execute(pool)
     .await
     .map_err(database_error)?;

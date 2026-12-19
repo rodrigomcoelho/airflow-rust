@@ -37,6 +37,12 @@ impl Role {
     }
 }
 
+/// The SimpleAuthManager role required to write a team-owned resource (`Connections`, `Pools`,
+/// `Variables`): OP or ADMIN (`simple_auth_manager.py:244-396`).
+pub fn can_write_team_resource(role: &str) -> bool {
+    Role::parse(role).is_some_and(|role| role >= Role::Op)
+}
+
 /// The resources whose rows belong to a team, besides the Dags.
 const TEAM_OWNED: [&str; 3] = ["Connections", "Pools", "Variables"];
 
@@ -172,8 +178,9 @@ impl Permissions {
         if team_restricted(&user).await? {
             permissions.team_role = Role::parse(&user.role);
             permissions.restrict_to_dags(&team_dags(&user.teams).await?);
-            // shortcut: Connections/Pools/Variables writes are still refused until their slice
-            // covers them.
+            // Connections/Pools/Variables writes stay out of the permission set: the REST admin
+            // routes check the row/body team explicitly, while the Dioxus server functions keep
+            // refusing them.
             permissions.allowed = without_team_owned_writes(permissions.allowed);
         }
         Ok(permissions)

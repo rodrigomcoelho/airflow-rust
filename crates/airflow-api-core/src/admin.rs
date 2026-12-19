@@ -41,7 +41,7 @@ pub async fn create_pool(
     description: Option<&str>,
     include_deferred: bool,
 ) -> Result<PoolResponse, ApiError> {
-    airflow_conn::insert_pool(name, slots, description, include_deferred)
+    airflow_conn::insert_pool(name, slots, description, include_deferred, None)
         .await
         .map_err(ApiError::Internal)
 }
@@ -53,7 +53,7 @@ pub async fn update_pool(
     description: Option<Option<&str>>,
     include_deferred: Option<bool>,
 ) -> Result<PoolResponse, ApiError> {
-    airflow_conn::update_pool(name, slots, description, include_deferred)
+    airflow_conn::update_pool(name, slots, description, include_deferred, None)
         .await
         .map_err(ApiError::Internal)
 }
@@ -92,7 +92,7 @@ pub async fn update_variable(
     value: Option<&str>,
     description: Option<Option<&str>>,
 ) -> Result<Option<VariableResponse>, ApiError> {
-    airflow_conn::update_variable_masked(key, value, description)
+    airflow_conn::update_variable_masked(key, value, description, None)
         .await
         .map_err(ApiError::Internal)
 }
@@ -175,8 +175,13 @@ pub async fn bulk_create_variables(
             )
             .await
         } else {
-            airflow_conn::insert_variable(&entity.key, &entity.value, entity.description.as_deref())
-                .await
+            airflow_conn::insert_variable(
+                &entity.key,
+                &entity.value,
+                entity.description.as_deref(),
+                None,
+            )
+            .await
         };
         match written {
             Ok(_) => result.success.push(entity.key.clone()),
@@ -306,6 +311,7 @@ pub async fn create_connection(body: &ConnectionWrite) -> Result<ConnectionRespo
         body.schema.as_deref(),
         body.port,
         body.extra.as_deref(),
+        None,
     )
     .await
     .map_err(ApiError::Internal)
@@ -326,6 +332,7 @@ pub async fn update_connection(
         body.schema.as_ref().map(|value| value.as_deref()),
         body.port,
         body.extra.as_ref().map(|value| value.as_deref()),
+        None,
     )
     .await
     .map_err(ApiError::Internal)
