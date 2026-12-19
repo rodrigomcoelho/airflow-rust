@@ -57,6 +57,7 @@ const DTO_SCHEMAS: &[(&str, &[&str])] = &[
     ("ConfigSection", &["ConfigSection"]),
     ("ConnectionCollection", &["ConnectionCollectionResponse"]),
     ("ConnectionResponse", &["ConnectionResponse"]),
+    ("ConnectionTestBody", &["ConnectionTestBody"]),
     ("ConnectionTestResponse", &["ConnectionTestResponse"]),
     ("CreateAssetEventBody", &["CreateAssetEventsBody"]),
     ("DagBundleCollection", &["DagBundleCollectionResponse"]),

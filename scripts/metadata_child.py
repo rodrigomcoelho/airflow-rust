@@ -9,9 +9,33 @@ import os
 import sys
 
 
-def connection_test(body: dict) -> dict:
-    """Mirror `test_connection` in `routes/public/connections.py`."""
+def connection_test(body, execute: bool = False) -> dict:
+    """Mirror `test_connection` in `routes/public/connections.py` (3.4.1)."""
+    from fastapi.encoders import jsonable_encoder
+    from pydantic import ValidationError
+
+    from airflow.api_fastapi.core_api.datamodels.connections import ConnectionTestBody
     from airflow.configuration import conf
+    from airflow.exceptions import AirflowNotFoundException
+    from airflow.models import Connection
+    from airflow.secrets.environment_variables import CONN_ENV_PREFIX
+    from airflow.utils.strings import get_random_string
+
+    try:
+        test_body = ConnectionTestBody.model_validate(body)
+    except ValidationError as error:
+        errors = []
+        for item in error.errors(include_url=False):
+            item = dict(item)
+            item["loc"] = ["body", *item.get("loc", ())]
+            errors.append(item)
+        return {
+            "error": {
+                "status": 422,
+                "message": str(error),
+                "body": {"detail": jsonable_encoder(errors)},
+            }
+        }
 
     if conf.get("core", "test_connection", fallback="Disabled").lower().strip() != "enabled":
         return {
@@ -22,58 +46,33 @@ def connection_test(body: dict) -> dict:
             }
         }
 
-    from airflow.api_fastapi.core_api.datamodels.connections import ConnectionBody
-    from airflow.api_fastapi.core_api.services.public.connections import update_orm_from_pydantic
-    from airflow.exceptions import AirflowNotFoundException
-    from airflow.models import Connection
-    from airflow.secrets.environment_variables import CONN_ENV_PREFIX
-    from airflow.utils.strings import get_random_string
-
-    mask = "***"
-
-    def normalized(value):
-        return None if value in (None, "", 0) else value
-
-    try:
-        test_body = ConnectionBody.model_validate(body)
-    except Exception as error:  # noqa: BLE001 - surface the same validation message to the UI
-        return {"error": {"status": 422, "message": str(error)}}
+    if test_body.is_stored_connection() and not execute:
+        return {
+            "stored": {
+                "connection_id": test_body.connection_id,
+                "team_name": test_body.team_name,
+            }
+        }
 
     transient_conn_id = get_random_string()
     conn_env_var = f"{CONN_ENV_PREFIX}{transient_conn_id.upper()}"
     try:
-        try:
-            existing = Connection.get_connection_from_secrets(test_body.connection_id)
-        except AirflowNotFoundException:
-            existing = None
-        if existing is not None:
-            fields_set = test_body.model_fields_set
-            host_changed = "host" in fields_set and normalized(test_body.host) != normalized(
-                existing.host
-            )
-            port_changed = "port" in fields_set and normalized(test_body.port) != normalized(
-                existing.port
-            )
-            supplies_password = (
-                "password" in fields_set and bool(test_body.password) and test_body.password != mask
-            )
-            if (host_changed or port_changed) and not supplies_password:
+        if test_body.is_stored_connection():
+            team_name = Connection.get_team_name(test_body.connection_id) or test_body.team_name
+            try:
+                conn = Connection.get_connection_from_secrets(
+                    test_body.connection_id, team_name=team_name
+                )
+            except AirflowNotFoundException:
                 return {
                     "error": {
-                        "status": 400,
-                        "message": "The host or port to test differs from the stored connection. "
-                        "Include the credentials to test in the request body.",
+                        "status": 404,
+                        "message": f"The Connection with connection_id: `{test_body.connection_id}` was not found",
                     }
                 }
-
-        if existing is not None:
-            existing.conn_id = transient_conn_id
-            update_orm_from_pydantic(existing, test_body)
-            conn = existing
         else:
-            data = test_body.model_dump(by_alias=True)
-            data["conn_id"] = transient_conn_id
-            conn = Connection(**data)
+            conn = Connection(**test_body.model_dump(by_alias=True))
+        conn.conn_id = transient_conn_id
 
         os.environ[conn_env_var] = conn.get_uri()
         status, message = conn.test_connection()
@@ -91,7 +90,9 @@ def main() -> str:
         return json.dumps([meta.model_dump(mode="json") for meta in HookMetaService.hook_meta_data()])
 
     if request["mode"] == "connection_test":
-        return json.dumps(connection_test(request.get("body") or {}))
+        return json.dumps(
+            connection_test(request.get("body"), request.get("execute", False))
+        )
 
     from airflow.configuration import conf
 

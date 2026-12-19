@@ -194,6 +194,7 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/backfills/{backfill_id}/dag_runs"),
     ("GET", "/api/v2/connections"),
     ("GET", "/api/v2/connections/{connection_id}"),
+    ("POST", "/api/v2/connections/test"),
     ("GET", "/api/v2/dagBundles"),
     ("GET", "/api/v2/dagBundles/{bundle_name}"),
     ("GET", "/api/v2/dagBundles/{bundle_name}/files"),
@@ -578,6 +579,14 @@ pub fn router() -> Router<Original> {
         .route(
             "/api/v2/connections",
             get(route_29).post(route_46).fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/connections/test",
+            get(route_47)
+                .post(route_conn_test)
+                .patch(route_50)
+                .delete(route_48)
+                .fallback(original::proxy),
         )
         .route(
             "/api/v2/connections/{*connection_id}",
@@ -1438,6 +1447,16 @@ async fn route_46(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_write("POST /api/v2/connections", HashMap::new(), req).await {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
+async fn route_conn_test(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    match airflow_conn::handle_test_connection(req).await {
         Ok(response) => response,
         Err(request) => original::proxy(State(original), *request).await,
     }
@@ -2732,6 +2751,7 @@ mod tests {
             ("GET", "/api/v2/backfills/1/dag_runs"),
             ("GET", "/api/v2/connections"),
             ("GET", "/api/v2/connections/some-id"),
+            ("POST", "/api/v2/connections/test"),
             ("GET", "/api/v2/pools"),
             ("GET", "/api/v2/pools/ui_parity_pool"),
             ("GET", "/api/v2/variables"),

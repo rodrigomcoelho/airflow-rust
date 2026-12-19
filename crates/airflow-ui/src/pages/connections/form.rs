@@ -6,7 +6,9 @@
 //! the `extra` JSON accordion are the kit's `ConfigForm` over `extra_fields` (editable JSON is a
 //! textarea with validation, ADR-111).
 
-use airflow_ui_api::dto::admin::{ConnectionResponse, ConnectionTestResponse};
+use airflow_ui_api::dto::admin::{
+    ConnectionResponse, ConnectionTestBody, ConnectionTestResponse,
+};
 use airflow_ui_i18n::TranslateArgs;
 use airflow_ui_kit::forms::{
     ConfigForm, ConnectionField, ConnectionStandardFields, ConnectionStandardValues,
@@ -599,9 +601,10 @@ pub(crate) fn TestConnectionButton(
     let error_title_for_error = error_title.clone();
     // `defaultIcon`, `connectedIcon`, `disconnectedIcon` in the React component.
     let mut icon = use_signal(|| 0u8);
-    let body = request_body(&ConnectionFormValues::from_response(&connection));
+    // Only the id: the server tests the stored connection, secrets included.
+    let body = ConnectionTestBody::stored(connection.connection_id.clone());
     let test = use_mutation(
-        move |body: ConnectionBody| async move {
+        move |body: ConnectionTestBody| async move {
             server_fns::test_connection(body)
                 .await
                 .map_err(QueryError::from_server_fn)
@@ -1146,6 +1149,15 @@ mod tests {
         assert!(values.connection_id.is_empty());
         assert!(values.password.is_empty());
         assert_eq!(values.port, "8080");
+    }
+
+    #[test]
+    fn test_button_payload_is_only_the_connection_id() {
+        let body = ConnectionTestBody::stored("http_default");
+        assert_eq!(
+            serde_json::to_value(&body).unwrap(),
+            serde_json::json!({"connection_id": "http_default"})
+        );
     }
 
     #[test]

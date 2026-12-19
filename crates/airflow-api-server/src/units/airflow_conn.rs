@@ -183,6 +183,110 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     }
 }
 
+/// `POST /api/v2/connections/test` (`routes/public/connections.py:324-390`).
+///
+/// Validation and provider hooks live in the Python metadata child; this handler owns the route
+/// authorization, the multi-team body-team checks and the stored-only readability gate.
+pub async fn handle_test_connection(req: Request) -> Result<Response, Box<Request>> {
+    let claims = match crate::auth::claims(crate::auth::token(&req)).await {
+        Ok(claims) => claims,
+        Err(response) => return Ok(response),
+    };
+    let multi_team = airflow_config::multi_team();
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 1 << 20).await else {
+        return Err(Box::new(Rebuilt::new(&parts, Bytes::new()).request()));
+    };
+    let decline = |parts: &Parts| Err(Box::new(Rebuilt::new(parts, bytes.clone()).request()));
+    let mut parsed = None;
+    let mut body_team = None;
+    if multi_team {
+        if bytes.is_empty() {
+            return decline(&parts);
+        }
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return decline(&parts);
+        };
+        if let serde_json::Value::Object(map) = &value {
+            let raw = match map.get("team_name") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(name)) => Some(name.clone()),
+                Some(_) => {
+                    return Ok(json(
+                        StatusCode::BAD_REQUEST,
+                        detail("'team_name' must be a string"),
+                    ));
+                }
+            };
+            if let Some(name) = raw.as_deref().filter(|name| !name.is_empty()) {
+                match airflow_conn::team_exists(name).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return Ok(json(
+                            StatusCode::BAD_REQUEST,
+                            detail(&format!("Team '{name}' does not exist")),
+                        ));
+                    }
+                    Err(err) => return Ok(server_error(err)),
+                }
+            }
+            body_team = raw;
+        }
+        parsed = Some(value);
+    }
+
+    let permissions = match airflow_api_core::admin::connection_test_permissions(&claims).await {
+        Ok(permissions) => permissions,
+        Err(error) => {
+            return Ok(json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&error),
+            ));
+        }
+    };
+    if !permissions.route_allowed {
+        return Ok(forbidden());
+    }
+    if multi_team
+        && let Some(team) = body_team.as_deref().filter(|team| !team.is_empty())
+        && let Some(scope) = permissions.access.team_scope.as_deref()
+        && !scope.iter().any(|item| item == team)
+    {
+        return Ok(forbidden());
+    }
+
+    let value = match parsed {
+        Some(value) => value,
+        None => {
+            if bytes.is_empty() {
+                return decline(&parts);
+            }
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                return decline(&parts);
+            };
+            value
+        }
+    };
+    match airflow_api_core::admin::test_connection(value, &permissions.access).await {
+        Ok(response) => Ok(json(
+            StatusCode::OK,
+            serde_json::to_string(&response).expect("ConnectionTestResponse always serialises"),
+        )),
+        Err(error) => {
+            let status =
+                StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            match error.body {
+                Some(body) => Ok(json(
+                    status,
+                    serde_json::to_string(&body)
+                        .unwrap_or_else(|_| detail("Internal Server Error")),
+                )),
+                None => Ok(json(status, detail(&error.message))),
+            }
+        }
+    }
+}
+
 /// Non-GET writes (pools and variables). `Err(request)` hands the untouched request back to the
 /// reference, for the shapes the unit declines (body validation, `update_mask`, duplicate 409s
 /// whose body carries the database constraint name).

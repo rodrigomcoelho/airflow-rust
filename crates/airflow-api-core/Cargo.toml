@@ -14,6 +14,7 @@ path = "src/lib.rs"
 
 [dependencies]
 airflow-auth = { workspace = true }
+airflow-fab = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
