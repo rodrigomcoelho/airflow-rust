@@ -179,6 +179,11 @@ ops_reads_ab() {
     sh harness/api/ops-reads.sh --rust > /tmp/suite-ops-reads-rust.txt &&
     diff -q /tmp/suite-ops-reads-original.txt /tmp/suite-ops-reads-rust.txt
 }
+event_logs_cursor_ab() {
+  sh harness/api/event-logs-cursor.sh original > /tmp/suite-event-logs-cursor-original.txt &&
+    sh harness/api/event-logs-cursor.sh --rust > /tmp/suite-event-logs-cursor-rust.txt &&
+    diff -q /tmp/suite-event-logs-cursor-original.txt /tmp/suite-event-logs-cursor-rust.txt
+}
 clear_run_ab() {
   sh harness/api/clear-run.sh original > /tmp/suite-clear-run-original.txt &&
     sh harness/api/clear-run.sh --rust > /tmp/suite-clear-run-rust.txt &&
@@ -339,6 +344,7 @@ step "api/materialize" materialize_ab
 step "api/list-mapped" list_mapped_ab
 step "api/upstream-events" upstream_events_ab
 step "api/ops-reads" ops_reads_ab
+step "api/event-logs-cursor" event_logs_cursor_ab
 step "api/clear-run" clear_run_ab
 step "api/bulk-clear" bulk_clear_ab
 step "api/clear-partitions" clear_partitions_ab

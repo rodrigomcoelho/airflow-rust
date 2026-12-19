@@ -1058,5 +1058,6 @@ mod tests {
             options[2].href,
             "/dags/d/runs/r/tasks/t/mapped/2?region_id=b&region_index=2"
         );
+        assert!(options.iter().all(|option| !option.href.contains("cursor")));
     }
 }

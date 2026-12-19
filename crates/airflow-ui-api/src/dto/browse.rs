@@ -2,9 +2,9 @@
 //!
 //! Sources: `airflow-core/src/airflow/api_fastapi/core_api/datamodels/ui/deadline.py`
 //! (`DeadlineResponse`, `DeadlineCollectionResponse`) and `datamodels/event_logs.py`
-//! (`EventLogResponse`, `EventLogCollectionResponse`) of Apache Airflow 3.4.0. Field order and
-//! wire names match the serializers, so a payload from the REST route and one from the UI BFF are
-//! interchangeable.
+//! (`EventLogResponse`, `EventLogCollectionResponse`) of Apache Airflow 3.4.1, including the
+//! cursor fields. Field order and wire names match the serializers, so a payload from the REST
+//! route and one from the UI BFF are interchangeable.
 
 use serde::{Deserialize, Serialize};
 

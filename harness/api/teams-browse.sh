@@ -195,6 +195,13 @@ REST_PATHS=(
   "/api/v2/eventLogs?teams=team_ghost"
   "/api/v2/eventLogs?dag_id=ui_parity_failed"
   "/api/v2/eventLogs?dag_id=missing"
+  "/api/v2/eventLogs?cursor="
+  "/api/v2/eventLogs?limit=1&order_by=id&cursor="
+  "/api/v2/eventLogs?limit=1&order_by=-when&cursor="
+  "/api/v2/eventLogs?teams=team_b&order_by=event&cursor="
+  "/api/v2/eventLogs?dag_id=ui_parity_failed&order_by=-when&limit=1&cursor="
+  "/api/v2/eventLogs?cursor=this-is-not-valid"
+  "/api/v2/eventLogs?order_by=extra&cursor="
   "/api/v2/eventLogs/960001"
   "/api/v2/eventLogs/960002"
   "/api/v2/eventLogs/960003"
@@ -212,6 +219,20 @@ probe_rest() {
   done
 }
 
+cursor_probe() {
+  local base="$1" who="$2" token="$3" next previous
+  local first="/api/v2/eventLogs?limit=1&order_by=id&cursor="
+  call "$base" "$who eventLogs cursor first" "$token" "$first"
+  next="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("next_cursor") or "")' < "$TMP/body")"
+  [ -n "$next" ] || return 0
+  call "$base" "$who eventLogs cursor next" "$token" \
+    "/api/v2/eventLogs?limit=1&order_by=id&cursor=$(enc "$next")"
+  previous="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("previous_cursor") or "")' < "$TMP/body")"
+  [ -n "$previous" ] || return 0
+  call "$base" "$who eventLogs cursor previous" "$token" \
+    "/api/v2/eventLogs?limit=1&order_by=id&cursor=$(enc "$previous")"
+}
+
 rest_calls() {
   local base="$1"
   probe_rest "$base" admin "$ADMIN"
@@ -219,6 +240,11 @@ rest_calls() {
   probe_rest "$base" team_b_op "$TEAM_B"
   probe_rest "$base" viewer_a "$VIEWER_A"
   probe_rest "$base" op_none "$OP_NONE"
+  cursor_probe "$base" admin "$ADMIN"
+  cursor_probe "$base" team_a_op "$TEAM_A"
+  cursor_probe "$base" team_b_op "$TEAM_B"
+  cursor_probe "$base" viewer_a "$VIEWER_A"
+  cursor_probe "$base" op_none "$OP_NONE"
 }
 
 pair() { printf '%s|%s|%s\n' "$1" "$2" "$3"; }
@@ -244,6 +270,8 @@ ui_pairs() {
   query_pair events-global /ui/api/events /api/v2/eventLogs "limit=100&order_by=id"
   query_pair events-teams /ui/api/events /api/v2/eventLogs "teams=team_b&limit=100&order_by=id"
   query_pair events-dag-filter /ui/api/events /api/v2/eventLogs "dag_id=ui_parity_failed&limit=100&order_by=id"
+  query_pair events-cursor /ui/api/events /api/v2/eventLogs "limit=100&order_by=id&cursor="
+  query_pair events-cursor-teams /ui/api/events /api/v2/eventLogs "teams=team_b&limit=100&order_by=id&cursor="
   query_pair xcoms-global /ui/api/xcoms /api/v2/dags/~/dagRuns/~/taskInstances/~/xcomEntries "limit=100"
   query_pair xcoms-teams /ui/api/xcoms /api/v2/dags/~/dagRuns/~/taskInstances/~/xcomEntries "teams=team_a&limit=100"
   query_pair xcoms-concrete /ui/api/task_instance/ui_parity_healthy/$RUN_H/extract/xcom_entries /api/v2/dags/ui_parity_healthy/dagRuns/$RUN_H/taskInstances/extract/xcomEntries "limit=100"

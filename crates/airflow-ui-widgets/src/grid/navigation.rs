@@ -313,14 +313,15 @@ pub fn task_instance_additional_path(pathname: &str) -> Option<String> {
     (TABS.contains(&tab) || tab == "plugin" || tab == "rendered").then(|| rest.join("/"))
 }
 
-/// `stripExecutionParams`: removes the try/region parameters a link must not inherit.
+/// `stripExecutionParams`: removes the try/region parameters and table cursor a link must not
+/// inherit.
 pub fn strip_execution_params(search: &str) -> String {
     search
         .split('&')
         .filter(|pair| !pair.is_empty())
         .filter(|pair| {
             let key = pair.split_once('=').map_or(*pair, |(key, _)| key);
-            !matches!(key, "try_number" | "region_id" | "region_index")
+            !matches!(key, "try_number" | "region_id" | "region_index" | "cursor")
         })
         .collect::<Vec<_>>()
         .join("&")
@@ -728,6 +729,10 @@ mod tests {
         assert_eq!(
             strip_execution_params("try_number=2&region_id=a&foo=bar&region_index=1"),
             "foo=bar"
+        );
+        assert_eq!(
+            strip_execution_params("cursor=page-2&dag_run_state=failed"),
+            "dag_run_state=failed"
         );
         assert_eq!(
             set_execution_coordinates("foo=bar&region_id=a&iteration=2", Some("b"), Some(3)),

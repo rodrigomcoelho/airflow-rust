@@ -128,11 +128,12 @@ pub(crate) fn EventsTable(
                     .map_err(QueryError::from_server_fn)
             }
         },
-        QueryOptions::default(),
+        QueryOptions::placeholder(),
     )?;
 
     let page_for_table = page.clone();
     let change_table = use_callback(move |next: TableState| {
+        let next = changed_table(&table.peek(), next);
         table.set(next.clone());
         let mut next_url = url.peek().clone();
         write_table(&mut next_url, &next, page_size, &page_for_table);
@@ -158,6 +159,7 @@ pub(crate) fn EventsTable(
             }
             let mut next_table = table();
             next_table.page_index = 0;
+            next_table.cursor = None;
             let mut next_url = url.peek().clone();
             apply_filter_values(&mut next_url, &configs, &next_values);
             write_table(&mut next_url, &next_table, page_size, &page);
@@ -231,6 +233,9 @@ pub(crate) fn EventsTable(
         })
         .collect();
     let total = data.as_ref().map(|data| data.total_entries.max(0) as usize);
+    let total_entries_limit = rendered
+        .total_entries_limit
+        .map(|limit| limit.max(0) as usize);
     let error = events.error.clone().map(|error| ApiError {
         status: error.status.unwrap_or(0),
         message: error.message,
@@ -270,6 +275,9 @@ pub(crate) fn EventsTable(
             state: Some(table()),
             on_state_change: move |next| change_table.call(next),
             total,
+            total_entries_limit,
+            next_cursor: rendered.next_cursor.clone(),
+            previous_cursor: rendered.previous_cursor.clone(),
             is_loading,
             error_message: error.map(|error| rsx! { airflow_ui_kit::ErrorAlert { error } }),
             filter_actions: rsx! {
@@ -352,7 +360,7 @@ fn filter_configs(translate: impl Fn(&str, &str) -> String) -> Vec<FilterConfig>
     vec![
         FilterConfig::date_range(
             QueryKey::EventDateRange,
-            translate("common", "logicalDate"),
+            translate("browse", "auditLog.columns.when"),
             QueryKey::After,
             QueryKey::Before,
         )
@@ -384,8 +392,8 @@ fn api_pairs(
     let mut pairs = vec![
         ("limit".to_string(), table.page_size.to_string()),
         (
-            "offset".to_string(),
-            table.page_index.saturating_mul(table.page_size).to_string(),
+            "cursor".to_string(),
+            table.cursor.clone().unwrap_or_default(),
         ),
         ("order_by".to_string(), order_by(table)),
     ];
@@ -447,6 +455,15 @@ fn api_pairs(
         }
     }
     pairs
+}
+
+/// A changed sort starts a new cursor list at its first page; paging keeps the sort.
+fn changed_table(previous: &TableState, mut next: TableState) -> TableState {
+    if previous.sorting != next.sorting {
+        next.cursor = None;
+        next.page_index = 0;
+    }
+    next
 }
 
 /// Upstream reads only the first sort term and defaults to `-when`.
@@ -858,7 +875,8 @@ mod tests {
         let advanced = vec![(QueryKey::DagId, true)];
         let pairs = api_pairs(&state(), &values, &advanced, None, None, None);
         assert!(pairs.contains(&("limit".into(), "25".into())));
-        assert!(pairs.contains(&("offset".into(), "25".into())));
+        assert!(pairs.contains(&("cursor".into(), "".into())));
+        assert!(!pairs.iter().any(|(key, _)| key == "offset"));
         assert!(pairs.contains(&("order_by".into(), "-event".into())));
         assert!(pairs.contains(&("after".into(), "2026-01-01T00:00:00Z".into())));
         assert!(pairs.contains(&("before".into(), "2026-01-02T00:00:00Z".into())));
@@ -912,8 +930,59 @@ mod tests {
     }
 
     #[test]
+    fn a_cursor_page_sends_the_token_and_changes_the_cache_key() {
+        let mut table = state();
+        table.cursor = Some("page-2".into());
+        let pairs = api_pairs(&table, &FilterValues::default(), &[], None, None, None);
+        assert!(pairs.contains(&("cursor".into(), "page-2".into())));
+        assert!(!pairs.iter().any(|(key, _)| key == "offset"));
+        let key = CacheKey::new(EVENT_LOG_LIST).params(pairs.clone());
+        let first_key = CacheKey::new(EVENT_LOG_LIST).params(api_pairs(
+            &state(),
+            &FilterValues::default(),
+            &[],
+            None,
+            None,
+            None,
+        ));
+        assert_ne!(key, first_key);
+        assert!(api_query(&pairs).contains("cursor=page-2"));
+        assert!(api_query(&api_pairs(
+            &state(),
+            &FilterValues::default(),
+            &[],
+            None,
+            None,
+            None
+        ))
+        .contains("cursor=&"));
+    }
+
+    #[test]
+    fn changing_sort_clears_the_cursor_and_page_index() {
+        let mut previous = state();
+        previous.cursor = Some("page-2".into());
+        let mut same_sort = previous.clone();
+        same_sort.cursor = Some("page-3".into());
+        let paged = changed_table(&previous, same_sort);
+        assert_eq!(paged.cursor.as_deref(), Some("page-3"));
+        assert_eq!(paged.page_index, 1);
+
+        let mut resort = previous.clone();
+        resort.sorting = vec![Sort {
+            id: "event".into(),
+            desc: false,
+        }];
+        let reset = changed_table(&previous, resort);
+        assert_eq!(reset.cursor, None);
+        assert_eq!(reset.page_index, 0);
+        assert_eq!(reset.sorting[0].id, "event");
+    }
+
+    #[test]
     fn the_eight_filters_keep_the_reference_order() {
         let configs = filter_configs(|_, key| key.to_string());
+        assert_eq!(configs[0].label, "auditLog.columns.when");
         assert_eq!(
             configs.iter().map(|config| config.key).collect::<Vec<_>>(),
             [

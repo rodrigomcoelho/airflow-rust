@@ -114,12 +114,19 @@ mod tests {
                 team_name: None,
             }],
             total_entries: 1,
-            total_entries_limit: None,
-            next_cursor: None,
-            previous_cursor: None,
+            total_entries_limit: Some(50_000),
+            next_cursor: Some("next".into()),
+            previous_cursor: Some("~prev".into()),
         };
         let bytes = domain.to_json();
+        assert_eq!(
+            bytes,
+            r#"{"event_logs":[{"event_log_id":7,"when":"2026-01-15T12:00:00Z","task_instance_id":null,"dag_id":"canary","task_id":null,"run_id":null,"map_index":-1,"try_number":1,"event":"dagrun_created","logical_date":"2026-01-15T11:00:00Z","owner":"airflow","owner_display_name":"Airflow","extra":"{\"state\":\"success\"}","dag_display_name":"canary","task_display_name":null,"team_name":null}],"total_entries":1,"total_entries_limit":50000,"next_cursor":"next","previous_cursor":"~prev"}"#
+        );
         let ui: EventLogCollection = serde_json::from_str(&bytes).unwrap();
+        assert_eq!(ui.next_cursor.as_deref(), Some("next"));
+        assert_eq!(ui.previous_cursor.as_deref(), Some("~prev"));
+        assert_eq!(ui.total_entries_limit, Some(50_000));
         assert_eq!(serde_json::to_string(&ui).unwrap(), bytes);
     }
 
