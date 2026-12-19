@@ -408,6 +408,42 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("PATCH", "/api/v2/dags/{dag_id}"),
     ("POST", "/api/v2/dags/{dag_id}/unfavorite"),
     ("PUT", "/api/v2/parseDagFile/{file_token}"),
+    // SimpleAuthManager multi-team write routes (Slice 2: admin resources and assets).
+    ("POST", "/api/v2/pools"),
+    ("PATCH", "/api/v2/pools/{pool_name}"),
+    ("DELETE", "/api/v2/pools/{pool_name}"),
+    ("POST", "/api/v2/variables"),
+    ("PATCH", "/api/v2/variables/{*variable_key}"),
+    ("DELETE", "/api/v2/variables/{*variable_key}"),
+    ("POST", "/api/v2/connections"),
+    ("PATCH", "/api/v2/connections/{connection_id}"),
+    ("DELETE", "/api/v2/connections/{connection_id}"),
+    ("POST", "/api/v2/assets/{asset_id}/materialize"),
+    ("DELETE", "/api/v2/assets/{asset_id}/state-store"),
+    ("PUT", "/api/v2/assets/{asset_id}/state-store/{*key}"),
+    ("DELETE", "/api/v2/assets/{asset_id}/state-store/{*key}"),
+    ("DELETE", "/api/v2/assets/{asset_id}/queuedEvents"),
+    ("DELETE", "/api/v2/dags/{dag_id}/assets/queuedEvents"),
+    (
+        "DELETE",
+        "/api/v2/dags/{dag_id}/assets/{asset_id}/queuedEvents",
+    ),
+    (
+        "POST",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
+    ),
+    (
+        "PATCH",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
+    ),
+    (
+        "DELETE",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
+    ),
+    (
+        "PATCH",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails",
+    ),
 ];
 
 fn team_native_request(req: &Request) -> bool {
@@ -644,7 +680,9 @@ pub fn router() -> Router<Original> {
         )
         .route(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails",
-            get(route_68).fallback(original::proxy),
+            get(route_68)
+                .patch(route_hitl_patch)
+                .fallback(original::proxy),
         )
         .route(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}",
@@ -718,10 +756,18 @@ pub fn router() -> Router<Original> {
         )
         .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries", get(route_11).fallback(original::proxy))
         .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/tries/{task_try_number}", get(route_12).fallback(original::proxy))
-        .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries", get(route_14).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
+            get(route_14)
+                .post(route_xcom_post)
+                .fallback(original::proxy),
+        )
         .route(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
-            get(route_66).fallback(original::proxy),
+            get(route_66)
+                .patch(route_xcom_patch)
+                .delete(route_xcom_delete)
+                .fallback(original::proxy),
         )
         .route(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/links",
@@ -1737,6 +1783,75 @@ async fn route_66(State(original): State<Original>, req: Request) -> Response {
     airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
         params,
+        req,
+    )
+    .await
+}
+
+async fn route_xcom_post(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS")
+        || !simple_auth::multi_team_enabled()
+        || ::airflow_dags::xcom_write::has_legacy_rows().await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "POST /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_xcom_patch(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS")
+        || !simple_auth::multi_team_enabled()
+        || ::airflow_dags::xcom_write::has_legacy_rows().await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_xcom_delete(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS")
+        || !simple_auth::multi_team_enabled()
+        || ::airflow_dags::xcom_write::has_legacy_rows().await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "DELETE /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_hitl_patch(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails",
+            req.uri().path(),
+        ),
         req,
     )
     .await
@@ -2815,7 +2930,7 @@ mod tests {
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/0/tries/1",
             ),
             ("GET", "/api/v2/dags/ui_parity_healthy/"),
-            ("POST", "/api/v2/pools"),
+            ("PUT", "/api/v2/pools/a"),
             ("PATCH", "/api/v2/variables"),
             ("GET", "/api/v2/pools/"),
             ("GET", "/api/v2/connections/a/b"),
@@ -2894,15 +3009,16 @@ mod tests {
             ("DELETE", "/api/v2/backfills/1/pause"),
             ("POST", "/api/v2/parseDagFile/token"),
             ("PATCH", "/api/v2/dags"),
-            ("PATCH", "/api/v2/pools/ui_parity_pool"),
-            ("POST", "/api/v2/variables"),
-            ("DELETE", "/api/v2/connections/ui_parity_http"),
+            ("PUT", "/api/v2/pools/ui_parity_pool"),
+            ("PATCH", "/api/v2/pools"),
+            ("PUT", "/api/v2/variables/ui_parity_greeting"),
+            ("POST", "/api/v2/connections/extra"),
             (
-                "POST",
+                "PUT",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/xcomEntries",
             ),
             (
-                "PATCH",
+                "POST",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/-1/hitlDetails",
             ),
             ("POST", "/ui/api/dag_runs/patch"),
@@ -2910,6 +3026,75 @@ mod tests {
             (
                 "PUT",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/state-store/",
+            ),
+        ] {
+            assert!(!team_native_route(method, path), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn team_admin_asset_and_xcom_writes_are_allowlisted() {
+        for (method, path) in [
+            ("POST", "/api/v2/pools"),
+            ("PATCH", "/api/v2/pools/ui_parity_pool"),
+            ("DELETE", "/api/v2/pools/ui_parity_pool"),
+            ("POST", "/api/v2/variables"),
+            ("PATCH", "/api/v2/variables/ui_parity_greeting"),
+            ("DELETE", "/api/v2/variables/ui_parity_greeting"),
+            ("POST", "/api/v2/connections"),
+            ("PATCH", "/api/v2/connections/ui_parity_http"),
+            ("DELETE", "/api/v2/connections/ui_parity_http"),
+            ("POST", "/api/v2/assets/920001/materialize"),
+            ("DELETE", "/api/v2/assets/920001/state-store"),
+            ("PUT", "/api/v2/assets/920001/state-store/a/b"),
+            ("DELETE", "/api/v2/assets/920001/state-store/a/b"),
+            ("DELETE", "/api/v2/assets/920001/queuedEvents"),
+            (
+                "DELETE",
+                "/api/v2/dags/ui_parity_healthy/assets/queuedEvents",
+            ),
+            (
+                "DELETE",
+                "/api/v2/dags/ui_parity_healthy/assets/920001/queuedEvents",
+            ),
+            (
+                "POST",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/xcomEntries",
+            ),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/xcomEntries/return_value",
+            ),
+            (
+                "DELETE",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/xcomEntries/return_value",
+            ),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/-1/hitlDetails",
+            ),
+        ] {
+            assert!(team_native_route(method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            ("PUT", "/api/v2/pools/ui_parity_pool"),
+            ("PATCH", "/api/v2/variables"),
+            ("POST", "/api/v2/connections/ui_parity_http"),
+            ("PATCH", "/api/v2/connections/a/b"),
+            ("DELETE", "/api/v2/connections/a/b"),
+            ("DELETE", "/api/v2/assets/920001/state-store/"),
+            ("POST", "/api/v2/assets/920001/queuedEvents"),
+            (
+                "POST",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/xcomEntries/k",
+            ),
+            (
+                "PUT",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/xcomEntries/k",
+            ),
+            (
+                "POST",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/-1/hitlDetails",
             ),
         ] {
             assert!(!team_native_route(method, path), "{method} {path}");
@@ -3071,10 +3256,10 @@ mod tests {
             ("POST", "/api/v2/eventLogs"),
             (
                 "POST",
-                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/xcomEntries",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/xcomEntries/return_value",
             ),
             (
-                "PATCH",
+                "POST",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/-1/hitlDetails",
             ),
             ("POST", "/ui/api/required_actions/respond"),

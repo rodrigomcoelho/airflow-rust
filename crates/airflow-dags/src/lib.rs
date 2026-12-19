@@ -37,6 +37,7 @@ pub mod task_instances;
 pub mod task_scope;
 pub mod task_state_store;
 pub mod tasks;
+pub mod xcom_write;
 pub mod xcoms;
 
 pub use api_error::ApiError;

@@ -13,5 +13,6 @@ pub use port::{
     dag_asset_queued_event, delete_queued_events, parse_alias_params, parse_asset_params,
     parse_before, parse_ui_asset_params, queued_events, queued_events_for_dag,
 };
+pub mod partitions;
 pub mod state_store;
 pub mod upstream_events;

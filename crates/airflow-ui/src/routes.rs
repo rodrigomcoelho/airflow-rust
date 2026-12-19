@@ -11,7 +11,7 @@
 //! to this router or to the React SPA. It starts empty, so the catch-all below does not make a
 //! URL "ported": ownership is explicit, never derived from [`Route`].
 //!
-//! Query strings are not part of the route enum. Upstream keeps 129 filter keys there, and
+//! Query strings are not part of the route enum. Upstream keeps 131 filter keys there, and
 //! Dioxus parses (and drops) them when the variant has no query segment; the URL contract is
 //! owned by the url-contract foundation unit, which will read the raw query before this router
 //! consumes it. Path parameters that upstream reads from the path are all modelled.
@@ -51,6 +51,8 @@ pub enum Route {
     // Asset family: router.tsx:150-158.
     #[route("/assets/:asset_id", PageAsset)]
     AssetEvents { asset_id: String },
+    #[route("/assets/:asset_id/partitions", PageAsset)]
+    AssetPartitions { asset_id: String },
     #[route("/assets/:asset_id/asset-state-store", PageAsset)]
     AssetStateStore { asset_id: String },
     #[route("/assets/:asset_id/plugin/:page/:..rest", PageAssetPlugin)]
@@ -231,6 +233,7 @@ impl Route {
             Route::DagRuns {} | Route::DagRunsTab { .. } => "DAG runs",
             Route::TaskInstances {} | Route::DagTasks { .. } => "Task instances",
             Route::Assets {} | Route::AssetEvents { .. } => "Assets",
+            Route::AssetPartitions { .. } => "Asset partitions",
             Route::Configs {} => "Configuration",
             Route::Settings {} => "Settings",
             Route::AssetStateStore { .. } => "Asset state store",
@@ -322,6 +325,7 @@ pub(crate) mod tests {
         "/configs",
         "/settings",
         "/assets/asset:1",
+        "/assets/asset:1/partitions",
         "/assets/asset:1/asset-state-store",
         "/assets/asset:1/plugin/plugin-page/extra/deep",
         "/dag_bundles",

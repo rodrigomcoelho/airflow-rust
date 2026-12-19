@@ -373,14 +373,14 @@ fn bool_value(value: &str) -> Option<bool> {
     }
 }
 
-fn int_value(name: &'static str, value: &str) -> Result<i32, QueryParamError> {
+pub fn int_value(name: &'static str, value: &str) -> Result<i32, QueryParamError> {
     value
         .parse::<i32>()
         .map_err(|_| query::int_parsing(name, value))
 }
 
 /// `pydantic_core`'s UUID parser, message for message (`urn:uuid:` and `{...}` accepted).
-fn uuid_value(name: &'static str, value: &str) -> Result<Uuid, QueryParamError> {
+pub fn uuid_value(name: &'static str, value: &str) -> Result<Uuid, QueryParamError> {
     crate::dag_list::parse_uuid(value).map_err(|error| {
         QueryParamError::new(
             name,

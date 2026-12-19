@@ -187,9 +187,10 @@ pub async fn create_variable(body: VariableBody) -> Result<VariableResponse, Ser
         ));
     }
     let value = serialize_variable_value(&body.value);
-    let variable = airflow_conn::insert_variable(&body.key, &value, body.description.as_deref())
-        .await
-        .map_err(internal_error)?;
+    let variable =
+        airflow_conn::insert_variable(&body.key, &value, body.description.as_deref(), None)
+            .await
+            .map_err(internal_error)?;
     ui(variable)
 }
 
