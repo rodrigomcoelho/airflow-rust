@@ -339,6 +339,24 @@ pub async fn run_task_instance(
         .await?;
     }
 
+    // The reference reloads the run after the write and 404s when it disappeared mid-request.
+    let dag_id: String = row.try_get("dag_id")?;
+    let run_id: String = row.try_get("run_id")?;
+    let run_exists: bool = sqlx::query_scalar(
+        "select exists (select 1 from dag_run where dag_id = $1 and run_id = $2)",
+    )
+    .bind(&dag_id)
+    .bind(&run_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !run_exists {
+        tx.rollback().await?;
+        return Err(ExecutionError::NotFound(json!({
+            "reason": "not_found",
+            "message": format!("DagRun with dag_id={dag_id} and run_id={run_id} not found"),
+        })));
+    }
+
     // `xcom_keys_to_clear` is skipped when resuming from a trigger.
     let next_method: Option<String> = row.try_get("next_method")?;
     let xcom_keys: Vec<String> = if next_method.is_some() {
@@ -997,6 +1015,19 @@ pub async fn get_xcom(
     })))
 }
 
+/// `LOOP_XCOM_PREFIX` (`models/dynamic_region.py:56`).
+const LOOP_XCOM_PREFIX: &str = "_airflow_loop_";
+
+/// `reject_reserved_xcom_key` (`common/xcom.py:24`): only loop gates may write or delete these.
+pub(crate) fn reject_reserved_xcom_key(key: &str) -> Result<(), ExecutionError> {
+    if key.starts_with(LOOP_XCOM_PREFIX) {
+        return Err(ExecutionError::BadRequest(
+            "Reserved loop XCom key".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// `POST /execution/xcoms/...`: the writer is the token's task instance (`_find_writer_id`).
 #[expect(clippy::too_many_arguments)]
 pub async fn set_xcom(
@@ -1010,6 +1041,7 @@ pub async fn set_xcom(
     dag_result: bool,
     mapped_length: Option<i32>,
 ) -> Result<(), ExecutionError> {
+    reject_reserved_xcom_key(key)?;
     if key.is_empty() {
         return Err(ExecutionError::BadRequest(
             "XCom key must be a non-empty string.".to_string(),
@@ -1305,6 +1337,40 @@ mod tests {
             py_slice(&values, Some(i64::MIN), None, None),
             vec![json!(1), json!(2), json!(3)]
         );
+    }
+
+    #[test]
+    fn python_slice_clamps_negative_bounds() {
+        let values = vec![json!(0), json!(1), json!(2)];
+        assert_eq!(
+            py_slice(&values, Some(-2), Some(10), None),
+            vec![json!(1), json!(2)]
+        );
+        assert_eq!(
+            py_slice(&values, Some(2), Some(-10), Some(-1)),
+            vec![json!(2), json!(1), json!(0)]
+        );
+        assert_eq!(
+            py_slice(&values, Some(1), Some(-10), Some(-1)),
+            vec![json!(1), json!(0)]
+        );
+        assert_eq!(
+            py_slice(&values, Some(-1), Some(-3), Some(-1)),
+            vec![json!(2), json!(1)]
+        );
+        assert_eq!(
+            py_slice(&values, Some(-100), None, Some(-1)),
+            Vec::<Value>::new()
+        );
+    }
+
+    #[test]
+    fn reserved_loop_xcom_keys_are_rejected() {
+        let error = reject_reserved_xcom_key("_airflow_loop_decision_reason").unwrap_err();
+        assert_eq!(error.status(), 400);
+        assert_eq!(error.body(), r#"{"detail":"Reserved loop XCom key"}"#);
+        reject_reserved_xcom_key("_airflow_loop").unwrap();
+        reject_reserved_xcom_key("plain").unwrap();
     }
 
     #[test]

@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Row};
 
-use crate::port::ExecutionError;
+use crate::port::{ExecutionError, reject_reserved_xcom_key};
 
 /// The public map index (`task_coordinates.py:106-116`): a plain row reports its region index, a
 /// regional row is collapsed to -1.
@@ -290,6 +290,7 @@ pub async fn delete_xcom(
     key: &str,
     map_index: i32,
 ) -> Result<Value, ExecutionError> {
+    reject_reserved_xcom_key(key)?;
     let caller = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select id::text as id, {PUBLIC_INDEX} as public_index

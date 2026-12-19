@@ -383,6 +383,14 @@ pub async fn xcom_entry(
         .map_err(ApiError::Internal)
 }
 
+/// `reject_reserved_xcom_key` (`common/xcom.py:24`): only loop gates may write these keys.
+fn reject_reserved_loop_key(key: &str) -> Result<(), ApiError> {
+    if key.starts_with(LOOP_XCOM_PREFIX) {
+        return Err(ApiError::BadRequest("Reserved loop XCom key".to_string()));
+    }
+    Ok(())
+}
+
 /// `POST …/xcomEntries`.
 pub async fn xcom_create(
     dag_id: &str,
@@ -404,11 +412,7 @@ pub async fn xcom_create(
         .and_then(Value::as_str)
         .filter(|key| !key.is_empty())
         .ok_or_else(|| ApiError::BadRequest("XCom key must be a non-empty string".to_string()))?;
-    if key.starts_with(LOOP_XCOM_PREFIX) {
-        return Err(ApiError::BadRequest(
-            "XCom keys starting with `_airflow_loop_` are reserved".to_string(),
-        ));
-    }
+    reject_reserved_loop_key(key)?;
     let value = object.get("value").cloned().unwrap_or(Value::Null);
     crate::ui::hitl::check_reserved_keys(&value, "value")?;
     let map_index = object
@@ -435,6 +439,7 @@ pub async fn xcom_update(
     let object = body
         .as_object()
         .ok_or_else(|| ApiError::BadRequest("XCom body must be an object".to_string()))?;
+    reject_reserved_loop_key(key)?;
     let value = object.get("value").cloned().unwrap_or(Value::Null);
     crate::ui::hitl::check_reserved_keys(&value, "value")?;
     let map_index = object
@@ -764,5 +769,14 @@ mod tests {
     fn an_unparsable_map_index_is_a_422() {
         let error = XcomFilters::parse("map_index=nope").unwrap_err();
         assert_eq!(error.status(), 422);
+    }
+
+    #[test]
+    fn reserved_loop_xcom_keys_are_rejected() {
+        let error = reject_reserved_loop_key("_airflow_loop_decision_reason").unwrap_err();
+        assert_eq!(error.status(), 400);
+        assert_eq!(error.body(), r#"{"detail":"Reserved loop XCom key"}"#);
+        reject_reserved_loop_key("_airflow_loop").unwrap();
+        reject_reserved_loop_key("plain").unwrap();
     }
 }

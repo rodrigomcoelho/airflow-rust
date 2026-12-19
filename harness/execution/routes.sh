@@ -113,6 +113,11 @@ fixture() {
           select gen_random_uuid(), id, 'probe', '{\"x\":1}'::jsonb, now(), false
             from task_instance
            where dag_id = 'canary' and run_id = 'routes_base' and task_id = 'flaky' and working_set" >/dev/null
+  psql_q "insert into xcom_v2 (id, task_instance_id, key, value, \"timestamp\", dag_result)
+          select gen_random_uuid(), id, '_airflow_loop_decision_reason', '{\"loop\":true}'::jsonb,
+                 '2026-11-18T00:00:00Z', false
+            from task_instance
+           where dag_id = 'canary' and run_id = 'routes_base' and task_id = 'flaky' and working_set limit 1" >/dev/null
   if [ "$(psql_q "select state from dag_run where run_id='routes_base'")" != "queued" ]; then
     echo "fixture is not frozen: routes_base must be queued" >&2
     return 1
@@ -232,6 +237,10 @@ capture() {
     hit "$base" "$t_flaky" DELETE "/execution/xcoms/canary/routes_base/flaky/probe?map_index=-1"
     hit "$base" "$t_flaky" DELETE "/execution/xcoms/canary/routes_base/flaky/probe?map_index=-1"
     hit "$base" "$t_flaky" DELETE "/execution/xcoms/canary/routes_base/nope/probe?map_index=-1"
+    hit "$base" "$t_flaky" GET "/execution/xcoms/canary/routes_base/flaky/_airflow_loop_decision_reason?map_index=-1"
+    hit "$base" "$t_flaky" DELETE "/execution/xcoms/canary/routes_base/flaky/_airflow_loop_decision_reason?map_index=-1"
+    hit "$base" "$t_flaky" DELETE "/execution/xcoms/canary/routes_base/nope/_airflow_loop_other?map_index=-1"
+    hit "$base" "$t_flaky" POST "/execution/xcoms/canary/routes_base/nope/_airflow_loop_probe" '"set"'
     echo "### note rows"
     psql_q "select coalesce(user_id, 'null') || '|' || coalesce(content, 'null')
               from dag_run_note n join dag_run dr on dr.id = n.dag_run_id
@@ -250,6 +259,29 @@ capture() {
               from task_instance
              where dag_id = 'canary' and run_id = 'routes_base' and working_set
              order by task_id"
+
+    # Mapped XCom slice sequence over five producers: negative bounds clamp like Python slicing.
+    for i in 0 1 2 3 4; do
+      psql_q "insert into task_instance
+        (id, task_id, dag_id, run_id, region_index, region_id, state, try_number, max_tries,
+         working_set, pool, pool_slots, dag_version_id, task_display_name)
+        select 'bbbbbbbb-0000-4000-8000-00000000000$i', 'flaky', 'canary', 'routes_base', $i,
+               '00000000-0000-0000-0000-000000000000', 'success', 1, 0, true, 'default_pool', 1,
+               dag_version_id, task_display_name
+          from task_instance
+         where dag_id = 'canary' and run_id = 'routes_base' and task_id = 'flaky'
+           and working_set limit 1" >/dev/null
+      psql_q "insert into xcom_v2 (id, task_instance_id, key, value, \"timestamp\", dag_result)
+              values (gen_random_uuid(), 'bbbbbbbb-0000-4000-8000-00000000000$i', 'seq',
+                      to_jsonb($((10 + i))), '2026-11-18T00:00:00Z', false)" >/dev/null
+    done
+    SLICE='/execution/xcoms/canary/routes_base/flaky/seq/slice'
+    hit "$base" "$t_flaky" GET "$SLICE?start=-2&stop=10"
+    hit "$base" "$t_flaky" GET "$SLICE?start=2&stop=-10&step=-1"
+    hit "$base" "$t_flaky" GET "$SLICE?start=1&stop=-10&step=-1"
+    hit "$base" "$t_flaky" GET "$SLICE?start=-2&stop=4"
+    hit "$base" "$t_flaky" GET "$SLICE?start=-10&stop=2"
+    hit "$base" "$t_flaky" GET "$SLICE?start=-2&stop=-10"
   } > "$out"
 }
 
