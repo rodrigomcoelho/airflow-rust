@@ -152,6 +152,7 @@ fn dynamic_translation_path(path: &str) -> bool {
 /// fallback, never get `index.html`; `{param}` matches one non-empty segment.
 const UI_API_PATTERNS: &[&str] = &[
     "assets",
+    "assets/{asset_id}/partitions",
     "next_run_assets/{dag_id}",
     "auth/menus",
     "auth/me",
@@ -565,6 +566,7 @@ mod tests {
     #[test]
     fn ui_api_paths_are_not_the_spa() {
         for path in [
+            "assets/920002/partitions",
             "config",
             "dags",
             "dags/timetable_types",
