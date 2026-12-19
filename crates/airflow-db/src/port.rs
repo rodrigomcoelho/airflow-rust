@@ -18,6 +18,45 @@ const STAMP: &str = include_str!("../assets/stamp.sql");
 /// The FAB auth-manager rows and the default pool the reference's `db migrate` leaves behind.
 const FAB_SEED: &str = include_str!("../assets/fab_seed.sql");
 
+/// `FabAuthManager.init_flask_resources` → `sync_roles` for the new `Dag Bundles` view: an
+/// existing database that predates it gets the view, its two permission views and the built-in
+/// `Op`/`Admin` grants. Idempotent; `nextval` because the FAB tables have no column defaults and
+/// the unique constraints cover repeated/concurrent runs.
+const FAB_SYNC_PERMISSIONS: &str = r#"
+-- Explicit-id seed rows and manual test writes can leave the sequences behind max(id).
+select setval('ab_permission_id_seq', greatest((select last_value from ab_permission_id_seq), coalesce((select max(id) from ab_permission), 0) + 1), false);
+select setval('ab_view_menu_id_seq', greatest((select last_value from ab_view_menu_id_seq), coalesce((select max(id) from ab_view_menu), 0) + 1), false);
+select setval('ab_permission_view_id_seq', greatest((select last_value from ab_permission_view_id_seq), coalesce((select max(id) from ab_permission_view), 0) + 1), false);
+select setval('ab_permission_view_role_id_seq', greatest((select last_value from ab_permission_view_role_id_seq), coalesce((select max(id) from ab_permission_view_role), 0) + 1), false);
+
+insert into ab_permission (id, name)
+select nextval('ab_permission_id_seq'), v.name
+from (values ('can_read'), ('menu_access')) v(name)
+where not exists (select 1 from ab_permission p where p.name = v.name)
+on conflict (name) do nothing;
+
+insert into ab_view_menu (id, name)
+select nextval('ab_view_menu_id_seq'), v.name
+from (values ('Dag Bundles')) v(name)
+where not exists (select 1 from ab_view_menu vm where vm.name = v.name)
+on conflict (name) do nothing;
+
+insert into ab_permission_view (id, permission_id, view_menu_id)
+select nextval('ab_permission_view_id_seq'), p.id, vm.id
+from ab_permission p
+join ab_view_menu vm on vm.name = 'Dag Bundles'
+where p.name in ('can_read', 'menu_access')
+on conflict (permission_id, view_menu_id) do nothing;
+
+insert into ab_permission_view_role (id, permission_view_id, role_id)
+select nextval('ab_permission_view_role_id_seq'), pv.id, r.id
+from ab_permission_view pv
+join ab_permission p on p.id = pv.permission_id and p.name in ('can_read', 'menu_access')
+join ab_view_menu vm on vm.id = pv.view_menu_id and vm.name = 'Dag Bundles'
+join ab_role r on r.name in ('Admin', 'Op')
+on conflict (permission_view_id, role_id) do nothing;
+"#;
+
 /// Harness overlay (`compose.harness.yaml`) exposes Postgres on 15432.
 pub const DEFAULT_DATABASE_URL: &str = "postgres://airflow:airflow@localhost:15432/airflow";
 
@@ -180,7 +219,11 @@ pub async fn migrate(dsn: &str) -> Result<Migrate, sqlx::Error> {
                 .await?;
         if version.is_some() {
             // shortcut: any stamped database counts as done; the original upgrades between
-            // revisions. Upgrade path lands when a case needs it (ADR-026).
+            // revisions. Upgrade path lands when a case needs it (ADR-026). Refresh the new FAB
+            // permission best-effort: a read-only or Simple-only database still migrates.
+            if let Err(err) = sync_fab_permissions(&pool).await {
+                eprintln!("airflow: syncing FAB permissions: {err}");
+            }
             pool.close().await;
             return Ok(Migrate::AlreadyDone);
         }
@@ -229,6 +272,14 @@ async fn seed_fab(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), 
         .execute(&mut **tx)
         .await?;
     }
+    Ok(())
+}
+
+/// Refresh the FAB permissions a new Airflow release ships on an existing database
+/// (`FabAuthManager._sync_appbuilder_roles` → `sync_roles`; reference API server startup and
+/// `airflow users create`).
+pub async fn sync_fab_permissions(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(FAB_SYNC_PERMISSIONS).execute(pool).await?;
     Ok(())
 }
 
@@ -828,5 +879,57 @@ mod tests {
             coverage_scopes(&scoped, &[Some("team_b".to_string())]),
             "down"
         );
+    }
+
+    #[test]
+    fn the_fab_seed_and_sync_give_dag_bundles_to_op_and_admin() {
+        fn rows<'a>(table: &str, seed: &'a str) -> Vec<Vec<&'a str>> {
+            let marker = format!("COPY public.{table} ");
+            seed.split('\n')
+                .skip_while(|line| !line.starts_with(&marker))
+                .skip(1)
+                .take_while(|line| *line != "\\.")
+                .map(|line| line.split('\t').collect::<Vec<_>>())
+                .collect()
+        }
+        fn find<'a>(rows: &[Vec<&'a str>], name: &str) -> Option<&'a str> {
+            rows.iter()
+                .find(|row| row.get(1) == Some(&name))
+                .and_then(|row| row.first().copied())
+        }
+        let permissions = rows("ab_permission", FAB_SEED);
+        let views = rows("ab_view_menu", FAB_SEED);
+        assert_eq!(find(&permissions, "can_read"), Some("2"));
+        assert_eq!(find(&permissions, "menu_access"), Some("4"));
+        let dag_bundles = find(&views, "Dag Bundles").expect("Dag Bundles view seeded");
+        let permission_views = rows("ab_permission_view", FAB_SEED);
+        let dag_bundle_views: Vec<&str> = permission_views
+            .iter()
+            .filter(|row| {
+                row.get(2) == Some(&dag_bundles) && matches!(row.get(1), Some(&"2") | Some(&"4"))
+            })
+            .filter_map(|row| row.first().copied())
+            .collect();
+        assert_eq!(dag_bundle_views.len(), 2);
+        let role_grants = rows("ab_permission_view_role", FAB_SEED);
+        for role in ["1", "5"] {
+            for view in &dag_bundle_views {
+                assert!(
+                    role_grants
+                        .iter()
+                        .any(|row| row.get(1).copied() == Some(*view)
+                            && row.get(2).copied() == Some(role)),
+                    "role {role} must have Dag Bundles permission view {view}"
+                );
+            }
+        }
+        for role in ["3", "4"] {
+            assert!(!role_grants.iter().any(|row| {
+                dag_bundle_views.contains(&row.get(1).copied().unwrap_or(""))
+                    && row.get(2).copied() == Some(role)
+            }));
+        }
+        assert!(FAB_SYNC_PERMISSIONS.contains("Dag Bundles"));
+        assert!(FAB_SYNC_PERMISSIONS.contains("on conflict"));
     }
 }

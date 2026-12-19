@@ -27,7 +27,7 @@ use super::BUNDLES_CSS;
 use crate::data::QueryKey as CacheKey;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
-use crate::data::hooks::{QueryOptions, use_query};
+use crate::data::hooks::{QueryOptions, use_query, use_query_client};
 use crate::data::operations::{BUNDLE_DETAIL, BUNDLE_FILES};
 use crate::data::refresh::RefetchInterval;
 use crate::pages::browse::{api_query, current_query, list_url_state, replace_url, write_table};
@@ -229,6 +229,7 @@ fn BundleFiles(bundle_name: String, page_size: usize) -> Element {
     });
 
     let is_loading = files.is_loading();
+    let files_fetching = files.is_fetching;
     let data = files.data.clone().filter(|_| !is_loading);
     let rendered = data.clone().unwrap_or(DagBundleFileCollection {
         dag_bundle_files: Vec::new(),
@@ -243,12 +244,12 @@ fn BundleFiles(bundle_name: String, page_size: usize) -> Element {
             let relative = file.relative_fileloc.clone();
             let error_count = file.import_error_count;
             let select = relative.clone();
-            let clickable = error_count.is_some_and(|count| count > 0);
+            let clickable = error_count > 0;
             let error_cell = if clickable {
                 let label = shell.t_args(
                     "browse",
                     "dagBundles.files.showImportError",
-                    &airflow_ui_i18n::TranslateArgs::new().count(error_count.unwrap_or(0) as f64),
+                    &airflow_ui_i18n::TranslateArgs::new().count(error_count as f64),
                 );
                 rsx! {
                     Button {
@@ -297,12 +298,22 @@ fn BundleFiles(bundle_name: String, page_size: usize) -> Element {
         })
     };
     let note = shell.t("browse", "dagBundles.files.parsedFilesNote");
+    let has_import_error = error_fileloc().is_some_and(|fileloc| {
+        data.as_ref().is_some_and(|collection| {
+            collection
+                .dag_bundle_files
+                .iter()
+                .any(|file| file.relative_fileloc == fileloc && file.import_error_count > 0)
+        })
+    });
 
     rsx! {
         div { style: "padding-top: var(--chakra-spacing-2)",
             FileImportErrorDialog {
                 bundle_name: bundle_name.clone(),
                 relative_fileloc: error_fileloc(),
+                has_import_error,
+                files_fetching,
                 on_close: move |_| error_fileloc.set(None),
             }
             DataTable {
@@ -358,14 +369,53 @@ fn columns(shell: crate::shell::ShellContext) -> Vec<DataTableColumn> {
     ]
 }
 
+/// `needsRecheck` (`FileImportError.tsx:74-79`): an empty import-error result while the file row
+/// still counts an error is ambiguous between a fixed error and an error the caller may not
+/// read, so both the file list and the import errors are refreshed once per file.
+fn import_error_needs_recheck(
+    relative_fileloc: Option<&str>,
+    data_loaded: bool,
+    import_error_missing: bool,
+    has_import_error: bool,
+    rechecked_fileloc: Option<&str>,
+) -> bool {
+    relative_fileloc.is_some_and(|fileloc| {
+        data_loaded
+            && import_error_missing
+            && has_import_error
+            && rechecked_fileloc != Some(fileloc)
+    })
+}
+
+/// `isForbidden` (`FileImportError.tsx:100`): a 403 response or an empty result while the file
+/// still counts an error means the caller may read the count but not the stack trace.
+fn import_error_forbidden(error_status: Option<u16>, data_loaded: bool, has_import_error: bool) -> bool {
+    error_status == Some(403) || (data_loaded && has_import_error)
+}
+
+fn query_api_error(error: &QueryError) -> ApiError {
+    ApiError {
+        status: error.status.unwrap_or(0),
+        message: error.message.clone(),
+        detail: None,
+    }
+}
+
 /// `pages/DagBundle/FileImportError.tsx`: the error behind a file's count, read on demand.
 #[component]
 fn FileImportErrorDialog(
     bundle_name: String,
     #[props(default)] relative_fileloc: Option<String>,
+    #[props(default)] has_import_error: bool,
+    #[props(default)] files_fetching: bool,
     on_close: EventHandler<()>,
 ) -> Element {
     let shell = use_shell();
+    let client = use_query_client();
+    // `(fileloc, refetch observed running)`: the dialog stays closed until both the file list and
+    // the import-error query have finished their one recheck, like `Promise.all(...).finally`.
+    let mut recheck = use_signal(|| Option::<(String, bool)>::None);
+    let mut rechecked_fileloc = use_signal(|| Option::<String>::None);
     let enabled = relative_fileloc.is_some();
     let filename = relative_fileloc.clone().unwrap_or_default();
     let query = form_urlencoded::Serializer::new(String::new())
@@ -391,37 +441,90 @@ fn FileImportErrorDialog(
             ..QueryOptions::default()
         },
     )?;
-    let Some(_) = relative_fileloc else {
-        return rsx! {};
-    };
-    if errors.is_loading() {
-        return rsx! {};
-    }
+    let data_loaded = errors.data.is_some();
     let import_error = errors
         .data
         .as_ref()
         .and_then(|collection| collection.import_errors.first())
         .cloned();
-    let title = shell.t("dashboard", "importErrors.dagImportError");
+    let needs_recheck = import_error_needs_recheck(
+        relative_fileloc.as_deref(),
+        data_loaded,
+        import_error.is_none(),
+        has_import_error,
+        rechecked_fileloc().as_deref(),
+    ) && recheck().is_none();
+    let errors_fetching = errors.is_fetching;
+    use_effect(use_reactive(
+        (
+            &needs_recheck,
+            &relative_fileloc,
+            &files_fetching,
+            &errors_fetching,
+        ),
+        move |(needs_recheck, relative_fileloc, files_fetching, errors_fetching)| {
+            if needs_recheck {
+                if let Some(fileloc) = relative_fileloc {
+                    client.invalidate(BUNDLE_FILES);
+                    client.invalidate(IMPORT_ERRORS);
+                    recheck.set(Some((fileloc, false)));
+                }
+                return;
+            }
+            let Some((fileloc, saw_fetching)) = recheck() else {
+                return;
+            };
+            let fetching = files_fetching || errors_fetching;
+            if fetching && !saw_fetching {
+                recheck.set(Some((fileloc, true)));
+            } else if !fetching && saw_fetching {
+                rechecked_fileloc.set(Some(fileloc));
+                recheck.set(None);
+            }
+        },
+    ));
+    let Some(relative) = relative_fileloc else {
+        return rsx! {};
+    };
+    if errors.is_loading() || recheck().is_some() || needs_recheck {
+        return rsx! {};
+    }
+    let is_forbidden = import_error_forbidden(
+        errors.error.as_ref().and_then(|error| error.status),
+        data_loaded,
+        has_import_error,
+    );
+    let error = errors
+        .error
+        .as_ref()
+        .filter(|_| !is_forbidden)
+        .map(query_api_error);
     let close_label = shell.t("components", "close");
     let gone = shell.t("browse", "dagBundles.files.importErrorGone");
+    let forbidden = shell.t("browse", "dagBundles.files.importErrorForbidden");
     let timezone = shell.timezone();
-    let on_dismiss = move |_: ()| on_close.call(());
+    let mut close = move |_: ()| {
+        recheck.set(None);
+        rechecked_fileloc.set(None);
+        on_close.call(());
+    };
     rsx! {
         Dialog {
             open: true,
-            title,
+            title: relative.to_string(),
             close_label,
             size: DialogSize::Lg,
             on_open_change: move |open: bool| {
                 if !open {
-                    on_dismiss(());
+                    close(());
                 }
             },
             if let Some(import_error) = import_error {
                 DagImportErrorDetails { import_error, timezone: timezone.clone() }
+            } else if let Some(error) = error {
+                airflow_ui_kit::ErrorAlert { error: Some(error) }
             } else {
-                p { class: "dag-bundle-muted", "{gone}" }
+                p { class: "dag-bundle-muted", {if is_forbidden { forbidden } else { gone }} }
             }
         }
     }
@@ -524,6 +627,45 @@ mod tests {
     use crate::shell::preferences::Bootstrap;
 
     #[test]
+    fn the_import_error_dialog_rechecks_once_and_maps_forbidden() {
+        assert!(import_error_needs_recheck(
+            Some("broken.py"),
+            true,
+            true,
+            true,
+            None
+        ));
+        assert!(!import_error_needs_recheck(
+            Some("broken.py"),
+            true,
+            true,
+            true,
+            Some("broken.py")
+        ));
+        assert!(!import_error_needs_recheck(
+            Some("broken.py"),
+            true,
+            true,
+            false,
+            None
+        ));
+        assert!(!import_error_needs_recheck(
+            None, true, true, true, None
+        ));
+        assert!(!import_error_needs_recheck(
+            Some("broken.py"),
+            false,
+            true,
+            true,
+            None
+        ));
+        assert!(import_error_forbidden(Some(403), false, false));
+        assert!(import_error_forbidden(None, true, true));
+        assert!(!import_error_forbidden(None, true, false));
+        assert!(!import_error_forbidden(Some(500), false, true));
+    }
+
+    #[test]
     fn the_import_error_details_copy_the_stack_trace_with_a_tooltip() {
         let html = dioxus_ssr::render_element(rsx! {
             Fixture {
@@ -577,7 +719,7 @@ mod tests {
                         last_refreshed: Some("2026-01-15T11:59:00Z".into()),
                         bundle_url: None,
                         team_name: None,
-                        import_error_count: Some(0),
+                        import_error_count: 0,
                         dag_count: 3,
                     },
                 }
@@ -613,7 +755,7 @@ mod tests {
                         last_refreshed: None,
                         bundle_url: None,
                         team_name: None,
-                        import_error_count: None,
+                        import_error_count: 0,
                         dag_count: 0,
                     },
                 }
@@ -622,6 +764,6 @@ mod tests {
         assert!(html.contains("Not refreshed yet"), "{html}");
         assert!(html.contains("Never"), "{html}");
         assert!(html.contains("Inactive"), "{html}");
-        assert!(html.contains(">-<"), "{html}");
+        assert!(html.contains(">0<"), "{html}");
     }
 }

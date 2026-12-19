@@ -326,15 +326,13 @@ mod tests {
         let html = dioxus_ssr::render_element(rsx! {
             Fixture {
                 div {
-                    {import_error_count(None)}
-                    {import_error_count(Some(0))}
-                    {import_error_count(Some(3))}
+                    {import_error_count(0)}
+                    {import_error_count(3)}
                     {active_badge(Some(true), "Active".into(), "Inactive".into())}
                     {active_badge(Some(false), "Active".into(), "Inactive".into())}
                 }
             }
         });
-        assert!(html.contains(">-<"), "{html}");
         assert!(html.contains(">0<"), "{html}");
         assert!(html.contains(">3<"), "{html}");
         assert!(html.contains(">Active<"), "{html}");

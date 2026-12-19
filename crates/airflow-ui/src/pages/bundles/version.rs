@@ -45,16 +45,12 @@ pub(crate) fn DagBundleVersion(
 }
 
 /// An import-error count flagged red only when there is something to flag.
-///
-/// Null is not zero: it means the caller may not read import errors, so it renders as unknown.
-pub(crate) fn import_error_count(count: Option<i64>) -> Element {
-    match count {
-        None => rsx! { p { class: "dag-bundle-text dag-bundle-muted", "-" } },
-        Some(0) => rsx! { p { class: "dag-bundle-text dag-bundle-muted", "0" } },
-        Some(count) => rsx! {
-            Badge { palette: Palette::Failed, variant: BadgeVariant::Solid, "{format_number(count.max(0) as usize)}" }
-        },
+pub(crate) fn import_error_count(count: i64) -> Element {
+    if count == 0 {
+        return rsx! { p { class: "dag-bundle-text dag-bundle-muted", "0" } };
     }
+    let count = format_number(count.max(0) as usize);
+    rsx! { Badge { palette: Palette::Failed, variant: BadgeVariant::Solid, "{count}" } }
 }
 
 /// `Active`/`Inactive`, spelled out both ways so a healthy column does not read as broken.

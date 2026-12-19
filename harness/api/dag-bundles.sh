@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Default FAB `GET /api/v2/dagBundles/{bundle_name}` and `/files`: response shapes, files query
-# handling (limit/offset only, undeclared keys ignored), 404s, Viewer denial and per-Dag visibility.
+# FAB Dag bundles reads: `GET /api/v2/dagBundles`, detail and `/files`, plus
+# `/ui/dagBundles/count`: list/filter shapes, files query handling (limit/offset only, undeclared
+# keys ignored), non-null counts for an unregistered import error, 404s, Viewer denial and the
+# `Dag Bundles` resource boundary for a per-Dag grant. In `--rust` mode it also proves the fresh
+# FAB seed carries the permission and that an existing database is refreshed by `db migrate`.
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -8,7 +11,8 @@ cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
-psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
+psql_db() { $COMPOSE exec -T postgres psql -U airflow -d "$1" -X -q -A -t -c "$2" < /dev/null; }
+psql_q() { psql_db airflow "$1"; }
 BASE="http://localhost:8080"
 FALLBACK_LOG="/tmp/dag-bundles-fallback.log"
 if [ "$MODE" = "--rust" ]; then
@@ -38,6 +42,11 @@ sh scripts/run-original-cli.sh users create --username bundle_viewer --firstname
   --lastname Viewer --email bundle@example.com --role Viewer --password bundlepw >/dev/null 2>&1
 VIEWER=$(curl -sS -X POST -H 'Content-Type: application/json' \
   -d '{"username":"bundle_viewer","password":"bundlepw"}' "$BASE/auth/token" \
+  | .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+sh scripts/run-original-cli.sh users create --username bundle_op --firstname Bundle \
+  --lastname Op --email bundle-op@example.com --role Op --password bundlepw >/dev/null 2>&1
+OP=$(curl -sS -X POST -H 'Content-Type: application/json' \
+  -d '{"username":"bundle_op","password":"bundlepw"}' "$BASE/auth/token" \
   | .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
 
 # A reader whose only grant is one Dag in the bundle: the bundle stays visible and narrows to it.
@@ -76,6 +85,13 @@ ONE=$(curl -sS -X POST -H 'Content-Type: application/json' \
   -d '{"username":"bundle_one","password":"bundlepw"}' "$BASE/auth/token" \
   | .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
 
+# An import error in a file that never registered a Dag is listed and counted in 3.4.1, even
+# though the caller may not have the ImportError view.
+psql_q "insert into import_error (id, \"timestamp\", filename, source_reference, bundle_name, stacktrace)
+          select (select coalesce(max(id), 0) + 1 from import_error),
+                 '2026-01-15 11:00:00+00', 'unregistered_bundle_file.py', null,
+                 '$BUNDLE', 'bundle import error';" >/dev/null
+
 call() {
   local label="$1" path="$2" token="${3:-$REST}"
   printf '### %s\n' "$label"
@@ -88,7 +104,10 @@ call() {
 }
 
 {
+  call list "/api/v2/dagBundles?limit=2"
+  call list-order "/api/v2/dagBundles?limit=2&order_by=-name"
   call detail "/api/v2/dagBundles/$BUNDLE"
+  call detail-op "/api/v2/dagBundles/$BUNDLE" "$OP"
   call files "/api/v2/dagBundles/$BUNDLE/files"
   call files-page "/api/v2/dagBundles/$BUNDLE/files?limit=1&offset=1"
   call files-zero "/api/v2/dagBundles/$BUNDLE/files?limit=0"
@@ -98,17 +117,53 @@ call() {
   call files-bad-offset "/api/v2/dagBundles/$BUNDLE/files?offset=x"
   call detail-missing /api/v2/dagBundles/missing_bundle
   call files-missing /api/v2/dagBundles/missing_bundle/files
+  call list-viewer "/api/v2/dagBundles" "$VIEWER"
   call detail-viewer "/api/v2/dagBundles/$BUNDLE" "$VIEWER"
   call files-viewer "/api/v2/dagBundles/$BUNDLE/files" "$VIEWER"
+  call list-one-dag "/api/v2/dagBundles" "$ONE"
   call detail-one-dag "/api/v2/dagBundles/$BUNDLE" "$ONE"
   call files-one-dag "/api/v2/dagBundles/$BUNDLE/files" "$ONE"
+  call count "/ui/dagBundles/count"
+  call count-op "/ui/dagBundles/count" "$OP"
+  call count-viewer "/ui/dagBundles/count" "$VIEWER"
+  call count-one-dag "/ui/dagBundles/count" "$ONE"
   printf '### no-token\n'
   curl -sS -o /dev/null -w 'status=%{http_code}\n' "$BASE/api/v2/dagBundles/$BUNDLE"
 } > /tmp/dag-bundles-out.txt
 if [ "$MODE" = "--rust" ]; then
-  if grep -Eq '^GET /api/v2/dagBundles/' "$FALLBACK_LOG"; then
-    echo "dag bundles detail/files fell back to the original:" >&2
+  if grep -Eq '^GET (/api/v2/dagBundles|/ui/dagBundles/count)' "$FALLBACK_LOG"; then
+    echo "dag bundles reads fell back to the original:" >&2
     cat "$FALLBACK_LOG" >&2
+    exit 1
+  fi
+  # The fresh seed ships the Dag Bundles permission, and an existing stamped DB is refreshed.
+  SCRATCH="dag_bundles_seed_$$"
+  $COMPOSE exec -T postgres psql -U airflow -d postgres -X -q -v ON_ERROR_STOP=1 \
+    -c "create database $SCRATCH owner airflow" >/dev/null
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg://airflow:airflow@localhost:15432/$SCRATCH" \
+    sh scripts/run-rust-cli.sh db migrate >/dev/null
+  fresh="$(psql_db "$SCRATCH" "select (select count(*) from ab_view_menu where name='Dag Bundles')
+    || '|' || (select count(*) from ab_permission_view pv join ab_view_menu vm on vm.id=pv.view_menu_id
+               where vm.name='Dag Bundles')
+    || '|' || (select count(*) from ab_permission_view_role pvr
+               join ab_permission_view pv on pv.id=pvr.permission_view_id
+               join ab_view_menu vm on vm.id=pv.view_menu_id where vm.name='Dag Bundles')")"
+  $COMPOSE exec -T postgres psql -U airflow -d postgres -X -q -v ON_ERROR_STOP=1 \
+    -c "drop database $SCRATCH" >/dev/null
+  psql_q "delete from ab_permission_view_role pvr using ab_permission_view pv, ab_view_menu vm
+            where pvr.permission_view_id=pv.id and pv.view_menu_id=vm.id and vm.name='Dag Bundles';
+          delete from ab_permission_view pv using ab_view_menu vm
+            where pv.view_menu_id=vm.id and vm.name='Dag Bundles';
+          delete from ab_view_menu where name='Dag Bundles';" >/dev/null
+  sh scripts/run-rust-cli.sh db migrate >/dev/null
+  refreshed="$(psql_q "select (select count(*) from ab_view_menu where name='Dag Bundles')
+    || '|' || (select count(*) from ab_permission_view pv join ab_view_menu vm on vm.id=pv.view_menu_id
+               where vm.name='Dag Bundles')
+    || '|' || (select count(*) from ab_permission_view_role pvr
+               join ab_permission_view pv on pv.id=pvr.permission_view_id
+               join ab_view_menu vm on vm.id=pv.view_menu_id where vm.name='Dag Bundles')")"
+  if [ "$fresh" != "1|2|4" ] || [ "$refreshed" != "1|2|4" ]; then
+    echo "dag bundles permission seed/refresh: fresh=$fresh refreshed=$refreshed" >&2
     exit 1
   fi
 fi

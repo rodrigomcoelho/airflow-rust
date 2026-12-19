@@ -180,7 +180,8 @@ fn menu_resource(item: &str) -> &'static str {
         "Audit Log" => "Audit Logs",
         "Config" => "Configurations",
         "Connections" => "Connections",
-        "Dags" | "Dag Bundles" => "DAGs",
+        "Dags" => "DAGs",
+        "Dag Bundles" => "Dag Bundles",
         "Deadlines" => "DAG Runs",
         "Docs" => "Documentation",
         "Jobs" => "Jobs",
@@ -269,7 +270,7 @@ mod tests {
     #[test]
     fn every_menu_item_maps_to_its_fab_resource() {
         assert_eq!(menu_resource("Required Actions"), "HITL Detail");
-        assert_eq!(menu_resource("Dag Bundles"), "DAGs");
+        assert_eq!(menu_resource("Dag Bundles"), "Dag Bundles");
         assert_eq!(menu_resource("Deadlines"), "DAG Runs");
         assert_eq!(menu_resource("Config"), "Configurations");
         assert_eq!(menu_resource("Pools"), "Pools");
