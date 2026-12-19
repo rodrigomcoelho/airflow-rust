@@ -25,7 +25,7 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
 use super::colors::{
-    css_color, detail_width, display_label, has_state_bar, label_width, minimap_fill, node_fill,
+    card_label, css_color, detail_width, has_state_bar, label_width, minimap_fill, node_fill,
     readable_text_for_fill, subtitle, truncate,
 };
 use super::selection::gate_path_edge_ids;
@@ -676,7 +676,9 @@ struct CardNodeViewProps {
 #[component]
 fn CardNodeView(props: CardNodeViewProps) -> Element {
     let node = props.node;
-    let label = truncate(&display_label(&node), label_width(&node));
+    let label = card_label(&node);
+    let full_label = node.label.clone();
+    let show_label_title = node.tooltip.is_none();
     let subtitle = subtitle(&node);
     let fill = node_fill(&node);
     let foreground = node
@@ -740,6 +742,9 @@ fn CardNodeView(props: CardNodeViewProps) -> Element {
             font_size: "16",
             font_weight: "600",
             fill: "{foreground}",
+            if show_label_title {
+                title { "{full_label}" }
+            }
             "{label}"
         }
         if let Some(operator) = operator {

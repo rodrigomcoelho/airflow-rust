@@ -16,8 +16,8 @@ mod url_state;
 
 pub use data_table::{DataTable, DataTableColumn, DataTableRow, TableDisplay, TableLabels};
 pub use model::{
-    DEFAULT_PAGE_SIZE, PageItem, all_rows_selected, column_visibility_key, format_number,
-    has_cursor_pagination, has_offset_pagination, is_capped, is_column_visible,
+    DEFAULT_PAGE_SIZE, PageItem, RetainedSelection, all_rows_selected, column_visibility_key,
+    format_number, has_cursor_pagination, has_offset_pagination, is_capped, is_column_visible,
     load_column_visibility, load_table_sorting, merge_column_visibility, next_sorting, page_items,
     select_all_rows, selection_keys, sort_desc, sort_index, store_column_visibility,
     store_table_sorting, toggle_selected, total_pages,

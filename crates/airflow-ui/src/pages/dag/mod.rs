@@ -221,13 +221,13 @@ pub(crate) fn DagPage(
     let dag: Option<DagDetails> = dag_query.data.clone();
 
     let latest_query = use_query(
-        detail::dag_run_list_key(&dag_id, "limit=1&order_by=-run_after"),
+        detail::latest_run_key(&dag_id),
         {
             let dag_id = dag_id.clone();
             move || {
                 let dag_id = dag_id.clone();
                 async move {
-                    detail::dag_runs(dag_id, Some("limit=1&order_by=-run_after".into()))
+                    detail::dag_runs(dag_id, Some(detail::LATEST_RUN_QUERY.into()))
                         .await
                         .map_err(QueryError::from_server_fn)
                 }

@@ -217,10 +217,24 @@ pub fn task_instance_key(
         .param("region", region)
 }
 
+/// The Dag header's latest-run list query (`Dag.tsx`'s `useDagServiceGetLatestRunInfo`), reused
+/// by the grid pager so it shares the cache instead of issuing another `grid/runs` read.
+pub const LATEST_RUN_QUERY: &str = "limit=1&order_by=-run_after";
+
+pub fn latest_run_key(dag_id: &str) -> QueryKey {
+    dag_run_list_key(dag_id, LATEST_RUN_QUERY)
+}
+
 pub fn grid_summaries_key(dag_id: &str, run_ids: &str) -> QueryKey {
+    grid_summaries_query_key(dag_id, run_ids, "")
+}
+
+/// Like [`grid_summaries_key`], with the encoded Gantt date filters included when present.
+pub fn grid_summaries_query_key(dag_id: &str, run_ids: &str, dates: &str) -> QueryKey {
     QueryKey::new("GridServiceGetGridTISummaries")
         .param("dag_id", dag_id)
         .param("run_ids", run_ids)
+        .param_opt("dates", (!dates.is_empty()).then_some(dates))
 }
 
 pub fn grid_runs_key(query: &str) -> QueryKey {
@@ -494,10 +508,14 @@ pub async fn trigger_dag(dag_id: String, body: Value) -> Result<DagRunSummary, S
 }
 
 /// The buffered `ti_summaries` read the shell mounts the grid with.
-#[get("/ui/api/detail/grid_summaries/{dag_id}?run_ids")]
+///
+/// `dates` is the encoded `start_date_*`/`end_date_*` query fragment the Gantt view applies to
+/// task instances; other views omit it and keep the shared un-filtered key.
+#[get("/ui/api/detail/grid_summaries/{dag_id}?run_ids&dates")]
 pub async fn grid_summaries(
     dag_id: String,
     run_ids: String,
+    dates: Option<String>,
 ) -> Result<Vec<GridTISummaries>, ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -514,7 +532,16 @@ pub async fn grid_summaries(
             .filter(|run_id| !run_id.is_empty())
             .map(str::to_string)
             .collect();
-        airflow_api_core::ui::detail::grid_summaries(&dag_id, &run_ids)
+        let filters = match dates.as_deref().filter(|value| !value.is_empty()) {
+            Some(dates) => {
+                let pairs = form_urlencoded::parse(dates.as_bytes())
+                    .map(|(key, value)| (key.into_owned(), value.into_owned()));
+                airflow_api_core::ui::grid::TiSummaryFilters::parse_pairs(pairs)
+            }
+            None => Ok(Default::default()),
+        }
+        .map_err(server_fns::api_error)?;
+        airflow_api_core::ui::detail::grid_summaries_filtered(&dag_id, &run_ids, &filters)
             .await
             .map_err(server_fns::api_error)
     }

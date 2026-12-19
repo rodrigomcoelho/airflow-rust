@@ -886,6 +886,12 @@
   background: var(--chakra-colors-bg-muted);
 }
 
+/* `TableList.tsx`: data rows highlight their cells on hover. Painting the cells keeps striped
+ * rows visible, so the selector has to outrank the stripe rule above. */
+.airflow-table tbody tr.airflow-table-row:hover > td {
+  background: var(--chakra-colors-bg-emphasized);
+}
+
 .airflow-table-sort {
   gap: var(--chakra-spacing-1);
   padding: 0;

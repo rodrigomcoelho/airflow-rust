@@ -188,6 +188,36 @@ fn selection_marks_the_node_and_its_edges() {
 }
 
 #[test]
+fn long_task_labels_keep_their_tail_and_full_title() {
+    let long = "mysql___d___dashboard___commerce___vbp___d___0";
+    let mut layout = GraphLayout {
+        width: 600.0,
+        height: 300.0,
+        nodes: vec![LayoutNode {
+            id: "long".to_string(),
+            label: long.to_string(),
+            node_type: NodeType::Task,
+            width: 216.0,
+            height: 80.0,
+            ..LayoutNode::default()
+        }],
+        edges: Vec::new(),
+    };
+    let html = render(rsx! {
+        GraphView { layout: layout.clone(), show_minimap: false, show_controls: false }
+    });
+    assert!(html.contains("\u{2026}_vbp___d___0"), "{html}");
+    assert!(html.contains(&format!("<title>{long}</title>")), "{html}");
+
+    layout.nodes[0].tooltip = Some("Task Group".to_string());
+    let html = render(rsx! {
+        GraphView { layout, show_minimap: false, show_controls: false }
+    });
+    assert!(html.contains("<title>Task Group</title>"), "{html}");
+    assert!(!html.contains(&format!("<title>{long}</title>")), "{html}");
+}
+
+#[test]
 fn labels_are_escaped() {
     let layout = simple_layout();
     let mut layout = layout;
