@@ -8,6 +8,7 @@ use airflow_ui_api::{QueryKey, QueryParams};
 use airflow_ui_kit::{StateIcon, TaskState, format_number};
 use dioxus::prelude::*;
 
+use crate::data::config::use_config;
 use crate::shell::use_shell;
 
 use super::form::{DeletePoolDialog, EditPoolDialog};
@@ -55,6 +56,9 @@ impl BarSlot {
 #[component]
 pub(crate) fn PoolBarCard(pool: PoolResponse) -> Element {
     let shell = use_shell();
+    let config = use_config()?;
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
+    let show_team = multi_team && pool.team_name.is_some();
     let slots_label = shell.t("admin", "pools.form.slots");
     let description = pool.description.clone().unwrap_or_default();
     let slots_text = if pool.slots == UNLIMITED_SLOTS {
@@ -74,6 +78,11 @@ pub(crate) fn PoolBarCard(pool: PoolResponse) -> Element {
                     div { class: "pools-card-title-row",
                         p { class: "pools-card-title",
                             "{pool.name} ({slots_text} {slots_label})"
+                            if show_team {
+                                " ("
+                                crate::pages::teams::TeamName { team_name: pool.team_name.clone() }
+                                ")"
+                            }
                             if pool.include_deferred {
                                 span {
                                     class: "pools-deferred-icon",
@@ -362,5 +371,13 @@ mod tests {
         );
         // Deferred is an info row until the pool includes it.
         assert!(html.contains("Deferred: 2"), "{html}");
+    }
+
+    #[test]
+    fn ssr_renders_the_pool_title_without_a_team_when_teamless() {
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture { PoolBarCard { pool: pool(10, 3, 2, 5, 0) } }
+        });
+        assert!(!html.contains("airflow-team-link"), "{html}");
     }
 }

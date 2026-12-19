@@ -97,6 +97,7 @@ fn columns(
     hide_dag: bool,
     hide_run: bool,
     hide_task: bool,
+    multi_team: bool,
 ) -> Vec<DataTableColumn> {
     // `TaskInstances.tsx:121-170`: a Dag route hides the Dag column, a run route also hides the
     // run columns, and a task route hides the task column instead.
@@ -129,8 +130,14 @@ fn columns(
             .not_sortable(),
         );
     }
+    columns.push(DataTableColumn::text("state", shell.t("common", "state")));
+    if multi_team {
+        columns.push(
+            DataTableColumn::text("team_name", shell.t("common", "dagDetails.team"))
+                .not_sortable(),
+        );
+    }
     columns.extend([
-        DataTableColumn::text("state", shell.t("common", "state")),
         DataTableColumn::text("start_date", shell.t("common", "startDate")),
         DataTableColumn::text("end_date", shell.t("common", "endDate")),
         DataTableColumn::text("try_number", shell.t("common", "tryNumber")).not_sortable(),
@@ -156,6 +163,7 @@ fn truncated(text: String) -> Element {
     rsx! { TruncatedText { text } }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cells_for(
     shell: &ShellContext,
     ti: &TaskInstanceResponse,
@@ -164,6 +172,7 @@ fn cells_for(
     hide_run: bool,
     hide_task: bool,
     link_start_date: bool,
+    multi_team: bool,
 ) -> Vec<Element> {
     let timezone = shell.timezone();
     let dag_href = format!("/dags/{}", ti.dag_id);
@@ -219,6 +228,11 @@ fn cells_for(
     // `TaskInstances.tsx`: on a task route the start date links to the instance, in the same bold
     // link the run-after and task cells use.
     cells.push(rsx! { {cells::state_badge(shell, ti.state.as_deref(), None)} });
+    if multi_team {
+        cells.push(rsx! {
+            crate::pages::teams::TeamName { team_name: ti.team_name.clone() }
+        });
+    }
     cells.push(if link_start_date {
         rsx! {
             a { class: "runs-strong-link", href: airflow_ui_api::with_base(&task_href),
@@ -295,8 +309,13 @@ pub(crate) fn TaskInstancesTable(
         "{} - {instance_name}",
         shell.t("common", "taskInstance_other")
     );
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
+    let team_options = crate::pages::teams::use_team_options(multi_team)?;
 
-    let configs = task_instance_configs(&shell);
+    let mut configs = task_instance_configs(&shell);
+    if multi_team {
+        configs.push(crate::pages::teams::filter_config(&shell, &team_options));
+    }
     let initial_url = use_hook(current_query);
     let initial_state = RunsUrlState::read(
         &initial_url,
@@ -308,7 +327,11 @@ pub(crate) fn TaskInstancesTable(
     let mut url = use_signal(|| initial_url.clone());
     let mut selection = use_signal(RetainedSelection::<TaskInstanceResponse>::new);
 
-    let (key, query_string) = api_query(&state(), ListKind::TaskInstances);
+    let current_state = state();
+    let (key, query_string) = api_query(&current_state, ListKind::TaskInstances);
+    let team_pairs = crate::pages::teams::pairs(&current_state.filters);
+    let key = key.params(team_pairs.clone());
+    let query_string = crate::pages::teams::append_pairs(query_string, &team_pairs);
     let query_string = scope_query(query_string, group_id.as_deref(), task_id.as_deref());
     let run_scope = scoped_run_id(dag_id.as_deref(), run_id.as_deref());
     let key = match (dag_id.as_deref(), run_scope) {
@@ -381,8 +404,9 @@ pub(crate) fn TaskInstancesTable(
     )?;
 
     let apply_path = page_path.clone();
+    let apply_configs = configs.clone();
     let apply = use_callback(move |(next, push): (RunsUrlState, bool)| {
-        let configs = task_instance_configs(&shell);
+        let configs = apply_configs.clone();
         let next_url = next.url(&url.peek(), &configs, &apply_path, fallback_page_size);
         url.set(next_url.clone());
         state.set(next.clone());
@@ -416,10 +440,11 @@ pub(crate) fn TaskInstancesTable(
         apply.call((next, false));
     });
     let preset_path = page_path.clone();
+    let preset_configs = configs.clone();
     let apply_preset = use_callback(move |preset: airflow_ui_kit::PresetFilter| {
         let next = state_from_preset(
             &preset,
-            &task_instance_configs(&shell),
+            &preset_configs,
             &preset_path,
             fallback_page_size,
         );
@@ -457,6 +482,7 @@ pub(crate) fn TaskInstancesTable(
                     hide_run,
                     hide_task,
                     link_start_date,
+                    multi_team,
                 ),
             )
         })
@@ -520,7 +546,7 @@ pub(crate) fn TaskInstancesTable(
                         airflow_ui_kit::ErrorAlert { error }
                     }
                     DataTable {
-                        columns: columns(&shell, has_loop_iteration, hide_dag, hide_run, hide_task),
+                        columns: columns(&shell, has_loop_iteration, hide_dag, hide_run, hide_task, multi_team),
                         rows,
                         model_name: model,
                         storage_model_name: Some("common:taskInstance".to_string()),
@@ -623,9 +649,9 @@ mod tests {
     }
 
     #[component]
-    fn ColumnsProbe(has_loop: bool) -> Element {
+    fn ColumnsProbe(has_loop: bool, multi_team: bool) -> Element {
         let shell = use_shell();
-        let ids = columns(&shell, has_loop, false, false, false)
+        let ids = columns(&shell, has_loop, false, false, false, multi_team)
             .iter()
             .map(|column| column.id.clone())
             .collect::<Vec<_>>()
@@ -637,7 +663,7 @@ mod tests {
     fn RowProbe(ti: TaskInstanceResponse) -> Element {
         let shell = use_shell();
         rsx! {
-            table { tbody { tr { {cells_for(&shell, &ti, false, false, false, false, false).into_iter()} } } }
+            table { tbody { tr { {cells_for(&shell, &ti, false, false, false, false, false, false).into_iter()} } } }
         }
     }
 
@@ -645,7 +671,7 @@ mod tests {
     fn LinkedRowProbe(ti: TaskInstanceResponse) -> Element {
         let shell = use_shell();
         rsx! {
-            table { tbody { tr { {cells_for(&shell, &ti, false, true, true, false, true).into_iter()} } } }
+            table { tbody { tr { {cells_for(&shell, &ti, false, true, true, false, true, false).into_iter()} } } }
         }
     }
 
@@ -659,13 +685,22 @@ mod tests {
     #[test]
     fn columns_match_the_reference_order_and_defaults() {
         let html = super::super::test_support::render_with_shell(rsx! {
-            ColumnsProbe { has_loop: false }
+            ColumnsProbe { has_loop: false, multi_team: false }
         });
         assert_eq!(
             html,
             "dag_display_name,run_after,dag_run_id,task_display_name,rendered_map_index,state,\
              start_date,end_date,try_number,pool,queue,executor,hostname,operator_name,duration,\
              dag_version,actions"
+        );
+        let with_team = super::super::test_support::render_with_shell(rsx! {
+            ColumnsProbe { has_loop: false, multi_team: true }
+        });
+        assert_eq!(
+            with_team,
+            "dag_display_name,run_after,dag_run_id,task_display_name,rendered_map_index,state,\
+             team_name,start_date,end_date,try_number,pool,queue,executor,hostname,operator_name,\
+             duration,dag_version,actions"
         );
         let visibility = initial_visibility();
         for hidden in [
@@ -712,10 +747,10 @@ mod tests {
     #[test]
     fn loop_columns_appear_only_with_loop_data() {
         let without = super::super::test_support::render_with_shell(rsx! {
-            ColumnsProbe { has_loop: false }
+            ColumnsProbe { has_loop: false, multi_team: false }
         });
         let with = super::super::test_support::render_with_shell(rsx! {
-            ColumnsProbe { has_loop: true }
+            ColumnsProbe { has_loop: true, multi_team: false }
         });
         assert!(!without.contains("loop,"));
         assert!(with.contains("loop,loop_iteration"));

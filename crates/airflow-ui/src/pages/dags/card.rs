@@ -31,12 +31,16 @@ pub(crate) fn DagCard(
     show_recent_tasks: bool,
     current: QueryParams,
     confirm_pause: bool,
+    #[props(default)]
+    multi_team: bool,
 ) -> Element {
     let shell = use_shell();
     let latest_run = dag.latest_dag_runs.first().cloned();
     let schedule_label = shell.t("common", "dagDetails.schedule");
     let latest_label = shell.t("common", "dagDetails.latestRun");
     let next_label = shell.t("common", "dagDetails.nextRun");
+    let team_label = shell.t("common", "dagDetails.team");
+    let info_columns = if multi_team { 4 } else { 3 };
 
     rsx! {
         div {
@@ -61,6 +65,9 @@ pub(crate) fn DagCard(
                 }
             }
             div { class: "dags-card-grid",
+                style: multi_team.then_some(format!(
+                    "grid-template-columns:repeat({info_columns}, 1fr) auto"
+                )),
                 Stat { "data-testid": "schedule", style: "grid-column:1;grid-row:1", label: schedule_label.clone(),
                     Schedule {
                         summary: dag.timetable_summary.clone(),
@@ -99,7 +106,14 @@ pub(crate) fn DagCard(
                         }
                     }
                 }
-                div { class: "dags-card-runs", style: "grid-column:4;grid-row:1 / 3",
+                if multi_team {
+                    Stat { "data-testid": "stat", style: "grid-column:4;grid-row:1", label: team_label,
+                        crate::pages::teams::TeamName { team_name: dag.team_name.clone() }
+                    }
+                }
+                div {
+                    class: "dags-card-runs",
+                    style: format!("grid-column:{};grid-row:1 / 3", info_columns + 1),
                     RecentRuns { runs: dag.latest_dag_runs.clone() }
                 }
                 div { class: "dags-card-state-counts", style: "grid-column:1 / 3;grid-row:2;align-self:start",
@@ -112,7 +126,7 @@ pub(crate) fn DagCard(
                     }
                 }
                 if show_recent_tasks {
-                    div { class: "dags-card-recent-tasks", style: "grid-column:3 / 4;grid-row:2;align-self:start",
+                    div { class: "dags-card-recent-tasks", style: format!("grid-column:3 / {};grid-row:2;align-self:start", info_columns + 1),
                         RecentTaskStateCounts {
                             dag_id: dag.dag_id.clone(),
                             entry: recent_tasks,

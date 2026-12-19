@@ -80,10 +80,11 @@ pub struct BulkDeleteError {
 /// `GET /api/v2/connections` equivalent: the rows the reference page renders.
 #[get("/ui/api/connections?query")]
 pub async fn connections(query: Option<String>) -> Result<ConnectionCollection, ServerFnError> {
-    auth::require("can_read", "Connections").await?;
+    let claims = auth::require("can_read", "Connections").await?;
     let params = airflow_conn::ConnectionListParams::parse(query.as_deref().unwrap_or_default())
         .map_err(pool_list_error)?;
-    let connections = airflow_api_core::admin::connections_page(&params)
+    let scope = airflow_api_core::teams::team_scope(Some(&claims));
+    let connections = airflow_api_core::admin::connections_page_scoped(&params, scope.as_deref())
         .await
         .map_err(api_error)?;
     ui(connections)

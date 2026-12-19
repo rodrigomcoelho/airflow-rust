@@ -79,6 +79,7 @@ pub(crate) fn ConnectionsPage() -> Element {
         "{} - {instance_name}",
         shell.t("common", "admin.Connections")
     );
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
 
     let initial_url = use_hook(current_query);
     let initial_state = ConnectionsUrlState::read(&initial_url, fallback_page_size);
@@ -179,7 +180,7 @@ pub(crate) fn ConnectionsPage() -> Element {
         message: error.message.clone(),
         detail: None,
     });
-    let columns = columns(&shell);
+    let columns = columns(&shell, multi_team);
     let rows: Vec<DataTableRow> = data
         .connections
         .iter()
@@ -206,19 +207,22 @@ pub(crate) fn ConnectionsPage() -> Element {
                     }
                 }
             };
-            DataTableRow::new(
-                connection.connection_id.clone(),
-                vec![
-                    rsx! { "{connection.connection_id}" },
-                    rsx! { "{connection.conn_type}" },
-                    rsx! { "{connection.description.clone().unwrap_or_default()}" },
-                    rsx! { "{connection.host.clone().unwrap_or_default()}" },
-                    rsx! {
-                        "{connection.port.map(|port| port.to_string()).unwrap_or_default()}"
-                    },
-                    actions,
-                ],
-            )
+            let mut cells = vec![
+                rsx! { "{connection.connection_id}" },
+                rsx! { "{connection.conn_type}" },
+                rsx! { "{connection.description.clone().unwrap_or_default()}" },
+                rsx! { "{connection.host.clone().unwrap_or_default()}" },
+                rsx! {
+                    "{connection.port.map(|port| port.to_string()).unwrap_or_default()}"
+                },
+            ];
+            if multi_team {
+                cells.push(rsx! {
+                    crate::pages::teams::TeamName { team_name: connection.team_name.clone() }
+                });
+            }
+            cells.push(actions);
+            DataTableRow::new(connection.connection_id.clone(), cells)
         })
         .collect();
 
@@ -306,8 +310,8 @@ pub(crate) fn ConnectionsPage() -> Element {
 }
 
 /// The column definitions in `getColumns` order (`Connections.tsx:81-143`).
-fn columns(shell: &crate::shell::ShellContext) -> Vec<DataTableColumn> {
-    vec![
+fn columns(shell: &crate::shell::ShellContext, multi_team: bool) -> Vec<DataTableColumn> {
+    let mut columns = vec![
         DataTableColumn::text(
             "connection_id",
             shell.t("admin", "connections.columns.connectionId"),
@@ -319,11 +323,17 @@ fn columns(shell: &crate::shell::ShellContext) -> Vec<DataTableColumn> {
         DataTableColumn::text("description", shell.t("admin", "columns.description")),
         DataTableColumn::text("host", shell.t("admin", "connections.columns.host")),
         DataTableColumn::text("port", shell.t("admin", "connections.columns.port")),
+    ];
+    if multi_team {
+        columns.push(DataTableColumn::text("team_name", shell.t("admin", "columns.team")));
+    }
+    columns.push(
         DataTableColumn::new("actions", rsx! {})
             .not_sortable()
             .not_hideable()
             .skeleton_width(10),
-    ]
+    );
+    columns
 }
 
 /// The empty-state panel (`NothingFoundInfo.tsx`).

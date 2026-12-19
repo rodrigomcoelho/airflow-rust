@@ -5,9 +5,8 @@
 //! time range and status filters from `constants/filterConfigs.tsx`.
 //!
 //! The page calls `/ui/api/deadlines` (backed by `airflow-api-core`) instead of the UI route
-//! `/ui/dags/{dag_id}/dagRuns/{dag_run_id}/deadlines`, which the BFF ports natively. `team_name`
-//! stays null and the team column is absent because `core.multi_team` deployments fall back to
-//! React (ADR-117).
+//! `/ui/dags/{dag_id}/dagRuns/{dag_run_id}/deadlines`, which the BFF ports natively. With
+//! `core.multi_team` on, the Team column follows the Dag column and the `teams` filter comes last.
 
 use airflow_ui_api::dto::browse::DeadlineCollection;
 use airflow_ui_api::{QueryKey, QueryParams, Sort, TableState};
@@ -51,8 +50,13 @@ pub(crate) fn DeadlinesPage() -> Element {
         "{} - {instance_name}",
         shell.t("common", "browse.deadlines")
     );
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
+    let team_options = crate::pages::teams::use_team_options(multi_team)?;
 
-    let filters = filter_configs(|namespace, key| shell.t(namespace, key));
+    let mut filters = filter_configs(|namespace, key| shell.t(namespace, key));
+    if multi_team {
+        filters.push(crate::pages::teams::filter_config(&shell, &team_options));
+    }
     let initial_url = use_hook(current_query);
     let mut table = use_signal(|| list_url_state(&initial_url, page_size, PAGE_NAME));
     let mut values = use_signal(|| read_filter_values(&filters, &initial_url));
@@ -127,27 +131,32 @@ pub(crate) fn DeadlinesPage() -> Element {
         .deadlines
         .iter()
         .map(|deadline| {
-            DataTableRow::new(
-                deadline.id.clone(),
-                vec![
-                    rsx! {
-                        DeadlineLink {
-                            href: format!("/dags/{}", deadline.dag_id),
-                            text: deadline.dag_id.clone(),
-                        }
-                    },
-                    rsx! {
-                        DeadlineLink {
-                            href: format!("/dags/{}/runs/{}", deadline.dag_id, deadline.dag_run_id),
-                            text: deadline.dag_run_id.clone(),
-                        }
-                    },
-                    rsx! { Time { datetime: Some(deadline.deadline_time.clone()), timezone: timezone.clone() } },
-                    status_cell(shell, deadline.missed),
-                    rsx! { "{deadline.alert_name.clone().unwrap_or_default()}" },
-                    rsx! { Time { datetime: Some(deadline.created_at.clone()), timezone: timezone.clone() } },
-                ],
-            )
+            let mut cells = vec![
+                rsx! {
+                    DeadlineLink {
+                        href: format!("/dags/{}", deadline.dag_id),
+                        text: deadline.dag_id.clone(),
+                    }
+                },
+            ];
+            if multi_team {
+                cells.push(rsx! {
+                    crate::pages::teams::TeamName { team_name: deadline.team_name.clone() }
+                });
+            }
+            cells.extend([
+                rsx! {
+                    DeadlineLink {
+                        href: format!("/dags/{}/runs/{}", deadline.dag_id, deadline.dag_run_id),
+                        text: deadline.dag_run_id.clone(),
+                    }
+                },
+                rsx! { Time { datetime: Some(deadline.deadline_time.clone()), timezone: timezone.clone() } },
+                status_cell(shell, deadline.missed),
+                rsx! { "{deadline.alert_name.clone().unwrap_or_default()}" },
+                rsx! { Time { datetime: Some(deadline.created_at.clone()), timezone: timezone.clone() } },
+            ]);
+            DataTableRow::new(deadline.id.clone(), cells)
         })
         .collect();
     let total = data.as_ref().map(|data| data.total_entries.max(0) as usize);
@@ -178,7 +187,7 @@ pub(crate) fn DeadlinesPage() -> Element {
         // `<Box px={2}>` around the DataTable.
         div { style: "padding-inline: var(--chakra-spacing-2)",
             DataTable {
-                columns: columns(shell),
+                columns: columns(shell, multi_team),
                 rows,
                 model_name: model,
                 model_name_for_count: Some(model_for_count),
@@ -204,9 +213,15 @@ pub(crate) fn DeadlinesPage() -> Element {
     }
 }
 
-fn columns(shell: crate::shell::ShellContext) -> Vec<DataTableColumn> {
-    vec![
-        DataTableColumn::text("dag_id", shell.t("common", "dagId")),
+fn columns(shell: crate::shell::ShellContext, multi_team: bool) -> Vec<DataTableColumn> {
+    let mut columns = vec![DataTableColumn::text("dag_id", shell.t("common", "dagId"))];
+    if multi_team {
+        columns.push(
+            DataTableColumn::text("team_name", shell.t("common", "dagDetails.team"))
+                .not_sortable(),
+        );
+    }
+    columns.extend([
         DataTableColumn::text("dag_run_id", shell.t("common", "dagRunId")).not_sortable(),
         DataTableColumn::text(
             "deadline_time",
@@ -219,7 +234,8 @@ fn columns(shell: crate::shell::ShellContext) -> Vec<DataTableColumn> {
         )
         .not_sortable(),
         DataTableColumn::text("created_at", shell.t("common", "table.createdAt")),
-    ]
+    ]);
+    columns
 }
 
 /// The three filters of `pages/Deadlines/index.tsx:113-117` in that order.
@@ -279,6 +295,7 @@ fn api_pairs(table: &TableState, values: &FilterValues) -> Vec<(String, String)>
     {
         pairs.push(("missed".to_string(), missed.clone()));
     }
+    pairs.extend(crate::pages::teams::pairs(values));
     pairs
 }
 

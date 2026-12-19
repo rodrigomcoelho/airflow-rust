@@ -65,6 +65,9 @@ units![
 /// route of its own.
 mod hitl;
 
+/// Team surfaces shared by the list pages when `core.multi_team` is on.
+pub(crate) mod teams;
+
 #[component]
 fn Placeholder() -> Element {
     let route = use_route::<Route>();

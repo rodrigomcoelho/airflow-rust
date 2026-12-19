@@ -12,8 +12,8 @@
 //! - The response applies `response_model_exclude_none=True`: the [`UiDag`] DTOs omit nulls.
 //! - `readable_dags`/`readable_assets` are caller-supplied permission scopes. `None` means
 //!   unrestricted (the reference's root user); the server function must pass the real sets.
-//! - `has_pending_actions` and `teams` are rejected until the HITL family lands and multi-team
-//!   is supported (ADR-11); they are never silently dropped.
+//! - `has_pending_actions` is rejected until the HITL family lands (ADR-11); `teams` filters
+//!   through the Dag bundle association like the reference `_TeamsFilter`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -71,6 +71,7 @@ pub struct UiDagFilters {
     pub relative_fileloc_prefix: Option<String>,
     pub timetable_type: Vec<String>,
     pub is_favorite: Option<bool>,
+    pub teams: Vec<String>,
 }
 
 impl Default for UiDagFilters {
@@ -97,6 +98,7 @@ impl Default for UiDagFilters {
             relative_fileloc_prefix: None,
             timetable_type: Vec::new(),
             is_favorite: None,
+            teams: Vec::new(),
         }
     }
 }
@@ -240,10 +242,10 @@ impl UiDagQuery {
                 "is_favorite" => {
                     parsed.filters.is_favorite = Some(parse_boolean("is_favorite", value)?)
                 }
+                "teams" => parsed.filters.teams.push(value.to_string()),
                 // Contract keys with no native implementation yet: fail loudly instead of
                 // silently dropping a filter the user selected.
                 "has_pending_actions"
-                | "teams"
                 | "has_asset_schedule"
                 | "asset_dependency"
                 | "dag_folder"
@@ -605,6 +607,13 @@ fn where_clause(
         push(
             r#"d.owners ilike any(?) escape '\'"#.to_string(),
             vec![Bind::Texts(patterns)],
+        );
+    }
+    if !filters.teams.is_empty() {
+        push(
+            "d.bundle_name in (select t.dag_bundle_name from dag_bundle_team t where t.team_name = any(?))"
+                .to_string(),
+            vec![Bind::Texts(filters.teams.clone())],
         );
     }
     if let Some(pattern) = &filters.dag_id_pattern {
@@ -1590,6 +1599,18 @@ mod tests {
                 Bind::Int32(1),
                 Bind::Text("y".into()),
             ]
+        );
+    }
+
+    #[test]
+    fn teams_filter_uses_the_bundle_association() {
+        let query = UiDagQuery::parse("teams=team_a&teams=team_b").unwrap();
+        assert_eq!(query.filters.teams, ["team_a", "team_b"]);
+        let (sql, binds) = where_clause(&query.filters, None, None);
+        assert!(sql.contains("from dag_bundle_team t where t.team_name = any($1)"));
+        assert_eq!(
+            binds,
+            vec![Bind::Texts(vec!["team_a".into(), "team_b".into()])]
         );
     }
 

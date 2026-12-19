@@ -61,6 +61,7 @@ pub(crate) fn VariablesPage() -> Element {
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
     let title = format!("{} - {instance_name}", shell.t("common", "admin.Variables"));
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
 
     let initial_url = use_hook(current_query);
     let initial_state = VariablesUrlState::read(&initial_url);
@@ -168,11 +169,11 @@ pub(crate) fn VariablesPage() -> Element {
                 airflow_ui_kit::ErrorAlert { error }
             }
             DataTable {
-                columns: variable_columns(&shell),
+                columns: variable_columns(&shell, multi_team),
                 rows: data
                     .variables
                     .iter()
-                    .map(|variable| variable_row(variable.clone(), is_expanded, has_selection))
+                    .map(|variable| variable_row(variable.clone(), is_expanded, has_selection, multi_team))
                     .collect(),
                 model_name: shell.t_args(
                     "admin",
@@ -255,8 +256,8 @@ pub(crate) fn VariablesPage() -> Element {
 
 /// The visible columns in `getColumns` order (`Variables.tsx:57-143`); the leading selection
 /// checkbox is DataTable's `selectable` column.
-fn variable_columns(shell: &crate::shell::ShellContext) -> Vec<DataTableColumn> {
-    vec![
+fn variable_columns(shell: &crate::shell::ShellContext, multi_team: bool) -> Vec<DataTableColumn> {
+    let mut columns = vec![
         DataTableColumn::text("key", shell.t("admin", "columns.key")),
         DataTableColumn::text("value", shell.t("admin", "columns.value")),
         DataTableColumn::text("description", shell.t("admin", "columns.description")),
@@ -264,31 +265,45 @@ fn variable_columns(shell: &crate::shell::ShellContext) -> Vec<DataTableColumn> 
             "is_encrypted",
             shell.t("admin", "variables.columns.isEncrypted"),
         ),
+    ];
+    if multi_team {
+        columns.push(DataTableColumn::text("team_name", shell.t("admin", "columns.team")));
+    }
+    columns.push(
         DataTableColumn::text("actions", "")
             .not_sortable()
             .not_hideable()
             .skeleton_width(10),
-    ]
+    );
+    columns
 }
 
 /// One row in `getColumns` cell order.
-fn variable_row(variable: VariableResponse, expanded: bool, has_selection: bool) -> DataTableRow {
+fn variable_row(
+    variable: VariableResponse,
+    expanded: bool,
+    has_selection: bool,
+    multi_team: bool,
+) -> DataTableRow {
     let key = variable.key.clone();
-    DataTableRow::new(
-        key,
-        vec![
-            rsx! { VariableKeyCell { variable: variable.clone() } },
-            rsx! { VariableTextCell { text: variable.value.clone(), expanded } },
-            rsx! { VariableTextCell { text: variable.description.clone(), expanded } },
-            rsx! { EncryptedCell { value: variable.is_encrypted } },
-            rsx! {
-                div { class: "variables-actions",
-                    EditVariableButton { variable: variable.clone(), disabled: has_selection }
-                    DeleteVariableButton { delete_key: variable.key.clone(), disabled: has_selection }
-                }
-            },
-        ],
-    )
+    let mut cells = vec![
+        rsx! { VariableKeyCell { variable: variable.clone() } },
+        rsx! { VariableTextCell { text: variable.value.clone(), expanded } },
+        rsx! { VariableTextCell { text: variable.description.clone(), expanded } },
+        rsx! { EncryptedCell { value: variable.is_encrypted } },
+    ];
+    if multi_team {
+        cells.push(rsx! {
+            crate::pages::teams::TeamName { team_name: variable.team_name.clone() }
+        });
+    }
+    cells.push(rsx! {
+        div { class: "variables-actions",
+            EditVariableButton { variable: variable.clone(), disabled: has_selection }
+            DeleteVariableButton { delete_key: variable.key.clone(), disabled: has_selection }
+        }
+    });
+    DataTableRow::new(key, cells)
 }
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -349,11 +364,11 @@ mod tests {
         let shell = use_shell();
         rsx! {
             DataTable {
-                columns: variable_columns(&shell),
+                columns: variable_columns(&shell, false),
                 rows: collection
                     .variables
                     .iter()
-                    .map(|variable| variable_row(variable.clone(), false, false))
+                    .map(|variable| variable_row(variable.clone(), false, false, false))
                     .collect(),
                 model_name: "Variables".to_string(),
                 state: TableState {

@@ -7,6 +7,8 @@
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
+use airflow_auth::Claims;
+use airflow_auth::simple::User;
 use airflow_ui_api::QueryParams;
 
 use crate::error::ApiError;
@@ -154,6 +156,35 @@ async fn pool() -> Result<&'static PgPool, ApiError> {
     airflow_db::pool()
         .await
         .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))
+}
+
+/// `SimpleAuthManager._is_authorized` team scope: `Some(teams)` for a non-admin Simple caller
+/// in a multi-team deployment, `None` otherwise. Shared by REST handlers and UI server functions.
+pub fn team_scope(claims: Option<&Claims>) -> Option<Vec<String>> {
+    if !airflow_config::multi_team() || !airflow_auth::simple::enabled() {
+        return None;
+    }
+    let user = User::from_claims(claims?)?;
+    (!user.is_admin()).then_some(user.teams)
+}
+
+/// The subset of `existing` the user may pick: an admin sees every team, anyone else only the
+/// teams in the token that exist, sorted by name.
+pub fn authorized_from(user: &User, existing: Vec<String>) -> Vec<String> {
+    let mut authorized: Vec<String> = existing
+        .into_iter()
+        .filter(|team| user.is_admin() || user.teams.contains(team))
+        .collect();
+    authorized.sort();
+    authorized
+}
+
+/// `get_authorized_teams` over the team table.
+pub async fn authorized_teams(user: &User) -> Result<Vec<String>, ApiError> {
+    let existing: Vec<String> = sqlx::query_scalar("select name from team")
+        .fetch_all(pool().await?)
+        .await?;
+    Ok(authorized_from(user, existing))
 }
 
 /// `GET /ui/teams` for the caller's authorized team names (`authorized` is already filtered to

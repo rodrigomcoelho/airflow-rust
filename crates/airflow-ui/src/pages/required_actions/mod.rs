@@ -8,8 +8,8 @@
 //! The list is `GET /api/v2/dags/~/dagRuns/~/hitlDetails` through
 //! `/ui/api/required_actions` (native `airflow-dags::hitl`, ADR-118); the response writes through
 //! `airflow-api-core::ui::hitl::respond`, which records the answer and resumes the parked task.
-//! `core.multi_team` deployments keep the React page (ADR-117), so the team column and filter are
-//! not rendered.
+//! With `core.multi_team` on, the global page shows the Team column and every page gets the
+//! `teams` filter.
 //!
 //! Stand-ins: the reference opens a right-side Chakra `Drawer`; the kit has no drawer primitive
 //! yet, so the same content opens in its `Dialog`.
@@ -97,6 +97,9 @@ pub(crate) fn RequiredActionsTable(
         "{} - {instance_name}",
         shell.t("common", "browse.requiredActions")
     );
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
+    let show_team_column = multi_team && dag_id.is_none();
+    let team_options = crate::pages::teams::use_team_options(multi_team)?;
 
     let mut hidden = hidden_filters;
     for (present, key) in [
@@ -107,7 +110,15 @@ pub(crate) fn RequiredActionsTable(
             hidden.push(key);
         }
     }
-    let filters = filter_configs(|namespace, key| shell.t(namespace, key))
+    let mut filters = filter_configs(|namespace, key| shell.t(namespace, key));
+    if multi_team {
+        let position = filters.len().min(2);
+        filters.insert(
+            position,
+            crate::pages::teams::filter_config(&shell, &team_options),
+        );
+    }
+    let filters = filters
         .into_iter()
         .filter(|config| !hidden.contains(&config.key))
         .collect::<Vec<_>>();
@@ -129,7 +140,8 @@ pub(crate) fn RequiredActionsTable(
     let mut url = use_signal(|| initial_url.clone());
     let mut selected = use_signal(|| Option::<HitlDetail>::None);
 
-    let pairs = api_pairs(&table(), &values(), &advanced(), task_id.as_deref());
+    let mut pairs = api_pairs(&table(), &values(), &advanced(), task_id.as_deref());
+    pairs.extend(crate::pages::teams::pairs(&values()));
     let mut key = CacheKey::new(HITL_DETAIL_LIST).params(pairs.clone());
     if let Some(dag_id) = dag_id.as_deref() {
         key = key.param("dag_id", dag_id);
@@ -260,7 +272,7 @@ pub(crate) fn RequiredActionsTable(
             let mut selected_for_row = selected;
             let open_detail = detail.clone();
             let label = shell.t("hitl", "review.openReviewDrawer");
-            let cells = vec![
+            let mut cells = vec![
                 rsx! {
                     div { class: "required-actions-state-cell",
                         StateBadge {
@@ -281,6 +293,13 @@ pub(crate) fn RequiredActionsTable(
                 },
                 rsx! { a { class: "required-actions-strong-link", href: airflow_ui_api::with_base(&task_href), TruncatedText { text: detail.subject.clone() } } },
                 rsx! { a { href: airflow_ui_api::with_base(&dag_href), TruncatedText { text: ti.dag_display_name.clone() } } },
+            ];
+            if show_team_column {
+                cells.push(rsx! {
+                    crate::pages::teams::TeamName { team_name: ti.team_name.clone() }
+                });
+            }
+            cells.extend([
                 rsx! { a { href: airflow_ui_api::with_base(&run_href), TruncatedText { text: ti.dag_run_id.clone() } } },
                 rsx! { Time { datetime: ti.run_after.clone(), timezone: timezone.clone() } },
                 rsx! { a { class: "required-actions-strong-link", href: airflow_ui_api::with_base(&task_href), TruncatedText { text: ti.task_display_name.clone() } } },
@@ -289,10 +308,11 @@ pub(crate) fn RequiredActionsTable(
                 rsx! { Time { datetime: detail.created_at.clone(), timezone: timezone.clone() } },
                 rsx! { TruncatedText { text: detail.responded_by_user.as_ref().map(|user| user.name.clone()).unwrap_or_default() } },
                 rsx! { Time { datetime: detail.responded_at.clone(), timezone: timezone.clone() } },
-            ];
+            ]);
+            let order = required_action_column_order(show_team_column);
             DataTableRow::new(
                 ti.id.clone(),
-                visible_cells(cells, &hidden_columns, &REQUIRED_ACTION_COLUMNS),
+                visible_cells(cells, &hidden_columns, &order),
             )
         })
         .collect();
@@ -328,7 +348,7 @@ pub(crate) fn RequiredActionsTable(
         style { dangerous_inner_html: REQUIRED_ACTIONS_CSS }
         div { class: "required-actions-page",
             DataTable {
-                columns: columns(shell, &hidden_columns),
+                columns: columns(shell, &hidden_columns, show_team_column),
                 rows,
                 model_name: model,
                 model_name_for_count: Some(model_for_count),
@@ -453,6 +473,14 @@ const REQUIRED_ACTION_COLUMNS: [&str; 11] = [
     "responded_at",
 ];
 
+fn required_action_column_order(show_team: bool) -> Vec<&'static str> {
+    let mut order = REQUIRED_ACTION_COLUMNS.to_vec();
+    if show_team {
+        order.insert(3, "team_name");
+    }
+    order
+}
+
 /// Drops the cells of hidden columns so the row stays aligned with `columns()`.
 fn visible_cells(cells: Vec<Element>, hidden: &[String], order: &[&str]) -> Vec<Element> {
     cells
@@ -463,13 +491,21 @@ fn visible_cells(cells: Vec<Element>, hidden: &[String], order: &[&str]) -> Vec<
         .collect()
 }
 
-fn columns(shell: ShellContext, hidden: &[String]) -> Vec<DataTableColumn> {
-    // Order from `taskInstanceColumns` (`HITLTaskInstances.tsx:104-238`); the team column is
-    // omitted because multi-team deployments keep the React page.
-    vec![
+fn columns(shell: ShellContext, hidden: &[String], show_team: bool) -> Vec<DataTableColumn> {
+    // Order from `taskInstanceColumns` (`HITLTaskInstances.tsx:104-238`); the team column only
+    // appears on the global page in a multi-team deployment.
+    let mut columns = vec![
         DataTableColumn::text("task_instance_state", shell.t("hitl", "requiredActionState")),
         DataTableColumn::text("subject", shell.t("hitl", "subject")),
         DataTableColumn::text("task_instance_dag_id", shell.t("common", "dagId")).not_sortable(),
+    ];
+    if show_team {
+        columns.push(
+            DataTableColumn::text("team_name", shell.t("common", "dagDetails.team"))
+                .not_sortable(),
+        );
+    }
+    columns.extend([
         DataTableColumn::text("run_id", shell.t("common", "dagRunId")),
         DataTableColumn::text("run_after", shell.t("common", "dagRun.runAfter")),
         DataTableColumn::text("task_display_name", shell.t("common", "taskId")),
@@ -481,10 +517,11 @@ fn columns(shell: ShellContext, hidden: &[String]) -> Vec<DataTableColumn> {
             shell.t("hitl", "response.responded_by_user_name"),
         ),
         DataTableColumn::text("responded_at", shell.t("hitl", "response.received")),
-    ]
-    .into_iter()
-    .filter(|column| !hidden.contains(&column.id))
-    .collect()
+    ]);
+    columns
+        .into_iter()
+        .filter(|column| !hidden.contains(&column.id))
+        .collect()
 }
 
 /// The page filters in `HITLFilters.tsx:31-54` order: the two Dag/Task searches (global page only)
@@ -860,9 +897,9 @@ mod tests {
     }
 
     #[component]
-    fn ColumnsProbe(hidden: Vec<String>) -> Element {
+    fn ColumnsProbe(hidden: Vec<String>, show_team: bool) -> Element {
         let shell = use_shell();
-        let ids = columns(shell, &hidden)
+        let ids = columns(shell, &hidden, show_team)
             .iter()
             .map(|column| column.id.clone())
             .collect::<Vec<_>>()
@@ -888,6 +925,7 @@ mod tests {
                         "run_after".into(),
                         "task_display_name".into(),
                     ],
+                    show_team: false,
                 }
             }
         });

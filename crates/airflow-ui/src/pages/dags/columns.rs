@@ -182,9 +182,7 @@ pub(crate) fn row(
     cells.push(rsx! { DagTags { tags: dag.tags.clone(), current: current.clone() } });
     if multi_team {
         cells.push(rsx! {
-            if let Some(team) = dag.team_name.clone() {
-                a { class: "dags-link", href: airflow_ui_api::with_base(format!("/dags?teams={team}")), "{team}" }
-            }
+            crate::pages::teams::TeamName { team_name: dag.team_name.clone() }
         });
     }
     cells.extend([
