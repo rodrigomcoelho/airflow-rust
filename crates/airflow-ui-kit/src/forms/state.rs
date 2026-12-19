@@ -128,23 +128,13 @@ impl FormFieldState {
 
     /// The encoded option currently selected in a single-select.
     pub fn choice(&self) -> Option<String> {
-        match &self.value {
-            Value::Null => self
-                .schema
-                .r#enum
-                .as_ref()?
-                .iter()
-                .find(|value| value.is_null())
-                .map(choice_key),
-            Value::String(_) | Value::Number(_) => self
-                .schema
-                .r#enum
-                .as_ref()?
-                .iter()
-                .find(|value| choice_key(value) == choice_key(&self.value))
-                .map(choice_key),
-            _ => None,
-        }
+        let target = choice_key(&self.value);
+        self.schema
+            .r#enum
+            .as_ref()?
+            .iter()
+            .find(|value| choice_key(value) == target)
+            .map(choice_key)
     }
 
     /// The encoded options currently selected in a multi-select.
@@ -182,12 +172,7 @@ impl FormFieldState {
             .filter(|value| !value.is_null())
             .map(|value| {
                 let key = choice_key(value);
-                let label = self
-                    .schema
-                    .values_display
-                    .as_ref()
-                    .and_then(|display| display.get(&key))
-                    .cloned()
+                let label = lookup_values_display(&key, self.schema.values_display.as_ref())
                     .unwrap_or_else(|| key.clone());
                 (key, label)
             })
@@ -206,21 +191,88 @@ impl FormFieldState {
 
 /// The encoded value of an enum option.
 ///
-/// Port of `FieldDropdown.tsx`: strings keep their value, everything else is
-/// `String(value)`, and `null` uses the `__null__` sentinel.
+/// Port of `FieldDropdown.tsx` and `getEnumValueKey.ts`: strings keep their value, numbers use
+/// JavaScript's `String(value)`, `null` uses the `__null__` sentinel, and arrays/objects are their
+/// canonical JSON form with sorted keys and no whitespace.
 pub fn choice_key(value: &Value) -> String {
     match value {
         Value::Null => "__null__".to_string(),
         Value::String(text) => text.clone(),
-        // JavaScript `String(1.0)` is "1"; keep option keys stable for floats.
-        Value::Number(number) => match (number.as_i64(), number.as_u64(), number.as_f64()) {
-            (Some(integer), _, _) => integer.to_string(),
-            (_, Some(integer), _) => integer.to_string(),
-            (_, _, Some(float)) if float.fract() == 0.0 => format!("{}", float as i64),
-            _ => number.to_string(),
-        },
-        other => other.to_string(),
+        Value::Number(number) => number_key(number),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Array(_) | Value::Object(_) => canonical_json(value),
     }
+}
+
+fn number_key(number: &serde_json::Number) -> String {
+    // JavaScript `String(1.0)` is "1"; keep option keys stable for floats.
+    match (number.as_i64(), number.as_u64(), number.as_f64()) {
+        (Some(integer), _, _) => integer.to_string(),
+        (_, Some(integer), _) => integer.to_string(),
+        (_, _, Some(float))
+            if float.fract() == 0.0
+                && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&float) =>
+        {
+            format!("{}", float as i64)
+        }
+        _ => number.to_string(),
+    }
+}
+
+fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number_key(number),
+        Value::String(text) => serde_json::to_string(text).unwrap_or_default(),
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(canonical_json).collect();
+            format!("[{}]", items.join(","))
+        }
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, String)> = map
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key,
+                        format!(
+                            "{}:{}",
+                            serde_json::to_string(key).unwrap_or_default(),
+                            canonical_json(value)
+                        ),
+                    )
+                })
+                .collect();
+            entries.sort_by(|left, right| left.0.cmp(right.0));
+            let fields: Vec<String> = entries.into_iter().map(|(_, field)| field).collect();
+            format!("{{{}}}", fields.join(","))
+        }
+    }
+}
+
+fn canonical_json_key(raw: &str) -> Option<String> {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .map(|value| choice_key(&value))
+}
+
+/// Label for an enum key, accepting `values_display` JSON keys with any spacing or key order.
+fn lookup_values_display(
+    key: &str,
+    display: Option<&std::collections::BTreeMap<String, String>>,
+) -> Option<String> {
+    let display = display?;
+    if let Some(label) = display.get(key) {
+        return Some(label.clone());
+    }
+    if !key.starts_with('{') && !key.starts_with('[') {
+        return None;
+    }
+    let canonical = canonical_json_key(key)?;
+    display.iter().find_map(|(display_key, label)| {
+        (canonical_json_key(display_key).as_deref() == Some(canonical.as_str()))
+            .then(|| label.clone())
+    })
 }
 
 fn select_label(
@@ -232,14 +284,15 @@ fn select_label(
     } else {
         choice_key(value)
     };
-    display
-        .and_then(|display| {
-            display
-                .get(&key)
-                .or_else(|| (value.is_null()).then(|| display.get("None")).flatten())
-        })
-        .cloned()
-        .unwrap_or(key)
+    if let Some(label) = lookup_values_display(&key, display) {
+        return label;
+    }
+    if value.is_null()
+        && let Some(label) = lookup_values_display("None", display)
+    {
+        return label;
+    }
+    key
 }
 
 fn scalar_text(value: &Value) -> String {
@@ -786,6 +839,94 @@ mod tests {
         assert_eq!(form.get("p").unwrap().value, json!(2));
         form.apply("p", FieldInput::Choice(Some("__null__".into())));
         assert_eq!(form.get("p").unwrap().value, Value::Null);
+    }
+
+    #[test]
+    fn object_enum_options_are_keyed_by_their_canonical_json_form() {
+        let envs = json!([
+            {"replicas": 1, "name": "dev"},
+            {"name": "prod", "replicas": 5}
+        ]);
+        let mut form = state(
+            json!({"type": "object", "enum": envs,
+            "values_display": {
+                "{\"replicas\": 1, \"name\": \"dev\"}": "Development",
+                "{\"replicas\": 5, \"name\": \"prod\"}": "Production"
+            }}),
+            json!({"replicas": 5, "name": "prod"}),
+        );
+        let field = form.get("p").unwrap();
+        assert_eq!(
+            field.select_options(),
+            vec![
+                (
+                    r#"{"name":"dev","replicas":1}"#.to_string(),
+                    "Development".to_string()
+                ),
+                (
+                    r#"{"name":"prod","replicas":5}"#.to_string(),
+                    "Production".to_string()
+                ),
+            ]
+        );
+        assert_eq!(
+            field.choice().as_deref(),
+            Some(r#"{"name":"prod","replicas":5}"#)
+        );
+        form.apply(
+            "p",
+            FieldInput::Choice(Some(r#"{"name":"dev","replicas":1}"#.into())),
+        );
+        assert_eq!(
+            form.get("p").unwrap().value,
+            json!({"name": "dev", "replicas": 1})
+        );
+    }
+
+    #[test]
+    fn object_enum_values_display_falls_back_to_the_canonical_json_key() {
+        let form = state(
+            json!({"type": "object", "enum": [{"name": "dev", "replicas": 1}],
+                "values_display": {"{\"replicas\": 1, \"name\": \"dev\"}": "Development"}}),
+            json!({"name": "dev", "replicas": 1}),
+        );
+        assert_eq!(
+            form.get("p").unwrap().select_options(),
+            vec![(
+                r#"{"name":"dev","replicas":1}"#.to_string(),
+                "Development".to_string()
+            )]
+        );
+        assert_eq!(
+            choice_key(&json!({"ratio": 1.0, "values": [true, null, "x"]})),
+            r#"{"ratio":1,"values":[true,null,"x"]}"#
+        );
+        assert!(!choice_key(&json!({"huge": 1e21})).contains("9223372036854775807"));
+    }
+
+    #[test]
+    fn object_multi_select_maps_choices_back_to_the_original_objects() {
+        let mut form = state(
+            json!({"type": "array", "enum": [{"name": "dev", "replicas": 1}],
+                "values_display": {"{\"replicas\": 1, \"name\": \"dev\"}": "Development"}}),
+            Value::Null,
+        );
+        let field = form.get("p").unwrap();
+        assert_eq!(
+            field.multi_options(),
+            vec![(
+                r#"{"name":"dev","replicas":1}"#.to_string(),
+                "Development".to_string()
+            )]
+        );
+        form.apply(
+            "p",
+            FieldInput::Choices(vec![r#"{"name":"dev","replicas":1}"#.into()]),
+        );
+        assert_eq!(
+            form.get("p").unwrap().value,
+            json!([{"name": "dev", "replicas": 1}])
+        );
     }
 
     #[test]

@@ -174,8 +174,18 @@ fn dag_run_state_options(shell: &ShellContext) -> Vec<FilterOption> {
         .collect()
 }
 
+/// `dagRunTypeOptions` (`constants/stateOptions.ts`): every run type the API accepts.
+const DAG_RUN_TYPE_FILTER_OPTIONS: [&str; 6] = [
+    "backfill",
+    "manual",
+    "scheduled",
+    "operator_triggered",
+    "asset_triggered",
+    "asset_materialization",
+];
+
 fn dag_run_type_options(shell: &ShellContext) -> Vec<FilterOption> {
-    ["backfill", "manual", "scheduled", "asset_triggered"]
+    DAG_RUN_TYPE_FILTER_OPTIONS
         .into_iter()
         .map(|run_type| {
             FilterOption::new(
@@ -700,6 +710,7 @@ fn write_history(_path: &str, _params: &QueryParams, _push: bool) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dioxus::prelude::*;
 
     fn configs() -> Vec<FilterConfig> {
         vec![
@@ -719,6 +730,31 @@ mod tests {
 
     fn state(query: &str) -> RunsUrlState {
         RunsUrlState::read(&QueryParams::parse(query), &configs(), DAG_RUNS_PATH, 50)
+    }
+
+    #[component]
+    fn RunTypeOptionsProbe() -> Element {
+        let shell = crate::shell::use_shell();
+        let values = dag_run_type_options(&shell)
+            .into_iter()
+            .map(|option| option.value)
+            .collect::<Vec<_>>()
+            .join(",");
+        rsx! { "{values}" }
+    }
+
+    #[test]
+    fn run_type_filter_offers_every_api_run_type_in_upstream_order() {
+        let html = crate::pages::runs::test_support::render_with_shell(rsx! {
+            RunTypeOptionsProbe {}
+        });
+        assert_eq!(
+            html,
+            "backfill,manual,scheduled,operator_triggered,asset_triggered,asset_materialization"
+        );
+        for run_type in airflow_ui_kit::RunType::ALL {
+            assert!(html.contains(run_type.as_str()));
+        }
     }
 
     #[test]

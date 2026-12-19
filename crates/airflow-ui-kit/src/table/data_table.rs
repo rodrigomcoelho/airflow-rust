@@ -647,7 +647,7 @@ pub fn DataTable(
                 });
             }
             body_rows.push(rsx! {
-                tr { key: "{row.id}", {cells.into_iter()} }
+                tr { key: "{row.id}", class: "airflow-table-row", {cells.into_iter()} }
             });
             if is_expanded && let Some(sub_row) = &row.sub_row {
                 body_rows.push(rsx! {

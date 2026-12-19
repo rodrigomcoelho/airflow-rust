@@ -931,27 +931,49 @@ fn run_state_options(shell: &crate::shell::ShellContext) -> Vec<(String, String)
         .collect()
 }
 
+/// `dagRunTypeOptions` (`constants/stateOptions.ts`): every run type the API accepts.
+const RUN_TYPE_FILTER_OPTIONS: [&str; 6] = [
+    "backfill",
+    "manual",
+    "scheduled",
+    "operator_triggered",
+    "asset_triggered",
+    "asset_materialization",
+];
+
 fn run_type_options(shell: &crate::shell::ShellContext) -> Vec<(String, String)> {
-    [
-        "scheduled",
-        "manual",
-        "backfill",
-        "asset_triggered",
-        "asset_materialization",
-    ]
-    .into_iter()
-    .map(|kind| {
-        (
-            kind.to_string(),
-            shell.t("common", &format!("runTypes.{kind}")),
-        )
-    })
-    .collect()
+    RUN_TYPE_FILTER_OPTIONS
+        .into_iter()
+        .map(|kind| {
+            (
+                kind.to_string(),
+                shell.t("common", &format!("runTypes.{kind}")),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_type_filter_options_cover_every_api_run_type() {
+        assert_eq!(
+            RUN_TYPE_FILTER_OPTIONS,
+            [
+                "backfill",
+                "manual",
+                "scheduled",
+                "operator_triggered",
+                "asset_triggered",
+                "asset_materialization",
+            ]
+        );
+        for run_type in airflow_ui_kit::RunType::ALL {
+            assert!(RUN_TYPE_FILTER_OPTIONS.contains(&run_type.as_str()));
+        }
+    }
 
     #[test]
     fn the_plugin_prefix_follows_the_route_depth() {
