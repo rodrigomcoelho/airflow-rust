@@ -12,6 +12,9 @@ fn logs_before_auth(route: &str) -> bool {
     matches!(
         route,
         "POST /api/v2/dags/{dag_id}/clearTaskInstances"
+            | "POST /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries"
+            | "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}"
+            | "DELETE /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}"
             | "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}"
             | "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}"
             | "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}"
@@ -313,6 +316,159 @@ fn scope_error(err: airflow_dags::task_scope::Error) -> Response {
     json(status, err.body())
 }
 
+fn core_api_error(err: airflow_api_core::ApiError) -> Response {
+    json(
+        StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        err.body(),
+    )
+}
+
+fn hitl_rest_body(
+    bytes: &[u8],
+) -> Result<(Vec<String>, serde_json::Value, Option<String>), airflow_dags::ApiError> {
+    use serde_json::{Value, json};
+    let body = airflow_dags::api_error::parse_body(bytes)?;
+    let mut errors = Vec::new();
+    let chosen_options = match body.get("chosen_options") {
+        None => {
+            errors.push(json!({
+                "type": "missing",
+                "loc": ["body", "chosen_options"],
+                "msg": "Field required",
+                "input": Value::Object(body.clone()),
+            }));
+            None
+        }
+        Some(Value::Array(items)) => {
+            let mut chosen = Vec::new();
+            for (index, item) in items.iter().enumerate() {
+                if let Value::String(option) = item {
+                    chosen.push(option.clone());
+                } else {
+                    errors.push(json!({
+                        "type": "string_type",
+                        "loc": ["body", "chosen_options", index],
+                        "msg": "Input should be a valid string",
+                        "input": item,
+                    }));
+                }
+            }
+            if items.is_empty() {
+                errors.push(json!({
+                    "type": "too_short",
+                    "loc": ["body", "chosen_options"],
+                    "msg": "List should have at least 1 item after validation, not 0",
+                    "input": items,
+                    "ctx": { "actual_length": 0, "field_type": "List" },
+                }));
+            }
+            Some(chosen)
+        }
+        Some(value) => {
+            errors.push(json!({
+                "type": "list_type",
+                "loc": ["body", "chosen_options"],
+                "msg": "Input should be a valid list",
+                "input": value,
+            }));
+            None
+        }
+    };
+    let params_input = match body.get("params_input") {
+        None => json!({}),
+        Some(Value::Object(_)) => {
+            let value = body
+                .get("params_input")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            if let Some(found) = airflow_api_core::ui::hitl::reserved_keys(&value, "params_input") {
+                errors.push(json!({
+                    "type": "value_error",
+                    "loc": ["body", "params_input"],
+                    "msg": format!("Value error, {found}. These keys are reserved for internal use."),
+                    "input": value,
+                    "ctx": { "error": {} },
+                }));
+            }
+            value
+        }
+        Some(value) => {
+            errors.push(json!({
+                "type": "mapping_type",
+                "loc": ["body", "params_input"],
+                "msg": "Input should be a valid dictionary",
+                "input": value,
+            }));
+            json!({})
+        }
+    };
+    let request_created_at = match body.get("request_created_at") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => match chrono::DateTime::parse_from_rfc3339(text) {
+            Ok(_) => Some(text.clone()),
+            Err(_) => {
+                errors.push(json!({
+                    "type": "datetime_parsing",
+                    "loc": ["body", "request_created_at"],
+                    "msg": "Input should be a valid datetime",
+                    "input": text,
+                }));
+                None
+            }
+        },
+        Some(value) => {
+            errors.push(json!({
+                "type": "datetime_type",
+                "loc": ["body", "request_created_at"],
+                "msg": "Input should be a valid datetime",
+                "input": value,
+            }));
+            None
+        }
+    };
+    if !errors.is_empty() {
+        return Err(airflow_dags::api_error::unprocessable(errors));
+    }
+    Ok((
+        chosen_options.unwrap_or_default(),
+        params_input,
+        request_created_at,
+    ))
+}
+
+fn hitl_query_scope(query: &str) -> Result<(Option<uuid::Uuid>, Option<i32>), Response> {
+    use airflow_dags::query::invalid_body;
+    let pairs = airflow_dags::query::pairs(query);
+    let mut errors = Vec::new();
+    let region_id = match airflow_dags::query::last(&pairs, "region_id") {
+        None => None,
+        Some(raw) => match airflow_dags::hitl::uuid_value("region_id", raw) {
+            Ok(id) => Some(id),
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        },
+    };
+    let region_index = match airflow_dags::query::last(&pairs, "region_index") {
+        None => None,
+        Some(raw) => match airflow_dags::hitl::int_value("region_index", raw) {
+            Ok(index) => Some(index),
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        },
+    };
+    if !errors.is_empty() {
+        return Err(json(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            invalid_body(&errors),
+        ));
+    }
+    Ok((region_id, region_index))
+}
+
 /// `get_xcom_entry`'s `XComEntryOptionsDep`: pydantic boolean query options in declaration order,
 /// keeping parsed values and any `bool_parsing` errors for the handler's dependency ordering.
 fn xcom_detail_options(
@@ -372,6 +528,217 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         .await
     {
         return response;
+    }
+
+    if route
+        == "POST /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries"
+        || route
+            == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}"
+        || route
+            == "DELETE /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}"
+    {
+        let (Some(dag_id), Some(run_id), Some(task_id)) = (
+            params.get("dag_id"),
+            params.get("dag_run_id"),
+            params.get("task_id"),
+        ) else {
+            return json(
+                StatusCode::NOT_FOUND,
+                r#"{"error":"API route not found"}"#.to_string(),
+            );
+        };
+        let query = req.uri().query().unwrap_or_default().to_string();
+        let caller = crate::auth::caller(&req);
+        let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
+        if method == "DELETE" {
+            let Some(key) = params.get("xcom_key") else {
+                return json(
+                    StatusCode::NOT_FOUND,
+                    r#"{"error":"API route not found"}"#.to_string(),
+                );
+            };
+            let body = crate::action_log::json_body(req).await;
+            crate::action_log::record_parts(
+                "delete_xcom_entry",
+                "DELETE",
+                &query,
+                &params,
+                &body,
+                user_id.as_deref(),
+            )
+            .await;
+            if let Some(response) = crate::auth::authorize(route, "DELETE", caller, &params).await {
+                return response;
+            }
+            return match airflow_dags::xcom_write::delete(dag_id, run_id, task_id, key, &query)
+                .await
+            {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(err) => api_error(err),
+            };
+        }
+        let json_content = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("application/json"));
+        let body = match axum::body::to_bytes(req.into_body(), BODY_LIMIT).await {
+            Ok(body) => body,
+            Err(_) => {
+                return json(
+                    StatusCode::BAD_REQUEST,
+                    r#"{"detail":"body too large"}"#.to_string(),
+                );
+            }
+        };
+        let log_body: &[u8] = if json_content { &body } else { &[] };
+        if method == "POST" {
+            crate::action_log::record_parts(
+                "create_xcom_entry",
+                "POST",
+                &query,
+                &params,
+                log_body,
+                user_id.as_deref(),
+            )
+            .await;
+            if let Some(response) = crate::auth::authorize(route, "POST", caller, &params).await {
+                return response;
+            }
+            return match airflow_dags::xcom_write::create(dag_id, run_id, task_id, &body).await {
+                Ok(body) => json(StatusCode::CREATED, body),
+                Err(airflow_dags::ApiError::Internal(message))
+                    if message == airflow_dags::xcom_write::EMPTY_KEY_ERROR =>
+                {
+                    (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
+                }
+                Err(err) => api_error(err),
+            };
+        }
+        let Some(key) = params.get("xcom_key") else {
+            return json(
+                StatusCode::NOT_FOUND,
+                r#"{"error":"API route not found"}"#.to_string(),
+            );
+        };
+        crate::action_log::record_parts(
+            "update_xcom_entry",
+            "PATCH",
+            &query,
+            &params,
+            log_body,
+            user_id.as_deref(),
+        )
+        .await;
+        if let Some(response) = crate::auth::authorize(route, "PATCH", caller, &params).await {
+            return response;
+        }
+        return match airflow_dags::xcom_write::update(dag_id, run_id, task_id, key, &body).await {
+            Ok(body) => json(StatusCode::OK, body),
+            Err(err) => api_error(err),
+        };
+    }
+
+    if route
+        == "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails"
+    {
+        let (Some(dag_id), Some(run_id), Some(task_id), Some(raw_index)) = (
+            params.get("dag_id"),
+            params.get("dag_run_id"),
+            params.get("task_id"),
+            params.get("map_index"),
+        ) else {
+            return json(
+                StatusCode::NOT_FOUND,
+                r#"{"error":"API route not found"}"#.to_string(),
+            );
+        };
+        let query = req.uri().query().unwrap_or_default().to_string();
+        let caller = crate::auth::caller(&req);
+        let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
+        let json_content = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("application/json"));
+        let body = match axum::body::to_bytes(req.into_body(), BODY_LIMIT).await {
+            Ok(body) => body,
+            Err(_) => {
+                return json(
+                    StatusCode::BAD_REQUEST,
+                    r#"{"detail":"body too large"}"#.to_string(),
+                );
+            }
+        };
+        let log_body: &[u8] = if json_content { &body } else { &[] };
+        crate::action_log::record_parts(
+            "update_hitl_detail",
+            "PATCH",
+            &query,
+            &params,
+            log_body,
+            user_id.as_deref(),
+        )
+        .await;
+        let Ok(map_index) = raw_index.parse::<i32>() else {
+            return path_int_error("map_index", raw_index);
+        };
+        let (region_id, region_index) = match hitl_query_scope(&query) {
+            Ok(scope) => scope,
+            Err(response) => return response,
+        };
+        let (chosen_options, params_input, request_created_at) = match hitl_rest_body(&body) {
+            Ok(body) => body,
+            Err(err) => return api_error(err),
+        };
+        let scope = airflow_dags::task_scope::Scope {
+            map_index,
+            region_id,
+            region_index,
+        };
+        let resolved =
+            match airflow_dags::task_coordinates::resolve_scope(dag_id, run_id, task_id, scope)
+                .await
+            {
+                Ok(resolved) => resolved,
+                Err(err) => return scope_error(err),
+            };
+        let Some(user_id) = user_id else {
+            return json(
+                StatusCode::UNAUTHORIZED,
+                r#"{"detail":"Not authenticated"}"#.to_string(),
+            );
+        };
+        let Some(pool) = airflow_db::pool().await else {
+            return json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body("database unavailable"),
+            );
+        };
+        let user_name = match airflow_api_core::ui::hitl::user_display_name(pool, &user_id).await {
+            Ok(name) => name,
+            Err(err) => return core_api_error(err),
+        };
+        let region_id = resolved.region_id.to_string();
+        return match airflow_api_core::ui::hitl::respond_rest(
+            pool,
+            dag_id,
+            run_id,
+            task_id,
+            map_index,
+            Some(&region_id),
+            Some(resolved.region_index),
+            chosen_options,
+            params_input,
+            request_created_at,
+            &user_id,
+            &user_name,
+        )
+        .await
+        {
+            Ok(body) => json(StatusCode::OK, body),
+            Err(err) => core_api_error(err),
+        };
     }
 
     if route == "POST /api/v2/dags/{dag_id}/favorite"
@@ -1559,9 +1926,6 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 r#"{"error":"API route not found"}"#.to_string(),
             );
         };
-        let Ok(asset_id) = raw_id.parse::<i32>() else {
-            return path_int_error("asset_id", raw_id);
-        };
         let query = req.uri().query().unwrap_or_default().to_string();
         let caller = crate::auth::caller(&req);
         let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
@@ -1583,6 +1947,9 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             user_id.as_deref(),
         )
         .await;
+        let Ok(asset_id) = raw_id.parse::<i32>() else {
+            return path_int_error("asset_id", raw_id);
+        };
         let dag_ids = match airflow_dags::dags_write::materializing_dags(asset_id).await {
             Ok(dag_ids) => dag_ids,
             Err(err) => return api_error(err),
@@ -2671,6 +3038,35 @@ mod tests {
         assert_eq!(
             unpaired.body(),
             r#"{"detail":"region_index requires region_id"}"#
+        );
+    }
+
+    #[test]
+    fn hitl_rest_body_matches_the_payload_model() {
+        let (chosen, params, created) = hitl_rest_body(
+            br#"{"chosen_options":["Approve"],"params_input":{"note":"x"},"ignored":1}"#,
+        )
+        .expect("valid body");
+        assert_eq!(chosen, vec!["Approve"]);
+        assert_eq!(params, serde_json::json!({"note": "x"}));
+        assert_eq!(created, None);
+
+        let err = hitl_rest_body(br#"{"chosen_options":[]}"#).expect_err("empty");
+        assert_eq!(err.status(), 422);
+        assert!(err.body().contains("too_short"));
+
+        let err = hitl_rest_body(br#"{"chosen_options":["Approve"],"params_input":{"__var":1}}"#)
+            .expect_err("reserved");
+        assert_eq!(err.status(), 422);
+        assert!(err.body().contains("params_input contains reserved"));
+
+        assert!(hitl_rest_body(br#"{"chosen_options":["Approve"],"request_created_at":"2026-01-15T11:56:20+00:00"}"#)
+            .is_ok());
+        assert!(
+            hitl_rest_body(
+                br#"{"chosen_options":["Approve"],"request_created_at":"2026-01-15T11:56:20"}"#
+            )
+            .is_err()
         );
     }
 }

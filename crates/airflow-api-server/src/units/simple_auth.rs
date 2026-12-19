@@ -2,11 +2,14 @@
 //!
 //! A body the reference rejects goes to the original, which answers it with pydantic's own text.
 
+use std::collections::HashSet;
+
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use serde_json::Value;
 
 use airflow_auth::Claims;
 use airflow_auth::simple::{self, User};
@@ -182,6 +185,115 @@ pub fn multi_team_enabled() -> bool {
     simple::enabled() && airflow_config::multi_team()
 }
 
+/// The team-owned resources whose writes validate the existing row/body team like 3.4.1
+/// (`core_api/security.py:_collect_teams_to_check`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeamResource {
+    Pool,
+    Variable,
+    Connection,
+}
+
+impl TeamResource {
+    fn table_columns(self) -> (&'static str, &'static str) {
+        match self {
+            TeamResource::Pool => ("slot_pool", "pool"),
+            TeamResource::Variable => ("variable", "key"),
+            TeamResource::Connection => ("connection", "conn_id"),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TeamWriteError {
+    BadRequest(String),
+    Forbidden,
+    Internal(String),
+}
+
+/// The raw `team_name` of a JSON body: `None` when absent/null or a non-object body, `Some("")`
+/// when explicitly empty (`security.py:1427-1457`).
+fn parse_team_body(body: &[u8]) -> Result<Option<String>, TeamWriteError> {
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let parsed: Value = serde_json::from_slice(body)
+        .map_err(|_| TeamWriteError::BadRequest("Request body is not valid JSON".to_string()))?;
+    let Some(map) = parsed.as_object() else {
+        return Ok(None);
+    };
+    match map.get("team_name") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(TeamWriteError::BadRequest(
+            "'team_name' must be a string".to_string(),
+        )),
+    }
+}
+
+/// `requires_access_{pool,variable,connection}` for a SimpleAuthManager multi-team caller:
+/// validate the existing row's team and the body's `team_name` (400s first), then the OP role
+/// and team membership/admin (403). `method` is the reference resource method (`PATCH` is `PUT`).
+pub async fn authorize_team_write(
+    user: &User,
+    method: &str,
+    resource: TeamResource,
+    path_id: Option<&str>,
+    body: &[u8],
+) -> Result<(), TeamWriteError> {
+    let mut teams: HashSet<Option<String>> = HashSet::new();
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| TeamWriteError::Internal("database unavailable".to_string()))?;
+    let db = |err: sqlx::Error| TeamWriteError::Internal(err.to_string());
+    if method != "POST" {
+        let existing = match path_id.filter(|id| !id.is_empty()) {
+            Some(id) => {
+                let (table, id_column) = resource.table_columns();
+                let sql = format!("select team_name from {table} where {id_column} = $1 limit 1");
+                sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
+                    .bind(id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(db)?
+                    .flatten()
+            }
+            None => None,
+        };
+        teams.insert(existing);
+    }
+    if method == "POST" || method == "PUT" {
+        let raw = parse_team_body(body)?;
+        if let Some(name) = raw.as_deref().filter(|name| !name.is_empty()) {
+            let exists: bool =
+                sqlx::query_scalar("select exists(select 1 from team where name = $1)")
+                    .bind(name)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(db)?;
+            if !exists {
+                let rendered =
+                    airflow_dags::stringify::python_repr(&Value::String(name.to_string()));
+                return Err(TeamWriteError::BadRequest(format!(
+                    "Team {rendered} does not exist"
+                )));
+            }
+        }
+        teams.insert(raw);
+    }
+    if !airflow_fab::authorize::can_write_team_resource(&user.role) {
+        return Err(TeamWriteError::Forbidden);
+    }
+    if !user.is_admin() {
+        for team in teams.iter().flatten() {
+            if !team.is_empty() && !user.teams.iter().any(|name| name == team) {
+                return Err(TeamWriteError::Forbidden);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `get_authorized_teams`: an admin belongs to every team, anyone else to the ones in the token
 /// that exist. `None` with `multi_team` off.
 pub async fn teams(user: &User) -> Result<Option<Vec<String>>, String> {
@@ -240,6 +352,34 @@ mod tests {
         ] {
             assert_eq!(parse(json, body, false), None, "{body}");
         }
+    }
+
+    #[test]
+    fn team_write_body_validation_matches_the_reference() {
+        assert_eq!(parse_team_body(b""), Ok(None));
+        assert_eq!(parse_team_body(br#"{"pool":"p"}"#), Ok(None));
+        assert_eq!(parse_team_body(br#"{"team_name":null}"#), Ok(None));
+        assert_eq!(
+            parse_team_body(br#"{"team_name":""}"#),
+            Ok(Some(String::new()))
+        );
+        assert_eq!(
+            parse_team_body(br#"{"team_name":"team_a"}"#),
+            Ok(Some("team_a".to_string()))
+        );
+        assert_eq!(parse_team_body(b"[]"), Ok(None));
+        assert_eq!(
+            parse_team_body(br#"{"team_name":1}"#),
+            Err(TeamWriteError::BadRequest(
+                "'team_name' must be a string".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_team_body(b"{bad"),
+            Err(TeamWriteError::BadRequest(
+                "Request body is not valid JSON".to_string()
+            ))
+        );
     }
 
     #[test]

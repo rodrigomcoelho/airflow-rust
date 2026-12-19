@@ -84,23 +84,25 @@ pub async fn respond(
     }
 
     let mut transaction = pool.begin().await?;
-    let Some(task_instance) = lock_task_instance(&mut transaction, request).await? else {
-        return Err(ApiError::Response {
-            status: 404,
-            message: format!(
-                "The Task Instance with dag_id: `{}`, run_id: `{}`, task_id: `{}` and map_index: `{}` was not found",
-                request.dag_id, request.dag_run_id, request.task_id, request.map_index,
-            ),
-        });
+    let task_instance = match lock_task_instance(&mut transaction, request).await? {
+        TaskInstanceLock::NotFound => {
+            return Err(ApiError::Response {
+                status: 404,
+                message: format!(
+                    "The Task Instance with dag_id: `{}`, run_id: `{}`, task_id: `{}` and map_index: `{}` was not found",
+                    request.dag_id, request.dag_run_id, request.task_id, request.map_index,
+                ),
+            });
+        }
+        TaskInstanceLock::Archived => {
+            return Err(ApiError::Response {
+                status: 409,
+                message: "The Task Instance is no longer current".to_string(),
+            });
+        }
+        TaskInstanceLock::Locked(row) => row,
     };
     let ti_id: String = task_instance.try_get("id")?;
-    let working_set: Option<bool> = task_instance.try_get("working_set")?;
-    if working_set != Some(true) {
-        return Err(ApiError::Response {
-            status: 409,
-            message: "The Task Instance is no longer current".to_string(),
-        });
-    }
 
     let Some(detail) = lock_detail(&mut transaction, &ti_id).await? else {
         return Err(ApiError::Response {
@@ -258,6 +260,37 @@ pub async fn respond(
     })
 }
 
+/// The REST `PATCH .../hitlDetails` response over the resolved task scope.
+#[expect(clippy::too_many_arguments)]
+pub async fn respond_rest(
+    pool: &PgPool,
+    dag_id: &str,
+    dag_run_id: &str,
+    task_id: &str,
+    map_index: i32,
+    region_id: Option<&str>,
+    region_index: Option<i32>,
+    chosen_options: Vec<String>,
+    params_input: Value,
+    request_created_at: Option<String>,
+    user_id: &str,
+    user_name: &str,
+) -> Result<String, ApiError> {
+    let request = HitlResponseRequest {
+        dag_id: dag_id.to_string(),
+        dag_run_id: dag_run_id.to_string(),
+        task_id: task_id.to_string(),
+        map_index,
+        region_id: region_id.map(str::to_string),
+        region_index,
+        chosen_options,
+        params_input,
+        request_created_at,
+    };
+    let response = respond(pool, &request, user_id, user_name).await?;
+    serde_json::to_string(&response).map_err(|error| ApiError::Internal(error.to_string()))
+}
+
 /// `User.get_display_name` (`fab/auth_manager/models/__init__.py:366-367`): `first last`.
 ///
 /// A principal that is not a FAB row (a non-database auth manager) keeps its id, the same
@@ -319,30 +352,37 @@ async fn resume(
     Ok(())
 }
 
-/// `_get_task_instance_with_hitl_detail`'s lookup, locked for the response race
-/// (`hitl.py:103-154,196-205`).
+enum TaskInstanceLock {
+    NotFound,
+    Archived,
+    Locked(sqlx::postgres::PgRow),
+}
+
+/// `_get_task_instance_with_hitl_detail`'s current-attempt lookup, then the PK re-read lock and
+/// `working_set` check (`hitl.py:103-154,238-244`).
 async fn lock_task_instance(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     request: &HitlResponseRequest,
-) -> Result<Option<sqlx::postgres::PgRow>, sqlx::Error> {
+) -> Result<TaskInstanceLock, sqlx::Error> {
     // Region coordinates win when the caller sent them (`resolve_task_scope`); otherwise a mapped
     // `map_index` addresses `region_index` and `-1` the sentinel region of the plain row.
     let sql = if request.region_id.is_some() {
-        "select ti.id::text as id, ti.state, ti.working_set from task_instance ti \
-         where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 \
+        "select ti.id::text from task_instance ti \
+         where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and ti.working_set \
            and ti.region_id = $4::uuid and ti.region_index = $5 \
-         order by ti.id limit 1 for update of ti"
+         order by ti.id limit 1"
     } else if request.map_index == -1 {
-        "select ti.id::text as id, ti.state, ti.working_set from task_instance ti \
-         where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 \
+        "select ti.id::text from task_instance ti \
+         where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and ti.working_set \
            and ti.region_index = $4 and ti.region_id = '00000000-0000-0000-0000-000000000000'::uuid \
-         order by ti.id limit 1 for update of ti"
+         order by ti.id limit 1"
     } else {
-        "select ti.id::text as id, ti.state, ti.working_set from task_instance ti \
-         where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and ti.region_index = $4 \
-         order by ti.id limit 1 for update of ti"
+        "select ti.id::text from task_instance ti \
+         where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and ti.working_set \
+           and ti.region_index = $4 \
+         order by ti.id limit 1"
     };
-    let query = sqlx::query(sql)
+    let query = sqlx::query_scalar::<_, String>(sql)
         .bind(&request.dag_id)
         .bind(&request.dag_run_id)
         .bind(&request.task_id);
@@ -350,7 +390,23 @@ async fn lock_task_instance(
         (Some(region_id), region_index) => query.bind(region_id).bind(region_index.unwrap_or(-1)),
         (None, _) => query.bind(request.map_index),
     };
-    query.fetch_optional(&mut **transaction).await
+    let Some(id) = query.fetch_optional(&mut **transaction).await? else {
+        return Ok(TaskInstanceLock::NotFound);
+    };
+    let locked = sqlx::query(
+        "select ti.id::text as id, ti.state, ti.working_set from task_instance ti \
+         where ti.id = $1::uuid for update of ti",
+    )
+    .bind(&id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    Ok(match locked {
+        Some(row) => match row.try_get::<Option<bool>, _>("working_set")? {
+            Some(true) => TaskInstanceLock::Locked(row),
+            _ => TaskInstanceLock::Archived,
+        },
+        None => TaskInstanceLock::Archived,
+    })
 }
 
 /// The row lock on the HITL detail, scoped with `of` so the eager join does not lock the nullable
@@ -401,7 +457,7 @@ pub(crate) fn check_reserved_keys(value: &Value, root: &str) -> Result<(), ApiEr
 
 /// `find_reserved_keys` (`datamodels/common.py:39-90`): the first mapping holding a reserved key
 /// and the keys it holds.
-fn reserved_keys(value: &Value, root: &str) -> Option<String> {
+pub fn reserved_keys(value: &Value, root: &str) -> Option<String> {
     match value {
         Value::Object(object) => {
             let found: Vec<&str> = FORBIDDEN_KEYS

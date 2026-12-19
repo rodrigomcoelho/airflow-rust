@@ -321,9 +321,7 @@ async fn queued_events_route(params: HashMap<String, String>, req: Request) -> R
             _ => "delete_asset_queued_events",
         };
         let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
-        let body = axum::body::to_bytes(req.into_body(), 1 << 20)
-            .await
-            .unwrap_or_default();
+        let body = crate::action_log::json_body(req).await;
         crate::action_log::record_parts(
             event,
             "DELETE",
