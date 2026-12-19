@@ -109,6 +109,96 @@ impl AssetEventsUrlState {
     }
 }
 
+/// The partitions tab's URL state: table page/sort plus `partition_key` and repeated
+/// `partition_status` filters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AssetPartitionsUrlState {
+    pub page_index: usize,
+    pub page_size: usize,
+    pub sorting: Vec<Sort>,
+    pub partition_key: String,
+    pub partition_status: Vec<String>,
+}
+
+impl AssetPartitionsUrlState {
+    pub(crate) fn read(params: &QueryParams, default_page_size: usize, page_name: &str) -> Self {
+        let table: TableState = TableUrlState::new(default_page_size).read(
+            params,
+            page_name,
+            &airflow_ui_api::MemoryStorage::new(),
+        );
+        Self {
+            page_index: table.page_index,
+            page_size: table.page_size,
+            sorting: table.sorting,
+            partition_key: non_empty(params.get(QueryKey::PartitionKey)).unwrap_or_default(),
+            partition_status: params
+                .get_all(QueryKey::PartitionStatus)
+                .into_iter()
+                .filter(|value| is_partition_status(value))
+                .map(str::to_string)
+                .collect(),
+        }
+    }
+
+    pub(crate) fn table_state(&self) -> TableState {
+        TableState {
+            page_index: self.page_index,
+            page_size: self.page_size,
+            cursor: None,
+            sorting: self.sorting.clone(),
+        }
+    }
+
+    /// The `GET /ui/assets/{asset_id}/partitions` query the tab sends.
+    pub(crate) fn api_query(&self, asset_id: &str) -> (CacheKey, String) {
+        let order_by = self
+            .sorting
+            .first()
+            .map(|sort| format!("{}{}", if sort.desc { "-" } else { "" }, sort.id))
+            .unwrap_or_else(|| "-partition_key".to_string());
+        let mut pairs = vec![
+            ("asset_id".to_string(), asset_id.to_string()),
+            ("limit".to_string(), self.page_size.to_string()),
+            (
+                "offset".to_string(),
+                (self.page_index.saturating_mul(self.page_size)).to_string(),
+            ),
+            ("order_by".to_string(), order_by),
+        ];
+        if !self.partition_key.is_empty() {
+            pairs.push(("partition_key_pattern".to_string(), self.partition_key.clone()));
+        }
+        for status in &self.partition_status {
+            pairs.push(("status".to_string(), status.clone()));
+        }
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish();
+        (asset_api::asset_partitions_key(asset_id, &query), query)
+    }
+
+    pub(crate) fn write(&self, url: &mut QueryParams, defaults: usize, page_name: &str) {
+        TableUrlState::new(defaults).write(
+            url,
+            &self.table_state(),
+            page_name,
+            &mut airflow_ui_api::MemoryStorage::new(),
+        );
+        write_or_remove(url, QueryKey::PartitionKey, &self.partition_key);
+        url.remove(QueryKey::PartitionStatus);
+        for status in &self.partition_status {
+            if is_partition_status(status) {
+                url.append(QueryKey::PartitionStatus, status.clone());
+            }
+        }
+    }
+}
+
+pub(crate) fn is_partition_status(value: &str) -> bool {
+    matches!(value, "materialized" | "in_progress" | "failed")
+}
+
 /// The state store tab's URL state: pagination only (`AssetStateStore.tsx:154-158`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StateStoreUrlState {
@@ -297,6 +387,29 @@ mod tests {
         assert_eq!((state.page_index, state.page_size), (3, 10));
         let (_, query) = state.api_query("7");
         assert_eq!(query, "asset_id=7&limit=10&offset=30");
+    }
+
+    #[test]
+    fn the_partitions_query_defaults_to_newest_key_first() {
+        let state = AssetPartitionsUrlState::read(&QueryParams::new(), 50, "/assets/2/partitions");
+        let (_, query) = state.api_query("920002");
+        assert_eq!(
+            query,
+            "asset_id=920002&limit=50&offset=0&order_by=-partition_key"
+        );
+        let state = AssetPartitionsUrlState::read(
+            &QueryParams::parse(
+                "offset=2&limit=25&sort=last_event_timestamp&partition_key=2026&partition_status=failed&partition_status=missing",
+            ),
+            50,
+            "/assets/2/partitions",
+        );
+        assert_eq!(state.partition_status, ["failed"]);
+        let (_, query) = state.api_query("1");
+        assert_eq!(
+            query,
+            "asset_id=1&limit=25&offset=50&order_by=last_event_timestamp&partition_key_pattern=2026&status=failed"
+        );
     }
 
     #[test]

@@ -15,7 +15,8 @@ use std::collections::HashSet;
 
 use airflow_assets::{CreateEventError, QueryError};
 use airflow_ui_api::dto::assets::{
-    AssetCollection, AssetEventResponse, AssetResponse, CreateAssetEventBody,
+    AssetCollection, AssetEventResponse, AssetPartitionCollection, AssetResponse,
+    CreateAssetEventBody,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -49,6 +50,25 @@ pub async fn asset_events(
     readable_dags: Option<&HashSet<String>>,
 ) -> Result<String, ApiError> {
     super::detail::dag_asset_events(query, readable_dags).await
+}
+
+/// `GET /ui/assets/{asset_id}/partitions`: the BFF carries `asset_id` in the query string.
+pub async fn asset_partitions(
+    query: &str,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<AssetPartitionCollection, ApiError> {
+    let params = airflow_assets::partitions::parse(query).map_err(query_error)?;
+    let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
+    let collection = airflow_assets::partitions::partitions(pool, &params, readable_dags)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    let Some(collection) = collection else {
+        return Err(ApiError::Response {
+            status: 404,
+            message: format!("The Asset with ID: `{}` was not found", params.asset_id),
+        });
+    };
+    convert(collection)
 }
 
 /// `GET /ui/assets` with the reference filters and ordering.
@@ -388,5 +408,13 @@ mod tests {
         );
         let error = query_error(airflow_assets::parse_ui_asset_params("limit=-1").unwrap_err());
         assert_eq!(error.status(), 422);
+        let error = query_error(
+            airflow_assets::partitions::parse("asset_id=1&order_by=-host").unwrap_err(),
+        );
+        assert_eq!(error.status(), 400);
+        assert_eq!(
+            error.body(),
+            r#"{"detail":"Ordering with '-host' is disallowed or the attribute does not exist on the model"}"#
+        );
     }
 }

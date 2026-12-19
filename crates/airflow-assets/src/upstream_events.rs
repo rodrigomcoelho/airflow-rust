@@ -92,7 +92,7 @@ fn run_ref(row: &sqlx::postgres::PgRow, triggering: bool) -> Result<DagRunRef, s
 
 /// The event that triggered each run of the given events' created runs: the most recent consumed
 /// event by `(timestamp, id)` (`common/db/assets.py:80-116`).
-async fn triggering_events(
+pub(crate) async fn triggering_events(
     pool: &PgPool,
     run_ids: &[i32],
 ) -> Result<std::collections::HashMap<i32, i32>, sqlx::Error> {

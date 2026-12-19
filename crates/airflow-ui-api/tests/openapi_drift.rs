@@ -30,6 +30,19 @@ const DTO_SCHEMAS: &[(&str, &[&str])] = &[
     ("AssetEvent", &["AssetEventResponse"]),
     ("AssetEventCollection", &["AssetEventCollectionResponse"]),
     ("AssetEventResponse", &["AssetEventResponse"]),
+    (
+        "AssetPartitionCollection",
+        &["AssetPartitionCollectionResponse"],
+    ),
+    (
+        "AssetPartitionProducerRunResponse",
+        &["AssetPartitionProducerRunResponse"],
+    ),
+    ("AssetPartitionResponse", &["AssetPartitionResponse"]),
+    (
+        "AssetPartitionStatusCounts",
+        &["AssetPartitionStatusCounts"],
+    ),
     ("AssetResponse", &["AssetResponse"]),
     ("AssetWatcherResponse", &["AssetWatcherResponse"]),
     ("BackfillCollection", &["BackfillCollectionResponse"]),
@@ -350,6 +363,7 @@ const OPERATIONS: &[(&str, &str)] = &[
     ("GET", "/api/v2/pools"),
     ("GET", "/api/v2/variables"),
     ("GET", "/ui/assets"),
+    ("GET", "/ui/assets/{asset_id}/partitions"),
     ("GET", "/ui/backfills"),
     ("GET", "/ui/calendar/{dag_id}"),
     ("GET", "/ui/calendar/{dag_id}/deadlines"),

@@ -641,12 +641,58 @@
 
 .asset-event__run p {
   margin: 0;
+  flex-shrink: 0;
 }
 
 .asset-event__json-pre {
   margin: 0;
   font-size: var(--chakra-font-sizes-xs);
   white-space: pre-wrap;
+}
+
+/* AssetPartitions.tsx: `Box display=flex flex=1 column gap=3 minH=0 overflow=auto px=4 py=2`. */
+.asset-partitions-tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--chakra-spacing-3);
+  min-height: 0;
+  overflow: auto;
+  padding: var(--chakra-spacing-2) var(--chakra-spacing-4);
+}
+
+.asset-partitions-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--chakra-spacing-4);
+}
+
+.asset-partitions-count {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.asset-partitions-count-label {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-sm);
+}
+
+.asset-partitions-producer {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-2);
+}
+
+.asset-partitions-producer a {
+  overflow-wrap: anywhere;
+  color: var(--chakra-colors-fg-info);
+}
+
+.asset-partitions-tab .asset-event__run a {
+  overflow-wrap: anywhere;
+  color: var(--chakra-colors-fg-info);
 }
 
 /* AssetStateStore.tsx: the tab is a `px=4` flex column that fills the panel. */

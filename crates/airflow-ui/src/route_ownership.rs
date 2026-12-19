@@ -320,6 +320,7 @@ mod tests {
         ("settings", "/settings"),
         // Asset family: router.tsx:150-158.
         ("assets/:assetId (AssetEvents index)", "/assets/asset:1"),
+        ("assets/:assetId/partitions", "/assets/asset:1/partitions"),
         ("assets/:assetId/asset-state-store", "/assets/asset:1/asset-state-store"),
         ("assets/:assetId/plugin/:page/*", "/assets/asset:1/plugin/plugin-page/extra/deep"),
         // Dag bundles and root browse/admin pages: router.tsx:159-207.

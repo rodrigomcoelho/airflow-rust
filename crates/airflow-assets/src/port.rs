@@ -534,7 +534,7 @@ fn parse(
 
 /// Python integers have no width: `limit=18446744073709551616` is parsed and clamped to 100, while
 /// `limit=-9223372036854775808` is a valid integer that fails `ge=0`.
-fn parse_non_negative(field: &'static str, value: &str) -> Result<i128, QueryError> {
+pub(crate) fn parse_non_negative(field: &'static str, value: &str) -> Result<i128, QueryError> {
     let parsed = parse_int(field, value)?;
     if parsed < 0 {
         return Err(QueryError::Invalid {

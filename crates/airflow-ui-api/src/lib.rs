@@ -1,6 +1,6 @@
-//! The Airflow 3.4.0 UI compatibility contract.
+//! The Airflow 3.4.1 UI compatibility contract.
 //!
-//! This crate owns the parts of the React UI that are not rendering: the 129 URL query keys, the
+//! This crate owns the parts of the React UI that are not rendering: the 131 URL query keys, the
 //! 22 global localStorage keys with their defaults, the `"~"` API sentinel, the alias/redirect
 //! table, and the response DTOs shared with the server side. It has no database or browser
 //! dependency so the same types compile for the server, the wasm client and unit tests.

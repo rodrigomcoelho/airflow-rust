@@ -23,6 +23,7 @@ use crate::data::key::QueryKey;
 /// Generated operation names, used for cache identity and invalidation.
 pub const ASSET_DETAIL: &str = "AssetServiceGetAsset";
 pub const ASSET_DETAIL_EVENTS: &str = "AssetServiceGetAssetEvents";
+pub const ASSET_PARTITIONS: &str = "AssetServiceGetAssetPartitions";
 pub const ASSET_STATE_STORE: &str = "AssetStateStoreServiceListAssetStateStore";
 pub const ASSET_DEPENDENCIES: &str = "DependenciesServiceGetDependencies";
 
@@ -34,6 +35,13 @@ pub fn asset_key(asset_id: &str) -> QueryKey {
 /// `useAssetServiceGetAssetEventsKey` with the tab's query.
 pub fn asset_events_key(asset_id: &str, query: &str) -> QueryKey {
     QueryKey::new(ASSET_DETAIL_EVENTS)
+        .param("asset_id", asset_id)
+        .param("query", query)
+}
+
+/// `useAssetServiceGetAssetPartitionsKey` with the tab's query.
+pub fn asset_partitions_key(asset_id: &str, query: &str) -> QueryKey {
+    QueryKey::new(ASSET_PARTITIONS)
         .param("asset_id", asset_id)
         .param("query", query)
 }
@@ -136,6 +144,27 @@ pub async fn asset_events(
             .await
             .map_err(server_fns::api_error)?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(500, "Internal Server Error"))
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        unreachable!("the Dioxus macro replaces the body in the client build")
+    }
+}
+
+/// `GET /ui/assets/{asset_id}/partitions`: the BFF query carries `asset_id` and the filters.
+#[get("/ui/api/assets/partitions?query")]
+pub async fn asset_partitions(
+    query: String,
+) -> Result<airflow_ui_api::dto::assets::AssetPartitionCollection, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::data::{auth, server_fns};
+
+        auth::require("can_read", "Assets").await?;
+        let readable = auth::permissions().await?.readable_dags();
+        airflow_api_core::ui::assets::asset_partitions(&query, readable.as_ref())
+            .await
+            .map_err(server_fns::api_error)
     }
     #[cfg(not(feature = "server"))]
     {
@@ -281,6 +310,7 @@ mod tests {
         for path in [
             "/ui/api/assets/detail",
             "/ui/api/assets/asset-events",
+            "/ui/api/assets/partitions",
             "/ui/api/assets/dependencies",
             "/ui/api/assets/state-store",
         ] {
