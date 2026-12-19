@@ -1231,6 +1231,54 @@ pub async fn task_instances_for_scoped(
     task_instances_scoped(pool, dag_id, run_id, params, readable_dags).await
 }
 
+/// `DELETE /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}`:
+/// deletes every attempt (live and archived) in the addressed region after confirming the live
+/// row exists (`models/taskinstance.py:1708-1729`).
+pub async fn delete_task_instance_attempts(
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    region_index: i32,
+    region_id: Uuid,
+) -> Result<bool, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let mut tx = pool.begin().await.map_err(|err| err.to_string())?;
+    let region = region_id.to_string();
+    let exists: bool = sqlx::query_scalar(
+        "select exists(select 1 from task_instance \
+         where dag_id = $1 and run_id = $2 and task_id = $3 and working_set \
+           and region_id = $4::uuid and region_index = $5)",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(&region)
+    .bind(region_index)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    if !exists {
+        return Ok(false);
+    }
+    sqlx::query(
+        "delete from task_instance \
+         where dag_id = $1 and run_id = $2 and task_id = $3 \
+           and region_id = $4::uuid and region_index = $5",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(&region)
+    .bind(region_index)
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    tx.commit().await.map_err(|err| err.to_string())?;
+    Ok(true)
+}
+
 pub async fn dag_task_instance(
     dag_id: &str,
     run_id: &str,

@@ -769,41 +769,369 @@ pub async fn handle_write(
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum TeamPatch {
-    Absent,
-    Clear,
-    Set(String),
+fn parse_update_mask(query: &str) -> Option<Vec<String>> {
+    let mut mask: Option<Vec<String>> = None;
+    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+        if key == "update_mask" {
+            mask.get_or_insert_with(Vec::new).push(value.into_owned());
+        }
+    }
+    mask
 }
 
-impl TeamPatch {
-    fn update(&self) -> Option<Option<&str>> {
-        match self {
-            TeamPatch::Absent => None,
-            TeamPatch::Clear => Some(None),
-            TeamPatch::Set(value) => Some(Some(value.as_str())),
+fn api_response(error: airflow_dags::ApiError) -> Response {
+    let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    json(status, error.body())
+}
+
+fn missing_field(
+    name: &str,
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "type": "missing",
+        "loc": ["body", name],
+        "msg": "Field required",
+        "input": serde_json::Value::Object(map.clone()),
+    })
+}
+
+fn unique_violation_response() -> Response {
+    let id: String = uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(8)
+        .collect();
+    let detail = serde_json::json!({
+        "reason": "Unique constraint violation",
+        "statement": "hidden",
+        "orig_error": "hidden",
+        "message": format!(
+            "Serious error when handling your request. Check logs for more details - you will find it in api server when you look for ID {id}"
+        ),
+    });
+    json(
+        StatusCode::CONFLICT,
+        serde_json::json!({ "detail": detail }).to_string(),
+    )
+}
+
+fn string_field(
+    map: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    errors: &mut Vec<serde_json::Value>,
+) -> Option<Option<String>> {
+    match map.get(name) {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(serde_json::Value::String(text)) => Some(Some(text.clone())),
+        Some(value) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                name,
+                "Input should be a valid string",
+                value,
+            ));
+            None
         }
     }
 }
 
-fn parse_team_post(map: &serde_json::Map<String, serde_json::Value>) -> Option<Option<String>> {
-    match map.get("team_name") {
-        None | Some(serde_json::Value::Null) => Some(None),
-        Some(serde_json::Value::String(text)) if text.chars().count() <= 50 => {
-            Some(Some(text.clone()))
-        }
+fn parse_bool_value(value: &serde_json::Value) -> Option<bool> {
+    match value {
+        serde_json::Value::Bool(flag) => Some(*flag),
+        serde_json::Value::Number(number) => match number.as_f64() {
+            Some(0.0) => Some(false),
+            Some(1.0) => Some(true),
+            _ => None,
+        },
+        serde_json::Value::String(text) => match text.to_lowercase().as_str() {
+            "1" | "on" | "t" | "true" | "y" | "yes" => Some(true),
+            "0" | "off" | "f" | "false" | "n" | "no" => Some(false),
+            _ => None,
+        },
         _ => None,
     }
 }
 
-fn parse_team_patch(map: &serde_json::Map<String, serde_json::Value>) -> Option<TeamPatch> {
-    match map.get("team_name") {
-        None => Some(TeamPatch::Absent),
-        Some(serde_json::Value::Null) => Some(TeamPatch::Clear),
-        Some(serde_json::Value::String(text)) if text.chars().count() <= 50 => {
-            Some(TeamPatch::Set(text.clone()))
+fn bool_value_error(name: &str, value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+            airflow_dags::api_error::field_error(
+                "bool_type",
+                name,
+                "Input should be a valid boolean",
+                value,
+            )
         }
+        _ => serde_json::json!({
+            "type": "bool_parsing",
+            "loc": ["body", name],
+            "msg": "Input should be a valid boolean, unable to interpret input",
+            "input": value,
+        }),
+    }
+}
+
+fn bool_field(
+    map: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    errors: &mut Vec<serde_json::Value>,
+) -> Option<Option<bool>> {
+    match map.get(name) {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(value) => match parse_bool_value(value) {
+            Some(flag) => Some(Some(flag)),
+            None => {
+                errors.push(bool_value_error(name, value));
+                None
+            }
+        },
+    }
+}
+
+fn json_int(value: &serde_json::Value) -> Option<i64> {
+    match value {
+        serde_json::Value::Number(number) => number.as_i64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|float| float.is_finite() && float.fract() == 0.0)
+                .map(|float| float as i64)
+        }),
+        serde_json::Value::String(text) => airflow_dags::api_error::normalize_int_text(text)?
+            .parse::<i64>()
+            .ok(),
         _ => None,
+    }
+}
+
+fn int_value_error(name: &str, value: &serde_json::Value) -> serde_json::Value {
+    let (kind, message) = match value {
+        serde_json::Value::Number(number)
+            if number.as_f64().is_some_and(|float| float.fract() != 0.0) =>
+        {
+            (
+                "int_from_float",
+                "Input should be a valid integer, got a number with a fractional part",
+            )
+        }
+        serde_json::Value::String(_) => (
+            "int_parsing",
+            "Input should be a valid integer, unable to parse string as an integer",
+        ),
+        _ => ("int_type", "Input should be a valid integer"),
+    };
+    airflow_dags::api_error::field_error(kind, name, message, value)
+}
+
+fn int_field(
+    map: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    errors: &mut Vec<serde_json::Value>,
+) -> Option<Option<i64>> {
+    match map.get(name) {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(value) => match json_int(value) {
+            Some(number) => Some(Some(number)),
+            None => {
+                errors.push(int_value_error(name, value));
+                None
+            }
+        },
+    }
+}
+
+fn string_too_long_error(name: &str, text: &str, max_length: usize) -> serde_json::Value {
+    serde_json::json!({
+        "type": "string_too_long",
+        "loc": ["body", name],
+        "msg": format!("String should have at most {max_length} characters"),
+        "input": text,
+        "ctx": { "max_length": max_length },
+    })
+}
+
+fn pattern_mismatch_error(name: &str, text: &str, pattern: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "string_pattern_mismatch",
+        "loc": ["body", name],
+        "msg": format!("String should match pattern '{pattern}'"),
+        "input": text,
+        "ctx": { "pattern": pattern },
+    })
+}
+
+fn extra_field(
+    map: &serde_json::Map<String, serde_json::Value>,
+    errors: &mut Vec<serde_json::Value>,
+) -> Option<Option<String>> {
+    let value_error = |text: &str| -> serde_json::Value {
+        serde_json::json!({
+            "type": "value_error",
+            "loc": ["body", "extra"],
+            "msg": format!("Value error, {text}"),
+            "input": map.get("extra").cloned().unwrap_or(serde_json::Value::Null),
+            "ctx": { "error": {} },
+        })
+    };
+    match map.get("extra") {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(serde_json::Value::String(text)) if text.is_empty() => Some(Some("{}".to_string())),
+        Some(serde_json::Value::String(text)) => {
+            match serde_json::from_str::<serde_json::Value>(text) {
+                Ok(serde_json::Value::Object(_)) => Some(Some(text.clone())),
+                Ok(_) => {
+                    let message =
+                        "The `extra` field must be a valid JSON object (e.g., {'key': 'value'})";
+                    errors.push(value_error(message));
+                    None
+                }
+                Err(_) => {
+                    let message = "The `extra` field must be a valid JSON object (e.g., {'key': 'value'}), but encountered non-JSON in `extra` field";
+                    errors.push(value_error(message));
+                    None
+                }
+            }
+        }
+        Some(value) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                "extra",
+                "Input should be a valid string",
+                value,
+            ));
+            None
+        }
+    }
+}
+
+fn connection_id_error(
+    map: &serde_json::Map<String, serde_json::Value>,
+    errors: &mut Vec<serde_json::Value>,
+) -> Option<String> {
+    let value = map.get("connection_id");
+    match value {
+        None => {
+            errors.push(missing_field("connection_id", map));
+            None
+        }
+        Some(serde_json::Value::String(text)) => {
+            if text.chars().count() > 200 {
+                errors.push(string_too_long_error("connection_id", text, 200));
+                return None;
+            }
+            let valid = !text.is_empty()
+                && text.chars().all(|character| {
+                    character.is_alphanumeric() || matches!(character, '_' | '.' | '-')
+                });
+            if !valid {
+                errors.push(pattern_mismatch_error("connection_id", text, "^[\\w.-]+$"));
+                return None;
+            }
+            Some(text.clone())
+        }
+        Some(other) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                "connection_id",
+                "Input should be a valid string",
+                other,
+            ));
+            None
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PoolPatchInput {
+    pool: Option<Option<String>>,
+    slots: Option<Option<i64>>,
+    description: Option<Option<String>>,
+    include_deferred: Option<Option<bool>>,
+    team_name: Option<Option<String>>,
+    update_mask: Option<Vec<String>>,
+}
+
+impl PoolPatchInput {
+    fn present(&self) -> std::collections::HashSet<&'static str> {
+        let mut present = std::collections::HashSet::new();
+        if self.pool.is_some() {
+            present.insert("pool");
+        }
+        if self.slots.is_some() {
+            present.insert("slots");
+        }
+        if self.description.is_some() {
+            present.insert("description");
+        }
+        if self.include_deferred.is_some() {
+            present.insert("include_deferred");
+        }
+        if self.team_name.is_some() {
+            present.insert("team_name");
+        }
+        present
+    }
+}
+
+#[derive(Debug)]
+struct VariableInput {
+    key: String,
+    value: String,
+    description: Option<Option<String>>,
+    team_name: Option<Option<String>>,
+    update_mask: Option<Vec<String>>,
+}
+
+#[derive(Debug)]
+struct ConnectionInput {
+    connection_id: String,
+    conn_type: String,
+    description: Option<Option<String>>,
+    host: Option<Option<String>>,
+    login: Option<Option<String>>,
+    password: Option<String>,
+    schema: Option<Option<String>>,
+    port: Option<Option<i32>>,
+    extra: Option<Option<String>>,
+    team_name: Option<Option<String>>,
+    update_mask: Option<Vec<String>>,
+}
+
+impl ConnectionInput {
+    fn present(&self) -> std::collections::HashSet<&'static str> {
+        let mut present = std::collections::HashSet::new();
+        present.insert("connection_id");
+        present.insert("conn_type");
+        if self.description.is_some() {
+            present.insert("description");
+        }
+        if self.host.is_some() {
+            present.insert("host");
+        }
+        if self.login.is_some() {
+            present.insert("login");
+        }
+        if self.password.is_some() {
+            present.insert("password");
+        }
+        if self.schema.is_some() {
+            present.insert("schema");
+        }
+        if self.port.is_some() {
+            present.insert("port");
+        }
+        if self.extra.is_some() {
+            present.insert("extra");
+        }
+        if self.team_name.is_some() {
+            present.insert("team_name");
+        }
+        present
     }
 }
 
@@ -815,353 +1143,330 @@ enum TeamBody {
         include_deferred: bool,
         team_name: Option<String>,
     },
-    PoolPatch {
-        pool: String,
-        slots: i64,
-        description: Option<Option<String>>,
-        include_deferred: bool,
-        team_name: TeamPatch,
-    },
+    PoolPatch(PoolPatchInput),
     VariablePost {
         key: String,
         value: String,
         description: Option<String>,
         team_name: Option<String>,
     },
-    VariablePatch {
-        key: String,
-        value: String,
-        description: Option<Option<String>>,
-        team_name: TeamPatch,
-    },
-    ConnectionPost {
-        connection_id: String,
-        conn_type: String,
-        description: Option<String>,
-        host: Option<String>,
-        login: Option<String>,
-        password: Option<String>,
-        schema: Option<String>,
-        port: Option<i32>,
-        extra: Option<String>,
-        team_name: Option<String>,
-    },
-    ConnectionPatch {
-        connection_id: String,
-        conn_type: String,
-        description: Option<Option<String>>,
-        host: Option<Option<String>>,
-        login: Option<Option<String>>,
-        password: Option<String>,
-        schema: Option<Option<String>>,
-        port: Option<Option<i32>>,
-        extra: Option<Option<String>>,
-        team_name: TeamPatch,
-    },
+    VariablePatch(VariableInput),
+    ConnectionPost(ConnectionInput),
+    ConnectionPatch(ConnectionInput),
 }
 
-fn parse_pool_post(map: &serde_json::Map<String, serde_json::Value>) -> Option<TeamBody> {
-    if map.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "name" | "slots" | "description" | "include_deferred" | "team_name"
-        )
-    }) {
-        return None;
-    }
-    let serde_json::Value::String(name) = map.get("name")? else {
-        return None;
+fn parse_pool_post(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Result<TeamBody, airflow_dags::ApiError> {
+    let mut errors = Vec::new();
+    let name = match map.get("name") {
+        None => {
+            errors.push(missing_field("name", map));
+            None
+        }
+        Some(serde_json::Value::String(text)) => {
+            if text.chars().count() > 256 {
+                errors.push(string_too_long_error("name", text, 256));
+                None
+            } else if !text.chars().any(|c| !c.is_whitespace()) {
+                errors.push(pattern_mismatch_error("name", text, "\\S"));
+                None
+            } else {
+                Some(text.clone())
+            }
+        }
+        Some(other) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                "name",
+                "Input should be a valid string",
+                other,
+            ));
+            None
+        }
     };
-    if name.trim().is_empty() || name.chars().count() > 256 {
-        return None;
-    }
-    let slots = map.get("slots")?.as_i64()?;
-    if slots < -1 {
-        return None;
-    }
-    let description = match map.get("description") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(text)) => Some(text.clone()),
-        Some(_) => return None,
+    let slots = match map.get("slots") {
+        None => {
+            errors.push(missing_field("slots", map));
+            None
+        }
+        Some(serde_json::Value::Null) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "int_type",
+                "slots",
+                "Input should be a valid integer",
+                &serde_json::Value::Null,
+            ));
+            None
+        }
+        Some(value) => match json_int(value) {
+            Some(number) if number >= -1 => Some(number),
+            Some(number) => {
+                errors.push(serde_json::json!({
+                    "type": "greater_than_equal",
+                    "loc": ["body", "slots"],
+                    "msg": "Input should be greater than or equal to -1",
+                    "input": number,
+                    "ctx": { "ge": -1 },
+                }));
+                None
+            }
+            None => {
+                errors.push(int_value_error("slots", value));
+                None
+            }
+        },
     };
+    let description = string_field(map, "description", &mut errors);
     let include_deferred = match map.get("include_deferred") {
-        None => false,
-        Some(serde_json::Value::Bool(value)) => *value,
-        Some(_) => return None,
+        None => Some(false),
+        Some(serde_json::Value::Null) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "bool_type",
+                "include_deferred",
+                "Input should be a valid boolean",
+                &serde_json::Value::Null,
+            ));
+            None
+        }
+        Some(value) => match parse_bool_value(value) {
+            Some(flag) => Some(flag),
+            None => {
+                errors.push(bool_value_error("include_deferred", value));
+                None
+            }
+        },
     };
-    let team_name = parse_team_post(map)?;
-    Some(TeamBody::PoolPost {
-        name: name.clone(),
-        slots,
-        description,
-        include_deferred,
-        team_name,
+    let team_name = string_field(map, "team_name", &mut errors);
+    if let Some(Some(name)) = &team_name
+        && name.chars().count() > 50
+    {
+        errors.push(string_too_long_error("team_name", name, 50));
+    }
+    errors.extend(airflow_dags::api_error::extra_errors(
+        map,
+        &[
+            "name",
+            "slots",
+            "description",
+            "include_deferred",
+            "team_name",
+        ],
+    ));
+    if !errors.is_empty() {
+        return Err(airflow_dags::api_error::unprocessable(errors));
+    }
+    Ok(TeamBody::PoolPost {
+        name: name.unwrap_or_default(),
+        slots: slots.unwrap_or_default(),
+        description: description.flatten(),
+        include_deferred: include_deferred.unwrap_or(false),
+        team_name: team_name.flatten(),
     })
 }
 
 fn parse_pool_patch(
     map: &serde_json::Map<String, serde_json::Value>,
-    name: &str,
-    update_mask: bool,
-) -> Option<TeamBody> {
-    if update_mask || name == "default_pool" {
-        return None;
+    update_mask: Option<Vec<String>>,
+) -> Result<TeamBody, airflow_dags::ApiError> {
+    let mut errors = Vec::new();
+    let pool = string_field(map, "pool", &mut errors);
+    let slots = int_field(map, "slots", &mut errors);
+    if let Some(Some(slots)) = slots
+        && slots < -1
+    {
+        errors.push(serde_json::json!({
+            "type": "greater_than_equal",
+            "loc": ["body", "slots"],
+            "msg": "Input should be greater than or equal to -1",
+            "input": slots,
+            "ctx": { "ge": -1 },
+        }));
     }
-    if map.keys().any(|field| {
-        !matches!(
-            field.as_str(),
-            "pool" | "slots" | "description" | "include_deferred" | "team_name"
-        )
-    }) {
-        return None;
+    let description = string_field(map, "description", &mut errors);
+    let include_deferred = bool_field(map, "include_deferred", &mut errors);
+    let team_name = string_field(map, "team_name", &mut errors);
+    if let Some(Some(name)) = &team_name
+        && name.chars().count() > 50
+    {
+        errors.push(string_too_long_error("team_name", name, 50));
     }
-    let serde_json::Value::String(pool) = map.get("pool")? else {
-        return None;
-    };
-    let slots = map.get("slots")?.as_i64()?;
-    if slots < -1 {
-        return None;
+    errors.extend(airflow_dags::api_error::extra_errors(
+        map,
+        &[
+            "pool",
+            "slots",
+            "description",
+            "include_deferred",
+            "team_name",
+        ],
+    ));
+    if !errors.is_empty() {
+        return Err(airflow_dags::api_error::unprocessable(errors));
     }
-    let include_deferred = map.get("include_deferred")?.as_bool()?;
-    let description = match map.get("description") {
-        None => None,
-        Some(serde_json::Value::Null) => Some(None),
-        Some(serde_json::Value::String(text)) => Some(Some(text.clone())),
-        Some(_) => return None,
-    };
-    let team_name = parse_team_patch(map)?;
-    Some(TeamBody::PoolPatch {
-        pool: pool.clone(),
+    Ok(TeamBody::PoolPatch(PoolPatchInput {
+        pool,
         slots,
         description,
         include_deferred,
         team_name,
-    })
+        update_mask,
+    }))
 }
 
-fn parse_variable(
+fn parse_variable_input(
     map: &serde_json::Map<String, serde_json::Value>,
     patch: bool,
-    update_mask: bool,
-) -> Option<TeamBody> {
-    if patch && update_mask {
-        return None;
-    }
-    if map.keys().any(|field| {
-        !matches!(
-            field.as_str(),
-            "key" | "value" | "description" | "team_name"
-        )
-    }) {
-        return None;
-    }
-    let serde_json::Value::String(key) = map.get("key")? else {
-        return None;
+    update_mask: Option<Vec<String>>,
+) -> Result<TeamBody, airflow_dags::ApiError> {
+    let mut errors = Vec::new();
+    let key = match map.get("key") {
+        None => {
+            errors.push(missing_field("key", map));
+            None
+        }
+        Some(serde_json::Value::String(text)) => {
+            if text.chars().count() > 250 {
+                errors.push(string_too_long_error("key", text, 250));
+                None
+            } else if !text.chars().any(|c| !c.is_whitespace()) {
+                errors.push(pattern_mismatch_error("key", text, "\\S"));
+                None
+            } else {
+                Some(text.clone())
+            }
+        }
+        Some(other) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                "key",
+                "Input should be a valid string",
+                other,
+            ));
+            None
+        }
     };
-    let serde_json::Value::String(value) = map.get("value")? else {
-        return None;
+    let value = match map.get("value") {
+        None => {
+            errors.push(missing_field("value", map));
+            None
+        }
+        Some(serde_json::Value::String(text)) => Some(text.clone()),
+        Some(other) => Some(airflow_conn::python_json_pretty(other)),
     };
-    if key.chars().count() > 250 || !key.chars().any(|c| !c.is_whitespace()) {
-        return None;
+    let description = string_field(map, "description", &mut errors);
+    let team_name = string_field(map, "team_name", &mut errors);
+    if let Some(Some(name)) = &team_name
+        && name.chars().count() > 50
+    {
+        errors.push(string_too_long_error("team_name", name, 50));
     }
-    let description = match map.get("description") {
-        None => None,
-        Some(serde_json::Value::Null) => Some(None),
-        Some(serde_json::Value::String(text)) => Some(Some(text.clone())),
-        Some(_) => return None,
-    };
+    errors.extend(airflow_dags::api_error::extra_errors(
+        map,
+        &["key", "value", "description", "team_name"],
+    ));
+    if !errors.is_empty() {
+        return Err(airflow_dags::api_error::unprocessable(errors));
+    }
+    let (key, value) = (key.unwrap_or_default(), value.unwrap_or_default());
     if patch {
-        // `team_name` is validated with the other team rules after the action log; a non-string
-        // value is a 400 from that check, not a handler decline.
-        let team_name = match map.get("team_name") {
-            Some(serde_json::Value::String(text)) => TeamPatch::Set(text.clone()),
-            Some(serde_json::Value::Null) => TeamPatch::Clear,
-            _ => TeamPatch::Absent,
-        };
-        Some(TeamBody::VariablePatch {
-            key: key.clone(),
-            value: value.clone(),
+        Ok(TeamBody::VariablePatch(VariableInput {
+            key,
+            value,
             description,
             team_name,
-        })
+            update_mask,
+        }))
     } else {
-        let team_name = match map.get("team_name") {
-            Some(serde_json::Value::String(text)) => Some(text.clone()),
-            _ => None,
-        };
-        Some(TeamBody::VariablePost {
-            key: key.clone(),
-            value: value.clone(),
+        Ok(TeamBody::VariablePost {
+            key,
+            value,
             description: description.flatten(),
-            team_name,
+            team_name: team_name.flatten(),
         })
     }
 }
 
-fn parse_extra_post(value: Option<&serde_json::Value>) -> Option<Option<String>> {
-    match value {
-        None | Some(serde_json::Value::Null) => Some(None),
-        Some(serde_json::Value::String(text)) if text.is_empty() => Some(Some("{}".to_string())),
-        Some(serde_json::Value::String(text)) => {
-            match serde_json::from_str::<serde_json::Value>(text) {
-                Ok(serde_json::Value::Object(_)) => Some(Some(text.clone())),
-                _ => None,
-            }
-        }
-        Some(_) => None,
-    }
-}
-
-fn parse_extra_patch(value: Option<&serde_json::Value>) -> Option<Option<Option<String>>> {
-    match value {
-        None => Some(None),
-        Some(serde_json::Value::Null) => Some(Some(None)),
-        Some(serde_json::Value::String(text)) if text.is_empty() => {
-            Some(Some(Some("{}".to_string())))
-        }
-        Some(serde_json::Value::String(text)) => {
-            match serde_json::from_str::<serde_json::Value>(text) {
-                Ok(serde_json::Value::Object(_)) => Some(Some(Some(text.clone()))),
-                _ => None,
-            }
-        }
-        Some(_) => None,
-    }
-}
-
-fn parse_connection_post(map: &serde_json::Map<String, serde_json::Value>) -> Option<TeamBody> {
-    if map.keys().any(|field| {
-        !matches!(
-            field.as_str(),
-            "connection_id"
-                | "conn_type"
-                | "description"
-                | "host"
-                | "login"
-                | "password"
-                | "schema"
-                | "port"
-                | "extra"
-                | "team_name"
-        )
-    }) {
-        return None;
-    }
-    let serde_json::Value::String(connection_id) = map.get("connection_id")? else {
-        return None;
-    };
-    if connection_id.is_empty()
-        || connection_id.chars().count() > 200
-        || !connection_id
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
-    {
-        return None;
-    }
-    let serde_json::Value::String(conn_type) = map.get("conn_type")? else {
-        return None;
-    };
-    let optional = |field: &str| match map.get(field) {
-        None | Some(serde_json::Value::Null) => Some(None),
-        Some(serde_json::Value::String(text)) => Some(Some(text.clone())),
-        Some(_) => None,
-    };
-    let description = optional("description")?;
-    let host = optional("host")?;
-    let login = optional("login")?;
-    let password = optional("password")?;
-    let schema = optional("schema")?;
-    let port = match map.get("port") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(value) => Some(i32::try_from(value.as_i64()?).ok()?),
-    };
-    let extra = parse_extra_post(map.get("extra"))?;
-    let team_name = parse_team_post(map)?;
-    Some(TeamBody::ConnectionPost {
-        connection_id: connection_id.clone(),
-        conn_type: conn_type.clone(),
-        description,
-        host,
-        login,
-        password,
-        schema,
-        port,
-        extra,
-        team_name,
-    })
-}
-
-fn parse_connection_patch(
+fn parse_connection_input(
     map: &serde_json::Map<String, serde_json::Value>,
-    update_mask: bool,
-) -> Option<TeamBody> {
-    if update_mask {
-        return None;
-    }
-    if map.keys().any(|field| {
-        !matches!(
-            field.as_str(),
-            "connection_id"
-                | "conn_type"
-                | "description"
-                | "host"
-                | "login"
-                | "password"
-                | "schema"
-                | "port"
-                | "extra"
-                | "team_name"
-        )
-    }) {
-        return None;
-    }
-    let serde_json::Value::String(connection_id) = map.get("connection_id")? else {
-        return None;
-    };
-    if connection_id.is_empty()
-        || connection_id.chars().count() > 200
-        || !connection_id
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
-    {
-        return None;
-    }
-    let serde_json::Value::String(conn_type) = map.get("conn_type")? else {
-        return None;
-    };
-    let optional = |field: &str| match map.get(field) {
-        None => Some(None),
-        Some(serde_json::Value::Null) => Some(Some(None)),
-        Some(serde_json::Value::String(text)) => Some(Some(Some(text.clone()))),
-        Some(_) => None,
-    };
-    let description = optional("description")?;
-    let host = optional("host")?;
-    let login = optional("login")?;
-    let schema = optional("schema")?;
-    let password = match map.get("password") {
-        None | Some(serde_json::Value::Null) => None,
+    update_mask: Option<Vec<String>>,
+) -> Result<ConnectionInput, airflow_dags::ApiError> {
+    let mut errors = Vec::new();
+    let connection_id = connection_id_error(map, &mut errors);
+    let conn_type = match map.get("conn_type") {
+        None => {
+            errors.push(missing_field("conn_type", map));
+            None
+        }
         Some(serde_json::Value::String(text)) => Some(text.clone()),
-        Some(_) => return None,
+        Some(other) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                "conn_type",
+                "Input should be a valid string",
+                other,
+            ));
+            None
+        }
     };
-    let port = match map.get("port") {
+    let description = string_field(map, "description", &mut errors);
+    let host = string_field(map, "host", &mut errors);
+    let login = string_field(map, "login", &mut errors);
+    let schema = string_field(map, "schema", &mut errors);
+    let port = match int_field(map, "port", &mut errors) {
         None => None,
-        Some(serde_json::Value::Null) => Some(None),
-        Some(value) => Some(Some(i32::try_from(value.as_i64()?).ok()?)),
+        Some(None) => Some(None),
+        Some(Some(number)) => match i32::try_from(number) {
+            Ok(port) => Some(Some(port)),
+            Err(_) => {
+                errors.push(airflow_dags::api_error::field_error(
+                    "int_type",
+                    "port",
+                    "Input should be a valid integer",
+                    &serde_json::json!(number),
+                ));
+                None
+            }
+        },
     };
-    let extra = parse_extra_patch(map.get("extra"))?;
-    let team_name = parse_team_patch(map)?;
-    Some(TeamBody::ConnectionPatch {
-        connection_id: connection_id.clone(),
-        conn_type: conn_type.clone(),
+    let password = string_field(map, "password", &mut errors);
+    let extra = extra_field(map, &mut errors);
+    let team_name = string_field(map, "team_name", &mut errors);
+    if let Some(Some(name)) = &team_name
+        && name.chars().count() > 50
+    {
+        errors.push(string_too_long_error("team_name", name, 50));
+    }
+    errors.extend(airflow_dags::api_error::extra_errors(
+        map,
+        &[
+            "connection_id",
+            "conn_type",
+            "description",
+            "host",
+            "login",
+            "password",
+            "schema",
+            "port",
+            "extra",
+            "team_name",
+        ],
+    ));
+    if !errors.is_empty() {
+        return Err(airflow_dags::api_error::unprocessable(errors));
+    }
+    Ok(ConnectionInput {
+        connection_id: connection_id.unwrap_or_default(),
+        conn_type: conn_type.unwrap_or_default(),
         description,
         host,
         login,
-        password,
+        password: password.flatten(),
         schema,
         port,
         extra,
         team_name,
+        update_mask,
     })
 }
 
@@ -1194,7 +1499,6 @@ async fn handle_team_write(
     req: Request,
 ) -> Result<Response, Box<Request>> {
     use super::simple_auth::TeamResource;
-    use serde_json::Value;
 
     if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
         return Ok(response);
@@ -1205,7 +1509,10 @@ async fn handle_team_write(
     let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
     let (parts, body) = req.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, 1 << 20).await else {
-        return Err(Box::new(Rebuilt::new(&parts, Bytes::new()).request()));
+        return Ok(json(
+            StatusCode::BAD_REQUEST,
+            r#"{"detail":"body too large"}"#.to_string(),
+        ));
     };
     let decline = || -> Result<Response, Box<Request>> {
         Err(Box::new(Rebuilt::new(&parts, bytes.clone()).request()))
@@ -1252,6 +1559,7 @@ async fn handle_team_write(
     } else {
         &[]
     };
+    let update_mask = parse_update_mask(&query);
 
     if method == Method::DELETE {
         match resource {
@@ -1318,38 +1626,27 @@ async fn handle_team_write(
     }
 
     let parsed = if resource == TeamResource::Variable {
-        match serde_json::from_slice::<Value>(&bytes) {
-            Err(_) if !bytes.is_empty() => {
-                crate::action_log::record_parts(
-                    event,
-                    method.as_str(),
-                    &query,
-                    &params,
-                    log_body,
-                    user_id.as_deref(),
-                )
-                .await;
-                return match check_team_write(
-                    caller.as_ref(),
-                    resource_method,
-                    resource,
-                    path_id,
-                    &bytes,
-                )
-                .await
-                {
-                    Err(response) => Ok(response),
-                    Ok(()) => decline(),
-                };
-            }
-            Ok(Value::Object(map)) => {
-                let update_mask = query.contains("update_mask");
-                match parse_variable(&map, method == Method::PATCH, update_mask) {
-                    Some(body) => body,
-                    None => return decline(),
-                }
-            }
-            _ => return decline(),
+        crate::action_log::record_parts(
+            event,
+            method.as_str(),
+            &query,
+            &params,
+            log_body,
+            user_id.as_deref(),
+        )
+        .await;
+        if let Err(response) =
+            check_team_write(caller.as_ref(), resource_method, resource, path_id, &bytes).await
+        {
+            return Ok(response);
+        }
+        let map = match airflow_dags::api_error::parse_body(&bytes) {
+            Ok(map) => map,
+            Err(err) => return Ok(api_response(err)),
+        };
+        match parse_variable_input(&map, method == Method::PATCH, update_mask) {
+            Ok(body) => body,
+            Err(err) => return Ok(api_response(err)),
         }
     } else {
         if let Err(response) =
@@ -1357,68 +1654,41 @@ async fn handle_team_write(
         {
             return Ok(response);
         }
-        let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&bytes) else {
-            return decline();
+        crate::action_log::record_parts(
+            event,
+            method.as_str(),
+            &query,
+            &params,
+            log_body,
+            user_id.as_deref(),
+        )
+        .await;
+        let map = match airflow_dags::api_error::parse_body(&bytes) {
+            Ok(map) => map,
+            Err(err) => return Ok(api_response(err)),
         };
-        let update_mask = query.contains("update_mask");
         let parsed = match (resource, method.as_str()) {
             (TeamResource::Pool, "POST") => parse_pool_post(&map),
-            (TeamResource::Pool, "PATCH") => parse_pool_patch(&map, &path_name, update_mask),
-            (TeamResource::Connection, "POST") => parse_connection_post(&map),
-            (TeamResource::Connection, "PATCH") => parse_connection_patch(&map, update_mask),
-            _ => None,
+            (TeamResource::Pool, "PATCH") => parse_pool_patch(&map, update_mask),
+            (TeamResource::Connection, "POST") | (TeamResource::Connection, "PATCH") => {
+                let mask = (method == Method::PATCH)
+                    .then(|| update_mask.clone())
+                    .flatten();
+                parse_connection_input(&map, mask).map(|body| {
+                    if method == Method::POST {
+                        TeamBody::ConnectionPost(body)
+                    } else {
+                        TeamBody::ConnectionPatch(body)
+                    }
+                })
+            }
+            _ => return decline(),
         };
         match parsed {
-            Some(body) => body,
-            None => return decline(),
+            Ok(body) => body,
+            Err(err) => return Ok(api_response(err)),
         }
     };
-
-    if resource == TeamResource::Pool
-        && method == Method::POST
-        && let TeamBody::PoolPost { name, .. } = &parsed
-    {
-        match airflow_conn::pool_exists(name).await {
-            Ok(true) | Err(_) => return decline(),
-            Ok(false) => {}
-        }
-    }
-    if resource == TeamResource::Connection
-        && method == Method::POST
-        && let TeamBody::ConnectionPost { connection_id, .. } = &parsed
-    {
-        match airflow_conn::connection_exists(connection_id).await {
-            Ok(true) | Err(_) => return decline(),
-            Ok(false) => {}
-        }
-    }
-
-    if resource == TeamResource::Variable {
-        crate::action_log::record_parts(
-            event,
-            method.as_str(),
-            &query,
-            &params,
-            log_body,
-            user_id.as_deref(),
-        )
-        .await;
-        if let Err(response) =
-            check_team_write(caller.as_ref(), resource_method, resource, path_id, &bytes).await
-        {
-            return Ok(response);
-        }
-    } else {
-        crate::action_log::record_parts(
-            event,
-            method.as_str(),
-            &query,
-            &params,
-            log_body,
-            user_id.as_deref(),
-        )
-        .await;
-    }
 
     Ok(match parsed {
         TeamBody::PoolPost {
@@ -1427,29 +1697,29 @@ async fn handle_team_write(
             description,
             include_deferred,
             team_name,
-        } => match airflow_conn::insert_pool(
-            &name,
-            slots,
-            description.as_deref(),
-            include_deferred,
-            team_name.as_deref(),
-        )
-        .await
-        {
-            Ok(pool) => json(
-                StatusCode::CREATED,
-                serde_json::to_string(&pool).expect("PoolResponse always serialises"),
-            ),
+        } => match airflow_conn::pool_exists(&name).await {
+            Ok(true) => unique_violation_response(),
+            Ok(false) => match airflow_conn::insert_pool(
+                &name,
+                slots,
+                description.as_deref(),
+                include_deferred,
+                team_name.as_deref(),
+            )
+            .await
+            {
+                Ok(pool) => json(
+                    StatusCode::CREATED,
+                    serde_json::to_string(&pool).expect("PoolResponse always serialises"),
+                ),
+                Err(err) => server_error(err),
+            },
             Err(err) => server_error(err),
         },
-        TeamBody::PoolPatch {
-            pool,
-            slots,
-            description,
-            include_deferred,
-            team_name,
-        } => {
-            if pool != path_name {
+        TeamBody::PoolPatch(input) => {
+            if let Some(Some(pool)) = &input.pool
+                && pool != &path_name
+            {
                 return Ok(json(
                     StatusCode::BAD_REQUEST,
                     detail("Invalid body, pool name from request body doesn't match uri parameter"),
@@ -1457,21 +1727,171 @@ async fn handle_team_write(
             }
             match airflow_conn::pool_exists(&path_name).await {
                 Ok(false) => json(StatusCode::NOT_FOUND, not_found_pool(&path_name)),
-                Ok(true) => match airflow_conn::update_pool(
-                    &path_name,
-                    Some(slots),
-                    description.as_ref().map(|value| value.as_deref()),
-                    Some(include_deferred),
-                    team_name.update(),
-                )
-                .await
-                {
-                    Ok(pool) => json(
-                        StatusCode::OK,
-                        serde_json::to_string(&pool).expect("PoolResponse always serialises"),
-                    ),
-                    Err(err) => server_error(err),
-                },
+                Ok(true) => {
+                    let mask_truthy = input
+                        .update_mask
+                        .as_ref()
+                        .is_some_and(|mask| !mask.is_empty());
+                    let default_pool = path_name == "default_pool";
+                    if default_pool {
+                        let allowed = input.update_mask.as_ref().is_some_and(|mask| {
+                            !mask.is_empty()
+                                && mask.iter().all(|field| {
+                                    matches!(field.trim(), "slots" | "include_deferred")
+                                })
+                        });
+                        if !allowed {
+                            return Ok(json(
+                                StatusCode::BAD_REQUEST,
+                                detail(
+                                    "Only slots and included_deferred can be modified on Default Pool",
+                                ),
+                            ));
+                        }
+                    } else {
+                        let mut body_dict = serde_json::Map::new();
+                        if let Some(pool) = &input.pool {
+                            body_dict.insert(
+                                "pool".to_string(),
+                                pool.clone()
+                                    .map_or(serde_json::Value::Null, serde_json::Value::String),
+                            );
+                        }
+                        if let Some(slots) = &input.slots {
+                            body_dict.insert(
+                                "slots".to_string(),
+                                slots.map_or(serde_json::Value::Null, |value| {
+                                    serde_json::json!(value)
+                                }),
+                            );
+                        }
+                        if let Some(description) = &input.description {
+                            body_dict.insert(
+                                "description".to_string(),
+                                description
+                                    .clone()
+                                    .map_or(serde_json::Value::Null, serde_json::Value::String),
+                            );
+                        }
+                        if let Some(include_deferred) = &input.include_deferred {
+                            body_dict.insert(
+                                "include_deferred".to_string(),
+                                include_deferred
+                                    .map_or(serde_json::Value::Null, serde_json::Value::Bool),
+                            );
+                        }
+                        if let Some(team_name) = &input.team_name {
+                            body_dict.insert(
+                                "team_name".to_string(),
+                                team_name
+                                    .clone()
+                                    .map_or(serde_json::Value::Null, serde_json::Value::String),
+                            );
+                        }
+                        let input_value = serde_json::Value::Object(body_dict);
+                        let mut errors = Vec::new();
+                        let pydantic_url =
+                            |kind: &str| format!("https://errors.pydantic.dev/2.14/v/{kind}");
+                        match &input.pool {
+                            None => errors.push(serde_json::json!({
+                                "type": "missing",
+                                "loc": ["pool"],
+                                "msg": "Field required",
+                                "input": input_value,
+                                "url": pydantic_url("missing"),
+                            })),
+                            Some(None) => errors.push(serde_json::json!({
+                                "type": "string_type",
+                                "loc": ["pool"],
+                                "msg": "Input should be a valid string",
+                                "input": null,
+                                "url": pydantic_url("string_type"),
+                            })),
+                            Some(Some(_)) => {}
+                        }
+                        match &input.slots {
+                            None => errors.push(serde_json::json!({
+                                "type": "missing",
+                                "loc": ["slots"],
+                                "msg": "Field required",
+                                "input": input_value,
+                                "url": pydantic_url("missing"),
+                            })),
+                            Some(None) => errors.push(serde_json::json!({
+                                "type": "int_type",
+                                "loc": ["slots"],
+                                "msg": "Input should be a valid integer",
+                                "input": null,
+                                "url": pydantic_url("int_type"),
+                            })),
+                            Some(Some(_)) => {}
+                        }
+                        match &input.include_deferred {
+                            None => errors.push(serde_json::json!({
+                                "type": "missing",
+                                "loc": ["include_deferred"],
+                                "msg": "Field required",
+                                "input": input_value,
+                                "url": pydantic_url("missing"),
+                            })),
+                            Some(None) => errors.push(serde_json::json!({
+                                "type": "bool_type",
+                                "loc": ["include_deferred"],
+                                "msg": "Input should be a valid boolean",
+                                "input": null,
+                                "url": pydantic_url("bool_type"),
+                            })),
+                            Some(Some(_)) => {}
+                        }
+                        if !errors.is_empty() {
+                            return Ok(api_response(airflow_dags::api_error::unprocessable(
+                                errors,
+                            )));
+                        }
+                    }
+                    let mut fields = input.present();
+                    if mask_truthy {
+                        let mask = input.update_mask.as_ref().expect("mask");
+                        let allowed: std::collections::HashSet<&str> =
+                            mask.iter().map(String::as_str).collect();
+                        fields.retain(|field| allowed.contains(field));
+                    }
+                    let slots = if fields.contains("slots") {
+                        input.slots.flatten()
+                    } else {
+                        None
+                    };
+                    let description = if fields.contains("description") {
+                        input.description.as_ref().map(|value| value.as_deref())
+                    } else {
+                        None
+                    };
+                    let include_deferred = if fields.contains("include_deferred") {
+                        input.include_deferred.flatten()
+                    } else {
+                        None
+                    };
+                    let team_name = if fields.contains("team_name") {
+                        input.team_name.as_ref().map(|value| value.as_deref())
+                    } else {
+                        None
+                    };
+                    match airflow_conn::update_pool(
+                        &path_name,
+                        slots,
+                        description,
+                        include_deferred,
+                        team_name,
+                    )
+                    .await
+                    {
+                        Ok(pool) => json(
+                            StatusCode::OK,
+                            serde_json::to_string(&pool).expect("PoolResponse always serialises"),
+                        ),
+                        Err(err) => server_error(err),
+                    }
+                }
                 Err(err) => server_error(err),
             }
         }
@@ -1501,13 +1921,8 @@ async fn handle_team_write(
             },
             Err(err) => server_error(err),
         },
-        TeamBody::VariablePatch {
-            key,
-            value,
-            description,
-            team_name,
-        } => {
-            if key != path_name {
+        TeamBody::VariablePatch(input) => {
+            if input.key != path_name {
                 return Ok(json(
                     StatusCode::BAD_REQUEST,
                     detail("Invalid body, key from request body doesn't match uri parameter"),
@@ -1515,69 +1930,102 @@ async fn handle_team_write(
             }
             match airflow_conn::variable(&path_name).await {
                 Ok(None) => json(StatusCode::NOT_FOUND, not_found_variable(&path_name)),
-                Ok(Some(_)) => match airflow_conn::update_variable_masked(
-                    &path_name,
-                    Some(&value),
-                    description.as_ref().map(|value| value.as_deref()),
-                    team_name.update(),
-                )
-                .await
-                {
-                    Ok(Some(variable)) => json(
-                        StatusCode::OK,
-                        serde_json::to_string(&variable)
-                            .expect("VariableResponse always serialises"),
-                    ),
-                    Ok(None) => json(StatusCode::NOT_FOUND, not_found_variable(&path_name)),
-                    Err(err) => server_error(err),
-                },
+                Ok(Some(_)) => {
+                    let mut fields: std::collections::HashSet<&str> =
+                        ["key", "value"].into_iter().collect();
+                    if input.description.is_some() {
+                        fields.insert("description");
+                    }
+                    if input.team_name.is_some() {
+                        fields.insert("team_name");
+                    }
+                    let mask_truthy = input
+                        .update_mask
+                        .as_ref()
+                        .is_some_and(|mask| !mask.is_empty());
+                    if mask_truthy {
+                        let mask = input.update_mask.as_ref().expect("mask");
+                        if mask.iter().any(|field| field == "key") {
+                            return Ok(json(
+                                StatusCode::BAD_REQUEST,
+                                detail(
+                                    "Update not allowed: the following fields are immutable and cannot be modified: {'key'}",
+                                ),
+                            ));
+                        }
+                        let allowed: std::collections::HashSet<&str> =
+                            mask.iter().map(String::as_str).collect();
+                        fields.retain(|field| allowed.contains(field));
+                    }
+                    fields.remove("key");
+                    let value = fields.contains("value").then_some(input.value.as_str());
+                    let description = if fields.contains("description") {
+                        input.description.as_ref().map(|value| value.as_deref())
+                    } else {
+                        None
+                    };
+                    let team_name = if fields.contains("team_name") {
+                        input.team_name.as_ref().map(|value| value.as_deref())
+                    } else {
+                        None
+                    };
+                    match airflow_conn::update_variable_masked(
+                        &path_name,
+                        value,
+                        description,
+                        team_name,
+                    )
+                    .await
+                    {
+                        Ok(Some(variable)) => json(
+                            StatusCode::OK,
+                            serde_json::to_string(&variable)
+                                .expect("VariableResponse always serialises"),
+                        ),
+                        Ok(None) => json(StatusCode::NOT_FOUND, not_found_variable(&path_name)),
+                        Err(err) => server_error(err),
+                    }
+                }
                 Err(err) => server_error(err),
             }
         }
-        TeamBody::ConnectionPost {
-            connection_id,
-            conn_type,
-            description,
-            host,
-            login,
-            password,
-            schema,
-            port,
-            extra,
-            team_name,
-        } => match airflow_conn::insert_connection(
-            &connection_id,
-            &conn_type,
-            description.as_deref(),
-            host.as_deref(),
-            login.as_deref(),
-            password.as_deref(),
-            schema.as_deref(),
-            port,
-            extra.as_deref(),
-            team_name.as_deref(),
-        )
-        .await
-        {
-            Ok(connection) => json(
-                StatusCode::CREATED,
-                serde_json::to_string(&connection).expect("ConnectionResponse always serialises"),
-            ),
-            Err(err) => server_error(err),
-        },
-        TeamBody::ConnectionPatch {
-            connection_id,
-            conn_type,
-            description,
-            host,
-            login,
-            password,
-            schema,
-            port,
-            extra,
-            team_name,
-        } => {
-            if connection_id != path_name {
+        TeamBody::ConnectionPost(input) => {
+            match airflow_conn::connection_exists(&input.connection_id).await {
+                Ok(true) => unique_violation_response(),
+                Ok(false) => {
+                    let description = input.description.flatten();
+                    let host = input.host.flatten();
+                    let login = input.login.flatten();
+                    let schema = input.schema.flatten();
+                    let extra = input.extra.flatten();
+                    let team_name = input.team_name.flatten();
+                    match airflow_conn::insert_connection(
+                        &input.connection_id,
+                        &input.conn_type,
+                        description.as_deref(),
+                        host.as_deref(),
+                        login.as_deref(),
+                        input.password.as_deref(),
+                        schema.as_deref(),
+                        input.port.flatten(),
+                        extra.as_deref(),
+                        team_name.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok(connection) => json(
+                            StatusCode::CREATED,
+                            serde_json::to_string(&connection)
+                                .expect("ConnectionResponse always serialises"),
+                        ),
+                        Err(err) => server_error(err),
+                    }
+                }
+                Err(err) => server_error(err),
+            }
+        }
+        TeamBody::ConnectionPatch(input) => {
+            if input.connection_id != path_name {
                 return Ok(json(
                     StatusCode::BAD_REQUEST,
                     detail(
@@ -1587,27 +2035,83 @@ async fn handle_team_write(
             }
             match airflow_conn::connection_exists(&path_name).await {
                 Ok(false) => json(StatusCode::NOT_FOUND, not_found_connection(&path_name)),
-                Ok(true) => match airflow_conn::update_connection(
-                    &path_name,
-                    &conn_type,
-                    description.as_ref().map(|value| value.as_deref()),
-                    host.as_ref().map(|value| value.as_deref()),
-                    login.as_ref().map(|value| value.as_deref()),
-                    password.as_deref(),
-                    schema.as_ref().map(|value| value.as_deref()),
-                    port,
-                    extra.as_ref().map(|value| value.as_deref()),
-                    team_name.update(),
-                )
-                .await
-                {
-                    Ok(connection) => json(
-                        StatusCode::OK,
-                        serde_json::to_string(&connection)
-                            .expect("ConnectionResponse always serialises"),
-                    ),
-                    Err(err) => server_error(err),
-                },
+                Ok(true) => {
+                    let present = input.present();
+                    let mask_truthy = input
+                        .update_mask
+                        .as_ref()
+                        .is_some_and(|mask| !mask.is_empty());
+                    let mask = input.update_mask.as_ref();
+                    let mut fields = present.clone();
+                    fields.remove("connection_id");
+                    fields.remove("password");
+                    fields.remove("extra");
+                    if mask_truthy {
+                        let allowed: std::collections::HashSet<&str> =
+                            mask.expect("mask").iter().map(String::as_str).collect();
+                        fields.retain(|field| allowed.contains(field));
+                    }
+                    let masked = |field: &str| -> bool {
+                        if mask_truthy {
+                            mask.expect("mask").iter().any(|item| item == field)
+                        } else {
+                            present.contains(field)
+                        }
+                    };
+                    let conn_type = fields
+                        .contains("conn_type")
+                        .then_some(input.conn_type.as_str());
+                    let field_string =
+                        |field: &str, value: &Option<Option<String>>| -> Option<Option<String>> {
+                            if fields.contains(field) {
+                                value.clone()
+                            } else {
+                                None
+                            }
+                        };
+                    let description = field_string("description", &input.description);
+                    let host = field_string("host", &input.host);
+                    let login = field_string("login", &input.login);
+                    let schema = field_string("schema", &input.schema);
+                    let port = if fields.contains("port") {
+                        input.port
+                    } else {
+                        None
+                    };
+                    let team_name = field_string("team_name", &input.team_name);
+                    let password = masked("password")
+                        .then_some(input.password.as_deref())
+                        .flatten();
+                    let extra = if masked("extra") {
+                        match &input.extra {
+                            Some(Some(text)) => Some(Some(text.as_str())),
+                            _ => Some(None),
+                        }
+                    } else {
+                        None
+                    };
+                    match airflow_conn::update_connection_masked(
+                        &path_name,
+                        conn_type,
+                        description.as_ref().map(|value| value.as_deref()),
+                        host.as_ref().map(|value| value.as_deref()),
+                        login.as_ref().map(|value| value.as_deref()),
+                        password,
+                        schema.as_ref().map(|value| value.as_deref()),
+                        port,
+                        extra,
+                        team_name.as_ref().map(|value| value.as_deref()),
+                    )
+                    .await
+                    {
+                        Ok(connection) => json(
+                            StatusCode::OK,
+                            serde_json::to_string(&connection)
+                                .expect("ConnectionResponse always serialises"),
+                        ),
+                        Err(err) => server_error(err),
+                    }
+                }
                 Err(err) => server_error(err),
             }
         }
@@ -1653,56 +2157,49 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn team_names_are_tri_state_on_patch_and_nullable_on_post() {
-        let absent = serde_json::Map::new();
-        assert_eq!(parse_team_patch(&absent), Some(TeamPatch::Absent));
-        assert_eq!(parse_team_post(&absent), Some(None));
-        let clear = json!({"team_name": null})
-            .as_object()
-            .cloned()
-            .expect("object");
-        assert_eq!(parse_team_patch(&clear), Some(TeamPatch::Clear));
-        assert_eq!(parse_team_post(&clear), Some(None));
-        let value = json!({"team_name": "team_a"})
-            .as_object()
-            .cloned()
-            .expect("object");
-        assert_eq!(
-            parse_team_patch(&value),
-            Some(TeamPatch::Set("team_a".into()))
-        );
-        assert_eq!(parse_team_post(&value), Some(Some("team_a".into())));
-        let empty = json!({"team_name": ""})
-            .as_object()
-            .cloned()
-            .expect("object");
-        assert_eq!(
-            parse_team_patch(&empty),
-            Some(TeamPatch::Set(String::new()))
-        );
-        assert_eq!(parse_team_post(&empty), Some(Some(String::new())));
-        assert_eq!(
-            parse_team_patch(&json!({"team_name": 1}).as_object().unwrap().clone()),
-            None
-        );
-        assert_eq!(
-            parse_team_post(&json!({"team_name": 1}).as_object().unwrap().clone()),
-            None
-        );
+    fn team_names_accept_null_and_reject_invalid_values() {
+        let pool = |value: serde_json::Value| {
+            let mut map = json!({"name": "p", "slots": 1});
+            if !value.is_null() {
+                map["team_name"] = value;
+            }
+            parse_pool_post(map.as_object().unwrap())
+        };
+        assert!(matches!(
+            pool(json!(null)),
+            Ok(TeamBody::PoolPost {
+                team_name: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            pool(json!("team_a")),
+            Ok(TeamBody::PoolPost { team_name: Some(name), .. }) if name == "team_a"
+        ));
+        assert!(pool(json!(123)).is_err());
+        assert!(pool(json!("x".repeat(51))).is_err());
+        let connection = parse_connection_input(
+            json!({"connection_id": "c", "conn_type": "http", "team_name": null})
+                .as_object()
+                .unwrap(),
+            None,
+        )
+        .expect("valid connection");
+        assert_eq!(connection.team_name, Some(None));
     }
 
     #[test]
-    fn variable_shape_leaves_team_validation_to_the_shared_check() {
-        let body = json!({"key": "k", "value": "v", "team_name": 123});
-        let parsed = parse_variable(body.as_object().unwrap(), false, false).expect("shape");
+    fn variable_non_string_values_serialize_pretty_and_unknown_fields_fail() {
+        let body = json!({"key": "k", "value": {"a": 1}, "team_name": null});
+        let parsed = parse_variable_input(body.as_object().unwrap(), false, None).expect("shape");
         assert!(matches!(
             parsed,
-            TeamBody::VariablePost {
-                team_name: None,
-                ..
-            }
+            TeamBody::VariablePost { value, team_name: None, .. }
+                if value == "{\n  \"a\": 1\n}"
         ));
         let unknown = json!({"key": "k", "value": "v", "extra": 1});
-        assert!(parse_variable(unknown.as_object().unwrap(), false, false).is_none());
+        assert!(parse_variable_input(unknown.as_object().unwrap(), false, None).is_err());
+        let bad_team = json!({"key": "k", "value": "v", "team_name": 123});
+        assert!(parse_variable_input(bad_team.as_object().unwrap(), false, None).is_err());
     }
 }

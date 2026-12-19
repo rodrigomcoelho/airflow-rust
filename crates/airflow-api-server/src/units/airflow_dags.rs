@@ -741,6 +741,93 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         };
     }
 
+    if route == "DELETE /api/v2/dags/{dag_id}" {
+        let Some(dag_id) = params.get("dag_id") else {
+            return json(
+                StatusCode::NOT_FOUND,
+                r#"{"error":"API route not found"}"#.to_string(),
+            );
+        };
+        let query = req.uri().query().unwrap_or_default().to_string();
+        let caller = crate::auth::caller(&req);
+        let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
+        let body = crate::action_log::json_body(req).await;
+        crate::action_log::record_parts(
+            "delete_dag",
+            "DELETE",
+            &query,
+            &params,
+            &body,
+            user_id.as_deref(),
+        )
+        .await;
+        return match airflow_dags::delete_dag(dag_id).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(airflow_dags::DeleteDagError::NotFound) => json(
+                StatusCode::NOT_FOUND,
+                serde_json::json!({ "detail": format!("Dag with id: {dag_id} was not found") })
+                    .to_string(),
+            ),
+            Err(airflow_dags::DeleteDagError::RunningTaskInstances) => json(
+                StatusCode::CONFLICT,
+                serde_json::json!({
+                    "detail": format!(
+                        "Task instances of dag with id: '{dag_id}' are still running"
+                    )
+                })
+                .to_string(),
+            ),
+        };
+    }
+
+    if route == "DELETE /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}" {
+        let (Some(dag_id), Some(run_id), Some(task_id)) = (
+            params.get("dag_id"),
+            params.get("dag_run_id"),
+            params.get("task_id"),
+        ) else {
+            return json(
+                StatusCode::NOT_FOUND,
+                r#"{"error":"API route not found"}"#.to_string(),
+            );
+        };
+        let query = req.uri().query().unwrap_or_default();
+        let scope = match airflow_dags::task_scope::parse(
+            query,
+            airflow_dags::task_scope::MapIndex::QueryTwice,
+            &[],
+        ) {
+            Ok(scope) => scope,
+            Err(err) => return scope_error(err),
+        };
+        let resolved = match airflow_dags::resolve_scope(dag_id, run_id, task_id, scope).await {
+            Ok(resolved) => resolved,
+            Err(err) => return scope_error(err),
+        };
+        return match airflow_dags::delete_task_instance_attempts(
+            dag_id,
+            run_id,
+            task_id,
+            resolved.region_index,
+            resolved.region_id,
+        )
+        .await
+        {
+            Ok(true) => json(StatusCode::OK, "null".to_string()),
+            Ok(false) => json(
+                StatusCode::NOT_FOUND,
+                serde_json::json!({
+                    "detail": format!(
+                        "The Task Instance with dag_id: `{dag_id}`, run_id: `{run_id}`, task_id: `{task_id}` and map_index: `{}` was not found",
+                        scope.map_index
+                    )
+                })
+                .to_string(),
+            ),
+            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+        };
+    }
+
     if route == "POST /api/v2/dags/{dag_id}/favorite"
         || route == "POST /api/v2/dags/{dag_id}/unfavorite"
     {

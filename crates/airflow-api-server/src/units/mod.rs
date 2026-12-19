@@ -25,6 +25,7 @@ pub mod permissions;
 pub(crate) mod simple_auth;
 mod system;
 mod teams;
+mod ui_writes;
 
 /// Build the Dioxus router at startup when `[rust_ui] mode = rust` (the default), so a missing
 /// or malformed `DIOXUS_PUBLIC_PATH` fails before the listener opens instead of on the first page
@@ -176,6 +177,11 @@ async fn without_native_data(
     }
     let path = req.uri().path();
     if rust_ui && path.starts_with("/ui/api/") {
+        if simple_auth::multi_team_enabled()
+            && ui_writes::is_write_route(req.method().as_str(), path)
+        {
+            return next.run(req).await;
+        }
         return airflow_ui::not_found();
     }
     let shell = path == "/ui" || path.starts_with("/ui/") && !path.starts_with("/ui/auth/");
@@ -444,6 +450,13 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
         "PATCH",
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails",
     ),
+    // Single-resource Rust UI write prerequisites.
+    ("DELETE", "/api/v2/dags/{dag_id}"),
+    (
+        "DELETE",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+    ),
+    ("POST", "/api/v2/assets/events"),
 ];
 
 fn team_native_request(req: &Request) -> bool {
@@ -477,6 +490,7 @@ fn team_native_route(method: &str, path: &str) -> bool {
     TEAM_NATIVE_ROUTES
         .iter()
         .any(|(expected, pattern)| *expected == method && path_matches(pattern, path))
+        || ui_writes::is_write_route(method, path)
 }
 
 fn path_matches(pattern: &str, path: &str) -> bool {
@@ -589,7 +603,9 @@ pub fn router() -> Router<Original> {
         )
         .route(
             "/api/v2/assets/events",
-            get(route_89).fallback(original::proxy),
+            get(route_89)
+                .post(route_asset_events_create)
+                .fallback(original::proxy),
         )
         .route(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/upstreamAssetEvents",
@@ -654,7 +670,13 @@ pub fn router() -> Router<Original> {
             "/api/v2/dags/{dag_id}/unfavorite",
             post(route_64).fallback(original::proxy),
         )
-        .route("/api/v2/dags/{dag_id}", get(route_22).patch(route_23).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}",
+            get(route_22)
+                .patch(route_23)
+                .delete(route_delete_dag)
+                .fallback(original::proxy),
+        )
         .route("/api/v2/dags/{dag_id}/clearTaskInstances", post(route_24).fallback(original::proxy))
         .route(
             "/api/v2/dags/{dag_id}/clearDagRuns",
@@ -725,7 +747,13 @@ pub fn router() -> Router<Original> {
             get(route_77).fallback(original::proxy),
         )
         .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances", get(route_9).fallback(original::proxy))
-        .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}", get(route_10).patch(route_13).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+            get(route_10)
+                .patch(route_13)
+                .delete(route_delete_ti)
+                .fallback(original::proxy),
+        )
         .route(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
             get(route_117).patch(route_118).fallback(original::proxy),
@@ -1703,7 +1731,44 @@ async fn route_61(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_111(State(original): State<Original>, req: Request) -> Response {
-    airflow_ui::ui_api_or_react(original, req).await
+    match ui_writes::dispatch(original.clone(), req).await {
+        Ok(response) => response,
+        Err(req) => airflow_ui::ui_api_or_react(original, *req).await,
+    }
+}
+
+async fn route_delete_dag(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "DELETE /api/v2/dags/{dag_id}",
+        path_params("/api/v2/dags/{dag_id}", req.uri().path()),
+        req,
+    )
+    .await
+}
+
+async fn route_delete_ti(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(
+        "DELETE /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+        path_params(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+            req.uri().path(),
+        ),
+        req,
+    )
+    .await
+}
+
+async fn route_asset_events_create(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_ASSETS") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_assets::handle("POST /api/v2/assets/events", HashMap::new(), req).await
 }
 
 async fn route_112(State(original): State<Original>, req: Request) -> Response {
@@ -2986,11 +3051,15 @@ mod tests {
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/state-store/key",
             ),
             ("PUT", "/api/v2/parseDagFile/token"),
+            ("DELETE", "/api/v2/dags/ui_parity_healthy"),
+            (
+                "DELETE",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract",
+            ),
         ] {
             assert!(team_native_route(method, path), "{method} {path}");
         }
         for (method, path) in [
-            ("DELETE", "/api/v2/dags/ui_parity_healthy"),
             ("PATCH", "/api/v2/backfills/1/pause"),
             ("DELETE", "/api/v2/backfills/1/pause"),
             ("POST", "/api/v2/parseDagFile/token"),
@@ -3007,8 +3076,8 @@ mod tests {
                 "POST",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/-1/hitlDetails",
             ),
-            ("POST", "/ui/api/dag_runs/patch"),
-            ("POST", "/ui/api/required_actions/respond"),
+            ("POST", "/ui/api/dag_runs/bulk"),
+            ("POST", "/ui/api/dag_runs/clear"),
             (
                 "PUT",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/state-store/",
@@ -3059,6 +3128,7 @@ mod tests {
                 "PATCH",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/-1/hitlDetails",
             ),
+            ("POST", "/api/v2/assets/events"),
         ] {
             assert!(team_native_route(method, path), "{method} {path}");
         }
@@ -3088,7 +3158,7 @@ mod tests {
     }
 
     #[test]
-    fn team_dag_ui_reads_are_allowlisted_only_as_get() {
+    fn team_dag_ui_routes_are_allowlisted() {
         for (method, path) in [
             ("GET", "/ui/api/dags"),
             ("GET", "/ui/api/dags/folders"),
@@ -3108,12 +3178,15 @@ mod tests {
             ("GET", "/ui/api/grid/structure/ui_parity_healthy"),
             ("GET", "/ui/api/grid/ti_summaries/ui_parity_healthy"),
             ("GET", "/ui/api/graph/structure/ui_parity_healthy"),
+            ("PATCH", "/ui/api/dags"),
+            ("DELETE", "/ui/api/dags"),
+            ("POST", "/ui/api/dags/favorite"),
         ] {
             assert!(team_native_route(method, path), "{method} {path}");
         }
         for (method, path) in [
             ("POST", "/ui/api/dags"),
-            ("PATCH", "/ui/api/dags"),
+            ("PUT", "/ui/api/dags"),
             ("GET", "/ui/api/detail/dag/ui_parity_healthy/asset_events"),
             ("GET", "/ui/api/pools"),
             ("GET", "/ui/api/shell"),
@@ -3164,7 +3237,7 @@ mod tests {
     }
 
     #[test]
-    fn team_browse_reads_are_allowlisted_only_as_get() {
+    fn team_browse_ui_routes_are_allowlisted() {
         for (method, path) in [
             (
                 "GET",
@@ -3219,6 +3292,10 @@ mod tests {
             ),
             ("GET", "/ui/api/task_pages/hitl/ui_parity_healthy"),
             ("GET", "/ui/api/xcoms"),
+            ("POST", "/ui/api/required_actions/respond"),
+            ("POST", "/ui/api/task_instance/xcom/create"),
+            ("POST", "/ui/api/task_instance/xcom/update"),
+            ("POST", "/ui/api/task_instance/xcom/delete"),
         ] {
             assert!(team_native_route(method, path), "{method} {path}");
         }
@@ -3232,10 +3309,6 @@ mod tests {
                 "POST",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/-1/hitlDetails",
             ),
-            ("POST", "/ui/api/required_actions/respond"),
-            ("POST", "/ui/api/task_instance/xcom/create"),
-            ("PATCH", "/ui/api/task_instance/xcom/update"),
-            ("POST", "/ui/api/task_instance/xcom/delete"),
             ("GET", "/ui/api/xcoms/extra"),
             ("GET", "/api/v2/eventLogs/1/extra"),
         ] {
@@ -3286,7 +3359,7 @@ mod tests {
         assert_ne!(body.as_ref(), b"original GET /api/v2/monitor/health");
     }
     #[test]
-    fn team_run_ui_reads_are_allowlisted_only_as_get() {
+    fn team_run_ui_routes_are_allowlisted() {
         for (method, path) in [
             ("GET", "/ui/api/backfills"),
             ("GET", "/ui/api/backfills/981001"),
@@ -3323,13 +3396,17 @@ mod tests {
                 "GET",
                 "/ui/api/task_pages/task_instances/ui_parity_healthy/seed",
             ),
+            ("POST", "/ui/api/backfills"),
+            ("POST", "/ui/api/backfills/dry_run"),
+            ("PUT", "/ui/api/backfills/981001/pause"),
+            ("PUT", "/ui/api/backfills/981001/unpause"),
+            ("PUT", "/ui/api/backfills/981001/cancel"),
+            ("POST", "/ui/api/dag_runs/patch"),
+            ("POST", "/ui/api/task_instances/patch"),
         ] {
             assert!(team_native_route(method, path), "{method} {path}");
         }
         for (method, path) in [
-            ("POST", "/ui/api/backfills"),
-            ("PUT", "/ui/api/backfills/981001/pause"),
-            ("POST", "/ui/api/dag_runs/patch"),
             ("POST", "/ui/api/dag_runs/bulk"),
             ("POST", "/ui/api/dag_runs/clear"),
             ("POST", "/ui/api/task_instances"),
@@ -3429,15 +3506,47 @@ mod tests {
 
     #[tokio::test]
     async fn multi_team_hides_the_server_functions() {
+        use tower::ServiceExt;
         let original = echo_original("/").await;
         for (method, path) in [
             ("GET", "/ui/api/dags"),
-            ("POST", "/ui/api/pools"),
             ("GET", "/ui/api/grid/ti_summaries/a"),
+            ("POST", "/ui/api/dag_runs/bulk"),
         ] {
             let (status, _) = ask(build_app(original.clone(), true, true), method, path).await;
             assert_eq!(status, 404, "{method} {path}");
         }
+        // A bridged UI write under Simple + multi_team reaches the REST route and answers 401.
+        let previous = std::env::var_os("AIRFLOW__CORE__MULTI_TEAM");
+        unsafe { std::env::set_var("AIRFLOW__CORE__MULTI_TEAM", "true") };
+        let (status, body) = ask(
+            build_app(original.clone(), true, true),
+            "POST",
+            "/ui/api/pools",
+        )
+        .await;
+        assert_eq!(status, 401, "{body}");
+        assert!(body.contains("Not authenticated"), "{body}");
+        let app = build_app(original, true, true);
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ui/api/pools")
+            .header("sec-fetch-site", "cross-site")
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.oneshot(request).await.expect("answer");
+        let cross_status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        match previous {
+            Some(value) => unsafe { std::env::set_var("AIRFLOW__CORE__MULTI_TEAM", value) },
+            None => unsafe { std::env::remove_var("AIRFLOW__CORE__MULTI_TEAM") },
+        }
+        assert_eq!(cross_status, 403);
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains(r#""message":"Forbidden""#), "{body}");
+        assert!(body.contains(r#""code":403"#), "{body}");
     }
 
     #[tokio::test]

@@ -120,7 +120,7 @@ pub(crate) fn CreateAssetEventModal(
         },
         MutationOptions {
             invalidate: vec![ASSET_LIST],
-            on_success: Some(EventHandler::new(move |_: String| {
+            on_success: Some(EventHandler::new(move |_: Value| {
                 toaster.push(
                     ToastKind::Success,
                     materialize_title_for_success.clone(),

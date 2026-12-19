@@ -85,8 +85,9 @@ pub use task_coordinates::resolve_scope;
 pub use task_instance_history::{task_instance_tries, task_instance_try};
 pub use task_instance_patch::{patch_task_group, patch_task_instance};
 pub use task_instances::{
-    TaskInstanceCollection, TaskInstanceListParams, mapped_task_instances, parse_ti_list_params,
-    parse_ti_params, task_instances, task_instances_for, task_instances_for_scoped,
+    TaskInstanceCollection, TaskInstanceListParams, delete_task_instance_attempts,
+    mapped_task_instances, parse_ti_list_params, parse_ti_params, task_instances,
+    task_instances_for, task_instances_for_scoped,
 };
 pub use tasks::{TaskCollection, dag_task, dag_tasks};
 pub use xcoms::{
