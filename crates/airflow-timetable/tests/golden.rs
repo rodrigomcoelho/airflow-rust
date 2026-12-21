@@ -24,10 +24,12 @@ fn micros(value: DateTime<Utc>) -> i64 {
 
 fn interval(start: DateTime<Utc>, end: DateTime<Utc>) -> RunInfo {
     RunInfo {
-        logical_date: start,
-        data_interval_start: start,
-        data_interval_end: end,
+        logical_date: Some(start),
+        data_interval_start: Some(start),
+        data_interval_end: Some(end),
         run_after: end,
+        partition_key: None,
+        partition_date: None,
     }
 }
 
@@ -35,7 +37,7 @@ fn as_i64(value: &Value, field: &str) -> i64 {
     value
         .get(field)
         .and_then(Value::as_i64)
-        .unwrap_or_else(|| panic!("fixture field {field} is an integer"))
+        .unwrap_or_else(|| panic!("fixture field {field} is an integer in {value}"))
 }
 
 #[test]
@@ -97,17 +99,23 @@ fn corpus_and_synthetic_cases_match_the_reference() {
                     .unwrap_or_else(|error| panic!("{label}: scheduling failed: {error}"))
                     .unwrap_or_else(|| panic!("{label}: expected a run, got None"));
                 assert_eq!(
-                    micros(run.logical_date),
+                    micros(run.logical_date.expect("timed run has a logical date")),
                     as_i64(expected, "logical_date_us"),
                     "{label}"
                 );
                 assert_eq!(
-                    micros(run.data_interval_start),
+                    micros(
+                        run.data_interval_start
+                            .expect("timed run has a data interval start")
+                    ),
                     as_i64(expected, "start_us"),
                     "{label}"
                 );
                 assert_eq!(
-                    micros(run.data_interval_end),
+                    micros(
+                        run.data_interval_end
+                            .expect("timed run has a data interval end")
+                    ),
                     as_i64(expected, "end_us"),
                     "{label}"
                 );
@@ -140,21 +148,93 @@ fn corpus_and_synthetic_cases_match_the_reference() {
             );
             assert_eq!(micros(end), as_i64(manual, "end_us"), "{dag_id} manual end");
         }
+
+        if let Some(chains) = case.get("v2_chains").and_then(Value::as_array) {
+            for chain in chains {
+                let now = instant(as_i64(chain, "now_us"));
+                let catchup = chain["catchup"].as_bool().expect("catchup");
+                let restriction = TimeRestriction {
+                    earliest: chain
+                        .get("earliest_us")
+                        .filter(|value| !value.is_null())
+                        .map(|value| instant(value.as_i64().expect("earliest_us"))),
+                    latest: chain
+                        .get("latest_us")
+                        .filter(|value| !value.is_null())
+                        .map(|value| instant(value.as_i64().expect("latest_us"))),
+                    catchup,
+                };
+                let expected_runs = chain["runs"].as_array().expect("v2 runs array");
+                let label = format!(
+                    "{dag_id} v2 now={} catchup={catchup} earliest={:?}",
+                    micros(now),
+                    restriction.earliest.map(micros)
+                );
+                let mut last: Option<RunInfo> = None;
+                for expected in expected_runs {
+                    let run = timetable
+                        .next_dagrun_info(last.as_ref(), now, &restriction)
+                        .unwrap_or_else(|error| panic!("{label}: scheduling failed: {error}"))
+                        .unwrap_or_else(|| panic!("{label}: expected a run, got None"));
+                    let expected_time =
+                        |field: &str| {
+                            expected
+                                .get(field)
+                                .filter(|value| !value.is_null())
+                                .map(|value| {
+                                    instant(value.as_i64().unwrap_or_else(|| {
+                                        panic!("{label}: {field} is an integer")
+                                    }))
+                                })
+                        };
+                    assert_eq!(
+                        run.logical_date,
+                        expected_time("logical_date_us"),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        run.data_interval_start,
+                        expected_time("start_us"),
+                        "{label}"
+                    );
+                    assert_eq!(run.data_interval_end, expected_time("end_us"), "{label}");
+                    assert_eq!(
+                        Some(run.run_after),
+                        expected_time("run_after_us"),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        run.partition_key.as_deref(),
+                        expected["partition_key"].as_str(),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        run.partition_date,
+                        expected_time("partition_date_us"),
+                        "{label}"
+                    );
+                    last = Some(run);
+                }
+                if expected_runs.len() < 3 {
+                    assert!(
+                        timetable
+                            .next_dagrun_info(last.as_ref(), now, &restriction)
+                            .unwrap_or_else(|error| panic!("{label}: scheduling failed: {error}"))
+                            .is_none(),
+                        "{label}: reference stopped after {} run(s), port kept scheduling",
+                        expected_runs.len()
+                    );
+                }
+            }
+        }
     }
 
     assert_eq!(supported + unsupported, cases.len());
-    assert_eq!(supported, 123, "supported corpus + synthetic cases");
-    assert_eq!(unsupported, 38, "asset/partition/custom cases");
+    assert_eq!(supported, 166, "supported corpus + synthetic cases");
+    assert_eq!(unsupported, 1, "custom/plugin case");
     assert_eq!(
         unsupported_types,
-        BTreeSet::from([
-            "airflow.example_dags.plugins.workday.AfterWorkdayTimetable".to_owned(),
-            "airflow.timetables.assets.AssetOrTimeSchedule".to_owned(),
-            "airflow.timetables.simple.AssetTriggeredTimetable".to_owned(),
-            "airflow.timetables.simple.PartitionedAssetTimetable".to_owned(),
-            "airflow.timetables.simple.PartitionedAtRuntime".to_owned(),
-            "airflow.timetables.trigger.CronPartitionTimetable".to_owned(),
-        ])
+        BTreeSet::from(["airflow.example_dags.plugins.workday.AfterWorkdayTimetable".to_owned()])
     );
 }
 
@@ -254,10 +334,9 @@ fn dst_fold_visits_both_instants() {
 fn unsupported_and_malformed_values_are_errors_not_panics() {
     for value in [
         serde_json::json!({"__type": "my.plugin.CustomTimetable", "__var": {}}),
-        serde_json::json!({"__type": "airflow.timetables.trigger.CronPartitionTimetable",
+        serde_json::json!({"__type": "airflow.example_dags.plugins.workday.AfterWorkdayTimetable",
                            "__var": {}}),
-        serde_json::json!({"__type": "airflow.timetables.simple.AssetTriggeredTimetable",
-                           "__var": {}}),
+        serde_json::json!({"__type": "airflow.timetables.unported.FutureTimetable", "__var": {}}),
     ] {
         assert!(matches!(
             from_serialized(&value),
@@ -266,6 +345,13 @@ fn unsupported_and_malformed_values_are_errors_not_panics() {
     }
     assert!(matches!(
         from_serialized(&serde_json::json!({"__var": {}})),
+        Err(TimetableError::Invalid(_))
+    ));
+    assert!(matches!(
+        from_serialized(&serde_json::json!({
+            "__type": "airflow.timetables.trigger.CronPartitionTimetable",
+            "__var": {}
+        })),
         Err(TimetableError::Invalid(_))
     ));
     assert!(matches!(
@@ -289,6 +375,17 @@ fn unsupported_and_malformed_values_are_errors_not_panics() {
                       "interval": 0.0}
         })),
         Err(TimetableError::Invalid(_))
+    ));
+    // A wrapper around a custom timetable is still custom (routed to the Python child).
+    assert!(matches!(
+        from_serialized(&serde_json::json!({
+            "__type": "airflow.timetables.assets.AssetOrTimeSchedule",
+            "__var": {
+                "asset_condition": {},
+                "timetable": {"__type": "my.plugin.CustomTimetable", "__var": {}}
+            }
+        })),
+        Err(TimetableError::Unsupported(_))
     ));
 }
 
@@ -316,8 +413,14 @@ fn data_interval_timetables_advance_past_a_colliding_last_interval() {
         .next_run_info(Some(&collided), now, &restriction)
         .expect("schedule")
         .expect("retried run");
-    assert_eq!(micros(run.logical_date), 1_767_657_600_000_000); // 2026-01-06T00:00:00Z
-    assert_eq!(micros(run.data_interval_end), 1_767_744_000_000_000); // 2026-01-07
+    assert_eq!(
+        micros(run.logical_date.expect("logical date")),
+        1_767_657_600_000_000
+    ); // 2026-01-06T00:00:00Z
+    assert_eq!(
+        micros(run.data_interval_end.expect("interval end")),
+        1_767_744_000_000_000
+    ); // 2026-01-07
 
     let delta = from_serialized(&serde_json::json!({
         "__type": "airflow.timetables.interval.DeltaDataIntervalTimetable",
@@ -328,8 +431,14 @@ fn data_interval_timetables_advance_past_a_colliding_last_interval() {
         .next_run_info(Some(&collided), now, &restriction)
         .expect("schedule")
         .expect("retried run");
-    assert_eq!(micros(run.logical_date), 1_767_657_600_000_000);
-    assert_eq!(micros(run.data_interval_end), 1_767_744_000_000_000);
+    assert_eq!(
+        micros(run.logical_date.expect("logical date")),
+        1_767_657_600_000_000
+    );
+    assert_eq!(
+        micros(run.data_interval_end.expect("interval end")),
+        1_767_744_000_000_000
+    );
 }
 
 #[test]
@@ -355,8 +464,14 @@ fn continuous_reschedules_a_future_interval_with_the_same_length() {
         .next_run_info(Some(&last), now, &restriction)
         .expect("schedule")
         .expect("run");
-    assert_eq!(micros(run.data_interval_start), 1_767_225_600_000_000); // 2026-01-01
-    assert_eq!(micros(run.data_interval_end), 1_767_484_800_000_000); // 2026-01-04
+    assert_eq!(
+        micros(run.data_interval_start.expect("interval start")),
+        1_767_225_600_000_000
+    ); // 2026-01-01
+    assert_eq!(
+        micros(run.data_interval_end.expect("interval end")),
+        1_767_484_800_000_000
+    ); // 2026-01-04
 }
 
 #[test]
@@ -367,16 +482,25 @@ fn timetable_flags_match_the_protocol() {
             continue;
         }
         let timetable = from_serialized(&case["serialized"]["timetable"]).expect("decode");
+        let kind = case["type"].as_str().expect("type");
         let trivial = matches!(
-            case["type"].as_str().expect("type"),
+            kind,
             "airflow.timetables.simple.NullTimetable"
                 | "airflow.timetables.simple.OnceTimetable"
                 | "airflow.timetables.simple.ContinuousTimetable"
+                | "airflow.timetables.simple.AssetTriggeredTimetable"
+                | "airflow.timetables.simple.PartitionedAssetTimetable"
+                | "airflow.timetables.simple.PartitionedAtRuntime"
         );
         assert_eq!(timetable.is_periodic(), !trivial, "{}", case["dag_id"]);
+        let schedulable = !matches!(
+            kind,
+            "airflow.timetables.simple.NullTimetable"
+                | "airflow.timetables.simple.PartitionedAtRuntime"
+        );
         assert_eq!(
             timetable.generates_runs(),
-            case["type"].as_str() != Some("airflow.timetables.simple.NullTimetable"),
+            schedulable,
             "{}",
             case["dag_id"]
         );

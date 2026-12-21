@@ -20,6 +20,7 @@ path = "src/main.rs"
 airflow-bundle = { workspace = true }
 airflow-config = { workspace = true }
 airflow-dagrow = { workspace = true }
+airflow-timetable = { workspace = true }
 airflow-db = { workspace = true }
 airflow-serialized = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }

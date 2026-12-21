@@ -61,10 +61,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "asset1_producer",
@@ -253,10 +313,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "asset_alias_example_alias_consumer_with_no_taskflow",
@@ -285,10 +433,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "asset_alias_example_alias_producer",
@@ -537,10 +773,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "asset_consumes_1_and_2",
@@ -582,10 +906,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "asset_consumes_1_never_scheduled",
@@ -625,10 +1037,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "asset_consumes_unknown_never_scheduled",
@@ -666,10 +1166,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "asset_produces_1",
@@ -1073,10 +1661,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "asset_s3_bucket_consumer_with_no_taskflow",
@@ -1107,10 +1783,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "asset_s3_bucket_producer",
@@ -2447,10 +3211,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "compute_player_odds",
@@ -2481,10 +3305,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "conditional_asset_and_time_based_timetable",
@@ -2535,10 +3419,250 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1609894800000000,
+       "start_us": 1609894800000000,
+       "end_us": 1609894800000000,
+       "run_after_us": 1609894800000000
+      },
+      {
+       "logical_date_us": 1610499600000000,
+       "start_us": 1610499600000000,
+       "end_us": 1610499600000000,
+       "run_after_us": 1610499600000000
+      },
+      {
+       "logical_date_us": 1611104400000000,
+       "start_us": 1611104400000000,
+       "end_us": 1611104400000000,
+       "run_after_us": 1611104400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1609894800000000,
+       "start_us": 1609894800000000,
+       "end_us": 1609894800000000,
+       "run_after_us": 1609894800000000
+      },
+      {
+       "logical_date_us": 1610499600000000,
+       "start_us": 1610499600000000,
+       "end_us": 1610499600000000,
+       "run_after_us": 1610499600000000
+      },
+      {
+       "logical_date_us": 1611104400000000,
+       "start_us": 1611104400000000,
+       "end_us": 1611104400000000,
+       "run_after_us": 1611104400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767142800000000,
+       "start_us": 1767142800000000,
+       "end_us": 1767142800000000,
+       "run_after_us": 1767142800000000
+      },
+      {
+       "logical_date_us": 1767747600000000,
+       "start_us": 1767747600000000,
+       "end_us": 1767747600000000,
+       "run_after_us": 1767747600000000
+      },
+      {
+       "logical_date_us": 1768352400000000,
+       "start_us": 1768352400000000,
+       "end_us": 1768352400000000,
+       "run_after_us": 1768352400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767142800000000,
+       "start_us": 1767142800000000,
+       "end_us": 1767142800000000,
+       "run_after_us": 1767142800000000
+      },
+      {
+       "logical_date_us": 1767747600000000,
+       "start_us": 1767747600000000,
+       "end_us": 1767747600000000,
+       "run_after_us": 1767747600000000
+      },
+      {
+       "logical_date_us": 1768352400000000,
+       "start_us": 1768352400000000,
+       "end_us": 1768352400000000,
+       "run_after_us": 1768352400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1609894800000000,
+       "start_us": 1609894800000000,
+       "end_us": 1609894800000000,
+       "run_after_us": 1609894800000000
+      },
+      {
+       "logical_date_us": 1610499600000000,
+       "start_us": 1610499600000000,
+       "end_us": 1610499600000000,
+       "run_after_us": 1610499600000000
+      },
+      {
+       "logical_date_us": 1611104400000000,
+       "start_us": 1611104400000000,
+       "end_us": 1611104400000000,
+       "run_after_us": 1611104400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1609894800000000,
+       "start_us": 1609894800000000,
+       "end_us": 1609894800000000,
+       "run_after_us": 1609894800000000
+      },
+      {
+       "logical_date_us": 1610499600000000,
+       "start_us": 1610499600000000,
+       "end_us": 1610499600000000,
+       "run_after_us": 1610499600000000
+      },
+      {
+       "logical_date_us": 1611104400000000,
+       "start_us": 1611104400000000,
+       "end_us": 1611104400000000,
+       "run_after_us": 1611104400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781053200000000,
+       "start_us": 1781053200000000,
+       "end_us": 1781053200000000,
+       "run_after_us": 1781053200000000
+      },
+      {
+       "logical_date_us": 1781658000000000,
+       "start_us": 1781658000000000,
+       "end_us": 1781658000000000,
+       "run_after_us": 1781658000000000
+      },
+      {
+       "logical_date_us": 1782262800000000,
+       "start_us": 1782262800000000,
+       "end_us": 1782262800000000,
+       "run_after_us": 1782262800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781053200000000,
+       "start_us": 1781053200000000,
+       "end_us": 1781053200000000,
+       "run_after_us": 1781053200000000
+      },
+      {
+       "logical_date_us": 1781658000000000,
+       "start_us": 1781658000000000,
+       "end_us": 1781658000000000,
+       "run_after_us": 1781658000000000
+      },
+      {
+       "logical_date_us": 1782262800000000,
+       "start_us": 1782262800000000,
+       "end_us": 1782262800000000,
+       "run_after_us": 1782262800000000
+      }
+     ]
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "consume_1_and_2_with_asset_expressions",
@@ -2580,10 +3704,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "consume_1_or_2_with_asset_expressions",
@@ -2625,10 +3837,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "consume_1_or_both_2_and_3_with_asset_expressions",
@@ -2684,10 +3984,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "consumes_asset_decorator",
@@ -2725,10 +4113,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "daily_inference",
@@ -2783,10 +4259,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "daily_team_a_rollup",
@@ -2836,10 +4372,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "example_analytics",
@@ -3133,10 +4729,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "example_asset_state_store_producer",
@@ -3327,10 +5011,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "example_bash_decorator",
@@ -11796,10 +13540,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "ingest_region_stats",
@@ -11816,10 +13620,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "ingest_team_a_player_stats",
@@ -11842,10 +13706,276 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767225600000000,
+       "start_us": 1767225600000000,
+       "end_us": 1767225600000000,
+       "run_after_us": 1767225600000000
+      },
+      {
+       "logical_date_us": 1767229200000000,
+       "start_us": 1767229200000000,
+       "end_us": 1767229200000000,
+       "run_after_us": 1767229200000000
+      },
+      {
+       "logical_date_us": 1767232800000000,
+       "start_us": 1767232800000000,
+       "end_us": 1767232800000000,
+       "run_after_us": 1767232800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767225600000000,
+       "start_us": 1767225600000000,
+       "end_us": 1767225600000000,
+       "run_after_us": 1767225600000000
+      },
+      {
+       "logical_date_us": 1767229200000000,
+       "start_us": 1767229200000000,
+       "end_us": 1767229200000000,
+       "run_after_us": 1767229200000000
+      },
+      {
+       "logical_date_us": 1767232800000000,
+       "start_us": 1767232800000000,
+       "end_us": 1767232800000000,
+       "run_after_us": 1767232800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781528400000000,
+       "start_us": 1781528400000000,
+       "end_us": 1781528400000000,
+       "run_after_us": 1781528400000000
+      },
+      {
+       "logical_date_us": 1781532000000000,
+       "start_us": 1781532000000000,
+       "end_us": 1781532000000000,
+       "run_after_us": 1781532000000000
+      },
+      {
+       "logical_date_us": 1781535600000000,
+       "start_us": 1781535600000000,
+       "end_us": 1781535600000000,
+       "run_after_us": 1781535600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781528400000000,
+       "start_us": 1781528400000000,
+       "end_us": 1781528400000000,
+       "run_after_us": 1781528400000000
+      },
+      {
+       "logical_date_us": 1781532000000000,
+       "start_us": 1781532000000000,
+       "end_us": 1781532000000000,
+       "run_after_us": 1781532000000000
+      },
+      {
+       "logical_date_us": 1781535600000000,
+       "start_us": 1781535600000000,
+       "end_us": 1781535600000000,
+       "run_after_us": 1781535600000000
+      }
+     ]
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ],
+   "v2_chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767225600000000,
+       "partition_key": "2026-01-01T00:00:00",
+       "partition_date_us": 1767225600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767229200000000,
+       "partition_key": "2026-01-01T01:00:00",
+       "partition_date_us": 1767229200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767232800000000,
+       "partition_key": "2026-01-01T02:00:00",
+       "partition_date_us": 1767232800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767225600000000,
+       "partition_key": "2026-01-01T00:00:00",
+       "partition_date_us": 1767225600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767229200000000,
+       "partition_key": "2026-01-01T01:00:00",
+       "partition_date_us": 1767229200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767232800000000,
+       "partition_key": "2026-01-01T02:00:00",
+       "partition_date_us": 1767232800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781528400000000,
+       "partition_key": "2026-06-15T13:00:00",
+       "partition_date_us": 1781528400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781532000000000,
+       "partition_key": "2026-06-15T14:00:00",
+       "partition_date_us": 1781532000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781535600000000,
+       "partition_key": "2026-06-15T15:00:00",
+       "partition_date_us": 1781535600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781528400000000,
+       "partition_key": "2026-06-15T13:00:00",
+       "partition_date_us": 1781528400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781532000000000,
+       "partition_key": "2026-06-15T14:00:00",
+       "partition_date_us": 1781532000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781535600000000,
+       "partition_key": "2026-06-15T15:00:00",
+       "partition_date_us": 1781535600000000
+      }
+     ]
+    }
+   ]
   },
   {
    "dag_id": "latest_only",
@@ -12388,10 +14518,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "mapped_task_loop",
@@ -12521,10 +14711,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "multi_region_player_stats",
@@ -12541,10 +14791,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "partial_override_loop",
@@ -12720,10 +15030,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "read_asset_event",
@@ -13370,10 +15740,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "scatter_live_region_to_segments",
@@ -13420,10 +15850,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "segment_region_stats_early_rollup",
@@ -13474,10 +15964,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "segment_region_stats_rollup",
@@ -13526,10 +16076,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "summarize_live_region_stats",
@@ -13557,10 +16167,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "team_analytics_producer",
@@ -13848,10 +16518,276 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767226500000000,
+       "start_us": 1767226500000000,
+       "end_us": 1767226500000000,
+       "run_after_us": 1767226500000000
+      },
+      {
+       "logical_date_us": 1767230100000000,
+       "start_us": 1767230100000000,
+       "end_us": 1767230100000000,
+       "run_after_us": 1767230100000000
+      },
+      {
+       "logical_date_us": 1767233700000000,
+       "start_us": 1767233700000000,
+       "end_us": 1767233700000000,
+       "run_after_us": 1767233700000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767226500000000,
+       "start_us": 1767226500000000,
+       "end_us": 1767226500000000,
+       "run_after_us": 1767226500000000
+      },
+      {
+       "logical_date_us": 1767230100000000,
+       "start_us": 1767230100000000,
+       "end_us": 1767230100000000,
+       "run_after_us": 1767230100000000
+      },
+      {
+       "logical_date_us": 1767233700000000,
+       "start_us": 1767233700000000,
+       "end_us": 1767233700000000,
+       "run_after_us": 1767233700000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781529300000000,
+       "start_us": 1781529300000000,
+       "end_us": 1781529300000000,
+       "run_after_us": 1781529300000000
+      },
+      {
+       "logical_date_us": 1781532900000000,
+       "start_us": 1781532900000000,
+       "end_us": 1781532900000000,
+       "run_after_us": 1781532900000000
+      },
+      {
+       "logical_date_us": 1781536500000000,
+       "start_us": 1781536500000000,
+       "end_us": 1781536500000000,
+       "run_after_us": 1781536500000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781529300000000,
+       "start_us": 1781529300000000,
+       "end_us": 1781529300000000,
+       "run_after_us": 1781529300000000
+      },
+      {
+       "logical_date_us": 1781532900000000,
+       "start_us": 1781532900000000,
+       "end_us": 1781532900000000,
+       "run_after_us": 1781532900000000
+      },
+      {
+       "logical_date_us": 1781536500000000,
+       "start_us": 1781536500000000,
+       "end_us": 1781536500000000,
+       "run_after_us": 1781536500000000
+      }
+     ]
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ],
+   "v2_chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767226500000000,
+       "partition_key": "2026-01-01T00:15:00",
+       "partition_date_us": 1767226500000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767230100000000,
+       "partition_key": "2026-01-01T01:15:00",
+       "partition_date_us": 1767230100000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767233700000000,
+       "partition_key": "2026-01-01T02:15:00",
+       "partition_date_us": 1767233700000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767226500000000,
+       "partition_key": "2026-01-01T00:15:00",
+       "partition_date_us": 1767226500000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767230100000000,
+       "partition_key": "2026-01-01T01:15:00",
+       "partition_date_us": 1767230100000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767233700000000,
+       "partition_key": "2026-01-01T02:15:00",
+       "partition_date_us": 1767233700000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781529300000000,
+       "partition_key": "2026-06-15T13:15:00",
+       "partition_date_us": 1781529300000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781532900000000,
+       "partition_key": "2026-06-15T14:15:00",
+       "partition_date_us": 1781532900000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781536500000000,
+       "partition_key": "2026-06-15T15:15:00",
+       "partition_date_us": 1781536500000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781529300000000,
+       "partition_key": "2026-06-15T13:15:00",
+       "partition_date_us": 1781529300000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781532900000000,
+       "partition_key": "2026-06-15T14:15:00",
+       "partition_date_us": 1781532900000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781536500000000,
+       "partition_key": "2026-06-15T15:15:00",
+       "partition_date_us": 1781536500000000
+      }
+     ]
+    }
+   ]
   },
   {
    "dag_id": "team_c_player_stats",
@@ -13874,10 +16810,276 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767227400000000,
+       "start_us": 1767227400000000,
+       "end_us": 1767227400000000,
+       "run_after_us": 1767227400000000
+      },
+      {
+       "logical_date_us": 1767231000000000,
+       "start_us": 1767231000000000,
+       "end_us": 1767231000000000,
+       "run_after_us": 1767231000000000
+      },
+      {
+       "logical_date_us": 1767234600000000,
+       "start_us": 1767234600000000,
+       "end_us": 1767234600000000,
+       "run_after_us": 1767234600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767227400000000,
+       "start_us": 1767227400000000,
+       "end_us": 1767227400000000,
+       "run_after_us": 1767227400000000
+      },
+      {
+       "logical_date_us": 1767231000000000,
+       "start_us": 1767231000000000,
+       "end_us": 1767231000000000,
+       "run_after_us": 1767231000000000
+      },
+      {
+       "logical_date_us": 1767234600000000,
+       "start_us": 1767234600000000,
+       "end_us": 1767234600000000,
+       "run_after_us": 1767234600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781526600000000,
+       "start_us": 1781526600000000,
+       "end_us": 1781526600000000,
+       "run_after_us": 1781526600000000
+      },
+      {
+       "logical_date_us": 1781530200000000,
+       "start_us": 1781530200000000,
+       "end_us": 1781530200000000,
+       "run_after_us": 1781530200000000
+      },
+      {
+       "logical_date_us": 1781533800000000,
+       "start_us": 1781533800000000,
+       "end_us": 1781533800000000,
+       "run_after_us": 1781533800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781526600000000,
+       "start_us": 1781526600000000,
+       "end_us": 1781526600000000,
+       "run_after_us": 1781526600000000
+      },
+      {
+       "logical_date_us": 1781530200000000,
+       "start_us": 1781530200000000,
+       "end_us": 1781530200000000,
+       "run_after_us": 1781530200000000
+      },
+      {
+       "logical_date_us": 1781533800000000,
+       "start_us": 1781533800000000,
+       "end_us": 1781533800000000,
+       "run_after_us": 1781533800000000
+      }
+     ]
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ],
+   "v2_chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767227400000000,
+       "partition_key": "2026-01-01T00:30:00",
+       "partition_date_us": 1767227400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767231000000000,
+       "partition_key": "2026-01-01T01:30:00",
+       "partition_date_us": 1767231000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767234600000000,
+       "partition_key": "2026-01-01T02:30:00",
+       "partition_date_us": 1767234600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767227400000000,
+       "partition_key": "2026-01-01T00:30:00",
+       "partition_date_us": 1767227400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767231000000000,
+       "partition_key": "2026-01-01T01:30:00",
+       "partition_date_us": 1767231000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767234600000000,
+       "partition_key": "2026-01-01T02:30:00",
+       "partition_date_us": 1767234600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781526600000000,
+       "partition_key": "2026-06-15T12:30:00",
+       "partition_date_us": 1781526600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781530200000000,
+       "partition_key": "2026-06-15T13:30:00",
+       "partition_date_us": 1781530200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781533800000000,
+       "partition_key": "2026-06-15T14:30:00",
+       "partition_date_us": 1781533800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781526600000000,
+       "partition_key": "2026-06-15T12:30:00",
+       "partition_date_us": 1781526600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781530200000000,
+       "partition_key": "2026-06-15T13:30:00",
+       "partition_date_us": 1781530200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781533800000000,
+       "partition_key": "2026-06-15T14:30:00",
+       "partition_date_us": 1781533800000000
+      }
+     ]
+    }
+   ]
   },
   {
    "dag_id": "team_ml_consumer",
@@ -13914,10 +17116,98 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1704067200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1704153600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1704067200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1704153600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1704067200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1704153600000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1704067200000000,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1704153600000000,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "trailing_week_inference",
@@ -13971,10 +17261,70 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ]
   },
   {
    "dag_id": "train_weekly_model",
@@ -13997,10 +17347,276 @@
     "catchup": false,
     "schedule": null
    },
-   "supported": false,
+   "supported": true,
    "decode_error": null,
-   "chains": [],
-   "manual": []
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767571200000000,
+       "start_us": 1767571200000000,
+       "end_us": 1767571200000000,
+       "run_after_us": 1767571200000000
+      },
+      {
+       "logical_date_us": 1768176000000000,
+       "start_us": 1768176000000000,
+       "end_us": 1768176000000000,
+       "run_after_us": 1768176000000000
+      },
+      {
+       "logical_date_us": 1768780800000000,
+       "start_us": 1768780800000000,
+       "end_us": 1768780800000000,
+       "run_after_us": 1768780800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767571200000000,
+       "start_us": 1767571200000000,
+       "end_us": 1767571200000000,
+       "run_after_us": 1767571200000000
+      },
+      {
+       "logical_date_us": 1768176000000000,
+       "start_us": 1768176000000000,
+       "end_us": 1768176000000000,
+       "run_after_us": 1768176000000000
+      },
+      {
+       "logical_date_us": 1768780800000000,
+       "start_us": 1768780800000000,
+       "end_us": 1768780800000000,
+       "run_after_us": 1768780800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781481600000000,
+       "start_us": 1781481600000000,
+       "end_us": 1781481600000000,
+       "run_after_us": 1781481600000000
+      },
+      {
+       "logical_date_us": 1782086400000000,
+       "start_us": 1782086400000000,
+       "end_us": 1782086400000000,
+       "run_after_us": 1782086400000000
+      },
+      {
+       "logical_date_us": 1782691200000000,
+       "start_us": 1782691200000000,
+       "end_us": 1782691200000000,
+       "run_after_us": 1782691200000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781481600000000,
+       "start_us": 1781481600000000,
+       "end_us": 1781481600000000,
+       "run_after_us": 1781481600000000
+      },
+      {
+       "logical_date_us": 1782086400000000,
+       "start_us": 1782086400000000,
+       "end_us": 1782086400000000,
+       "run_after_us": 1782086400000000
+      },
+      {
+       "logical_date_us": 1782691200000000,
+       "start_us": 1782691200000000,
+       "end_us": 1782691200000000,
+       "run_after_us": 1782691200000000
+      }
+     ]
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ],
+   "v2_chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767571200000000,
+       "partition_key": "2026-01-05T00:00:00",
+       "partition_date_us": 1767571200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1768176000000000,
+       "partition_key": "2026-01-12T00:00:00",
+       "partition_date_us": 1768176000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1768780800000000,
+       "partition_key": "2026-01-19T00:00:00",
+       "partition_date_us": 1768780800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767571200000000,
+       "partition_key": "2026-01-05T00:00:00",
+       "partition_date_us": 1767571200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1768176000000000,
+       "partition_key": "2026-01-12T00:00:00",
+       "partition_date_us": 1768176000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1768780800000000,
+       "partition_key": "2026-01-19T00:00:00",
+       "partition_date_us": 1768780800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781481600000000,
+       "partition_key": "2026-06-15T00:00:00",
+       "partition_date_us": 1781481600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1782086400000000,
+       "partition_key": "2026-06-22T00:00:00",
+       "partition_date_us": 1782086400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1782691200000000,
+       "partition_key": "2026-06-29T00:00:00",
+       "partition_date_us": 1782691200000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": null,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781481600000000,
+       "partition_key": "2026-06-15T00:00:00",
+       "partition_date_us": 1781481600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1782086400000000,
+       "partition_key": "2026-06-22T00:00:00",
+       "partition_date_us": 1782086400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1782691200000000,
+       "partition_key": "2026-06-29T00:00:00",
+       "partition_date_us": 1782691200000000
+      }
+     ]
+    }
+   ]
   },
   {
    "dag_id": "tutorial",
@@ -24150,6 +27766,2443 @@
      "run_after_us": 1792888200000000,
      "start_us": 1792888200000000,
      "end_us": 1792888200000000
+    }
+   ]
+  },
+  {
+   "dag_id": "synth_cron_partition_daily_utc",
+   "source": "synthetic",
+   "type": "airflow.timetables.trigger.CronPartitionTimetable",
+   "serialized": {
+    "timetable": {
+     "__type": "airflow.timetables.trigger.CronPartitionTimetable",
+     "__var": {
+      "expression": "0 0 * * *",
+      "timezone": "UTC",
+      "run_immediately": false,
+      "run_offset": 0,
+      "key_format": "%Y-%m-%dT%H:%M:%S"
+     }
+    },
+    "timezone": "UTC",
+    "start_date": "1609459200.0",
+    "end_date": null,
+    "catchup": false,
+    "schedule": null
+   },
+   "supported": true,
+   "decode_error": null,
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1609459200000000,
+       "start_us": 1609459200000000,
+       "end_us": 1609459200000000,
+       "run_after_us": 1609459200000000
+      },
+      {
+       "logical_date_us": 1609545600000000,
+       "start_us": 1609545600000000,
+       "end_us": 1609545600000000,
+       "run_after_us": 1609545600000000
+      },
+      {
+       "logical_date_us": 1609632000000000,
+       "start_us": 1609632000000000,
+       "end_us": 1609632000000000,
+       "run_after_us": 1609632000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1609545600000000,
+       "start_us": 1609545600000000,
+       "end_us": 1609545600000000,
+       "run_after_us": 1609545600000000
+      },
+      {
+       "logical_date_us": 1609632000000000,
+       "start_us": 1609632000000000,
+       "end_us": 1609632000000000,
+       "run_after_us": 1609632000000000
+      },
+      {
+       "logical_date_us": 1609718400000000,
+       "start_us": 1609718400000000,
+       "end_us": 1609718400000000,
+       "run_after_us": 1609718400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767225600000000,
+       "start_us": 1767225600000000,
+       "end_us": 1767225600000000,
+       "run_after_us": 1767225600000000
+      },
+      {
+       "logical_date_us": 1767312000000000,
+       "start_us": 1767312000000000,
+       "end_us": 1767312000000000,
+       "run_after_us": 1767312000000000
+      },
+      {
+       "logical_date_us": 1767398400000000,
+       "start_us": 1767398400000000,
+       "end_us": 1767398400000000,
+       "run_after_us": 1767398400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767225600000000,
+       "start_us": 1767225600000000,
+       "end_us": 1767225600000000,
+       "run_after_us": 1767225600000000
+      },
+      {
+       "logical_date_us": 1767312000000000,
+       "start_us": 1767312000000000,
+       "end_us": 1767312000000000,
+       "run_after_us": 1767312000000000
+      },
+      {
+       "logical_date_us": 1767398400000000,
+       "start_us": 1767398400000000,
+       "end_us": 1767398400000000,
+       "run_after_us": 1767398400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1609459200000000,
+       "start_us": 1609459200000000,
+       "end_us": 1609459200000000,
+       "run_after_us": 1609459200000000
+      },
+      {
+       "logical_date_us": 1609545600000000,
+       "start_us": 1609545600000000,
+       "end_us": 1609545600000000,
+       "run_after_us": 1609545600000000
+      },
+      {
+       "logical_date_us": 1609632000000000,
+       "start_us": 1609632000000000,
+       "end_us": 1609632000000000,
+       "run_after_us": 1609632000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1609545600000000,
+       "start_us": 1609545600000000,
+       "end_us": 1609545600000000,
+       "run_after_us": 1609545600000000
+      },
+      {
+       "logical_date_us": 1609632000000000,
+       "start_us": 1609632000000000,
+       "end_us": 1609632000000000,
+       "run_after_us": 1609632000000000
+      },
+      {
+       "logical_date_us": 1609718400000000,
+       "start_us": 1609718400000000,
+       "end_us": 1609718400000000,
+       "run_after_us": 1609718400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781481600000000,
+       "start_us": 1781481600000000,
+       "end_us": 1781481600000000,
+       "run_after_us": 1781481600000000
+      },
+      {
+       "logical_date_us": 1781568000000000,
+       "start_us": 1781568000000000,
+       "end_us": 1781568000000000,
+       "run_after_us": 1781568000000000
+      },
+      {
+       "logical_date_us": 1781654400000000,
+       "start_us": 1781654400000000,
+       "end_us": 1781654400000000,
+       "run_after_us": 1781654400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781481600000000,
+       "start_us": 1781481600000000,
+       "end_us": 1781481600000000,
+       "run_after_us": 1781481600000000
+      },
+      {
+       "logical_date_us": 1781568000000000,
+       "start_us": 1781568000000000,
+       "end_us": 1781568000000000,
+       "run_after_us": 1781568000000000
+      },
+      {
+       "logical_date_us": 1781654400000000,
+       "start_us": 1781654400000000,
+       "end_us": 1781654400000000,
+       "run_after_us": 1781654400000000
+      }
+     ]
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ],
+   "v2_chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609459200000000,
+       "partition_key": "2021-01-01T00:00:00",
+       "partition_date_us": 1609459200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609545600000000,
+       "partition_key": "2021-01-02T00:00:00",
+       "partition_date_us": 1609545600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609632000000000,
+       "partition_key": "2021-01-03T00:00:00",
+       "partition_date_us": 1609632000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609545600000000,
+       "partition_key": "2021-01-02T00:00:00",
+       "partition_date_us": 1609545600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609632000000000,
+       "partition_key": "2021-01-03T00:00:00",
+       "partition_date_us": 1609632000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609718400000000,
+       "partition_key": "2021-01-04T00:00:00",
+       "partition_date_us": 1609718400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767225600000000,
+       "partition_key": "2026-01-01T00:00:00",
+       "partition_date_us": 1767225600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767312000000000,
+       "partition_key": "2026-01-02T00:00:00",
+       "partition_date_us": 1767312000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767398400000000,
+       "partition_key": "2026-01-03T00:00:00",
+       "partition_date_us": 1767398400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767225600000000,
+       "partition_key": "2026-01-01T00:00:00",
+       "partition_date_us": 1767225600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767312000000000,
+       "partition_key": "2026-01-02T00:00:00",
+       "partition_date_us": 1767312000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767398400000000,
+       "partition_key": "2026-01-03T00:00:00",
+       "partition_date_us": 1767398400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609459200000000,
+       "partition_key": "2021-01-01T00:00:00",
+       "partition_date_us": 1609459200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609545600000000,
+       "partition_key": "2021-01-02T00:00:00",
+       "partition_date_us": 1609545600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609632000000000,
+       "partition_key": "2021-01-03T00:00:00",
+       "partition_date_us": 1609632000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609545600000000,
+       "partition_key": "2021-01-02T00:00:00",
+       "partition_date_us": 1609545600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609632000000000,
+       "partition_key": "2021-01-03T00:00:00",
+       "partition_date_us": 1609632000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1609718400000000,
+       "partition_key": "2021-01-04T00:00:00",
+       "partition_date_us": 1609718400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609459200000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781481600000000,
+       "partition_key": "2026-06-15T00:00:00",
+       "partition_date_us": 1781481600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781568000000000,
+       "partition_key": "2026-06-16T00:00:00",
+       "partition_date_us": 1781568000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781654400000000,
+       "partition_key": "2026-06-17T00:00:00",
+       "partition_date_us": 1781654400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1609545600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781481600000000,
+       "partition_key": "2026-06-15T00:00:00",
+       "partition_date_us": 1781481600000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781568000000000,
+       "partition_key": "2026-06-16T00:00:00",
+       "partition_date_us": 1781568000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781654400000000,
+       "partition_key": "2026-06-17T00:00:00",
+       "partition_date_us": 1781654400000000
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "dag_id": "synth_cron_partition_offset_day",
+   "source": "synthetic",
+   "type": "airflow.timetables.trigger.CronPartitionTimetable",
+   "serialized": {
+    "timetable": {
+     "__type": "airflow.timetables.trigger.CronPartitionTimetable",
+     "__var": {
+      "expression": "0 0 * * *",
+      "timezone": "UTC",
+      "run_immediately": false,
+      "run_offset": 1,
+      "key_format": "%Y-%m-%d"
+     }
+    },
+    "timezone": "UTC",
+    "start_date": "1767225600.0",
+    "end_date": null,
+    "catchup": true,
+    "schedule": null
+   },
+   "supported": true,
+   "decode_error": null,
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767225600000000,
+       "start_us": 1767225600000000,
+       "end_us": 1767225600000000,
+       "run_after_us": 1767225600000000
+      },
+      {
+       "logical_date_us": 1767312000000000,
+       "start_us": 1767312000000000,
+       "end_us": 1767312000000000,
+       "run_after_us": 1767312000000000
+      },
+      {
+       "logical_date_us": 1767398400000000,
+       "start_us": 1767398400000000,
+       "end_us": 1767398400000000,
+       "run_after_us": 1767398400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767312000000000,
+       "start_us": 1767312000000000,
+       "end_us": 1767312000000000,
+       "run_after_us": 1767312000000000
+      },
+      {
+       "logical_date_us": 1767398400000000,
+       "start_us": 1767398400000000,
+       "end_us": 1767398400000000,
+       "run_after_us": 1767398400000000
+      },
+      {
+       "logical_date_us": 1767484800000000,
+       "start_us": 1767484800000000,
+       "end_us": 1767484800000000,
+       "run_after_us": 1767484800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767225600000000,
+       "start_us": 1767225600000000,
+       "end_us": 1767225600000000,
+       "run_after_us": 1767225600000000
+      },
+      {
+       "logical_date_us": 1767312000000000,
+       "start_us": 1767312000000000,
+       "end_us": 1767312000000000,
+       "run_after_us": 1767312000000000
+      },
+      {
+       "logical_date_us": 1767398400000000,
+       "start_us": 1767398400000000,
+       "end_us": 1767398400000000,
+       "run_after_us": 1767398400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767312000000000,
+       "start_us": 1767312000000000,
+       "end_us": 1767312000000000,
+       "run_after_us": 1767312000000000
+      },
+      {
+       "logical_date_us": 1767398400000000,
+       "start_us": 1767398400000000,
+       "end_us": 1767398400000000,
+       "run_after_us": 1767398400000000
+      },
+      {
+       "logical_date_us": 1767484800000000,
+       "start_us": 1767484800000000,
+       "end_us": 1767484800000000,
+       "run_after_us": 1767484800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767225600000000,
+       "start_us": 1767225600000000,
+       "end_us": 1767225600000000,
+       "run_after_us": 1767225600000000
+      },
+      {
+       "logical_date_us": 1767312000000000,
+       "start_us": 1767312000000000,
+       "end_us": 1767312000000000,
+       "run_after_us": 1767312000000000
+      },
+      {
+       "logical_date_us": 1767398400000000,
+       "start_us": 1767398400000000,
+       "end_us": 1767398400000000,
+       "run_after_us": 1767398400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1767312000000000,
+       "start_us": 1767312000000000,
+       "end_us": 1767312000000000,
+       "run_after_us": 1767312000000000
+      },
+      {
+       "logical_date_us": 1767398400000000,
+       "start_us": 1767398400000000,
+       "end_us": 1767398400000000,
+       "run_after_us": 1767398400000000
+      },
+      {
+       "logical_date_us": 1767484800000000,
+       "start_us": 1767484800000000,
+       "end_us": 1767484800000000,
+       "run_after_us": 1767484800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781481600000000,
+       "start_us": 1781481600000000,
+       "end_us": 1781481600000000,
+       "run_after_us": 1781481600000000
+      },
+      {
+       "logical_date_us": 1781568000000000,
+       "start_us": 1781568000000000,
+       "end_us": 1781568000000000,
+       "run_after_us": 1781568000000000
+      },
+      {
+       "logical_date_us": 1781654400000000,
+       "start_us": 1781654400000000,
+       "end_us": 1781654400000000,
+       "run_after_us": 1781654400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1781481600000000,
+       "start_us": 1781481600000000,
+       "end_us": 1781481600000000,
+       "run_after_us": 1781481600000000
+      },
+      {
+       "logical_date_us": 1781568000000000,
+       "start_us": 1781568000000000,
+       "end_us": 1781568000000000,
+       "run_after_us": 1781568000000000
+      },
+      {
+       "logical_date_us": 1781654400000000,
+       "start_us": 1781654400000000,
+       "end_us": 1781654400000000,
+       "run_after_us": 1781654400000000
+      }
+     ]
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ],
+   "v2_chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767225600000000,
+       "partition_key": "2026-01-02",
+       "partition_date_us": 1767312000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767312000000000,
+       "partition_key": "2026-01-03",
+       "partition_date_us": 1767398400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767398400000000,
+       "partition_key": "2026-01-04",
+       "partition_date_us": 1767484800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767312000000000,
+       "partition_key": "2026-01-03",
+       "partition_date_us": 1767398400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767398400000000,
+       "partition_key": "2026-01-04",
+       "partition_date_us": 1767484800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767484800000000,
+       "partition_key": "2026-01-05",
+       "partition_date_us": 1767571200000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767225600000000,
+       "partition_key": "2026-01-02",
+       "partition_date_us": 1767312000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767312000000000,
+       "partition_key": "2026-01-03",
+       "partition_date_us": 1767398400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767398400000000,
+       "partition_key": "2026-01-04",
+       "partition_date_us": 1767484800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767312000000000,
+       "partition_key": "2026-01-03",
+       "partition_date_us": 1767398400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767398400000000,
+       "partition_key": "2026-01-04",
+       "partition_date_us": 1767484800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767484800000000,
+       "partition_key": "2026-01-05",
+       "partition_date_us": 1767571200000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767225600000000,
+       "partition_key": "2026-01-02",
+       "partition_date_us": 1767312000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767312000000000,
+       "partition_key": "2026-01-03",
+       "partition_date_us": 1767398400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767398400000000,
+       "partition_key": "2026-01-04",
+       "partition_date_us": 1767484800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767312000000000,
+       "partition_key": "2026-01-03",
+       "partition_date_us": 1767398400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767398400000000,
+       "partition_key": "2026-01-04",
+       "partition_date_us": 1767484800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767484800000000,
+       "partition_key": "2026-01-05",
+       "partition_date_us": 1767571200000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1767225600000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781481600000000,
+       "partition_key": "2026-06-16",
+       "partition_date_us": 1781568000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781568000000000,
+       "partition_key": "2026-06-17",
+       "partition_date_us": 1781654400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781654400000000,
+       "partition_key": "2026-06-18",
+       "partition_date_us": 1781740800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1767312000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781481600000000,
+       "partition_key": "2026-06-16",
+       "partition_date_us": 1781568000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781568000000000,
+       "partition_key": "2026-06-17",
+       "partition_date_us": 1781654400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1781654400000000,
+       "partition_key": "2026-06-18",
+       "partition_date_us": 1781740800000000
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "dag_id": "synth_cron_partition_hourly_fall_fold_zurich",
+   "source": "synthetic",
+   "type": "airflow.timetables.trigger.CronPartitionTimetable",
+   "serialized": {
+    "timetable": {
+     "__type": "airflow.timetables.trigger.CronPartitionTimetable",
+     "__var": {
+      "expression": "30 * * * *",
+      "timezone": "Europe/Zurich",
+      "run_immediately": false,
+      "run_offset": 0,
+      "key_format": "%Y-%m-%dT%H:%M:%S"
+     }
+    },
+    "timezone": "Europe/Zurich",
+    "start_date": "1792800000.0",
+    "end_date": null,
+    "catchup": true,
+    "schedule": null
+   },
+   "supported": true,
+   "decode_error": null,
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1792800000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1792801800000000,
+       "start_us": 1792801800000000,
+       "end_us": 1792801800000000,
+       "run_after_us": 1792801800000000
+      },
+      {
+       "logical_date_us": 1792805400000000,
+       "start_us": 1792805400000000,
+       "end_us": 1792805400000000,
+       "run_after_us": 1792805400000000
+      },
+      {
+       "logical_date_us": 1792809000000000,
+       "start_us": 1792809000000000,
+       "end_us": 1792809000000000,
+       "run_after_us": 1792809000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1792886400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1792888200000000,
+       "start_us": 1792888200000000,
+       "end_us": 1792888200000000,
+       "run_after_us": 1792888200000000
+      },
+      {
+       "logical_date_us": 1792891800000000,
+       "start_us": 1792891800000000,
+       "end_us": 1792891800000000,
+       "run_after_us": 1792891800000000
+      },
+      {
+       "logical_date_us": 1792895400000000,
+       "start_us": 1792895400000000,
+       "end_us": 1792895400000000,
+       "run_after_us": 1792895400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1792800000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1792801800000000,
+       "start_us": 1792801800000000,
+       "end_us": 1792801800000000,
+       "run_after_us": 1792801800000000
+      },
+      {
+       "logical_date_us": 1792805400000000,
+       "start_us": 1792805400000000,
+       "end_us": 1792805400000000,
+       "run_after_us": 1792805400000000
+      },
+      {
+       "logical_date_us": 1792809000000000,
+       "start_us": 1792809000000000,
+       "end_us": 1792809000000000,
+       "run_after_us": 1792809000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1792886400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1792888200000000,
+       "start_us": 1792888200000000,
+       "end_us": 1792888200000000,
+       "run_after_us": 1792888200000000
+      },
+      {
+       "logical_date_us": 1792891800000000,
+       "start_us": 1792891800000000,
+       "end_us": 1792891800000000,
+       "run_after_us": 1792891800000000
+      },
+      {
+       "logical_date_us": 1792895400000000,
+       "start_us": 1792895400000000,
+       "end_us": 1792895400000000,
+       "run_after_us": 1792895400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1792800000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1792801800000000,
+       "start_us": 1792801800000000,
+       "end_us": 1792801800000000,
+       "run_after_us": 1792801800000000
+      },
+      {
+       "logical_date_us": 1792805400000000,
+       "start_us": 1792805400000000,
+       "end_us": 1792805400000000,
+       "run_after_us": 1792805400000000
+      },
+      {
+       "logical_date_us": 1792809000000000,
+       "start_us": 1792809000000000,
+       "end_us": 1792809000000000,
+       "run_after_us": 1792809000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1792886400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1792888200000000,
+       "start_us": 1792888200000000,
+       "end_us": 1792888200000000,
+       "run_after_us": 1792888200000000
+      },
+      {
+       "logical_date_us": 1792891800000000,
+       "start_us": 1792891800000000,
+       "end_us": 1792891800000000,
+       "run_after_us": 1792891800000000
+      },
+      {
+       "logical_date_us": 1792895400000000,
+       "start_us": 1792895400000000,
+       "end_us": 1792895400000000,
+       "run_after_us": 1792895400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1792800000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1792801800000000,
+       "start_us": 1792801800000000,
+       "end_us": 1792801800000000,
+       "run_after_us": 1792801800000000
+      },
+      {
+       "logical_date_us": 1792805400000000,
+       "start_us": 1792805400000000,
+       "end_us": 1792805400000000,
+       "run_after_us": 1792805400000000
+      },
+      {
+       "logical_date_us": 1792809000000000,
+       "start_us": 1792809000000000,
+       "end_us": 1792809000000000,
+       "run_after_us": 1792809000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1792886400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1792888200000000,
+       "start_us": 1792888200000000,
+       "end_us": 1792888200000000,
+       "run_after_us": 1792888200000000
+      },
+      {
+       "logical_date_us": 1792891800000000,
+       "start_us": 1792891800000000,
+       "end_us": 1792891800000000,
+       "run_after_us": 1792891800000000
+      },
+      {
+       "logical_date_us": 1792895400000000,
+       "start_us": 1792895400000000,
+       "end_us": 1792895400000000,
+       "run_after_us": 1792895400000000
+      }
+     ]
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ],
+   "v2_chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1792800000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792801800000000,
+       "partition_key": "2026-10-24T02:30:00",
+       "partition_date_us": 1792801800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792805400000000,
+       "partition_key": "2026-10-24T03:30:00",
+       "partition_date_us": 1792805400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792809000000000,
+       "partition_key": "2026-10-24T04:30:00",
+       "partition_date_us": 1792809000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1792886400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792888200000000,
+       "partition_key": "2026-10-25T02:30:00",
+       "partition_date_us": 1792888200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792891800000000,
+       "partition_key": "2026-10-25T02:30:00",
+       "partition_date_us": 1792891800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792895400000000,
+       "partition_key": "2026-10-25T03:30:00",
+       "partition_date_us": 1792895400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1792800000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792801800000000,
+       "partition_key": "2026-10-24T02:30:00",
+       "partition_date_us": 1792801800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792805400000000,
+       "partition_key": "2026-10-24T03:30:00",
+       "partition_date_us": 1792805400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792809000000000,
+       "partition_key": "2026-10-24T04:30:00",
+       "partition_date_us": 1792809000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1792886400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792888200000000,
+       "partition_key": "2026-10-25T02:30:00",
+       "partition_date_us": 1792888200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792891800000000,
+       "partition_key": "2026-10-25T02:30:00",
+       "partition_date_us": 1792891800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792895400000000,
+       "partition_key": "2026-10-25T03:30:00",
+       "partition_date_us": 1792895400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1792800000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792801800000000,
+       "partition_key": "2026-10-24T02:30:00",
+       "partition_date_us": 1792801800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792805400000000,
+       "partition_key": "2026-10-24T03:30:00",
+       "partition_date_us": 1792805400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792809000000000,
+       "partition_key": "2026-10-24T04:30:00",
+       "partition_date_us": 1792809000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1792886400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792888200000000,
+       "partition_key": "2026-10-25T02:30:00",
+       "partition_date_us": 1792888200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792891800000000,
+       "partition_key": "2026-10-25T02:30:00",
+       "partition_date_us": 1792891800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792895400000000,
+       "partition_key": "2026-10-25T03:30:00",
+       "partition_date_us": 1792895400000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1792800000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792801800000000,
+       "partition_key": "2026-10-24T02:30:00",
+       "partition_date_us": 1792801800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792805400000000,
+       "partition_key": "2026-10-24T03:30:00",
+       "partition_date_us": 1792805400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792809000000000,
+       "partition_key": "2026-10-24T04:30:00",
+       "partition_date_us": 1792809000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1792886400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792888200000000,
+       "partition_key": "2026-10-25T02:30:00",
+       "partition_date_us": 1792888200000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792891800000000,
+       "partition_key": "2026-10-25T02:30:00",
+       "partition_date_us": 1792891800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1792895400000000,
+       "partition_key": "2026-10-25T03:30:00",
+       "partition_date_us": 1792895400000000
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "dag_id": "synth_cron_partition_spring_gap_zurich_offset",
+   "source": "synthetic",
+   "type": "airflow.timetables.trigger.CronPartitionTimetable",
+   "serialized": {
+    "timetable": {
+     "__type": "airflow.timetables.trigger.CronPartitionTimetable",
+     "__var": {
+      "expression": "30 2 * * *",
+      "timezone": "Europe/Zurich",
+      "run_immediately": false,
+      "run_offset": -1,
+      "key_format": "%Y-%m-%d"
+     }
+    },
+    "timezone": "Europe/Zurich",
+    "start_date": "1774656000.0",
+    "end_date": "1775000000.0",
+    "catchup": true,
+    "schedule": null
+   },
+   "supported": true,
+   "decode_error": null,
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1774656000000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": 1774661400000000,
+       "start_us": 1774661400000000,
+       "end_us": 1774661400000000,
+       "run_after_us": 1774661400000000
+      },
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1774830600000000,
+       "start_us": 1774830600000000,
+       "end_us": 1774830600000000,
+       "run_after_us": 1774830600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1774742400000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1774830600000000,
+       "start_us": 1774830600000000,
+       "end_us": 1774830600000000,
+       "run_after_us": 1774830600000000
+      },
+      {
+       "logical_date_us": 1774917000000000,
+       "start_us": 1774917000000000,
+       "end_us": 1774917000000000,
+       "run_after_us": 1774917000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1774656000000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": 1774661400000000,
+       "start_us": 1774661400000000,
+       "end_us": 1774661400000000,
+       "run_after_us": 1774661400000000
+      },
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1774830600000000,
+       "start_us": 1774830600000000,
+       "end_us": 1774830600000000,
+       "run_after_us": 1774830600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1774742400000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1774830600000000,
+       "start_us": 1774830600000000,
+       "end_us": 1774830600000000,
+       "run_after_us": 1774830600000000
+      },
+      {
+       "logical_date_us": 1774917000000000,
+       "start_us": 1774917000000000,
+       "end_us": 1774917000000000,
+       "run_after_us": 1774917000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1774656000000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": 1774661400000000,
+       "start_us": 1774661400000000,
+       "end_us": 1774661400000000,
+       "run_after_us": 1774661400000000
+      },
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1774830600000000,
+       "start_us": 1774830600000000,
+       "end_us": 1774830600000000,
+       "run_after_us": 1774830600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1774742400000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1774830600000000,
+       "start_us": 1774830600000000,
+       "end_us": 1774830600000000,
+       "run_after_us": 1774830600000000
+      },
+      {
+       "logical_date_us": 1774917000000000,
+       "start_us": 1774917000000000,
+       "end_us": 1774917000000000,
+       "run_after_us": 1774917000000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1774656000000000,
+     "latest_us": 1775000000000000,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1774742400000000,
+     "latest_us": 1775000000000000,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ],
+   "v2_chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1774656000000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774661400000000,
+       "partition_key": "2026-03-27",
+       "partition_date_us": 1774575000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774747800000000,
+       "partition_key": "2026-03-28",
+       "partition_date_us": 1774661400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774830600000000,
+       "partition_key": "2026-03-29",
+       "partition_date_us": 1774747800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1774742400000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774747800000000,
+       "partition_key": "2026-03-28",
+       "partition_date_us": 1774661400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774830600000000,
+       "partition_key": "2026-03-29",
+       "partition_date_us": 1774747800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774917000000000,
+       "partition_key": "2026-03-30",
+       "partition_date_us": 1774830600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1774656000000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774661400000000,
+       "partition_key": "2026-03-27",
+       "partition_date_us": 1774575000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774747800000000,
+       "partition_key": "2026-03-28",
+       "partition_date_us": 1774661400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774830600000000,
+       "partition_key": "2026-03-29",
+       "partition_date_us": 1774747800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1774742400000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774747800000000,
+       "partition_key": "2026-03-28",
+       "partition_date_us": 1774661400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774830600000000,
+       "partition_key": "2026-03-29",
+       "partition_date_us": 1774747800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774917000000000,
+       "partition_key": "2026-03-30",
+       "partition_date_us": 1774830600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1774656000000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774661400000000,
+       "partition_key": "2026-03-27",
+       "partition_date_us": 1774575000000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774747800000000,
+       "partition_key": "2026-03-28",
+       "partition_date_us": 1774661400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774830600000000,
+       "partition_key": "2026-03-29",
+       "partition_date_us": 1774747800000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1774742400000000,
+     "latest_us": 1775000000000000,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774747800000000,
+       "partition_key": "2026-03-28",
+       "partition_date_us": 1774661400000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774830600000000,
+       "partition_key": "2026-03-29",
+       "partition_date_us": 1774747800000000
+      },
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1774917000000000,
+       "partition_key": "2026-03-30",
+       "partition_date_us": 1774830600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1774656000000000,
+     "latest_us": 1775000000000000,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1774742400000000,
+     "latest_us": 1775000000000000,
+     "runs": []
+    }
+   ]
+  },
+  {
+   "dag_id": "synth_cron_partition_end_date",
+   "source": "synthetic",
+   "type": "airflow.timetables.trigger.CronPartitionTimetable",
+   "serialized": {
+    "timetable": {
+     "__type": "airflow.timetables.trigger.CronPartitionTimetable",
+     "__var": {
+      "expression": "0 0 * * *",
+      "timezone": "America/New_York",
+      "run_immediately": false,
+      "run_offset": -1,
+      "key_format": "%Y-%m-%dT%H:%M:%S"
+     }
+    },
+    "timezone": "America/New_York",
+    "start_date": "1767225600.0",
+    "end_date": "1767312000.0",
+    "catchup": false,
+    "schedule": null
+   },
+   "supported": true,
+   "decode_error": null,
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1767225600000000,
+     "latest_us": 1767312000000000,
+     "runs": [
+      {
+       "logical_date_us": 1767243600000000,
+       "start_us": 1767243600000000,
+       "end_us": 1767243600000000,
+       "run_after_us": 1767243600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1767312000000000,
+     "latest_us": 1767312000000000,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1767225600000000,
+     "latest_us": 1767312000000000,
+     "runs": [
+      {
+       "logical_date_us": 1767243600000000,
+       "start_us": 1767243600000000,
+       "end_us": 1767243600000000,
+       "run_after_us": 1767243600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1767312000000000,
+     "latest_us": 1767312000000000,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1767225600000000,
+     "latest_us": 1767312000000000,
+     "runs": [
+      {
+       "logical_date_us": 1767243600000000,
+       "start_us": 1767243600000000,
+       "end_us": 1767243600000000,
+       "run_after_us": 1767243600000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1767312000000000,
+     "latest_us": 1767312000000000,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1767225600000000,
+     "latest_us": 1767312000000000,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1767312000000000,
+     "latest_us": 1767312000000000,
+     "runs": []
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1767225600000000,
+     "end_us": 1767225600000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1781526896000000,
+     "end_us": 1781526896000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772955000000000,
+     "end_us": 1772955000000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1792888200000000,
+     "end_us": 1792888200000000
+    }
+   ],
+   "v2_chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1767225600000000,
+     "latest_us": 1767312000000000,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767243600000000,
+       "partition_key": "2025-12-31T00:00:00",
+       "partition_date_us": 1767157200000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1767312000000000,
+     "latest_us": 1767312000000000,
+     "runs": []
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1767225600000000,
+     "latest_us": 1767312000000000,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767243600000000,
+       "partition_key": "2025-12-31T00:00:00",
+       "partition_date_us": 1767157200000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1767312000000000,
+     "latest_us": 1767312000000000,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1767225600000000,
+     "latest_us": 1767312000000000,
+     "runs": [
+      {
+       "logical_date_us": null,
+       "start_us": null,
+       "end_us": null,
+       "run_after_us": 1767243600000000,
+       "partition_key": "2025-12-31T00:00:00",
+       "partition_date_us": 1767157200000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1767312000000000,
+     "latest_us": 1767312000000000,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1767225600000000,
+     "latest_us": 1767312000000000,
+     "runs": []
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1767312000000000,
+     "latest_us": 1767312000000000,
+     "runs": []
+    }
+   ]
+  },
+  {
+   "dag_id": "synth_events",
+   "source": "synthetic",
+   "type": "airflow.timetables.events.EventsTimetable",
+   "serialized": {
+    "timetable": {
+     "__type": "airflow.timetables.events.EventsTimetable",
+     "__var": {
+      "event_dates": [
+       "2026-03-08T09:30:00+00:00",
+       "2026-03-29T01:30:00+00:00",
+       "2026-11-01T06:45:00+00:00"
+      ],
+      "restrict_to_events": true,
+      "description": "3 events between 2026-03-08T09:30:00+00:00 and 2026-11-01T06:45:00+00:00",
+      "_summary": "3 events"
+     }
+    },
+    "timezone": "UTC",
+    "start_date": "1774656000.0",
+    "end_date": null,
+    "catchup": false,
+    "schedule": null
+   },
+   "supported": true,
+   "decode_error": null,
+   "chains": [
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1774656000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1793515500000000,
+       "start_us": 1793515500000000,
+       "end_us": 1793515500000000,
+       "run_after_us": 1793515500000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": true,
+     "earliest_us": 1774742400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1793515500000000,
+       "start_us": 1793515500000000,
+       "end_us": 1793515500000000,
+       "run_after_us": 1793515500000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1774656000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1793515500000000,
+       "start_us": 1793515500000000,
+       "end_us": 1793515500000000,
+       "run_after_us": 1793515500000000
+      }
+     ]
+    },
+    {
+     "now_us": 1767225600000000,
+     "catchup": false,
+     "earliest_us": 1774742400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1793515500000000,
+       "start_us": 1793515500000000,
+       "end_us": 1793515500000000,
+       "run_after_us": 1793515500000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1774656000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1793515500000000,
+       "start_us": 1793515500000000,
+       "end_us": 1793515500000000,
+       "run_after_us": 1793515500000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": true,
+     "earliest_us": 1774742400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1774747800000000,
+       "start_us": 1774747800000000,
+       "end_us": 1774747800000000,
+       "run_after_us": 1774747800000000
+      },
+      {
+       "logical_date_us": 1793515500000000,
+       "start_us": 1793515500000000,
+       "end_us": 1793515500000000,
+       "run_after_us": 1793515500000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1774656000000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1793515500000000,
+       "start_us": 1793515500000000,
+       "end_us": 1793515500000000,
+       "run_after_us": 1793515500000000
+      }
+     ]
+    },
+    {
+     "now_us": 1781526896000000,
+     "catchup": false,
+     "earliest_us": 1774742400000000,
+     "latest_us": null,
+     "runs": [
+      {
+       "logical_date_us": 1793515500000000,
+       "start_us": 1793515500000000,
+       "end_us": 1793515500000000,
+       "run_after_us": 1793515500000000
+      }
+     ]
+    }
+   ],
+   "manual": [
+    {
+     "run_after_us": 1767225600000000,
+     "start_us": 1772962200000000,
+     "end_us": 1772962200000000
+    },
+    {
+     "run_after_us": 1781526896000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1772955000000000,
+     "start_us": 1772962200000000,
+     "end_us": 1772962200000000
+    },
+    {
+     "run_after_us": 1793515500000000,
+     "start_us": 1793515500000000,
+     "end_us": 1793515500000000
+    },
+    {
+     "run_after_us": 1774747800000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
+    },
+    {
+     "run_after_us": 1792888200000000,
+     "start_us": 1774747800000000,
+     "end_us": 1774747800000000
     }
    ]
   }
