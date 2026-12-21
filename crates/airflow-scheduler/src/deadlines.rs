@@ -4,6 +4,8 @@
 //! `models/deadline.py:160-330` (`handle_miss`, the context and the callback queues) and
 //! `models/callback.py:241-296` (the triggerer/executor split).
 
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Row};
@@ -228,9 +230,55 @@ pub async fn process(pool: &PgPool) -> Result<usize, sqlx::Error> {
     Ok(processed)
 }
 
+/// `[callbacks] callback_execution_timeout`: positive seconds, 0/None disabled (3.4.1 default).
+fn callback_execution_timeout() -> Option<Duration> {
+    timeout_from_value(airflow_config::get("callbacks", "callback_execution_timeout").as_deref())
+}
+
+fn timeout_from_value(value: Option<&str>) -> Option<Duration> {
+    value
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .map(|seconds| Duration::from_secs(seconds as u64))
+}
+
+enum ChildWait {
+    Output(std::process::Output),
+    Timeout,
+    Failed,
+}
+
+/// Wait for the callback child, killing it when the configured timeout expires.
+async fn wait_child(child: tokio::process::Child, timeout: Option<Duration>) -> ChildWait {
+    let waited = match timeout {
+        Some(timeout) => match tokio::time::timeout(timeout, child.wait_with_output()).await {
+            Ok(result) => result,
+            Err(_) => return ChildWait::Timeout,
+        },
+        None => child.wait_with_output().await,
+    };
+    match waited {
+        Ok(output) => ChildWait::Output(output),
+        Err(_) => ChildWait::Failed,
+    }
+}
+
 /// Run one pending executor callback in a Python child and record its result
 /// (`jobs/scheduler_job_runner.py:1356-1420`, `callback_supervisor.py:120-207`).
 async fn run_executor_callback(pool: PgPool, callback_id: String, raw: Value, dag_id: String) {
+    let row = match crate::callback::decode_row(&raw) {
+        Ok(row) => row,
+        Err(output) => {
+            let _ = sqlx::query(
+                "update callback set state = 'failed', output = $2 where id = $1::uuid",
+            )
+            .bind(&callback_id)
+            .bind(output)
+            .execute(&pool)
+            .await;
+            return;
+        }
+    };
     let dags_folder = airflow_config::get("core", "dags_folder").unwrap_or_default();
     let relative: Option<String> =
         sqlx::query_scalar("select relative_fileloc from dag where dag_id = $1")
@@ -239,11 +287,7 @@ async fn run_executor_callback(pool: PgPool, callback_id: String, raw: Value, da
             .await
             .ok()
             .flatten();
-    let request = json!({
-        "data": raw,
-        "dags_folder": dags_folder,
-        "relative_fileloc": relative.unwrap_or_default(),
-    });
+    let request = row.into_request(&dags_folder, &relative.unwrap_or_default());
     let python =
         std::env::var("RUST_SCHEDULER_PYTHON").unwrap_or_else(|_| "python3.13".to_string());
     let child = tokio::process::Command::new(python)
@@ -251,6 +295,7 @@ async fn run_executor_callback(pool: PgPool, callback_id: String, raw: Value, da
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
+        .kill_on_drop(true)
         .spawn();
     let Ok(mut child) = child else {
         let _ = sqlx::query("update callback set state = 'failed', output = 'callback child failed to spawn' where id = $1::uuid")
@@ -263,27 +308,38 @@ async fn run_executor_callback(pool: PgPool, callback_id: String, raw: Value, da
         use tokio::io::AsyncWriteExt;
         let _ = stdin.write_all(request.to_string().as_bytes()).await;
     }
-    let output = child.wait_with_output().await;
-    let line = output
-        .ok()
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .and_then(|stdout| {
-            stdout
-                .lines()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-                .map(str::to_string)
-        });
-    let answer: Value = line
-        .and_then(|line| serde_json::from_str(&line).ok())
-        .unwrap_or_else(
-            || json!({"state": "failed", "output": "callback child produced no answer"}),
-        );
-    let state = answer
-        .get("state")
-        .and_then(Value::as_str)
-        .unwrap_or("failed");
-    let output = answer.get("output").cloned().unwrap_or(Value::Null);
+    let wait = wait_child(child, callback_execution_timeout()).await;
+    let (state, output) = match wait {
+        ChildWait::Timeout => (
+            "failed".to_string(),
+            Value::String("Callback execution timeout exceeded".to_string()),
+        ),
+        ChildWait::Output(output) => {
+            let line = String::from_utf8(output.stdout).ok().and_then(|stdout| {
+                stdout
+                    .lines()
+                    .rev()
+                    .find(|line| !line.trim().is_empty())
+                    .map(str::to_string)
+            });
+            let answer: Value = line
+                .and_then(|line| serde_json::from_str(&line).ok())
+                .unwrap_or_else(
+                    || json!({"state": "failed", "output": "callback child produced no answer"}),
+                );
+            let state = answer
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("failed")
+                .to_string();
+            let output = answer.get("output").cloned().unwrap_or(Value::Null);
+            (state, output)
+        }
+        ChildWait::Failed => (
+            "failed".to_string(),
+            Value::String("callback child produced no answer".to_string()),
+        ),
+    };
     let _ = sqlx::query("update callback set state = $2, output = $3 where id = $1::uuid")
         .bind(&callback_id)
         .bind(state)
@@ -323,4 +379,54 @@ pub async fn process_executor_callbacks(pool: &PgPool) -> Result<usize, sqlx::Er
         queued += 1;
     }
     Ok(queued)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::process::Command;
+
+    #[test]
+    fn timeout_config_uses_reference_semantics() {
+        assert_eq!(timeout_from_value(None), None);
+        assert_eq!(timeout_from_value(Some("0")), None);
+        assert_eq!(timeout_from_value(Some("-5")), None);
+        assert_eq!(timeout_from_value(Some("bad")), None);
+        assert_eq!(
+            timeout_from_value(Some("300")),
+            Some(Duration::from_secs(300))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hung_child_is_killed_at_the_timeout() {
+        let child = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawns");
+        let started = std::time::Instant::now();
+        let result = wait_child(child, Some(Duration::from_millis(200))).await;
+        assert!(matches!(result, ChildWait::Timeout));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_fast_child_returns_before_the_timeout() {
+        let child = Command::new("sh")
+            .args(["-c", "printf 'quick'"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawns");
+        match wait_child(child, Some(Duration::from_secs(5))).await {
+            ChildWait::Output(output) => assert_eq!(output.stdout, b"quick"),
+            _ => panic!("expected output"),
+        }
+    }
 }
