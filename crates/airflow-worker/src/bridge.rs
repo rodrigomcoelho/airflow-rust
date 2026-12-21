@@ -419,7 +419,7 @@ marker = os.environ.get("FAKE_MARKER", "")
 first = bool(marker) and not os.path.exists(marker)
 if first:
     open(marker, "w").close()
-write({"ready": True})
+write({"ok": True} if mode == "bad_ready" else {"ready": True})
 if mode == "exit_after_ready":
     sys.exit(0)
 while True:
@@ -543,7 +543,10 @@ while True:
             Err(BridgeError::Workload(message)) if message == "bad workload"
         ));
 
-        let mut missing = Bridge::new(0, config("exit_after_ready", None, 100));
-        assert!(matches!(missing.run("one"), Err(BridgeError::Closed(_))));
+        let mut missing = Bridge::new(0, config("bad_ready", None, 100));
+        assert!(matches!(
+            missing.run("one"),
+            Err(BridgeError::Protocol(message)) if message.contains("ready")
+        ));
     }
 }
