@@ -8,13 +8,16 @@
 //! configures none of them, and no recorded case reaches them.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use base64::Engine;
 use chrono::Utc;
 
 const OPTIONS: &str = include_str!("../assets/options.txt");
 const DEFAULTS: &str = include_str!("../assets/defaults.json");
+const DEFAULT_CFG: &str = include_str!("../assets/default_cfg.txt");
 
 /// Written to stderr by `airflow config list`; stdout carries the options with hidden values.
 pub const LIST_STDERR_HINT: &str = "Values are hidden by default. Use `--show-values` to display them (may include sensitive data).";
@@ -24,19 +27,174 @@ pub fn list_output() -> &'static str {
     OPTIONS
 }
 
+/// `os.path.expanduser(os.path.expandvars(value))`, repeated until stable, as Airflow expands
+/// `AIRFLOW_HOME` and `AIRFLOW_CONFIG`.
+fn expand_env_var(value: &str) -> String {
+    let mut current = value.to_string();
+    loop {
+        let expanded = expand_vars(&expand_user(&current));
+        if expanded == current {
+            return expanded;
+        }
+        current = expanded;
+    }
+}
+
+fn expand_user(value: &str) -> String {
+    let Some(home) = std::env::var("HOME").ok().filter(|home| !home.is_empty()) else {
+        return value.to_string();
+    };
+    if value == "~" {
+        return home;
+    }
+    if let Some(rest) = value.strip_prefix("~/") {
+        return format!("{home}/{rest}");
+    }
+    value.to_string()
+}
+
+fn expand_vars(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(index) = rest.find('$') {
+        output.push_str(&rest[..index]);
+        let after = &rest[index + 1..];
+        let (name, consumed) = if let Some(body) = after.strip_prefix('{') {
+            match body.find('}') {
+                Some(end) => (&body[..end], end + 2),
+                None => {
+                    output.push('$');
+                    rest = after;
+                    continue;
+                }
+            }
+        } else {
+            let len = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .map(char::len_utf8)
+                .sum::<usize>();
+            if len == 0 {
+                output.push('$');
+                rest = after;
+                continue;
+            }
+            (&after[..len], len)
+        };
+        match std::env::var(name) {
+            Ok(expanded) => output.push_str(&expanded),
+            Err(_) => output.push_str(&rest[index..index + 1 + consumed]),
+        }
+        rest = &after[consumed..];
+    }
+    output.push_str(rest);
+    output
+}
+
 pub fn airflow_home() -> String {
-    std::env::var("AIRFLOW_HOME").unwrap_or_else(|_| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        format!("{home}/airflow")
-    })
+    match std::env::var("AIRFLOW_HOME") {
+        Ok(value) => expand_env_var(&value),
+        Err(_) => {
+            let home = std::env::var("HOME").unwrap_or_default();
+            format!("{home}/airflow")
+        }
+    }
+}
+
+fn config_path() -> PathBuf {
+    if let Ok(path) = std::env::var("AIRFLOW_CONFIG") {
+        return PathBuf::from(expand_env_var(&path));
+    }
+    PathBuf::from(airflow_home()).join("airflow.cfg")
 }
 
 pub fn config_file() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("AIRFLOW_CONFIG") {
-        return Some(PathBuf::from(path));
+    let path = config_path();
+    path.is_file().then_some(path)
+}
+
+/// Writes the 3.4.1 default `airflow.cfg` when it does not exist yet
+/// (`write_default_airflow_configuration_if_needed` in Airflow's `configuration.py`).
+///
+/// Existing files are never rewritten, so a rerun preserves user edits and `[rust_ui]`. The new
+/// file is mode 0600, like the reference.
+pub fn seed_default_config() -> io::Result<()> {
+    let path = config_path();
+    let home = airflow_home();
+    let fernet_configured =
+        std::env::var("AIRFLOW__CORE__FERNET_KEY").is_ok_and(|value| !value.is_empty());
+    write_default_config(&path, &home, fernet_configured)
+}
+
+fn write_default_config(path: &Path, home: &str, fernet_configured: bool) -> io::Result<()> {
+    if path.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "Airflow config expected to be a path to the configuration file, but got a directory '{}'.",
+                path.display()
+            ),
+        ));
     }
-    let candidate = PathBuf::from(airflow_home()).join("airflow.cfg");
-    candidate.is_file().then_some(candidate)
+    if path.exists() {
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.exists() {
+        if !parent.starts_with(Path::new(home)) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "Config directory '{}' not exists and it is not relative to AIRFLOW_HOME '{}'. Please create this directory first.",
+                    parent.display(),
+                    home
+                ),
+            ));
+        }
+        std::fs::create_dir_all(parent)?;
+    }
+    let fernet_key = if fernet_configured {
+        String::new()
+    } else {
+        generated_key::<32>(&base64::engine::general_purpose::URL_SAFE)?
+    };
+    let secret_key = generated_key::<16>(&base64::engine::general_purpose::STANDARD)?;
+    let jwt_secret = generated_key::<16>(&base64::engine::general_purpose::STANDARD)?;
+    let content = render_default_config(home, &fernet_key, &secret_key, &jwt_secret);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(content.as_bytes())
+}
+
+fn generated_key<const N: usize>(engine: &base64::engine::GeneralPurpose) -> io::Result<String> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes)
+        .map_err(|err| io::Error::other(format!("random source unavailable: {err}")))?;
+    Ok(engine.encode(bytes))
+}
+
+fn render_default_config(
+    home: &str,
+    fernet_key: &str,
+    secret_key: &str,
+    jwt_secret: &str,
+) -> String {
+    DEFAULT_CFG
+        .replace("@@AIRFLOW_HOME@@", home)
+        .replace("@@FERNET_KEY@@", fernet_key)
+        .replace("@@SECRET_KEY@@", secret_key)
+        .replace("@@JWT_SECRET@@", jwt_secret)
 }
 
 fn defaults() -> &'static serde_json::Value {
@@ -165,6 +323,32 @@ pub fn missing_line(section: &str, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "airflow-config-{tag}-{}-{}",
+                std::process::id(),
+                NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn list_has_50_sections_and_600_lines() {
@@ -175,12 +359,18 @@ mod tests {
 
     #[test]
     fn ini_parser_keeps_sections_and_values() {
-        let map = parse_ini("[core]\nexecutor = CeleryExecutor\n# x = 1\n[smtp]\nsmtp_port = 25\n");
+        let map = parse_ini(
+            "[core]\nexecutor = CeleryExecutor\n# x = 1\n[smtp]\nsmtp_port = 25\n[rust_ui]\nmode = react\n",
+        );
         assert_eq!(
             map.get(&("core".to_string(), "executor".to_string())),
             Some(&"CeleryExecutor".to_string())
         );
-        assert_eq!(map.len(), 2);
+        assert_eq!(
+            map.get(&("rust_ui".to_string(), "mode".to_string())),
+            Some(&"react".to_string())
+        );
+        assert_eq!(map.len(), 3);
     }
 
     #[test]
@@ -225,5 +415,149 @@ mod tests {
         }
         assert!(!is_placeholder("hunter2"));
         assert!(!is_placeholder(""));
+    }
+
+    #[test]
+    fn default_cfg_template_matches_the_reference_shape() {
+        assert_eq!(DEFAULT_CFG.lines().count(), 5276);
+        assert_eq!(
+            DEFAULT_CFG.lines().filter(|l| l.starts_with('[')).count(),
+            50
+        );
+        assert_eq!(DEFAULT_CFG.matches("@@AIRFLOW_HOME@@").count(), 6);
+        for marker in ["@@FERNET_KEY@@", "@@SECRET_KEY@@", "@@JWT_SECRET@@"] {
+            assert_eq!(DEFAULT_CFG.matches(marker).count(), 1, "{marker}");
+        }
+        assert!(DEFAULT_CFG.contains("\npending_partitioned_dag_run_timeout = {}\n"));
+        assert!(DEFAULT_CFG.contains("# Example: pending_partitioned_dag_run_timeout = {\"daily_sales\": 3600, \"hourly_inventory\": 900}\n"));
+        assert!(DEFAULT_CFG.contains(
+            "Secret key to encrypt connection passwords, variables and trigger kwargs in the db"
+        ));
+    }
+
+    #[test]
+    fn rendered_cfg_expands_home_and_secrets() {
+        let text = render_default_config("/tmp/ah", "fernet-key", "secret-key", "jwt-key");
+        assert!(!text.contains("@@"));
+        assert!(text.contains("dags_folder = /tmp/ah/dags\n"));
+        assert!(text.contains("sql_alchemy_conn = sqlite:////tmp/ah/airflow.db\n"));
+        assert!(text.contains("plugins_folder = /tmp/ah/plugins\n"));
+        assert!(text.contains("base_log_folder = /tmp/ah/logs\n"));
+        assert!(
+            text.contains(
+                "dag_processor_child_process_log_directory = /tmp/ah/logs/dag_processor\n"
+            )
+        );
+        assert!(text.contains("config_file = /tmp/ah/webserver_config.py\n"));
+        assert!(text.contains("fernet_key = fernet-key\n"));
+        assert!(text.contains("secret_key = secret-key\n"));
+        assert!(text.contains("jwt_secret = jwt-key\n"));
+        assert!(text.contains("\"pod_template_file\": \"/opt/airflow/pod_templates/java.yaml\""));
+    }
+
+    #[test]
+    fn seed_writes_default_cfg_with_generated_secrets() {
+        let temp = TempDir::new("seed");
+        let home = temp.0.join("home");
+        let path = home.join("config").join("airflow.cfg");
+        write_default_config(&path, home.to_str().unwrap(), false).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 5276);
+        assert!(text.contains(&format!("dags_folder = {}/dags\n", home.display())));
+        let fernet = value_of(&text, "fernet_key").unwrap();
+        let secret = value_of(&text, "secret_key").unwrap();
+        let jwt = value_of(&text, "jwt_secret").unwrap();
+        assert_eq!(fernet.len(), 44);
+        assert!(fernet.ends_with('='));
+        assert!(
+            fernet
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_=".contains(&b))
+        );
+        assert_eq!(secret.len(), 24);
+        assert!(secret.ends_with("=="));
+        assert_eq!(jwt.len(), 24);
+        assert!(jwt.ends_with("=="));
+        assert_ne!(secret, jwt);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn seed_leaves_fernet_key_empty_when_env_sets_it() {
+        let temp = TempDir::new("fernet");
+        let path = temp.0.join("airflow.cfg");
+        write_default_config(&path, "/opt/testhome", true).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("fernet_key = \n"));
+        assert!(!value_of(&text, "secret_key").unwrap().is_empty());
+        assert!(!value_of(&text, "jwt_secret").unwrap().is_empty());
+    }
+
+    #[test]
+    fn seed_preserves_an_existing_file_including_rust_ui() {
+        let temp = TempDir::new("existing");
+        let path = temp.0.join("airflow.cfg");
+        let existing = "[core]\nfernet_key = custom\n\n[rust_ui]\nmode = react\n";
+        fs::write(&path, existing).unwrap();
+        write_default_config(&path, "/opt/testhome", false).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), existing);
+    }
+
+    #[test]
+    fn seed_creates_missing_parents_under_airflow_home() {
+        let temp = TempDir::new("parents");
+        let home = temp.0.join("home");
+        let path = home.join("nested").join("config").join("airflow.cfg");
+        write_default_config(&path, home.to_str().unwrap(), true).unwrap();
+        assert!(path.is_file());
+        assert!(path.parent().unwrap().is_dir());
+    }
+
+    #[test]
+    fn seed_rejects_missing_parent_outside_airflow_home() {
+        let temp = TempDir::new("outside");
+        let home = temp.0.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let path = temp.0.join("other").join("airflow.cfg");
+        let err = write_default_config(&path, home.to_str().unwrap(), true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("not relative to AIRFLOW_HOME"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn seed_rejects_a_directory_config_path() {
+        let temp = TempDir::new("dir");
+        let path = temp.0.join("airflow.cfg");
+        fs::create_dir_all(&path).unwrap();
+        let err = write_default_config(&path, temp.0.to_str().unwrap(), true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("got a directory"));
+    }
+
+    #[test]
+    fn env_expansion_matches_expanduser_expandvars() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(expand_user("~/x"), format!("{home}/x"));
+        assert_eq!(expand_vars("$HOME/x"), format!("{home}/x"));
+        assert_eq!(expand_vars("${HOME}/x"), format!("{home}/x"));
+        assert_eq!(
+            expand_vars("$AIRFLOW_CONFIG_DOES_NOT_EXIST/x"),
+            "$AIRFLOW_CONFIG_DOES_NOT_EXIST/x"
+        );
+        assert_eq!(expand_env_var("~/airflow"), format!("{home}/airflow"));
+    }
+
+    fn value_of(text: &str, key: &str) -> Option<String> {
+        let prefix = format!("{key} = ");
+        text.lines()
+            .find_map(|line| line.strip_prefix(&prefix).map(str::to_string))
     }
 }

@@ -28,6 +28,15 @@ fn log_fallback(args: &[String]) {
     }
 }
 
+/// `write_default_airflow_configuration_if_needed`: every CLI command except `version` (and
+/// `lazy_loaded`, and argparse help/usage errors) creates `airflow.cfg` when it is missing.
+fn seed_config() {
+    if let Err(err) = airflow_config::seed_default_config() {
+        eprintln!("airflow: cannot create the default configuration: {err}");
+        exit(1);
+    }
+}
+
 /// `airflow jobs check`. `None` means the reference CLI should answer (an unknown `--job-type`
 /// prints argparse's help, and `--local` compares a hostname this process does not share).
 async fn jobs_check(args: &[String]) -> Option<i32> {
@@ -113,6 +122,16 @@ async fn jobs_check(args: &[String]) -> Option<i32> {
 async fn main() {
     report_fallbacks();
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    let seeds_config = args.first().is_some_and(|first| !first.starts_with('-'))
+        && !matches!(
+            args.first().map(String::as_str),
+            Some("version" | "lazy_loaded")
+        )
+        && !args.iter().any(|arg| arg == "-h" || arg == "--help");
+    if seeds_config {
+        seed_config();
+    }
 
     if args.first().map(String::as_str) == Some("jobs")
         && args.get(1).map(String::as_str) == Some("check")
