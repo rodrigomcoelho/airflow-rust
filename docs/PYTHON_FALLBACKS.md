@@ -466,8 +466,8 @@ an invalid role).
 non-native command (`airflow providers list`, `airflow plugins list`,
 `airflow users create --username x`, `airflow jobs check --local`, ...) exited 127 without reaching
 Python. P0 runs the image Python CLI instead; `harness/cli/fallback.sh` asserts one
-`RUST_FALLBACK_LOG` line per invocation and `harness/stack/rust.sh` checks the packaged path against
-the recorded CLI goldens.
+`RUST_FALLBACK_LOG` line per invocation and `harness/stack/rust.sh` compares the packaged path with
+the image's own `python3.13 -m airflow` output and exit code.
 
 **(U) User code in the fallback.** Commands that execute or import user Python: `dags test`,
 `tasks test`, `dags reserialize` (imports user Dag files), `plugins list` and `providers list`
@@ -636,7 +636,7 @@ a targeted A/B or latency measurement when the harness does not cover the new pa
 
 | ID | PR / scope | Proof | Risk |
 |---|---|---|---|
-| **P0** — **moved** | `fix(cli): make the packaged airflow fallback execute the image Python CLI` — `airflow.rs:428-441`: before P0 it always ran `sh $ROOT/scripts/run-original-cli.sh`, which does not exist in the final image (`ROOT=/build`, only three `/opt/airflow/scripts/*.py` copied at `Dockerfile:84-86`), causing exit 127 for every non-native command (§1.9). Now, when the host script is absent, it executes `python3.13 -m airflow <args>` (overridable with `AIRFLOW_PYTHON`; preserving env/stdout/stderr/exit code) and keeps the host script path for checkouts; a spawn failure reports the command and exits 127. This is a temporary parity fix; it does not make Python CLI internals the boundary target. | Recorded CLI replay cases for `users create --username x` and `jobs check --local` (`providers list`/`plugins list` already present) plus `harness/cli/fallback.sh` fallback-log assertions; `harness/stack/rust.sh` checks the four commands in the packaged image against those goldens. | Done: keeps a Python admin path until the CLI ports land; later replaced/removed by F12/F12b and F13. |
+| **P0** — **moved** | `fix(cli): make the packaged airflow fallback execute the image Python CLI` — `airflow.rs:428-441`: before P0 it always ran `sh $ROOT/scripts/run-original-cli.sh`, which does not exist in the final image (`ROOT=/build`, only three `/opt/airflow/scripts/*.py` copied at `Dockerfile:84-86`), causing exit 127 for every non-native command (§1.9). Now, when the host script is absent, it executes `python3.13 -m airflow <args>` (overridable with `AIRFLOW_PYTHON`; preserving env/stdout/stderr/exit code) and keeps the host script path for checkouts; a spawn failure reports the command and exits 127. This is a temporary parity fix; it does not make Python CLI internals the boundary target. | Recorded CLI replay cases for `users create --username x` and `jobs check --local` (`providers list`/`plugins list` already present) plus `harness/cli/fallback.sh` fallback-log assertions; `harness/stack/rust.sh` compares the four packaged commands with the image's own `python3.13 -m airflow` output/exit and asserts one fallback-log line each. | Done: keeps a Python admin path until the CLI ports land; later replaced/removed by F12/F12b and F13. |
 
 ### Phase 1 — Dag parse throughput and change-pickup latency (dagproc)
 
