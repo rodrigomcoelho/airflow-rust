@@ -2,6 +2,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod event;
 pub mod port;
 
 pub use port::{Triggerer, TriggererConfig, TriggererError};
