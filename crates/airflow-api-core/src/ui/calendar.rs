@@ -12,8 +12,8 @@
 //! - The range filter is a pydantic `RangeFilter`: `gte`/`gt`/`lte`/`lt`, and an active
 //!   `partition_date` range takes precedence over `logical_date` (the reference's
 //!   `is_partitioned` choice).
-//! - Planned runs are omitted for asset/partitioned and custom timetables: they decode as
-//!   `Unsupported` in `airflow-timetable`, which is the documented stand-in of the timetable port.
+//! - Planned runs are omitted for partitioned timetables without a data interval and for
+//!   custom/plugin timetables (which decode as `Unsupported` in `airflow-timetable`).
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Utc};
 use sqlx::postgres::Postgres;

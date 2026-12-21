@@ -1,48 +1,70 @@
 #!/usr/bin/env bash
-# U4 gate, second round: the parse child turns the stored document plus the reference run into the
-# same `next_dagrun*` columns the reference dag-processor wrote.
+# U4/D4 gate, second round: built-in `next_dagrun*` columns are computed natively by
+# `airflow-dagproc`, only the plugin timetable Dag invokes the Python timetable child, and the
+# six columns still match the reference dag-processor.
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
 
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 WORK="$(pwd)/harness/dagproc"
-
 psql_q() {
   $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null
 }
-
-if [ ! -d "$WORK/out" ]; then
-  echo "run harness/dagproc/parse.sh first (it produces the per-DAG documents)" >&2
-  exit 1
-fi
-
-sh scripts/db-reset.sh >/dev/null
-
-# The daemons are healthy before the dag-processor finishes its first cycle; wait for the rows.
-for _ in $(seq 1 60); do
-  fresh=$(psql_q "select count(*) from dag where last_parsed_time > now() - interval '2 minutes'")
-  [ "$fresh" = "122" ] && break
-  sleep 2
-done
-[ "${fresh:-0}" = "122" ] || { echo "dag-processor did not reparse (fresh=$fresh)" >&2; exit 1; }
-
-psql_q "select json_agg(json_build_object(
+next_columns="json_agg(json_build_object(
   'dag_id', dag_id, 'timetable_type', timetable_type, 'timetable_summary', timetable_summary,
   'next_dagrun', next_dagrun, 'next_dagrun_data_interval_start', next_dagrun_data_interval_start,
   'next_dagrun_data_interval_end', next_dagrun_data_interval_end,
   'next_dagrun_create_after', next_dagrun_create_after,
   'next_dagrun_partition_key', next_dagrun_partition_key,
-  'next_dagrun_partition_date', next_dagrun_partition_date))::text from dag" \
-  > "$WORK/dag-next.json"
+  'next_dagrun_partition_date', next_dagrun_partition_date))::text from dag"
 
-psql_q "select coalesce(json_agg(json_build_object('dag_id', dag_id, 'reference_run', run)), '[]')::text from (
-  select distinct on (dag_id) dag_id, json_build_object(
-    'run_after', run_after, 'data_interval_start', data_interval_start,
-    'data_interval_end', data_interval_end, 'logical_date', logical_date,
-    'partition_key', partition_key, 'partition_date', partition_date) run
-  from dag_run where run_type in ('scheduled', 'backfill')
-  order by dag_id, logical_date desc) latest" > "$WORK/reference-runs.json"
+sh scripts/db-reset.sh >/dev/null
+
+# The daemons are healthy before the dag-processor finishes its first cycle; wait for the rows to
+# settle (the 122-Dag corpus plus any provider example Dags in the image).
+fresh=0
+previous=-1
+for _ in $(seq 1 120); do
+  fresh=$(psql_q "select count(*) from dag where last_parsed_time > now() - interval '2 minutes'")
+  if [ "${fresh:-0}" -ge 122 ] && [ "$fresh" = "$previous" ]; then break; fi
+  previous=$fresh
+  sleep 2
+done
+[ "${fresh:-0}" -ge 122 ] || { echo "dag-processor did not reparse (fresh=$fresh)" >&2; exit 1; }
+
+restore_processor() { $COMPOSE start airflow-dag-processor airflow-scheduler >/dev/null 2>&1 || true; }
+trap restore_processor EXIT
+$COMPOSE stop airflow-scheduler >/dev/null
+
+psql_q "select $next_columns" > "$WORK/dag-next.json"
+$COMPOSE stop airflow-dag-processor >/dev/null
+
+# Wrap the child so every invocation is recorded and the next-run manifest can be inspected.
+CHILD="$WORK/next-child.sh"
+cat > "$CHILD" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\$*" >> "$WORK/next-child-calls.log"
+exec $COMPOSE run --rm -T --no-deps \\
+  -v "$(pwd)/scripts:/scripts:ro" -v "$WORK:/work:rw" \\
+  --entrypoint python airflow-dag-processor /scripts/dagproc_child.py "\$@"
+EOF
+chmod +x "$CHILD"
+rm -f "$WORK/next-child-calls.log" "$WORK/next-manifest.json"
+rm -rf "$WORK/next" "$WORK/parse"
+
+RUST_DAGPROC_CHILD="$CHILD" \
+RUST_DAGPROC_WORKDIR="$WORK" \
+RUST_DAGPROC_CHILD_WORK=/work \
+  target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-next-run.log 2>&1 || {
+  tail -20 /tmp/dagproc-next-run.log
+  exit 1
+}
+
+psql_q "select $next_columns" > "$WORK/dag-next-native.json"
+$COMPOSE start airflow-dag-processor airflow-scheduler >/dev/null 2>&1
+trap - EXIT
 
 .venv/bin/python - "$WORK" <<'PY'
 import json
@@ -50,20 +72,15 @@ import pathlib
 import sys
 
 work = pathlib.Path(sys.argv[1])
-runs = {entry["dag_id"]: entry["reference_run"] for entry in json.loads((work / "reference-runs.json").read_text())}
-manifest = []
-for path in sorted((work / "out").glob("*.json")):
-    for dag in json.loads(path.read_text()).get("dags", []):
-        manifest.append({"dag_id": dag["dag_id"], "data": dag["data"], "reference_run": runs.get(dag["dag_id"])})
-(work / "next-run-manifest.json").write_text(json.dumps(manifest))
-print(f"next-run: {len(manifest)} documents, {sum(1 for entry in manifest if entry['reference_run'])} with a reference run")
+manifest = json.loads((work / "next-manifest.json").read_text())
+ids = [entry["dag_id"] for entry in manifest]
+if ids != ["example_workday_timetable"]:
+    raise SystemExit(f"next-run child manifest should contain only the plugin Dag, got {ids}")
+calls = (work / "next-child-calls.log").read_text().splitlines()
+next_calls = [call for call in calls if "--next-runs" in call]
+if len(next_calls) != 1:
+    raise SystemExit(f"expected one next-runs child invocation, got {len(next_calls)}: {calls}")
+print(f"next-run child: {len(ids)} plugin dag (example_workday_timetable), built-ins native")
 PY
 
-rm -rf "$WORK/next"
-$COMPOSE run --rm -T --no-deps \
-  -v "$(pwd)/scripts:/scripts:ro" \
-  -v "$WORK:/work:rw" \
-  --entrypoint python airflow-dag-processor \
-  /scripts/dagproc_child.py --manifest /work/next-run-manifest.json --out-dir /work/next --next-runs >/dev/null
-
-.venv/bin/python harness/dagproc/compare-next.py "$WORK/dag-next.json" "$WORK/next"
+.venv/bin/python harness/dagproc/compare-next.py "$WORK/dag-next.json" "$WORK/dag-next-native.json"

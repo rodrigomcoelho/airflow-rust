@@ -11,8 +11,9 @@
 //!
 //! Stand-in: the non-cron branch of the reference asks `next_dagrun_info` with `catchup` = false;
 //! here every timetable steps with `catchup` = true so a single loop covers them, which is what
-//! matters for the core time-based schedules. Partitioned/asset timetables decode as
-//! `Unsupported` and contribute no planned runs, like a Dag without a timetable.
+//! matters for the core time-based schedules. Partitioned timetables contribute no planned runs
+//! from a data interval (their runs carry `partition_date` rather than a data interval), and
+//! custom/plugin timetables decode as `Unsupported`.
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde_json::Value;
@@ -117,10 +118,12 @@ struct RunInterval {
 impl From<RunInterval> for airflow_timetable::RunInfo {
     fn from(interval: RunInterval) -> Self {
         Self {
-            logical_date: interval.start,
-            data_interval_start: interval.start,
-            data_interval_end: interval.end,
+            logical_date: Some(interval.start),
+            data_interval_start: Some(interval.start),
+            data_interval_end: Some(interval.end),
             run_after: interval.end,
+            partition_key: None,
+            partition_date: None,
         }
     }
 }
@@ -128,8 +131,11 @@ impl From<RunInterval> for airflow_timetable::RunInfo {
 impl From<airflow_timetable::RunInfo> for RunInterval {
     fn from(info: airflow_timetable::RunInfo) -> Self {
         Self {
-            start: info.data_interval_start,
-            end: info.data_interval_end,
+            start: info
+                .logical_date
+                .or(info.data_interval_start)
+                .unwrap_or(info.run_after),
+            end: info.data_interval_end.unwrap_or(info.run_after),
         }
     }
 }

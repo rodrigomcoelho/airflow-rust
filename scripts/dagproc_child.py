@@ -91,27 +91,84 @@ def parse(file: str, bundle_path: str, bundle_name: str) -> dict:
     return result
 
 
-def next_run(data: dict, reference_run: dict | None) -> dict | None:
+def _parse_time(value):
+    import pendulum
+
+    if value is None:
+        return None
+    return pendulum.parse(value)
+
+
+def _restriction_from_data(dag: dict):
+    """`SerializedDAG._time_restriction` without deserializing the DAG/tasks."""
+    from airflow.timetables.base import TimeRestriction
+
+    def timestamp(value):
+        import pendulum
+
+        return pendulum.from_timestamp(float(value), tz="UTC") if value is not None else None
+
+    dag_start = timestamp(dag.get("start_date"))
+    dag_end = timestamp(dag.get("end_date"))
+    tasks = dag.get("tasks") or []
+    starts = []
+    ends = []
+    for task in tasks:
+        task = task.get("__var", task)
+        start = timestamp(task.get("start_date")) or dag_start
+        end = timestamp(task.get("end_date")) or dag_end
+        if start is not None:
+            starts.append(start)
+        if end is not None:
+            ends.append(end)
+    if dag_start is not None:
+        starts.append(dag_start)
+    earliest = min(starts) if starts else None
+    latest = dag_end
+    if len(ends) == len(tasks):
+        if dag_end is not None:
+            ends.append(dag_end)
+        if ends:
+            latest = max(ends)
+    return TimeRestriction(earliest, latest, bool(dag.get("catchup", True)))
+
+
+def next_run(data: dict, reference_run: dict | None, restriction: dict | None = None) -> dict | None:
     """Second round of `_parse_file`: the timetable turns the reference run into the next slot.
 
-    Mirrors `DagModel.calculate_dagrun_date_fields` (`models/dag.py:851-895`): the manager picks the
-    reference run (`_RunInfo.calculate`, `collection.py:130-206`) and the timetable computes.
+    Runs only for custom/plugin timetable classpaths. Mirrors
+    `DagModel.calculate_dagrun_date_fields` (`models/dag.py:851-895`) and
+    `Dag.next_dagrun_info` (`serialization/definitions/dag.py:458-503`) without deserializing
+    the full DAG: decode the timetable class, rebuild `TimeRestriction`, and call
+    `next_dagrun_info_v2`.
     """
     from types import SimpleNamespace
 
-    import pendulum
-    from airflow.serialization.serialized_objects import LazyDeserializedDAG
+    from airflow.serialization.decoders import decode_timetable
+    from airflow.timetables.base import TimeRestriction
 
-    dag = LazyDeserializedDAG(data=data)
+    timetable = decode_timetable(data["dag"]["timetable"])
     last_run_info = None
     if reference_run:
         reference = SimpleNamespace(**reference_run)
         for field in ("run_after", "data_interval_start", "data_interval_end", "logical_date", "partition_date"):
             value = getattr(reference, field, None)
             if value:
-                setattr(reference, field, pendulum.parse(value))
-        last_run_info = dag.timetable.run_info_from_dag_run(dag_run=reference)
-    info = dag.next_dagrun_info(last_automated_run_info=last_run_info)
+                setattr(reference, field, _parse_time(value))
+        last_run_info = timetable.run_info_from_dag_run(dag_run=reference)
+    if restriction is not None:
+        restriction = TimeRestriction(
+            earliest=_parse_time(restriction.get("earliest")),
+            latest=_parse_time(restriction.get("latest")),
+            catchup=bool(restriction.get("catchup", True)),
+        )
+    else:
+        restriction = _restriction_from_data(data["dag"])
+    try:
+        info = timetable.next_dagrun_info_v2(last_dagrun_info=last_run_info, restriction=restriction)
+    except Exception:
+        # `SerializedDAG.next_dagrun_info` logs and returns None on timetable errors.
+        info = None
     if info is None:
         return None
     interval = info.data_interval
@@ -174,9 +231,8 @@ def write_json(path: str, payload: dict) -> None:
 
 
 def fork_next_runs(manifest: str, out_dir: str) -> int:
-    """One child per DAG document: deserialize the stored data and compute its next slot."""
+    """One child per plugin-timetable DAG document: the built-ins are computed in Rust."""
     import airflow  # noqa: F401
-    import airflow.dag_processing.bundles.local  # noqa: F401
 
     with open(manifest, encoding="utf-8") as handle:
         entries = json.load(handle)
@@ -187,7 +243,9 @@ def fork_next_runs(manifest: str, out_dir: str) -> int:
             try:
                 payload = {
                     "dag_id": entry["dag_id"],
-                    "next": next_run(entry["data"], entry.get("reference_run")),
+                    "next": next_run(
+                        entry["data"], entry.get("reference_run"), entry.get("restriction")
+                    ),
                 }
             except BaseException:
                 payload = {"dag_id": entry.get("dag_id"), "error": traceback.format_exc()}
