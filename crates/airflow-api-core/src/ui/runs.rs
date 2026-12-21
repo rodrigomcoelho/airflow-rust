@@ -1473,8 +1473,9 @@ pub async fn bulk_dag_runs(
                 match patch_dag_run(pool, &patch, user_id).await {
                     Ok(_) => action.success.push(key),
                     Err(error) => action.errors.push(BulkEntityError {
-                        entity: key,
+                        entity: Some(key),
                         error: error.to_string(),
+                        status_code: None,
                     }),
                 }
             }
@@ -1487,20 +1488,23 @@ pub async fn bulk_dag_runs(
                     Ok(()) => action.success.push(key),
                     Err(airflow_dags::dag_runs::DeleteRunError::NotFound) => {
                         action.errors.push(BulkEntityError {
-                            entity: key,
+                            entity: Some(key),
                             error: "not found".to_string(),
+                            status_code: None,
                         })
                     }
                     Err(airflow_dags::dag_runs::DeleteRunError::NotMutable(state)) => {
                         action.errors.push(BulkEntityError {
-                            entity: key,
+                            entity: Some(key),
                             error: format!("cannot be deleted in {state} state"),
+                            status_code: None,
                         })
                     }
                     Err(airflow_dags::dag_runs::DeleteRunError::Database(error)) => {
                         action.errors.push(BulkEntityError {
-                            entity: key,
+                            entity: Some(key),
                             error: error.to_string(),
+                            status_code: None,
                         })
                     }
                 }
@@ -1542,8 +1546,9 @@ pub async fn bulk_task_instances(
                 match patch_task_instance(pool, &patch, user_id).await {
                     Ok(_) => action.success.push(key),
                     Err(error) => action.errors.push(BulkEntityError {
-                        entity: key,
+                        entity: Some(key),
                         error: error.to_string(),
+                        status_code: None,
                     }),
                 }
             }
@@ -1555,8 +1560,9 @@ pub async fn bulk_task_instances(
                 match delete_task_instance(pool, entity).await {
                     Ok(()) => action.success.push(key),
                     Err(error) => action.errors.push(BulkEntityError {
-                        entity: key,
+                        entity: Some(key),
                         error: error.to_string(),
+                        status_code: None,
                     }),
                 }
             }

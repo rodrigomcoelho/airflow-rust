@@ -95,7 +95,7 @@ fn parse_text(body: &Map<String, Value>, name: &str, errors: &mut Vec<Value>) ->
 }
 
 /// pydantic's `uuid_parsing` detail for the shapes a client actually sends.
-fn uuid_error(location: &str, name: &str, text: &str) -> Value {
+pub(crate) fn uuid_error(location: &str, name: &str, text: &str) -> Value {
     let detail = if text.len() != 32 && text.len() != 36 {
         format!(
             "invalid length: expected length 32 for simple format, found {}",

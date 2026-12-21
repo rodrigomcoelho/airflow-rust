@@ -9,6 +9,7 @@ use axum::extract::Request;
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use serde_json::Value;
 
 fn json(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
@@ -769,6 +770,669 @@ pub async fn handle_write(
     }
 }
 
+struct ParsedVariableAction {
+    action: airflow_dags::bulk::ActionKind,
+    on_existence: airflow_api_core::admin::BulkOnExistence,
+    on_non_existence: airflow_api_core::admin::BulkOnNonExistence,
+    update_mask: Option<Vec<String>>,
+    entities: Vec<airflow_api_core::admin::RestVariableEntity>,
+    keys: Vec<String>,
+}
+
+struct ParsedConnectionAction {
+    action: airflow_dags::bulk::ActionKind,
+    on_existence: airflow_api_core::admin::BulkOnExistence,
+    on_non_existence: airflow_api_core::admin::BulkOnNonExistence,
+    entities: Vec<airflow_conn::ConnectionBulkBody>,
+    keys: Vec<String>,
+}
+
+fn map_on_existence(
+    value: airflow_dags::bulk::OnExistence,
+) -> airflow_api_core::admin::BulkOnExistence {
+    use airflow_api_core::admin::BulkOnExistence;
+    match value {
+        airflow_dags::bulk::OnExistence::Fail => BulkOnExistence::Fail,
+        airflow_dags::bulk::OnExistence::Skip => BulkOnExistence::Skip,
+        airflow_dags::bulk::OnExistence::Overwrite => BulkOnExistence::Overwrite,
+    }
+}
+
+fn map_on_non_existence(
+    value: airflow_dags::bulk::OnNonExistence,
+) -> airflow_api_core::admin::BulkOnNonExistence {
+    use airflow_api_core::admin::BulkOnNonExistence;
+    match value {
+        airflow_dags::bulk::OnNonExistence::Fail => BulkOnNonExistence::Fail,
+        airflow_dags::bulk::OnNonExistence::Skip => BulkOnNonExistence::Skip,
+    }
+}
+
+fn parse_bulk_variable_entity(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Result<airflow_api_core::admin::RestVariableEntity, Vec<serde_json::Value>> {
+    let mut errors = Vec::new();
+    let key = match map.get("key") {
+        None => {
+            errors.push(missing_field("key", map));
+            None
+        }
+        Some(serde_json::Value::String(text)) => {
+            if text.chars().count() > 250 {
+                errors.push(string_too_long_error("key", text, 250));
+                None
+            } else if !text.chars().any(|c| !c.is_whitespace()) {
+                errors.push(pattern_mismatch_error("key", text, "\\S"));
+                None
+            } else {
+                Some(text.clone())
+            }
+        }
+        Some(other) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                "key",
+                "Input should be a valid string",
+                other,
+            ));
+            None
+        }
+    };
+    let value = match map.get("value") {
+        None => {
+            errors.push(missing_field("value", map));
+            None
+        }
+        Some(serde_json::Value::String(text)) => Some(text.clone()),
+        Some(other) => Some(airflow_conn::python_json_pretty(other)),
+    };
+    let description = string_field(map, "description", &mut errors);
+    let team_name = string_field(map, "team_name", &mut errors);
+    if let Some(Some(name)) = &team_name
+        && name.chars().count() > 50
+    {
+        errors.push(string_too_long_error("team_name", name, 50));
+    }
+    errors.extend(airflow_dags::api_error::extra_errors(
+        map,
+        &["key", "value", "description", "team_name"],
+    ));
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(airflow_api_core::admin::RestVariableEntity {
+        key: key.unwrap_or_default(),
+        value: value.unwrap_or_default(),
+        description,
+        team_name,
+    })
+}
+
+fn parse_bulk_connection_entity(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Result<airflow_conn::ConnectionBulkBody, Vec<serde_json::Value>> {
+    let mut errors = Vec::new();
+    let connection_id = connection_id_error(map, &mut errors);
+    let conn_type = match map.get("conn_type") {
+        None => {
+            errors.push(missing_field("conn_type", map));
+            None
+        }
+        Some(serde_json::Value::String(text)) => Some(text.clone()),
+        Some(other) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                "conn_type",
+                "Input should be a valid string",
+                other,
+            ));
+            None
+        }
+    };
+    let description = string_field(map, "description", &mut errors);
+    let host = string_field(map, "host", &mut errors);
+    let login = string_field(map, "login", &mut errors);
+    let schema = string_field(map, "schema", &mut errors);
+    let port = match int_field(map, "port", &mut errors) {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(number)) => match i32::try_from(number) {
+            Ok(port) => Some(Some(port)),
+            Err(_) => {
+                errors.push(airflow_dags::api_error::field_error(
+                    "int_type",
+                    "port",
+                    "Input should be a valid integer",
+                    &serde_json::json!(number),
+                ));
+                None
+            }
+        },
+    };
+    let password = string_field(map, "password", &mut errors);
+    let extra = extra_field(map, &mut errors);
+    let team_name = string_field(map, "team_name", &mut errors);
+    if let Some(Some(name)) = &team_name
+        && name.chars().count() > 50
+    {
+        errors.push(string_too_long_error("team_name", name, 50));
+    }
+    errors.extend(airflow_dags::api_error::extra_errors(
+        map,
+        &[
+            "connection_id",
+            "conn_type",
+            "description",
+            "host",
+            "login",
+            "password",
+            "schema",
+            "port",
+            "extra",
+            "team_name",
+        ],
+    ));
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(airflow_conn::ConnectionBulkBody {
+        connection_id: connection_id.unwrap_or_default(),
+        conn_type: conn_type.unwrap_or_default(),
+        description,
+        host,
+        login,
+        schema,
+        port,
+        password,
+        extra,
+        team_name,
+    })
+}
+
+fn parse_variable_actions(
+    bytes: &[u8],
+) -> Result<Vec<ParsedVariableAction>, airflow_dags::ApiError> {
+    use airflow_dags::bulk::{ActionKind, RawBulkItem};
+    let parts = airflow_dags::bulk::parse_bulk_body(bytes)?;
+    let mut actions = Vec::new();
+    let mut errors = Vec::new();
+    for item in parts.actions {
+        let raw = match item {
+            RawBulkItem::Invalid { error } => {
+                errors.push(error);
+                continue;
+            }
+            RawBulkItem::Action(raw) => raw,
+        };
+        let action = raw.action;
+        let mut entities = Vec::new();
+        let mut keys = Vec::new();
+        let mut action_errors = Vec::new();
+        if let Some(error) = &raw.entities_error {
+            action_errors.push(error.clone());
+        }
+        if let Some(list) = &raw.entities {
+            for (entity_index, entity) in list.iter().enumerate() {
+                let prefix = raw.entity_prefix(entity_index);
+                if action == ActionKind::Delete {
+                    if let Some(text) = entity.as_str() {
+                        keys.push(text.to_string());
+                    } else if let Value::Object(map) = entity {
+                        match parse_bulk_variable_entity(map) {
+                            Ok(parsed) => keys.push(parsed.key),
+                            Err(mut entity_errors) => {
+                                airflow_dags::bulk::shift_locs(&mut entity_errors, &prefix);
+                                action_errors.extend(entity_errors);
+                            }
+                        }
+                    } else {
+                        let mut one = [serde_json::json!({
+                            "type": "string_type",
+                            "loc": ["body"],
+                            "msg": "Input should be a valid string",
+                            "input": entity,
+                        })];
+                        airflow_dags::bulk::shift_locs(&mut one, &prefix);
+                        action_errors.push(one[0].clone());
+                    }
+                } else {
+                    match entity {
+                        Value::Object(map) => match parse_bulk_variable_entity(map) {
+                            Ok(parsed) => entities.push(parsed),
+                            Err(mut entity_errors) => {
+                                airflow_dags::bulk::shift_locs(&mut entity_errors, &prefix);
+                                action_errors.extend(entity_errors);
+                            }
+                        },
+                        other => {
+                            let mut one = [serde_json::json!({
+                                "type": "model_attributes_type",
+                                "loc": ["body"],
+                                "msg": "Input should be a valid dictionary or object to extract fields from",
+                                "input": other,
+                            })];
+                            airflow_dags::bulk::shift_locs(&mut one, &prefix);
+                            action_errors.push(one[0].clone());
+                        }
+                    }
+                }
+            }
+        }
+        action_errors.extend(raw.tail_errors);
+        errors.extend(action_errors);
+        actions.push(ParsedVariableAction {
+            action,
+            on_existence: map_on_existence(raw.action_on_existence),
+            on_non_existence: map_on_non_existence(raw.action_on_non_existence),
+            update_mask: raw.update_mask,
+            entities,
+            keys,
+        });
+    }
+    errors.extend(parts.top_errors);
+    if !errors.is_empty() {
+        let copy = errors.clone();
+        errors.extend(copy);
+        return Err(airflow_dags::api_error::unprocessable(errors));
+    }
+    Ok(actions)
+}
+
+fn parse_connection_actions(
+    bytes: &[u8],
+) -> Result<Vec<ParsedConnectionAction>, airflow_dags::ApiError> {
+    use airflow_dags::bulk::{ActionKind, RawBulkItem};
+    let parts = airflow_dags::bulk::parse_bulk_body(bytes)?;
+    let mut actions = Vec::new();
+    let mut errors = Vec::new();
+    for item in parts.actions {
+        let raw = match item {
+            RawBulkItem::Invalid { error } => {
+                errors.push(error);
+                continue;
+            }
+            RawBulkItem::Action(raw) => raw,
+        };
+        let action = raw.action;
+        let mut entities = Vec::new();
+        let mut keys = Vec::new();
+        let mut action_errors = Vec::new();
+        if let Some(error) = &raw.entities_error {
+            action_errors.push(error.clone());
+        }
+        if let Some(list) = &raw.entities {
+            for (entity_index, entity) in list.iter().enumerate() {
+                let prefix = raw.entity_prefix(entity_index);
+                if action == ActionKind::Delete {
+                    if let Some(text) = entity.as_str() {
+                        keys.push(text.to_string());
+                    } else if let Value::Object(map) = entity {
+                        match parse_bulk_connection_entity(map) {
+                            Ok(parsed) => keys.push(parsed.connection_id),
+                            Err(mut entity_errors) => {
+                                airflow_dags::bulk::shift_locs(&mut entity_errors, &prefix);
+                                action_errors.extend(entity_errors);
+                            }
+                        }
+                    } else {
+                        let mut one = [serde_json::json!({
+                            "type": "string_type",
+                            "loc": ["body"],
+                            "msg": "Input should be a valid string",
+                            "input": entity,
+                        })];
+                        airflow_dags::bulk::shift_locs(&mut one, &prefix);
+                        action_errors.push(one[0].clone());
+                    }
+                } else {
+                    match entity {
+                        Value::Object(map) => match parse_bulk_connection_entity(map) {
+                            Ok(parsed) => entities.push(parsed),
+                            Err(mut entity_errors) => {
+                                airflow_dags::bulk::shift_locs(&mut entity_errors, &prefix);
+                                action_errors.extend(entity_errors);
+                            }
+                        },
+                        other => {
+                            let mut one = [serde_json::json!({
+                                "type": "model_attributes_type",
+                                "loc": ["body"],
+                                "msg": "Input should be a valid dictionary or object to extract fields from",
+                                "input": other,
+                            })];
+                            airflow_dags::bulk::shift_locs(&mut one, &prefix);
+                            action_errors.push(one[0].clone());
+                        }
+                    }
+                }
+            }
+        }
+        action_errors.extend(raw.tail_errors);
+        errors.extend(action_errors);
+        actions.push(ParsedConnectionAction {
+            action,
+            on_existence: map_on_existence(raw.action_on_existence),
+            on_non_existence: map_on_non_existence(raw.action_on_non_existence),
+            entities,
+            keys,
+        });
+    }
+    errors.extend(parts.top_errors);
+    if !errors.is_empty() {
+        let copy = errors.clone();
+        errors.extend(copy);
+        return Err(airflow_dags::api_error::unprocessable(errors));
+    }
+    Ok(actions)
+}
+
+fn forbidden_response() -> Response {
+    forbidden()
+}
+
+fn bulk_entity_methods(
+    action: airflow_dags::bulk::ActionKind,
+    overwrite: bool,
+) -> Vec<&'static str> {
+    use airflow_dags::bulk::ActionKind;
+    match action {
+        ActionKind::Create => {
+            if overwrite {
+                vec!["POST", "PUT"]
+            } else {
+                vec!["POST"]
+            }
+        }
+        ActionKind::Update => vec!["PUT"],
+        ActionKind::Delete => vec!["DELETE"],
+    }
+}
+
+fn team_error_response(error: super::simple_auth::TeamWriteError) -> Response {
+    match error {
+        super::simple_auth::TeamWriteError::BadRequest(message) => {
+            json(StatusCode::BAD_REQUEST, detail(&message))
+        }
+        super::simple_auth::TeamWriteError::Forbidden => forbidden(),
+        super::simple_auth::TeamWriteError::Internal(err) => server_error(err),
+    }
+}
+
+/// `PATCH /api/v2/variables` and `PATCH /api/v2/connections` bulk routes under multi-team.
+pub async fn handle_bulk_write(route: &str, req: Request) -> Result<Response, Box<Request>> {
+    use super::simple_auth::TeamResource;
+    use airflow_dags::bulk::{ActionKind, BulkEnvelope};
+
+    if let Some(response) = crate::auth::require(crate::auth::token(&req)).await {
+        return Ok(response);
+    }
+    let is_variables = route.ends_with("/variables");
+    let resource = if is_variables {
+        TeamResource::Variable
+    } else {
+        TeamResource::Connection
+    };
+    let caller = crate::auth::caller(&req);
+    let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
+    let query = req.uri().query().unwrap_or_default().to_string();
+    let json_content = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("application/json"));
+    let (_, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 1 << 20).await else {
+        return Ok(json(
+            StatusCode::BAD_REQUEST,
+            r#"{"detail":"body too large"}"#.to_string(),
+        ));
+    };
+    let event = if is_variables {
+        "bulk_variables"
+    } else {
+        "bulk_connections"
+    };
+    let log_body: &[u8] = if json_content { &bytes } else { &[] };
+    if is_variables {
+        // `variables.py:189`: action_logging runs before requires_access_variable_bulk.
+        crate::action_log::record_parts(
+            event,
+            "PATCH",
+            &query,
+            &HashMap::new(),
+            log_body,
+            user_id.as_deref(),
+        )
+        .await;
+    }
+    let parsed = if is_variables {
+        match parse_variable_actions(&bytes) {
+            Ok(actions) => VariableOrConnection::Variables(actions),
+            Err(error) => return Ok(api_response(error)),
+        }
+    } else {
+        match parse_connection_actions(&bytes) {
+            Ok(actions) => VariableOrConnection::Connections(actions),
+            Err(error) => {
+                // The dependency's body validation runs before `action_logging`, which still
+                // records the rejected request (`connections.py:245`).
+                crate::action_log::record_parts(
+                    event,
+                    "PATCH",
+                    &query,
+                    &HashMap::new(),
+                    log_body,
+                    user_id.as_deref(),
+                )
+                .await;
+                return Ok(api_response(error));
+            }
+        }
+    };
+    let Some(caller) = caller else {
+        return Ok(forbidden_response());
+    };
+    let Some(user) = airflow_auth::simple::User::from_claims(&caller) else {
+        return Ok(forbidden_response());
+    };
+    // Existing team lookup and destination team requirements (`security.py:900-1120`).
+    let mut lookup_ids: Vec<String> = Vec::new();
+    let mut requirements: Vec<(String, Option<String>)> = Vec::new();
+    match &parsed {
+        VariableOrConnection::Variables(actions) => {
+            for action in actions {
+                let needs_lookup = action.action != ActionKind::Create
+                    || action.on_existence == airflow_api_core::admin::BulkOnExistence::Overwrite;
+                if needs_lookup {
+                    for entity in &action.entities {
+                        lookup_ids.push(entity.key.clone());
+                    }
+                    lookup_ids.extend(action.keys.iter().cloned());
+                }
+            }
+            let existing =
+                match super::simple_auth::existing_team_names(resource, &lookup_ids).await {
+                    Ok(existing) => existing,
+                    Err(error) => return Ok(team_error_response(error)),
+                };
+            for action in actions {
+                let methods = bulk_entity_methods(
+                    action.action,
+                    action.on_existence == airflow_api_core::admin::BulkOnExistence::Overwrite,
+                );
+                for entity in &action.entities {
+                    let existing_team = existing.get(&entity.key).cloned().flatten();
+                    for method in &methods {
+                        requirements.push(((*method).to_string(), existing_team.clone()));
+                    }
+                    if matches!(action.action, ActionKind::Create | ActionKind::Update) {
+                        let dest = entity.team_name.clone().flatten();
+                        if dest.is_some() && dest != existing_team {
+                            for method in &methods {
+                                requirements.push(((*method).to_string(), dest.clone()));
+                            }
+                        }
+                    }
+                }
+                for key in &action.keys {
+                    let existing_team = existing.get(key).cloned().flatten();
+                    for method in &methods {
+                        requirements.push(((*method).to_string(), existing_team.clone()));
+                    }
+                }
+            }
+        }
+        VariableOrConnection::Connections(actions) => {
+            for action in actions {
+                let needs_lookup = action.action != ActionKind::Create
+                    || action.on_existence == airflow_api_core::admin::BulkOnExistence::Overwrite;
+                if needs_lookup {
+                    for entity in &action.entities {
+                        lookup_ids.push(entity.connection_id.clone());
+                    }
+                    lookup_ids.extend(action.keys.iter().cloned());
+                }
+            }
+            let existing =
+                match super::simple_auth::existing_team_names(resource, &lookup_ids).await {
+                    Ok(existing) => existing,
+                    Err(error) => return Ok(team_error_response(error)),
+                };
+            for action in actions {
+                let methods = bulk_entity_methods(
+                    action.action,
+                    action.on_existence == airflow_api_core::admin::BulkOnExistence::Overwrite,
+                );
+                for entity in &action.entities {
+                    let existing_team = existing.get(&entity.connection_id).cloned().flatten();
+                    for method in &methods {
+                        requirements.push(((*method).to_string(), existing_team.clone()));
+                    }
+                    if matches!(action.action, ActionKind::Create | ActionKind::Update) {
+                        let dest = entity.team_name.clone().flatten();
+                        if dest.is_some() && dest != existing_team {
+                            for method in &methods {
+                                requirements.push(((*method).to_string(), dest.clone()));
+                            }
+                        }
+                    }
+                }
+                for key in &action.keys {
+                    let existing_team = existing.get(key).cloned().flatten();
+                    for method in &methods {
+                        requirements.push(((*method).to_string(), existing_team.clone()));
+                    }
+                }
+            }
+        }
+    }
+    if let Err(error) = super::simple_auth::authorize_bulk_team(&user, &requirements) {
+        return Ok(team_error_response(error));
+    }
+    if !is_variables {
+        // `connections.py:245`: auth runs before action_logging.
+        crate::action_log::record_parts(
+            event,
+            "PATCH",
+            &query,
+            &HashMap::new(),
+            log_body,
+            user_id.as_deref(),
+        )
+        .await;
+    }
+    let mut envelope = BulkEnvelope::default();
+    match parsed {
+        VariableOrConnection::Variables(actions) => {
+            for action in actions {
+                let result = match action.action {
+                    ActionKind::Create => {
+                        airflow_api_core::admin::bulk_create_variables_rest(
+                            &action.entities,
+                            action.on_existence,
+                        )
+                        .await
+                    }
+                    ActionKind::Update => {
+                        airflow_api_core::admin::bulk_update_variables_rest(
+                            &action.entities,
+                            action.update_mask.as_deref(),
+                            action.on_non_existence,
+                        )
+                        .await
+                    }
+                    ActionKind::Delete => {
+                        airflow_api_core::admin::bulk_delete_variables_rest(
+                            &action.keys,
+                            action.on_non_existence,
+                        )
+                        .await
+                    }
+                };
+                match result {
+                    Ok(result) => {
+                        let slot = match action.action {
+                            ActionKind::Create => &mut envelope.create,
+                            ActionKind::Update => &mut envelope.update,
+                            ActionKind::Delete => &mut envelope.delete,
+                        };
+                        let target = slot.get_or_insert_with(Default::default);
+                        target.success.extend(result.success);
+                        target.errors.extend(result.errors);
+                    }
+                    Err(error) => return Ok(api_core_response(error)),
+                }
+            }
+        }
+        VariableOrConnection::Connections(actions) => {
+            for action in actions {
+                let result = match action.action {
+                    ActionKind::Create => {
+                        airflow_api_core::admin::bulk_create_connections_rest(
+                            &action.entities,
+                            action.on_existence,
+                        )
+                        .await
+                    }
+                    ActionKind::Update => {
+                        airflow_api_core::admin::bulk_update_connections_rest(
+                            &action.entities,
+                            action.on_non_existence,
+                        )
+                        .await
+                    }
+                    ActionKind::Delete => {
+                        airflow_api_core::admin::bulk_delete_connections_rest(
+                            &action.keys,
+                            action.on_non_existence,
+                        )
+                        .await
+                    }
+                };
+                match result {
+                    Ok(result) => {
+                        let slot = match action.action {
+                            ActionKind::Create => &mut envelope.create,
+                            ActionKind::Update => &mut envelope.update,
+                            ActionKind::Delete => &mut envelope.delete,
+                        };
+                        let target = slot.get_or_insert_with(Default::default);
+                        target.success.extend(result.success);
+                        target.errors.extend(result.errors);
+                    }
+                    Err(error) => return Ok(api_core_response(error)),
+                }
+            }
+        }
+    }
+    Ok(json(StatusCode::OK, envelope.to_json()))
+}
+
+enum VariableOrConnection {
+    Variables(Vec<ParsedVariableAction>),
+    Connections(Vec<ParsedConnectionAction>),
+}
+
 fn parse_update_mask(query: &str) -> Option<Vec<String>> {
     let mut mask: Option<Vec<String>> = None;
     for (key, value) in form_urlencoded::parse(query.as_bytes()) {
@@ -780,6 +1444,11 @@ fn parse_update_mask(query: &str) -> Option<Vec<String>> {
 }
 
 fn api_response(error: airflow_dags::ApiError) -> Response {
+    let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    json(status, error.body())
+}
+
+fn api_core_response(error: airflow_api_core::ApiError) -> Response {
     let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json(status, error.body())
 }

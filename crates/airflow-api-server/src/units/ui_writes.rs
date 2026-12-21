@@ -33,11 +33,16 @@ pub(crate) const WRITE_ROUTES: &[(&str, &str)] = &[
     ("PATCH", "/ui/api/detail/dag/{dag_id}"),
     ("POST", "/ui/api/detail/dag/{dag_id}/runs"),
     ("POST", "/ui/api/dag_runs/patch"),
+    ("POST", "/ui/api/dag_runs/bulk"),
+    ("POST", "/ui/api/dag_runs/clear"),
     ("POST", "/ui/api/task_instances/patch"),
+    ("POST", "/ui/api/task_instances/bulk"),
+    ("POST", "/ui/api/task_instances/clear"),
     ("POST", "/ui/api/required_actions/respond"),
     ("POST", "/ui/api/variables"),
     ("DELETE", "/ui/api/variables"),
     ("PATCH", "/ui/api/variables"),
+    ("PATCH", "/ui/api/variables/bulk"),
     ("POST", "/ui/api/task_instance/xcom/create"),
     ("POST", "/ui/api/task_instance/xcom/update"),
     ("POST", "/ui/api/task_instance/xcom/delete"),
@@ -46,6 +51,7 @@ pub(crate) const WRITE_ROUTES: &[(&str, &str)] = &[
     ("POST", "/ui/api/connections"),
     ("PATCH", "/ui/api/connections"),
     ("DELETE", "/ui/api/connections"),
+    ("POST", "/ui/api/connections/bulk_delete"),
     ("POST", "/ui/api/connections/test"),
     ("POST", "/ui/api/pools"),
     ("PATCH", "/ui/api/pools"),
@@ -108,56 +114,113 @@ pub(crate) async fn dispatch(original: Original, req: Request) -> Result<Respons
             return Ok(error_response(StatusCode::BAD_REQUEST, "body too large"));
         }
     };
-    let mapped = match map_write(&method, pattern, &params, &query, &bytes).await {
-        Ok(mapped) => mapped,
-        Err(response) => {
-            // A body the UI envelope cannot parse still has to answer the REST auth failure first.
-            if let Some(auth) = crate::auth::require(token).await {
-                return Ok(error_from_rest(auth).await);
+    let mapped = if pattern == "/ui/api/task_instances/clear" {
+        match map_task_instance_clear(&bytes) {
+            Ok(mapped) => mapped,
+            Err(response) => {
+                if let Some(auth) = crate::auth::require(token).await {
+                    return Ok(error_from_rest(auth).await);
+                }
+                return Ok(response);
             }
+        }
+    } else {
+        match map_write(&method, pattern, &params, &query, &bytes).await {
+            Ok(mapped) => vec![mapped],
+            Err(response) => {
+                // A body the UI envelope cannot parse still has to answer the REST auth failure first.
+                if let Some(auth) = crate::auth::require(token).await {
+                    return Ok(error_from_rest(auth).await);
+                }
+                return Ok(response);
+            }
+        }
+    };
+    let sequence = pattern == "/ui/api/task_instances/clear";
+    let mut merged_instances: Vec<Value> = Vec::new();
+    let total = mapped.len();
+    use tower::ServiceExt;
+    for (index, mapped) in mapped.into_iter().enumerate() {
+        let uri = if mapped.query.is_empty() {
+            mapped.path
+        } else {
+            format!("{}?{}", mapped.path, mapped.query)
+        };
+        let mut builder = Request::builder().method(mapped.method).uri(uri);
+        {
+            let headers = builder.headers_mut().expect("request builder headers");
+            for name in [header::AUTHORIZATION, header::COOKIE] {
+                for value in parts.headers.get_all(&name) {
+                    headers.append(name.clone(), value.clone());
+                }
+            }
+            if !mapped.body.is_empty() {
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                );
+            }
+            if mapped.trigger {
+                // `POST /dags/{dag_id}/dagRuns` records `triggered_by=UI` when a referer is present.
+                headers.insert(
+                    header::REFERER,
+                    HeaderValue::from_static("http://airflow-ui/"),
+                );
+            }
+        }
+        let rest_req = builder
+            .body(Body::from(mapped.body))
+            .expect("mapped REST request is valid");
+        let response = match super::router()
+            .with_state(original.clone())
+            .oneshot(rest_req)
+            .await
+        {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+        if !response.status().is_success() {
+            return Ok(error_from_rest(response).await);
+        }
+        if sequence {
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap_or_default();
+            let parsed: Value = match serde_json::from_slice(&body) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    return Ok(error_response(
+                        StatusCode::BAD_GATEWAY,
+                        "Invalid response from REST",
+                    ));
+                }
+            };
+            if let Some(items) = parsed.get("task_instances").and_then(Value::as_array) {
+                merged_instances.extend(items.iter().cloned());
+            }
+        } else if index + 1 == total {
             return Ok(response);
         }
-    };
-    let uri = if mapped.query.is_empty() {
-        mapped.path
-    } else {
-        format!("{}?{}", mapped.path, mapped.query)
-    };
-    let mut builder = Request::builder().method(mapped.method).uri(uri);
-    {
-        let headers = builder.headers_mut().expect("request builder headers");
-        for name in [header::AUTHORIZATION, header::COOKIE] {
-            for value in parts.headers.get_all(&name) {
-                headers.append(name.clone(), value.clone());
-            }
-        }
-        if !mapped.body.is_empty() {
-            headers.insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
-        }
-        if mapped.trigger {
-            // `POST /dags/{dag_id}/dagRuns` records `triggered_by=UI` when a referer is present.
-            headers.insert(
-                header::REFERER,
-                HeaderValue::from_static("http://airflow-ui/"),
-            );
-        }
     }
-    let rest_req = builder
-        .body(Body::from(mapped.body))
-        .expect("mapped REST request is valid");
-    use tower::ServiceExt;
-    let response = match super::router().with_state(original).oneshot(rest_req).await {
-        Ok(response) => response,
-        Err(never) => match never {},
-    };
-    if response.status().is_success() {
-        Ok(response)
-    } else {
-        Ok(error_from_rest(response).await)
+    if sequence {
+        let mut body = Map::new();
+        let count = merged_instances.len() as i64;
+        body.insert("task_instances".to_string(), Value::Array(merged_instances));
+        body.insert("total_entries".to_string(), json!(count));
+        body.insert("total_entries_limit".to_string(), Value::Null);
+        body.insert("next_cursor".to_string(), Value::Null);
+        body.insert("previous_cursor".to_string(), Value::Null);
+        return Ok((
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            Value::Object(body).to_string(),
+        )
+            .into_response());
     }
+    Ok(error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "empty mapped request",
+    ))
 }
 
 fn error_response(status: StatusCode, message: &str) -> Response {
@@ -380,6 +443,117 @@ async fn map_write(
                 path: format!("/api/v2/dags/{dag_id}/dagRuns/{run_id}"),
                 query: String::new(),
                 body: json_bytes(&Value::Object(body)),
+                trigger: false,
+            })
+        }
+        ("POST", "/ui/api/dag_runs/bulk") => {
+            let inner = wrapped_object(bytes, "request")?;
+            let action = required_string(&inner, "action")?;
+            let entities = inner
+                .get("entities")
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(invalid_body)?;
+            let mut entry = Map::new();
+            entry.insert("action".to_string(), json!(action));
+            entry.insert("entities".to_string(), Value::Array(entities));
+            if action == "update" {
+                if let Some(mask) = inner.get("update_mask").filter(|value| !value.is_null()) {
+                    let Value::Array(items) = mask else {
+                        return Err(invalid_body());
+                    };
+                    entry.insert("update_mask".to_string(), Value::Array(items.clone()));
+                }
+            } else if inner
+                .get("update_mask")
+                .is_some_and(|value| !value.is_null())
+            {
+                return Err(invalid_body());
+            }
+            Ok(Mapped {
+                method: "PATCH",
+                path: "/api/v2/dags/~/dagRuns".to_string(),
+                query: String::new(),
+                body: json_bytes(&json!({"actions": [Value::Object(entry)]})),
+                trigger: false,
+            })
+        }
+        ("POST", "/ui/api/dag_runs/clear") => {
+            let body = wrapped_value(bytes, "request")?;
+            if !body.is_object() {
+                return Err(invalid_body());
+            }
+            Ok(Mapped {
+                method: "POST",
+                path: "/api/v2/dags/~/clearDagRuns".to_string(),
+                query: String::new(),
+                body: json_bytes(&body),
+                trigger: false,
+            })
+        }
+        ("POST", "/ui/api/task_instances/bulk") => {
+            let inner = wrapped_object(bytes, "request")?;
+            let action = required_string(&inner, "action")?;
+            let raw_entities = inner
+                .get("entities")
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(invalid_body)?;
+            let mut entities = Vec::with_capacity(raw_entities.len());
+            for entity in &raw_entities {
+                let Value::Object(map) = entity else {
+                    return Err(invalid_body());
+                };
+                let mut out = Map::new();
+                for key in ["dag_id", "dag_run_id", "task_id"] {
+                    if let Some(value) = map.get(key).filter(|value| !value.is_null()) {
+                        out.insert(key.to_string(), value.clone());
+                    }
+                }
+                for key in [
+                    "map_index",
+                    "region_id",
+                    "region_index",
+                    "new_state",
+                    "note",
+                ] {
+                    if let Some(value) = map.get(key).filter(|value| !value.is_null()) {
+                        out.insert(key.to_string(), value.clone());
+                    }
+                }
+                for flag in [
+                    "include_upstream",
+                    "include_downstream",
+                    "include_future",
+                    "include_past",
+                ] {
+                    if map.get(flag) == Some(&Value::Bool(true)) {
+                        out.insert(flag.to_string(), Value::Bool(true));
+                    }
+                }
+                entities.push(Value::Object(out));
+            }
+            let mut entry = Map::new();
+            entry.insert("action".to_string(), json!(action));
+            entry.insert("entities".to_string(), Value::Array(entities));
+            if action == "update" {
+                if let Some(mask) = inner.get("update_mask").filter(|value| !value.is_null()) {
+                    let Value::Array(items) = mask else {
+                        return Err(invalid_body());
+                    };
+                    entry.insert("update_mask".to_string(), Value::Array(items.clone()));
+                }
+            } else if inner
+                .get("update_mask")
+                .is_some_and(|value| !value.is_null())
+            {
+                return Err(invalid_body());
+            }
+            Ok(Mapped {
+                method: "PATCH",
+                path: "/api/v2/dags/~/dagRuns/~/taskInstances".to_string(),
+                query: String::new(),
+                body: json_bytes(&json!({"actions": [Value::Object(entry)]})),
                 trigger: false,
             })
         }
@@ -612,6 +786,19 @@ async fn map_write(
                 trigger: false,
             })
         }
+        ("PATCH", "/ui/api/variables/bulk") => {
+            let body = wrapped_value(bytes, "body")?;
+            if !body.is_object() {
+                return Err(invalid_body());
+            }
+            Ok(Mapped {
+                method: "PATCH",
+                path: "/api/v2/variables".to_string(),
+                query: String::new(),
+                body: json_bytes(&body),
+                trigger: false,
+            })
+        }
         ("POST", "/ui/api/connections") => {
             let body = wrapped_value(bytes, "body")?;
             Ok(Mapped {
@@ -619,6 +806,30 @@ async fn map_write(
                 path: "/api/v2/connections".to_string(),
                 query: String::new(),
                 body: json_bytes(&body),
+                trigger: false,
+            })
+        }
+        ("POST", "/ui/api/connections/bulk_delete") => {
+            let inner = wrapped_object(bytes, "body")?;
+            let ids = inner
+                .get("connection_ids")
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(invalid_body)?;
+            let mut entities = Vec::with_capacity(ids.len());
+            for id in ids {
+                if !id.is_string() {
+                    return Err(invalid_body());
+                }
+                entities.push(id);
+            }
+            Ok(Mapped {
+                method: "PATCH",
+                path: "/api/v2/connections".to_string(),
+                query: String::new(),
+                body: json_bytes(&json!({
+                    "actions": [{"action": "delete", "entities": entities}]
+                })),
                 trigger: false,
             })
         }
@@ -846,6 +1057,86 @@ async fn map_write(
     }
 }
 
+fn map_task_instance_clear(bytes: &[u8]) -> Result<Vec<Mapped>, Response> {
+    let request = wrapped_object(bytes, "request")?;
+    let targets = request
+        .get("task_instances")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid_body)?;
+    let mut order: Vec<(String, String)> = Vec::new();
+    let mut groups: HashMap<(String, String), Vec<Value>> = HashMap::new();
+    for target in targets {
+        let Value::Object(map) = target else {
+            return Err(invalid_body());
+        };
+        let dag_id = map
+            .get("dag_id")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid_body)?;
+        let run_id = map
+            .get("dag_run_id")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid_body)?;
+        let task_id = map
+            .get("task_id")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid_body)?;
+        let map_index = map.get("map_index").and_then(Value::as_i64).unwrap_or(-1);
+        let marker = if map_index >= 0 {
+            json!([task_id, map_index])
+        } else {
+            json!(task_id)
+        };
+        let key = (dag_id.to_string(), run_id.to_string());
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+        }
+        groups.entry(key).or_default().push(marker);
+    }
+    let flag = |name: &str| request.get(name).and_then(Value::as_bool).unwrap_or(false);
+    let note = request
+        .get("note")
+        .filter(|value| !value.is_null())
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let dry_run = flag("dry_run");
+    let mut mapped = Vec::with_capacity(order.len());
+    for (dag_id, run_id) in order {
+        let markers = groups
+            .remove(&(dag_id.clone(), run_id.clone()))
+            .unwrap_or_default();
+        let mut body = Map::new();
+        body.insert("dag_run_id".to_string(), json!(run_id));
+        body.insert("task_ids".to_string(), Value::Array(markers));
+        body.insert("dry_run".to_string(), json!(dry_run));
+        body.insert("only_failed".to_string(), json!(flag("only_failed")));
+        body.insert(
+            "include_upstream".to_string(),
+            json!(flag("include_upstream")),
+        );
+        body.insert(
+            "include_downstream".to_string(),
+            json!(flag("include_downstream")),
+        );
+        body.insert("include_future".to_string(), json!(flag("include_future")));
+        body.insert("include_past".to_string(), json!(flag("include_past")));
+        if flag("prevent_running_task") {
+            body.insert("prevent_running_task".to_string(), json!(true));
+        }
+        if let Some(note) = &note {
+            body.insert("note".to_string(), json!(note));
+        }
+        mapped.push(Mapped {
+            method: "POST",
+            path: format!("/api/v2/dags/{}/clearTaskInstances", encode(&dag_id)),
+            query: String::new(),
+            body: json_bytes(&Value::Object(body)),
+            trigger: false,
+        });
+    }
+    Ok(mapped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -871,7 +1162,7 @@ mod tests {
 
     #[test]
     fn all_write_routes_are_allowlisted_and_reads_stay_out() {
-        assert_eq!(WRITE_ROUTES.len(), 35);
+        assert_eq!(WRITE_ROUTES.len(), 41);
         for (method, path) in [
             ("PATCH", "/ui/api/dags"),
             ("DELETE", "/ui/api/dags"),
@@ -882,11 +1173,16 @@ mod tests {
             ("PATCH", "/ui/api/detail/dag/d"),
             ("POST", "/ui/api/detail/dag/d/runs"),
             ("POST", "/ui/api/dag_runs/patch"),
+            ("POST", "/ui/api/dag_runs/bulk"),
+            ("POST", "/ui/api/dag_runs/clear"),
             ("POST", "/ui/api/task_instances/patch"),
+            ("POST", "/ui/api/task_instances/bulk"),
+            ("POST", "/ui/api/task_instances/clear"),
             ("POST", "/ui/api/required_actions/respond"),
             ("POST", "/ui/api/variables"),
             ("DELETE", "/ui/api/variables"),
             ("PATCH", "/ui/api/variables"),
+            ("PATCH", "/ui/api/variables/bulk"),
             ("POST", "/ui/api/task_instance/xcom/create"),
             ("POST", "/ui/api/task_instance/xcom/update"),
             ("POST", "/ui/api/task_instance/xcom/delete"),
@@ -895,6 +1191,7 @@ mod tests {
             ("POST", "/ui/api/connections"),
             ("PATCH", "/ui/api/connections"),
             ("DELETE", "/ui/api/connections"),
+            ("POST", "/ui/api/connections/bulk_delete"),
             ("POST", "/ui/api/connections/test"),
             ("POST", "/ui/api/pools"),
             ("PATCH", "/ui/api/pools"),
@@ -913,17 +1210,105 @@ mod tests {
         }
         for (method, path) in [
             ("GET", "/ui/api/dags"),
-            ("POST", "/ui/api/dag_runs/bulk"),
-            ("POST", "/ui/api/dag_runs/clear"),
-            ("POST", "/ui/api/task_instances/bulk"),
-            ("POST", "/ui/api/task_instances/clear"),
-            ("POST", "/ui/api/connections/bulk_delete"),
-            ("PATCH", "/ui/api/variables/bulk"),
             ("POST", "/ui/api/auth/token"),
             ("POST", "/ui/api/pools/extra"),
         ] {
             assert!(!is_write_route(method, path), "{method} {path}");
         }
+    }
+
+    #[tokio::test]
+    async fn bulk_routes_build_the_rest_request() {
+        let request = mapped(
+            "POST",
+            "/ui/api/dag_runs/bulk",
+            "",
+            &[],
+            r#"{"request":{"action":"update","entities":[{"dag_id":"d","dag_run_id":"r","state":"success","note":"n"}],"update_mask":["state"]}}"#,
+        )
+        .await;
+        assert_eq!(request.method, "PATCH");
+        assert_eq!(request.path, "/api/v2/dags/~/dagRuns");
+        assert_eq!(
+            request.body,
+            br#"{"actions":[{"action":"update","entities":[{"dag_id":"d","dag_run_id":"r","state":"success","note":"n"}],"update_mask":["state"]}]}"#
+        );
+
+        let request = mapped(
+            "POST",
+            "/ui/api/dag_runs/clear",
+            "",
+            &[],
+            r#"{"request":{"dag_runs":[{"dag_id":"d","dag_run_id":"r"}],"dry_run":true}}"#,
+        )
+        .await;
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/api/v2/dags/~/clearDagRuns");
+        assert_eq!(
+            request.body,
+            br#"{"dag_runs":[{"dag_id":"d","dag_run_id":"r"}],"dry_run":true}"#
+        );
+
+        let request = mapped(
+            "POST",
+            "/ui/api/task_instances/bulk",
+            "",
+            &[],
+            r#"{"request":{"action":"delete","entities":[{"dag_id":"d","dag_run_id":"r","task_id":"t","id":"uuid","map_index":null,"region_id":null,"region_index":null,"new_state":null,"note":null,"include_upstream":false,"include_downstream":false,"include_future":false,"include_past":false}],"update_mask":null}}"#,
+        )
+        .await;
+        assert_eq!(request.method, "PATCH");
+        assert_eq!(request.path, "/api/v2/dags/~/dagRuns/~/taskInstances");
+        assert_eq!(
+            request.body,
+            br#"{"actions":[{"action":"delete","entities":[{"dag_id":"d","dag_run_id":"r","task_id":"t"}]}]}"#
+        );
+
+        let request = mapped(
+            "PATCH",
+            "/ui/api/variables/bulk",
+            "",
+            &[],
+            r#"{"body":{"actions":[{"action":"delete","action_on_non_existence":"fail","entities":["k"]}]}}"#,
+        )
+        .await;
+        assert_eq!(request.method, "PATCH");
+        assert_eq!(request.path, "/api/v2/variables");
+        assert_eq!(
+            request.body,
+            br#"{"actions":[{"action":"delete","action_on_non_existence":"fail","entities":["k"]}]}"#
+        );
+
+        let request = mapped(
+            "POST",
+            "/ui/api/connections/bulk_delete",
+            "",
+            &[],
+            r#"{"body":{"connection_ids":["a","b"]}}"#,
+        )
+        .await;
+        assert_eq!(request.method, "PATCH");
+        assert_eq!(request.path, "/api/v2/connections");
+        assert_eq!(
+            request.body,
+            br#"{"actions":[{"action":"delete","entities":["a","b"]}]}"#
+        );
+
+        let clear = map_task_instance_clear(
+            br#"{"request":{"task_instances":[{"dag_id":"d","dag_run_id":"r","task_id":"t","map_index":1},{"dag_id":"d","dag_run_id":"r2","task_id":"u","map_index":-1},{"dag_id":"d","dag_run_id":"r","task_id":"v","map_index":0}],"dry_run":false,"only_failed":true,"include_upstream":false,"include_downstream":true,"include_future":false,"include_past":false,"prevent_running_task":true,"note":"n"}}"#,
+        )
+        .expect("maps");
+        assert_eq!(clear.len(), 2);
+        assert_eq!(clear[0].path, "/api/v2/dags/d/clearTaskInstances");
+        assert_eq!(
+            clear[0].body,
+            br#"{"dag_run_id":"r","task_ids":[["t",1],["v",0]],"dry_run":false,"only_failed":true,"include_upstream":false,"include_downstream":true,"include_future":false,"include_past":false,"prevent_running_task":true,"note":"n"}"#
+        );
+        assert_eq!(clear[1].path, "/api/v2/dags/d/clearTaskInstances");
+        assert_eq!(
+            clear[1].body,
+            br#"{"dag_run_id":"r2","task_ids":["u"],"dry_run":false,"only_failed":true,"include_upstream":false,"include_downstream":true,"include_future":false,"include_past":false,"prevent_running_task":true,"note":"n"}"#
+        );
     }
 
     #[tokio::test]

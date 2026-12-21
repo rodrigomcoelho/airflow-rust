@@ -483,7 +483,8 @@ pub(crate) fn DeleteConnectionsButton(
         MutationOptions {
             invalidate: vec![CONNECTION_LIST],
             on_success: Some(EventHandler::new(
-                move |result: server_fns::BulkDeleteResult| {
+                move |result: server_fns::BulkDeleteResponse| {
+                    let result = result.into_result();
                     if let Some(first) = result.errors.first() {
                         error_for_callback.set(Some(QueryError::from_status(
                             first.status_code,

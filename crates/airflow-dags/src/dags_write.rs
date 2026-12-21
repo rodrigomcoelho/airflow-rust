@@ -22,7 +22,7 @@ use crate::api_error::{
     model_error, parse_body, unprocessable,
 };
 
-const PATCH_FIELDS: [&str; 2] = ["is_paused", "scheduling_state"];
+pub(crate) const PATCH_FIELDS: [&str; 2] = ["is_paused", "scheduling_state"];
 const TRIGGER_FIELDS: [&str; 10] = [
     "dag_run_id",
     "data_interval_start",
@@ -41,15 +41,15 @@ const TRIGGER_FIELDS: [&str; 10] = [
 // ---------------------------------------------------------------------------------------------
 
 /// [pydantic's `DAGPatchBody`](datamodels/dags.py:164): both fields optional, exactly one non-null.
-struct PatchBody {
-    is_paused: Option<bool>,
-    scheduling_state: Option<String>,
+pub(crate) struct PatchBody {
+    pub(crate) is_paused: Option<bool>,
+    pub(crate) scheduling_state: Option<String>,
     /// `model_fields_set`: the keys the client sent, null ones included.
-    present: HashSet<String>,
-    raw: Map<String, Value>,
+    pub(crate) present: HashSet<String>,
+    pub(crate) raw: Map<String, Value>,
 }
 
-fn parse_patch(bytes: &[u8]) -> Result<PatchBody, ApiError> {
+pub(crate) fn parse_patch(bytes: &[u8]) -> Result<PatchBody, ApiError> {
     let body = parse_body(bytes)?;
     let mut errors = Vec::new();
 
@@ -95,7 +95,11 @@ fn parse_patch(bytes: &[u8]) -> Result<PatchBody, ApiError> {
     })
 }
 
-fn single_state(body: &PatchBody, input: Value, partial: bool) -> Result<String, ApiError> {
+pub(crate) fn single_state(
+    body: &PatchBody,
+    input: Value,
+    partial: bool,
+) -> Result<String, ApiError> {
     let provided = [
         ("is_paused", body.is_paused.is_some()),
         ("scheduling_state", body.scheduling_state.is_some()),
@@ -119,7 +123,7 @@ fn single_state(body: &PatchBody, input: Value, partial: bool) -> Result<String,
     .to_string())
 }
 
-fn filtered(body: &PatchBody, mask: &[String]) -> Map<String, Value> {
+pub(crate) fn filtered(body: &PatchBody, mask: &[String]) -> Map<String, Value> {
     let mut out = Map::new();
     for (key, value) in &body.raw {
         if body.present.contains(key) && mask.contains(key) {

@@ -65,7 +65,6 @@ pub struct BulkDeleteBody {
 /// `BulkResponse.delete` (`datamodels/common.py:339-355`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BulkDeleteResult {
-    #[serde(default)]
     pub success: Vec<String>,
     #[serde(default)]
     pub errors: Vec<BulkDeleteError>,
@@ -74,7 +73,36 @@ pub struct BulkDeleteResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BulkDeleteError {
     pub error: String,
+    #[serde(default)]
     pub status_code: u16,
+}
+
+/// The UI server function's answer: the old flat `{success, errors}` for non-multi-team and the
+/// REST `BulkResponse` (`{create, update, delete}`) under SimpleAuthManager multi-team.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BulkDeleteResponse {
+    Flat(BulkDeleteResult),
+    Bulk(BulkDeleteFields),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BulkDeleteFields {
+    #[serde(default)]
+    pub create: Option<BulkDeleteResult>,
+    #[serde(default)]
+    pub update: Option<BulkDeleteResult>,
+    #[serde(default)]
+    pub delete: Option<BulkDeleteResult>,
+}
+
+impl BulkDeleteResponse {
+    pub fn into_result(self) -> BulkDeleteResult {
+        match self {
+            BulkDeleteResponse::Flat(result) => result,
+            BulkDeleteResponse::Bulk(fields) => fields.delete.unwrap_or_default(),
+        }
+    }
 }
 
 /// `GET /api/v2/connections` equivalent: the rows the reference page renders.
@@ -177,13 +205,13 @@ pub async fn delete_connection(connection_id: String) -> Result<(), ServerFnErro
 #[post("/ui/api/connections/bulk_delete")]
 pub async fn bulk_delete_connections(
     body: BulkDeleteBody,
-) -> Result<BulkDeleteResult, ServerFnError> {
+) -> Result<BulkDeleteResponse, ServerFnError> {
     auth::require_same_origin()?;
     auth::require("can_delete", "Connections").await?;
     let result = airflow_api_core::admin::bulk_delete_connections(&body.connection_ids)
         .await
         .map_err(api_error)?;
-    Ok(BulkDeleteResult {
+    Ok(BulkDeleteResponse::Flat(BulkDeleteResult {
         success: result.success,
         errors: result
             .errors
@@ -193,7 +221,7 @@ pub async fn bulk_delete_connections(
                 status_code: error.status_code,
             })
             .collect(),
-    })
+    }))
 }
 
 /// `POST /api/v2/connections/test` (`routes/public/connections.py:324-390`).
@@ -450,5 +478,29 @@ mod tests {
             .await
             .expect_err("cross-site test");
         assert_forbidden(error);
+    }
+
+    #[test]
+    fn bulk_delete_decode_accepts_the_flat_and_rest_shapes() {
+        let flat = serde_json::json!({"success": ["c"], "errors": []});
+        let response: BulkDeleteResponse = serde_json::from_value(flat).unwrap();
+        assert!(matches!(response, BulkDeleteResponse::Flat(_)));
+        assert_eq!(response.into_result().success, vec!["c".to_string()]);
+
+        let rest = serde_json::json!({
+            "create": null,
+            "update": null,
+            "delete": {"success": [], "errors": [{"error": "missing", "status_code": 404}]}
+        });
+        let response: BulkDeleteResponse = serde_json::from_value(rest).unwrap();
+        let result = response.into_result();
+        assert_eq!(result.errors[0].status_code, 404);
+
+        let wire = serde_json::to_string(&BulkDeleteResponse::Flat(BulkDeleteResult {
+            success: vec!["c".into()],
+            errors: vec![],
+        }))
+        .unwrap();
+        assert_eq!(wire, r#"{"success":["c"],"errors":[]}"#);
     }
 }

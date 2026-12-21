@@ -182,6 +182,58 @@ pub fn normalize_int_text(text: &str) -> Option<String> {
     })
 }
 
+/// pydantic's `missing` error for a required body field.
+pub fn missing_field(name: &str, map: &Map<String, Value>) -> Value {
+    json!({
+        "type": "missing",
+        "loc": ["body", name],
+        "msg": "Field required",
+        "input": Value::Object(map.clone()),
+    })
+}
+
+/// pydantic's `string_too_long` error for a constrained string field.
+pub fn string_too_long(name: &str, text: &str, max_length: usize) -> Value {
+    json!({
+        "type": "string_too_long",
+        "loc": ["body", name],
+        "msg": format!("String should have at most {max_length} characters"),
+        "input": text,
+        "ctx": { "max_length": max_length },
+    })
+}
+
+/// pydantic's lax integer coercion for a JSON body value.
+pub fn parse_int_value(value: &Value) -> Option<i32> {
+    let number = match value {
+        Value::Number(number) => number.as_i64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|float| float.is_finite() && float.fract() == 0.0)
+                .map(|float| float as i64)
+        }),
+        Value::String(text) => normalize_int_text(text)?.parse::<i64>().ok(),
+        _ => None,
+    };
+    number.and_then(|number| i32::try_from(number).ok())
+}
+
+/// The pydantic error pydantic raises for a body integer that does not parse.
+pub fn int_value_error(name: &str, value: &Value) -> Value {
+    let (kind, message) = match value {
+        Value::Number(number) if number.as_f64().is_some_and(|float| float.fract() != 0.0) => (
+            "int_from_float",
+            "Input should be a valid integer, got a number with a fractional part",
+        ),
+        Value::String(_) => (
+            "int_parsing",
+            "Input should be a valid integer, unable to parse string as an integer",
+        ),
+        _ => ("int_type", "Input should be a valid integer"),
+    };
+    field_error(kind, name, message, value)
+}
+
 /// Every key of the body that the model does not declare: `extra_forbidden`, body order.
 pub fn extra_errors(body: &Map<String, Value>, known: &[&str]) -> Vec<Value> {
     body.iter()
