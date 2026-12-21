@@ -33,8 +33,9 @@ pub struct PoolBody {
 }
 
 /// The editable fields of `PATCH /api/v2/pools/{pool_name}` plus the reference's `update_mask`:
-/// `None` means "leave it alone", `clear_description` writes SQL NULL. The form only fills the
-/// fields the user changed so two tabs editing different fields do not overwrite each other.
+/// `None` means "leave it alone", `clear_description` and `clear_team` write SQL NULL. The form
+/// only fills the fields the user changed so two tabs editing different fields do not overwrite
+/// each other.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoolUpdate {
@@ -49,6 +50,12 @@ pub struct PoolUpdate {
     pub include_deferred: Option<bool>,
     #[serde(default)]
     pub team_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear_team: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// `GET /api/v2/pools` equivalent: the rows the reference page renders.
@@ -81,6 +88,12 @@ pub async fn update_pool(
     auth::require_same_origin()?;
     auth::require("can_edit", "Pools").await?;
     reject_team(&body.team_name)?;
+    if body.clear_team {
+        return Err(server_error(
+            400,
+            "team_name is not supported by the Rust UI; multi-team deployments use the React UI",
+        ));
+    }
     if body.name != pool_name {
         return Err(server_error(
             400,
@@ -260,6 +273,7 @@ mod tests {
                     clear_description: false,
                     include_deferred: None,
                     team_name: None,
+                    clear_team: false,
                 },
             ))
             .await

@@ -17,7 +17,7 @@ use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
 use crate::shell::ShellContext;
 
-const TEAM_LIST: &str = "TeamsServiceListTeams";
+pub(crate) const TEAM_LIST: &str = "TeamsServiceListTeams";
 const TEAM_LINK_STYLE: &str = "display:inline-flex;align-items:center;gap:var(--chakra-spacing-1\\.5);border-radius:var(--chakra-radii-l1);color:var(--chakra-colors-fg-info);text-decoration:none;cursor:pointer;outline:none;";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +96,70 @@ pub(crate) fn use_team_options(multi_team: bool) -> Result<Vec<FilterOption>, Re
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// The initial form value of the team selector: the row's team only when `multi_team` is on.
+/// Keeping it empty otherwise leaves the request body and update mask unchanged.
+pub(crate) fn initial_team(team_name: Option<&str>, multi_team: bool) -> String {
+    if multi_team {
+        team_name.unwrap_or_default().to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// `TeamSelector` (`components/TeamSelector.tsx`): the optional team field of the pool, variable
+/// and connection forms. A native select stands in for chakra-react-select, like the other form
+/// selects; its placeholder option clears the team.
+#[component]
+pub(crate) fn TeamSelector(
+    value: String,
+    options: Vec<FilterOption>,
+    on_change: EventHandler<String>,
+) -> Element {
+    let shell = crate::shell::use_shell();
+    let label = shell.t("components", "team.selector.label");
+    let placeholder = shell.t("components", "team.selector.placeHolder");
+    let helper = shell.t("components", "team.selector.helperText");
+    let selected_value = value.clone();
+    rsx! {
+        div {
+            class: "airflow-field airflow-team-selector",
+            style: "flex-direction:row;align-items:center;gap:var(--chakra-spacing-1\\.5);",
+            div { class: "airflow-field-label-wrap",
+                label { class: "airflow-field-label", r#for: "team-selector", "{label}" }
+            }
+            div { class: "airflow-field-control",
+                // shortcut: a native select instead of chakra-react-select, like the kit's form
+                // selects; upgrade when the kit owns an accessible combobox.
+                select {
+                    id: "team-selector",
+                    class: "airflow-select",
+                    "data-testid": "team-selector",
+                    value: value.clone(),
+                    onchange: move |event| on_change.call(event.value()),
+                    option {
+                        value: "",
+                        selected: selected_value.is_empty(),
+                        "{placeholder}"
+                    }
+                    for option in options {
+                        {
+                            let selected = option.value == selected_value;
+                            rsx! {
+                                option {
+                                    value: option.value.clone(),
+                                    selected,
+                                    "{option.label}"
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "airflow-field-helper", "{helper}" }
+            }
+        }
+    }
 }
 
 /// `TeamName`: a link to the Dag list filtered by that team.
@@ -206,9 +270,93 @@ pub(crate) fn append_pairs(query: String, extra: &[(String, String)]) -> String 
         .finish()
 }
 
+#[cfg(all(test, feature = "server"))]
+pub(crate) mod test_support {
+    use super::{TEAM_LIST, TeamCollection, TeamResponse};
+    use crate::data::QueryClient;
+    use crate::data::QueryKey as CacheKey;
+    use crate::shell::context::provide_shell_with;
+    use crate::shell::model::ShellData;
+    use crate::shell::preferences::Bootstrap;
+    use dioxus::prelude::*;
+    use dioxus::server::{DioxusRouterExt, ServeConfig, axum};
+    use tower::ServiceExt;
+
+    /// The shell and the seeded caller teams form probes expect.
+    #[component]
+    pub(crate) fn TeamFixture(children: Element) -> Element {
+        let client = use_context_provider(QueryClient::new);
+        client.seed(
+            &CacheKey::new(TEAM_LIST),
+            TeamCollection {
+                teams: vec![
+                    TeamResponse {
+                        name: "team_a".to_string(),
+                    },
+                    TeamResponse {
+                        name: "team_b".to_string(),
+                    },
+                ],
+                total_entries: 2,
+            },
+        );
+        let _ = provide_shell_with(
+            Bootstrap {
+                language: "en".to_string(),
+                timezone: "UTC".to_string(),
+                ..Default::default()
+            },
+            ShellData::default(),
+        );
+        rsx! { {children} }
+    }
+
+    pub(crate) async fn render<M: 'static>(
+        app: impl dioxus::core::ComponentFunction<(), M> + Send + Sync + 'static,
+    ) -> String {
+        let response = axum::Router::new()
+            .serve_api_application(ServeConfig::new(), app)
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("render");
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 2 << 20)
+            .await
+            .expect("body");
+        strip_comments(&String::from_utf8_lossy(&bytes))
+    }
+
+    /// Drop Dioxus' SSR boundary comments so tests can match the rendered markup directly.
+    fn strip_comments(html: &str) -> String {
+        let mut out = String::with_capacity(html.len());
+        let mut rest = html;
+        while let Some(start) = rest.find("<!--") {
+            out.push_str(&rest[..start]);
+            match rest[start..].find("-->") {
+                Some(end) => rest = &rest[start + end + 3..],
+                None => return out,
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_initial_value_is_only_read_in_multi_team() {
+        assert_eq!(initial_team(Some("team_a"), true), "team_a");
+        assert_eq!(initial_team(None, true), "");
+        assert_eq!(initial_team(Some("team_a"), false), "");
+    }
 
     #[test]
     fn team_name_links_only_when_a_team_is_present() {
@@ -262,6 +410,64 @@ mod tests {
             assert!(!html.contains("airflow-icon"), "{html}");
             assert!(!html.contains("airflow-visually-hidden"), "{html}");
         }
+    }
+
+    #[component]
+    fn TeamSelectorProbe(value: String, options: Vec<FilterOption>) -> Element {
+        let _ = crate::shell::provide_shell_with(
+            crate::shell::preferences::Bootstrap {
+                language: "en".to_string(),
+                timezone: "UTC".to_string(),
+                ..Default::default()
+            },
+            crate::shell::model::ShellData::default(),
+        );
+        rsx! {
+            TeamSelector {
+                value,
+                options,
+                on_change: move |_| {},
+            }
+        }
+    }
+
+    #[test]
+    fn team_selector_renders_the_reference_label_options_and_selection() {
+        let options = vec![
+            FilterOption::new("team_a", "team_a"),
+            FilterOption::new("team_b", "team_b"),
+        ];
+        let html = dioxus_ssr::render_element(rsx! {
+            TeamSelectorProbe { value: String::new(), options: options.clone() }
+        });
+        assert!(
+            html.contains(r#"<label class="airflow-field-label" for="team-selector">Team</label>"#),
+            "{html}"
+        );
+        assert!(html.contains(r#"data-testid="team-selector""#), "{html}");
+        assert!(html.contains(">Select a team</option>"), "{html}");
+        assert!(
+            html.contains("Optional. Restrict usage to a specific team."),
+            "{html}"
+        );
+        assert!(html.contains(r#"<option value="team_a""#), "{html}");
+        assert!(html.contains(r#"<option value="team_b""#), "{html}");
+        assert!(
+            !html.contains(r#"<option value="team_a" selected"#),
+            "{html}"
+        );
+
+        let selected = dioxus_ssr::render_element(rsx! {
+            TeamSelectorProbe { value: "team_b".to_string(), options }
+        });
+        assert!(
+            selected.contains(r#"<option value="team_b" selected"#),
+            "{selected}"
+        );
+        assert!(
+            !selected.contains(r#"<option value="team_a" selected"#),
+            "{selected}"
+        );
     }
 
     #[component]

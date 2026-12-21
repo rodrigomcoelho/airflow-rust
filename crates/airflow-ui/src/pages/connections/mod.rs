@@ -195,11 +195,13 @@ pub(crate) fn ConnectionsPage() -> Element {
                         connection: connection.clone(),
                         types: types.clone(),
                         disabled: !selected_now.is_empty(),
+                        multi_team,
                     }
                     DuplicateConnectionButton {
                         connection: connection.clone(),
                         types: types.clone(),
                         disabled: !selected_now.is_empty(),
+                        multi_team,
                     }
                     DeleteConnectionButton {
                         connection_id: connection.connection_id.clone(),
@@ -285,7 +287,10 @@ pub(crate) fn ConnectionsPage() -> Element {
                         }
                     },
                     primary_actions: rsx! {
-                        AddConnectionButton { types: types.clone() }
+                        AddConnectionButton {
+                            types: types.clone(),
+                            multi_team,
+                        }
                     },
                 }
                 ActionBar {

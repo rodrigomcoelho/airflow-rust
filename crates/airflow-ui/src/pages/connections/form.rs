@@ -60,6 +60,7 @@ struct ConnectionFormValues {
     port: String,
     schema: String,
     extra: String,
+    team_name: String,
 }
 
 impl ConnectionFormValues {
@@ -70,8 +71,8 @@ impl ConnectionFormValues {
         }
     }
 
-    /// `EditConnectionButton.tsx:38-51`.
-    fn from_response(connection: &ConnectionResponse) -> Self {
+    /// `EditConnectionButton.tsx:38-51`; the team is only read when the selector is on.
+    fn from_response(connection: &ConnectionResponse, multi_team: bool) -> Self {
         Self {
             connection_id: connection.connection_id.clone(),
             conn_type: connection.conn_type.clone(),
@@ -88,11 +89,17 @@ impl ConnectionFormValues {
                 Some(extra) if !extra.is_empty() => extra.to_string(),
                 _ => "{}".to_string(),
             },
+            team_name: crate::pages::teams::initial_team(connection.team_name.as_deref(), multi_team),
         }
     }
 
     /// `DuplicateConnectionButton.tsx:47-68`: no copied id, and the `***` values are removed.
-    fn duplicate(connection: &ConnectionResponse, extra: String, has_redacted: bool) -> Self {
+    fn duplicate(
+        connection: &ConnectionResponse,
+        extra: String,
+        has_redacted: bool,
+        multi_team: bool,
+    ) -> Self {
         Self {
             connection_id: String::new(),
             conn_type: connection.conn_type.clone(),
@@ -110,6 +117,7 @@ impl ConnectionFormValues {
                 .unwrap_or_default(),
             schema: connection.schema.clone().unwrap_or_default(),
             extra,
+            team_name: crate::pages::teams::initial_team(connection.team_name.as_deref(), multi_team),
         }
     }
 }
@@ -126,7 +134,7 @@ fn request_body(values: &ConnectionFormValues) -> ConnectionBody {
         schema: non_empty(&values.schema),
         port: values.port.trim().parse::<i32>().ok(),
         extra: extra_body(&values.extra),
-        team_name: None,
+        team_name: non_empty(&values.team_name),
     }
 }
 
@@ -155,6 +163,7 @@ fn update_mask(initial: &ConnectionFormValues, current: &ConnectionFormValues) -
         ("port", &initial.port, &current.port),
         ("schema", &initial.schema, &current.schema),
         ("extra", &initial.extra, &current.extra),
+        ("team_name", &initial.team_name, &current.team_name),
     ] {
         if left != right {
             mask.push(field.to_string());
@@ -193,7 +202,10 @@ fn form_labels(shell: &crate::shell::ShellContext) -> FormLabels {
 
 /// The add action and its dialog (`AddConnectionButton.tsx`).
 #[component]
-pub(crate) fn AddConnectionButton(types: ConnectionTypes) -> Element {
+pub(crate) fn AddConnectionButton(
+    types: ConnectionTypes,
+    #[props(default)] multi_team: bool,
+) -> Element {
     let shell = use_shell();
     let label = shell.t("admin", "connections.add");
     let mut open = use_signal(|| false);
@@ -213,6 +225,7 @@ pub(crate) fn AddConnectionButton(types: ConnectionTypes) -> Element {
                 is_edit: false,
                 types,
                 on_done: move |_| open_signal.set(false),
+                multi_team,
             }
         }
     }
@@ -224,12 +237,13 @@ pub(crate) fn EditConnectionButton(
     connection: ConnectionResponse,
     types: ConnectionTypes,
     disabled: bool,
+    #[props(default)] multi_team: bool,
 ) -> Element {
     let shell = use_shell();
     let label = shell.t("admin", "connections.edit");
     let mut open = use_signal(|| false);
     let mut open_signal = open;
-    let initial = ConnectionFormValues::from_response(&connection);
+    let initial = ConnectionFormValues::from_response(&connection, multi_team);
     rsx! {
         Button {
             size: ButtonSize::Sm,
@@ -249,6 +263,7 @@ pub(crate) fn EditConnectionButton(
                 is_edit: true,
                 types,
                 on_done: move |_| open_signal.set(false),
+                multi_team,
             }
         }
     }
@@ -260,6 +275,7 @@ pub(crate) fn DuplicateConnectionButton(
     connection: ConnectionResponse,
     types: ConnectionTypes,
     disabled: bool,
+    #[props(default)] multi_team: bool,
 ) -> Element {
     let shell = use_shell();
     let label = shell.t("admin", "connections.duplicate");
@@ -274,7 +290,7 @@ pub(crate) fn DuplicateConnectionButton(
         }),
         _ => "{}".to_string(),
     };
-    let initial = ConnectionFormValues::duplicate(&connection, extra, has_redacted);
+    let initial = ConnectionFormValues::duplicate(&connection, extra, has_redacted, multi_team);
     let alert = shell.t(
         "admin",
         "connections.form.helperTextForDuplicatedRedactedFields",
@@ -301,6 +317,7 @@ pub(crate) fn DuplicateConnectionButton(
                 is_edit: false,
                 types,
                 on_done: move |_| open_signal.set(false),
+                multi_team,
             }
         }
     }
@@ -668,9 +685,11 @@ fn ConnectionForm(
     is_edit: bool,
     types: ConnectionTypes,
     on_done: EventHandler<()>,
+    #[props(default)] multi_team: bool,
 ) -> Element {
     let shell = use_shell();
     let toaster = use_toaster();
+    let team_options = crate::pages::teams::use_team_options(multi_team)?;
     let labels = form_labels(&shell);
     let initial_extra = parse_extra(&initial.extra);
     let initial_extra_value = initial_extra.clone().unwrap_or(Value::Null);
@@ -959,6 +978,17 @@ fn ConnectionForm(
                     }
                 }
             }
+            if multi_team {
+                crate::pages::teams::TeamSelector {
+                    value: current.team_name.clone(),
+                    options: team_options,
+                    on_change: move |value| {
+                        let mut next = values();
+                        next.team_name = value;
+                        values.set(next);
+                    },
+                }
+            }
             if let Some(error) = error {
                 ErrorAlert {
                     error: ApiError {
@@ -1145,7 +1175,7 @@ mod tests {
         let connection = response();
         let extra = strip_redacted(connection.extra.as_deref().unwrap()).unwrap();
         assert_eq!(extra, r#"{"timeout":30,"nested":{}}"#);
-        let values = ConnectionFormValues::duplicate(&connection, extra, true);
+        let values = ConnectionFormValues::duplicate(&connection, extra, true, false);
         assert!(values.connection_id.is_empty());
         assert!(values.password.is_empty());
         assert_eq!(values.port, "8080");
@@ -1162,13 +1192,43 @@ mod tests {
 
     #[test]
     fn edit_mask_only_lists_changed_fields() {
-        let initial = ConnectionFormValues::from_response(&response());
+        let initial = ConnectionFormValues::from_response(&response(), false);
         assert!(update_mask(&initial, &initial).is_empty());
         let mut next = initial.clone();
         next.host = "other.invalid".into();
         next.port.clear();
         next.extra = "{}".into();
         assert_eq!(update_mask(&initial, &next), ["host", "port", "extra"]);
+    }
+
+    #[test]
+    fn team_is_read_and_masked_only_in_multi_team() {
+        let mut connection = response();
+        connection.team_name = Some("team_a".into());
+
+        let off = ConnectionFormValues::from_response(&connection, false);
+        assert_eq!(off.team_name, "");
+        assert!(update_mask(&off, &off).is_empty());
+        assert_eq!(request_body(&off).team_name, None);
+        let duplicate_off =
+            ConnectionFormValues::duplicate(&connection, "{}".into(), false, false);
+        assert_eq!(duplicate_off.team_name, "");
+
+        let initial = ConnectionFormValues::from_response(&connection, true);
+        assert_eq!(initial.team_name, "team_a");
+        assert!(update_mask(&initial, &initial).is_empty());
+        let mut next = initial.clone();
+        next.team_name = "team_b".into();
+        assert_eq!(update_mask(&initial, &next), ["team_name"]);
+        assert_eq!(request_body(&next).team_name.as_deref(), Some("team_b"));
+        next.team_name.clear();
+        assert_eq!(update_mask(&initial, &next), ["team_name"]);
+        let cleared = request_body(&next);
+        assert_eq!(cleared.team_name, None);
+        assert!(serde_json::to_value(&cleared).unwrap()["team_name"].is_null());
+
+        let duplicate = ConnectionFormValues::duplicate(&connection, "{}".into(), false, true);
+        assert_eq!(duplicate.team_name, "team_a");
     }
 
     #[test]
@@ -1180,6 +1240,7 @@ mod tests {
         assert_eq!(body.description, None);
         assert_eq!(body.port, None);
         assert_eq!(body.extra, None);
+        assert_eq!(body.team_name, None);
 
         values.extra = r#"{"a": 1}"#.into();
         values.port = "8080".into();
@@ -1209,5 +1270,93 @@ mod tests {
             .with_values(&serde_json::json!({"timeout": 5, "custom": "x"}));
         assert_eq!(params.get("timeout").unwrap().value, serde_json::json!(5));
         assert_eq!(params.get("custom").unwrap().value, serde_json::json!("x"));
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod ssr_tests {
+    use super::*;
+    use crate::pages::teams::test_support::{TeamFixture, render};
+
+    fn connection(team_name: Option<&str>) -> ConnectionResponse {
+        ConnectionResponse {
+            connection_id: "c".into(),
+            conn_type: "http".into(),
+            description: None,
+            host: None,
+            login: None,
+            schema: None,
+            port: None,
+            password: None,
+            extra: None,
+            team_name: team_name.map(str::to_string),
+        }
+    }
+
+    #[component]
+    fn OffProbe() -> Element {
+        rsx! {
+            TeamFixture {
+                ConnectionForm {
+                    initial: ConnectionFormValues::blank(),
+                    is_edit: false,
+                    types: ConnectionTypes::from_hook_meta(Vec::new()),
+                    on_done: move |_| {},
+                    multi_team: false,
+                }
+            }
+        }
+    }
+
+    #[component]
+    fn OnProbe() -> Element {
+        rsx! {
+            TeamFixture {
+                ConnectionForm {
+                    initial: ConnectionFormValues::blank(),
+                    is_edit: false,
+                    types: ConnectionTypes::from_hook_meta(Vec::new()),
+                    on_done: move |_| {},
+                    multi_team: true,
+                }
+            }
+        }
+    }
+
+    #[component]
+    fn EditOnProbe() -> Element {
+        rsx! {
+            TeamFixture {
+                ConnectionForm {
+                    initial: ConnectionFormValues::from_response(&connection(Some("team_a")), true),
+                    is_edit: true,
+                    types: ConnectionTypes::from_hook_meta(Vec::new()),
+                    on_done: move |_| {},
+                    multi_team: true,
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn ssr_renders_the_team_selector_only_when_multi_team_is_on() {
+        let off = render(OffProbe).await;
+        assert!(!off.contains("team-selector"), "{off}");
+        assert!(!off.contains("Select a team"), "{off}");
+        assert!(!off.contains("Optional. Restrict"), "{off}");
+
+        let on = render(OnProbe).await;
+        assert!(on.contains(r#"data-testid="team-selector""#), "{on}");
+        assert!(on.contains(">Team</label>"), "{on}");
+        assert!(on.contains(">Select a team</option>"), "{on}");
+        assert!(on.contains("Optional. Restrict usage to a specific team."), "{on}");
+        assert!(on.contains(r#"<option value="team_a""#), "{on}");
+        assert!(on.contains(r#"<option value="team_b""#), "{on}");
+
+        let edit = render(EditOnProbe).await;
+        assert!(
+            edit.contains(r#"<option value="team_a" selected"#),
+            "{edit}"
+        );
     }
 }

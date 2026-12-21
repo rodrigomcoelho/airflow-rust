@@ -697,10 +697,14 @@ async fn map_write(
                 .filter(|value| !value.is_null())
                 .cloned();
             let description_changed = clear || description.is_some();
-            let team_name = inner
-                .get("team_name")
-                .filter(|value| !value.is_null())
-                .cloned();
+            let team_name = if inner.get("clear_team") == Some(&Value::Bool(true)) {
+                Some(Value::Null)
+            } else {
+                inner
+                    .get("team_name")
+                    .filter(|value| !value.is_null())
+                    .cloned()
+            };
             let mut body = Map::new();
             if let Some(name) = inner.get("name") {
                 body.insert("pool".to_string(), name.clone());
@@ -1158,6 +1162,16 @@ mod tests {
             request.body,
             br#"{"pool":"p","description":"d","include_deferred":true,"team_name":"team_a"}"#
         );
+        let request = mapped(
+            "PATCH",
+            "/ui/api/pools",
+            "pool_name=p",
+            &[],
+            r#"{"body":{"name":"p","slots":null,"description":null,"clear_description":false,"include_deferred":null,"team_name":null,"clear_team":true}}"#,
+        )
+        .await;
+        assert_eq!(request.query, "update_mask=team_name");
+        assert_eq!(request.body, br#"{"pool":"p","team_name":null}"#);
     }
 
     #[tokio::test]

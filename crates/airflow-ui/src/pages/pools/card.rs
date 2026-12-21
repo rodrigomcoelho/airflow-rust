@@ -92,7 +92,11 @@ pub(crate) fn PoolBarCard(pool: PoolResponse) -> Element {
                             }
                         }
                         div { class: "pools-card-actions",
-                            EditPoolDialog { pool: pool.clone(), label: edit_label }
+                            EditPoolDialog {
+                                pool: pool.clone(),
+                                label: edit_label,
+                                multi_team,
+                            }
                             if pool.name != "default_pool" {
                                 DeletePoolDialog {
                                     pool_name: pool.name.clone(),
