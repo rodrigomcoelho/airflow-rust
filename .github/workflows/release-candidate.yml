@@ -7,6 +7,10 @@ on:
         description: RC number (leave empty to use the next free one)
         required: false
         type: number
+      ref:
+        description: Stable tag (vX.Y.Z) to cut the RC from when the release PR is already merged
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -33,8 +37,20 @@ jobs:
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
+          if [ -n "${INPUT_REF:-}" ]; then
+            # Recovery path: the release PR was merged before an RC was cut.
+            if ! [[ "$INPUT_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::ref must be a stable vX.Y.Z tag (got '$INPUT_REF')"
+              exit 1
+            fi
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$INPUT_REF" --jq .sha)
+            echo "number=none ($INPUT_REF)" >> "$GITHUB_OUTPUT"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
             --label 'autorelease: pending' --limit 10 \
             --json number,headRefOid,baseRefName)
