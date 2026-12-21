@@ -11,3 +11,5 @@
 {"name": "variables-list", "args": ["variables", "list"]}
 {"name": "plugins-list", "args": ["plugins", "list"]}
 {"name": "dags-list", "args": ["dags", "list"]}
+{"name": "users-create-incomplete", "args": ["users", "create", "--username", "x"]}
+{"name": "jobs-check-local", "args": ["jobs", "check", "--local"]}
