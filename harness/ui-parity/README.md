@@ -19,6 +19,7 @@ npx playwright install --with-deps chromium
 bash ../../harness/ui-parity/run.sh            # React baseline on both themes/locales
 bash ../../harness/ui-parity/run.sh parity     # React vs Rust for every route in the manifest
 bash ../../harness/ui-parity/run.sh teams      # React with SimpleAuthManager and two teams
+UI_PARITY_TEAMS_RUST=1 bash ../../harness/ui-parity/run.sh teams  # React and Rust teams stack
 bash ../../harness/ui-parity/run.sh --keep     # keep the stack for inspection
 ```
 
@@ -153,8 +154,11 @@ same fixtures on `apache/airflow:3.4.1` with SimpleAuthManager and `core.multi_t
 `team_a`: team columns, the Dag list filter, the team field of the forms, the rows each list hides and
 the 403s. 3.4.1 does not scope `/jobs` to the caller's teams.
 
-Only React runs here. `core.multi_team` still keeps the Rust UI's native data off, so the Rust half
-joins this stack when that gate is removed. Both stacks use port 8080: stop a kept one first.
+With `UI_PARITY_TEAMS_RUST=1` the stack also starts `airflow-apiserver-rust` (port 8081) with the
+same `SimpleAuthManager` users (`airflow`, `team_a_op`, `team_b_op`) and `core.multi_team`.
+`tests/teams/teams.spec.ts` then compares React and Rust, and `tests/teams/no-leak.spec.ts` sweeps
+every fixture page route and `/ui/api` server function for the three users, checking the
+cross-team rows and 403s. Both stacks use port 8080: stop a kept one first.
 
 ## Contracts with the fullstack unit
 

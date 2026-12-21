@@ -240,6 +240,38 @@ calls() {
   probe "$base" op_none "$OP_NONE"
 }
 
+# The `/ui/api` plugin server functions must apply the same team filter as the reference plugins
+# route: team-scoped plugins are never visible to another team, and pagination is unchanged.
+ui_plugins_probe() {
+  local who="$1" token="$2" pairs="$3" ui ref want_code got_code
+  while IFS='|' read -r ui ref; do
+    [ -n "$ui" ] || continue
+    want_code="$(curl -sS -o "$TMP/ui-want" -w '%{http_code}' -H "Authorization: Bearer $token" "$REF$ref")"
+    got_code="$(curl -sS -o "$TMP/ui-got" -w '%{http_code}' -H "Authorization: Bearer $token" "$RUST$ui")"
+    python3 - "$who $ui" "$want_code" "$TMP/ui-want" "$got_code" "$TMP/ui-got" <<'PY'
+import json, sys
+who, want_code, want_path, got_code, got_path = sys.argv[1:6]
+if want_code != got_code:
+    print(f"{who}: status want {want_code} got {got_code}", file=sys.stderr)
+    sys.exit(1)
+if want_code != "200":
+    sys.exit(0)
+def norm(path):
+    data = json.load(open(path))
+    return data.get("total_entries"), [(p.get("name"), p.get("team_name")) for p in data.get("plugins", [])]
+want, got = norm(want_path), norm(got_path)
+if want != got:
+    print(f"{who}: plugins want {want} got {got}", file=sys.stderr)
+    sys.exit(1)
+PY
+  done <<< "$pairs"
+}
+
+ui_plugins() {
+  local who="$1" token="$2"
+  ui_plugins_probe "$who" "$token" $'/ui/api/plugins|/api/v2/plugins\n/ui/api/admin/plugins?query=|/api/v2/plugins\n/ui/api/admin/plugins?query=limit%3D2%26offset%3D1|/api/v2/plugins?limit=2&offset=1'
+}
+
 ADMIN="$(login root rootpw)"
 TEAM_A="$(login team_a_op apw)"
 TEAM_B="$(login team_b_op bpw)"
@@ -250,12 +282,20 @@ OP_NONE="$(login op_none npw)"
 calls "$REF" > "$TMP/ref"
 calls "$RUST" > "$TMP/rust"
 diff "$TMP/ref" "$TMP/rust"
+for spec in "admin:$ADMIN" "team_a_op:$TEAM_A" "team_b_op:$TEAM_B" "viewer_a:$VIEWER" "op_none:$OP_NONE"; do
+  ui_plugins "${spec%%:*}" "${spec#*:}"
+done
+if grep -q '/ui/api' "$TMP/fallback"; then
+  echo "the front door proxied ui plugin server functions to the original:" >&2
+  grep '/ui/api' "$TMP/fallback" >&2
+  exit 1
+fi
 if [ -s "$TMP/fallback" ]; then
   echo "the front door proxied team-aware reads to the original:" >&2
   head -10 "$TMP/fallback" >&2
   exit 1
 fi
-echo "teams-system: $(grep -c '^###' "$TMP/ref") answers identical, 0 from the original"
+echo "teams-system: $(grep -c '^###' "$TMP/ref") answers identical + 15 plugin server function answers, 0 from the original"
 
 # FAB has no teams: its answers must stay unchanged for the same reads.
 stop_front

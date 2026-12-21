@@ -5,7 +5,7 @@
 x-teams-env: &teams-env
   AIRFLOW__CORE__MULTI_TEAM: "true"
   AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
-  AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "airflow:admin,team_a_op:op:team_a"
+  AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "airflow:admin,team_a_op:op:team_a,team_b_op:op:team_b"
   AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /tmp/passwords.json
 
 services:
@@ -25,5 +25,14 @@ services:
       - bash
       - -c
       - |
-        echo '{"airflow": "airflow", "team_a_op": "airflow"}' > /tmp/passwords.json
+        echo '{"airflow": "airflow", "team_a_op": "airflow", "team_b_op": "airflow"}' > /tmp/passwords.json
         exec airflow api-server --port 8080 --workers 1
+
+  airflow-apiserver-rust:
+    environment: *teams-env
+    command:
+      - bash
+      - -c
+      - |
+        echo '{"airflow": "airflow", "team_a_op": "airflow", "team_b_op": "airflow"}' > /tmp/passwords.json
+        exec /usr/local/bin/run-original-stack

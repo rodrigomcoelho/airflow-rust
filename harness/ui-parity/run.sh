@@ -26,6 +26,10 @@ done
 if [ "$MODE" = "teams" ]; then
   export UI_PARITY_TEAMS=1
   export UI_PARITY_PROJECT="${UI_PARITY_PROJECT:-airflow-ui-parity-teams}"
+  if [ "${UI_PARITY_TEAMS_RUST:-0}" = "1" ]; then
+    export UI_PARITY_WITH_RUST=1
+    export UI_PARITY_RUST_URL="${UI_PARITY_RUST_URL:-http://localhost:8081${UI_PARITY_BASE_PATH:-}}"
+  fi
 fi
 
 # shellcheck disable=SC1091

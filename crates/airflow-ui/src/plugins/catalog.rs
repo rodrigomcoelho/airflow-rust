@@ -47,14 +47,15 @@ pub async fn plugins() -> Result<PluginCollection, ServerFnError> {
     {
         use crate::data::auth;
 
-        auth::require("can_read", "Plugins").await?;
+        let claims = auth::require("can_read", "Plugins").await?;
         if !airflow_dags::metadata_native() {
             return Err(auth::server_error(
                 503,
                 "The plugin metadata child is not configured",
             ));
         }
-        let body = airflow_dags::fetch_metadata("plugins", None, None)
+        let teams = auth::plugin_teams(&claims).await?;
+        let body = airflow_dags::fetch_plugins_metadata(None, None, teams.as_deref())
             .await
             .map_err(|error| auth::server_error(502, error))?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(502, "Invalid plugin metadata"))

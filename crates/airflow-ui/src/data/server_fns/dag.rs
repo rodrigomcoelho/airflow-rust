@@ -201,9 +201,9 @@ pub async fn asset_events(
         use crate::data::{auth, server_fns};
 
         auth::require("can_read", "Assets").await?;
-        let readable = auth::require_dag_access("GET", Some(&dag_id), &[])
-            .await?
-            .readable_dags();
+        // 3.4.1 `GET /api/v2/assets/events` filters the events by the caller's readable Dags and
+        // does not require access to `source_dag_id` itself (`routes/public/assets.py:293-388`).
+        let readable = auth::permissions().await?.readable_dags();
         // The panel is the Dag's own events: the scope is not a caller-supplied filter.
         let mut pairs: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes())
             .filter(|(key, _)| key.as_ref() != "source_dag_id")

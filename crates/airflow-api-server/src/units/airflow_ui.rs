@@ -444,12 +444,17 @@ fn page_under_root(page: &str, root: &str) -> String {
 /// The capability gate from `docs/research/ui-dioxus-fullstack.md` sections 3.5 and 4.4: a
 /// deployment the Dioxus UI cannot represent correctly stays on React.
 ///
-/// `core.multi_team` needs a team-aware auth manager, and native authorization is FAB's, which has
-/// no teams. `units::app_with_execution` also keeps the data routes and server functions off in that case. A user
-/// with per-Dag grants stays native: every server function checks the caller's Dag grants and
-/// filters its rows (ADR-117).
+/// `core.multi_team` needs a team-aware auth manager: `SimpleAuthManager` is the one whose native
+/// authorization, data routes and server functions apply the caller's teams. FAB and every other
+/// manager keep the React/original path under multi-team. `units::app_with_execution` gates its
+/// data routes on the same pair. A user with per-Dag grants stays native: every server function
+/// checks the caller's Dag grants and filters its rows (ADR-117).
+fn environment_supported_for(multi_team: bool, simple_auth: bool) -> bool {
+    !multi_team || simple_auth
+}
+
 fn environment_supported(multi_team: bool) -> bool {
-    !multi_team
+    environment_supported_for(multi_team, ::airflow_auth::simple::enabled())
 }
 
 /// The root fallback: an owned page prefix is rendered by Dioxus when the deployment and the
@@ -688,9 +693,13 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_deployments_stay_on_react() {
-        assert!(environment_supported(false));
-        assert!(!environment_supported(true));
+    fn only_simple_auth_manager_opens_multi_team() {
+        // Without multi-team every deployment stays native.
+        assert!(environment_supported_for(false, false));
+        assert!(environment_supported_for(false, true));
+        // Multi-team opens only with SimpleAuthManager; FAB and every other manager stay closed.
+        assert!(environment_supported_for(true, true));
+        assert!(!environment_supported_for(true, false));
     }
 
     #[tokio::test]
