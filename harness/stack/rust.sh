@@ -36,6 +36,42 @@ health() {
 }
 echo "version=$(health /api/v2/version) health=$(health /api/v2/monitor/health)"
 
+# Unported CLI commands: the image has no host `run-original-cli.sh`, so the fallback must run
+# the image Python CLI with one `RUST_FALLBACK_LOG` line per invocation. Compare each command with
+# the image's own `python3.13 -m airflow` (provider versions move with the base image tag).
+CLI_LOG=/tmp/airflow-cli-fallback.log
+cli_case() {
+  local name="$1"
+  local code status direct_status
+  shift
+  code=$(sed -n 's/^status.code = //p' "harness/cli/rust/app-cases/$name.toml")
+  set +e
+  $RUST exec -T -e "RUST_FALLBACK_LOG=$CLI_LOG" airflow-apiserver airflow "$@" \
+    > "/tmp/cli-$name.stdout" 2> "/tmp/cli-$name.stderr"
+  status=$?
+  $RUST exec -T airflow-apiserver python3.13 -m airflow "$@" \
+    > "/tmp/cli-$name.direct.stdout" 2> "/tmp/cli-$name.direct.stderr"
+  direct_status=$?
+  set -e
+  diff -u "/tmp/cli-$name.direct.stdout" "/tmp/cli-$name.stdout" >&2
+  diff -u "/tmp/cli-$name.direct.stderr" "/tmp/cli-$name.stderr" >&2
+  if [ "$status" != "$code" ] || [ "$direct_status" != "$code" ]; then
+    echo "airflow $* exited $status (direct $direct_status), want $code" >&2
+    exit 1
+  fi
+}
+$RUST exec -T airflow-apiserver rm -f "$CLI_LOG"
+cli_case providers-list providers list
+cli_case plugins-list plugins list
+cli_case users-create-incomplete users create --username x
+cli_case jobs-check-local jobs check --local
+$RUST exec -T airflow-apiserver cat "$CLI_LOG" > /tmp/cli-packaged-fallback.log
+printf '%s\n' \
+  'providers list' \
+  'plugins list' \
+  'users create --username x' \
+  'jobs check --local' | diff -u - /tmp/cli-packaged-fallback.log
+
 for _ in $(seq 1 120); do
   [ "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
     "$BASE/api/v2/dags/canary")" = "200" ] && break

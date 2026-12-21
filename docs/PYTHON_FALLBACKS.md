@@ -31,7 +31,7 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 | Scheduler executor callback child (`executor_callback_child.py`) | One fresh process per pending executor callback | **Yes per callback** | U callback/DAG-file module; decode/introspection/error framing I |
 | Init config seed | One-shot `python3.13 -m airflow config list` at first `up` | **Yes, one-shot** | I entirely |
 | Worker healthcheck | `celery ... inspect ping` every 30 s | **Yes** | I entirely |
-| `airflow` CLI fallback | Any invocation outside the 14 native command shapes | **No** for default compose commands; broken in packaged image | Mixed U/I; see §1.9 |
+| `airflow` CLI fallback | Any invocation outside the 14 native command shapes | **No** for default compose commands; runs the image Python CLI in the packaged image (P0) | Mixed U/I; see §1.9 |
 | `flower` profile | Optional profile only | No | External monitoring tool |
 
 Counts on current `origin/main`:
@@ -49,7 +49,7 @@ Counts on current `origin/main`:
   at `units/mod.rs:1871` (legacy `/ui/<pattern>` and React-mode paths; in the default `rust` UI
   mode the React BFF traffic is gone and `/ui/api/*` is native).
 - **CLI**: 14 native command shapes in `crates/airflow-api-server/src/bin/airflow.rs`; one fallback
-  edge at lines 428-436, which exits 127 in the packaged image (§1.9).
+  edge at lines 428-441, which runs the image Python CLI when the host script is absent (P0, §1.9).
 - **Default deployment proxy hits**: the fallback api-server process always; FAB `/auth/*` pages and
   assets; `/static/i18n/*`; SimpleAuth-only `/auth/token*` routes under FAB; restricted-reader
   prechecks; query keys outside the native allow-lists on 9 list routes; write/route families that
@@ -447,39 +447,35 @@ script because `/home/airflow/.local/bin` comes first in `PATH` (`Dockerfile:76-
 | `airflow db migrate` | `403-416` |
 | `airflow config get-value <section> <key>` | `417-424` |
 
-Everything else reaches the single fallback edge (`airflow.rs:428-436`): it logs
-`args.join(" ")` to `RUST_FALLBACK_LOG` and runs `sh $ROOT/scripts/run-original-cli.sh <args>`,
-where `ROOT` is the compile-time `concat!(env!("CARGO_MANIFEST_DIR"), "/../..")` (`airflow.rs:10`).
-That includes `plugins list`, `providers list`, `tasks *`, the `dags` write/test/reserialize
-subcommands, `db reset|init|clean|check|...`, `pools|variables|connections` write subcommands,
-`users list|delete|...`, `jobs list`, `info`, `api-server`, and edge invocations of the native
-guards (`jobs check --local`, unknown job type, `users create` with missing args or an invalid
-role).
+Everything else reaches the single fallback edge (`airflow.rs:428-441`): it logs
+`args.join(" ")` to `RUST_FALLBACK_LOG`, then runs `sh $ROOT/scripts/run-original-cli.sh <args>`
+when that host script exists, or `python3.13 -m airflow <args>` (overridable with `AIRFLOW_PYTHON`)
+when it does not, as in the packaged image (`ROOT` is the compile-time
+`concat!(env!("CARGO_MANIFEST_DIR"), "/../..")`, `airflow.rs:8`; a spawn failure reports the command
+and exits 127). That includes `plugins list`, `providers list`, `tasks *`, the `dags`
+write/test/reserialize subcommands, `db reset|init|clean|check|...`, `pools|variables|connections`
+write subcommands, `users list|delete|...`, `jobs list`, `info`, `api-server`, and edge invocations
+of the native guards (`jobs check --local`, unknown job type, `users create` with missing args or
+an invalid role).
 
 **What it runs.**
 
 - Host checkout: `scripts/run-original-cli.sh` executes
   `docker compose -p airflow-original exec -T airflow-apiserver airflow "$@"` (the Python CLI in
   the reference stack).
-- Packaged image: `ROOT` resolves to `/build`; the final Dockerfile stage copies only
+- Packaged image (moved by P0): `ROOT` resolves to `/build`; the final Dockerfile stage copies only
   `scripts/dagproc_child.py`, `scripts/extra_links_child.py` and `scripts/metadata_child.py` to
-  `/opt/airflow/scripts` (`Dockerfile:84-86`). `/build/scripts/run-original-cli.sh` does not exist.
+  `/opt/airflow/scripts` (`Dockerfile:84-86`). `/build/scripts/run-original-cli.sh` does not exist,
+  so the fallback runs the image's own `python3.13 -m airflow <args>` with the container
+  environment.
 
-**Exact repro of the broken packaged fallback.**
-
-```sh
-docker compose -p airflow-rust -f docker-compose.yaml up -d
-docker compose -p airflow-rust exec -T airflow-apiserver airflow providers list
-# sh: 1: cannot open /build/scripts/run-original-cli.sh: No such file
-# exit status 127
-```
-
-The same happens for `airflow plugins list`, `airflow tasks ...`,
-`airflow users create --username x` (incomplete args), `airflow jobs check --local`, and every
-other fallback invocation. The
-`airflow` process exits with the shell's 127; it never reaches Python, and it prints no native
-"unsupported" message. This is a parity bug (feature loss) independent of the Python boundary and
-is the first fix in §4.
+**Packaged fallback (moved by P0).** Before P0 the fallback always ran
+`sh /build/scripts/run-original-cli.sh`, which does not exist in the final image, so every
+non-native command (`airflow providers list`, `airflow plugins list`,
+`airflow users create --username x`, `airflow jobs check --local`, ...) exited 127 without reaching
+Python. P0 runs the image Python CLI instead; `harness/cli/fallback.sh` asserts one
+`RUST_FALLBACK_LOG` line per invocation and `harness/stack/rust.sh` compares the packaged path with
+the image's own `python3.13 -m airflow` output and exit code.
 
 **(U) User code in the fallback.** Commands that execute or import user Python: `dags test`,
 `tasks test`, `dags reserialize` (imports user Dag files), `plugins list` and `providers list`
@@ -610,7 +606,8 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
   `python3.13 -m airflow config list` seed (a Python process, not the CLI fallback), Rust
   `airflow db migrate`, Rust `airflow users create` with all flags, and scheduler/dagproc/triggerer
   healthchecks use native `airflow jobs check`; worker healthcheck calls `celery` directly. Any
-  other admin CLI command in the packaged image hits the broken fallback and exits 127.
+  other admin CLI command in the packaged image runs the image's Python CLI through the fallback
+  (P0, §1.9).
 - **React mode opt-out (`AIRFLOW__RUST_UI__MODE=react`)** is non-default and brings back all 36
   `UI_API_PATTERNS`, page-document proxies, React static fallbacks and `/ui/api` odd-method
   proxies; keep it documented as an escape hatch only.
@@ -647,7 +644,7 @@ a targeted A/B or latency measurement when the harness does not cover the new pa
 
 | ID | PR / scope | Proof | Risk |
 |---|---|---|---|
-| **P0** | `fix(cli): make the packaged airflow fallback execute the image Python CLI` — `airflow.rs:428-436` currently always runs `sh $ROOT/scripts/run-original-cli.sh`, which does not exist in the final image (`ROOT=/build`, only three `/opt/airflow/scripts/*.py` copied at `Dockerfile:84-86`), causing exit 127 for every non-native command (§1.9 repro). When the host script is absent, execute the image's Python CLI directly (`python3.13 -m airflow <args>`, preserving env/stdout/stderr/exit code; optionally `AIRFLOW_PYTHON` env) and keep the host script path for checkouts; add a clear error if neither exists. This is a temporary parity fix; it does not make Python CLI internals the boundary target. | Packaged-stack A/B: `harness/stack/rust.sh` plus `docker compose -p airflow-rust -f docker-compose.yaml exec -T airflow-apiserver airflow providers list` (and `plugins list`, `users create --username x` incomplete, `jobs check --local`) compared with `compose.reference.yaml` output/exit code; add these to CLI replay with fallback-log assertions. | Low: keeps a Python admin path until the CLI ports land; interpreter path/env differences (use image `python3.13` default, same env as init); ensure exit code/output passthrough and no extra log line; later replaced/removed by F12/F12b and F13. |
+| **P0** — **moved** | `fix(cli): make the packaged airflow fallback execute the image Python CLI` — `airflow.rs:428-441`: before P0 it always ran `sh $ROOT/scripts/run-original-cli.sh`, which does not exist in the final image (`ROOT=/build`, only three `/opt/airflow/scripts/*.py` copied at `Dockerfile:84-86`), causing exit 127 for every non-native command (§1.9). Now, when the host script is absent, it executes `python3.13 -m airflow <args>` (overridable with `AIRFLOW_PYTHON`; preserving env/stdout/stderr/exit code) and keeps the host script path for checkouts; a spawn failure reports the command and exits 127. This is a temporary parity fix; it does not make Python CLI internals the boundary target. | Recorded CLI replay cases for `users create --username x` and `jobs check --local` (`providers list`/`plugins list` already present) plus `harness/cli/fallback.sh` fallback-log assertions; `harness/stack/rust.sh` compares the four packaged commands with the image's own `python3.13 -m airflow` output/exit and asserts one fallback-log line each. | Done: keeps a Python admin path until the CLI ports land; later replaced/removed by F12/F12b and F13. |
 
 ### Phase 1 — Dag parse throughput and change-pickup latency (dagproc)
 
@@ -742,9 +739,10 @@ until its blocking conditions in this phase have landed.
 5. **React UI escape hatch.** `AIRFLOW__RUST_UI__MODE=react` is non-default but keeps all 36
    `UI_API_PATTERNS` and page proxies alive. Either document it as unsupported after F11 or keep a
    separate compatibility mode; do not let the default rust path's correctness depend on it.
-6. **Packaged CLI fallback is broken today** (§1.9 repro). P0 restores feature parity temporarily
-   through the image's Python CLI; F12/F13 must then remove that fallback and keep only user-code
-   CLI commands (`dags test`, `tasks test`, user plugin/provider listing) on Python.
+6. **Packaged CLI fallback was broken before P0.** §1.9's exit-127 repro was fixed by P0, which
+   runs the image Python CLI through `python3.13 -m airflow` for temporary feature parity; F12/F12b
+   and F13 must then remove that fallback and keep only user-code CLI commands (`dags test`,
+   `tasks test`, user plugin/provider listing) on Python.
 7. **Measurement limitations.** `RUST_FALLBACK_LOG` records `original::proxy` calls and CLI
    fallbacks (`original.rs:250-252`, `airflow.rs:428`), not child spawns; child process counts in
    this audit come from code paths, not a single counter. Add a child-spawn counter/log to the

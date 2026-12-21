@@ -119,6 +119,11 @@ users_ab() {
     sh harness/api/users.sh --rust > /tmp/suite-users-rust.txt &&
     diff -q /tmp/suite-users-original.txt /tmp/suite-users-rust.txt
 }
+cli_fallback_ab() {
+  sh harness/cli/fallback.sh original > /tmp/suite-cli-fallback-original.txt &&
+    sh harness/cli/fallback.sh --rust > /tmp/suite-cli-fallback-rust.txt &&
+    diff -q /tmp/suite-cli-fallback-original.txt /tmp/suite-cli-fallback-rust.txt
+}
 auth_ab() {
   sh harness/api/auth.sh original > /tmp/suite-auth-original.txt &&
     sh harness/api/auth.sh --rust > /tmp/suite-auth-rust.txt &&
@@ -364,6 +369,7 @@ step "api/ui" ui_ab
 step "api/dag-details" bash harness/api/dag-details.sh
 step "api/session" session_ab
 step "api/users" users_ab
+step "cli/fallback" cli_fallback_ab
 step "api/auth" auth_ab
 step "api/token" bash harness/api/token.sh
 step "api/writes" writes_ab

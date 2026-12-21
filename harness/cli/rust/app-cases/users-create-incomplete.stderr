@@ -1,0 +1,2 @@
+
+airflow users create command error: the following arguments are required: -e/--email, -f/--firstname, -l/--lastname, -r/--role, see help above.
