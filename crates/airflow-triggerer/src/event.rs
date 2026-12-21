@@ -1,0 +1,331 @@
+//! Triggerer child protocol: event records, task-end classification and `CallbackTrigger` input.
+//!
+//! The child only emits raw event payloads (already in the SDK serde envelope) with the yielded
+//! class MRO and, for a task-end event, its state. Classification and state mapping live here.
+
+use serde_json::Value;
+
+pub const CALLBACK_TRIGGER_CLASSPATH: &str = "airflow.triggers.callback.CallbackTrigger";
+const BASE_TASK_END_EVENT: &str = "airflow.triggers.base.BaseTaskEndEvent";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EventPayload {
+    Payload(Value),
+    TaskEnd { state: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallbackError {
+    pub mro: Vec<String>,
+    pub message: String,
+    pub traceback: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Frame {
+    Event(EventPayload),
+    Callback(Result<Value, CallbackError>),
+}
+
+fn qualnames(value: &Value) -> Option<Vec<String>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|item| item.as_str().map(str::to_string))
+        .collect()
+}
+
+impl CallbackError {
+    fn from_value(value: &Value) -> Option<Self> {
+        Some(Self {
+            mro: qualnames(value.get("mro")?)?,
+            message: value.get("message")?.as_str()?.to_string(),
+            traceback: value.get("traceback")?.as_str()?.to_string(),
+        })
+    }
+
+    fn has_class(&self, name: &str) -> bool {
+        self.mro.iter().any(|item| item == name)
+    }
+}
+
+/// Parse one record line written by `scripts/triggerer_child.py`.
+pub fn parse_frame(line: &str) -> Option<Frame> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if let Some(event) = value.get("event") {
+        let mro = qualnames(event.get("mro")?)?;
+        if mro.iter().any(|name| name == BASE_TASK_END_EVENT) {
+            let state = event
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("failed")
+                .to_string();
+            return Some(Frame::Event(EventPayload::TaskEnd { state }));
+        }
+        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+        return Some(Frame::Event(EventPayload::Payload(payload)));
+    }
+    if let Some(callback) = value.get("callback") {
+        if callback.get("ok").and_then(Value::as_bool)? {
+            let result = callback.get("result").cloned().unwrap_or(Value::Null);
+            return Some(Frame::Callback(Ok(result)));
+        }
+        return Some(Frame::Callback(Err(CallbackError::from_value(
+            callback.get("error")?,
+        )?)));
+    }
+    None
+}
+
+/// `handle_event_submit` for a `BaseTaskEndEvent` (`models/trigger.py:679-770`): a valid
+/// `TaskInstanceState` value ends the deferred tasks directly; anything else falls back to failed.
+pub fn task_end_state(raw: &str) -> &str {
+    match raw {
+        "removed" | "scheduled" | "queued" | "running" | "success" | "restarting" | "failed"
+        | "up_for_retry" | "up_for_reschedule" | "upstream_failed" | "skipped" | "deferred"
+        | "awaiting_input" => raw,
+        _ => "failed",
+    }
+}
+
+/// `CallbackTrigger._validate_callback` / `CallbackTrigger.run` exception classification
+/// (`triggers/callback.py:37-111`).
+pub fn callback_failure_message(error: &CallbackError) -> &'static str {
+    if error.has_class("builtins.ImportError") {
+        "Failed to import the callable on the triggerer"
+    } else if error.has_class("airflow.triggers.callback.InvalidCallbackPathError") {
+        "The callback path does not resolve to a valid callback"
+    } else if error.has_class("builtins.TypeError") && error.message.contains("await") {
+        "Failed to run the callable because it's not awaitable"
+    } else {
+        "An error occurred during execution of the callable"
+    }
+}
+
+/// The failed callback payload body: `f"{message}: {traceback.format_exception(e)}"`.
+pub fn callback_failure_body(error: &CallbackError) -> String {
+    format!("{}: {}", callback_failure_message(error), error.traceback)
+}
+
+/// Build the child command for a stored `CallbackTrigger` row (the Rust side of the wrapper
+/// constructor in `triggers/callback.py:62-73`).
+pub fn callback_command(kwargs: &Value) -> Result<Value, String> {
+    let map = kwargs
+        .as_object()
+        .ok_or_else(|| "CallbackTrigger kwargs must be a JSON object".to_string())?;
+    let callback_path = map
+        .get("callback_path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            "CallbackTrigger() missing required argument: 'callback_path'".to_string()
+        })?;
+    let callback_kwargs = match map.get("callback_kwargs") {
+        None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+        Some(Value::Object(kwargs)) => Value::Object(kwargs.clone()),
+        Some(_) => {
+            return Err("CallbackTrigger() argument 'callback_kwargs' must be a dict".to_string());
+        }
+    };
+    if let Some(unknown) = map
+        .keys()
+        .find(|key| !matches!(key.as_str(), "callback_path" | "callback_kwargs" | "queue"))
+    {
+        return Err(format!(
+            "CallbackTrigger() got an unexpected keyword argument '{unknown}'"
+        ));
+    }
+    Ok(serde_json::json!({
+        "mode": "callback",
+        "callback_path": callback_path,
+        "kwargs": callback_kwargs,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn event(mro: &[&str], payload: Value, state: Option<&str>) -> String {
+        let mut record = json!({"mro": mro, "payload": payload});
+        if let Some(state) = state {
+            record["state"] = json!(state);
+        }
+        json!({"event": record}).to_string()
+    }
+
+    #[test]
+    fn trigger_event_payload_passes_through_unchanged() {
+        let payload = json!({"moment": {
+            "__classname__": "pendulum.datetime.DateTime",
+            "__version__": 2,
+            "__data__": {"timestamp": 1767225600.0, "tz": null}
+        }});
+        let line = event(
+            &[
+                "airflow.triggers.base.TriggerEvent",
+                "pydantic.main.BaseModel",
+                "object",
+            ],
+            payload.clone(),
+            None,
+        );
+        assert_eq!(
+            parse_frame(&line),
+            Some(Frame::Event(EventPayload::Payload(payload)))
+        );
+    }
+
+    #[test]
+    fn task_end_subclasses_are_classified_by_mro_and_state() {
+        for (classes, state) in [
+            (
+                vec![
+                    "airflow.triggers.base.TaskSuccessEvent",
+                    "airflow.triggers.base.BaseTaskEndEvent",
+                    "airflow.triggers.base.TriggerEvent",
+                ],
+                "success",
+            ),
+            (
+                vec![
+                    "my_plugin.triggers.CustomEndEvent",
+                    "airflow.triggers.base.TaskSkippedEvent",
+                    "airflow.triggers.base.BaseTaskEndEvent",
+                ],
+                "skipped",
+            ),
+        ] {
+            let line = event(&classes, json!(state), Some(state));
+            assert_eq!(
+                parse_frame(&line),
+                Some(Frame::Event(EventPayload::TaskEnd {
+                    state: state.to_string()
+                }))
+            );
+        }
+        // A plain TriggerEvent whose payload mentions the state key is still a regular event.
+        let line = event(
+            &["airflow.triggers.base.TriggerEvent", "object"],
+            json!({"task_instance_state": "success"}),
+            Some("success"),
+        );
+        assert_eq!(
+            parse_frame(&line),
+            Some(Frame::Event(EventPayload::Payload(
+                json!({"task_instance_state": "success"})
+            )))
+        );
+    }
+
+    #[test]
+    fn task_end_state_mapping_accepts_enum_states_and_falls_back_to_failed() {
+        assert_eq!(task_end_state("success"), "success");
+        assert_eq!(task_end_state("failed"), "failed");
+        assert_eq!(task_end_state("skipped"), "skipped");
+        assert_eq!(task_end_state("upstream_failed"), "upstream_failed");
+        assert_eq!(task_end_state("up_for_retry"), "up_for_retry");
+        assert_eq!(task_end_state("not-a-state"), "failed");
+    }
+
+    #[test]
+    fn callback_result_and_error_frames_are_parsed() {
+        let ok = json!({"callback": {"ok": true, "result": {"return_value": 1}}}).to_string();
+        assert_eq!(
+            parse_frame(&ok),
+            Some(Frame::Callback(Ok(json!({"return_value": 1}))))
+        );
+        let error = json!({"callback": {
+            "ok": false,
+            "error": {
+                "mro": ["builtins.ValueError", "builtins.Exception", "builtins.BaseException", "builtins.object"],
+                "message": "boom",
+                "traceback": "['Traceback (most recent call last):\\n', 'ValueError: boom\\n']",
+            }
+        }})
+        .to_string();
+        match parse_frame(&error) {
+            Some(Frame::Callback(Err(error))) => {
+                assert_eq!(error.message, "boom");
+                assert_eq!(
+                    callback_failure_body(&error),
+                    "An error occurred during execution of the callable: ['Traceback (most recent call last):\\n', 'ValueError: boom\\n']"
+                );
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn callback_failure_messages_match_reference_classification() {
+        let make = |mro: &[&str], message: &str| CallbackError {
+            mro: mro.iter().map(|item| item.to_string()).collect(),
+            message: message.to_string(),
+            traceback: "tb".to_string(),
+        };
+        assert_eq!(
+            callback_failure_message(&make(
+                &["builtins.ModuleNotFoundError", "builtins.ImportError"],
+                "no module"
+            )),
+            "Failed to import the callable on the triggerer"
+        );
+        assert_eq!(
+            callback_failure_message(&make(
+                &[
+                    "airflow.triggers.callback.InvalidCallbackPathError",
+                    "builtins.TypeError",
+                ],
+                "awaitable callable; refusing to run it on the triggerer."
+            )),
+            "The callback path does not resolve to a valid callback"
+        );
+        assert_eq!(
+            callback_failure_message(&make(&["builtins.TypeError"], "object is not awaitable")),
+            "Failed to run the callable because it's not awaitable"
+        );
+        assert_eq!(
+            callback_failure_message(&make(&["builtins.ValueError"], "boom")),
+            "An error occurred during execution of the callable"
+        );
+    }
+
+    #[test]
+    fn active_child_keeps_only_the_serde_payload_shim() {
+        let script = include_str!("../../../scripts/triggerer_child.py");
+        for forbidden in [
+            "from airflow.triggers",
+            "import airflow.triggers",
+            "from airflow._shared",
+            "from airflow.models",
+        ] {
+            assert!(!script.contains(forbidden), "{forbidden}");
+        }
+        assert!(script.contains("airflow.sdk.serde"));
+        assert!(script.contains("BaseSerialization"));
+    }
+
+    #[test]
+    fn callback_command_extracts_path_and_kwargs_and_rejects_bad_shapes() {
+        let kwargs = json!({
+            "callback_path": "scripts.deadline_callback_probe.notify",
+            "callback_kwargs": {"context": {"deadline": {"id": "d"}}}
+        });
+        assert_eq!(
+            callback_command(&kwargs).unwrap(),
+            json!({
+                "mode": "callback",
+                "callback_path": "scripts.deadline_callback_probe.notify",
+                "kwargs": {"context": {"deadline": {"id": "d"}}}
+            })
+        );
+        assert_eq!(
+            callback_command(&json!({"callback_path": "x.y"})).unwrap()["kwargs"],
+            json!({})
+        );
+        assert!(callback_command(&json!({"callback_kwargs": {}})).is_err());
+        assert!(callback_command(&json!({"callback_path": "x.y", "callback_kwargs": 1})).is_err());
+        assert!(callback_command(&json!({"callback_path": "x.y", "other": 1})).is_err());
+        assert!(callback_command(&json!({"callback_path": "x.y", "queue": null})).is_ok());
+    }
+}
