@@ -89,15 +89,16 @@ def main() -> int:
             failures += 1
 
     versions = after[2]
-    if len(versions) != 122:
-        print(f"dag_version has {len(versions)} rows, expected 122")
+    expected = len(before[2])  # the seed's version count; the reference image decides it
+    if len(versions) != expected:
+        print(f"dag_version has {len(versions)} rows, expected {expected}")
         failures += 1
     doubled = [row for row in versions if row["version_number"] != 1]
     if doubled:
         print(f"unexpected new versions: {doubled[:3]}")
         failures += 1
-    if after[3] != 122:
-        print(f"dag_code has {after[3]} rows, expected 122")
+    if after[3] != before[3]:
+        print(f"dag_code has {after[3]} rows, expected {before[3]}")
         failures += 1
 
     warnings_before = {(row["dag_id"], row["warning_type"]): row["message"] for row in before[4]}

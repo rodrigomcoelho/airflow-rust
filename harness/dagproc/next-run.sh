@@ -18,14 +18,16 @@ if [ ! -d "$WORK/out" ]; then
 fi
 
 sh scripts/db-reset.sh >/dev/null
+# The seed decides how many Dags a full parse must refresh (the reference image ships the count).
+expected=$(psql_q "select count(*) from dag where not is_stale")
 
 # The daemons are healthy before the dag-processor finishes its first cycle; wait for the rows.
 for _ in $(seq 1 60); do
   fresh=$(psql_q "select count(*) from dag where last_parsed_time > now() - interval '2 minutes'")
-  [ "$fresh" = "122" ] && break
+  [ "$fresh" = "$expected" ] && break
   sleep 2
 done
-[ "${fresh:-0}" = "122" ] || { echo "dag-processor did not reparse (fresh=$fresh)" >&2; exit 1; }
+[ "${fresh:-0}" = "$expected" ] || { echo "dag-processor did not reparse (fresh=$fresh)" >&2; exit 1; }
 
 psql_q "select json_agg(json_build_object(
   'dag_id', dag_id, 'timetable_type', timetable_type, 'timetable_summary', timetable_summary,
