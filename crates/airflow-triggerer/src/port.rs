@@ -733,11 +733,11 @@ async fn finish_task(pool: &PgPool, trigger_id: i32, task_state: &str) {
     if let Err(err) = sqlx::query(
         r#"
         update task_instance
-           set state = $2, end_date = now(),
-               duration = case when start_date is not null
-                               then extract(epoch from (now() - start_date))
-                               else duration end,
-               next_method = null, next_kwargs = null, trigger_id = null
+           set state = $2,
+               start_date = coalesce(start_date, now()),
+               end_date = coalesce(end_date, now()),
+               duration = extract(epoch from (coalesce(end_date, now()) - coalesce(start_date, now()))),
+               trigger_id = null
          where trigger_id = $1 and state = 'deferred'
         "#,
     )
