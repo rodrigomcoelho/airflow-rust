@@ -163,6 +163,7 @@ dependencies = [
  "airflow-dagrow",
  "airflow-db",
  "airflow-serialized",
+ "airflow-timetable",
  "chrono",
  "serde",
  "serde_json",

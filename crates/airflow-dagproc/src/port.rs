@@ -859,7 +859,8 @@ impl DagProcessor {
         Ok(())
     }
 
-    /// Second round: the timetable turns each dag's reference run into its next slot.
+    /// Second round: the timetable turns each dag's reference run into its next slot. Built-in
+    /// timetables are computed natively; only custom/plugin timetables go to the Python child.
     async fn write_next_runs(
         &mut self,
         parsed: &[ParsedFile],
@@ -879,24 +880,55 @@ impl DagProcessor {
         if live_dags.is_empty() {
             return Ok(0);
         }
-        let manifest: Vec<Value> = live_dags
-            .iter()
-            .map(|dag| {
-                json!({
-                    "dag_id": dag.dag_id,
-                    "data": dag.data,
-                    "reference_run": references.get(&dag.dag_id).cloned().flatten(),
-                })
-            })
-            .collect();
-        let out = self.manifest_round("next", "next-runs", &manifest).await?;
+        let now = chrono::Utc::now();
+        let mut plugin_manifest = Vec::new();
         let mut actions = 0;
+        for dag in &live_dags {
+            let reference = references.get(&dag.dag_id).and_then(Option::as_ref);
+            match crate::next_run::compute_next_run(&dag.data, reference, now) {
+                Ok(next) => {
+                    let next = next.unwrap_or_default();
+                    store::upsert_next_run(self.pool, &dag.dag_id, &next).await?;
+                    actions += 1;
+                }
+                Err(crate::next_run::NextRunError::Plugin(_)) => {
+                    plugin_manifest.push(json!({
+                        "dag_id": dag.dag_id,
+                        "data": dag.data,
+                        "reference_run": reference,
+                        "restriction": crate::next_run::restriction_fields(&dag.data)
+                            .map_err(|err| Error::Child(format!("next run for {}: {err}", dag.dag_id)))?,
+                    }));
+                }
+                Err(err) => {
+                    return Err(Error::Child(format!("next run for {}: {err}", dag.dag_id)));
+                }
+            }
+        }
+        if plugin_manifest.is_empty() {
+            return Ok(actions);
+        }
+        println!(
+            "airflow-dagproc: computing next runs for {} plugin timetable dag(s)",
+            plugin_manifest.len()
+        );
+        let out = self
+            .manifest_round("next", "next-runs", &plugin_manifest)
+            .await?;
         for path in out {
             let text = std::fs::read_to_string(&path)
                 .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
-            let row: store::NextRunRow =
+            let payload: Value =
                 serde_json::from_str(&text).map_err(|err| Error::Json(err.to_string()))?;
-            store::upsert_next_run(self.pool, &row).await?;
+            let dag_id = payload
+                .get("dag_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::Json("next-run child result has no dag_id".into()))?;
+            if let Some(error) = payload.get("error").and_then(Value::as_str) {
+                return Err(Error::Child(format!("next run for {dag_id}: {error}")));
+            }
+            let next = next_run_from_child(payload.get("next"))?;
+            store::upsert_next_run(self.pool, dag_id, &next.unwrap_or_default()).await?;
             actions += 1;
         }
         Ok(actions)
@@ -1048,6 +1080,36 @@ impl DagProcessor {
         }
         self.complete().await
     }
+}
+
+fn next_run_from_child(next: Option<&Value>) -> Result<Option<airflow_dagrow::NextRun>, Error> {
+    let Some(next) = next.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let field = |name: &str| next.get(name).and_then(Value::as_str);
+    let date = |name: &str| -> Result<Option<chrono::DateTime<chrono::Utc>>, Error> {
+        match field(name) {
+            None => Ok(None),
+            Some(text) => parse_child_date(text)
+                .map(Some)
+                .ok_or_else(|| Error::Json(format!("invalid {name} timestamp {text:?}"))),
+        }
+    };
+    Ok(Some(airflow_dagrow::NextRun {
+        logical_date: date("next_dagrun")?,
+        data_interval_start: date("next_dagrun_data_interval_start")?,
+        data_interval_end: date("next_dagrun_data_interval_end")?,
+        create_after: date("next_dagrun_create_after")?,
+        partition_key: field("next_dagrun_partition_key").map(str::to_owned),
+        partition_date: date("next_dagrun_partition_date")?,
+    }))
+}
+
+fn parse_child_date(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .map(|value| value.with_timezone(&chrono::Utc))
+        .ok()
+        .or_else(|| text.parse().ok())
 }
 
 pub async fn run(max_runs: Option<u32>) -> Result<(), Error> {

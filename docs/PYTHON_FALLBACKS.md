@@ -23,9 +23,9 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 | Python entry point | When | Default deployment? | Split |
 |---|---|---|---:|
 | Fallback Python api-server (`Original::start`) | Always at api-server startup, one long-lived process | **Yes, always** | I (U only if child env is unset) |
-| dag-processor child (`dagproc_child.py`) | Every dagproc loop: bundles, discovery; plus parse, next-runs and callbacks when due | **Yes** (pre-D1 baseline: 5 fresh interpreters per idle loop on the seeded 4-bundle corpus; **D1 moved** to a warm pool: 0 new interpreters per steady idle loop) | U import/plugin timetables/callbacks; rest I |
+| dag-processor child (`dagproc_child.py`) | Every dagproc loop: bundles, discovery; plus parse, next-runs for plugin timetables only and callbacks when due | **Yes** (pre-D1 baseline: 5 fresh interpreters per idle loop on the seeded 4-bundle corpus; **D1 moved** to a warm pool: 0 new interpreters per steady idle loop) | U import/plugin timetables/callbacks; rest I (built-in `next_dagrun*` moved to Rust, D4) |
 | Worker task child (`worker_bridge.py`) + supervisor/task-runner subprocess | One fresh Python process per task attempt | **Yes per task** | U Dag import/operator/callback; supervisor and task-runner glue I |
-| Triggerer child (`triggerer_child.py`) | One child per assigned trigger | **Yes per deferred trigger** | U trigger class/`run()`/callback; decrypt/serde/task-end I |
+| Triggerer child (`triggerer_child.py`) | One child per assigned trigger | **Yes per deferred trigger** | U trigger class/`run()`/callback; decrypt (moved to Rust)/serde/task-end I |
 | Metadata child (`metadata_child.py`) | One fresh process per request | **Yes** (plugins, providers, config, hooks, connection test, plugin import errors) | U plugin/provider code; DTO/validation/masking/pagination I |
 | Extra-links child (`extra_links_child.py`) | One fresh process per `.../links` request | **Yes** when links are requested | U operator link methods/plugins; TI resolution/DagBag/JSON I |
 | Scheduler executor callback child (`executor_callback_child.py`) | One fresh process per pending executor callback | **Yes per callback** | U callback/DAG-file module; decode/introspection/error framing I |
@@ -116,7 +116,7 @@ Calls in one loop (`run_once`, lines 292-427):
 | `--bundles` | `bundles()` lines 429-435, called at 297 | **Every loop** | `bundles()` `dagproc_child.py:128-149` |
 | `--discover <bundle path>` | line 391, one per bundle | **Every loop, per bundle** | `discover()` `dagproc_child.py:152-167` |
 | manifest parse (`--manifest` no extra flag) | `parse_files()` 437-460 and `manifest_round()` 596-637 | Each loop with due or priority files | `parse()` 32-91, `fork_batch()` 200-223 |
-| `--next-runs` manifest | `write_next_runs()` 552-594 | After each parse batch with live Dags | `next_run()` 94-125, `fork_next_runs()` 176-197 |
+| `--next-runs` manifest | `write_next_runs()` 552-594 (plugin-only since D4) | After each parse batch, only live plugin-timetable Dags | minimal `next_run()` 94-125 |
 | `--callbacks` manifest | lines 336-385 and `manifest_round()` | Each loop with claimed callbacks | `fork_callbacks()` 226-266 |
 
 The loop sleeps `dag_processor.refresh_interval` (default 5 s, `port.rs:663-665`). The seeded
@@ -144,9 +144,11 @@ table and line references in this section describe the pre-D1 baseline.
   (`60`), import-error traceback with configured depth (`61-63`); reads source (`65-68`); returns
   `fileloc`, relative path, bundle name, source code, dags, import errors, warnings and duration
   (`69-90`); stability warnings and Bag warnings are assembled at `76-88`.
-- `next_run()` 94-125: deserializes `LazyDeserializedDAG` (`103-105`), converts the stored
-  `reference_run` fields with `pendulum.parse` (`107-113`), computes the slot
-  (`113-114`) and formats `next_dagrun*`/partition fields (`115-125`).
+- `next_run()` 94-125: plugin-timetable-only minimal child (D4): decodes the timetable class,
+  builds `TimeRestriction` from the Rust-passed bounds, parses reference-run datetimes, calls
+  `next_dagrun_info_v2` and formats the six fields. Built-in timetables are computed natively in
+  Rust (`crates/airflow-dagproc/src/next_run.rs` + `airflow-timetable`); neither
+  `LazyDeserializedDAG` deserialization nor reference pendulum parsing runs for built-ins.
 - `bundles()` 128-149: `DagBundlesManager()` loads configured bundles and, with
   `load_examples`, the core and provider example bundles; emits name/classpath/kwargs/path.
 - `discover()` 152-167: `conf`, `find_file_dag_definitions(root, [".py", ".pyc"])` and
@@ -177,9 +179,10 @@ table and line references in this section describe the pre-D1 baseline.
   discovery and classpath/kwargs extraction (128-149).
 - `discover()`: suffix pairing, `.airflowignore`, `__pycache__`/`.pyc` rules, safe-mode marker
   sniffing (152-167).
-- `next_run()`: `LazyDeserializedDAG` deserialization (103-105), reference-run reconstruction
-  (`100-113`), built-in timetable computation (113-114; core timetables are already modeled in
-  `airflow-timetable`) and `isoformat`/field mapping (115-125). Plugin timetables stay (U).
+- `next_run()`: built-in core timetables moved to Rust in D4 (`airflow-timetable` +
+  `crates/airflow-dagproc/src/next_run.rs`: reference-run mapping/`get_run_data_interval`,
+  time restriction, partitioning fields, `isoformat`/field mapping, `reference_run` query).
+  Plugin/custom timetables stay (U) in the minimal Python child.
 - Batch/fork protocol and file plumbing: JSON manifest read/write, `os.fork` loops, result-file
   enumeration, `traceback.format_exc` envelopes (`170-223`, `245-266`, `269-300`), repeated
   `import airflow` warm-up per spawned process (`178-179`, `202-204`, `233-235`), and child
@@ -246,34 +249,39 @@ per task (`handle_frame`, lines 185-270). With `RUST_WORKER_PYTHON` set (compose
 **Spawn and frequency.** `crates/airflow-triggerer/src/port.rs:52-82` resolves the interpreter from
 `RUST_TRIGGERER_PYTHON` -> `RUST_WORKER_PYTHON` -> `python3` (compose line 52 sets `python3.13`).
 `run_once()` starts one child for every assigned trigger that has no live child (`175-223`); the
-script is embedded with `include_str!` (`port.rs:21`), and `spawn_child()` (`384-412`) runs
-`python -c <CHILD>` with `{id, classpath, kwargs}` on stdin (`403-405`) and reads JSON lines on
-stdout. No Python process runs when there are no triggers. The parent kills a child after its
-first event/task-end/error (`handle_line`, from line 414); the multi-event limitation is a named
-shortcut in `port.rs:1-10`.
+script is embedded with `include_str!` (`port.rs:21`), and `spawn_child()` (`415-443`) runs
+`python -c <CHILD>` with `{id, classpath, kwargs}` on stdin (`428-433`) and reads JSON lines on
+stdout. `kwargs` is now the plaintext JSON object decrypted/JSON-decoded in Rust; the stored row
+never reaches the child. No Python process runs when there are no triggers. The parent kills a
+child after its first event/task-end/error (`handle_line`, from line 445); the multi-event
+limitation is a named shortcut in `port.rs:1-10`.
 
 **What it does, line-referenced.**
 
-- `scripts/triggerer_child.py:19-40`: reads one JSON command line (`20`), imports `Trigger`,
-  `serialize`, `BaseTaskEndEvent` and `import_string` (`21-24`), decrypts stored kwargs with
-  `Trigger._decrypt_kwargs` (`26`), imports and instantiates the trigger class (`27`), runs the
-  async generator (`29-34`): `BaseTaskEndEvent` prints `task_end` state (`31-32`), other events print
-  `{"event": serialize(event.payload)}` (`34`), then `done` or error traceback (`36-40`).
+- `scripts/triggerer_child.py:20-49`: reads one JSON command line (`21`), imports `deserialize`,
+  `serialize`, `BaseTaskEndEvent` and `import_string` (`22-24`), inflates the already-plaintext
+  kwargs with SDK `deserialize` and the legacy `BaseSerialization.deserialize` fallback
+  (`26-32`; T1 moved the decrypt/JSON stage out of `Trigger._decrypt_kwargs` into
+  `port.rs:366-387`), imports and instantiates the trigger class (`32`), runs the async generator
+  (`34-39`): `BaseTaskEndEvent` prints `task_end` state (`36-37`), other events print
+  `{"event": serialize(event.payload)}` (`39`), then `done` or error traceback (`41-45`).
 
 **(U) User code.**
 
-- `import_string(classpath)` (`27`) imports the user/provider trigger module class.
-- Trigger instantiation and the entire `trigger.run()` async generator (`29-30`), including
+- `import_string(classpath)` (`32`) imports the user/provider trigger module class.
+- Trigger instantiation and the entire `trigger.run()` async generator (`34-39`), including
   provider triggers and any events they produce.
 - For deadlines queued as `CallbackTrigger`, the callback invoked by `CallbackTrigger` is user
   code (U); the trigger wrapper/event loop is Airflow glue.
 
 **(I) Airflow internals.**
 
-- `Trigger._decrypt_kwargs` (Fernet/JSON decoding, line 26) and the Airflow imports (`21-24`,
-  including the per-trigger fresh-import cost).
-- `BaseTaskEndEvent` classification and state mapping (`31-32`), SDK `serialize(event.payload)`
-  (`34`), JSON line protocol and error/done framing (`32-40`), and Airflow's `CallbackTrigger`
+- **Moved in T1:** `Trigger._decrypt_kwargs`'s Fernet/JSON decrypt stage and the
+  `airflow.models.trigger` import now live in `crates/airflow-triggerer/src/port.rs`
+  (`decrypt_kwargs`/`assigned`); the child still imports the SDK serde/legacy kwargs inflater,
+  `BaseTaskEndEvent`, and pays the per-trigger fresh-import cost.
+- `BaseTaskEndEvent` classification and state mapping (`36-37`), SDK `serialize(event.payload)`
+  (`39`), JSON line protocol and error/done framing (`37-45`), and Airflow's `CallbackTrigger`
   wrapper mechanics.
 - The fresh interpreter per trigger remains the execution boundary for user `run()`; it should
   import only the user trigger class + its dependencies, not Airflow's trigger model/serde helpers.
@@ -628,9 +636,9 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
 | Process | (U) must stay Python | (I) porting targets |
 |---|---|---|
 | Fallback api-server (`original.rs`) | Only user plugins/providers/operator links when `RUST_API_CHILD`/`RUST_API_METADATA_CHILD` are unset | FAB HTML/assets, i18n bundles, auth-manager routes, readable filters, validation, legacy shapes, method/route fallbacks, full Python api-server process |
-| dagproc child (`dagproc_child.py`) | Importing the user Dag file; constructing Dag/operator objects; plugin timetable methods; user Dag/task callbacks; plugin/operator Python imports | `DagSerialization.to_dict`, stability/xcom-loop guards, warnings/import-error formatting, source read, `bundles()`, `discover()`, built-in `next_run()`/timetable math, fork/manifest protocol, cold imports |
+| dagproc child (`dagproc_child.py`) | Importing the user Dag file; constructing Dag/operator objects; plugin timetable methods; user Dag/task callbacks; plugin/operator Python imports | `DagSerialization.to_dict`, stability/xcom-loop guards, warnings/import-error formatting, source read, `bundles()`, `discover()`, built-in `next_run()`/timetable math (moved to Rust in D4; plugin timetables keep the minimal child), fork/manifest protocol, cold imports |
 | Worker bridge (`worker_bridge.py`) + supervisor/task-runner | User Dag import/task objects, operator lifecycle/`execute()`, hooks, user callbacks, user Jinja filters/macros/callables, `next_method` resume | Workload validation/dispatch, supervisor `/run`/heartbeat/`/state`, XCom push/pull & serialization, variable/connection/secret fetch, log path/shipping, retries/defer, template rendering engine, Dag bundle loading/context, lifecycle glue, fresh interpreter/process protocol |
-| Triggerer child (`triggerer_child.py`) | Trigger class import/instantiation, `trigger.run()` and event production, user `CallbackTrigger` callback | `Trigger._decrypt_kwargs`, SDK serde/BaseTaskEndEvent classification, JSON line/error framing, Airflow imports, `CallbackTrigger` wrapper mechanics |
+| Triggerer child (`triggerer_child.py`) | Trigger class import/instantiation, `trigger.run()` and event production, user `CallbackTrigger` callback | `Trigger` kwargs decrypt (moved to Rust in T1), SDK serde/BaseTaskEndEvent classification, JSON line/error framing, Airflow imports, `CallbackTrigger` wrapper mechanics |
 | Metadata child (`metadata_child.py`) | Installed plugin/provider metadata and code, provider hook metadata, `Connection.test_connection()` hook, custom secrets backend provider hook | Config assembly/masking/DTOs, plugin/provider/import-error validation/filtering/pagination/JSON, connection-test validation/config gate/stored-transient logic, per-request spawn/timeout/cache |
 | Extra-links child (`extra_links_child.py`) | Operator `task.extra_links`/`get_extra_links()` and plugin link visibility code, user Dag/operator import | JSON/error framing, DBDagBag load, TI query/scope/task resolution, team visibility lookup/filter, sort/null/count, per-request spawn |
 | Executor callback child (`executor_callback_child.py`) | Callback callable body/import and Dag-file callback module; user kwargs objects needed by the callback | JSON protocol, ExtendedJSON/serde decode, path/module resolution/`unusual_prefix_` loader, signature introspection, callable-result adaptation, error formatting, DB/process plumbing |
@@ -665,7 +673,7 @@ every changed/priority file goes through cold imports or full scans. Do these fi
 | **D1 — moved (2026-12-21)** | `feat(dagproc): persistent warm parse pool per parsing slot` — **moved:** `port.rs` keeps one long-lived `dagproc_child.py --pool` worker per `parsing_processes` slot (lazy start, `RUST_DAGPROC_POOL_RECYCLE` request cap, restart on crash/timeout) and sends bundles, discover, priority/parse, next-runs and callbacks as JSON requests instead of cold spawns; per-file `fork()` isolation and the manifest workdir protocol stay, and a steady idle loop spawns no new interpreters. Original scope: replace the cold `manifest_round`/parse spawn (`port.rs:437-460,596-637,681-715`) with a long-lived warm Python pool (one process per parsing slot, imports Airflow once, forks per file like `fork_batch` `dagproc_child.py:200-223`); keep per-file fork isolation, timeout kill and manifest protocol; support priority, parse, next-runs and callbacks modes; restart worker on crash/timeout. | `harness/dagproc/parse.sh` (122/122 documents), `daemon.sh` (hashes/versions), `priority.sh`, `callbacks.sh`, `errors.sh`, `pool.sh` (warm reuse + module-state isolation); A/B latency before/after for a cold-start parse batch and a priority reparse (p50/p95, Python spawn count), idle spawn rate and RSS. | Medium: process pool lifecycle, orphans, fork safety, memory growth, timeout kill semantics, workdir permissions, harness workdir mounts. |
 | **D2** | `feat(dagproc): incremental mtime/hash reparse and fast change pickup` — stop rescanning/re-importing the world every loop: cache the per-bundle file inventory and stat metadata in Rust, reparse only files whose mtime/size (and content hash when mtime is ambiguous) changed, detect added/removed/renamed files cheaply, honor `min_file_process_interval`/`min_serialized_dag_update_interval`/stale marking, and wake the loop on priority requests instead of waiting for the next interval. Replace the Python `--discover` call on the idle path with cached/Rust walk (coordinate with D3; if D3 lands first, use its Rust discovery directly). | A/B change-pickup latency: add/modify/delete a Dag file and a `PUT /parseDagFile` priority request, measure time until `dag`/`serialized_dag`/stale rows update (p50/p95 vs current); `harness/dagproc/daemon.sh`, `priority.sh`, `errors.sh`, `write.sh`, `bundles.sh`. | Medium/High: host bind-mount mtime granularity (hash fallback), atomic writes/rename, `.airflowignore` and provider example-dag changes, stale threshold semantics, interval configs, no missed deletion; keep reference fallback behind an env for A/B until parity. |
 | **D3** | `feat(bundle): move bundle specs and file discovery from dagproc child to Rust` — port `bundles()` (`dagproc_child.py:128-149`: config bundles, `load_examples` core/provider example bundles, classpath/kwargs/path) and `discover()` (`152-167`: suffix pairing, `.airflowignore`, `.pyc`/`__pycache__`, safe-mode marker sniff) into `airflow-bundle`/dagproc; provider example-dag roots come from the metadata provider snapshot or a one-time provider query; remove `--bundles`/`--discover` from the child. | `harness/dagproc/bundles.sh` (4 specs/4 rows, 71/71 files, 7 plugins without Dag) and `daemon.sh`; assert zero Python children on an idle loop (child spawn counter / workdir trace) and measure idle loop time; `harness/dagproc/errors.sh` for file discovery edge cases. | Medium: marker/safe-mode heuristics and `.airflowignore`/`.pyc` parity; provider example-dag discovery depends on installed providers (snapshot freshness); symlink/encoding edge cases. |
-| **D4** | `feat(dagproc): compute built-in next_dagrun in Rust, keep Python only for plugin timetables` — port `next_run()` (`dagproc_child.py:94-125`) for built-in core timetables using `airflow-timetable` (reference-run mapping, field formatting, partition fields); detect custom/plugin timetable classpath and route only those Dags to a minimal Python timetable child; remove `LazyDeserializedDAG` deserialization/reference pendulum parsing for built-ins. | `harness/dagproc/next-run.sh` (29 exact, 9 within a period, 84 null) plus `daemon.sh`, `harness/timetable` fixtures, and a plugin-timetable Dag fallback case proving only it invokes the child. | Medium: timezone/DST/calendar/partition edge cases, `run_info_from_dag_run` kwargs contract, plugin timetable detection/fallback, reference_run changes. |
+| **D4** (moved) | `feat(dagproc): compute built-in next_dagrun in Rust, keep Python only for plugin timetables` — port `next_run()` (`dagproc_child.py:94-125`) for built-in core timetables using `airflow-timetable` (reference-run mapping, field formatting, partition fields); detect custom/plugin timetable classpath and route only those Dags to a minimal Python timetable child; remove `LazyDeserializedDAG` deserialization/reference pendulum parsing for built-ins. | `harness/dagproc/next-run.sh` (29 exact, 9 within a period, 84 null) plus `daemon.sh`, `harness/timetable` fixtures, and a plugin-timetable Dag fallback case proving only it invokes the child. | Medium: timezone/DST/calendar/partition edge cases, `run_info_from_dag_run` kwargs contract, plugin timetable detection/fallback, reference_run changes. |
 | **D5** | `feat(dagproc): port DagSerialization.to_dict to Rust over a neutral Dag IR` — define the minimal neutral IR the Python parse child returns after importing the user Dag/constructing objects (no Airflow serialized schema in Python); implement the 3.4.1 serialized document in Rust (`airflow-serialized` already owns canonical hash/write) with a kill switch for A/B; one PR with the full corpus comparison before removing the Python serializer. | `harness/dagproc/parse.sh` (122/122 `serialized_dag.data` byte-identical), `daemon.sh` (hashes/versions/rows), `serialized.sh`, `write.sh`; A/B of new-vs-old serializer on the corpus. | High: large schema surface (dag/tasks/timetables/assets/params/deadlines/operators/plugin classes), provider custom objects/fields, version drift vs 3.4.1; keep the old child path behind an env until parity is proven, and do not couple to D3/D4. |
 | **D6** | `feat(dagproc): move parse post-processing out of Python` — port `check_dag_file_stability`/inflation warnings (`dagproc_child.py:43-45`), xcom-backend loop guard (`58-59`), warning assembly/import-error traceback formatting (`61-63,76-88`), and source read/relative path/duration (`65-73,90`) to Rust; child returns only imported definitions and raw exceptions/IR. | `harness/dagproc/errors.sh` (import error + 3 warnings), `daemon.sh`, `parse.sh`, plus targeted stability/warning cases. | Medium: exact warning text/traceback depth/config keys, source decoding, stability-check semantics; keep parity snapshots. |
 
@@ -678,7 +686,7 @@ every changed/priority file goes through cold imports or full scans. Do these fi
 | **W3** | `feat(worker): render Airflow template fields in Rust` — port the Airflow template rendering engine for built-in filters/tests/macros and context assembly (`render_template_fields`, `templates_dict`, rendered fields/RTIF) to Rust; keep a Python helper only for custom user/plugin Jinja callables (user code boundary). | Templated-Dag A/B corpus (rendered fields / RTIF values, Jinja built-ins, dates, macros), `harness/canary/run.sh`, `harness/worker/run.sh`; targeted custom-filter fallback case. | High: Jinja semantics/edge cases, built-in filters/macros, custom filters/extensions fallback, context fidelity; scope strictly to Airflow-internal rendering, do not try to port user filters. |
 | **W4** | `feat(worker): encode and push XCom and terminal result state natively` — move XCom serialization/push and `SucceedTask`/`RetryTask`/`DeferTask` result/state mapping out of the Python task-runner/supervisor path into Rust, preserving the Execution API and XCom contracts; the Python child returns a minimal result/interrupt message. | `harness/execution/run.sh`, `state-store.sh`, `version-kwargs.sh`, `harness/worker/run.sh`, `concurrency.sh`, `harness/canary/run.sh` (retry/deferrable/XCom); A/B XCom values and state transitions. | High: SDK task-runner result protocol, XCom serializer/stringifier parity, defer/retry/state edge cases, provider task objects. |
 | **W4b** | `feat(worker): thin task-runner child to user Dag/operator execution` — move Dag bundle/version loading, serialized-Dag-to-task context construction and lifecycle invocation glue to Rust; the Python child only imports the user Dag, constructs user task objects, calls operator hooks/`execute()`/callbacks and returns the user result; keep any custom Jinja helper boundary from W3. | `harness/worker/run.sh`, `concurrency.sh`, `local.sh`, `harness/canary/run.sh` (Bash/Python/templated/retry/deferrable), `harness/execution/routes.sh`; A/B Dag bundle/version loading and operator lifecycle across the canary corpus. | High: task-runner SDK protocol, Dag version loading/serialized inputs, operator/provider lifecycle semantics, deferred resume/next_method, user callback timing. |
-| **T1** | `feat(triggerer): decrypt trigger kwargs in Rust` — move `Trigger._decrypt_kwargs` (`triggerer_child.py:26`) into Rust (`airflow-fernet` already exists); send plaintext/decoded kwargs to the child, remove the `airflow.models.trigger` import; preserve legacy plaintext/serde/Fernet formats and encryption-at-rest behavior (`triggerer/port.rs` assigned/encrypt paths). | `harness/triggerer/run.sh`, `harness/execution/trigger.sh`, `harness/execution/version-kwargs.sh`; targeted encrypted/legacy/plaintext kwargs parity tests. | Medium: Fernet key rotation/format, legacy plaintext invalid JSON handling, kwargs serde envelope fidelity. |
+| **T1** (moved) | `feat(triggerer): decrypt trigger kwargs in Rust` — **moved to Rust:** `crates/airflow-triggerer/src/port.rs` decrypts legacy plaintext/Fernet-stored kwargs (MultiFernet key list, JSON parse) in `decrypt_kwargs` and sends the plaintext JSON object to the child; `scripts/triggerer_child.py` drops the `airflow.models.trigger` import and `Trigger._decrypt_kwargs` call, keeping only serde/legacy `BaseSerialization` kwargs inflation. Legacy plaintext/serde/Fernet formats and encryption-at-rest behavior (`triggerer/port.rs` assigned/encrypt paths) are preserved. | `harness/triggerer/run.sh`, `harness/execution/trigger.sh`, `harness/execution/version-kwargs.sh`; targeted encrypted/legacy/plaintext kwargs parity tests. | Medium: Fernet key rotation/format, legacy plaintext invalid JSON handling, kwargs serde envelope fidelity. |
 | **T2** | `feat(triggerer): move trigger event serde/task-end protocol to Rust` — move `BaseTaskEndEvent` classification/task-end state mapping (`triggerer_child.py:31-32`), SDK `serialize(event.payload)` (`34`), line/done/error framing (`32-40`) and native `CallbackTrigger` mechanics into Rust/minimal payload shim; child only imports user trigger class, runs `run()`, yields event payloads/state markers; remove Airflow trigger-model/serde imports from the child. | `harness/triggerer/run.sh` (deferrable success/try=1), `harness/execution/trigger.sh`, `harness/execution/hitl.sh`, `harness/scheduler/deadlines.sh` (CallbackTrigger); A/B event payloads and task-end states. | High: SDK serde envelope for arbitrary event payloads, BaseTaskEndEvent subclasses, callback trigger behavior and deadline resumption; keep reference fallback via env until parity. |
 | **C1** | `feat(callback): decode executor callback payloads in Rust` — move `BaseSerialization.deserialize` (line 24) and serde kwargs decode (`29-35`) out of `executor_callback_child.py`; pass decoded callable path/args/context envelope from Rust; add a wait timeout to the child (`deadlines.rs:266`). | `harness/scheduler/deadlines.sh`, `callbacks.sh`, `task-callbacks.sh`; A/B callback outputs/states and failure messages. | Medium: ExtendedJSON polymorphism/encoded kwargs compatibility, legacy payload shapes, timeout behavior. |
 | **C2** | `feat(callback): slim executor callback child to user callable invocation` — move path/module resolution, `unusual_prefix_` loader framing, signature introspection/context adaptation, callable-result handling and error formatting (`executor_callback_child.py:13-16,36-64`) to Rust/a minimal contract; child only loads the user module/callable (including user Dag file) and invokes it. | `harness/scheduler/deadlines.sh`, `callbacks.sh`, `task-callbacks.sh`; edge cases for context parameter, callable return factory, `unusual_prefix_`, missing path, exception message. | Medium: Python signature/callable semantics, Dag-file callback loading (user code), error strings. |

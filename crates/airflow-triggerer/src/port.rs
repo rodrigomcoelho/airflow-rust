@@ -202,6 +202,14 @@ impl Triggerer {
             }
         }
         for (id, classpath, kwargs) in to_spawn {
+            let kwargs = match kwargs {
+                Ok(kwargs) => kwargs,
+                Err(err) => {
+                    eprintln!("airflow-triggerer: cannot decrypt kwargs of trigger {id}: {err}");
+                    submit_failure(self.pool, self.job_id, id, Some(&err)).await;
+                    continue;
+                }
+            };
             match spawn_child(&self.config.python, id, &classpath, &kwargs).await {
                 Ok((child, mut lines)) => {
                     self.state.lock().await.children.insert(id, child);
@@ -275,7 +283,7 @@ impl Triggerer {
         Ok(())
     }
 
-    async fn assigned(&self) -> Result<Vec<(i32, String, String)>, TriggererError> {
+    async fn assigned(&self) -> Result<Vec<(i32, String, Result<Value, String>)>, TriggererError> {
         let rows = sqlx::query(
             "select id, classpath, kwargs from trigger
               where triggerer_id = $1 and queue is null
@@ -290,8 +298,8 @@ impl Triggerer {
             let id: i32 = row.get("id");
             let classpath: String = row.get("classpath");
             let mut kwargs: String = row.get("kwargs");
-            // Persist legacy plaintext rows encrypted at rest when picked up, and hand the
-            // encrypted value to the child (which also accepts plaintext when no key applies).
+            // Persist legacy plaintext rows encrypted at rest when picked up, then decrypt the
+            // stored value for the child.
             match encrypt_plaintext(&kwargs, keys.as_deref()) {
                 Ok(Some(encrypted)) => {
                     match sqlx::query("update trigger set kwargs = $2 where id = $1")
@@ -311,7 +319,7 @@ impl Triggerer {
                     eprintln!("airflow-triggerer: cannot encrypt kwargs of trigger {id}: {err:?}")
                 }
             }
-            assigned.push((id, classpath, kwargs));
+            assigned.push((id, classpath, decrypt_kwargs(&kwargs, keys.as_deref())));
         }
         Ok(assigned)
     }
@@ -355,6 +363,29 @@ fn encrypt_plaintext(
     Ok((encrypted != kwargs).then_some(encrypted))
 }
 
+/// `Trigger._decrypt_kwargs` (`models/trigger.py:161-186`) decrypt/JSON stage: plaintext rows
+/// start with `{`; otherwise the token is Fernet-decrypted with the comma-separated key list.
+/// The child deserializes the returned serde (or legacy `BaseSerialization`) kwargs envelope.
+fn decrypt_kwargs(stored: &str, keys: Option<&str>) -> Result<Value, String> {
+    let plaintext = if stored.starts_with('{') {
+        stored.to_string()
+    } else {
+        let keys = keys
+            .filter(|keys| !keys.trim().is_empty())
+            .ok_or_else(|| "Fernet key is not configured".to_string())?;
+        let bytes = airflow_fernet::decrypt(stored, keys)
+            .map_err(|err| format!("Fernet decrypt failed: {err:?}"))?;
+        String::from_utf8(bytes).map_err(|_| "decrypted kwargs are not UTF-8".to_string())?
+    };
+    let value: Value = serde_json::from_str(&plaintext)
+        .map_err(|err| format!("trigger kwargs JSON is invalid: {err}"))?;
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err("trigger kwargs must be a JSON object".to_string())
+    }
+}
+
 /// `Trigger.clean_unused` (`models/trigger.py:252-289`): detach task instances whose state is not
 /// `deferred` (a NULL state never satisfies `!=` in SQL) and delete unreferenced triggers.
 pub async fn clean_unused(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -385,7 +416,7 @@ async fn spawn_child(
     python: &str,
     id: i32,
     classpath: &str,
-    kwargs: &str,
+    kwargs: &Value,
 ) -> Result<
     (
         Child,
@@ -607,6 +638,7 @@ mod tests {
     use super::*;
 
     const KEY: &str = "LZaaFd1p1G6jnPLo8wcHUL83XNEd278L8gg_F-wo0p4=";
+    const OTHER: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
 
     #[test]
     fn plaintext_trigger_kwargs_are_encrypted_on_pickup() {
@@ -614,6 +646,75 @@ mod tests {
         let encrypted = encrypt_plaintext(plaintext, Some(KEY))
             .expect("encrypt")
             .expect("plaintext row");
+        assert!(!encrypted.starts_with('{'));
+        let decrypted = airflow_fernet::decrypt(&encrypted, KEY).expect("decrypt");
+        assert_eq!(decrypted, plaintext.as_bytes());
+    }
+
+    #[test]
+    fn plaintext_serde_and_legacy_kwargs_are_decoded_without_changing_envelopes() {
+        let serde_payload = r#"{"moment":{"__classname__":"pendulum.datetime.DateTime","__version__":2,"__data__":{"timestamp":1767350400.0,"tz":{"__classname__":"builtins.tuple","__version__":1,"__data__":["UTC","pendulum.tz.timezone.Timezone",1,true]}}},"end_from_trigger":true}"#;
+        let parsed = decrypt_kwargs(serde_payload, Some(KEY)).expect("plaintext serde");
+        assert_eq!(
+            parsed,
+            serde_json::from_str::<Value>(serde_payload).unwrap()
+        );
+        assert_eq!(
+            parsed["moment"]["__classname__"],
+            "pendulum.datetime.DateTime"
+        );
+
+        let legacy =
+            r#"{"__type": "dict", "__var": {"delta": {"__type": "timedelta", "__var": 5.0}}}"#;
+        let parsed = decrypt_kwargs(legacy, None).expect("legacy plaintext");
+        assert_eq!(parsed, serde_json::from_str::<Value>(legacy).unwrap());
+    }
+
+    #[test]
+    fn encrypted_kwargs_decrypt_with_rotated_multi_key_lists() {
+        let plaintext = r#"{"callback_path":"scripts.deadline_callback_probe.notify","callback_kwargs":{"context":{"deadline":{"deadline_time":{"__classname__":"datetime.datetime","__version__":2,"__data__":{"timestamp":1795618308.899742,"tz":{"__classname__":"builtins.tuple","__version__":1,"__data__":["UTC","pendulum.tz.timezone.Timezone",1,true]}}}}}}}"#;
+        let token = airflow_fernet::encrypt_new(plaintext.as_bytes(), KEY).expect("encrypt");
+        let expected: Value = serde_json::from_str(plaintext).unwrap();
+        assert_eq!(
+            decrypt_kwargs(&token, Some(KEY)).expect("current key"),
+            expected
+        );
+        assert_eq!(
+            decrypt_kwargs(&token, Some(&format!("{OTHER},{KEY}"))).expect("old key second"),
+            expected
+        );
+        assert_eq!(
+            decrypt_kwargs(&token, Some(&format!("{KEY},{OTHER}"))).expect("old key first"),
+            expected
+        );
+    }
+
+    #[test]
+    fn decrypt_errors_do_not_echo_kwargs_or_keys() {
+        let error = decrypt_kwargs("{not json secret-payload", Some(KEY)).unwrap_err();
+        assert!(error.contains("JSON"), "{error}");
+        assert!(!error.contains("secret-payload"), "{error}");
+
+        let error = decrypt_kwargs("gAAAAABnot-a-token", Some(KEY)).unwrap_err();
+        assert!(error.contains("Fernet"), "{error}");
+
+        let token = airflow_fernet::encrypt_new(b"{}", KEY).expect("encrypt");
+        let error = decrypt_kwargs(&token, None).unwrap_err();
+        assert!(error.contains("not configured"), "{error}");
+
+        let bad_key = "not-a-fernet-key";
+        let error = decrypt_kwargs(&token, Some(bad_key)).unwrap_err();
+        assert!(!error.contains(bad_key), "{error}");
+        assert!(!error.contains(KEY), "{error}");
+    }
+
+    #[test]
+    fn serde_plaintext_rows_are_encrypted_on_pickup() {
+        let plaintext =
+            r#"{"moment":{"__classname__":"datetime.timedelta","__version__":2,"__data__":30.0}}"#;
+        let encrypted = encrypt_plaintext(plaintext, Some(KEY))
+            .expect("encrypt")
+            .expect("plaintext serde row");
         assert!(!encrypted.starts_with('{'));
         let decrypted = airflow_fernet::decrypt(&encrypted, KEY).expect("decrypt");
         assert_eq!(decrypted, plaintext.as_bytes());

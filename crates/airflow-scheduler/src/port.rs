@@ -814,10 +814,12 @@ impl Scheduler {
                     &serialized,
                     &timetable,
                     RunInfo {
-                        logical_date,
-                        data_interval_start: interval_start.unwrap_or(logical_date),
-                        data_interval_end: interval_end.unwrap_or(logical_date),
+                        logical_date: Some(logical_date),
+                        data_interval_start: Some(interval_start.unwrap_or(logical_date)),
+                        data_interval_end: Some(interval_end.unwrap_or(logical_date)),
                         run_after: previous.unwrap_or(run_after),
+                        partition_key: None,
+                        partition_date: None,
                     },
                 )
                 .await?;
@@ -902,10 +904,12 @@ impl Scheduler {
                 &serialized,
                 &timetable,
                 RunInfo {
-                    logical_date,
-                    data_interval_start: interval_start.unwrap_or(logical_date),
-                    data_interval_end: interval_end.unwrap_or(logical_date),
+                    logical_date: Some(logical_date),
+                    data_interval_start: Some(interval_start.unwrap_or(logical_date)),
+                    data_interval_end: Some(interval_end.unwrap_or(logical_date)),
                     run_after,
+                    partition_key: None,
+                    partition_date: None,
                 },
             )
             .await?;

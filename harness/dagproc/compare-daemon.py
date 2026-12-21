@@ -88,16 +88,17 @@ def main() -> int:
             print(f"{dag_id}: hash changed on an unchanged document")
             failures += 1
 
+    expected = len(rows_before)
     versions = after[2]
-    if len(versions) != 122:
-        print(f"dag_version has {len(versions)} rows, expected 122")
+    if len(versions) != expected:
+        print(f"dag_version has {len(versions)} rows, expected {expected}")
         failures += 1
     doubled = [row for row in versions if row["version_number"] != 1]
     if doubled:
         print(f"unexpected new versions: {doubled[:3]}")
         failures += 1
-    if after[3] != 122:
-        print(f"dag_code has {after[3]} rows, expected 122")
+    if after[3] != expected:
+        print(f"dag_code has {after[3]} rows, expected {expected}")
         failures += 1
 
     warnings_before = {(row["dag_id"], row["warning_type"]): row["message"] for row in before[4]}

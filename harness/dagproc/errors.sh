@@ -24,7 +24,7 @@ converged() {
   errors=$(psql_q "select count(*) from import_error where filename = 'broken_syntax.py'")
   warnings=$(psql_q "select count(*) from dag_warning where dag_id = 'canary' and warning_type = 'duplicate dag id'")
   fresh=$(psql_q "select count(*) from dag where last_parsed_time > now() - interval '3 minutes'")
-  [ "$errors" = "1" ] && [ "$warnings" = "1" ] && [ "$fresh" = "122" ]
+  [ "$errors" = "1" ] && [ "$warnings" = "1" ] && [ "$fresh" = "$expected" ]
 }
 
 dump() {
@@ -39,6 +39,8 @@ trap 'remove_fixtures; $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || t
 # Reference run.
 install_fixtures
 sh scripts/db-reset.sh >/dev/null
+# The seed decides how many Dags a full parse must refresh (the reference image ships the count).
+expected=$(psql_q "select count(*) from dag where not is_stale")
 for _ in $(seq 1 90); do converged && break; sleep 2; done
 converged || { echo "the reference did not converge" >&2; exit 1; }
 dump "$WORK/errors-reference"

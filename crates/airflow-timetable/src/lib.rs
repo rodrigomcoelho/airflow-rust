@@ -1,13 +1,14 @@
-//! Airflow 3.4.0 core timetables.
+//! Airflow 3.4.1 built-in timetables.
 //!
 //! Sources, under `reference/airflow/`: `airflow-core/src/airflow/timetables/{base,interval,trigger,
-//! simple,_cron,_delta}.py`, `airflow-core/src/airflow/serialization/{encoders,decoders}.py` and
+//! simple,assets,events,_cron,_delta}.py`,
+//! `airflow-core/src/airflow/serialization/{encoders,decoders}.py` and
 //! `shared/timezones/src/airflow_shared/timezones/timezone.py`.
 //!
 //! The serialized form is exactly `{"__type": <import path>, "__var": <serialize() output>}` as
 //! stored in `serialized_dag.data`; `from_serialized` accepts that inner value (`the timetable
-//! object`) and returns [`TimetableError::Unsupported`] for everything outside the seven core
-//! types (asset/partition timetables and custom plugins).
+//! object`) and returns [`TimetableError::Unsupported`] for custom/plugin classpaths and
+//! unrecognized future types.
 
 #![deny(unsafe_code)]
 

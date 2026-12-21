@@ -190,7 +190,23 @@ fn dag_object(dag: &Dag) -> Result<&Map<String, Value>, BackfillError> {
 fn timetable(dag: &Dag) -> Result<airflow_timetable::Timetable, BackfillError> {
     let dag = dag_object(dag)?;
     let serialized = dag.get("timetable").ok_or(BackfillError::Unsupported)?;
-    airflow_timetable::from_serialized(serialized).map_err(|_| BackfillError::Unsupported)
+    let timetable =
+        airflow_timetable::from_serialized(serialized).map_err(|_| BackfillError::Unsupported)?;
+    // The native backfill engine still covers only the time-based timetables it was written for;
+    // partitioned/asset/event/custom schedules stay on the proxy path.
+    if !matches!(
+        timetable,
+        airflow_timetable::Timetable::Null
+            | airflow_timetable::Timetable::Once
+            | airflow_timetable::Timetable::Continuous
+            | airflow_timetable::Timetable::CronTrigger { .. }
+            | airflow_timetable::Timetable::CronDataInterval { .. }
+            | airflow_timetable::Timetable::DeltaTrigger { .. }
+            | airflow_timetable::Timetable::DeltaDataInterval { .. }
+    ) {
+        return Err(BackfillError::Unsupported);
+    }
+    Ok(timetable)
 }
 
 fn allowed_run_types(dag: &Dag, dag_id: &str) -> Result<(), BackfillError> {
@@ -270,7 +286,7 @@ fn infos(
     let mut infos = timetable
         .run_infos_between(body.from_date, body.to_date)
         .map_err(|_| BackfillError::Unsupported)?;
-    infos.retain(|info| info.data_interval_end < now);
+    infos.retain(|info| info.data_interval_end.is_some_and(|end| end < now));
     if infos.is_empty() {
         return Err(BackfillError::Unprocessable(format!(
             "No runs to create for Dag {} in the range [{}, {}]",
@@ -436,7 +452,8 @@ pub async fn create(body: &CreateBody, user_name: &str) -> Result<String, Backfi
     let mut tx = pool.begin().await.map_err(internal)?;
     for (index, info) in infos.iter().enumerate() {
         let sort_ordinal = index as i32 + 1;
-        let state = latest_run_state(pool, &body.dag_id, info.logical_date)
+        let logical_date = info.logical_date.ok_or(BackfillError::Unsupported)?;
+        let state = latest_run_state(pool, &body.dag_id, logical_date)
             .await
             .map_err(internal)?;
         if state.is_some() {
@@ -459,7 +476,7 @@ pub async fn create(body: &CreateBody, user_name: &str) -> Result<String, Backfi
             &run_id(info),
             &dag.dag_version_id,
             dag.data.get("dag").ok_or(BackfillError::Unsupported)?,
-            Some(info.logical_date),
+            Some(logical_date),
             &carrier,
         )
         .await
@@ -508,13 +525,14 @@ pub async fn dry_run(body: &CreateBody) -> Result<String, BackfillError> {
     let infos = infos(&timetable, body)?;
     let mut rows = Vec::new();
     for info in &infos {
-        if latest_run_state(pool, &body.dag_id, info.logical_date)
+        let logical_date = info.logical_date.ok_or(BackfillError::Unsupported)?;
+        if latest_run_state(pool, &body.dag_id, logical_date)
             .await
             .map_err(internal)?
             .is_none()
         {
             rows.push(DryRunRow {
-                logical_date: python_iso_z(&info.logical_date),
+                logical_date: python_iso_z(&logical_date),
                 partition_key: None,
                 partition_date: None,
             });
@@ -600,10 +618,12 @@ mod tests {
     #[test]
     fn run_ids_are_the_backfill_prefix_over_run_after() {
         let info = airflow_timetable::RunInfo {
-            logical_date: "2026-11-04T00:00:00Z".parse().expect("date"),
-            data_interval_start: "2026-11-04T00:00:00Z".parse().expect("date"),
-            data_interval_end: "2026-11-04T00:00:00Z".parse().expect("date"),
+            logical_date: Some("2026-11-04T00:00:00Z".parse().expect("date")),
+            data_interval_start: Some("2026-11-04T00:00:00Z".parse().expect("date")),
+            data_interval_end: Some("2026-11-04T00:00:00Z".parse().expect("date")),
             run_after: "2026-11-04T00:00:00Z".parse().expect("date"),
+            partition_key: None,
+            partition_date: None,
         };
         assert_eq!(run_id(&info), "backfill__2026-11-04T00:00:00+00:00");
     }
