@@ -21,17 +21,22 @@ next_columns="json_agg(json_build_object(
 
 sh scripts/db-reset.sh >/dev/null
 
-# The daemons are healthy before the dag-processor finishes its first cycle; wait for the rows to
-# settle (the 122-Dag corpus plus any provider example Dags in the image).
+# The daemons are healthy before the dag-processor finishes its first cycle; wait for every
+# non-stale Dag to be freshly parsed (the corpus count follows the installed provider examples).
 fresh=0
 previous=-1
+total=0
 for _ in $(seq 1 120); do
-  fresh=$(psql_q "select count(*) from dag where last_parsed_time > now() - interval '2 minutes'")
-  if [ "${fresh:-0}" -ge 122 ] && [ "$fresh" = "$previous" ]; then break; fi
+  total=$(psql_q "select count(*) from dag where is_stale = false")
+  fresh=$(psql_q "select count(*) from dag where is_stale = false and last_parsed_time > now() - interval '2 minutes'")
+  if [ "${fresh:-0}" = "${total:-0}" ] && [ "${fresh:-0}" -ge 122 ] && [ "$fresh" = "$previous" ]; then break; fi
   previous=$fresh
   sleep 2
 done
-[ "${fresh:-0}" -ge 122 ] || { echo "dag-processor did not reparse (fresh=$fresh)" >&2; exit 1; }
+[ "${fresh:-0}" = "${total:-0}" ] && [ "${fresh:-0}" -ge 122 ] || {
+  echo "dag-processor did not reparse (fresh=$fresh total=$total)" >&2
+  exit 1
+}
 
 restore_processor() { $COMPOSE start airflow-dag-processor airflow-scheduler >/dev/null 2>&1 || true; }
 trap restore_processor EXIT

@@ -19,9 +19,11 @@ echo "cli=--num-runs 1"
 sh scripts/db-reset.sh >/dev/null
 fresh=0
 previous=-1
+total=0
 for _ in $(seq 1 120); do
-  fresh=$(psql_q "select count(*) from dag where last_parsed_time > now() - interval '2 minutes'")
-  if [ "${fresh:-0}" -ge 122 ] && [ "$fresh" = "$previous" ]; then break; fi
+  total=$(psql_q "select count(*) from dag where is_stale = false")
+  fresh=$(psql_q "select count(*) from dag where is_stale = false and last_parsed_time > now() - interval '2 minutes'")
+  if [ "${fresh:-0}" = "${total:-0}" ] && [ "${fresh:-0}" -ge 122 ] && [ "$fresh" = "$previous" ]; then break; fi
   previous=$fresh
   sleep 2
 done
