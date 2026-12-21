@@ -1,6 +1,6 @@
 //! The Airflow 3.4.1 UI compatibility contract.
 //!
-//! This crate owns the parts of the React UI that are not rendering: the 131 URL query keys, the
+//! This crate owns the parts of the React UI that are not rendering: the 136 URL query keys, the
 //! 22 global localStorage keys with their defaults, the `"~"` API sentinel, the alias/redirect
 //! table, and the response DTOs shared with the server side. It has no database or browser
 //! dependency so the same types compile for the server, the wasm client and unit tests.
@@ -24,7 +24,10 @@ pub mod storage;
 
 pub use aliases::{REDIRECTS, RedirectRule, redirect_for};
 pub use base_path::{base_path, set_base_path, with_base};
-pub use query::{QueryKey, QueryParams, Sort, TableDefaults, TableState};
+pub use query::{
+    PERSISTENT_SEARCH_PARAM_KEYS, QueryKey, QueryParams, Sort, TableDefaults, TableState,
+    merge_persistent_search_href, merge_persistent_search_params, strip_dags_list_position,
+};
 pub use sentinel::{ALL, NO_MAP_INDEX, or_all};
 pub use storage::{
     LocalStorage, MemoryStorage, StorageKey, UserSettings, column_visibility_key,

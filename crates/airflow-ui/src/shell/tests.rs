@@ -85,6 +85,12 @@ fn render_nav(path: &str) -> String {
     )
 }
 
+#[component]
+fn SearchFixture(search: String, children: Element) -> Element {
+    let _ = crate::shell::dags_search::provide_dags_list_search(search);
+    rsx! { {children} }
+}
+
 #[test]
 fn nav_renders_every_standard_item_with_the_upstream_test_ids() {
     let html = render_nav("/home");
@@ -161,6 +167,33 @@ fn nav_disables_items_without_the_menu_grant() {
         html[assets..assets + 120].contains(r#"aria-disabled="true""#),
         "Assets must look disabled without the grant"
     );
+}
+
+#[test]
+fn remembered_dags_filters_reach_the_sidebar_and_sub_nav_links() {
+    let html = render_fixture(
+        "en",
+        "UTC",
+        data(),
+        rsx! {
+            SearchFixture { search: "tags=a&paused=false".to_string(),
+                Nav { current_path: "/home".to_string() }
+                DagsNav { current_path: "/dag_runs".to_string() }
+            }
+        },
+    );
+    assert!(
+        html.contains(r#"href="/dags?tags=a&#38;paused=false""#),
+        "{html}"
+    );
+    assert_eq!(
+        html.matches(r#"href="/dags?tags=a&#38;paused=false""#)
+            .count(),
+        2,
+        "the sidebar Dags button and sub-nav Dags tab both reopen the remembered list"
+    );
+    assert!(html.contains(r#"href="/dag_runs""#));
+    assert!(html.contains(r#"href="/task_instances""#));
 }
 
 #[test]

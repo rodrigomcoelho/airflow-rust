@@ -9,12 +9,17 @@
 //! the url-contract unit owns the isomorphic reader and history writer.
 
 use airflow_ui_api::{MemoryStorage, QueryKey, QueryParams, Sort, TableState};
+use airflow_ui_kit::filters::{FilterConfig, FilterValues};
 
 use crate::data::QueryKey as CacheKey;
 use crate::data::operations::{DAG_LIST, DAG_RECENT_TASK_STATE_COUNTS, DAG_RUN_STATE_COUNTS};
 
 /// The advanced-search key of the Dags search bar (`useAdvancedSearch("dags")`).
 pub const ADVANCED_SEARCH_KEY: &str = "dags";
+/// The advanced-search key of the Tags pill (`useAdvancedSearch("tags")`).
+pub const TAGS_ADVANCED_SEARCH_KEY: &str = "tags";
+/// `DagServiceGetDagTags` (`openapi-gen/queries/common.ts`).
+pub const DAG_TAGS: &str = "DagServiceGetDagTags";
 /// The page path used by the persisted table sort and by `DagTags` link building.
 pub const PAGE_NAME: &str = "/dags";
 /// `DagsList.tsx:145`: the card view asks for 14 runs per Dag, the table for one.
@@ -37,6 +42,48 @@ pub(crate) fn advanced_search(params: &QueryParams) -> bool {
     params.advanced_search(ADVANCED_SEARCH_KEY).unwrap_or(false)
 }
 
+/// Whether the Tags pill is in "match anywhere" mode.
+pub(crate) fn tags_advanced_search(params: &QueryParams) -> bool {
+    params
+        .advanced_search(TAGS_ADVANCED_SEARCH_KEY)
+        .unwrap_or(false)
+}
+
+/// `usePausedDefault`: when `hide_paused_dags_by_default` is on and the URL carries
+/// no paused/scheduling filter, derive `paused=false` during render so the first
+/// request already carries it (and matches the seeded URL key after the effect).
+pub(crate) fn effective_params(params: &QueryParams, hide_paused: bool) -> QueryParams {
+    let mut next = params.clone();
+    if hide_paused
+        && !params.contains(QueryKey::Paused)
+        && !params.contains(QueryKey::SchedulingState)
+    {
+        next.set(QueryKey::Paused, "false");
+    }
+    next
+}
+
+/// `useDagTagsInfinite` with `limit: 10`, `orderBy: ["name"]` and the prefix or
+/// substring parameter selected by the Tags pill's match-anywhere toggle.
+pub(crate) fn tag_options_query(pattern: &str, advanced: bool) -> String {
+    let mut pairs = vec![
+        ("limit".to_string(), "10".to_string()),
+        ("offset".to_string(), "0".to_string()),
+        ("order_by".to_string(), "name".to_string()),
+    ];
+    pairs.push((
+        if advanced {
+            "tag_name_pattern".to_string()
+        } else {
+            "tag_name_prefix_pattern".to_string()
+        },
+        pattern.to_string(),
+    ));
+    form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs)
+        .finish()
+}
+
 /// `useDags` arguments, rendered as the `/ui/dags` query string and its cache key.
 ///
 /// `display` is the card/table mode; it only changes `dag_runs_limit`.
@@ -46,6 +93,11 @@ pub(crate) fn api_query(
     display_is_table: bool,
 ) -> (CacheKey, String) {
     let table = read_table_state(params, page_size);
+    let has_import_errors = match params.get(QueryKey::HasImportErrors) {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
+    };
     let mut pairs: Vec<(String, String)> = vec![
         ("limit".to_string(), table.page_size.to_string()),
         (
@@ -74,7 +126,15 @@ pub(crate) fn api_query(
             })
             .to_string(),
         ),
-        ("exclude_stale".to_string(), "true".to_string()),
+        (
+            "exclude_stale".to_string(),
+            if has_import_errors == Some(true) {
+                "false"
+            } else {
+                "true"
+            }
+            .to_string(),
+        ),
     ];
 
     if let Some(pattern) = params
@@ -123,6 +183,12 @@ pub(crate) fn api_query(
         &mut pairs,
     );
     copy(params, QueryKey::Favorite, "is_favorite", &mut pairs);
+    if let Some(value) = has_import_errors {
+        pairs.push((
+            "has_import_errors".to_string(),
+            if value { "true" } else { "false" }.to_string(),
+        ));
+    }
     for value in params.get_all(QueryKey::Tags) {
         if !value.is_empty() {
             pairs.push(("tags".to_string(), value.to_string()));
@@ -211,6 +277,22 @@ pub(crate) fn page_url(
     let mut url = params.clone();
     table_url_state(default_page_size).write(&mut url, state, PAGE_NAME, &mut MemoryStorage::new());
     url
+}
+
+/// Reset for the Dags FilterBar: every configured filter plus the folder/bundle selection and
+/// the table's paging position leave in one URL write (`DagsFilters.tsx` + `handleFiltersChange`).
+pub(crate) fn reset_filters(params: &QueryParams, configs: &[FilterConfig]) -> QueryParams {
+    let mut next = params.clone();
+    airflow_ui_kit::filters::apply_filter_values(&mut next, configs, &FilterValues::new());
+    for key in [
+        QueryKey::DagFolder,
+        QueryKey::DagBundle,
+        QueryKey::Offset,
+        QueryKey::Cursor,
+    ] {
+        next.remove(key);
+    }
+    next
 }
 
 /// Builds the `sort` value used by the card-view select: the first sort, or the page default.
@@ -335,6 +417,66 @@ mod tests {
     }
 
     #[test]
+    fn has_import_errors_filter_toggles_exclude_stale() {
+        let (_, query) = api_query(
+            &QueryParams::parse("has_import_errors=true"),
+            50,
+            true,
+        );
+        assert!(query.contains("exclude_stale=false"), "{query}");
+        assert!(query.contains("has_import_errors=true"), "{query}");
+        let (_, query) = api_query(
+            &QueryParams::parse("has_import_errors=false"),
+            50,
+            true,
+        );
+        assert!(query.contains("exclude_stale=true"), "{query}");
+        assert!(query.contains("has_import_errors=false"), "{query}");
+        let (_, query) = api_query(&QueryParams::parse("has_import_errors=yes"), 50, true);
+        assert!(query.contains("exclude_stale=true"), "{query}");
+        assert!(!query.contains("has_import_errors"), "{query}");
+    }
+
+    #[test]
+    fn paused_default_is_applied_before_the_first_request() {
+        let raw = QueryParams::parse("limit=25");
+        let effective = effective_params(&raw, true);
+        let (_, first) = api_query(&effective, 50, true);
+        assert_eq!(
+            first,
+            "limit=50&offset=0&order_by=dag_display_name&dag_runs_limit=1&exclude_stale=true&paused=false"
+        );
+        let seeded = QueryParams::parse("limit=25&paused=false");
+        let (seeded_key, seeded_query) = api_query(&seeded, 50, true);
+        let (first_key, _) = api_query(&effective, 50, true);
+        assert_eq!(first_key, seeded_key);
+        assert_eq!(first, seeded_query);
+        // An explicit filter wins and the config off leaves the URL untouched.
+        for explicit in ["paused=true", "scheduling_state=active"] {
+            let params = QueryParams::parse(explicit);
+            assert_eq!(effective_params(&params, true), params);
+        }
+        let params = QueryParams::parse("limit=25");
+        assert_eq!(effective_params(&params, false), params);
+    }
+
+    #[test]
+    fn tags_options_switch_prefix_for_substring() {
+        assert_eq!(
+            tag_options_query("", false),
+            "limit=10&offset=0&order_by=name&tag_name_prefix_pattern="
+        );
+        assert_eq!(
+            tag_options_query("alp", false),
+            "limit=10&offset=0&order_by=name&tag_name_prefix_pattern=alp"
+        );
+        assert_eq!(
+            tag_options_query("pha", true),
+            "limit=10&offset=0&order_by=name&tag_name_pattern=pha"
+        );
+    }
+
+    #[test]
     fn advanced_search_switches_the_parameter() {
         let params = QueryParams::parse("name_pattern=ui&advanced_search=dags");
         let (_, query) = api_query(&params, 50, false);
@@ -377,4 +519,27 @@ mod tests {
             "dag_run_ids=1&dag_run_ids=3"
         );
     }
+
+    #[test]
+    fn reset_clears_filters_folder_and_paging_but_keeps_search() {
+        let configs = vec![
+            FilterConfig::tags(QueryKey::Tags, "Tags"),
+            FilterConfig::select(
+                QueryKey::HasImportErrors,
+                "Has import errors",
+                vec![],
+            ),
+        ];
+        let params = QueryParams::parse(
+            "offset=25&cursor=abc&tags=a&tags=b&tags_match_mode=all&has_import_errors=true&dag_folder=etl&dag_bundle=b&name_pattern=keep&advanced_search=tags",
+        );
+        let reset = reset_filters(&params, &configs);
+        let query = reset.to_query_string();
+        assert_eq!(
+            query,
+            "name_pattern=keep&advanced_search=tags",
+            "reset keeps the search bar and its match-anywhere preference"
+        );
+    }
+
 }

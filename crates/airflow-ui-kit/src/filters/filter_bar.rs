@@ -108,6 +108,15 @@ pub fn FilterBar(
     #[props(default = 10)] max_visible_filters: usize,
     #[props(default = true)] show_preset_filters: bool,
     #[props(default)] on_filters_change: Option<EventHandler<FilterValues>>,
+    /// Shows Reset while a filter kept outside the bar (e.g. the Dag list's folder) is active.
+    #[props(default)]
+    has_external_filters: bool,
+    /// Replaces the bar's empty-values emit on Reset so external filters clear in the same update.
+    #[props(default)]
+    on_reset: Option<EventHandler<()>>,
+    /// Notifies a page that an editor opened or its search text changed (async tag options).
+    #[props(default)]
+    on_option_search: Option<EventHandler<(QueryKey, String)>>,
     /// Explicit `advanced_search` state per searchbar key. Keys absent here use
     /// `default_advanced_search`.
     #[props(default)]
@@ -204,7 +213,9 @@ pub fn FilterBar(
     };
     let reset = move |_| {
         filters.set(Vec::new());
-        if let Some(handler) = on_filters_change {
+        if let Some(handler) = on_reset {
+            handler.call(());
+        } else if let Some(handler) = on_filters_change {
             handler.call(FilterValues::new());
         }
     };
@@ -269,12 +280,13 @@ pub fn FilterBar(
                             on_remove: move |_| remove_entry(key),
                             on_advanced_search_change,
                             on_match_mode_change,
+                            on_option_search,
                         }
                     }
                 }
             }
 
-            if !current.is_empty() {
+            if !current.is_empty() || has_external_filters {
                 button {
                     r#type: "button",
                     class: "airflow-filter-reset",
@@ -377,12 +389,24 @@ mod tests {
     }
 
     #[component]
-    fn EditorHarness(entry: FilterEntry) -> Element {
+    fn EditorHarness(entry: FilterEntry, #[props(default)] advanced: bool) -> Element {
         rsx! {
             EditorDispatch {
                 entry,
+                advanced_search: advanced,
                 on_change: move |_| {},
                 on_remove: move |_| {},
+            }
+        }
+    }
+
+    #[component]
+    fn BarHarness(has_external_filters: bool) -> Element {
+        rsx! {
+            FilterBar {
+                configs: configs(),
+                has_external_filters,
+                on_filters_change: move |_| {},
             }
         }
     }
@@ -438,6 +462,51 @@ mod tests {
         );
         assert!(tags.contains("airflow-filter-editor--multiselect"));
         assert!(tags.contains("No tags found"));
+    }
+
+    #[test]
+    fn tags_editor_exposes_match_anywhere_and_the_pill_indicates_it() {
+        let config = FilterConfig::tags(QueryKey::Tags, "Tags");
+        let expanded = render(rsx! {
+            EditorHarness {
+                entry: FilterEntry { config: config.clone(), value: FilterValue::MultiSelect(Vec::new()) },
+                advanced: true,
+            }
+        });
+        assert!(
+            expanded.contains(r#"data-testid="advanced-search-toggle""#),
+            "{expanded}"
+        );
+        assert!(expanded.contains(r#"aria-pressed="true""#), "{expanded}");
+
+        let collapsed = render(rsx! {
+            EditorHarness {
+                entry: FilterEntry {
+                    config,
+                    value: FilterValue::MultiSelect(vec!["weekly".to_string()]),
+                },
+                advanced: true,
+            }
+        });
+        assert!(
+            collapsed.contains("airflow-filter-pill-advanced"),
+            "{collapsed}"
+        );
+        assert!(
+            collapsed.contains(r#"aria-label="match anywhere""#),
+            "{collapsed}"
+        );
+    }
+
+    #[test]
+    fn reset_is_shown_for_an_external_filter() {
+        let with_external = render(rsx! { BarHarness { has_external_filters: true } });
+        assert!(
+            with_external.contains("airflow-filter-reset"),
+            "{with_external}"
+        );
+        let without = render(rsx! { BarHarness { has_external_filters: false } });
+        assert!(!without.contains("airflow-filter-reset"), "{without}");
     }
 
     #[test]

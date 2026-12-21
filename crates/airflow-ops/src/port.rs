@@ -236,6 +236,20 @@ pub struct ListParams {
     pub order: Vec<(&'static str, bool)>,
 }
 
+/// `GET /api/v2/importErrors` parameters: pagination/order plus the four 3.4.1 filters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportErrorParams {
+    pub limit: i64,
+    pub offset: i64,
+    pub order: Vec<(&'static str, bool)>,
+    /// `filename_pattern` substring (`~` aliased to `%`), pipe-separated OR terms.
+    pub filename_pattern: Option<String>,
+    /// `filename_prefix_pattern` range prefix (`~` aliased to empty), pipe-separated OR terms.
+    pub filename_prefix_pattern: Option<String>,
+    pub filename: Option<String>,
+    pub bundle_name: Option<String>,
+}
+
 /// The rows a caller may read: `PermittedEventLogFilter` (`core_api/security.py`) and the per-file
 /// rule of `routes/public/import_error.py:168-323`.
 #[derive(Debug, Clone, Copy)]
@@ -304,8 +318,42 @@ pub struct EventLogParams {
     pub(crate) cursor: Option<PreparedCursor>,
 }
 
-pub fn parse_import_error_params(query: &str) -> Result<ListParams, QueryError> {
-    parse(query, IMPORT_ERROR_ORDER, IMPORT_ERROR_PK, |_, _| Ok(()))
+pub fn parse_import_error_params(query: &str) -> Result<ImportErrorParams, QueryError> {
+    let mut filename_pattern = None;
+    let mut filename_prefix_pattern = None;
+    let mut filename = None;
+    let mut bundle_name = None;
+    let list = parse(query, IMPORT_ERROR_ORDER, IMPORT_ERROR_PK, |key, value| {
+        match key {
+            "filename_pattern" => {
+                filename_pattern = Some(if value == "~" {
+                    "%".to_string()
+                } else {
+                    value.to_string()
+                });
+            }
+            "filename_prefix_pattern" => {
+                filename_prefix_pattern = Some(if value == "~" {
+                    String::new()
+                } else {
+                    value.to_string()
+                });
+            }
+            "filename" => filename = (!value.is_empty()).then(|| value.to_string()),
+            "bundle_name" => bundle_name = (!value.is_empty()).then(|| value.to_string()),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    Ok(ImportErrorParams {
+        limit: list.limit,
+        offset: list.offset,
+        order: list.order,
+        filename_pattern,
+        filename_prefix_pattern,
+        filename,
+        bundle_name,
+    })
 }
 
 pub fn parse_event_log_params(query: &str) -> Result<EventLogParams, QueryError> {
@@ -685,14 +733,23 @@ fn split_terms(value: &str) -> Vec<String> {
 /// A `where` fragment with placeholders numbered from `$1`, plus the values they stand for.
 #[derive(Default)]
 struct Where {
+    /// The placeholder number before the first bind (0 means `$1`).
+    base: usize,
     clauses: Vec<String>,
     binds: Vec<Bind>,
 }
 
 impl Where {
+    fn starting_at(base: usize) -> Self {
+        Self {
+            base,
+            ..Self::default()
+        }
+    }
+
     fn bind(&mut self, bind: Bind) -> String {
         self.binds.push(bind);
-        format!("${}", self.binds.len())
+        format!("${}", self.base + self.binds.len())
     }
 
     fn clause(&mut self, clause: String) {
@@ -862,20 +919,24 @@ fn or_group(clauses: Vec<String>) -> String {
 /// `_PrefixSearchParam._prefix_clause` (`common/parameters/search.py:214-219`): an index-friendly
 /// range whose bounds stop at the last alphanumeric character, narrowed by an equality on the prefix.
 fn prefix_clause(out: &mut Where, column: &str, term: &str) -> String {
+    prefix_clause_on(out, &format!("l.{column}"), term)
+}
+
+fn prefix_clause_on(out: &mut Where, column: &str, term: &str) -> String {
     let lower = prefix_lower(term);
     if lower.is_empty() {
-        return format!("l.{column} is not null");
+        return format!("{column} is not null");
     }
     let mut clauses = Vec::with_capacity(3);
     let placeholder = out.bind(Bind::Text(lower.clone()));
-    clauses.push(format!("l.{column} >= {placeholder}"));
+    clauses.push(format!("{column} >= {placeholder}"));
     if let Some(upper) = prefix_upper(term) {
         let placeholder = out.bind(Bind::Text(upper));
-        clauses.push(format!("l.{column} < {placeholder}"));
+        clauses.push(format!("{column} < {placeholder}"));
     }
     let placeholder = out.bind(Bind::Text(lower.clone()));
     clauses.push(format!(
-        "left(l.{column}, {}) = {placeholder}",
+        "left({column}, {}) = {placeholder}",
         lower.chars().count()
     ));
     clauses.join(" and ")
@@ -1091,7 +1152,7 @@ async fn pool() -> Result<&'static PgPool, String> {
 }
 
 pub async fn import_errors(
-    params: &ListParams,
+    params: &ImportErrorParams,
     scope: ReadScope<'_>,
 ) -> Result<ImportErrorCollection, String> {
     let pool = pool().await?;
@@ -1167,28 +1228,65 @@ const IMPORT_ERROR_FILE_DAG: &str = "select 1 from dag d \
 /// `$1` is the readable Dag ids (null reads every Dag), `$2` the read of files without a Dag.
 fn import_error_where() -> String {
     format!(
-        "where exists ({IMPORT_ERROR_FILE_DAG} and ($1::text[] is null or d.dag_id = any($1))) \
-         or ($2 and not exists ({IMPORT_ERROR_FILE_DAG}))"
+        "where (exists ({IMPORT_ERROR_FILE_DAG} and ($1::text[] is null or d.dag_id = any($1))) \
+         or ($2 and not exists ({IMPORT_ERROR_FILE_DAG})))"
     )
+}
+
+/// `apply_filters_to_select(... filters=[filename_pattern, filename_prefix_pattern, filename,
+/// bundle_name])` (`routes/public/import_error.py:239-244`), bound after the two scope values.
+fn import_error_filters(params: &ImportErrorParams) -> (String, Vec<Bind>) {
+    let mut out = Where::starting_at(2);
+    if let Some(pattern) = &params.filename_pattern {
+        let mut clauses = Vec::new();
+        for term in split_terms(pattern) {
+            let placeholder = out.bind(Bind::Text(format!("%{term}%")));
+            clauses.push(format!("e.filename ilike {placeholder}"));
+        }
+        out.clause(or_group(clauses));
+    }
+    if let Some(pattern) = &params.filename_prefix_pattern {
+        let mut clauses = Vec::new();
+        for term in split_terms(pattern) {
+            clauses.push(prefix_clause_on(&mut out, "e.filename", &term));
+        }
+        out.clause(or_group(clauses));
+    }
+    if let Some(filename) = &params.filename {
+        let placeholder = out.bind(Bind::Text(filename.clone()));
+        out.clause(format!("e.filename = {placeholder}"));
+    }
+    if let Some(bundle_name) = &params.bundle_name {
+        let placeholder = out.bind(Bind::Text(bundle_name.clone()));
+        out.clause(format!("e.bundle_name = {placeholder}"));
+    }
+    out.finish()
 }
 
 /// The import errors the caller may see, ordered and paginated; the stacktrace is redacted when the
 /// file also defines a Dag the caller cannot read (`routes/public/import_error.py:168-323`).
 async fn list_import_errors(
     pool: &PgPool,
-    params: &ListParams,
+    params: &ImportErrorParams,
     scope: ReadScope<'_>,
 ) -> Result<ImportErrorCollection, sqlx::Error> {
     let readable = scope.ids();
-    let where_sql = import_error_where();
+    let (filter_sql, filter_binds) = import_error_filters(params);
+    let where_sql = format!("{}{filter_sql}", import_error_where());
     let count_sql = format!("select count(*) from import_error e {where_sql}");
-    let total_entries: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql))
-        .bind(&readable)
-        .bind(scope.without_dag)
-        .fetch_one(pool)
-        .await?;
+    let count_row = apply_binds(
+        sqlx::query(sqlx::AssertSqlSafe(count_sql))
+            .bind(&readable)
+            .bind(scope.without_dag),
+        &filter_binds,
+    )
+    .fetch_one(pool)
+    .await?;
+    let total_entries: i64 = count_row.try_get(0)?;
 
     // Ordering by `stacktrace` resolves to the redacted output column, so it reveals nothing.
+    let limit_position = 3 + filter_binds.len();
+    let offset_position = limit_position + 1;
     let sql = format!(
         r#"select e.id, e."timestamp", e.filename, e.source_reference, e.bundle_name,
                   case when exists ({IMPORT_ERROR_FILE_DAG} and not (d.dag_id = any($1)))
@@ -1196,12 +1294,16 @@ async fn list_import_errors(
            from import_error e
            {where_sql}
            order by {}
-           limit $3 offset $4"#,
+           limit ${limit_position} offset ${offset_position}"#,
         order_clause(&params.order)
     );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(&readable)
-        .bind(scope.without_dag)
+    let rows_query = apply_binds(
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&readable)
+            .bind(scope.without_dag),
+        &filter_binds,
+    );
+    let rows = rows_query
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)
@@ -2126,5 +2228,54 @@ mod tests {
             )
         );
         assert_eq!(EXACT_COUNT_LIMIT, 50_000);
+    }
+
+    #[test]
+    fn import_error_filters_parse_aliases_and_empty_values() {
+        let params = parse_import_error_params(
+            "filename_pattern=foo|bar&filename_prefix_pattern=~&filename=&bundle_name=ui_parity&other=x",
+        )
+        .expect("ok");
+        assert_eq!(params.filename_pattern.as_deref(), Some("foo|bar"));
+        assert_eq!(params.filename_prefix_pattern.as_deref(), Some(""));
+        assert_eq!(params.filename, None);
+        assert_eq!(params.bundle_name.as_deref(), Some("ui_parity"));
+
+        let params = parse_import_error_params("filename_pattern=~").expect("ok");
+        assert_eq!(params.filename_pattern.as_deref(), Some("%"));
+    }
+
+    #[test]
+    fn import_error_filters_build_scoped_parameterized_where_clauses() {
+        let params = parse_import_error_params(
+            "filename_pattern=foo|bar&filename=a.py&bundle_name=ui_parity",
+        )
+        .expect("ok");
+        let (sql, binds) = import_error_filters(&params);
+        assert_eq!(
+            sql,
+            " and (e.filename ilike $3 or e.filename ilike $4) and e.filename = $5 and e.bundle_name = $6"
+        );
+        assert_eq!(
+            binds,
+            vec![
+                Bind::Text("%foo%".into()),
+                Bind::Text("%bar%".into()),
+                Bind::Text("a.py".into()),
+                Bind::Text("ui_parity".into()),
+            ]
+        );
+
+        let params = parse_import_error_params("filename_prefix_pattern=dir/|other").expect("ok");
+        let (sql, binds) = import_error_filters(&params);
+        assert!(
+            sql.starts_with(
+                " and (e.filename >= $3 and e.filename < $4 and left(e.filename, 3) = $5 or "
+            ),
+            "{sql}"
+        );
+        assert_eq!(binds[0], Bind::Text("dir".into()));
+        assert_eq!(binds[1], Bind::Text("dis".into()));
+        assert!(import_error_where().starts_with("where (exists "));
     }
 }

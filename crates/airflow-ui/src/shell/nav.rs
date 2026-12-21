@@ -134,7 +134,7 @@ pub fn Nav(current_path: String) -> Element {
                     NavButton {
                         test_id: "nav-dags-link",
                         label: shell.t("common", "nav.dags"),
-                        href: Some("/dags".to_string()),
+                        href: Some(crate::shell::dags_search::remembered_dags_href()),
                         active: is_active("/dags", &current_path),
                         icon: dag_icon(20),
                     }

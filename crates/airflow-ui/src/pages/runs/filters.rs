@@ -106,12 +106,35 @@ pub(crate) fn dag_run_configs(shell: &ShellContext) -> Vec<FilterConfig> {
     configs
 }
 
+/// The task-instance filter configs for a route scope: a run route owns its run id, so the
+/// carried `run_id_pattern` is neither shown nor sent; a Dag route owns its Dag id likewise.
+pub(crate) fn task_instance_configs_for_scope(
+    shell: &ShellContext,
+    dag_id: Option<&str>,
+    run_id: Option<&str>,
+) -> Vec<FilterConfig> {
+    let mut configs = task_instance_configs(shell);
+    if dag_id.is_some() {
+        configs.retain(|config| config.key != QueryKey::DagIdPattern);
+    }
+    if run_id.is_some() {
+        configs.retain(|config| config.key != QueryKey::RunIdPattern);
+    }
+    configs
+}
+
 /// `TaskInstancesFilter`'s configs for the global page (`runId` and `dagId` absent).
 pub(crate) fn task_instance_configs(shell: &ShellContext) -> Vec<FilterConfig> {
     vec![
         FilterConfig::advanced_text(QueryKey::DagIdPattern, shell.t("common", "dagId")),
         FilterConfig::advanced_text(QueryKey::RunIdPattern, shell.t("common", "runId")),
         FilterConfig::advanced_text(QueryKey::NamePattern, shell.t("common", "taskId")),
+        FilterConfig::date_range(
+            QueryKey::RunAfterRange,
+            shell.t("common", "dagRun.runAfter"),
+            QueryKey::RunAfterGte,
+            QueryKey::RunAfterLte,
+        ),
         FilterConfig::date_range(
             QueryKey::LogicalDateRange,
             shell.t("common", "logicalDate"),
@@ -512,6 +535,7 @@ fn task_instance_pairs(state: &RunsUrlState, pairs: &mut Vec<(String, String)>) 
 
     for (range_key, base) in [
         (QueryKey::LogicalDateRange, "logical_date"),
+        (QueryKey::RunAfterRange, "run_after"),
         (QueryKey::AssetEventDateRange, "start_date"),
     ] {
         let (start, end) = range(state, range_key);
@@ -819,4 +843,72 @@ mod tests {
         assert!(!reread.advanced_enabled(QueryKey::RunIdPattern));
         assert_eq!(reread.advanced, ["-run_id_pattern"]);
     }
+
+    #[component]
+    fn TaskScopeProbe(dag_id: Option<String>, run_id: Option<String>) -> Element {
+        let shell = crate::shell::use_shell();
+        let keys = task_instance_configs_for_scope(&shell, dag_id.as_deref(), run_id.as_deref())
+            .iter()
+            .map(|config| config.key.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        rsx! { "{keys}" }
+    }
+
+    #[test]
+    fn task_instance_scopes_omit_the_route_owned_patterns() {
+        let global = crate::pages::runs::test_support::render_with_shell(rsx! {
+            TaskScopeProbe { dag_id: None, run_id: None }
+        });
+        assert!(global.starts_with("dag_id_pattern,run_id_pattern,name_pattern,run_after_range,"), "{global}");
+
+        let run = crate::pages::runs::test_support::render_with_shell(rsx! {
+            TaskScopeProbe { dag_id: Some("d".into()), run_id: Some("r".into()) }
+        });
+        assert!(!run.contains("dag_id_pattern"), "{run}");
+        assert!(!run.contains("run_id_pattern"), "{run}");
+        assert!(run.contains("name_pattern,run_after_range,"), "{run}");
+
+        let dag = crate::pages::runs::test_support::render_with_shell(rsx! {
+            TaskScopeProbe { dag_id: Some("d".into()), run_id: None }
+        });
+        assert!(!dag.contains("dag_id_pattern"), "{dag}");
+        assert!(dag.contains("run_id_pattern"), "{dag}");
+    }
+
+    #[test]
+    fn task_instance_query_forwards_run_after_and_never_a_scoped_run_id() {
+        let configs = vec![
+            FilterConfig::date_range(
+                QueryKey::RunAfterRange,
+                "Run After",
+                QueryKey::RunAfterGte,
+                QueryKey::RunAfterLte,
+            ),
+            FilterConfig::advanced_text(QueryKey::RunIdPattern, "Run ID"),
+        ];
+        let mut state = RunsUrlState::read(
+            &QueryParams::parse(
+                "run_after_gte=2026-01-01T00%3A00%3A00Z&run_after_lte=2026-01-02T00%3A00%3A00Z&run_id_pattern=carried",
+            ),
+            &configs,
+            TASK_INSTANCES_PATH,
+            50,
+        );
+        let (_, query) = api_query(&state, ListKind::TaskInstances);
+        assert!(query.contains("run_after_gte=2026-01-01T00%3A00%3A00Z"), "{query}");
+        assert!(query.contains("run_after_lte=2026-01-02T00%3A00%3A00Z"), "{query}");
+        assert!(query.contains("run_id_prefix_pattern=carried"), "{query}");
+
+        // A run-scoped page builds configs without RunIdPattern, so a carried URL param is not sent.
+        state = RunsUrlState::read(
+            &QueryParams::parse("run_id_pattern=carried"),
+            &[FilterConfig::advanced_text(QueryKey::DagIdPattern, "Dag ID")],
+            TASK_INSTANCES_PATH,
+            50,
+        );
+        let (_, query) = api_query(&state, ListKind::TaskInstances);
+        assert!(!query.contains("run_id"), "{query}");
+    }
+
 }

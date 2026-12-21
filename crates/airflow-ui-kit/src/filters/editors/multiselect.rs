@@ -12,6 +12,7 @@
 
 use dioxus::prelude::*;
 
+use crate::filters::advanced::{AdvancedSearchToggle, AdvancedSearchVariant};
 use crate::filters::icons;
 use crate::filters::pill::FilterPill;
 use crate::filters::types::{FilterConfig, FilterOption, FilterValue};
@@ -27,6 +28,11 @@ pub fn MultiSelectEditor(
     #[props(default)] on_match_mode_change: Option<
         EventHandler<(airflow_ui_api::QueryKey, MatchMode)>,
     >,
+    #[props(default)] advanced_search: bool,
+    #[props(default)] on_toggle_advanced: Option<EventHandler<(airflow_ui_api::QueryKey, bool)>>,
+    /// Called when the editor opens or its filter text changes, for async tag options.
+    #[props(default)]
+    on_option_search: Option<EventHandler<(airflow_ui_api::QueryKey, String)>>,
     #[props(default)] labels: crate::filters::labels::FilterBarLabels,
     #[props(default = "Remove Filter".to_string())] remove_label: String,
 ) -> Element {
@@ -35,7 +41,15 @@ pub fn MultiSelectEditor(
     let mut editing = use_signal(|| !has_value);
     let mut query = use_signal(String::new);
     let label = config.label.clone();
+    let config_key = config.key;
     let key = config.key.as_str().to_string();
+    let supports_advanced = config.supports_advanced_search;
+    // The reference TagsFilter queries `/dagTags` when its editor mounts, even collapsed.
+    use_effect(use_reactive((&config_key,), move |(config_key,)| {
+        if let Some(handler) = on_option_search {
+            handler.call((config_key, String::new()));
+        }
+    }));
     let creatable = config.is_creatable;
     let match_mode_key = config.match_mode_key;
     let labels_for_pill = labels.clone();
@@ -52,6 +66,7 @@ pub fn MultiSelectEditor(
                 config,
                 display_value: display,
                 has_value,
+                advanced: supports_advanced && advanced_search,
                 on_activate: move |_| editing.set(true),
                 on_remove: move |_| on_remove.call(()),
                 remove_label,
@@ -79,16 +94,22 @@ pub fn MultiSelectEditor(
         }
     };
     let trimmed_query = query().trim().to_lowercase();
-    let visible_options: Vec<FilterOption> = config
-        .options
-        .iter()
-        .filter(|option| {
-            trimmed_query.is_empty()
-                || option.label.to_lowercase().contains(&trimmed_query)
-                || option.value.to_lowercase().contains(&trimmed_query)
-        })
-        .cloned()
-        .collect();
+    // The tags editor receives server-filtered options (prefix or substring match);
+    // static multiselects filter their option list locally.
+    let visible_options: Vec<FilterOption> = if config.key == airflow_ui_api::QueryKey::Tags {
+        config.options.clone()
+    } else {
+        config
+            .options
+            .iter()
+            .filter(|option| {
+                trimmed_query.is_empty()
+                    || option.label.to_lowercase().contains(&trimmed_query)
+                    || option.value.to_lowercase().contains(&trimmed_query)
+            })
+            .cloned()
+            .collect()
+    };
     let show_match_mode = config.match_mode_key.is_some() && values.len() >= 2;
     let no_options_label = if config.key == airflow_ui_api::QueryKey::Tags {
         labels.no_tags.clone()
@@ -154,7 +175,13 @@ pub fn MultiSelectEditor(
                     placeholder: config.placeholder.clone().unwrap_or_else(|| label.clone()),
                     value: query(),
                     autofocus: true,
-                    oninput: move |event| query.set(event.value()),
+                    oninput: move |event| {
+                        let value = event.value();
+                        query.set(value.clone());
+                        if let Some(handler) = on_option_search {
+                            handler.call((config_key, value));
+                        }
+                    },
                     onkeydown: move |event| {
                         if event.key() == Key::Enter && can_create {
                             let mut next = values_for_input.clone();
@@ -208,6 +235,17 @@ pub fn MultiSelectEditor(
                             }
                         }
                     }
+                }
+            }
+            if supports_advanced {
+                AdvancedSearchToggle {
+                    enabled: advanced_search,
+                    on_toggle: move |next| {
+                        if let Some(handler) = on_toggle_advanced {
+                            handler.call((config_key, next));
+                        }
+                    },
+                    variant: AdvancedSearchVariant::Addon,
                 }
             }
             if show_match_mode {

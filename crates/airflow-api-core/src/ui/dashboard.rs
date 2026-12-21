@@ -241,8 +241,7 @@ pub async fn import_errors(
     query: &str,
     scope: airflow_ops::ReadScope<'_>,
 ) -> Result<ImportErrorCollection, ApiError> {
-    let params = airflow_ops::parse_import_error_params(query)
-        .map_err(|error| ApiError::BadRequest(error.body()))?;
+    let params = airflow_ops::parse_import_error_params(query).map_err(import_error_query_error)?;
     let collection = airflow_ops::import_errors(&params, scope)
         .await
         .map_err(ApiError::Internal)?;
@@ -250,6 +249,42 @@ pub async fn import_errors(
         serde_json::to_value(collection).map_err(|err| ApiError::Internal(err.to_string()))?,
     )
     .map_err(|err| ApiError::Internal(err.to_string()))
+}
+
+/// Maps the shared query parser error to the FastAPI status and body the REST route answers.
+fn import_error_query_error(error: airflow_ops::QueryError) -> ApiError {
+    match error {
+        airflow_ops::QueryError::Disallowed(name) => ApiError::BadRequest(format!(
+            "Ordering with '{name}' is disallowed or the attribute does not exist on the model"
+        )),
+        airflow_ops::QueryError::TooMany(values) => {
+            let provided = values
+                .iter()
+                .map(|value| format!("'{value}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            ApiError::BadRequest(format!(
+                "Ordering with more than 10 parameters is not allowed. Provided: [{provided}]"
+            ))
+        }
+        airflow_ops::QueryError::BadRequest(message) => ApiError::BadRequest(message),
+        airflow_ops::QueryError::Missing(field) => ApiError::Response {
+            status: 422,
+            message: format!("Field required: {field}"),
+        },
+        airflow_ops::QueryError::Invalid {
+            field,
+            input,
+            message,
+            kind,
+            ..
+        } => ApiError::Invalid {
+            field: field.to_string(),
+            input,
+            message,
+            kind,
+        },
+    }
 }
 
 /// `GET /api/v2/plugins/importErrors` through the metadata child.
@@ -534,6 +569,19 @@ pub async fn pending_hitl_count(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn import_error_filters_preserve_the_pydantic_422() {
+        let error = import_error_query_error(
+            airflow_ops::parse_import_error_params("limit=-1").expect_err("invalid"),
+        );
+        assert_eq!(error.status(), 422);
+        assert!(
+            error.body().contains(r#""loc":["query","limit"]"#),
+            "{}",
+            error.body()
+        );
+    }
+
     use super::*;
 
     #[test]

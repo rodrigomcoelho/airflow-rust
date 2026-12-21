@@ -4,19 +4,15 @@
 //! 3.4.0: the header card (status, version, last refreshed, Dag count, import errors), the parsed
 //! file table with its note, and the import-error dialog behind a file's count.
 //!
-//! Named stand-ins:
-//! - The import-error dialog's reparse action belongs to the Dag actions family; the dialog shows
-//!   the file, timestamp and stack trace without a mutation.
-//!
 //! Data comes from the native `/ui/api/dag_bundles*` server functions; the dialog reuses
 //! `/ui/api/dashboard/import_errors` (the same `GET /importErrors` read the dashboard uses).
 
-use airflow_ui_api::dto::bundles::{DagBundleDetail, DagBundleFileCollection};
+use airflow_ui_api::dto::bundles::{DagBundleCollection, DagBundleDetail, DagBundleFileCollection};
 use airflow_ui_api::dto::dashboard::ImportError;
 use airflow_ui_api::TableState;
 use airflow_ui_kit::{
     ApiError, Button, ButtonSize, ButtonVariant, Dialog, DialogSize, DurationCell, DataTable,
-    DataTableColumn, DataTableRow, Palette, Time, format_number,
+    DataTableColumn, DataTableRow, Palette, Time, ToastKind, format_number,
 };
 use dioxus::document::Title;
 use dioxus::prelude::*;
@@ -26,12 +22,12 @@ use super::BUNDLES_CSS;
 use crate::data::QueryKey as CacheKey;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
-use crate::data::hooks::{QueryOptions, use_query, use_query_client};
-use crate::data::operations::{BUNDLE_DETAIL, BUNDLE_FILES};
+use crate::data::hooks::{MutationOptions, QueryOptions, use_mutation, use_query, use_query_client};
+use crate::data::operations::{BUNDLE_DETAIL, BUNDLE_FILES, BUNDLE_LIST};
 use crate::data::refresh::RefetchInterval;
 use crate::pages::browse::{api_query, current_query, list_url_state, replace_url, write_table};
 use crate::shell::icons::fi_clipboard;
-use crate::shell::{table_labels, use_shell};
+use crate::shell::{table_labels, use_shell, use_toaster};
 
 const IMPORT_ERRORS: &str = "ImportErrorServiceGetImportErrors";
 
@@ -450,6 +446,24 @@ fn FileImportErrorDialog(
         },
     )?;
     let data_loaded = errors.data.is_some();
+    let bundles = use_query(
+        CacheKey::new(BUNDLE_LIST)
+            .param("limit", "1")
+            .param("offset", "0"),
+        || async {
+            crate::data::server_fns::dag_bundles(Some("limit=1&offset=0".to_string()))
+                .await
+                .map_err(QueryError::from_server_fn)
+        },
+        QueryOptions::<DagBundleCollection> {
+            enabled,
+            ..QueryOptions::default()
+        },
+    )?;
+    let has_multiple_bundles = bundles
+        .data
+        .as_ref()
+        .is_some_and(|bundles| bundles.total_entries > 1);
     let import_error = errors
         .data
         .as_ref()
@@ -528,7 +542,11 @@ fn FileImportErrorDialog(
                 }
             },
             if let Some(import_error) = import_error {
-                DagImportErrorDetails { import_error, timezone: timezone.clone() }
+                DagImportErrorDetails {
+                    import_error,
+                    timezone: timezone.clone(),
+                    show_bundle: has_multiple_bundles,
+                }
             } else if let Some(error) = error {
                 airflow_ui_kit::ErrorAlert { error: Some(error) }
             } else {
@@ -539,13 +557,58 @@ fn FileImportErrorDialog(
 }
 
 /// `components/DagImportErrorDetails.tsx`: the parse failure itself — file, copy, timestamp,
-/// traceback — shared by the dashboard modal and the bundle file dialog.
+/// traceback and reparse — shared by the dashboard modal and the bundle file dialog.
 #[component]
-fn DagImportErrorDetails(import_error: ImportError, timezone: String) -> Element {
+pub(crate) fn DagImportErrorDetails(
+    import_error: ImportError,
+    timezone: String,
+    #[props(default)] show_bundle: bool,
+    #[props(default)] on_reparsed: Option<EventHandler<()>>,
+) -> Element {
     let shell = use_shell();
+    let toaster = use_toaster();
     let copy_label = shell.t("dashboard", "importErrors.copyStackTrace");
     let timestamp_label = shell.t("dashboard", "importErrors.timestamp");
+    let reparse_label = shell.t("components", "reparseDag");
     let stacktrace = import_error.stacktrace.clone();
+    let file_token = import_error.file_token.clone();
+    let parse = use_mutation(
+        move |file_token: String| async move {
+            crate::pages::dags::fns::parse_dag(file_token)
+                .await
+                .map_err(QueryError::from_server_fn)
+        },
+        MutationOptions {
+            invalidate: vec![
+                IMPORT_ERRORS,
+                crate::data::operations::BUNDLE_FILES,
+                crate::data::operations::DAG_LIST,
+            ],
+            on_success: Some(EventHandler::new(move |_| {
+                toaster.push(
+                    ToastKind::Success,
+                    shell.t("dag", "parse.toaster.success.title"),
+                    shell.t("dag", "parse.toaster.success.description"),
+                );
+                if let Some(handler) = on_reparsed {
+                    handler.call(());
+                }
+            })),
+            on_error: Some(EventHandler::new(move |error: QueryError| {
+                if error.status != Some(403) {
+                    toaster.push(
+                        ToastKind::Error,
+                        shell.t("dag", "parse.toaster.error.title"),
+                        error.message,
+                    );
+                }
+            })),
+        },
+    );
+    let bundle_text = show_bundle
+        .then_some(import_error.bundle_name.as_ref())
+        .flatten()
+        .map(|bundle| format!("{}: {bundle}", shell.t("dashboard", "importErrors.bundle")));
     rsx! {
         div { class: "dag-bundle-import-error__file",
             {file_warning_icon()}
@@ -558,6 +621,19 @@ fn DagImportErrorDetails(import_error: ImportError, timezone: String) -> Element
                 onclick: move |_| copy_to_clipboard(&stacktrace),
                 {fi_clipboard(16)}
             }
+            Button {
+                size: ButtonSize::Xs,
+                variant: ButtonVariant::Outline,
+                "aria-label": reparse_label.clone(),
+                title: reparse_label,
+                disabled: parse.is_pending(),
+                "data-testid": "reparse-import-error",
+                onclick: move |_| parse.mutate().call(file_token.clone()),
+                {file_sync_icon(16)}
+            }
+            if let Some(bundle_text) = bundle_text {
+                span { class: "dag-bundle-import-error__bundle", "{bundle_text}" }
+            }
         }
         div { class: "dag-bundle-import-error__timestamp",
             "{timestamp_label}: "
@@ -565,6 +641,23 @@ fn DagImportErrorDetails(import_error: ImportError, timezone: String) -> Element
         }
         pre { class: "dag-bundle-import-error__stacktrace",
             code { "{import_error.stacktrace}" }
+        }
+    }
+}
+
+fn file_sync_icon(size: u32) -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 1024 1024",
+            fill: "currentColor",
+            path {
+                d: "M296 256c-4.4 0-8 3.6-8 8v48c0 4.4 3.6 8 8 8h384c4.4 0 8-3.6 8-8v-48c0-4.4-3.6-8-8-8H296zm192 200v-48c0-4.4-3.6-8-8-8H296c-4.4 0-8 3.6-8 8v48c0 4.4 3.6 8 8 8h184c4.4 0 8-3.6 8-8zm-48 396H208V148h560v344c0 4.4 3.6 8 8 8h56c4.4 0 8-3.6 8-8V108c0-17.7-14.3-32-32-32H168c-17.7 0-32 14.3-32 32v784c0 17.7 14.3 32 32 32h272c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zm104.1-115.6c1.8-34.5 16.2-66.8 40.8-91.4 26.2-26.2 62-41 99.1-41 37.4 0 72.6 14.6 99.1 41 3.2 3.2 6.3 6.6 9.2 10.1L769.2 673a8 8 0 003 14.1l93.3 22.5c5 1.2 9.8-2.6 9.9-7.7l.6-95.4a8 8 0 00-12.9-6.4l-20.3 15.8C805.4 569.6 748.1 540 684 540c-109.9 0-199.6 86.9-204 195.7-.2 4.5 3.5 8.3 8 8.3h48.1c4.3 0 7.8-3.3 8-7.6zM880 744h-48.1c-4.3 0-7.8 3.3-8 7.6-1.8 34.5-16.2 66.8-40.8 91.4-26.2 26.2-62 41-99.1 41-37.4 0-72.6-14.6-99.1-41-3.2-3.2-6.3-6.6-9.2-10.1l23.1-17.9a8 8 0 00-3-14.1l-93.3-22.5c-5-1.2-9.8 2.6-9.9 7.7l-.6 95.4a8 8 0 0012.9 6.4l20.3-15.8C562.6 918.4 619.9 948 684 948c109.9 0 199.6-86.9 204-195.7.2-4.5-3.5-8.3-8-8.3z"
+            }
         }
     }
 }
@@ -693,8 +786,29 @@ mod tests {
         });
         assert!(html.contains(r#"aria-label="Copy stack trace""#), "{html}");
         assert!(html.contains(r#"title="Copy stack trace""#), "{html}");
+        assert!(html.contains(r#"data-testid="reparse-import-error""#), "{html}");
         assert!(html.contains("dags/broken_dag.py"), "{html}");
         assert!(html.contains("Traceback (most recent call last):"), "{html}");
+        assert!(!html.contains("ui_parity"), "{html}");
+
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture {
+                DagImportErrorDetails {
+                    import_error: ImportError {
+                        id: 1,
+                        timestamp: "2026-01-15T11:59:00Z".into(),
+                        filename: "dags/broken_dag.py".into(),
+                        source_reference: None,
+                        bundle_name: Some("ui_parity".into()),
+                        stacktrace: "Traceback (most recent call last):".into(),
+                        file_token: "token".into(),
+                    },
+                    timezone: "UTC".to_string(),
+                    show_bundle: true,
+                }
+            }
+        });
+        assert!(html.contains(": ui_parity"), "{html}");
     }
 
     #[test]

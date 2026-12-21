@@ -257,6 +257,7 @@ pub fn LogSearchInput(
     current_match: usize,
     total_matches: usize,
     on_change: EventHandler<String>,
+    #[props(default)] on_blur: Option<EventHandler<String>>,
     on_next: EventHandler<()>,
     on_previous: EventHandler<()>,
 ) -> Element {
@@ -285,8 +286,13 @@ pub fn LogSearchInput(
                 class: "airflow-logs__search-input",
                 "data-testid": "log-search-input",
                 placeholder: labels.search_placeholder,
-                value: query,
+                value: query.clone(),
                 oninput: move |event| on_change.call(event.value()),
+                onblur: move |_| {
+                    if let Some(handler) = on_blur {
+                        handler.call(query.clone());
+                    }
+                },
                 onkeydown: handle_key,
             }
             if has_query {

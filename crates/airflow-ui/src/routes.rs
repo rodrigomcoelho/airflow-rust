@@ -11,7 +11,7 @@
 //! to this router or to the React SPA. It starts empty, so the catch-all below does not make a
 //! URL "ported": ownership is explicit, never derived from [`Route`].
 //!
-//! Query strings are not part of the route enum. Upstream keeps 131 filter keys there, and
+//! Query strings are not part of the route enum. Upstream keeps 136 filter keys there, and
 //! Dioxus parses (and drops) them when the variant has no query segment; the URL contract is
 //! owned by the url-contract foundation unit, which will read the raw query before this router
 //! consumes it. Path parameters that upstream reads from the path are all modelled.

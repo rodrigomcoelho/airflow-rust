@@ -52,6 +52,7 @@ pub(crate) fn TaskInstanceLogsTab(
     let region = super::instance_region(&task_instance);
     let default_try = u32::try_from(task_instance.try_number).unwrap_or(0);
     let params = current_query();
+    let initial_search = params.get(QueryKey::LogSearch).unwrap_or_default().to_string();
     let requested_try = params
         .get(QueryKey::TryNumber)
         .and_then(|value| u32::from_str(value).ok());
@@ -205,6 +206,42 @@ pub(crate) fn TaskInstanceLogsTab(
             replace_url(&path, &params);
         }
     });
+    let mut pending_search = use_signal(|| initial_search.clone());
+    let mut search_generation = use_signal(|| 0u64);
+    let write_search = use_callback({
+        let path = path.clone();
+        move |query: String| {
+            let mut params = current_query();
+            if query.is_empty() {
+                params.remove(QueryKey::LogSearch);
+            } else {
+                params.set(QueryKey::LogSearch, query);
+            }
+            replace_url(&path, &params);
+        }
+    });
+    let on_search_change = EventHandler::new({
+        move |query: String| {
+            pending_search.set(query.clone());
+            let next_generation = *search_generation.peek() + 1;
+            search_generation.set(next_generation);
+            spawn(async move {
+                search_debounce().await;
+                if *search_generation.peek() != next_generation {
+                    return;
+                }
+                write_search.call(pending_search.peek().clone());
+            });
+        }
+    });
+    let on_search_blur = EventHandler::new({
+        move |_query: String| {
+            let next_generation = *search_generation.peek() + 1;
+            search_generation.set(next_generation);
+            let latest = pending_search.peek().clone();
+            write_search.call(latest);
+        }
+    });
     let on_filters_change = EventHandler::new({
         let path = path.clone();
         move |next: LogFilters| {
@@ -240,11 +277,22 @@ pub(crate) fn TaskInstanceLogsTab(
             loading: logs_query.is_loading(),
             log_error: error,
             incomplete: !historical && pending_state && !pending_try,
+            search_query: initial_search,
             on_select_try,
             on_filters_change,
+            on_search_change: Some(on_search_change),
+            on_search_blur: Some(on_search_blur),
         }
     }
 }
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+async fn search_debounce() {
+    gloo_timers::future::TimeoutFuture::new(200).await;
+}
+
+#[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+async fn search_debounce() {}
 
 fn log_error(error: &QueryError) -> ApiError {
     ApiError {

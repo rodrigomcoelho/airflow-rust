@@ -9,6 +9,7 @@
 //! `pages/Error.tsx` (Apache Airflow 3.4.0).
 
 pub mod context;
+pub mod dags_search;
 pub mod error_page;
 pub mod icons;
 pub mod labels;
@@ -20,6 +21,10 @@ pub mod preferences;
 mod toaster;
 
 pub use context::{ShellContext, provide_shell, provide_shell_with, use_shell};
+pub use dags_search::{
+    DagsListSearch, dags_href, dags_list_search_from_query, is_dags_list_path, persist_dags_search,
+    provide_dags_list_search, remembered_dags_href, stored_dags_search, try_dags_list_search,
+};
 pub use error_page::{ErrorPage, RouteError};
 pub use labels::{filter_bar_labels, table_labels};
 pub use layout::{BaseLayout, BasePluginSlot, DagsLayout, DagsLayoutView, DagsNav};

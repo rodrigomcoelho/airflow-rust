@@ -28,6 +28,9 @@ use dioxus::prelude::*;
 
 use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, use_mutation};
+use crate::data::operations::{
+    DAG_LIST, DAG_RECENT_TASK_STATE_COUNTS, DAG_RUN_STATE_COUNTS,
+};
 use crate::data::runs_server as server;
 use crate::shell::{ShellContext, ShellToaster, use_shell, use_toaster};
 
@@ -236,7 +239,13 @@ pub(crate) fn DagRunNoteButton(run: DagRunResponse) -> Element {
             }
         },
         MutationOptions {
-            invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST],
+            invalidate: vec![
+                DAG_RUN_LIST,
+                TASK_INSTANCE_LIST,
+                DAG_LIST,
+                DAG_RUN_STATE_COUNTS,
+                DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             on_success: Some(EventHandler::new(move |_| {
                 open_for_success.set(false);
             })),
@@ -456,7 +465,13 @@ pub(crate) fn DeleteDagRunButton(run: DagRunResponse) -> Element {
             }
         },
         MutationOptions {
-            invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST],
+            invalidate: vec![
+                DAG_RUN_LIST,
+                TASK_INSTANCE_LIST,
+                DAG_LIST,
+                DAG_RUN_STATE_COUNTS,
+                DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             on_success: Some(EventHandler::new(move |response: BulkResponse| {
                 let failed = response
                     .delete
@@ -769,7 +784,13 @@ pub(crate) fn MarkDagRunButton(run: DagRunResponse) -> Element {
             }
         },
         MutationOptions {
-            invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST],
+            invalidate: vec![
+                DAG_RUN_LIST,
+                TASK_INSTANCE_LIST,
+                DAG_LIST,
+                DAG_RUN_STATE_COUNTS,
+                DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             on_success: Some(EventHandler::new(move |_| {
                 open_for_success.set(false);
             })),
@@ -1026,7 +1047,13 @@ pub(crate) fn ClearDagRunButton(run: DagRunResponse) -> Element {
             }
         },
         MutationOptions {
-            invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST],
+            invalidate: vec![
+                DAG_RUN_LIST,
+                TASK_INSTANCE_LIST,
+                DAG_LIST,
+                DAG_RUN_STATE_COUNTS,
+                DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             on_success: Some(EventHandler::new(move |_| {
                 open_for_success.set(false);
             })),
@@ -1101,7 +1128,13 @@ pub(crate) fn ClearTaskInstanceButton(ti: TaskInstanceResponse) -> Element {
             }
         },
         MutationOptions {
-            invalidate: vec![TASK_INSTANCE_LIST, DAG_RUN_LIST],
+            invalidate: vec![
+                TASK_INSTANCE_LIST,
+                DAG_RUN_LIST,
+                DAG_LIST,
+                DAG_RUN_STATE_COUNTS,
+                DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             on_success: Some(EventHandler::new(move |_| {
                 open_for_success.set(false);
             })),
@@ -1299,7 +1332,13 @@ pub(crate) fn BulkClearDagRunsButton(
             }
         },
         MutationOptions {
-            invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST],
+            invalidate: vec![
+                DAG_RUN_LIST,
+                TASK_INSTANCE_LIST,
+                DAG_LIST,
+                DAG_RUN_STATE_COUNTS,
+                DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             on_success: Some(EventHandler::new({
                 let success_title = success_title.clone();
                 let success_description = success_description.clone();
@@ -1497,7 +1536,13 @@ pub(crate) fn BulkMarkDagRunsButton(
             }
         },
         MutationOptions {
-            invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST],
+            invalidate: vec![
+                DAG_RUN_LIST,
+                TASK_INSTANCE_LIST,
+                DAG_LIST,
+                DAG_RUN_STATE_COUNTS,
+                DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             on_success: Some(EventHandler::new(move |response: BulkResponse| {
                 let action = response.update.unwrap_or(BulkActionResponse {
                     success: Vec::new(),
@@ -1612,7 +1657,13 @@ pub(crate) fn BulkDeleteDagRunsButton(
             }
         },
         MutationOptions {
-            invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST],
+            invalidate: vec![
+                DAG_RUN_LIST,
+                TASK_INSTANCE_LIST,
+                DAG_LIST,
+                DAG_RUN_STATE_COUNTS,
+                DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             on_success: Some(EventHandler::new(move |response: BulkResponse| {
                 let action = response.delete.unwrap_or(BulkActionResponse {
                     success: Vec::new(),
@@ -1778,7 +1829,13 @@ pub(crate) fn BulkClearTaskInstancesButton(
             }
         },
         MutationOptions {
-            invalidate: vec![TASK_INSTANCE_LIST, DAG_RUN_LIST],
+            invalidate: vec![
+                TASK_INSTANCE_LIST,
+                DAG_RUN_LIST,
+                DAG_LIST,
+                DAG_RUN_STATE_COUNTS,
+                DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             on_success: Some(EventHandler::new({
                 let keys = keys.clone();
                 move |_| {

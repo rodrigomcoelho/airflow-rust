@@ -94,7 +94,12 @@ pub(crate) fn GroupActions(dag_id: String, run_id: String, group_id: String) -> 
             }
         },
         MutationOptions {
-            invalidate: vec![crate::data::server_fns::TASK_INSTANCES],
+            invalidate: vec![
+                crate::data::server_fns::TASK_INSTANCES,
+                crate::data::operations::DAG_LIST,
+                crate::data::operations::DAG_RUN_STATE_COUNTS,
+                crate::data::operations::DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             ..MutationOptions::default()
         },
     );

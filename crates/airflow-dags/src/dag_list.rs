@@ -355,7 +355,7 @@ pub fn parse_params_with(
 pub fn needs_reference(route: &str, query: &str) -> bool {
     let keys: &[&str] = match route {
         "GET /api/v2/dags" => &["limit", "offset", "order_by"],
-        "GET /api/v2/dagTags" => &[],
+        "GET /api/v2/dagTags" => crate::TAG_APPLIED_KEYS,
         "GET /api/v2/dagStats" => &["dag_ids"],
         "GET /api/v2/dagWarnings" => &["limit", "offset", "order_by", "dag_id", "warning_type"],
         "GET /api/v2/dags/{dag_id}/dagRuns" => crate::dag_runs::APPLIED_KEYS,
@@ -1070,6 +1070,11 @@ mod tests {
             "limit=1&order_by=dag_id"
         ));
         assert!(needs_reference("GET /api/v2/dags", "tags=canary"));
+        assert!(!needs_reference(
+            "GET /api/v2/dagTags",
+            "limit=10&offset=0&order_by=name&tag_name_pattern=alp&tag_name_prefix_pattern=alp"
+        ));
+        assert!(needs_reference("GET /api/v2/dagTags", "bundle_name=x"));
         assert!(needs_reference("GET /api/v2/dagStats", "limit=1"));
         assert!(!needs_reference(
             "GET /api/v2/dagStats",

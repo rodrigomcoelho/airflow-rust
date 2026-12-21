@@ -21,7 +21,7 @@ pub use jobs::{
     Job, JobCollection, JobFilter, JobParams, alive_job_count, job_list, parse_job_params,
 };
 pub use port::{
-    EventLog, EventLogCollection, EventLogParams, ImportError, ImportErrorCollection, ListParams,
-    QueryError, ReadScope, event_log, event_logs, import_error, import_error_dag_ids,
-    import_errors, parse_event_log_params, parse_import_error_params,
+    EventLog, EventLogCollection, EventLogParams, ImportError, ImportErrorCollection,
+    ImportErrorParams, ListParams, QueryError, ReadScope, event_log, event_logs, import_error,
+    import_error_dag_ids, import_errors, parse_event_log_params, parse_import_error_params,
 };
