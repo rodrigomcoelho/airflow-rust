@@ -18,9 +18,16 @@ JSON
 cat > "$WORK/manifest-b.json" <<'JSON'
 [{"file": "/probe/pool_side_effect_b.py", "bundle_path": "/probe", "bundle_name": "dags-folder"}]
 JSON
+cat > "$WORK/timeout-manifest.json" <<'JSON'
+[
+  {"file": "/probe/hanging_import.py", "bundle_path": "/probe", "bundle_name": "dags-folder"},
+  {"file": "/probe/pool_side_effect_a.py", "bundle_path": "/probe", "bundle_name": "dags-folder"}
+]
+JSON
 cat > "$WORK/requests.jsonl" <<'JSON'
 {"mode": "parse", "manifest": "/work/manifest-a.json", "out_dir": "/work/a", "timeout": 50}
 {"mode": "parse", "manifest": "/work/manifest-b.json", "out_dir": "/work/b", "timeout": 50}
+{"mode": "parse", "manifest": "/work/timeout-manifest.json", "out_dir": "/work/timeout", "timeout": 2, "guard": 30}
 {"mode": "shutdown"}
 JSON
 
@@ -38,7 +45,7 @@ import sys
 
 work = pathlib.Path(sys.argv[1])
 replies = [json.loads(line) for line in (work / "replies.jsonl").read_text().splitlines() if line.strip()]
-assert len(replies) == 2, replies
+assert len(replies) == 3, replies
 assert all(reply == {"ok": True, "failures": 0} for reply in replies), replies
 for name, dag_id in (("a", "pool_side_effect_a"), ("b", "pool_side_effect_b")):
     payload = json.loads((work / name / "0.json").read_text())
@@ -46,5 +53,14 @@ for name, dag_id in (("a", "pool_side_effect_a"), ("b", "pool_side_effect_b")):
     assert not payload.get("import_errors"), payload
     dags = [dag["dag_id"] for dag in payload["dags"]]
     assert dags == [dag_id], (name, dags)
-print("pool: 1 worker served 2 parses; module state isolated across parses")
+timed_out = json.loads((work / "timeout" / "0.json").read_text())
+assert not timed_out["dags"], timed_out
+assert list(timed_out["import_errors"]) == ["hanging_import.py"], timed_out
+error = timed_out["import_errors"]["hanging_import.py"]
+assert "AirflowTaskTimeout" in error and "DagBag import timeout" in error, error
+assert "after 2.0s" in error, error
+survivor = json.loads((work / "timeout" / "1.json").read_text())
+assert not survivor.get("error") and not survivor.get("import_errors"), survivor
+assert [dag["dag_id"] for dag in survivor["dags"]] == ["pool_side_effect_a"], survivor
+print("pool: 1 worker served 2 parses; module state isolated; timed-out file killed and batch continued")
 PY

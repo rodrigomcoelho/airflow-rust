@@ -54,14 +54,68 @@ def _child_lifeline(parent_pid: int) -> None:
         os._exit(1)
 
 
-def _wait_child(pid: int) -> int:
+def _wait_child(pid: int, timeout: float | None = None) -> tuple[int, bool]:
     global _active_pid
     _active_pid = pid
+    timed_out = False
     try:
-        _, status = os.waitpid(pid, 0)
+        if timeout is None or timeout <= 0:
+            _, status = os.waitpid(pid, 0)
+        else:
+            deadline = time.monotonic() + timeout
+            while True:
+                done, status = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    _, status = os.waitpid(pid, 0)
+                    timed_out = True
+                    break
+                time.sleep(min(0.01, remaining))
     finally:
         _active_pid = None
-    return status
+    return status, timed_out
+
+
+def _timeout_result(entry: dict, timeout: float) -> dict:
+    """Synthesize the DagBag import timeout payload for a child killed at the per-file timeout."""
+    file = entry.get("file", "")
+    bundle_path = entry.get("bundle_path", "")
+    bundle_name = entry.get("bundle_name", "")
+    try:
+        relative = str(Path(file).relative_to(bundle_path))
+    except ValueError:
+        relative = file
+    message = (
+        f"DagBag import timeout for {file!r} after {timeout}s.\n"
+        "Please take a look at these docs to improve your DAG import time:\n"
+        "* https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html#top-level-python-code\n"
+        "* https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html#reducing-dag-complexity"
+    )
+    try:
+        from airflow.sdk.exceptions import AirflowTaskTimeout
+
+        exc = AirflowTaskTimeout(message)
+        stacktrace = "Traceback (most recent call last):\n" + "".join(
+            traceback.format_exception_only(type(exc), exc)
+        )
+    except Exception:
+        stacktrace = f"airflow.sdk.exceptions.AirflowTaskTimeout: {message}\n"
+    return {
+        "fileloc": file,
+        "relative": relative,
+        "bundle_name": bundle_name,
+        "source_code": None,
+        "dags": [],
+        "import_errors": {relative: stacktrace},
+        "warnings": [],
+        "duration": timeout,
+    }
 
 
 def _terminate(signum: int, _frame: object) -> None:
@@ -218,7 +272,7 @@ def write_json(path: str, payload: dict) -> None:
         handle.write("\n")
 
 
-def fork_next_runs(manifest: str, out_dir: str) -> int:
+def fork_next_runs(manifest: str, out_dir: str, timeout: float | None = None) -> int:
     """One child per DAG document: deserialize the stored data and compute its next slot."""
     import airflow  # noqa: F401
     import airflow.dag_processing.bundles.local  # noqa: F401
@@ -240,11 +294,17 @@ def fork_next_runs(manifest: str, out_dir: str) -> int:
                 payload = {"dag_id": entry.get("dag_id"), "error": traceback.format_exc()}
             write_json(os.path.join(out_dir, f"{index}.json"), payload)
             os._exit(0)
-        _wait_child(pid)
+        status, timed_out = _wait_child(pid, timeout)
+        if timed_out:
+            payload = {"dag_id": entry.get("dag_id"), "error": f"timed out after {timeout}s"}
+            write_json(os.path.join(out_dir, f"{index}.json"), payload)
+            print(f"child {index} ({entry.get('dag_id')}) killed after {timeout}s", file=sys.stderr)
+        elif status != 0:
+            print(f"child {index} ({entry.get('dag_id')}) exited with {status}", file=sys.stderr)
     return 0
 
 
-def fork_batch(manifest: str, out_dir: str) -> int:
+def fork_batch(manifest: str, out_dir: str, timeout: float | None = None) -> int:
     """`parsing_processes` equivalent: one warmed interpreter, one `fork()` per file."""
     import airflow  # noqa: F401  (warm the imports the children inherit)
     import airflow.dag_processing.bundles.local  # noqa: F401
@@ -265,8 +325,13 @@ def fork_batch(manifest: str, out_dir: str) -> int:
                 payload = {"fileloc": entry.get("file"), "error": traceback.format_exc()}
             write_json(os.path.join(out_dir, f"{index}.json"), payload)
             os._exit(0)
-        status = _wait_child(pid)
-        if status != 0:
+        status, timed_out = _wait_child(pid, timeout)
+        if timed_out:
+            write_json(
+                os.path.join(out_dir, f"{index}.json"), _timeout_result(entry, float(timeout))
+            )
+            print(f"child {index} ({entry.get('file')}) killed after {timeout}s", file=sys.stderr)
+        elif status != 0:
             failures += 1
             print(f"child {index} ({entry.get('file')}) exited with {status}", file=sys.stderr)
     return failures
@@ -322,7 +387,7 @@ def fork_callbacks(manifest: str, out_dir: str) -> int:
     return 0
 
 
-def fork_callbacks_isolated(manifest: str, out_dir: str) -> int:
+def fork_callbacks_isolated(manifest: str, out_dir: str, timeout: float | None = None) -> int:
     """Pool-mode callbacks: one fork per file so user callback code stays isolated."""
     env = _callback_env()
     parent = os.getpid()
@@ -344,8 +409,12 @@ def fork_callbacks_isolated(manifest: str, out_dir: str) -> int:
                 except BaseException:
                     pass
             os._exit(0)
-        status = _wait_child(pid)
-        if status != 0:
+        status, timed_out = _wait_child(pid, timeout)
+        if timed_out:
+            payload = {"file": entry.get("file"), "error": f"timed out after {timeout}s"}
+            write_json(os.path.join(out_dir, f"{index}.json"), payload)
+            print(f"child {index} ({entry.get('file')}) killed after {timeout}s", file=sys.stderr)
+        elif status != 0:
             failures += 1
             print(f"child {index} ({entry.get('file')}) exited with {status}", file=sys.stderr)
     return failures
@@ -431,8 +500,10 @@ def run_pool() -> int:
                 shutdown = True
             else:
                 timeout = float(request.get("timeout") or 0.0)
-                if timeout > 0:
-                    signal.setitimer(signal.ITIMER_REAL, timeout + 1.0)
+                guard = float(request.get("guard") or timeout)
+                if guard > 0:
+                    signal.setitimer(signal.ITIMER_REAL, guard + 1.0)
+                file_timeout = timeout if timeout > 0 else None
                 if mode == "bundles":
                     response = {"ok": True, "result": _fork_result(bundles)}
                 elif mode == "discover":
@@ -443,17 +514,23 @@ def run_pool() -> int:
                 elif mode in ("parse", "priority"):
                     response = {
                         "ok": True,
-                        "failures": fork_batch(request["manifest"], request["out_dir"]),
+                        "failures": fork_batch(
+                            request["manifest"], request["out_dir"], file_timeout
+                        ),
                     }
                 elif mode == "next-runs":
                     response = {
                         "ok": True,
-                        "failures": fork_next_runs(request["manifest"], request["out_dir"]),
+                        "failures": fork_next_runs(
+                            request["manifest"], request["out_dir"], file_timeout
+                        ),
                     }
                 elif mode == "callbacks":
                     response = {
                         "ok": True,
-                        "failures": fork_callbacks_isolated(request["manifest"], request["out_dir"]),
+                        "failures": fork_callbacks_isolated(
+                            request["manifest"], request["out_dir"], file_timeout
+                        ),
                     }
                 else:
                     raise ValueError(f"unknown pool mode {mode!r}")

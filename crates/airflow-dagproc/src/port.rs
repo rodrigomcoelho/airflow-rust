@@ -414,10 +414,15 @@ impl WarmPool {
         slot: usize,
         label: &str,
         started: std::time::Instant,
+        timeout: std::time::Duration,
     ) -> Result<Value, Error> {
-        let timeout_secs = self.timeout_secs;
-        let remaining = self.timeout.saturating_sub(started.elapsed());
-        let timeout_error = || Error::Child(format!("{label} killed after {:.0}s", timeout_secs));
+        let remaining = timeout.saturating_sub(started.elapsed());
+        let timeout_error = || {
+            Error::Child(format!(
+                "{label} killed after {:.0}s",
+                timeout.as_secs_f64()
+            ))
+        };
         if remaining.is_zero() {
             return Err(timeout_error());
         }
@@ -450,7 +455,7 @@ impl WarmPool {
             self.reset(slot).await;
             return Err(Error::Child(format!("{label}: {message}")));
         }
-        match self.receive_until(slot, label, started).await {
+        match self.receive_until(slot, label, started, self.timeout).await {
             Ok(reply) => {
                 self.after_request(slot).await;
                 Ok(reply)
@@ -495,6 +500,7 @@ struct ShardPlan {
     slot: usize,
     offset: usize,
     host_out: PathBuf,
+    guard: std::time::Duration,
     request: Value,
 }
 
@@ -945,15 +951,19 @@ impl DagProcessor {
                 self.config.child_work
             );
             let child_out = format!("{}/{name}/{round}/{slot}", self.config.child_work);
+            // Per-file timeout runs in the worker; this is only the batch safety net.
+            let guard_secs = self.config.child_timeout.max(1.0) * (end - offset) as f64 + 30.0;
             plans.push(ShardPlan {
                 slot,
                 offset,
                 host_out,
+                guard: std::time::Duration::from_secs_f64(guard_secs),
                 request: json!({
                     "mode": mode,
                     "manifest": child_manifest,
                     "out_dir": child_out,
                     "timeout": self.config.child_timeout,
+                    "guard": guard_secs,
                 }),
             });
             offset = end;
@@ -978,7 +988,11 @@ impl DagProcessor {
         }
         let mut first_error: Option<Error> = None;
         for plan in &plans {
-            if let Err(err) = self.workers.receive_until(plan.slot, mode, started).await {
+            if let Err(err) = self
+                .workers
+                .receive_until(plan.slot, mode, started, plan.guard)
+                .await
+            {
                 self.workers.reset(plan.slot).await;
                 if first_error.is_none() {
                     first_error = Some(err);

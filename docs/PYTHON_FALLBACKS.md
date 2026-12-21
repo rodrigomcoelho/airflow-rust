@@ -131,9 +131,10 @@ long-lived `dagproc_child.py --pool` worker per `parsing_processes` slot (lazy s
 and callbacks are line-delimited JSON requests to those warm workers instead of fresh `run_child`
 spawns; the workdir manifest/result-file protocol is unchanged. Worker parents import only Airflow
 internals; user Dag/callback/timetable code still runs in a per-file `fork()` child (PDEATHSIG on
-Linux; timeout+watchdog kill). Crashed/timed-out slots are killed and respawned on the next
-request. A steady idle loop spawns **zero** new interpreters. The spawn table and line references
-in this section describe the pre-D1 baseline.
+Linux; per-file `dag_file_processor_timeout` kills only the hung child and records an import
+error, with a larger batch-level guard as safety net). Crashed/timed-out slots are killed and
+respawned on the next request. A steady idle loop spawns **zero** new interpreters. The spawn
+table and line references in this section describe the pre-D1 baseline.
 
 **What it does, line-referenced.**
 
