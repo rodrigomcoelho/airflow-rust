@@ -57,6 +57,22 @@ impl Bundles {
     }
 }
 
+/// The raw upstream JSON of one embedded `(language, namespace)` bundle.
+///
+/// The bytes are the 3.4.1 static files unchanged, so serving them directly keeps the
+/// browser's `/static/i18n/locales/*` responses byte-identical to the dist mount.
+pub fn embedded_bundle(language: &str, namespace: &str) -> Option<&'static str> {
+    RAW_BUNDLES
+        .iter()
+        .find(|(code, name, _)| *code == language && *name == namespace)
+        .map(|(_, _, json)| *json)
+}
+
+/// Whether `language` is one of the 21 bundled locales (the upstream `bundled_languages`).
+pub fn is_bundled_language(language: &str) -> bool {
+    RAW_BUNDLES.iter().any(|(code, _, _)| *code == language)
+}
+
 /// Resolves one key inside a parsed bundle with i18next's `deepFind` rules: a literal flat key
 /// wins over dotted traversal, and only string values are translations (JSON `null` and numbers
 /// are not).
@@ -94,6 +110,16 @@ mod tests {
                 "{language}/{namespace} is not a JSON object"
             );
         }
+    }
+
+    #[test]
+    fn exposes_the_embedded_bundles_for_static_serving() {
+        assert!(is_bundled_language("en"));
+        assert!(is_bundled_language("zh-TW"));
+        assert!(!is_bundled_language("eo"));
+        assert!(embedded_bundle("ar", "common").unwrap().starts_with('{'));
+        assert!(embedded_bundle("eo", "common").is_none());
+        assert!(embedded_bundle("en", "nope").is_none());
     }
 
     #[test]

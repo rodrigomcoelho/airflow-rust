@@ -41,6 +41,18 @@ pub async fn connection_test(body: serde_json::Value, execute: bool) -> Result<S
     request(json!({"mode": "connection_test", "body": body, "execute": execute})).await
 }
 
+/// Plugin-contributed UI translations (`language -> namespace -> keys`), loaded once at api-server
+/// startup like `core_api/app.py:init_ui_translation_views` (`plugins_manager.get_ui_translations`).
+pub async fn ui_translations() -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let body = request(json!({"mode": "ui_translations"})).await?;
+    let value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|err| format!("metadata child: {err}"))?;
+    match value {
+        serde_json::Value::Object(map) => Ok(map),
+        _ => Err("metadata child: ui_translations is not an object".to_string()),
+    }
+}
+
 async fn request(request: Value) -> Result<String, String> {
     let command = std::env::var("RUST_API_METADATA_CHILD")
         .map_err(|_| "RUST_API_METADATA_CHILD is not configured".to_string())?;
