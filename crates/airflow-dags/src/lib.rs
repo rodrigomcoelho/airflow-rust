@@ -79,7 +79,8 @@ pub use metadata::{
     fetch as fetch_metadata, fetch_plugins as fetch_plugins_metadata, native as metadata_native,
 };
 pub use port::{
-    DagBundle, bundle_collection, bundles, dag_tags, dag_tags_scoped, tags, tags_scoped,
+    DagBundle, TAG_APPLIED_KEYS, TagCollection, TagParams, bundle_collection, bundles, dag_tags,
+    dag_tags_query, dag_tags_query_scoped, dag_tags_scoped, parse_tag_params, tags, tags_scoped,
 };
 pub use task_coordinates::resolve_scope;
 pub use task_instance_history::{task_instance_tries, task_instance_try};

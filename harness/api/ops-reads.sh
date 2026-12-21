@@ -64,5 +64,14 @@ hit() {
   hit viewer /api/v2/importErrors/9002 "$VIEWER"
   hit admin /api/v2/importErrors/999999
   hit admin /api/v2/importErrors/x
+  hit admin /api/v2/importErrors
+  hit admin '/api/v2/importErrors?filename_pattern=can'
+  hit admin '/api/v2/importErrors?filename_pattern=~&order_by=-import_error_id'
+  hit admin '/api/v2/importErrors?filename_prefix_pattern=no_dag&bundle_name=dags-folder&filename=no_dag.py'
+  hit admin '/api/v2/importErrors?filename_pattern=canary%7Cmissing&bundle_name=missing'
+  hit admin '/api/v2/importErrors?limit=-1'
+  hit admin '/api/v2/importErrors?offset=-1'
+  hit viewer /api/v2/importErrors "$VIEWER"
+  hit viewer '/api/v2/importErrors?filename_pattern=can' "$VIEWER"
 } > /tmp/ops-reads-out.txt
 cat /tmp/ops-reads-out.txt

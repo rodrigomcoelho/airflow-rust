@@ -99,7 +99,10 @@ body {
   top: 0;
   flex-shrink: 0;
   width: 280px;
+  padding: var(--chakra-spacing-3);
   overflow-y: auto;
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-muted);
 }
 
 .dags-main {
@@ -178,6 +181,42 @@ body {
   align-items: flex-start;
   gap: var(--chakra-spacing-2);
   width: 100%;
+}
+
+/* `DagsList.tsx:386-396`: the folder toggle sits left of the FilterBar and joins the drawer. */
+.dags-filter-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-1);
+  width: 100%;
+}
+
+.dags-filter-row .airflow-filter-bar {
+  flex: 1;
+  min-width: 0;
+}
+
+.dags-folder-toggle {
+  flex-shrink: 0;
+}
+
+.dags-folder-toggle:not(.dags-folder-toggle--open) {
+  border-radius: var(--chakra-radii-full);
+}
+
+.dags-folder-toggle--open {
+  width: 52px;
+  margin-inline-start: -4px;
+  padding-inline-start: 4px;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-start-end-radius: var(--chakra-radii-full);
+  border-end-end-radius: var(--chakra-radii-full);
+  background: var(--chakra-colors-bg-muted);
+}
+
+.dags-folder-toggle--open:hover:not(:disabled) {
+  background: var(--chakra-colors-bg-muted);
 }
 
 .dags-page .airflow-search-bar {
@@ -415,9 +454,13 @@ body {
   display: flex;
   flex-direction: row-reverse;
   align-items: flex-end;
-  gap: var(--chakra-spacing-1);
+  gap: 2px;
   min-height: 69px;
   padding-block-end: var(--chakra-spacing-1);
+}
+
+@media (min-width: 992px) {
+  .dags-recent-runs { gap: var(--chakra-spacing-1); }
 }
 
 .dags-recent-run {

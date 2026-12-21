@@ -43,6 +43,7 @@ pub fn DetailLayoutView(
     breadcrumb: CrumbInput,
     tabs: Vec<NavTab>,
     current_path: String,
+    #[props(default)] current_search: String,
     view: DagView,
     #[props(default)] loading: bool,
     #[props(default)] pause_pending: bool,
@@ -230,7 +231,7 @@ pub fn DetailLayoutView(
                                 class: "detail-progress",
                                 style: if loading { "visibility:visible" } else { "visibility:hidden" },
                             }
-                            NavTabs { tabs, current_path }
+                            NavTabs { tabs, current_path, current_search }
                             div { class: "detail-outlet",
                                 {children}
                             }

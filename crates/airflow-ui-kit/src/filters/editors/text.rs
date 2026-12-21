@@ -35,6 +35,7 @@ pub fn TextEditor(
                 config,
                 display_value: display,
                 has_value,
+                advanced: supports_advanced && advanced_search,
                 on_activate: move |_| editing.set(true),
                 on_remove: move |_| on_remove.call(()),
                 remove_label,

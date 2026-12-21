@@ -95,10 +95,54 @@ fn more_content(show_labels: bool, more_text: &str) -> Element {
     }
 }
 
+/// Plain left-click without modifiers: the one gesture where the reference's client router
+/// applies persistent filters from the live URL. Modified clicks and the like fall through to
+/// the browser's normal anchor behaviour.
+fn is_plain_click(event: &MouseEvent) -> bool {
+    let modifiers = event.modifiers();
+    let primary = matches!(
+        event.trigger_button(),
+        None | Some(dioxus::html::input_data::MouseButton::Primary)
+    );
+    primary && !modifiers.shift() && !modifiers.ctrl() && !modifiers.alt() && !modifiers.meta()
+}
+
+fn merged_tab_href(href: &str, current_search: &str) -> String {
+    airflow_ui_api::merge_persistent_search_href(href, current_search)
+}
+
+/// A full-page navigation to the tab with persistent filters recomputed from the live URL,
+/// which keeps the unowned-tab fallback intact while matching `NavLink`'s query merging.
+fn open_tab(href: &str, fallback_search: &str, event: MouseEvent) {
+    if !is_plain_click(&event) {
+        return;
+    }
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        if let Some(window) = web_sys::window() {
+            let live = window.location().search().ok().unwrap_or_default();
+            let live = live.strip_prefix('?').unwrap_or(&live);
+            let target = merged_tab_href(href, live);
+            event.prevent_default();
+            let _ = window
+                .location()
+                .assign(&airflow_ui_api::with_base(&target));
+            return;
+        }
+    }
+    let _ = (href, fallback_search, event);
+}
+
 /// The tab strip. Widths are measured from the hidden copy, like `NavTabs.tsx`'s
 /// `useLayoutEffect`, then tabs that do not fit move behind the More menu.
 #[component]
-pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
+pub fn NavTabs(
+    tabs: Vec<NavTab>,
+    current_path: String,
+    /// The current URL query; persistent filter keys are merged into every tab link.
+    #[props(default)]
+    current_search: String,
+) -> Element {
     if tabs.is_empty() {
         return rsx! {};
     }
@@ -205,6 +249,9 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
                     {
                         let active = Some(index) == active_index;
                         let label = tab.label.clone();
+                        let href = merged_tab_href(&tab.href, &current_search);
+                        let raw_href = tab.href.clone();
+                        let search = current_search.clone();
                         rsx! {
                             a {
                                 key: "{tab.href}",
@@ -213,9 +260,10 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
                                 } else {
                                     "detail-tab"
                                 },
-                                href: airflow_ui_api::with_base(&tab.href),
+                                href: airflow_ui_api::with_base(&href),
                                 title: label.clone(),
                                 "aria-current": if active { "page" },
+                                onclick: move |event| open_tab(&raw_href, &search, event),
                                 {tab_box(tab, show_labels)}
                             }
                         }
@@ -245,9 +293,18 @@ pub fn NavTabs(tabs: Vec<NavTab>, current_path: String) -> Element {
                                 key: "{tab.href}",
                                 class: "detail-tabs__menu-item",
                                 role: "menuitem",
-                                href: airflow_ui_api::with_base(&tab.href),
+                                href: airflow_ui_api::with_base(merged_tab_href(&tab.href, &current_search)),
                                 title: tab.label.clone(),
-                                onclick: move |_| menu_open.set(false),
+                                onclick: {
+                                    let href = tab.href.clone();
+                                    let search = current_search.clone();
+                                    move |event| {
+                                        if is_plain_click(&event) {
+                                            menu_open.set(false);
+                                        }
+                                        open_tab(&href, &search, event);
+                                    }
+                                },
                                 "{tab.label}"
                             }
                         }
@@ -329,5 +386,32 @@ mod tests {
             &html[start..end]
         );
         assert!(html[start..end].contains("detail-tab__label"));
+    }
+
+    #[test]
+    fn persistent_filters_are_merged_into_tab_hrefs_and_target_query_wins() {
+        use super::*;
+        let tabs = vec![
+            NavTab::new("Details", "/dags/canary/details"),
+            NavTab::new(
+                "Region",
+                "/dags/canary/runs/r/tasks/t?try_number=2&region_id=r",
+            ),
+        ];
+        let html = dioxus_ssr::render_element(rsx! {
+            NavTabs {
+                tabs,
+                current_path: "/dags/canary/details".to_string(),
+                current_search: "try_number=5&region_id=a&state=failed&log_search=foo&offset=1".to_string(),
+            }
+        });
+        assert!(
+            html.contains("/dags/canary/details?state=failed&#38;log_search=foo"),
+            "{html}"
+        );
+        assert!(
+            html.contains("/dags/canary/runs/r/tasks/t?try_number=2&#38;region_id=r&#38;state=failed&#38;log_search=foo"),
+            "{html}"
+        );
     }
 }

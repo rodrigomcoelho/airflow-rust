@@ -14,7 +14,7 @@ use airflow_ui_kit::filters::presets::{
 };
 use airflow_ui_kit::{
     ApiError, BadgeSize, DataTable, DataTableColumn, DataTableRow, ErrorAlert, FilterBar,
-    FilterConfig, Palette, PresetFilter, PresetFiltersMenu, StateBadge, TableDisplay,
+    FilterConfig, FilterIcon, Palette, PresetFilter, PresetFiltersMenu, StateBadge, TableDisplay,
     Time,
 };
 use dioxus::prelude::*;
@@ -543,6 +543,15 @@ fn filter_configs(shell: &crate::shell::ShellContext) -> Vec<FilterConfig> {
         ),
         FilterConfig::text(QueryKey::DagId, shell.t("common", "dagId")).without_hotkey(),
         FilterConfig::text(QueryKey::TaskId, shell.t("common", "taskId")).without_hotkey(),
+        FilterConfig::text(QueryKey::SourceRunId, shell.t("common", "runId"))
+            .without_hotkey()
+            .with_icon(FilterIcon::BarChart),
+        FilterConfig::number(QueryKey::SourceMapIndex, shell.t("common", "mapIndex"))
+            .with_min(-1.0)
+            .with_icon(FilterIcon::Brackets),
+        FilterConfig::text(QueryKey::PartitionKey, shell.t("common", "dagRun.partitionKey"))
+            .without_hotkey()
+            .with_icon(FilterIcon::Search),
     ]
 }
 
@@ -577,17 +586,27 @@ async fn debounce() {}
 mod tests {
     use super::*;
 
+    #[component]
+    fn FilterKeysProbe() -> Element {
+        let shell = crate::shell::use_shell();
+        let keys = filter_configs(&shell)
+            .iter()
+            .map(|config| config.key.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        rsx! { "{keys}" }
+    }
+
     #[test]
     fn the_filter_bar_owns_the_reference_keys() {
-        // The three configs map one-to-one onto `AssetEventsFilter.tsx`.
-        let keys = [
-            QueryKey::AssetEventDateRange,
-            QueryKey::DagId,
-            QueryKey::TaskId,
-        ];
-        assert_eq!(keys[0].as_str(), "asset_event_date_range");
-        assert_eq!(keys[1].as_str(), "dag_id");
-        assert_eq!(keys[2].as_str(), "task_id");
+        // The six configs map one-to-one onto `AssetEventsFilter.tsx`.
+        let html = dioxus_ssr::render_element(rsx! {
+            Fixture { FilterKeysProbe {} }
+        });
+        assert_eq!(
+            html,
+            "asset_event_date_range,dag_id,task_id,source_run_id,source_map_index,partition_key"
+        );
     }
 
     #[test]

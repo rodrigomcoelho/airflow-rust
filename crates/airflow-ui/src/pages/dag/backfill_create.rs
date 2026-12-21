@@ -120,7 +120,13 @@ pub(crate) fn RunBackfillForm(
             }
         },
         MutationOptions {
-            invalidate: vec![BACKFILL_LIST, "DagServiceGetDagDetails", "DagServiceGetDagsUi"],
+            invalidate: vec![
+                BACKFILL_LIST,
+                "DagServiceGetDagDetails",
+                "DagServiceGetDagsUi",
+                crate::data::operations::DAG_RUN_STATE_COUNTS,
+                crate::data::operations::DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             on_success: Some(EventHandler::new(
                 move |_backfill: airflow_ui_api::dto::backfills::BackfillResponse| {
                     on_close.call(());

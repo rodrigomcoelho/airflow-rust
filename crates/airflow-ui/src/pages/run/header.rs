@@ -25,6 +25,9 @@ use airflow_ui_kit::{
 
 use crate::data::error::QueryError;
 use crate::data::hooks::{MutationOptions, QueryOptions, use_mutation, use_query};
+use crate::data::operations::{
+    DAG_LIST, DAG_RECENT_TASK_STATE_COUNTS, DAG_RUN_STATE_COUNTS,
+};
 use crate::data::runs_server as server;
 use crate::data::server_fns::run as run_api;
 use crate::pages::hitl::{pending_review_interval, pending_review_key};
@@ -284,7 +287,14 @@ fn NotePreview(run: DagRunResponse) -> Element {
             }
         },
         MutationOptions {
-            invalidate: vec![DAG_RUN_LIST, TASK_INSTANCE_LIST, run_api::DAG_RUN],
+            invalidate: vec![
+                DAG_RUN_LIST,
+                TASK_INSTANCE_LIST,
+                run_api::DAG_RUN,
+                DAG_LIST,
+                DAG_RUN_STATE_COUNTS,
+                DAG_RECENT_TASK_STATE_COUNTS,
+            ],
             on_success: Some(EventHandler::new(move |_| close_on_success.set(false))),
             on_error: None,
         },

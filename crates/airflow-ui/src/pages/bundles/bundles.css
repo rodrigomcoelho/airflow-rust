@@ -223,6 +223,12 @@ body {
   margin-bottom: var(--chakra-spacing-2);
 }
 
+.dag-bundle-import-error__bundle {
+  margin-inline-start: auto;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-sm);
+}
+
 .dag-bundle-import-error__timestamp {
   margin-bottom: var(--chakra-spacing-2);
   color: var(--chakra-colors-fg-muted);

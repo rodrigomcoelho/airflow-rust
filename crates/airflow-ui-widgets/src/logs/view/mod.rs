@@ -104,9 +104,15 @@ pub struct LogsViewProps {
     /// Filter changes, for URL sync.
     #[props(default)]
     pub on_filters_change: Option<EventHandler<LogFilters>>,
+    /// Initial search query (`log_search` from the URL); the page persists edits.
+    #[props(default)]
+    pub search_query: String,
     /// Search changes, for URL sync.
     #[props(default)]
     pub on_search_change: Option<EventHandler<String>>,
+    /// Search input blur/hotkey flush, for URL sync before leaving the tab.
+    #[props(default)]
+    pub on_search_blur: Option<EventHandler<String>>,
 }
 
 /// The task-instance log view.
@@ -121,7 +127,7 @@ pub struct LogsViewProps {
 pub fn LogsView(props: LogsViewProps) -> Element {
     let filters = use_signal(|| props.filters.clone());
     let display = use_signal(|| props.display.clone());
-    let search = use_signal(String::new);
+    let search = use_signal(|| props.search_query.clone());
     let active = use_signal(|| 0usize);
     let expanded = use_signal(|| false);
     let mut expanded_groups = use_signal(BTreeSet::new);
@@ -325,6 +331,7 @@ pub fn LogsView(props: LogsViewProps) -> Element {
                 on_select_try: props.on_select_try,
                 on_filters_change,
                 on_search_change,
+                on_search_blur: props.on_search_blur,
                 on_search_next,
                 on_search_previous,
                 on_toggle_wrap: toggle_wrap,

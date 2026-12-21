@@ -173,7 +173,11 @@ pub enum FilterIcon {
     Clock,
     CheckCircle,
     Pause,
+    PlayArrow,
     Star,
+    ErrorOutline,
+    BarChart,
+    Brackets,
 }
 
 impl FilterIcon {
@@ -332,6 +336,7 @@ impl FilterConfig {
             .with_editor(FilterEditor::Tags)
             .creatable()
             .with_match_mode_key(QueryKey::TagsMatchMode)
+            .with_advanced_search()
     }
 
     pub fn date(key: QueryKey, label: impl Into<String>) -> Self {

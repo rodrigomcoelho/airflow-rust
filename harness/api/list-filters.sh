@@ -27,7 +27,7 @@ if [ "$MODE" = "--rust" ]; then
 fi
 cleanup() {
   kill_own target/debug/run-original-stack
-  $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
+  $COMPOSE start airflow-scheduler airflow-dag-processor >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -56,7 +56,7 @@ done
   echo "the example_task_group run did not create its task instances" >&2; exit 1; }
 
 # The scheduler would overwrite these states; the fixture only needs the rows the filters read.
-$COMPOSE stop airflow-scheduler >/dev/null
+$COMPOSE stop airflow-scheduler airflow-dag-processor >/dev/null
 psql_q "update dag_run
            set state='failed', logical_date='2026-11-19T00:00:00Z', run_after='2026-11-19T00:00:00Z',
                start_date='2026-11-19T00:00:01Z', end_date='2026-11-19T00:00:02Z'
@@ -175,6 +175,27 @@ XCOM='/api/v2/dags/example_task_group/dagRuns/group_1/taskInstances/section_2.ta
   raw "$XCOM?limit=-1&exclude_internal_keys=bogus"
   raw "$XCOM?exclude_internal_keys=on&exclude_internal_keys=off"
 } > /tmp/list-filters-out.txt
+psql_q "delete from dag_tag;
+        insert into dag_tag (name, dag_id) values
+          ('alpha', 'canary'), ('alpine', 'canary'), ('beta', 'canary'),
+          ('alpha', 'example_task_group'), ('gamma', 'example_task_group')" >/dev/null
+{
+  raw '/api/v2/dagTags?limit=2'
+  raw '/api/v2/dagTags?limit=2&offset=1'
+  raw '/api/v2/dagTags?order_by=-name&limit=2'
+  raw '/api/v2/dagTags?tag_name_pattern=alp'
+  raw '/api/v2/dagTags?tag_name_pattern=ALP'
+  raw '/api/v2/dagTags?tag_name_pattern=pha%7Cgam'
+  raw '/api/v2/dagTags?tag_name_prefix_pattern=al'
+  raw '/api/v2/dagTags?tag_name_prefix_pattern=Al'
+  raw '/api/v2/dagTags?tag_name_prefix_pattern=al%7Cga'
+  raw '/api/v2/dagTags?tag_name_pattern=~&limit=2'
+  raw '/api/v2/dagTags?tag_name_prefix_pattern=~&limit=2'
+  raw '/api/v2/dagTags?limit=-1'
+  raw '/api/v2/dagTags?offset=x'
+  raw '/api/v2/dagTags?order_by=id'
+  raw '/api/v2/dagTags?order_by=name&order_by=-name&limit=2'
+} >> /tmp/list-filters-out.txt
 if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] &&
    grep -E 'task_group_id|exclude_internal_keys|map_index' "$FALLBACK_LOG" >/dev/null; then
   echo "task_group_id/exclude_internal_keys/map_index fell back to the original:" >&2

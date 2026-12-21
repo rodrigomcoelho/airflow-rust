@@ -19,6 +19,9 @@ pub fn FilterPill(
     on_activate: EventHandler<MouseEvent>,
     on_remove: EventHandler<MouseEvent>,
     #[props(default = "Remove Filter".to_string())] remove_label: String,
+    /// The match-anywhere indicator (`LuRegex`) shown on an advanced pill.
+    #[props(default)]
+    advanced: bool,
 ) -> Element {
     let key = config.key.as_str();
     let remove_aria = format!("Remove {} filter", config.label);
@@ -39,6 +42,13 @@ pub fn FilterPill(
                 "data-testid": "{key}-pill",
                 onclick: move |event| on_activate.call(event),
                 {icon}
+                if advanced {
+                    span {
+                        class: "airflow-filter-pill-advanced",
+                        "aria-label": "match anywhere",
+                        {icons::regex(Some(14))}
+                    }
+                }
                 span { class: "airflow-filter-pill-text",
                     "{label}"
                     if !value.is_empty() {

@@ -37,7 +37,8 @@ use super::actions::{
 use super::cells;
 use super::filters::{
     ListKind, RunsUrlState, TASK_INSTANCES_PATH, api_query, current_query, model_name,
-    push_url, replace_url, state_from_preset, task_instance_configs, task_instance_key,
+    push_url, replace_url, state_from_preset, task_instance_configs_for_scope,
+    task_instance_key,
 };
 use super::preset_menu::RunsPresetMenu;
 
@@ -173,11 +174,19 @@ fn cells_for(
     hide_task: bool,
     link_start_date: bool,
     multi_team: bool,
+    persistent_search: &str,
 ) -> Vec<Element> {
     let timezone = shell.timezone();
-    let dag_href = format!("/dags/{}", ti.dag_id);
-    let run_href = format!("/dags/{}/runs/{}", ti.dag_id, ti.dag_run_id);
-    let task_href = cells::task_instance_href(ti);
+    let with_persistent = |href: String| {
+        if persistent_search.is_empty() {
+            href
+        } else {
+            airflow_ui_api::merge_persistent_search_href(&href, persistent_search)
+        }
+    };
+    let dag_href = with_persistent(format!("/dags/{}", ti.dag_id));
+    let run_href = with_persistent(format!("/dags/{}/runs/{}", ti.dag_id, ti.dag_run_id));
+    let task_href = with_persistent(cells::task_instance_href(ti));
     let mut cells = Vec::new();
     if !hide_dag {
         cells.push(rsx! { a { href: airflow_ui_api::with_base(&dag_href), {truncated(ti.dag_display_name.clone())} } });
@@ -312,7 +321,8 @@ pub(crate) fn TaskInstancesTable(
     let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
     let team_options = crate::pages::teams::use_team_options(multi_team)?;
 
-    let mut configs = task_instance_configs(&shell);
+    let mut configs =
+        task_instance_configs_for_scope(&shell, dag_id.as_deref(), run_id.as_deref());
     if multi_team {
         configs.push(crate::pages::teams::filter_config(&shell, &team_options));
     }
@@ -468,6 +478,11 @@ pub(crate) fn TaskInstancesTable(
     let hide_run = run_id.is_some();
     let hide_task = task_id.is_some();
     let link_start_date = hide_run && hide_task;
+    let persistent_search = if dag_id.is_some() {
+        url().to_query_string()
+    } else {
+        String::new()
+    };
     let rows: Vec<DataTableRow> = data
         .task_instances
         .iter()
@@ -483,6 +498,7 @@ pub(crate) fn TaskInstancesTable(
                     hide_task,
                     link_start_date,
                     multi_team,
+                    &persistent_search,
                 ),
             )
         })
@@ -663,7 +679,7 @@ mod tests {
     fn RowProbe(ti: TaskInstanceResponse) -> Element {
         let shell = use_shell();
         rsx! {
-            table { tbody { tr { {cells_for(&shell, &ti, false, false, false, false, false, false).into_iter()} } } }
+            table { tbody { tr { {cells_for(&shell, &ti, false, false, false, false, false, false, "").into_iter()} } } }
         }
     }
 
@@ -671,7 +687,15 @@ mod tests {
     fn LinkedRowProbe(ti: TaskInstanceResponse) -> Element {
         let shell = use_shell();
         rsx! {
-            table { tbody { tr { {cells_for(&shell, &ti, false, true, true, false, true, false).into_iter()} } } }
+            table { tbody { tr { {cells_for(&shell, &ti, false, true, true, false, true, false, "").into_iter()} } } }
+        }
+    }
+
+    #[component]
+    fn LinkedRowWithFiltersProbe(ti: TaskInstanceResponse) -> Element {
+        let shell = use_shell();
+        rsx! {
+            table { tbody { tr { {cells_for(&shell, &ti, false, false, false, false, true, false, "state=failed&log_search=foo").into_iter()} } } }
         }
     }
 
@@ -742,6 +766,22 @@ mod tests {
         assert!(html.contains("/mapped/2"));
         assert!(html.contains("Success"));
         assert!(html.contains("runs-strong-link"));
+    }
+
+    #[test]
+    fn row_links_merge_persistent_filters_when_inside_a_dag() {
+        let html = super::super::test_support::render_with_shell(rsx! {
+            LinkedRowWithFiltersProbe { ti: ti() }
+        });
+        assert!(html.contains("/dags/ui_parity_healthy?state=failed&#38;log_search=foo"), "{html}");
+        assert!(
+            html.contains("/dags/ui_parity_healthy/runs/manual__2026-01-15T12:00:00+00:00?state=failed&#38;log_search=foo"),
+            "{html}"
+        );
+        assert!(
+            html.contains("/dags/ui_parity_healthy/runs/manual__2026-01-15T12:00:00+00:00/tasks/work?state=failed&#38;log_search=foo"),
+            "{html}"
+        );
     }
 
     #[test]

@@ -1,9 +1,9 @@
 //! Filter configs for the Dags list (`pages/DagsList/DagsFilters/DagsFilters.tsx`).
 //!
 //! The page exposes the filters the native BFF applies: paused state, run state, tags with the
-//! match mode, owners, timetable type and favorite state. `needs_review`/`teams` are left out
-//! until the HITL and multi-team data lands: the BFF rejects them instead of silently dropping
-//! the choice, and the capability gate keeps multi-team deployments on React (ADR-117).
+//! match mode, owners, timetable type, favorite state and import-error state. `needs_review` is
+//! left out until the HITL data lands: the BFF rejects it instead of silently dropping the choice,
+//! and the capability gate keeps multi-team deployments on React (ADR-117).
 
 use airflow_ui_api::{QueryKey, QueryParams};
 #[cfg(test)]
@@ -48,7 +48,7 @@ pub(crate) fn paused_to_params(value: Option<&FilterValue>) -> Vec<(QueryKey, Op
     ]
 }
 
-/// The six filter configs, in the order the Add Filter menu lists them.
+/// The seven filter configs, in the order the Add Filter menu lists them.
 pub(crate) fn filter_configs(shell: &ShellContext) -> Vec<FilterConfig> {
     let states: Vec<FilterOption> = ["success", "failed", "running", "queued"]
         .into_iter()
@@ -123,6 +123,15 @@ pub(crate) fn filter_configs(shell: &ShellContext) -> Vec<FilterConfig> {
         )
         .with_icon(FilterIcon::Star)
         .with_placeholder(shell.t("dags", "filters.favoriteStatePlaceholder")),
+        FilterConfig::select(
+            QueryKey::HasImportErrors,
+            shell.t("dags", "filters.hasImportErrors"),
+            vec![
+                FilterOption::new(shell.t("common", "yes"), "true"),
+                FilterOption::new(shell.t("common", "no"), "false"),
+            ],
+        )
+        .with_icon(FilterIcon::ErrorOutline),
     ]
 }
 

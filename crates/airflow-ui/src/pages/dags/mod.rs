@@ -10,6 +10,7 @@ mod card;
 mod columns;
 mod filters;
 pub(crate) mod fns;
+pub(crate) mod import_errors;
 mod query;
 
 use std::collections::BTreeMap;
@@ -91,35 +92,84 @@ pub(crate) fn DagsPage() -> Element {
         show_recent_tasks.set(settings.dags_list_show_recent_tasks);
     });
     let initial_url = use_hook(current_query);
-    let mut url = use_signal(|| initial_url.clone());
-
-    // `usePausedDefault`: write the deployment default into the URL once, so the filter is a
-    // visible pill instead of an invisible query. React does this after mount; the SSR tree has
-    // no paused filter, so this stays client-only to keep hydration identical.
+    let hide_paused = config
+        .data
+        .as_ref()
+        .is_some_and(|config| config.hide_paused_dags_by_default);
+    // `usePausedDefault`: derive the default during render so the first query already
+    // carries `paused=false`, then seed the URL once on the client with the same key.
+    let seed_paused = hide_paused
+        && !initial_url.contains(QueryKey::Paused)
+        && !initial_url.contains(QueryKey::SchedulingState);
+    let mut url = use_signal(|| query::effective_params(&initial_url, hide_paused));
+    let mut paused_seeded = use_signal(|| false);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    {
-        let mut seeded = use_signal(|| false);
-        let hide_paused = config
-            .data
-            .as_ref()
-            .is_some_and(|config| config.hide_paused_dags_by_default);
-        use_effect(move || {
-            if *seeded.peek() || !hide_paused {
-                return;
-            }
-            let current = url.peek().clone();
-            if current.contains(QueryKey::Paused) || current.contains(QueryKey::SchedulingState) {
-                return;
-            }
-            seeded.set(true);
-            let mut next = current;
-            next.set(QueryKey::Paused, "false");
-            url.set(next.clone());
-            replace_url(&next);
-        });
-    }
+    use_effect(move || {
+        if !seed_paused || *paused_seeded.peek() {
+            return;
+        }
+        paused_seeded.set(true);
+        replace_url(&url.peek().clone());
+    });
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    let _ = (&mut paused_seeded, seed_paused);
+
+    // `DagsListSearchProvider`: the last Dags query (without paging/sorting position) feeds the
+    // sidebar and sub-nav links back to this list. React keeps it in memory; full page loads
+    // through the fallback need the per-tab sessionStorage mirror.
+    let dags_search = crate::shell::dags_search::try_dags_list_search();
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    use_effect(move || {
+        let stripped =
+            airflow_ui_api::strip_dags_list_position(&url()).to_query_string();
+        if let Some(context) = dags_search {
+            context.set(stripped.clone());
+        }
+        crate::shell::dags_search::persist_dags_search(&stripped);
+    });
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    let _ = dags_search;
 
     let current = url();
+    // `advanced_search=tags` is persisted in the URL; the localStorage fallback
+    // (`advanced_search-tags`) stays URL-only like every other filter bar here.
+    let tags_advanced = query::tags_advanced_search(&current);
+    let mut tag_pattern = use_signal(String::new);
+    let mut tag_search_requested = use_signal(|| false);
+    let mut tag_generation = use_signal(|| 0u64);
+    let tag_search = use_callback(move |pattern: String| {
+        let generation = *tag_generation.peek() + 1;
+        tag_generation.set(generation);
+        tag_search_requested.set(true);
+        if pattern.is_empty() {
+            tag_pattern.set(String::new());
+            return;
+        }
+        spawn(async move {
+            debounce().await;
+            if *tag_generation.peek() != generation {
+                return;
+            }
+            tag_pattern.set(pattern);
+        });
+    });
+    let tag_options_query = query::tag_options_query(&tag_pattern(), tags_advanced);
+    let tag_options_key = crate::data::QueryKey::new(query::DAG_TAGS).param("query", &tag_options_query);
+    let tags_query = use_query(
+        tag_options_key,
+        move || {
+            let query = tag_options_query.clone();
+            async move {
+                fns::dag_tags(Some(query))
+                    .await
+                    .map_err(QueryError::from_server_fn)
+            }
+        },
+        QueryOptions {
+            enabled: tag_search_requested(),
+            ..QueryOptions::default()
+        },
+    )?;
     let table: TableState = read_table_state(&current, fallback_page_size);
     let (dag_key, dag_query_string) = query::api_query(&current, fallback_page_size, show_table());
     let team_pairs = crate::pages::teams::pairs_from_params(&current);
@@ -207,6 +257,13 @@ pub(crate) fn DagsPage() -> Element {
             ..QueryOptions::default()
         },
     )?;
+    // Deleted runs can linger in the counts response after the Dag no longer exposes a
+    // latest run; only Dags the list currently shows keep their recent-task strip.
+    let dags_with_runs: std::collections::HashSet<&str> = dags
+        .iter()
+        .filter(|dag| !dag.latest_dag_runs.is_empty())
+        .map(|dag| dag.dag_id.as_str())
+        .collect();
     let recent_by_dag: BTreeMap<String, DagRecentTaskStateCounts> = recent_query
         .data
         .clone()
@@ -214,6 +271,7 @@ pub(crate) fn DagsPage() -> Element {
             collection
                 .dags
                 .into_iter()
+                .filter(|entry| dags_with_runs.contains(entry.dag_id.as_str()))
                 .map(|entry| (entry.dag_id.clone(), entry))
                 .collect()
         })
@@ -227,6 +285,7 @@ pub(crate) fn DagsPage() -> Element {
     let folders_loading = folders_query.is_loading();
     let selected_folder = current.get(QueryKey::DagFolder).map(str::to_string);
     let selected_bundle = current.get(QueryKey::DagBundle).map(str::to_string);
+    let has_folder_selection = selected_folder.is_some() || selected_bundle.is_some();
     let has_folder_tree = folders_loading
         || has_folder_tree_nodes(&folders)
         || selected_folder.is_some()
@@ -235,6 +294,18 @@ pub(crate) fn DagsPage() -> Element {
     let mut configs = filters::filter_configs(&shell);
     if multi_team {
         configs.push(crate::pages::teams::filter_config(&shell, &team_options));
+    }
+    if let Some(collection) = tags_query.data.as_ref() {
+        let options: Vec<airflow_ui_kit::FilterOption> = collection
+            .tags
+            .iter()
+            .map(|tag| airflow_ui_kit::FilterOption::new(tag.clone(), tag.clone()))
+            .collect();
+        for config in &mut configs {
+            if config.key == QueryKey::Tags {
+                config.options = options.clone();
+            }
+        }
     }
     let initial_filters = airflow_ui_kit::filters::read_filter_values(&configs, &current);
     let match_modes = vec![(
@@ -249,6 +320,11 @@ pub(crate) fn DagsPage() -> Element {
         } else {
             replace_url(&next);
         }
+    });
+    let reset_configs = configs.clone();
+    let reset_all = use_callback(move |()| {
+        let next = query::reset_filters(&url(), &reset_configs);
+        apply.call((next, true));
     });
 
     let mut search_generation = use_signal(|| 0u64);
@@ -282,10 +358,17 @@ pub(crate) fn DagsPage() -> Element {
         next.set_advanced_search(ADVANCED_SEARCH_KEY, enabled);
         apply.call((next, true));
     });
+    let filter_advanced_toggle = use_callback(move |(key, enabled): (QueryKey, bool)| {
+        let mut next = url();
+        next.set_advanced_search(key.as_str(), enabled);
+        apply.call((next, true));
+    });
     let filters_for_change = configs.clone();
     let filter_change = use_callback(move |values: FilterValues| {
         let mut next = url();
         airflow_ui_kit::filters::apply_filter_values(&mut next, &filters_for_change, &values);
+        next.remove(QueryKey::Offset);
+        next.remove(QueryKey::Cursor);
         apply.call((next, true));
     });
     let match_mode_change = use_callback(move |(key, mode): (QueryKey, MatchMode)| {
@@ -405,7 +488,7 @@ pub(crate) fn DagsPage() -> Element {
                                 FolderTree {
                                     folders,
                                     loading: folders_loading,
-                                    selected_bundle,
+                                    selected_bundle: selected_bundle.clone(),
                                     selected_folder,
                                     on_select: move |selection| folder_change.call(selection),
                                 }
@@ -430,6 +513,11 @@ pub(crate) fn DagsPage() -> Element {
                                 enable_multi_sort: true,
                                 show_display_toggle: true,
                                 on_display_toggle_change: move |display| display_change.call(display),
+                                heading_extra: Some(rsx! {
+                                    import_errors::DagImportErrors {
+                                        bundle_name: selected_bundle.clone(),
+                                    }
+                                }),
                                 filter_actions: rsx! {
                                     div { class: "dags-filter-stack",
                                         SearchBar {
@@ -441,39 +529,65 @@ pub(crate) fn DagsPage() -> Element {
                                             on_change: move |value| search.call(value),
                                             on_advanced_search_change: move |enabled| advanced_toggle.call(enabled),
                                         }
-                                        FilterBar {
-                                            configs: configs.clone(),
-                                            initial_values: initial_filters,
-                                            max_visible_filters: 10,
-                                            on_filters_change: move |values| filter_change.call(values),
-                                            advanced_search: vec![(QueryKey::NamePattern, advanced)],
-                                            match_modes: match_modes.clone(),
-                                            on_match_mode_change: move |change| match_mode_change.call(change),
-                                            labels: filters_labels,
-                                            preset_filters: Some(rsx! {
-                                                airflow_ui_kit::PresetFiltersMenu {
-                                                    labels: preset_labels(&shell),
-                                                    current: url(),
+                                        div { class: "dags-filter-row",
+                                            if has_folder_tree {
+                                                button {
+                                                    r#type: "button",
+                                                    class: if show_folders() {
+                                                        "airflow-button airflow-button--ghost airflow-button--sm airflow-icon-button dags-folder-toggle dags-folder-toggle--open"
+                                                    } else {
+                                                        "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button dags-folder-toggle"
+                                                    },
+                                                    aria_label: shell.t("dags", if show_folders() { "folders.hide" } else { "folders.show" }),
+                                                    title: shell.t("dags", if show_folders() { "folders.hide" } else { "folders.show" }),
+                                                    "aria-pressed": if show_folders() { "true" } else { "false" },
+                                                    onclick: move |_| {
+                                                        let next = !show_folders();
+                                                        show_folders.set(next);
+                                                        persist_show_folders(next);
+                                                    },
+                                                    if show_folders() {
+                                                        {folder_output_icon(20)}
+                                                    } else {
+                                                        {folder_input_icon(20)}
+                                                    }
                                                 }
-                                            }),
+                                            }
+                                            FilterBar {
+                                                configs: configs.clone(),
+                                                initial_values: initial_filters,
+                                                max_visible_filters: 10,
+                                                has_external_filters: has_folder_selection,
+                                                on_reset: Some(EventHandler::new(move |()| reset_all.call(()))),
+                                                on_filters_change: move |values| filter_change.call(values),
+                                                advanced_search: vec![
+                                                    (QueryKey::NamePattern, advanced),
+                                                    (QueryKey::Tags, tags_advanced),
+                                                ],
+                                                on_advanced_search_change: Some(EventHandler::new(
+                                                    move |change| filter_advanced_toggle.call(change),
+                                                )),
+                                                on_option_search: Some(EventHandler::new(
+                                                    move |(key, pattern): (QueryKey, String)| {
+                                                        if key == QueryKey::Tags {
+                                                            tag_search.call(pattern);
+                                                        }
+                                                    },
+                                                )),
+                                                match_modes: match_modes.clone(),
+                                                on_match_mode_change: move |change| match_mode_change.call(change),
+                                                labels: filters_labels,
+                                                preset_filters: Some(rsx! {
+                                                    airflow_ui_kit::PresetFiltersMenu {
+                                                        labels: preset_labels(&shell),
+                                                        current: url(),
+                                                    }
+                                                }),
+                                            }
                                         }
                                     }
                                 },
                                 presentation_actions: rsx! {
-                                    if has_folder_tree {
-                                        button {
-                                            r#type: "button",
-                                            class: if show_folders() { "airflow-button airflow-button--solid airflow-button--sm airflow-icon-button" } else { "airflow-button airflow-button--outline airflow-button--sm airflow-icon-button" },
-                                            aria_label: shell.t("dags", if show_folders() { "folders.hide" } else { "folders.show" }),
-                                            title: shell.t("dags", if show_folders() { "folders.hide" } else { "folders.show" }),
-                                            onclick: move |_| {
-                                                let next = !show_folders();
-                                                show_folders.set(next);
-                                                persist_show_folders(next);
-                                            },
-                                            {sidebar_icon(16)}
-                                        }
-                                    }
                                     if !show_table() {
                                         div { class: "dags-sort", "data-testid": "sort-by-select",
                                             div { class: "dags-sort-inner",
@@ -736,7 +850,8 @@ fn meta_key() -> &'static str {
     "Ctrl"
 }
 
-fn sidebar_icon(size: u32) -> Element {
+/// `LuFolderOutput` from react-icons 5.7.0 (`DagsList.tsx` open folder toggle).
+fn folder_output_icon(size: u32) -> Element {
     rsx! {
         svg {
             class: "airflow-icon",
@@ -750,8 +865,31 @@ fn sidebar_icon(size: u32) -> Element {
             stroke_width: "2",
             stroke_linecap: "round",
             stroke_linejoin: "round",
-            rect { x: "3", y: "3", width: "18", height: "18", rx: "2", ry: "2" }
-            line { x1: "9", y1: "3", x2: "9", y2: "21" }
+            path { d: "M2 7.5V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-1.5" }
+            path { d: "M2 13h10" }
+            path { d: "m5 10-3 3 3 3" }
+        }
+    }
+}
+
+/// `LuFolderInput` from react-icons 5.7.0 (`DagsList.tsx` closed folder toggle).
+fn folder_input_icon(size: u32) -> Element {
+    rsx! {
+        svg {
+            class: "airflow-icon",
+            "aria-hidden": "true",
+            "focusable": "false",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1" }
+            path { d: "M2 13h10" }
+            path { d: "m9 16 3-3-3-3" }
         }
     }
 }

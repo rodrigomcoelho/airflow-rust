@@ -8,7 +8,7 @@
 //! (ADR-118). The pages read and write the same URL keys as the reference, so bookmarks and shared
 //! links keep working.
 
-mod detail;
+pub(crate) mod detail;
 mod list;
 mod version;
 

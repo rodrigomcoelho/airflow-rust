@@ -15,6 +15,7 @@ use dioxus::document::Title;
 use dioxus::prelude::*;
 
 use crate::data::QueryKey;
+use crate::data::client::QueryResult;
 use crate::data::config::use_config;
 use crate::data::error::QueryError;
 use crate::data::hooks::{QueryOptions, use_query};
@@ -109,21 +110,9 @@ pub(crate) fn PluginsPage() -> Element {
         .as_ref()
         .map(|data| data.total_entries.max(0) as usize);
     let error = plugins.error.clone().map(list_error);
-    let import_error = import_errors
-        .error
-        .clone()
-        .filter(|error| error.status != Some(403))
-        .map(list_error);
-    let import_count = import_errors
-        .data
-        .as_ref()
-        .map(|data| data.total_entries.max(0) as usize)
-        .unwrap_or(0);
-    let import_errors_data = import_errors
-        .data
-        .clone()
-        .map(|data| data.import_errors)
-        .unwrap_or_default();
+    // A failed plugin import-error read never renders an error banner on the page; the badge
+    // hides when there is no count, like a 403 or an unreachable query.
+    let (import_count, import_errors_data) = plugin_import_error_state(&import_errors);
     let model = shell.t_args(
         "admin",
         "plugins.plugin",
@@ -152,7 +141,6 @@ pub(crate) fn PluginsPage() -> Element {
             PluginImportErrors {
                 count: import_count,
                 errors: import_errors_data,
-                error: import_error,
                 label: import_error_label,
             }
             DataTable {
@@ -180,18 +168,14 @@ pub(crate) fn PluginsPage() -> Element {
 fn PluginImportErrors(
     count: usize,
     errors: Vec<airflow_ui_api::dto::admin::PluginImportError>,
-    #[props(default)] error: Option<ApiError>,
     label: String,
 ) -> Element {
     let mut open = use_signal(|| false);
-    let visible = count > 0;
-    let error_node = error.map(|error| rsx! { airflow_ui_kit::ErrorAlert { error } });
-    if !visible {
-        return rsx! { {error_node} };
+    if count == 0 {
+        return rsx! {};
     }
     rsx! {
         div { class: "airflow-admin-import-errors",
-            {error_node}
             button {
                 r#type: "button",
                 class: "airflow-admin-import-errors-trigger",
@@ -216,6 +200,22 @@ fn PluginImportErrors(
             }
         }
     }
+}
+
+fn plugin_import_error_state(
+    result: &QueryResult<PluginImportErrorCollection>,
+) -> (usize, Vec<airflow_ui_api::dto::admin::PluginImportError>) {
+    let count = result
+        .data
+        .as_ref()
+        .map(|data| data.total_entries.max(0) as usize)
+        .unwrap_or(0);
+    let errors = result
+        .data
+        .as_ref()
+        .map(|data| data.import_errors.clone())
+        .unwrap_or_default();
+    (count, errors)
 }
 
 fn list_error(error: QueryError) -> ApiError {
@@ -247,5 +247,34 @@ mod tests {
             list_error(QueryError::from_status(403, "Forbidden")).status,
             403
         );
+    }
+
+    #[test]
+    fn a_failed_or_empty_plugin_import_query_stays_out_of_the_page() {
+        let failed: QueryResult<PluginImportErrorCollection> = QueryResult::failure(
+            QueryKey::new(IMPORT_ERROR_OPERATION),
+            QueryError::from_status(500, "Internal Server Error"),
+        );
+        let (count, errors) = plugin_import_error_state(&failed);
+        assert_eq!(count, 0);
+        assert!(errors.is_empty());
+        let html = dioxus_ssr::render_element(rsx! {
+            PluginImportErrors {
+                count,
+                errors,
+                label: "Plugin Import Errors".to_string(),
+            }
+        });
+        assert_eq!(html, "");
+
+        let mut stale = QueryResult::success(
+            QueryKey::new(IMPORT_ERROR_OPERATION),
+            PluginImportErrorCollection {
+                import_errors: Vec::new(),
+                total_entries: 2,
+            },
+        );
+        stale.error = Some(QueryError::from_status(500, "Internal Server Error"));
+        assert_eq!(plugin_import_error_state(&stale).0, 2);
     }
 }

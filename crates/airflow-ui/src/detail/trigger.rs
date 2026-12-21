@@ -321,6 +321,8 @@ fn TriggerDialog(
                 detail_api::GRID_RUNS,
                 detail_api::GRID_STRUCTURE,
                 "GridServiceGetGridTISummaries",
+                crate::data::operations::DAG_RUN_STATE_COUNTS,
+                crate::data::operations::DAG_RECENT_TASK_STATE_COUNTS,
             ],
             on_success: Some(EventHandler::new(move |run: detail_api::DagRunSummary| {
                 on_triggered.call(run.dag_run_id);

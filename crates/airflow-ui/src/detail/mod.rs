@@ -98,6 +98,7 @@ pub fn DetailsLayout(
     let route_path = use_route::<crate::Route>().to_string();
     let path = current_path.unwrap_or(route_path);
     let url_query = current_query();
+    let current_search = url_query.to_query_string();
     let region = region_query(&url_query);
     let current_region_id = url_query.get_raw("region_id").map(str::to_string);
 
@@ -266,6 +267,7 @@ pub fn DetailsLayout(
                 task_id.as_deref().unwrap_or_default(),
                 &collection.task_instances,
                 current_region_id.as_deref(),
+                &current_search,
             )
         })
         .unwrap_or_default();
@@ -641,6 +643,7 @@ pub fn DetailsLayout(
             breadcrumb: crumb_input,
             tabs,
             current_path: path,
+            current_search,
             view: view(),
             loading: dag_query.is_loading() || unfinished_query.is_loading(),
             pause_pending: pause.is_pending(),
@@ -682,6 +685,7 @@ fn map_index_options(
     task_id: &str,
     instances: &[airflow_ui_api::dto::runs::TaskInstanceResponse],
     current_region_id: Option<&str>,
+    current_search: &str,
 ) -> Vec<SwitchOption> {
     let mut per_index: Vec<(i64, &airflow_ui_api::dto::runs::TaskInstanceResponse)> = Vec::new();
     for instance in instances {
@@ -715,6 +719,11 @@ fn map_index_options(
                 href.push('?');
                 href.push_str(&region.to_query_string());
             }
+            let href = if current_search.is_empty() {
+                href
+            } else {
+                airflow_ui_api::merge_persistent_search_href(&href, current_search)
+            };
             SwitchOption {
                 label: instance
                     .rendered_map_index
@@ -1046,17 +1055,27 @@ mod tests {
             inst(1, None, None),
             inst(2, Some("b"), Some(2)),
         ];
-        let options = map_index_options("d", "r", "t", &instances, Some("b"));
+        let options = map_index_options(
+            "d",
+            "r",
+            "t",
+            &instances,
+            Some("b"),
+            "state=failed&offset=2",
+        );
         assert_eq!(options.len(), 3);
         assert_eq!(options[0].label, "0");
         assert_eq!(
             options[0].href,
-            "/dags/d/runs/r/tasks/t/mapped/0?region_id=b&region_index=0"
+            "/dags/d/runs/r/tasks/t/mapped/0?region_id=b&region_index=0&state=failed"
         );
-        assert_eq!(options[1].href, "/dags/d/runs/r/tasks/t/mapped/1");
+        assert_eq!(
+            options[1].href,
+            "/dags/d/runs/r/tasks/t/mapped/1?state=failed"
+        );
         assert_eq!(
             options[2].href,
-            "/dags/d/runs/r/tasks/t/mapped/2?region_id=b&region_index=2"
+            "/dags/d/runs/r/tasks/t/mapped/2?region_id=b&region_index=2&state=failed"
         );
         assert!(options.iter().all(|option| !option.href.contains("cursor")));
     }

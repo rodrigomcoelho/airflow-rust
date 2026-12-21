@@ -1,4 +1,4 @@
-//! The 131 query keys of the 3.4.1 UI and the URL read/write helpers built on them.
+//! The 136 query keys of the 3.4.1 UI and the URL read/write helpers built on them.
 //!
 //! Source: `airflow-core/src/airflow/ui/src/constants/searchParams.ts` (the `SearchParamsKeys`
 //! enum). The UI treats the URL as the state store: filters, table pagination/sorting and some
@@ -41,8 +41,9 @@ macro_rules! query_keys {
     };
 }
 
-// Keep this list in the same order as `SearchParamsKeys`; `cargo test` pins the count at 131.
+// Keep this list in the same order as `SearchParamsKeys`; `cargo test` pins the count at 136.
 query_keys! {
+    Active => "active",
     AdvancedSearch => "advanced_search",
     After => "after",
     AssetEventDateRange => "asset_event_date_range",
@@ -97,6 +98,7 @@ query_keys! {
     GraphTaskState => "graph-task_state",
     GroupPattern => "group_pattern",
     HasEvents => "has_events",
+    HasImportErrors => "has_import_errors",
     Hostname => "hostname",
     IncludedEvents => "included_events",
     Iteration => "iteration",
@@ -109,6 +111,7 @@ query_keys! {
     LastDagRunState => "last_dag_run_state",
     Limit => "limit",
     LogLevel => "log_level",
+    LogSearch => "log_search",
     LogicalDateGte => "logical_date_gte",
     LogicalDateLte => "logical_date_lte",
     LogicalDateRange => "logical_date_range",
@@ -150,6 +153,8 @@ query_keys! {
     SchedulingState => "scheduling_state",
     Sort => "sort",
     LogSource => "log_source",
+    SourceMapIndex => "source_map_index",
+    SourceRunId => "source_run_id",
     StartDate => "start_date",
     StartDateGte => "start_date_gte",
     StartDateLte => "start_date_lte",
@@ -306,6 +311,88 @@ impl QueryParams {
     pub fn get_bool(&self, key: QueryKey) -> Option<bool> {
         self.get(key).and_then(parse_bool)
     }
+}
+
+/// The detail-panel filters that survive a tab change
+/// (`constants/persistentSearchParams.ts`). Date ranges are listed by their two
+/// URL keys because the filter configs project them that way; paging and sorting
+/// belong to one tab and are deliberately absent, as are `gantt` and
+/// `advanced_search`.
+pub const PERSISTENT_SEARCH_PARAM_KEYS: &[&str] = &[
+    "run_id_pattern",
+    "state",
+    "run_type",
+    "triggering_user_name_pattern",
+    "run_after_gte",
+    "run_after_lte",
+    "start_date_gte",
+    "start_date_lte",
+    "end_date_gte",
+    "end_date_lte",
+    "graph-operator",
+    "graph-task_group",
+    "graph-task_state",
+    "graph-map_index",
+    "graph-duration_gte",
+    "depth",
+    "downstream",
+    "mode",
+    "root",
+    "upstream",
+    "log_level",
+    "log_search",
+    "log_source",
+];
+
+/// `mergePersistentSearchParams`: `target` plus every persistent key in `current`
+/// that the target does not set itself (a target value such as `try_number` wins).
+/// Repeated values keep their order.
+pub fn merge_persistent_search_params(
+    current_search: &str,
+    target_search: &str,
+    persistent_keys: &[&str],
+) -> String {
+    let current = QueryParams::parse(current_search);
+    let mut target = QueryParams::parse(target_search);
+    for key in persistent_keys {
+        if target.get_raw(key).is_some() {
+            continue;
+        }
+        for value in current.get_all_raw(key) {
+            target.append_raw(key, value.to_string());
+        }
+    }
+    target.to_query_string()
+}
+
+/// [`merge_persistent_search_params`] applied to a path + query href.
+pub fn merge_persistent_search_href(href: &str, current_search: &str) -> String {
+    let (path, target_search) = match href.split_once('?') {
+        Some((path, search)) => (path, search),
+        None => (href, ""),
+    };
+    let query =
+        merge_persistent_search_params(current_search, target_search, PERSISTENT_SEARCH_PARAM_KEYS);
+    if query.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{query}")
+    }
+}
+
+/// `removeListPosition` (`DagsListSearchProvider.tsx`): the Dag list's filters
+/// without the list's own paging/sorting position.
+pub fn strip_dags_list_position(params: &QueryParams) -> QueryParams {
+    let mut next = params.clone();
+    for key in [
+        QueryKey::Cursor,
+        QueryKey::Limit,
+        QueryKey::Offset,
+        QueryKey::Sort,
+    ] {
+        next.remove(key);
+    }
+    next
 }
 
 /// Pydantic v2 accepts these case-insensitive strings for `bool` query parameters.
@@ -508,13 +595,13 @@ mod tests {
     }
 
     #[test]
-    fn contract_has_exactly_131_unique_keys() {
+    fn contract_has_exactly_136_unique_keys() {
         let keys = keys();
-        assert_eq!(keys.len(), 131);
+        assert_eq!(keys.len(), 136);
         let mut sorted = keys.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), 131, "duplicate query key in the contract");
+        assert_eq!(sorted.len(), 136, "duplicate query key in the contract");
     }
 
     #[test]
@@ -701,5 +788,107 @@ mod tests {
     #[test]
     fn encode_and_decode_round_trip() {
         assert_eq!(decode(&encode("a b+c&d")), "a b+c&d");
+    }
+
+    #[test]
+    fn new_341_keys_keep_their_wire_spellings() {
+        assert_eq!(QueryKey::Active.as_str(), "active");
+        assert_eq!(QueryKey::HasImportErrors.as_str(), "has_import_errors");
+        assert_eq!(QueryKey::LogSearch.as_str(), "log_search");
+        assert_eq!(QueryKey::SourceMapIndex.as_str(), "source_map_index");
+        assert_eq!(QueryKey::SourceRunId.as_str(), "source_run_id");
+        assert_eq!(
+            QueryParams::parse("active=true").get_bool(QueryKey::Active),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn persistent_keys_match_the_341_list_in_order() {
+        assert_eq!(
+            PERSISTENT_SEARCH_PARAM_KEYS,
+            [
+                "run_id_pattern",
+                "state",
+                "run_type",
+                "triggering_user_name_pattern",
+                "run_after_gte",
+                "run_after_lte",
+                "start_date_gte",
+                "start_date_lte",
+                "end_date_gte",
+                "end_date_lte",
+                "graph-operator",
+                "graph-task_group",
+                "graph-task_state",
+                "graph-map_index",
+                "graph-duration_gte",
+                "depth",
+                "downstream",
+                "mode",
+                "root",
+                "upstream",
+                "log_level",
+                "log_search",
+                "log_source",
+            ]
+        );
+    }
+
+    #[test]
+    fn persistent_merge_prefers_the_target_and_keeps_repeated_order() {
+        let current = "state=failed&tags=a&tags=b&log_search=foo&offset=2";
+        let target = "try_number=3&state=success&sort=key";
+        assert_eq!(
+            merge_persistent_search_params(current, target, PERSISTENT_SEARCH_PARAM_KEYS),
+            "try_number=3&state=success&sort=key&log_search=foo"
+        );
+        let target = "sort=key&sort=name";
+        assert_eq!(
+            merge_persistent_search_params(
+                "state=failed&state=running&state=failed",
+                target,
+                &["state"]
+            ),
+            "sort=key&sort=name&state=failed&state=running&state=failed"
+        );
+        assert_eq!(
+            merge_persistent_search_params("log_search=x", "", PERSISTENT_SEARCH_PARAM_KEYS),
+            "log_search=x"
+        );
+        assert_eq!(
+            merge_persistent_search_params("", "try_number=1", PERSISTENT_SEARCH_PARAM_KEYS),
+            "try_number=1"
+        );
+    }
+
+    #[test]
+    fn persistent_href_keeps_the_target_query_and_appends_the_rest() {
+        assert_eq!(
+            merge_persistent_search_href(
+                "/dags/etl/runs/run/tasks/try?try_number=2&region_id=r&region_index=0",
+                "try_number=5&region_id=r&state=failed&log_search=foo&offset=3"
+            ),
+            "/dags/etl/runs/run/tasks/try?try_number=2&region_id=r&region_index=0&state=failed&log_search=foo"
+        );
+        assert_eq!(
+            merge_persistent_search_href("/dags/etl/code", "state=failed&graph-operator=all"),
+            "/dags/etl/code?state=failed&graph-operator=all"
+        );
+        assert_eq!(
+            merge_persistent_search_href("/dags/etl/code", "offset=2&limit=2"),
+            "/dags/etl/code"
+        );
+    }
+
+    #[test]
+    fn strip_dags_list_position_keeps_filters_and_unrelated_keys() {
+        let stripped = strip_dags_list_position(&QueryParams::parse(
+            "limit=25&offset=2&sort=-dag_id&cursor=c&paused=false&tags=a&dag_folder=etl",
+        ));
+        assert_eq!(
+            stripped.to_query_string(),
+            "paused=false&tags=a&dag_folder=etl"
+        );
     }
 }

@@ -27,6 +27,26 @@ pub fn BaseLayout() -> Element {
     let shell = use_shell();
     let route = use_route::<Route>();
     let current_path = route.to_string();
+    let on_dags = crate::shell::dags_search::is_dags_list_path(&current_path);
+    let initial_search = if on_dags {
+        crate::shell::dags_search::dags_list_search_from_query(
+            &crate::detail::query::current_query().to_query_string(),
+        )
+    } else {
+        String::new()
+    };
+    let dags_search = crate::shell::dags_search::provide_dags_list_search(initial_search);
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    use_effect(move || {
+        if !on_dags {
+            let stored = crate::shell::dags_search::stored_dags_search();
+            if !stored.is_empty() {
+                dags_search.set(stored);
+            }
+        }
+    });
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    let _ = dags_search;
 
     // `<html lang dir>` lives outside the VDOM (ADR-119). The inline script in `index.html`
     // applies it before the first paint; this effect keeps it in sync after a language/theme
@@ -93,20 +113,29 @@ pub fn BaseLayout() -> Element {
 #[component]
 pub fn DagsNav(current_path: String) -> Element {
     let shell = use_shell();
+    let dags_href = crate::shell::dags_search::remembered_dags_href();
     let tabs = [
-        ("/dags", "nav.dags"),
-        ("/dag_runs", "dagRun_other"),
-        ("/task_instances", "taskInstance_other"),
+        ("/dags".to_string(), "nav.dags", dags_href),
+        (
+            "/dag_runs".to_string(),
+            "dagRun_other",
+            "/dag_runs".to_string(),
+        ),
+        (
+            "/task_instances".to_string(),
+            "taskInstance_other",
+            "/task_instances".to_string(),
+        ),
     ];
     rsx! {
         div { class: "airflow-nav-tabs",
-            for (href, key) in tabs {
+            for (path, key, href) in tabs {
                 {
                     let label = shell.t("common", key);
-                    let active = same_path(href, &current_path);
+                    let active = same_path(&path, &current_path);
                     rsx! {
                         a {
-                            href: airflow_ui_api::with_base(href),
+                            href: airflow_ui_api::with_base(&href),
                             class: if active {
                                 "airflow-nav-tab airflow-nav-tab--active"
                             } else {

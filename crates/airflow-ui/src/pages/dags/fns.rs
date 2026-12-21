@@ -24,6 +24,13 @@ use crate::data::auth::server_error;
 #[cfg(feature = "server")]
 use airflow_fab::authorize::{Entity, authorize_dag};
 
+/// `DAGTagCollectionResponse` (`datamodels/dags.py`): tag names and total for the Tags editor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DagTagNames {
+    pub tags: Vec<String>,
+    pub total_entries: i64,
+}
+
 /// `DAGPatchBody` (`datamodels/dags.py:164-181`): exactly one of the two fields.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,6 +129,20 @@ pub async fn dag_recent_task_state_counts(
     .await
     .map_err(api_error)?;
     Ok(counts)
+}
+
+/// `GET /ui/dags/tags?query` native tag options for the Tags filter: the same
+/// `GET /api/v2/dagTags` filters/order/pagination, scoped to the caller's readable Dags.
+#[get("/ui/api/dags/tags?query")]
+pub async fn dag_tags(query: Option<String>) -> Result<DagTagNames, ServerFnError> {
+    let readable = auth::require_dag_access("GET", None, &[]).await?.readable_dags();
+    let tags = airflow_dags::dag_tags_query(query.as_deref().unwrap_or_default(), readable.as_ref())
+        .await
+        .map_err(dag_error)?;
+    Ok(DagTagNames {
+        tags: tags.tags,
+        total_entries: tags.total_entries,
+    })
 }
 
 /// `PATCH /api/v2/dags/{dag_id}` (`routes/public/dags.py:315-363`).

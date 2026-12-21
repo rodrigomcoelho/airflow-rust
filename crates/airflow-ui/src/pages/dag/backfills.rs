@@ -713,6 +713,15 @@ fn filter_configs(shell: &crate::shell::ShellContext) -> Vec<FilterConfig> {
                 FilterOption::new(shell.t("components", "backfill.allRuns"), "completed"),
             ],
         ),
+        FilterConfig::select(
+            QueryKey::Active,
+            shell.t("components", "backfill.status"),
+            vec![
+                FilterOption::new(shell.t("components", "backfill.running"), "true"),
+                FilterOption::new(shell.t("components", "backfill.completed"), "false"),
+            ],
+        )
+        .with_icon(FilterIcon::PlayArrow),
     ]
 }
 
@@ -760,6 +769,11 @@ fn api_pairs(
         && !behavior.is_empty()
     {
         pairs.push(("reprocess_behavior".to_string(), behavior.clone()));
+    }
+    if let Some(FilterValue::Text(active)) = values.get(QueryKey::Active)
+        && matches!(active.as_str(), "true" | "false")
+    {
+        pairs.push(("active".to_string(), active.clone()));
     }
     pairs
 }
@@ -882,6 +896,7 @@ mod tests {
                 QueryKey::ReprocessBehavior,
                 FilterValue::text("failed"),
             ),
+            (QueryKey::Active, FilterValue::text("true")),
         ]);
         let pairs = api_pairs("canary", &state(), &values);
         assert!(pairs.contains(&("dag_id".into(), "canary".into())));
@@ -894,6 +909,23 @@ mod tests {
         assert!(pairs.contains(&("max_active_runs_gte".into(), "2".into())));
         assert!(pairs.contains(&("duration_lte".into(), "30".into())));
         assert!(pairs.contains(&("reprocess_behavior".into(), "failed".into())));
+        assert!(pairs.contains(&("active".into(), "true".into())));
+    }
+
+    #[test]
+    fn active_is_sent_only_for_a_known_choice() {
+        let values = FilterValues::from_entries([(
+            QueryKey::Active,
+            FilterValue::text("false"),
+        )]);
+        let pairs = api_pairs("canary", &state(), &values);
+        assert!(pairs.contains(&("active".into(), "false".into())));
+        let values = FilterValues::from_entries([(
+            QueryKey::Active,
+            FilterValue::text(""),
+        )]);
+        let pairs = api_pairs("canary", &state(), &values);
+        assert!(!pairs.iter().any(|(key, _)| key == "active"));
     }
 
     #[test]

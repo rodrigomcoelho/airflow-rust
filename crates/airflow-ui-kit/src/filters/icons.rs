@@ -127,6 +127,27 @@ pub fn icon(icon: FilterIcon, size: Option<u32>) -> Element {
             "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2M12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8m.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z",
         ),
         FilterIcon::Pause => filled(size, "0 0 24 24", "M6 19h4V5H6zm8-14v14h4V5z"),
+        FilterIcon::PlayArrow => filled(size, "0 0 24 24", "M8 5v14l11-7z"),
+        FilterIcon::ErrorOutline => filled(
+            size,
+            "0 0 24 24",
+            "M11 15h2v2h-2zm0-8h2v6h-2zm.99-5C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2M12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8",
+        ),
+        FilterIcon::BarChart => stroked(
+            size,
+            rsx! {
+                line { x1: "18", y1: "20", x2: "18", y2: "10" }
+                line { x1: "12", y1: "20", x2: "12", y2: "4" }
+                line { x1: "6", y1: "20", x2: "6", y2: "14" }
+            },
+        ),
+        FilterIcon::Brackets => stroked(
+            size,
+            rsx! {
+                path { d: "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-2" }
+                path { d: "M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h2" }
+            },
+        ),
         FilterIcon::Star => filled(
             size,
             "0 0 24 24",

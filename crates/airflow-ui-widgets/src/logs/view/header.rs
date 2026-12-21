@@ -73,6 +73,9 @@ pub struct TaskLogHeaderProps {
     pub on_filters_change: EventHandler<LogFilters>,
     /// Search change.
     pub on_search_change: EventHandler<String>,
+    /// Search input blurred; flush the URL without waiting for the debounce.
+    #[props(default)]
+    pub on_search_blur: Option<EventHandler<String>>,
     /// Next match.
     pub on_search_next: EventHandler<()>,
     /// Previous match.
@@ -160,6 +163,7 @@ pub fn TaskLogHeader(props: TaskLogHeaderProps) -> Element {
                     current_match: search.current,
                     total_matches: search.total,
                     on_change: move |query| props.on_search_change.call(query),
+                    on_blur: props.on_search_blur,
                     on_next: move |_| props.on_search_next.call(()),
                     on_previous: move |_| props.on_search_previous.call(()),
                 }

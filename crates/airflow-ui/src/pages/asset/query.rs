@@ -2,7 +2,8 @@
 //!
 //! Ports `pages/Asset/AssetEvents.tsx` and `.../AssetStateStore/AssetStateStore.tsx`: the table
 //! URL state (`offset`, `limit`, `sort`) plus the events filter bar (`asset_event_date_range` →
-//! `start_date`/`end_date`, `dag_id`, `task_id`).
+//! `start_date`/`end_date`, `dag_id`, `task_id`, `source_run_id`, `source_map_index`,
+//! `partition_key`).
 //!
 //! `useTableURLState` writes the page index into `offset`; the API query multiplies it by the page
 //! size. The events tab starts from `-timestamp` because its table has no initial sorting.
@@ -26,6 +27,9 @@ pub(crate) struct AssetEventsUrlState {
     pub task_id: String,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
+    pub source_run_id: Option<String>,
+    pub source_map_index: Option<String>,
+    pub partition_key: Option<String>,
 }
 
 impl AssetEventsUrlState {
@@ -49,6 +53,9 @@ impl AssetEventsUrlState {
                 .to_string(),
             start_date: non_empty(params.get(QueryKey::StartDate)),
             end_date: non_empty(params.get(QueryKey::EndDate)),
+            source_run_id: non_empty(params.get(QueryKey::SourceRunId)),
+            source_map_index: non_empty(params.get(QueryKey::SourceMapIndex)),
+            partition_key: non_empty(params.get(QueryKey::PartitionKey)),
         }
     }
 
@@ -89,6 +96,21 @@ impl AssetEventsUrlState {
         if let Some(value) = &self.end_date {
             pairs.push(("timestamp_lte".to_string(), value.clone()));
         }
+        if let Some(value) = &self.source_run_id {
+            pairs.push(("source_run_id".to_string(), value.clone()));
+        }
+        if let Some(value) = &self.source_map_index {
+            let number = value.parse::<f64>().ok();
+            pairs.push((
+                "source_map_index".to_string(),
+                number
+                    .map(airflow_ui_kit::filters::url::format_number)
+                    .unwrap_or_else(|| value.clone()),
+            ));
+        }
+        if let Some(value) = &self.partition_key {
+            pairs.push(("partition_key".to_string(), value.clone()));
+        }
         let query = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(pairs)
             .finish();
@@ -106,6 +128,13 @@ impl AssetEventsUrlState {
         write_or_remove(url, QueryKey::TaskId, &self.task_id);
         write_optional(url, QueryKey::StartDate, self.start_date.as_deref());
         write_optional(url, QueryKey::EndDate, self.end_date.as_deref());
+        write_optional(url, QueryKey::SourceRunId, self.source_run_id.as_deref());
+        write_optional(
+            url,
+            QueryKey::SourceMapIndex,
+            self.source_map_index.as_deref(),
+        );
+        write_optional(url, QueryKey::PartitionKey, self.partition_key.as_deref());
     }
 }
 
@@ -431,4 +460,30 @@ mod tests {
         assert!(!pairs.iter().any(|(key, _)| key == "limit"));
         assert!(!pairs.iter().any(|(key, _)| key == "task_id"));
     }
+
+    #[test]
+    fn asset_event_filters_are_read_written_and_sent() {
+        let params = QueryParams::parse(
+            "asset_event_date_range=x&source_run_id=run_1&source_map_index=-1&partition_key=2026-01-15",
+        );
+        let mut state = AssetEventsUrlState::read(&params, 50, "/assets/7");
+        assert_eq!(state.source_run_id.as_deref(), Some("run_1"));
+        assert_eq!(state.source_map_index.as_deref(), Some("-1"));
+        assert_eq!(state.partition_key.as_deref(), Some("2026-01-15"));
+        let (_, query) = state.api_query("7");
+        assert!(query.contains("source_run_id=run_1"), "{query}");
+        assert!(query.contains("source_map_index=-1"), "{query}");
+        assert!(!query.contains("source_map_index=-1.0"), "{query}");
+        assert!(query.contains("partition_key=2026-01-15"), "{query}");
+
+        state.source_run_id = None;
+        state.source_map_index = Some("3".into());
+        state.partition_key = Some("p".into());
+        let mut url = params.clone();
+        state.write(&mut url, 50, "/assets/7");
+        assert_eq!(url.get(QueryKey::SourceRunId), None);
+        assert_eq!(url.get(QueryKey::SourceMapIndex), Some("3"));
+        assert_eq!(url.get(QueryKey::PartitionKey), Some("p"));
+    }
+
 }

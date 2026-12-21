@@ -47,6 +47,7 @@ pub fn EditorDispatch(
     #[props(default)] on_match_mode_change: Option<
         EventHandler<(airflow_ui_api::QueryKey, MatchMode)>,
     >,
+    #[props(default)] on_option_search: Option<EventHandler<(airflow_ui_api::QueryKey, String)>>,
 ) -> Element {
     let config = entry.config;
     let value = entry.value;
@@ -79,6 +80,9 @@ pub fn EditorDispatch(
                 on_remove,
                 match_mode,
                 on_match_mode_change,
+                advanced_search,
+                on_toggle_advanced: on_advanced_search_change,
+                on_option_search,
                 labels,
                 remove_label,
             }

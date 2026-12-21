@@ -1462,9 +1462,13 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             Ok(readable) => readable,
             Err(response) => return response,
         };
-        return match airflow_dags::tags_scoped(readable.as_ref()).await {
+        let query = req.uri().query().unwrap_or_default();
+        return match airflow_dags::dag_tags_query(query, readable.as_ref()).await {
             Ok(tags) => json(StatusCode::OK, tags.to_json()),
-            Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+            Err(err) => json(
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                err.body(),
+            ),
         };
     }
 
