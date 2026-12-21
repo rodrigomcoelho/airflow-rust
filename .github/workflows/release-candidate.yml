@@ -116,6 +116,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
     with:
       ref: ${{ needs.prepare.outputs.sha }}
       tags: ${{ needs.prepare.outputs.version }}-rc.${{ needs.prepare.outputs.rc }}
@@ -157,6 +158,8 @@ jobs:
     uses: ./.github/workflows/quickstart.yml
     permissions:
       contents: read
+      packages: read
+      actions: read
     with:
       image: ghcr.io/rodrigomcoelho/airflow-rust:${{ needs.prepare.outputs.version }}-rc.${{ needs.prepare.outputs.rc }}
       ref: ${{ needs.prepare.outputs.sha }}
