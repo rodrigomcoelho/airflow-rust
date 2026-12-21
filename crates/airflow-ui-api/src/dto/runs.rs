@@ -226,13 +226,16 @@ pub struct TaskInstanceBulkRequest {
     pub update_mask: Option<Vec<String>>,
 }
 
-/// One failed entity of a bulk write. The reference's `errors` is an open map; the page only
-/// renders the entity and its message.
+/// One failed entity of a bulk write. The reference's `errors` is an open map; the UI path
+/// carries `entity`/`error`, while the REST route's `{"error", "status_code"}` also decodes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BulkEntityError {
     /// The identifier the reference echoes in `success`, so `deselectKeys` works.
-    pub entity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
     pub error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
 }
 
 /// `BulkActionResponse` for one action.
@@ -301,7 +304,9 @@ pub struct DagRunClearRequest {
 /// clear the cleared runs. Both arms carry `total_entries`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DagRunClearResponse {
+    #[serde(default)]
     pub dag_runs: Vec<DagRunResponse>,
+    #[serde(default)]
     pub task_instances: Vec<TaskInstanceResponse>,
     pub total_entries: i64,
 }
@@ -541,12 +546,35 @@ mod tests {
         let response = BulkResponse::update(BulkActionResponse {
             success: vec!["d.r".into()],
             errors: vec![BulkEntityError {
-                entity: "d.r2".into(),
+                entity: Some("d.r2".into()),
                 error: "nope".into(),
+                status_code: None,
             }],
         });
         let text = serde_json::to_string(&response).unwrap();
         assert!(text.contains(r#""update":{"success":["d.r"],"errors""#));
         assert!(!text.contains("delete"));
+        assert!(text.contains(r#"{"entity":"d.r2","error":"nope"}"#));
+    }
+
+    #[test]
+    fn rest_bulk_and_clear_shapes_decode_without_changing_serialization() {
+        let rest: BulkResponse = serde_json::from_str(
+            r#"{"create":null,"update":{"success":["d.r"],"errors":[{"error":"nope","status_code":404}]},"delete":null}"#,
+        )
+        .unwrap();
+        let update = rest.update.unwrap();
+        assert_eq!(update.errors[0].error, "nope");
+        assert_eq!(update.errors[0].status_code, Some(404));
+        assert_eq!(update.errors[0].entity, None);
+
+        let clear: DagRunClearResponse =
+            serde_json::from_str(r#"{"task_instances":[],"total_entries":0}"#).unwrap();
+        assert!(clear.dag_runs.is_empty());
+        let clear: DagRunClearResponse = serde_json::from_str(
+            r#"{"dag_runs":[],"total_entries":0,"total_entries_limit":null,"next_cursor":null,"previous_cursor":null}"#,
+        )
+        .unwrap();
+        assert!(clear.task_instances.is_empty());
     }
 }

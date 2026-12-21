@@ -2,7 +2,7 @@
 //!
 //! A body the reference rejects goes to the original, which answers it with pydantic's own text.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -225,6 +225,62 @@ fn parse_team_body(body: &[u8]) -> Result<Option<String>, TeamWriteError> {
             "'team_name' must be a string".to_string(),
         )),
     }
+}
+
+/// The existing `team_name` of each id of a team-owned resource: the batched lookup the bulk
+/// `requires_access_*_bulk` dependencies do (`security.py:900-1120`).
+pub async fn existing_team_names(
+    resource: TeamResource,
+    ids: &[String],
+) -> Result<HashMap<String, Option<String>>, TeamWriteError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| TeamWriteError::Internal("database unavailable".to_string()))?;
+    let (table, id_column) = resource.table_columns();
+    let sql = format!("select {id_column}, team_name from {table} where {id_column} = any($1)");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| TeamWriteError::Internal(err.to_string()))?;
+    let mut out = HashMap::new();
+    for row in rows {
+        use sqlx::Row;
+        let id: String = row
+            .try_get(0)
+            .map_err(|err: sqlx::Error| TeamWriteError::Internal(err.to_string()))?;
+        let team: Option<String> = row
+            .try_get(1)
+            .map_err(|err: sqlx::Error| TeamWriteError::Internal(err.to_string()))?;
+        out.insert(id, team);
+    }
+    Ok(out)
+}
+
+/// `batch_is_authorized_{variable,connection,pool}` for a SimpleAuthManager multi-team caller:
+/// every request's resource team must be one of the caller's teams (an empty team is no team)
+/// and the role must be OP or ADMIN; an admin is always allowed (`simple_auth_manager.py:493-524`).
+pub fn authorize_bulk_team(
+    user: &User,
+    requirements: &[(String, Option<String>)],
+) -> Result<(), TeamWriteError> {
+    if user.is_admin() {
+        return Ok(());
+    }
+    if !airflow_fab::authorize::can_write_team_resource(&user.role) {
+        return Err(TeamWriteError::Forbidden);
+    }
+    for (_, team) in requirements {
+        if let Some(team) = team.as_deref().filter(|name| !name.is_empty())
+            && !user.teams.iter().any(|name| name == team)
+        {
+            return Err(TeamWriteError::Forbidden);
+        }
+    }
+    Ok(())
 }
 
 /// `requires_access_{pool,variable,connection}` for a SimpleAuthManager multi-team caller:

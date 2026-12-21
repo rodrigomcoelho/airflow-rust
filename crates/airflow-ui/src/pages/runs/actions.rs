@@ -96,8 +96,12 @@ pub(crate) fn ActionErrors(
         .map(|bulk| bulk.errors)
         .unwrap_or_default()
         .into_iter()
-        .map(|BulkEntityError { entity, error }| {
-            rsx! { li { "{entity}: {error}" } }
+        .map(|BulkEntityError { entity, error, .. }| {
+            let text = match entity {
+                Some(entity) => format!("{entity}: {error}"),
+                None => error,
+            };
+            rsx! { li { "{text}" } }
         })
         .collect::<Vec<_>>();
     rsx! {

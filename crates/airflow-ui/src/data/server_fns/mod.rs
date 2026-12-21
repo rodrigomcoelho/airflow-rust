@@ -44,9 +44,9 @@ pub use calendar::{
 #[cfg(feature = "server")]
 pub(crate) use common::{api_error, internal_error};
 pub use connections::{
-    BulkDeleteBody, BulkDeleteError, BulkDeleteResult, ConnectionBody, ConnectionUpdateBody,
-    bulk_delete_connections, connection_hook_meta, connections, create_connection,
-    delete_connection, test_connection, update_connection,
+    BulkDeleteBody, BulkDeleteError, BulkDeleteFields, BulkDeleteResponse, BulkDeleteResult,
+    ConnectionBody, ConnectionUpdateBody, bulk_delete_connections, connection_hook_meta,
+    connections, create_connection, delete_connection, test_connection, update_connection,
 };
 pub use dag::{
     ASSET_EVENTS, AssetEventCollection, AssetEventDagRun, AssetEventRow, DAG_RUNS,

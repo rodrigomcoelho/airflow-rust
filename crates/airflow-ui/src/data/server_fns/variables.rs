@@ -124,6 +124,7 @@ pub struct VariableBulkResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VariableBulkError {
     pub error: String,
+    #[serde(default)]
     pub status_code: u16,
 }
 
@@ -456,5 +457,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn bulk_response_decodes_rest_errors_without_status_code() {
+        let response: VariableBulkResponse = serde_json::from_str(
+            r#"{"create":null,"update":{"success":[],"errors":[{"error":"bad"}]},"delete":{"success":["k"],"errors":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!(response.update.unwrap().errors[0].status_code, 0);
+        assert_eq!(response.delete.unwrap().success, vec!["k".to_string()]);
+        let wire = serde_json::to_string(&VariableBulkResponse {
+            create: None,
+            update: None,
+            delete: Some(VariableBulkResult {
+                success: vec!["k".into()],
+                errors: vec![VariableBulkError {
+                    error: "missing".into(),
+                    status_code: 404,
+                }],
+            }),
+        })
+        .unwrap();
+        assert!(wire.contains(r#""status_code":404"#));
     }
 }

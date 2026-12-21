@@ -65,6 +65,7 @@ struct ClearBody {
     include_future: bool,
     include_past: bool,
     prevent_running_task: bool,
+    keep_task_state: bool,
     note: Option<String>,
     run_on_latest_version: Option<bool>,
     loop_selection: Option<&'static str>,
@@ -211,6 +212,7 @@ fn parse_clear(bytes: &[u8]) -> Result<ClearBody, ApiError> {
     let include_future = parse_bool(&body, "include_future", false, &mut errors);
     let include_past = parse_bool(&body, "include_past", false, &mut errors);
     let prevent_running_task = parse_bool(&body, "prevent_running_task", false, &mut errors);
+    let keep_task_state = parse_bool(&body, "keep_task_state", false, &mut errors);
     let run_on_latest_version = match body.get("run_on_latest_version") {
         None | Some(Value::Null) => None,
         Some(value) => match as_bool(value) {
@@ -297,6 +299,7 @@ fn parse_clear(bytes: &[u8]) -> Result<ClearBody, ApiError> {
         include_future,
         include_past,
         prevent_running_task,
+        keep_task_state,
         note,
         run_on_latest_version,
         loop_selection,
@@ -539,7 +542,7 @@ async fn next_attempt(
         select $1::uuid, ti.task_id, ti.dag_id, ti.run_id, ti.region_index, ti.region_id, null,
                $2, $3, true, null, null, null, $4, $5, $6, $7, $8, $9, false, $10, $11,
                null, null, null, null, null, null, null, null, $12::uuid, $13, ti.task_display_name,
-               null, null, null, null, null, ti.trigger_timeout, null, null, ti.rendered_map_index, now()
+               null, null, null, null, null, ti.trigger_timeout, null, 'null'::jsonb, ti.rendered_map_index, now()
         from task_instance ti where ti.id = $14::uuid
         "#,
     )
@@ -598,8 +601,8 @@ async fn weight_into(
                retry_reason = null,
                retry_delay_override = null,
                retry_at = null,
-               next_method = null,
-               next_kwargs = null,
+               next_method = case when next_method is not null then null else next_method end,
+               next_kwargs = case when next_kwargs is not null then 'null'::jsonb else next_kwargs end,
                dag_version_id = coalesce($3::uuid, dag_version_id),
                queue = $4,
                pool = $5,
@@ -896,6 +899,27 @@ pub async fn clear(
         }
     }
 
+    if !body.keep_task_state {
+        for id in &successors {
+            sqlx::query(
+                r#"
+                delete from task_state_store tss
+                using task_instance ti
+                where ti.id = $1::uuid
+                  and tss.dag_id = ti.dag_id
+                  and tss.run_id = ti.run_id
+                  and tss.task_id = ti.task_id
+                  and tss.region_id = ti.region_id
+                  and tss.region_index = ti.region_index
+                "#,
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+    }
+
     tx.commit().await.map_err(internal)?;
     let collection = crate::task_instances::by_ids(pool, &successors)
         .await
@@ -978,6 +1002,7 @@ async fn touch_run(
                context_carrier = $4,
                state = case when $5 then 'queued' else state end,
                start_date = case when $5 then null else start_date end,
+               end_date = case when $5 then null else end_date end,
                last_scheduling_decision = case when $5 then null else last_scheduling_decision end
          where dag_id = $1 and run_id = $2
         "#,
@@ -1100,6 +1125,8 @@ pub async fn clear_run_supported(dag_id: &str, run_id: &str, bytes: &[u8]) -> bo
 pub struct BulkClear {
     pub entries: Vec<(String, String)>,
     pub note: Option<String>,
+    pub dry_run: bool,
+    pub only_failed: bool,
 }
 
 /// The two 400s of the bulk body (`dag_run.py:411-431`).
@@ -1113,6 +1140,11 @@ pub fn parse_bulk_clear(url_dag_id: &str, bytes: &[u8]) -> Result<BulkClear, Api
         }
     };
     let note = body.get("note").and_then(Value::as_str).map(str::to_string);
+    let dry_run = body.get("dry_run").and_then(Value::as_bool).unwrap_or(true);
+    let only_failed = body
+        .get("only_failed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut entries: Vec<(String, String)> = Vec::new();
     let mut seen = HashSet::new();
     let wildcard = url_dag_id == "~";
@@ -1154,7 +1186,12 @@ pub fn parse_bulk_clear(url_dag_id: &str, bytes: &[u8]) -> Result<BulkClear, Api
             entries.push((dag_id, run_id.to_string()));
         }
     }
-    Ok(BulkClear { entries, note })
+    Ok(BulkClear {
+        entries,
+        note,
+        dry_run,
+        only_failed,
+    })
 }
 
 /// The run's serialized tasks contain a mapped task; `None` when the run/version is missing.
@@ -1217,14 +1254,17 @@ pub async fn bulk_clear_supported(url_dag_id: &str, bytes: &[u8]) -> bool {
     {
         return false;
     }
-    if body.get("dry_run").and_then(Value::as_bool) != Some(false) {
-        return false;
+    match body.get("dry_run") {
+        None | Some(Value::Bool(_)) => {}
+        _ => return false,
     }
-    for flag in ["only_failed", "only_new"] {
-        match body.get(flag) {
-            None | Some(Value::Null) | Some(Value::Bool(false)) => {}
-            _ => return false,
-        }
+    match body.get("only_failed") {
+        None | Some(Value::Bool(_)) => {}
+        _ => return false,
+    }
+    match body.get("only_new") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+        _ => return false,
     }
     match body.get("run_on_latest_version") {
         None | Some(Value::Null) | Some(Value::Bool(false)) => {}
@@ -1359,14 +1399,39 @@ pub async fn bulk_clear(
             )));
         }
     }
+    if bulk.dry_run {
+        let mut affected = Vec::new();
+        for (dag_id, run_id) in &bulk.entries {
+            let body = json!({
+                "dry_run": true,
+                "only_failed": bulk.only_failed,
+                "only_running": false,
+                "dag_run_id": run_id,
+                "reset_dag_runs": true,
+                "keep_task_state": true,
+            });
+            let response = clear(pool, dag_id, body.to_string().as_bytes(), user_id).await?;
+            let parsed: Value = serde_json::from_str(&response).map_err(internal)?;
+            if let Some(items) = parsed.get("task_instances").and_then(Value::as_array) {
+                affected.extend(items.iter().cloned());
+            }
+        }
+        let total_entries = affected.len() as i64;
+        return Ok(json!({
+            "task_instances": affected,
+            "total_entries": total_entries,
+        })
+        .to_string());
+    }
     let mut runs = Vec::with_capacity(bulk.entries.len());
     for (dag_id, run_id) in &bulk.entries {
         let body = json!({
             "dry_run": false,
-            "only_failed": false,
+            "only_failed": bulk.only_failed,
             "only_running": false,
             "dag_run_id": run_id,
             "reset_dag_runs": true,
+            "keep_task_state": true,
         });
         clear(pool, dag_id, body.to_string().as_bytes(), user_id).await?;
         if let Some(note) = &bulk.note {
@@ -1427,6 +1492,7 @@ pub async fn clear_run(
         "only_running": false,
         "dag_run_id": run_id,
         "reset_dag_runs": true,
+        "keep_task_state": true,
     });
     clear(pool, dag_id, body.to_string().as_bytes(), user_id).await?;
     if let Some(note) = note {
@@ -1776,6 +1842,7 @@ pub async fn clear_partitions(dag_id: &str, bytes: &[u8]) -> Result<String, ApiE
                         "only_running": false,
                         "dag_run_id": run_id,
                         "reset_dag_runs": true,
+                        "keep_task_state": true,
                     });
                     clear(pool, dag_id, clear_body.to_string().as_bytes(), None).await?;
                 }
