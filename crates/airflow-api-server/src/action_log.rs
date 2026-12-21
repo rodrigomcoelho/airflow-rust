@@ -559,22 +559,61 @@ fn mask_variable_fields(map: &Map<String, Value>) -> Map<String, Value> {
         .collect()
 }
 
+/// `_mask_bulk_entities` (`decorators.py:60-95`): a `BulkBody` carries the entities two levels
+/// down; non-bulk bodies return `None`.
+fn mask_bulk_entities(
+    map: &Map<String, Value>,
+    mask_entity: impl Fn(&Map<String, Value>) -> Map<String, Value>,
+) -> Option<Map<String, Value>> {
+    let actions = map.get("actions")?.as_array()?;
+    let masked_actions: Vec<Value> = actions
+        .iter()
+        .map(|action| {
+            let Some(action_map) = action.as_object() else {
+                return action.clone();
+            };
+            let Some(entities) = action_map.get("entities").and_then(Value::as_array) else {
+                return action.clone();
+            };
+            let masked_entities: Vec<Value> = entities
+                .iter()
+                .map(|entity| match entity.as_object() {
+                    Some(entity_map) => Value::Object(mask_entity(entity_map)),
+                    None => entity.clone(),
+                })
+                .collect();
+            let mut out = action_map.clone();
+            out.insert("entities".to_string(), Value::Array(masked_entities));
+            Value::Object(out)
+        })
+        .collect();
+    let mut out = map.clone();
+    out.insert("actions".to_string(), Value::Array(masked_actions));
+    Some(out)
+}
+
 /// `_mask_connection_entity` (`decorators.py:100-133`): a sensitive field is masked by name and the
 /// `extra` JSON keeps only the keys of its values, which can hide under any name.
 fn mask_connection_fields(map: &Map<String, Value>) -> Map<String, Value> {
     map.iter()
         .map(|(key, value)| {
-            if key == "extra" && value.as_str().is_some_and(|text| !text.is_empty()) {
-                let masked = match value.as_str().map(serde_json::from_str::<Value>) {
-                    Some(Ok(Value::Object(extra))) => Value::Object(
-                        extra
-                            .keys()
-                            .map(|key| (key.clone(), Value::String(MASK.to_string())))
-                            .collect(),
-                    ),
-                    Some(Ok(_)) => Value::String(
-                        "Expected JSON object in `extra` field, got non-dict JSON".into(),
-                    ),
+            if key == "extra" && python_truthy(value) {
+                let masked = match value {
+                    Value::String(text) if !text.is_empty() => {
+                        match serde_json::from_str::<Value>(text) {
+                            Ok(Value::Object(extra)) => Value::Object(
+                                extra
+                                    .keys()
+                                    .map(|key| (key.clone(), Value::String(MASK.to_string())))
+                                    .collect(),
+                            ),
+                            Ok(_) => Value::String(
+                                "Expected JSON object in `extra` field, got non-dict JSON".into(),
+                            ),
+                            Err(_) => Value::String("Encountered non-JSON in `extra` field".into()),
+                        }
+                    }
+                    Value::String(_) => redact(value, key, 0),
                     _ => Value::String("Encountered non-JSON in `extra` field".into()),
                 };
                 return (key.clone(), masked);
@@ -635,12 +674,22 @@ fn masked_extra(
     // The reference swaps the entity in for these families (a body replaces the query/path fields)
     // so a secret whose key name carries no hint is still hidden.
     if event.contains("variable") {
-        let entity = body.cloned().unwrap_or_else(|| extra.clone());
-        return (mask_variable_fields(&entity), has_is_paused);
+        let entity = match body {
+            Some(map) if !map.is_empty() => map.clone(),
+            _ => extra.clone(),
+        };
+        let masked = mask_bulk_entities(&entity, mask_variable_fields)
+            .unwrap_or_else(|| mask_variable_fields(&entity));
+        return (masked, has_is_paused);
     }
     if event.contains("connection") {
-        let entity = body.cloned().unwrap_or_else(|| extra.clone());
-        return (mask_connection_fields(&entity), has_is_paused);
+        let entity = match body {
+            Some(map) if !map.is_empty() => map.clone(),
+            _ => extra.clone(),
+        };
+        let masked = mask_bulk_entities(&entity, mask_connection_fields)
+            .unwrap_or_else(|| mask_connection_fields(&entity));
+        return (masked, has_is_paused);
     }
     let mut merged = extra;
     if let Some(masked_body) = &masked_body {

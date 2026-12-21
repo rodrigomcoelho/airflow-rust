@@ -121,6 +121,11 @@ pub fn need(route: &str) -> Need {
             method: None,
         };
     }
+    if path == "/api/v2/dags/bulk" || (method == "PATCH" && path == "/api/v2/dags/{dag_id}/dagRuns")
+    {
+        // The bulk handlers authorize every concrete Dag named in the body themselves.
+        return Need::Auth;
+    }
     if path.starts_with("/api/v2/dags/")
         && (path.ends_with("/assets/queuedEvents")
             || path.ends_with("/assets/{asset_id}/queuedEvents"))

@@ -16,6 +16,7 @@ mod airflow_assets;
 mod airflow_config;
 mod airflow_conn;
 mod airflow_dags;
+mod airflow_dags_bulk;
 mod airflow_db;
 mod airflow_fab;
 mod airflow_ops;
@@ -56,7 +57,7 @@ async fn dags_or_proxy(
 
 /// The parameters of `route` (`/users/{id}`, `/files/{*rest}`) in `path`, percent-decoded; one
 /// whose escapes are not UTF-8 stays as sent.
-fn path_params(route: &str, path: &str) -> HashMap<String, String> {
+pub(crate) fn path_params(route: &str, path: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
     let mut segments = path.trim_start_matches('/').split('/');
     for part in route.trim_start_matches('/').split('/') {
@@ -458,6 +459,16 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
     ),
     ("POST", "/api/v2/assets/events"),
+    // Bulk writes and bulk Rust UI server functions.
+    ("PATCH", "/api/v2/dags/bulk"),
+    ("PATCH", "/api/v2/dags"),
+    ("PATCH", "/api/v2/dags/{dag_id}/dagRuns"),
+    (
+        "PATCH",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+    ),
+    ("PATCH", "/api/v2/variables"),
+    ("PATCH", "/api/v2/connections"),
 ];
 
 fn team_native_request(req: &Request) -> bool {
@@ -635,7 +646,10 @@ pub fn router() -> Router<Original> {
         .route("/api/v2/config/section/{section}/option/{option}", get(route_3).fallback(original::proxy))
         .route(
             "/api/v2/connections",
-            get(route_29).post(route_46).fallback(original::proxy),
+            get(route_29)
+                .post(route_46)
+                .patch(route_bulk_connections)
+                .fallback(original::proxy),
         )
         .route(
             "/api/v2/connections/test",
@@ -666,7 +680,16 @@ pub fn router() -> Router<Original> {
         .route("/api/v2/dagStats", get(route_8).fallback(original::proxy))
         .route("/api/v2/dagTags", get(route_25).fallback(original::proxy))
         .route("/api/v2/dagWarnings", get(route_62).fallback(original::proxy))
-        .route("/api/v2/dags", get(route_21).fallback(original::proxy))
+        .route(
+            "/api/v2/dags",
+            get(route_21)
+                .patch(route_patch_dags)
+                .fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/bulk",
+            patch(route_bulk_dags).fallback(original::proxy),
+        )
         .route(
             "/api/v2/dags/{dag_id}/favorite",
             post(route_63).fallback(original::proxy),
@@ -691,7 +714,13 @@ pub fn router() -> Router<Original> {
             "/api/v2/dags/{dag_id}/clearPartitions",
             post(route_99).fallback(original::proxy),
         )
-        .route("/api/v2/dags/{dag_id}/dagRuns", get(route_15).post(route_16).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns",
+            get(route_15)
+                .post(route_16)
+                .patch(route_bulk_dag_runs)
+                .fallback(original::proxy),
+        )
         .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}", get(route_17).patch(route_18).delete(route_65).fallback(original::proxy))
         .route(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/wait",
@@ -751,7 +780,12 @@ pub fn router() -> Router<Original> {
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/externalLogUrl/{try_number}",
             get(route_77).fallback(original::proxy),
         )
-        .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances", get(route_9).fallback(original::proxy))
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+            get(route_9)
+                .patch(route_bulk_task_instances)
+                .fallback(original::proxy),
+        )
         .route(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
             get(route_10)
@@ -830,7 +864,10 @@ pub fn router() -> Router<Original> {
         .route("/api/v2/pools", get(route_27).post(route_40).fallback(original::proxy))
         .route(
             "/api/v2/variables",
-            get(route_28).post(route_43).fallback(original::proxy),
+            get(route_28)
+                .post(route_43)
+                .patch(route_bulk_variables)
+                .fallback(original::proxy),
         )
         .route(
             "/api/v2/variables/{*variable_key}",
@@ -1736,6 +1773,54 @@ async fn route_111(State(original): State<Original>, req: Request) -> Response {
     match ui_writes::dispatch(original.clone(), req).await {
         Ok(response) => response,
         Err(req) => airflow_ui::ui_api_or_react(original, *req).await,
+    }
+}
+
+async fn route_bulk_dags(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags_bulk::handle_bulk_dags(req).await
+}
+
+async fn route_patch_dags(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags_bulk::handle_patch_dags(req).await
+}
+
+async fn route_bulk_dag_runs(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags_bulk::handle_bulk_dag_runs(req).await
+}
+
+async fn route_bulk_task_instances(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags_bulk::handle_bulk_task_instances(req).await
+}
+
+async fn route_bulk_variables(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    match airflow_conn::handle_bulk_write("PATCH /api/v2/variables", req).await {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
+async fn route_bulk_connections(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") || !simple_auth::multi_team_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    match airflow_conn::handle_bulk_write("PATCH /api/v2/connections", req).await {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
     }
 }
 
@@ -2984,7 +3069,6 @@ mod tests {
             ),
             ("GET", "/api/v2/dags/ui_parity_healthy/"),
             ("PUT", "/api/v2/pools/a"),
-            ("PATCH", "/api/v2/variables"),
             ("GET", "/api/v2/pools/"),
             ("GET", "/api/v2/connections/a/b"),
             ("GET", "/api/v2/connections/enqueue-test"),
@@ -3058,6 +3142,13 @@ mod tests {
                 "DELETE",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract",
             ),
+            ("PATCH", "/api/v2/dags/bulk"),
+            ("PATCH", "/api/v2/dags"),
+            ("PATCH", "/api/v2/dags/ui_parity_healthy/dagRuns"),
+            (
+                "PATCH",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances",
+            ),
         ] {
             assert!(team_native_route(method, path), "{method} {path}");
         }
@@ -3065,7 +3156,6 @@ mod tests {
             ("PATCH", "/api/v2/backfills/1/pause"),
             ("DELETE", "/api/v2/backfills/1/pause"),
             ("POST", "/api/v2/parseDagFile/token"),
-            ("PATCH", "/api/v2/dags"),
             ("PUT", "/api/v2/pools/ui_parity_pool"),
             ("PATCH", "/api/v2/pools"),
             ("PUT", "/api/v2/variables/ui_parity_greeting"),
@@ -3078,8 +3168,6 @@ mod tests {
                 "POST",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/-1/hitlDetails",
             ),
-            ("POST", "/ui/api/dag_runs/bulk"),
-            ("POST", "/ui/api/dag_runs/clear"),
             (
                 "PUT",
                 "/api/v2/dags/ui_parity_healthy/dagRuns/seed/taskInstances/extract/state-store/",
@@ -3096,11 +3184,15 @@ mod tests {
             ("PATCH", "/api/v2/pools/ui_parity_pool"),
             ("DELETE", "/api/v2/pools/ui_parity_pool"),
             ("POST", "/api/v2/variables"),
+            ("PATCH", "/api/v2/variables"),
             ("PATCH", "/api/v2/variables/ui_parity_greeting"),
             ("DELETE", "/api/v2/variables/ui_parity_greeting"),
             ("POST", "/api/v2/connections"),
+            ("PATCH", "/api/v2/connections"),
             ("PATCH", "/api/v2/connections/ui_parity_http"),
             ("DELETE", "/api/v2/connections/ui_parity_http"),
+            ("PATCH", "/ui/api/variables/bulk"),
+            ("POST", "/ui/api/connections/bulk_delete"),
             ("POST", "/api/v2/assets/920001/materialize"),
             ("DELETE", "/api/v2/assets/920001/state-store"),
             ("PUT", "/api/v2/assets/920001/state-store/a/b"),
@@ -3136,7 +3228,6 @@ mod tests {
         }
         for (method, path) in [
             ("PUT", "/api/v2/pools/ui_parity_pool"),
-            ("PATCH", "/api/v2/variables"),
             ("POST", "/api/v2/connections/ui_parity_http"),
             ("PATCH", "/api/v2/connections/a/b"),
             ("DELETE", "/api/v2/connections/a/b"),
@@ -3405,13 +3496,15 @@ mod tests {
             ("PUT", "/ui/api/backfills/981001/unpause"),
             ("PUT", "/ui/api/backfills/981001/cancel"),
             ("POST", "/ui/api/dag_runs/patch"),
+            ("POST", "/ui/api/dag_runs/bulk"),
+            ("POST", "/ui/api/dag_runs/clear"),
             ("POST", "/ui/api/task_instances/patch"),
+            ("POST", "/ui/api/task_instances/bulk"),
+            ("POST", "/ui/api/task_instances/clear"),
         ] {
             assert!(team_native_route(method, path), "{method} {path}");
         }
         for (method, path) in [
-            ("POST", "/ui/api/dag_runs/bulk"),
-            ("POST", "/ui/api/dag_runs/clear"),
             ("POST", "/ui/api/task_instances"),
             (
                 "POST",
@@ -3514,7 +3607,7 @@ mod tests {
         for (method, path) in [
             ("GET", "/ui/api/dags"),
             ("GET", "/ui/api/grid/ti_summaries/a"),
-            ("POST", "/ui/api/dag_runs/bulk"),
+            ("POST", "/ui/api/task_instances"),
         ] {
             let (status, _) = ask(build_app(original.clone(), true, true), method, path).await;
             assert_eq!(status, 404, "{method} {path}");
@@ -3522,14 +3615,19 @@ mod tests {
         // A bridged UI write under Simple + multi_team reaches the REST route and answers 401.
         let previous = std::env::var_os("AIRFLOW__CORE__MULTI_TEAM");
         unsafe { std::env::set_var("AIRFLOW__CORE__MULTI_TEAM", "true") };
-        let (status, body) = ask(
-            build_app(original.clone(), true, true),
-            "POST",
-            "/ui/api/pools",
-        )
-        .await;
-        assert_eq!(status, 401, "{body}");
-        assert!(body.contains("Not authenticated"), "{body}");
+        for (method, path) in [
+            ("POST", "/ui/api/pools"),
+            ("POST", "/ui/api/dag_runs/bulk"),
+            ("POST", "/ui/api/dag_runs/clear"),
+            ("POST", "/ui/api/task_instances/bulk"),
+            ("POST", "/ui/api/task_instances/clear"),
+            ("PATCH", "/ui/api/variables/bulk"),
+            ("POST", "/ui/api/connections/bulk_delete"),
+        ] {
+            let (status, body) = ask(build_app(original.clone(), true, true), method, path).await;
+            assert_eq!(status, 401, "{method} {path}: {body}");
+            assert!(body.contains("Not authenticated"), "{body}");
+        }
         let app = build_app(original, true, true);
         let request = Request::builder()
             .method("POST")

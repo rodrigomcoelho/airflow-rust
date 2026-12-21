@@ -636,6 +636,235 @@ pub async fn insert_variable(
     })
 }
 
+/// `Variable.set` for the REST bulk create/overwrite (`services/public/variables.py:72-103`):
+/// the upsert updates only value, description and the encryption flag; a new row is team-less and
+/// an existing row keeps its `team_name`.
+pub async fn upsert_variable_bulk(
+    key: &str,
+    value: &str,
+    description: Option<&str>,
+) -> Result<(), String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let (stored, is_encrypted) = stored_value(value)?;
+    sqlx::query(
+        r#"
+        insert into variable (key, val, description, is_encrypted, team_name)
+        values ($1, $2, $3, $4, null)
+        on conflict (key) do update
+           set val = excluded.val,
+               description = excluded.description,
+               is_encrypted = excluded.is_encrypted
+        "#,
+    )
+    .bind(key)
+    .bind(&stored)
+    .bind(description)
+    .bind(is_encrypted)
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+    Ok(())
+}
+
+/// One `ConnectionBody` of a REST bulk action, with `model_fields_set` preserved.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConnectionBulkBody {
+    pub connection_id: String,
+    pub conn_type: String,
+    pub description: Option<Option<String>>,
+    pub host: Option<Option<String>>,
+    pub login: Option<Option<String>>,
+    pub schema: Option<Option<String>>,
+    pub port: Option<Option<i32>>,
+    pub password: Option<Option<String>>,
+    pub extra: Option<Option<String>>,
+    pub team_name: Option<Option<String>>,
+}
+
+/// The stored, decrypted password of a connection (`FernetFieldsMixin.get_password`).
+async fn stored_password_plain(name: &str, pool: &PgPool) -> Result<Option<String>, String> {
+    let row = sqlx::query("select password, is_encrypted from connection where conn_id = $1")
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stored: Option<String> = row.try_get("password").map_err(database_error)?;
+    let encrypted: bool = row.try_get("is_encrypted").map_err(database_error)?;
+    Ok(match (stored, encrypted) {
+        (Some(value), true) => decrypt_to_string(&value),
+        (value, false) => value,
+        (None, true) => None,
+    })
+}
+
+fn connection_bulk_text(value: &Option<Option<String>>) -> Option<&str> {
+    value.as_ref().and_then(|value| value.as_deref())
+}
+
+/// `Connection(**connection.model_dump())` for a bulk create row (the parser already normalized
+/// `extra` and validated every field).
+pub async fn insert_connection_bulk(body: &ConnectionBulkBody) -> Result<(), String> {
+    let text = connection_bulk_text;
+    insert_connection(
+        &body.connection_id,
+        &body.conn_type,
+        text(&body.description),
+        text(&body.host),
+        text(&body.login),
+        text(&body.password),
+        text(&body.schema),
+        body.port.flatten(),
+        text(&body.extra),
+        text(&body.team_name),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// `setattr(existed_connection, key, val)` for a bulk create+overwrite
+/// (`services/public/connections.py:132-135`): only fields present in the request change, and the
+/// `password`/`extra` setters store the submitted values as-is (no mask merge).
+pub async fn overwrite_connection_bulk(
+    name: &str,
+    body: &ConnectionBulkBody,
+) -> Result<(), String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let password = match &body.password {
+        Some(Some(value)) if !value.is_empty() => Some(encrypt_stored(value)?),
+        _ => None,
+    };
+    let extra: Option<(Option<String>, bool)> = match &body.extra {
+        Some(Some(value)) if !value.is_empty() => Some(encrypt_stored(value)?),
+        Some(_) => Some((None, false)),
+        None => None,
+    };
+    sqlx::query(
+        r#"
+        update connection
+           set conn_type = $2,
+               description = case when $3::bool then $4::text else description end,
+               host = case when $5::bool then $6::text else host end,
+               login = case when $7::bool then $8::text else login end,
+               schema = case when $9::bool then $10::text else schema end,
+               port = case when $11::bool then $12::int else port end,
+               password = case when $13::bool then $14::text else password end,
+               is_encrypted = case when $13::bool then $15::bool else is_encrypted end,
+               extra = case when $16::bool then $17::text else extra end,
+               is_extra_encrypted = case when $16::bool then $18::bool else is_extra_encrypted end,
+               team_name = case when $19::bool then $20::text else team_name end
+         where conn_id = $1
+        "#,
+    )
+    .bind(name)
+    .bind(&body.conn_type)
+    .bind(body.description.is_some())
+    .bind(body.description.as_ref().and_then(|value| value.as_deref()))
+    .bind(body.host.is_some())
+    .bind(body.host.as_ref().and_then(|value| value.as_deref()))
+    .bind(body.login.is_some())
+    .bind(body.login.as_ref().and_then(|value| value.as_deref()))
+    .bind(body.schema.is_some())
+    .bind(body.schema.as_ref().and_then(|value| value.as_deref()))
+    .bind(body.port.is_some())
+    .bind(body.port.flatten())
+    .bind(password.is_some())
+    .bind(password.as_ref().and_then(|(text, _)| text.as_deref()))
+    .bind(password.as_ref().is_some_and(|(_, encrypted)| *encrypted))
+    .bind(extra.is_some())
+    .bind(extra.as_ref().and_then(|(text, _)| text.as_deref()))
+    .bind(extra.as_ref().is_some_and(|(_, encrypted)| *encrypted))
+    .bind(body.team_name.is_some())
+    .bind(body.team_name.as_ref().and_then(|value| value.as_deref()))
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+    Ok(())
+}
+
+/// `update_orm_from_pydantic` for a bulk update (`services/public/connections.py:139-146`): the
+/// bulk service passes no `update_mask`, so the fields present in the body win, `password` restores
+/// a `***` mask and `extra` merges the redacted JSON with the stored value.
+pub async fn update_connection_bulk(name: &str, body: &ConnectionBulkBody) -> Result<(), String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let password = match &body.password {
+        Some(Some(value)) if !value.is_empty() => {
+            let merged = if value == MASK {
+                stored_password_plain(name, pool).await?.unwrap_or_default()
+            } else {
+                value.clone()
+            };
+            if merged.is_empty() {
+                None
+            } else {
+                Some(encrypt_stored(&merged)?)
+            }
+        }
+        _ => None,
+    };
+    let merged_extra = match &body.extra {
+        Some(Some(value)) if !value.is_empty() => {
+            let stored = stored_extra_plain(name, pool).await?;
+            Some(Some(merge_masked_extra(value, stored.as_deref())?))
+        }
+        other => other.clone(),
+    };
+    let extra: Option<(Option<String>, bool)> = match &merged_extra {
+        Some(Some(value)) if !value.is_empty() => Some(encrypt_stored(value)?),
+        Some(_) => Some((None, false)),
+        None => None,
+    };
+    sqlx::query(
+        r#"
+        update connection
+           set conn_type = $2,
+               description = case when $3::bool then $4::text else description end,
+               host = case when $5::bool then $6::text else host end,
+               login = case when $7::bool then $8::text else login end,
+               schema = case when $9::bool then $10::text else schema end,
+               port = case when $11::bool then $12::int else port end,
+               password = case when $13::bool then $14::text else password end,
+               is_encrypted = case when $13::bool then $15::bool else is_encrypted end,
+               extra = case when $16::bool then $17::text else extra end,
+               is_extra_encrypted = case when $16::bool then $18::bool else is_extra_encrypted end,
+               team_name = case when $19::bool then $20::text else team_name end
+         where conn_id = $1
+        "#,
+    )
+    .bind(name)
+    .bind(&body.conn_type)
+    .bind(body.description.is_some())
+    .bind(body.description.as_ref().and_then(|value| value.as_deref()))
+    .bind(body.host.is_some())
+    .bind(body.host.as_ref().and_then(|value| value.as_deref()))
+    .bind(body.login.is_some())
+    .bind(body.login.as_ref().and_then(|value| value.as_deref()))
+    .bind(body.schema.is_some())
+    .bind(body.schema.as_ref().and_then(|value| value.as_deref()))
+    .bind(body.port.is_some())
+    .bind(body.port.flatten())
+    .bind(password.is_some())
+    .bind(password.as_ref().and_then(|(text, _)| text.as_deref()))
+    .bind(password.as_ref().is_some_and(|(_, encrypted)| *encrypted))
+    .bind(extra.is_some())
+    .bind(extra.as_ref().and_then(|(text, _)| text.as_deref()))
+    .bind(extra.as_ref().is_some_and(|(_, encrypted)| *encrypted))
+    .bind(body.team_name.is_some())
+    .bind(body.team_name.as_ref().and_then(|value| value.as_deref()))
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+    Ok(())
+}
+
 /// `patch_variable` (`routes/public/variables.py:145-169`) without `update_mask`; `None` keeps the
 /// description untouched (`model_fields_set`).
 pub async fn update_variable(

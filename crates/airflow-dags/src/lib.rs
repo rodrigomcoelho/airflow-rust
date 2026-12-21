@@ -1,6 +1,7 @@
 //! Dag families served from the metadata database.
 
 pub mod api_error;
+pub mod bulk;
 pub mod calendar_planned;
 pub mod clear;
 mod cursor;
