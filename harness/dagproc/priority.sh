@@ -39,7 +39,7 @@ psql_q "insert into dag_priority_parsing_request (id, bundle_name, relative_file
                (md5('nope-bundle|nope.py'), 'nope-bundle', 'nope.py')" >/dev/null
 
 if [ "$MODE" = "--rust" ]; then
-  RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
+  RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
   RUST_DAGPROC_WORKDIR="$WORK" \
   RUST_DAGPROC_CHILD_WORK=/work \
     target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-priority.log 2>&1 || {

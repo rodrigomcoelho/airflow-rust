@@ -11,9 +11,15 @@ Two modes:
     dagproc_child.py --file F --bundle-path P --bundle-name N
         print one JSON object on stdout.
 
-    dagproc_child.py --manifest M --out-dir D
+    dagproc_child.py --manifest M --out-dir D [--next-runs|--callbacks]
         import Airflow once, then `fork()` per entry (one file per child, like the reference) and
         write `D/<index>.json`. Nothing is printed by the children.
+
+    dagproc_child.py --pool
+        long-lived warm parent for the Rust dag-processor pool: imports Airflow once, then reads
+        JSON request lines on stdin (`mode`: bundles, discover, parse, priority, next-runs,
+        callbacks, shutdown) and writes one JSON reply line per request. Every user Dag/plugin
+        path forks a child; the parent never imports user Dag code.
 
 The document is the inner `serialized_dag.data` object, not the `LazyDeserializedDAG` wrapper.
 """
@@ -23,10 +29,49 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
 import time
 import traceback
 from pathlib import Path
+
+# The fork child currently running in one of the batch loops. A timeout/termination signal in
+# pool mode kills it before the worker exits so a hung Dag import cannot outlive the worker.
+_active_pid: int | None = None
+
+
+def _child_lifeline(parent_pid: int) -> None:
+    """Break the fork child if the pool worker dies (Linux) and detect an already-missing parent."""
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+
+            # PR_SET_PDEATHSIG = 1: the kernel sends SIGKILL when the forking thread exits.
+            ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0)
+        except Exception:
+            pass
+    if os.getppid() != parent_pid:
+        os._exit(1)
+
+
+def _wait_child(pid: int) -> int:
+    global _active_pid
+    _active_pid = pid
+    try:
+        _, status = os.waitpid(pid, 0)
+    finally:
+        _active_pid = None
+    return status
+
+
+def _terminate(signum: int, _frame: object) -> None:
+    pid = _active_pid
+    if pid:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    os._exit(128 + signum)
 
 
 def parse(file: str, bundle_path: str, bundle_name: str) -> dict:
@@ -178,12 +223,14 @@ def fork_next_runs(manifest: str, out_dir: str) -> int:
     import airflow  # noqa: F401
     import airflow.dag_processing.bundles.local  # noqa: F401
 
+    parent = os.getpid()
     with open(manifest, encoding="utf-8") as handle:
         entries = json.load(handle)
     os.makedirs(out_dir, exist_ok=True)
     for index, entry in enumerate(entries):
         pid = os.fork()
         if pid == 0:
+            _child_lifeline(parent)
             try:
                 payload = {
                     "dag_id": entry["dag_id"],
@@ -193,7 +240,7 @@ def fork_next_runs(manifest: str, out_dir: str) -> int:
                 payload = {"dag_id": entry.get("dag_id"), "error": traceback.format_exc()}
             write_json(os.path.join(out_dir, f"{index}.json"), payload)
             os._exit(0)
-        os.waitpid(pid, 0)
+        _wait_child(pid)
     return 0
 
 
@@ -203,6 +250,7 @@ def fork_batch(manifest: str, out_dir: str) -> int:
     import airflow.dag_processing.bundles.local  # noqa: F401
     import airflow.example_dags  # noqa: F401
 
+    parent = os.getpid()
     with open(manifest, encoding="utf-8") as handle:
         entries = json.load(handle)
     os.makedirs(out_dir, exist_ok=True)
@@ -210,26 +258,21 @@ def fork_batch(manifest: str, out_dir: str) -> int:
     for index, entry in enumerate(entries):
         pid = os.fork()
         if pid == 0:
+            _child_lifeline(parent)
             try:
                 payload = parse(**entry)
             except BaseException:
                 payload = {"fileloc": entry.get("file"), "error": traceback.format_exc()}
             write_json(os.path.join(out_dir, f"{index}.json"), payload)
             os._exit(0)
-        _, status = os.waitpid(pid, 0)
+        _, status = _wait_child(pid)
         if status != 0:
             failures += 1
             print(f"child {index} ({entry.get('file')}) exited with {status}", file=sys.stderr)
     return failures
 
 
-def fork_callbacks(manifest: str, out_dir: str) -> int:
-    """Run the callback requests the manager claimed, one `DagFileProcessor`-shaped bag per file.
-
-    The reference's own `_execute_callbacks` does the context reconstruction and per-request error
-    handling (`dag_processing/processor.py:343-470`); this mode only rebuilds the bag and the
-    request objects from the DB payload.
-    """
+def _callback_env():
     import airflow  # noqa: F401  (warm the imports)
     import airflow.dag_processing.bundles.local  # noqa: F401
     import structlog
@@ -242,27 +285,186 @@ def fork_callbacks(manifest: str, out_dir: str) -> int:
         "TaskCallbackRequest": TaskCallbackRequest,
         "EmailRequest": EmailRequest,
     }
+    return BundleDagBag, _execute_callbacks, classes, structlog.get_logger()
+
+
+def _callback_payload(entry: dict, env) -> dict:
+    """Run one callback group. The reference's own `_execute_callbacks` does the context
+    reconstruction and per-request error handling (`dag_processing/processor.py:343-470`);
+    this only rebuilds the bag and the request objects from the DB payload.
+    """
+    BundleDagBag, execute_callbacks, classes, log = env
+    try:
+        bag = BundleDagBag(
+            dag_folder=entry["file"],
+            bundle_path=entry["bundle_path"],
+            bundle_name=entry["bundle_name"],
+            load_op_links=False,
+        )
+        requests = [
+            classes[item["req_class"]].from_json(item["req_data"])
+            for item in entry["requests"]
+        ]
+        execute_callbacks(bag, requests, log)
+        return {"file": entry["file"], "count": len(requests)}
+    except BaseException:
+        return {"file": entry.get("file"), "error": traceback.format_exc()}
+
+
+def fork_callbacks(manifest: str, out_dir: str) -> int:
+    """Run the callback requests the manager claimed, one `DagFileProcessor`-shaped bag per file."""
+    env = _callback_env()
     with open(manifest, encoding="utf-8") as handle:
         entries = json.load(handle)
     os.makedirs(out_dir, exist_ok=True)
-    log = structlog.get_logger()
     for index, entry in enumerate(entries):
+        write_json(os.path.join(out_dir, f"{index}.json"), _callback_payload(entry, env))
+    return 0
+
+
+def fork_callbacks_isolated(manifest: str, out_dir: str) -> int:
+    """Pool-mode callbacks: one fork per file so user callback code stays isolated."""
+    env = _callback_env()
+    parent = os.getpid()
+    with open(manifest, encoding="utf-8") as handle:
+        entries = json.load(handle)
+    os.makedirs(out_dir, exist_ok=True)
+    failures = 0
+    for index, entry in enumerate(entries):
+        pid = os.fork()
+        if pid == 0:
+            _child_lifeline(parent)
+            try:
+                payload = _callback_payload(entry, env)
+                write_json(os.path.join(out_dir, f"{index}.json"), payload)
+            except BaseException:
+                payload = {"file": entry.get("file"), "error": traceback.format_exc()}
+                try:
+                    write_json(os.path.join(out_dir, f"{index}.json"), payload)
+                except BaseException:
+                    pass
+            os._exit(0)
+        _, status = _wait_child(pid)
+        if status != 0:
+            failures += 1
+            print(f"child {index} ({entry.get('file')}) exited with {status}", file=sys.stderr)
+    return failures
+
+
+def _fork_result(fn) -> object:
+    """Run an internal (non-Dag) operation in a fork child and return its JSON result."""
+    global _active_pid
+    read_fd, write_fd = os.pipe()
+    parent = os.getpid()
+    pid = os.fork()
+    if pid == 0:
+        os.close(read_fd)
+        _child_lifeline(parent)
         try:
-            bag = BundleDagBag(
-                dag_folder=entry["file"],
-                bundle_path=entry["bundle_path"],
-                bundle_name=entry["bundle_name"],
-                load_op_links=False,
-            )
-            requests = [
-                classes[item["req_class"]].from_json(item["req_data"])
-                for item in entry["requests"]
-            ]
-            _execute_callbacks(bag, requests, log)
-            payload = {"file": entry["file"], "count": len(requests)}
+            reply = {"ok": True, "result": fn()}
         except BaseException:
-            payload = {"file": entry.get("file"), "error": traceback.format_exc()}
-        write_json(os.path.join(out_dir, f"{index}.json"), payload)
+            reply = {"ok": False, "error": traceback.format_exc()}
+        data = json.dumps(reply).encode("utf-8")
+        try:
+            view = memoryview(data)
+            while view:
+                written = os.write(write_fd, view)
+                view = view[written:]
+        finally:
+            os.close(write_fd)
+            os._exit(0)
+    os.close(write_fd)
+    chunks: list[bytes] = []
+    _active_pid = pid
+    try:
+        while True:
+            chunk = os.read(read_fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        os.close(read_fd)
+        _, status = os.waitpid(pid, 0)
+    finally:
+        _active_pid = None
+    if status != 0:
+        raise RuntimeError(f"child exited with {status}")
+    reply = json.loads(b"".join(chunks))
+    if not reply.get("ok"):
+        raise RuntimeError(reply.get("error", "child failed"))
+    return reply.get("result")
+
+
+def _preload_pool() -> None:
+    """Import the Airflow internals every request inherits, once, before accepting work."""
+    import airflow  # noqa: F401
+    import airflow.dag_processing.bundles.local  # noqa: F401
+    import airflow.example_dags  # noqa: F401
+    from airflow.configuration import conf  # noqa: F401
+    from airflow.dag_processing.bundles.manager import DagBundlesManager  # noqa: F401
+    from airflow.sdk.importers.base import find_file_dag_definitions  # noqa: F401
+    from airflow.sdk.importers.python_importer import might_contain_dag  # noqa: F401
+
+
+def run_pool() -> int:
+    """Long-lived worker: read JSON requests on stdin and answer one JSON line on stdout.
+
+    fd 1 is moved to a private protocol handle and replaced with stderr, so a forked Dag that
+    prints cannot corrupt the protocol. Every user Dag path runs in a fork child; this parent
+    only loads Airflow internals and config/discovery metadata. The request timeout is enforced
+    by Rust; the watchdog here (+1 s) kills a hung fork child and exits if the parent dies.
+    """
+    protocol = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)
+    signal.signal(signal.SIGALRM, _terminate)
+    signal.signal(signal.SIGTERM, _terminate)
+    signal.signal(signal.SIGINT, _terminate)
+    _preload_pool()
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        shutdown = False
+        try:
+            request = json.loads(line)
+            mode = request["mode"]
+            if mode == "shutdown":
+                shutdown = True
+            else:
+                timeout = float(request.get("timeout") or 0.0)
+                if timeout > 0:
+                    signal.setitimer(signal.ITIMER_REAL, timeout + 1.0)
+                if mode == "bundles":
+                    response = {"ok": True, "result": _fork_result(bundles)}
+                elif mode == "discover":
+                    response = {
+                        "ok": True,
+                        "result": _fork_result(lambda: discover(request["root"])),
+                    }
+                elif mode in ("parse", "priority"):
+                    response = {
+                        "ok": True,
+                        "failures": fork_batch(request["manifest"], request["out_dir"]),
+                    }
+                elif mode == "next-runs":
+                    response = {
+                        "ok": True,
+                        "failures": fork_next_runs(request["manifest"], request["out_dir"]),
+                    }
+                elif mode == "callbacks":
+                    response = {
+                        "ok": True,
+                        "failures": fork_callbacks_isolated(request["manifest"], request["out_dir"]),
+                    }
+                else:
+                    raise ValueError(f"unknown pool mode {mode!r}")
+        except BaseException:
+            response = {"ok": False, "error": traceback.format_exc()}
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        if shutdown:
+            break
+        protocol.write(json.dumps(response) + "\n")
+        protocol.flush()
     return 0
 
 
@@ -277,8 +479,11 @@ def main() -> int:
     parser.add_argument("--callbacks", action="store_true")
     parser.add_argument("--bundles", action="store_true")
     parser.add_argument("--discover")
+    parser.add_argument("--pool", action="store_true")
     args = parser.parse_args()
 
+    if args.pool:
+        return run_pool()
     if args.discover:
         json.dump(discover(args.discover), sys.stdout)
         sys.stdout.write("\n")
