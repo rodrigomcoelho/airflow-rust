@@ -29,7 +29,7 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 | Metadata child (`metadata_child.py`) | One fresh process per request | **Yes** (plugins, providers, config, hooks, connection test, plugin import errors) | U plugin/provider code; DTO/validation/masking/pagination I |
 | Extra-links child (`extra_links_child.py`) | One fresh process per `.../links` request | **Yes** when links are requested | U operator link methods/plugins; TI resolution/DagBag/JSON I |
 | Scheduler executor callback child (`executor_callback_child.py`) | One fresh process per pending executor callback | **Yes per callback** | U callback/DAG-file module; decode/introspection/error framing I |
-| Init config seed | One-shot `python3.13 -m airflow config list` at first `up` | **Yes, one-shot** | I entirely |
+| Init config seed | Native `airflow config list` in `airflow-init` (moved to Rust in F1) | **Yes, one-shot** | moved to Rust |
 | `airflow` CLI fallback | Any invocation outside the 14 native command shapes | **No** for default compose commands; runs the image Python CLI in the packaged image (P0) | Mixed U/I; see §1.9 |
 | `flower` profile | Optional profile only | No | External monitoring tool |
 
@@ -402,13 +402,23 @@ so the image default is `python3.13`.
 
 ### 1.8 Init/config seed, worker healthcheck and optional profiles
 
+**F1 moved (2026-12-21).** The init seed no longer runs Python. `docker-compose.yaml:197` runs
+`airflow config list >/dev/null` through the Rust CLI, which calls
+`airflow_config::seed_default_config()` (`crates/airflow-config/src/port.rs`) on a missing
+`AIRFLOW_CONFIG`: it writes the 3.4.1 defaults from the generated template asset
+(`crates/airflow-config/assets/default_cfg.txt`, produced by `scripts/gen-config-assets.py`),
+expands `AIRFLOW_HOME`, generates `fernet_key` only when `AIRFLOW__CORE__FERNET_KEY` is unset/empty,
+mints `api.secret_key`/`api_auth.jwt_secret`, creates the file mode `0600` and leaves an existing
+file (including `[rust_ui]`) untouched. The CLI seeds before dispatching every command except
+`version`, `lazy_loaded` and help/usage errors, and exits non-zero with a clear error if the config
+path is a directory or its missing parent is outside `AIRFLOW_HOME`.
+
 - **Init config seed** — `docker-compose.yaml:189-203`: the one-shot `airflow-init` service runs
-  `python3.13 -m airflow config list >/dev/null` (`197`) to create/seed
-  `/opt/airflow/config/airflow.cfg` (same purpose as the reference entrypoint
-  `compose.reference.yaml:269-271`), then Rust `airflow db migrate` (`198`) and Rust
-  `airflow users create` with all six arguments (`199-201`), then `chown` (`202`). **U:** none.
-  **I:** the entire config-loader/default-file generation; Rust `airflow_config::list_output()`
-  already reproduces the `config list` output, so this becomes a native config file write/seed.
+  `airflow config list >/dev/null` (`197`) to create/seed `/opt/airflow/config/airflow.cfg` (same
+  purpose as the reference entrypoint `compose.reference.yaml:269-271`), then Rust
+  `airflow db migrate` (`198`) and Rust `airflow users create` with all six arguments (`199-201`),
+  then `chown` (`202`). **U:** none. **I:** moved to `airflow-config` (F1); the writer reproduces
+  the reference default file byte-for-byte apart from the generated secrets.
 - **Worker healthcheck (moved by C3)** — `docker-compose.yaml:159-164`: before C3, every 30 s ran
   the Python Celery/Kombu CLI `celery ... inspect ping -d "celery@$HOSTNAME"` (with a second
   provider app fallback) to prove the worker answered a pidbox ping. It now runs the native Rust
@@ -685,7 +695,7 @@ until its blocking conditions in this phase have landed.
 
 | ID | PR / scope | Proof | Risk |
 |---|---|---|---|
-| **F1** | `fix(compose): seed airflow.cfg with the Rust config writer` — replace `python3.13 -m airflow config list` in `airflow-init` (`docker-compose.yaml:197`) with a native Rust seed/write using `airflow-config` output/default precedence; leave `db migrate`/`users create` native. | `harness/stack/rust.sh` fresh volume init; `docs/research/config-precedence` config cases; A/B of generated `airflow.cfg` bytes vs reference (including env overrides, sensitive keys, `[rust_ui]` behavior). | Low/Medium: exact INI formatting/precedence/default file content; volume ownership/chown; init rerun idempotency. |
+| **F1** (moved) | `fix(compose): seed airflow.cfg with the Rust config writer` — **moved to Rust (2026-12-21):** `airflow-init` (`docker-compose.yaml:197`) runs native `airflow config list >/dev/null`; `airflow_config::seed_default_config()` writes the 3.4.1 default `airflow.cfg` from the generated `default_cfg.txt` template, honoring `AIRFLOW_HOME`/`AIRFLOW_CONFIG` expansion, env→cfg→default precedence for the fernet-key decision, generated sensitive keys, mode `0600`, missing-parent rules and existing-file/`[rust_ui]` preservation; `db migrate`/`users create` stay native. | `harness/stack/rust.sh` fresh volume init; `docs/research/config-precedence` config cases; A/B of generated `airflow.cfg` bytes vs reference (including env overrides, sensitive keys, `[rust_ui]` behavior). | Low/Medium: exact INI formatting/precedence/default file content; volume ownership/chown; init rerun idempotency. |
 | **F2** | `feat(metadata): cache plugin/provider metadata and shape responses in Rust` — make the metadata child a bounded snapshot/provider-hook process rather than a per-request Airflow import: cache plugins/providers/import-errors/hook metadata; move config assembly/masking and plugin/provider DTO validation/filtering/pagination/JSON serialization (`metadata_child.py:97-194`) to Rust; keep provider hooks (`test_connection`, `hook_meta_data`, custom secrets) as the (U) extension boundary, with connection-test route validation/stored-transient logic native (`admin.rs:862-899`). | `harness/api/plugins.sh`, `connection-test.sh`, `teams-system.sh`, UI parity admin pages; A/B latency and process count for repeated `/plugins`, `/providers`, `/ui/connections/hook_meta` and stored connection-test requests; plugin/provider freshness test after install/restart. | Medium/High: snapshot invalidation/freshness, provider-installed config keys, team filtering, plugin validation/error ordering, hook metadata shape; keep fallback env for A/B. |
 | **F3** | `feat(extra-links): resolve TaskInstance and task scope in Rust, run only user link methods in Python` — move TI lookup, coordinate/scope resolution, version lookup, multi-team lookup, sorting and JSON framing (`extra_links_child.py:41-105`) to Rust; child only reconstructs the user operator/task (or uses a minimal task object) and calls `get_extra_links`/reads `extra_links`; remove per-request DBDagBag/full Airflow import where possible. | `harness/api/extra-links.sh`, `list-mapped.sh` (region/loop coordinates), UI task-instance links parity; A/B request latency/process count. | Medium/High: operator reconstruction for looped/mapped/regional tasks and pinned Dag versions, plugin global links/team visibility, custom operator link methods; keep child boundary for user code. |
 | **F4** | `feat(ui): serve i18n languages and locale bundles natively` — implement `/static/i18n/languages.json` and `/static/i18n/locales/*` in Rust (merge plugin locales from the metadata snapshot/embedded 3.4.1 bundles); remove `dynamic_translation_path` proxy (`airflow_ui.rs:146-148,291-292`). | `harness/api/ui.sh`, `harness/ui-parity` English/RTL/locale cases, `harness/api/plugins.sh` plugin locale case; A/B language JSON and locale bundles bytes; assert no `/static/i18n` fallback lines. | Medium: plugin locale merge, exact JSON/bundle parity, cache headers, locale list completeness. |

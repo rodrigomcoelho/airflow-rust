@@ -189,12 +189,12 @@ services:
   airflow-init:
     <<: *rust-common
     entrypoint: ["/bin/bash", "-c"]
-    # Seeds config/airflow.cfg with the 3.4.1 Python CLI, then `db migrate` and the admin user; a
+    # Seeds config/airflow.cfg with the native Rust writer, then `db migrate` and the admin user; a
     # second `up` hits the duplicate user, which the reference entrypoint also tolerates.
     command:
       - |
         set -e
-        python3.13 -m airflow config list >/dev/null
+        airflow config list >/dev/null
         airflow db migrate
         airflow users create --username "${_AIRFLOW_WWW_USER_USERNAME:-airflow}" \
           --firstname Airflow --lastname Admin --email admin@example.com \
