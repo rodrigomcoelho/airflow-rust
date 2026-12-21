@@ -122,6 +122,24 @@ fn build_app_with(
     rust_ui: bool,
     execution: Option<Router>,
 ) -> Router {
+    build_app_with_auth(
+        original,
+        multi_team,
+        rust_ui,
+        execution,
+        ::airflow_auth::simple::enabled(),
+    )
+}
+
+/// [`build_app_with`] with the auth manager explicit so tests can cover SimpleAuthManager and
+/// every other manager (FAB, Keycloak) without touching process environment.
+fn build_app_with_auth(
+    original: Original,
+    multi_team: bool,
+    rust_ui: bool,
+    execution: Option<Router>,
+    simple_auth: bool,
+) -> Router {
     let app = router().with_state(original.clone());
     // Merge before the layers: multi_team's `without_native_data` then keeps `/execution/*` on the
     // original, and the team guard applies only to `/api/v2/`. The execution router has no custom
@@ -136,6 +154,11 @@ fn build_app_with(
         } else {
             app.layer(middleware::from_fn_with_state(original, without_team_rows))
         }
+    } else if simple_auth {
+        app.layer(middleware::from_fn_with_state(
+            (original, rust_ui),
+            simple_team_data,
+        ))
     } else {
         app.layer(middleware::from_fn_with_state(
             (original, rust_ui),
@@ -173,20 +196,48 @@ async fn without_native_data(
     req: Request,
     next: Next,
 ) -> Response {
-    if team_native_request(&req) {
+    if team_native_request(&req, false) {
         return next.run(req).await;
     }
     let path = req.uri().path();
     if rust_ui && path.starts_with("/ui/api/") {
-        if simple_auth::multi_team_enabled()
-            && ui_writes::is_write_route(req.method().as_str(), path)
-        {
-            return next.run(req).await;
-        }
         return airflow_ui::not_found();
     }
     let shell = path == "/ui" || path.starts_with("/ui/") && !path.starts_with("/ui/auth/");
     if shell || path.starts_with("/static/") {
+        return next.run(req).await;
+    }
+    original::proxy(State(original), req).await
+}
+
+/// The SimpleAuthManager + `core.multi_team` middleware: the same team-aware native allowlist as
+/// the REST routes, plus the owned pages and every registered `/ui/api` server function, each of
+/// which enforces authentication and team scope itself. Everything without a team-aware native
+/// handler stays on the original.
+async fn simple_team_data(
+    State((original, rust_ui)): State<(Original, bool)>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if team_native_request(&req, true) {
+        return next.run(req).await;
+    }
+    let method = req.method().as_str();
+    let path = req.uri().path();
+    if rust_ui && path.starts_with("/ui/api/") {
+        if team_native_route(method, path) {
+            return next.run(req).await;
+        }
+        return airflow_ui::not_found();
+    }
+    if simple_login_route(method, path) {
+        return next.run(req).await;
+    }
+    let shell = path == "/ui" || path.starts_with("/ui/") && !path.starts_with("/ui/auth/");
+    let page = rust_ui
+        && req.method() == axum::http::Method::GET
+        && ::airflow_ui::route_ownership::owned(path);
+    if shell || page || path.starts_with("/static/") {
         return next.run(req).await;
     }
     original::proxy(State(original), req).await
@@ -280,13 +331,29 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/pools/{pool_name}"),
     ("GET", "/api/v2/variables"),
     ("GET", "/api/v2/variables/{*variable_key}"),
+    ("GET", "/ui/api/admin/configs"),
+    ("GET", "/ui/api/admin/jobs"),
+    ("GET", "/ui/api/admin/plugin-import-errors"),
+    ("GET", "/ui/api/admin/plugins"),
+    ("GET", "/ui/api/admin/providers"),
+    ("GET", "/ui/api/assets"),
+    ("GET", "/ui/api/assets/asset-events"),
     ("GET", "/ui/api/assets/dependencies"),
+    ("GET", "/ui/api/assets/detail"),
+    ("GET", "/ui/api/assets/partitions"),
+    ("GET", "/ui/api/assets/state-store"),
     ("GET", "/ui/api/backfills"),
     ("GET", "/ui/api/backfills/{backfill_id}"),
     ("GET", "/ui/api/backfills/{backfill_id}/dag_runs"),
     ("GET", "/ui/api/calendar/{dag_id}"),
     ("GET", "/ui/api/calendar/{dag_id}/deadlines"),
+    ("GET", "/ui/api/config"),
+    ("GET", "/ui/api/connections"),
+    ("GET", "/ui/api/connections/hook_meta"),
     ("GET", "/ui/api/dag/{dag_id}/runs"),
+    ("GET", "/ui/api/dag_bundles"),
+    ("GET", "/ui/api/dag_bundles/{bundle_name}"),
+    ("GET", "/ui/api/dag_bundles/{bundle_name}/files"),
     ("GET", "/ui/api/dag_code/{dag_id}/source"),
     ("GET", "/ui/api/dag_code/{dag_id}/versions"),
     ("GET", "/ui/api/dag_code/{dag_id}/versions/diff"),
@@ -296,6 +363,10 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ),
     ("GET", "/ui/api/dag_run/{dag_id}/{run_id}"),
     ("GET", "/ui/api/dag_run/{dag_id}/{run_id}/stats"),
+    (
+        "GET",
+        "/ui/api/dag_run/{dag_id}/{run_id}/upstream_asset_events",
+    ),
     ("GET", "/ui/api/dag_runs"),
     ("GET", "/ui/api/dags"),
     ("GET", "/ui/api/dags/folders"),
@@ -303,8 +374,18 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/ui/api/dags/run_state_counts"),
     ("GET", "/ui/api/dags/tags"),
     ("GET", "/ui/api/dags/timetable_types"),
+    ("GET", "/ui/api/dashboard/asset_events"),
+    ("GET", "/ui/api/dashboard/dag_stats"),
+    ("GET", "/ui/api/dashboard/deadlines"),
+    ("GET", "/ui/api/dashboard/favorite_dags"),
+    ("GET", "/ui/api/dashboard/health"),
+    ("GET", "/ui/api/dashboard/historical_metrics"),
+    ("GET", "/ui/api/dashboard/hitl_pending"),
+    ("GET", "/ui/api/dashboard/import_errors"),
+    ("GET", "/ui/api/dashboard/plugin_import_errors"),
     ("GET", "/ui/api/deadlines"),
     ("GET", "/ui/api/detail/dag/{dag_id}"),
+    ("GET", "/ui/api/detail/dag/{dag_id}/asset_events"),
     ("GET", "/ui/api/detail/dag/{dag_id}/run/{run_id}"),
     (
         "GET",
@@ -325,8 +406,12 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/ui/api/grid/structure/{dag_id}"),
     ("GET", "/ui/api/grid/ti_summaries/{dag_id}"),
     ("GET", "/ui/api/graph/structure/{dag_id}"),
+    ("GET", "/ui/api/health"),
+    ("GET", "/ui/api/plugins"),
+    ("GET", "/ui/api/pools"),
     ("GET", "/ui/api/required_actions"),
     ("GET", "/ui/api/required_actions/{dag_id}/{run_id}"),
+    ("GET", "/ui/api/shell"),
     ("GET", "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}"),
     (
         "GET",
@@ -356,9 +441,27 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
         "GET",
         "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/xcom_entry",
     ),
+    (
+        "GET",
+        "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/asset_events",
+    ),
+    (
+        "GET",
+        "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/links",
+    ),
+    (
+        "GET",
+        "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/logs/{try_number}",
+    ),
+    (
+        "GET",
+        "/ui/api/task_instance/{dag_id}/{run_id}/{task_id}/state_store",
+    ),
     ("GET", "/ui/api/task_instances"),
     ("GET", "/ui/api/task_pages/hitl/{dag_id}"),
     ("GET", "/ui/api/task_pages/task_instances/{dag_id}/{run_id}"),
+    ("GET", "/ui/api/teams"),
+    ("GET", "/ui/api/variables"),
     ("GET", "/ui/api/xcoms"),
     // SimpleAuthManager multi-team write routes (Slice 1: Dag, Dag Run, Task Instance, backfills).
     ("POST", "/api/v2/backfills"),
@@ -470,9 +573,16 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ),
     ("PATCH", "/api/v2/variables"),
     ("PATCH", "/api/v2/connections"),
+    // Dioxus token-generation server function (`POST /ui/auth/token`).
+    ("POST", "/ui/api/auth/token"),
 ];
 
-fn team_native_request(req: &Request) -> bool {
+/// The SimpleAuthManager credential login routes (`POST /auth/token`, `POST /auth/token/cli`).
+fn simple_login_route(method: &str, path: &str) -> bool {
+    method == "POST" && matches!(path, "/auth/token" | "/auth/token/cli")
+}
+
+fn team_native_request(req: &Request, simple_auth: bool) -> bool {
     let method = req.method().as_str();
     let path = req.uri().path();
     if !team_native_route(method, path) {
@@ -481,7 +591,7 @@ fn team_native_request(req: &Request) -> bool {
     if method == "GET" && path == "/api/v2/monitor/health" {
         return true;
     }
-    if !::airflow_auth::simple::enabled() {
+    if !simple_auth {
         return false;
     }
     crate::auth::caller(req)
@@ -3282,11 +3392,75 @@ mod tests {
         for (method, path) in [
             ("POST", "/ui/api/dags"),
             ("PUT", "/ui/api/dags"),
-            ("GET", "/ui/api/detail/dag/ui_parity_healthy/asset_events"),
-            ("GET", "/ui/api/pools"),
-            ("GET", "/ui/api/shell"),
+            ("POST", "/ui/api/config"),
+            ("DELETE", "/ui/api/teams"),
+            (
+                "GET",
+                "/ui/api/detail/dag/ui_parity_healthy/asset_events/extra",
+            ),
         ] {
             assert!(!team_native_route(method, path), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn team_ui_server_functions_are_allowlisted() {
+        for (method, path) in [
+            ("GET", "/ui/api/teams"),
+            ("GET", "/ui/api/config"),
+            ("GET", "/ui/api/shell"),
+            ("GET", "/ui/api/health"),
+            ("GET", "/ui/api/pools"),
+            ("GET", "/ui/api/variables"),
+            ("GET", "/ui/api/connections"),
+            ("GET", "/ui/api/connections/hook_meta"),
+            ("GET", "/ui/api/admin/configs"),
+            ("GET", "/ui/api/admin/jobs"),
+            ("GET", "/ui/api/admin/plugins"),
+            ("GET", "/ui/api/admin/plugin-import-errors"),
+            ("GET", "/ui/api/admin/providers"),
+            ("GET", "/ui/api/dag_bundles"),
+            ("GET", "/ui/api/dag_bundles/ui_parity"),
+            ("GET", "/ui/api/dag_bundles/ui_parity/files"),
+            ("GET", "/ui/api/assets"),
+            ("GET", "/ui/api/assets/asset-events"),
+            ("GET", "/ui/api/assets/detail"),
+            ("GET", "/ui/api/assets/partitions"),
+            ("GET", "/ui/api/assets/state-store"),
+            ("GET", "/ui/api/dashboard/asset_events"),
+            ("GET", "/ui/api/dashboard/dag_stats"),
+            ("GET", "/ui/api/dashboard/deadlines"),
+            ("GET", "/ui/api/dashboard/favorite_dags"),
+            ("GET", "/ui/api/dashboard/health"),
+            ("GET", "/ui/api/dashboard/historical_metrics"),
+            ("GET", "/ui/api/dashboard/hitl_pending"),
+            ("GET", "/ui/api/dashboard/import_errors"),
+            ("GET", "/ui/api/dashboard/plugin_import_errors"),
+            ("GET", "/ui/api/plugins"),
+            ("GET", "/ui/api/detail/dag/ui_parity_healthy/asset_events"),
+            (
+                "GET",
+                "/ui/api/dag_run/ui_parity_healthy/seed/upstream_asset_events",
+            ),
+            (
+                "GET",
+                "/ui/api/task_instance/ui_parity_healthy/seed/extract/asset_events",
+            ),
+            (
+                "GET",
+                "/ui/api/task_instance/ui_parity_healthy/seed/extract/links",
+            ),
+            (
+                "GET",
+                "/ui/api/task_instance/ui_parity_healthy/seed/extract/logs/1",
+            ),
+            (
+                "GET",
+                "/ui/api/task_instance/ui_parity_healthy/seed/extract/state_store",
+            ),
+            ("POST", "/ui/api/auth/token"),
+        ] {
+            assert!(team_native_route(method, path), "{method} {path}");
         }
     }
 
@@ -3442,7 +3616,7 @@ mod tests {
     async fn multi_team_health_stays_public_and_native() {
         use tower::ServiceExt;
         let original = echo_original("/").await;
-        let app = build_app(original, true, false);
+        let app = build_app_with_auth(original, true, false, None, false);
         let request = Request::builder()
             .uri("/api/v2/monitor/health")
             .body(axum::body::Body::empty())
@@ -3464,6 +3638,10 @@ mod tests {
             ("GET", "/ui/api/dag_run/ui_parity_healthy/seed"),
             ("GET", "/ui/api/dag_run/ui_parity_healthy/seed/stats"),
             ("GET", "/ui/api/dag_runs"),
+            (
+                "GET",
+                "/ui/api/dag_run/ui_parity_healthy/seed/upstream_asset_events",
+            ),
             ("GET", "/ui/api/detail/dag/ui_parity_healthy/run/seed"),
             (
                 "GET",
@@ -3513,7 +3691,7 @@ mod tests {
                 "/ui/api/task_instance/ui_parity_healthy/seed/extract",
             ),
             (
-                "GET",
+                "POST",
                 "/ui/api/dag_run/ui_parity_healthy/seed/upstream_asset_events",
             ),
         ] {
@@ -3589,21 +3767,36 @@ mod tests {
             ("POST", "/ui/auth/token"),
             ("POST", "/auth/token"),
             ("GET", "/ui/dags"),
-            ("GET", "/dags"),
         ] {
-            for rust_ui in [false, true] {
-                let app = build_app(original.clone(), true, rust_ui);
+            for (rust_ui, simple_auth) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let app = build_app_with_auth(original.clone(), true, rust_ui, None, simple_auth);
                 assert_eq!(
                     ask(app, method, path).await,
                     (200, format!("original {method} {path}")),
-                    "rust_ui={rust_ui}"
+                    "rust_ui={rust_ui} simple={simple_auth}"
                 );
             }
+        }
+        // Owned pages stay on the React original unless rust UI + SimpleAuthManager open the gate.
+        for (rust_ui, simple_auth, expected) in [
+            (false, false, (200, "original GET /dags".to_string())),
+            (true, false, (200, "original GET /dags".to_string())),
+            (false, true, (200, "original GET /dags".to_string())),
+            (true, true, (307, String::new())),
+        ] {
+            let app = build_app_with_auth(original.clone(), true, rust_ui, None, simple_auth);
+            assert_eq!(
+                ask(app, "GET", "/dags").await,
+                expected,
+                "rust_ui={rust_ui} simple={simple_auth}"
+            );
         }
     }
 
     #[tokio::test]
-    async fn multi_team_hides_the_server_functions() {
+    async fn non_simple_multi_team_hides_the_server_functions() {
         use tower::ServiceExt;
         let original = echo_original("/").await;
         for (method, path) in [
@@ -3611,7 +3804,8 @@ mod tests {
             ("GET", "/ui/api/grid/ti_summaries/a"),
             ("POST", "/ui/api/task_instances"),
         ] {
-            let (status, _) = ask(build_app(original.clone(), true, true), method, path).await;
+            let app = build_app_with_auth(original.clone(), true, true, None, false);
+            let (status, _) = ask(app, method, path).await;
             assert_eq!(status, 404, "{method} {path}");
         }
         // A bridged UI write under Simple + multi_team reaches the REST route and answers 401.
@@ -3626,11 +3820,12 @@ mod tests {
             ("PATCH", "/ui/api/variables/bulk"),
             ("POST", "/ui/api/connections/bulk_delete"),
         ] {
-            let (status, body) = ask(build_app(original.clone(), true, true), method, path).await;
+            let app = build_app_with_auth(original.clone(), true, true, None, true);
+            let (status, body) = ask(app, method, path).await;
             assert_eq!(status, 401, "{method} {path}: {body}");
             assert!(body.contains("Not authenticated"), "{body}");
         }
-        let app = build_app(original, true, true);
+        let app = build_app_with_auth(original, true, true, None, true);
         let request = Request::builder()
             .method("POST")
             .uri("/ui/api/pools")
@@ -3655,7 +3850,10 @@ mod tests {
     #[tokio::test]
     async fn multi_team_also_guards_paths_under_the_base_url() {
         let original = echo_original("/airflow/").await;
-        let app = crate::base_path::mount(build_app(original, true, true), "/airflow/");
+        let app = crate::base_path::mount(
+            build_app_with_auth(original, true, true, None, false),
+            "/airflow/",
+        );
         for path in ["/api/v2/dags", "/api/v2/version", "/ui/auth/me"] {
             let prefixed = format!("/airflow{path}");
             let answer = (200, format!("original GET {prefixed}"));
@@ -3743,11 +3941,77 @@ mod tests {
     #[tokio::test]
     async fn multi_team_keeps_execution_on_the_original() {
         let original = echo_original("/").await;
-        let app = build_app_with(original, true, false, Some(execution_stub()));
+        for simple_auth in [false, true] {
+            let app = build_app_with_auth(
+                original.clone(),
+                true,
+                false,
+                Some(execution_stub()),
+                simple_auth,
+            );
+            assert_eq!(
+                ask(app, "GET", "/execution/health").await,
+                (200, "original GET /execution/health".to_string()),
+                "simple_auth={simple_auth}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn simple_multi_team_serves_the_owned_surfaces_and_server_functions() {
+        let original = echo_original("/").await;
+        let app = build_app_with_auth(original.clone(), true, true, None, true);
+        // An allowlisted server function reaches Dioxus and enforces authentication itself.
+        let (status, body) = ask(app.clone(), "GET", "/ui/api/config").await;
+        assert_eq!(status, 401, "{body}");
+        assert!(body.contains("Not authenticated"), "{body}");
+        let (status, body) = ask(app.clone(), "GET", "/ui/api/teams").await;
+        assert_ne!(status, 404, "{body}");
+        // Unknown server functions stay hidden.
+        assert_eq!(ask(app.clone(), "GET", "/ui/api/nope").await.0, 404);
+        // `/ui/api/auth/token` is a Dioxus route, it answers its own auth failure.
+        use tower::ServiceExt;
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ui/api/auth/token")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(r#"{"token_type":"api"}"#))
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("answer");
+        let status = response.status().as_u16();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        assert_eq!(status, 401, "{}", String::from_utf8_lossy(&body));
+        // Owned page load without a session redirects to login (the gate is open).
+        let (status, body) = ask(app.clone(), "GET", "/dags").await;
+        assert_eq!(status, 307, "{body}");
+        // Non-allowlisted REST data, execution and React auth routes stay on the original.
+        for (method, path) in [
+            ("GET", "/api/v2/config"),
+            ("GET", "/api/v2/assets"),
+            ("GET", "/ui/auth/me"),
+            ("POST", "/ui/auth/token"),
+            ("GET", "/ui/dags"),
+        ] {
+            assert_eq!(
+                ask(app.clone(), method, path).await,
+                (200, format!("original {method} {path}")),
+                "{method} {path}"
+            );
+        }
+        // The Simple login routes are the only auth POSTs taken off the original.
+        assert!(simple_login_route("POST", "/auth/token"));
+        assert!(simple_login_route("POST", "/auth/token/cli"));
+        assert!(!simple_login_route("GET", "/auth/token"));
+        assert!(!simple_login_route("POST", "/ui/auth/token"));
+        // A non-Simple manager keeps the old path: pages, data and server functions stay hidden.
+        let fab = build_app_with_auth(original, true, true, None, false);
         assert_eq!(
-            ask(app, "GET", "/execution/health").await,
-            (200, "original GET /execution/health".to_string())
+            ask(fab.clone(), "GET", "/dags").await,
+            (200, "original GET /dags".to_string())
         );
+        assert_eq!(ask(fab.clone(), "GET", "/ui/api/config").await.0, 404);
     }
 
     #[tokio::test]

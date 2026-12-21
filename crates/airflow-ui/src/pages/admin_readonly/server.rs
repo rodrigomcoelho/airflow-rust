@@ -57,7 +57,7 @@ pub async fn plugin_list(query: Option<String>) -> Result<PluginCollection, Serv
     {
         use crate::data::auth;
 
-        auth::require("can_read", "Plugins").await?;
+        let claims = auth::require("can_read", "Plugins").await?;
         if !airflow_dags::metadata_native() {
             return Err(auth::server_error(
                 503,
@@ -66,7 +66,8 @@ pub async fn plugin_list(query: Option<String>) -> Result<PluginCollection, Serv
         }
         let (limit, offset) = parse_page(query.as_deref().unwrap_or_default())
             .map_err(|error| auth::server_error(422, error))?;
-        let body = airflow_dags::fetch_metadata("plugins", limit, offset)
+        let teams = auth::plugin_teams(&claims).await?;
+        let body = airflow_dags::fetch_plugins_metadata(limit, offset, teams.as_deref())
             .await
             .map_err(|error| auth::server_error(502, error))?;
         serde_json::from_str(&body).map_err(|_| auth::server_error(502, "Invalid plugin metadata"))

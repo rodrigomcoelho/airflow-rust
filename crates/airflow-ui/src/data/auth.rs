@@ -216,6 +216,21 @@ pub(crate) fn multi_team_simple() -> bool {
     airflow_auth::simple::enabled() && airflow_config::multi_team()
 }
 
+/// The teams whose team-scoped plugins a caller may see (`GET /api/v2/plugins` in 3.4.1):
+/// `None` outside Simple + multi-team (every plugin), `Some(authorized)` inside it.
+pub(crate) async fn plugin_teams(claims: &Claims) -> Result<Option<Vec<String>>, ServerFnError> {
+    if !multi_team_simple() {
+        return Ok(None);
+    }
+    let Some(user) = airflow_auth::simple::User::from_claims(claims) else {
+        return Err(server_error(403, "Invalid JWT token"));
+    };
+    airflow_api_core::teams::authorized_teams(&user)
+        .await
+        .map(Some)
+        .map_err(|_| server_error(500, "Internal Server Error"))
+}
+
 /// [`require_one_dag`] with the Simple team-restricted wildcard: the reference maps `~` to no Dag
 /// (`requires_access_dag`), so the role check passes and the handler applies the readable scope.
 /// FAB keeps the existing 403 for a wildcard single-Dag read.

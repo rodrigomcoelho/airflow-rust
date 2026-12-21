@@ -116,8 +116,9 @@ docker compose up -d --force-recreate airflow-apiserver
 ```
 
 The Rust UI owns all 82 page routes of the Airflow 3.4.1 router. Unowned paths (FAB `/auth/*` login
-and security iframe pages, legacy `/pluginsv2`, unknown top-level URLs) and deployments with
-`core.multi_team` still use the Python/React fallback.
+and security iframe pages, legacy `/pluginsv2`, unknown top-level URLs) and multi-team deployments
+using FAB or any auth manager other than `SimpleAuthManager` still use the Python/React fallback;
+`core.multi_team` with `SimpleAuthManager` runs natively in the Rust UI.
 
 To go back to the React UI on a release that defaults to Rust, set the mode to `react` and recreate
 the API server (no rebuild is needed):

@@ -86,6 +86,57 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  teams-rust:
+    name: Multi-team Rust (amd64)
+    if: inputs.build-artifacts != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Restore the browser packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt-archives
+          key: apt-ui-parity-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('harness/ui-parity/package-lock.json') }}
+
+      - name: Install the harness and Chromium
+        working-directory: harness/ui-parity
+        run: |
+          mkdir -p "$RUNNER_TEMP/apt-archives/partial"
+          echo "Dir::Cache::Archives \"$RUNNER_TEMP/apt-archives\";" | sudo tee /etc/apt/apt.conf.d/99ci-archives
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends fonts-noto-core
+          sudo rm -rf "$RUNNER_TEMP/apt-archives/lock" "$RUNNER_TEMP/apt-archives/partial"
+          sudo chown -R "$USER" "$RUNNER_TEMP/apt-archives"
+
+      - name: Assemble the pull request image
+        uses: ./.github/actions/assemble-image
+        with:
+          prefix: ${{ inputs.build-artifacts }}
+          arch: amd64
+          token: ${{ github.token }}
+
+      - name: Check React and Rust with SimpleAuthManager and two teams
+        env:
+          UI_PARITY_IMAGE: rust-airflow:ci
+          UI_PARITY_TEAMS_RUST: "1"
+        run: bash harness/ui-parity/run.sh teams
+
+      - name: Upload the multi-team artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-parity-teams-rust
+          path: harness/ui-parity/artifacts
+          if-no-files-found: ignore
+          retention-days: 14
+
   parity:
     name: Route parity (${{ matrix.name }})
     # A manual run only refreshes the React baseline; dispatch "Build the image" for full parity.
