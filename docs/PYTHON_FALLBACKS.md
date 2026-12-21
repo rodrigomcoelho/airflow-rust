@@ -24,7 +24,7 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 |---|---|---|---:|
 | Fallback Python api-server (`Original::start`) | Always at api-server startup, one long-lived process | **Yes, always** | I (U only if child env is unset) |
 | dag-processor child (`dagproc_child.py`) | Every dagproc loop: bundles, discovery; plus parse, next-runs and callbacks when due | **Yes** (5 fresh interpreters per idle loop on the seeded 4-bundle corpus) | U import/plugin timetables/callbacks; rest I |
-| Worker task child (`worker_bridge.py`) + supervisor/task-runner subprocess | One fresh Python process per task attempt | **Yes per task** | U Dag import/operator/callback; supervisor and task-runner glue I |
+| Worker task child (`worker_bridge.py`) + supervisor/task-runner subprocess | One long-lived Python bridge per worker slot (lazily started, recycled after 100 workloads), housing the supervisor and its per-task runner child | **Yes per slot** | U Dag import/operator/callback (task-runner child); supervisor and task-runner glue I |
 | Triggerer child (`triggerer_child.py`) | One child per assigned trigger | **Yes per deferred trigger** | U trigger class/`run()`/callback; decrypt/serde/task-end I |
 | Metadata child (`metadata_child.py`) | One fresh process per request | **Yes** (plugins, providers, config, hooks, connection test, plugin import errors) | U plugin/provider code; DTO/validation/masking/pagination I |
 | Extra-links child (`extra_links_child.py`) | One fresh process per `.../links` request | **Yes** when links are requested | U operator link methods/plugins; TI resolution/DagBag/JSON I |
@@ -176,19 +176,33 @@ in `fork_batch` and fork sequentially per file (lines 200-223); priority parse r
 
 ### 1.3 Worker task child — `scripts/worker_bridge.py` + supervisor/task-runner
 
+**W1 moved (2026-12-21).** The fresh per-task interpreter is gone. `crates/airflow-worker/src/bridge.rs`
+keeps one long-lived `worker_bridge.py` per worker slot (local `RUST_WORKER_PYTHON` or a long-lived
+container fallback), one workload at a time over 4-byte big-endian length-prefixed JSON frames on
+stdin/stdout. It is recycled after `RUST_WORKER_BRIDGE_MAX_TASKS` workloads (default 100) and
+replaced on crash, timeout, malformed/rejected reply or a non-zero workload exit. The bridge
+imports only Airflow; `run_workload` forks/spawns the task runner that loads the user Dag, so user
+modules stay out of the long-lived interpreter (`harness/worker/bridge.sh` proves the same-slot
+isolation and recycle). The supervisor/task-runner internals below still run in Python (W2-W4b).
+
 **Spawn and frequency.** `crates/airflow-worker/src/bin/airflow-worker.rs` consumes a Redis frame
-per task (`handle_frame`, lines 185-270). With `RUST_WORKER_PYTHON` set (compose line 51:
-`python3.13`), it starts a **fresh** interpreter per task attempt:
-`Command::new(python).args(["-c", include_str!("../../../../scripts/worker_bridge.py")])`
-(lines 216-240), feeding the workload JSON on stdin. Without that env it starts a one-off
+per task (`handle_frame`, lines 170-208). Each slot owns one `Bridge`
+(`crates/airflow-worker/src/bridge.rs`), which lazily starts the bridge on its first workload.
+With `RUST_WORKER_PYTHON` set (compose line 51: `python3.13`), it runs `python -c
+<worker_bridge.py>` in the worker's namespace (`bridge.rs:48-61`); without it, a long-lived
 `docker compose -p airflow-original ... run ... airflow-worker -c <worker_bridge.py>` container
-(lines 243-260) for host harnesses. No bridge is reused between tasks.
+(`bridge.rs:22-37,62-84`) for host harnesses. The previous spawn lines 216-240 and 243-260 are
+replaced by this one-process-per-slot path.
 
 **What it does, line-referenced.**
 
-- `scripts/worker_bridge.py:1-21`: imports `BaseExecutor`/`ExecutorWorkload` (`9-12`), validates
-  the workload with pydantic `TypeAdapter(ExecutorWorkload)` (`16`), and calls
-  `BaseExecutor.run_workload(workload)` (`17`).
+- `scripts/worker_bridge.py:1-90`: redirects logging/prints to stderr and frames replies on the
+  duplicated stdout (`19-23`, `56-60`), imports `BaseExecutor`/`ExecutorWorkload` (`25-28`),
+  validates each frame with pydantic `TypeAdapter(ExecutorWorkload)` (`72`), calls
+  `BaseExecutor.run_workload(workload)` (`78`) and reports the exit code (`83-86`). Rust sends a
+  workload frame, waits for the reply (optional `RUST_WORKER_BRIDGE_TIMEOUT_SECS`, default off;
+  60 s startup/ready timeout), kills/reaps a failed bridge and starts a fresh one on its next
+  task. Worker exit closes the pipe so an idle bridge exits on EOF.
 - In Airflow 3.4.1, `BaseExecutor.run_workload` dispatches `ExecuteTask`
   (`executors/workloads/task.py:68-74`, mirroring `celery_executor_utils.py:239-275`) into the
   task supervisor (`task-sdk/.../execution_time/supervisor.py`, cited in
@@ -213,8 +227,8 @@ per task (`handle_frame`, lines 185-270). With `RUST_WORKER_PYTHON` set (compose
 
 **(I) Airflow internals.**
 
-- `worker_bridge.py` workload validation/dispatch (`9-17`), the `airflow.sdk`/`airflow` imports
-  and the per-task fresh interpreter cost.
+- `worker_bridge.py` workload validation/dispatch (`72-78`), the `airflow.sdk`/`airflow` imports
+  and the residual per-slot bridge startup (amortized across workloads; recycled after 100).
 - Supervisor glue: Execution API client and `/run` registration, JWT refresh, process/group and
   signal supervision, startup details, heartbeat loop, state reporting `PATCH /state`, retry and
   defer decisions, XCom push/pull calls, variables/connections/secret fetches, log path setup and
@@ -659,7 +673,7 @@ every changed/priority file goes through cold imports or full scans. Do these fi
 
 | ID | PR / scope | Proof | Risk |
 |---|---|---|---|
-| **W1** | `feat(worker): reuse one Python bridge per worker slot` — replace the fresh per-task `python -c worker_bridge.py` spawn (`airflow-worker.rs:219-260`) with a long-lived bridge process per worker slot (workload frames over a length-prefixed/stdin-out protocol; restart on crash, timeout or dirty exit); keep `BaseExecutor.run_workload` semantics for now; handle slot shutdown/cleanup. | `harness/worker/run.sh`, `local.sh`, `concurrency.sh`, `pidbox.sh`; `harness/canary/run.sh`; A/B per-task latency and process count (warm vs cold bridge). | Medium: long-lived interpreter state/leaks, fork safety in a reused interpreter, crash recovery, signal forwarding, slot concurrency isolation. |
+| **W1** | **Moved (2026-12-21):** `feat(worker): reuse one Python bridge per worker slot` — replaced the fresh per-task `python -c worker_bridge.py` spawn with one long-lived bridge per worker slot (`crates/airflow-worker/src/bridge.rs`, `scripts/worker_bridge.py`), workload frames over a 4-byte length-prefixed stdin/stdout protocol; restarts on crash, timeout, dirty exit or non-zero workload, recycles after `RUST_WORKER_BRIDGE_MAX_TASKS` (default 100), keeps `BaseExecutor.run_workload` semantics and cleans up slots on exit/EOF. | `harness/worker/run.sh`, `local.sh`, `concurrency.sh`, `pidbox.sh`, `bridge.sh` (same-slot Dag side-effect isolation + recycle), `harness/canary/all-native.sh` / `run.sh`; A/B per-task latency and process count (warm vs cold bridge). | Medium: long-lived interpreter state/leaks, fork safety in a reused interpreter, crash recovery, signal forwarding, slot concurrency isolation. |
 | **W2** | `feat(worker): move supervisor heartbeat, state reporting and log shipping to Rust` — keep the Python child as the task-runner host but move the supervisor protocol glue out of Python: Execution API `/run` registration, heartbeat, one terminal `/state`, retry/defer decision mapping, log path creation/shipping and variables/connections/secret fetch calls become Rust (or a Rust supervisor driving a thin task-runner child); replace `scripts/worker_bridge.py`'s `BaseExecutor.run_workload` for these parts. | `harness/execution/run.sh`, `routes.sh`, `reschedules.sh`, `hitl.sh`, `secrets.sh`, `state-store.sh`; `harness/worker/run.sh`, `concurrency.sh`; `harness/canary/run.sh` (retry/deferrable); A/B execution API request trace and task latency. | High: SDK process/signal contract, token refresh, process groups, exactly-one-terminal-state, log path parity, RetryTask/DeferTask semantics; keep old supervisor behind env until A/B green. |
 | **W3** | `feat(worker): render Airflow template fields in Rust` — port the Airflow template rendering engine for built-in filters/tests/macros and context assembly (`render_template_fields`, `templates_dict`, rendered fields/RTIF) to Rust; keep a Python helper only for custom user/plugin Jinja callables (user code boundary). | Templated-Dag A/B corpus (rendered fields / RTIF values, Jinja built-ins, dates, macros), `harness/canary/run.sh`, `harness/worker/run.sh`; targeted custom-filter fallback case. | High: Jinja semantics/edge cases, built-in filters/macros, custom filters/extensions fallback, context fidelity; scope strictly to Airflow-internal rendering, do not try to port user filters. |
 | **W4** | `feat(worker): encode and push XCom and terminal result state natively` — move XCom serialization/push and `SucceedTask`/`RetryTask`/`DeferTask` result/state mapping out of the Python task-runner/supervisor path into Rust, preserving the Execution API and XCom contracts; the Python child returns a minimal result/interrupt message. | `harness/execution/run.sh`, `state-store.sh`, `version-kwargs.sh`, `harness/worker/run.sh`, `concurrency.sh`, `harness/canary/run.sh` (retry/deferrable/XCom); A/B XCom values and state transitions. | High: SDK task-runner result protocol, XCom serializer/stringifier parity, defer/retry/state edge cases, provider task objects. |

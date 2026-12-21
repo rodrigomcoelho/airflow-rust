@@ -1,33 +1,17 @@
-//! `airflow-worker` W2: consume `execute_workload` from Redis and run it through the Python bridge.
+//! `airflow-worker` W1: consume `execute_workload` from Redis and run it through one long-lived
+//! Python bridge per worker slot.
 //!
-//! The bridge runs inside the worker container (`docker exec -i`), so the task keeps the container's
-//! dags folder, logs volume and network; the Rust process only owns the queue.
+//! The bridge runs inside the worker container as a child process, so the task keeps the
+//! container's dags folder, logs volume and network; the Rust process owns the queue and slot.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
-use std::io::Write;
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use airflow_worker::bridge::{Bridge, BridgeConfig};
+
 const DEFAULT_QUEUE: &str = "default";
-/// One-off container from the worker image, so the task keeps the dags folder, logs volume and env.
-const BRIDGE_PREFIX: [&str; 14] = [
-    "docker",
-    "compose",
-    "-p",
-    "airflow-original",
-    "-f",
-    "compose.reference.yaml",
-    "run",
-    "--rm",
-    "-T",
-    "--no-deps",
-    "-e",
-    "USER=default",
-    "-e",
-    "LOGNAME=default",
-];
 
 /// `celery inspect ping` — the compose healthcheck (`compose.reference.yaml:174`) — is a pidbox
 /// broadcast on the kombu fanout topic; the reply goes to `<oid>.reply.celery.pidbox`.
@@ -147,12 +131,13 @@ fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
 }
 
 /// One consumer slot: `worker_prefetch_multiplier=1` means one in-flight task per slot, so the
-/// slot blocks in `BRPOP` between tasks (ADR-046).
-fn consume(url: &str, queue: &str, slot: usize) {
+/// slot blocks in `BRPOP` between tasks (ADR-046) and keeps one warm bridge across that lifetime.
+fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig) {
     println!(
         "airflow-worker: slot {slot} consuming {queue} from {}",
         redact(url)
     );
+    let mut bridge = Bridge::new(slot, config);
     // A broker restart must not kill the slot (and, with every slot dead, the process): reconnect
     // and keep consuming instead of panicking out of the thread.
     loop {
@@ -176,13 +161,14 @@ fn consume(url: &str, queue: &str, slot: usize) {
             let Some((_, raw)) = popped else {
                 continue;
             };
-            handle_frame(slot, &raw);
+            handle_frame(&mut bridge, &raw);
         }
         std::thread::sleep(Duration::from_secs(1));
     }
 }
 
-fn handle_frame(slot: usize, raw: &str) {
+fn handle_frame(bridge: &mut Bridge, raw: &str) {
+    let slot = bridge.slot();
     let envelope: serde_json::Value = match serde_json::from_str(raw) {
         Ok(envelope) => envelope,
         Err(err) => {
@@ -209,66 +195,16 @@ fn handle_frame(slot: usize, raw: &str) {
             return;
         }
     };
-    // The supervisor inside the bridge talks to the Execution API; point it at the native one
-    // without editing the compose file.
-    let execution_url = std::env::var("RUST_WORKER_EXECUTION_URL")
-        .unwrap_or_else(|_| "http://airflow-apiserver:8080/execution/".to_string());
-    // `RUST_WORKER_PYTHON` runs the bridge in this process's namespace (the worker is already
-    // inside the image); otherwise the harness starts a one-off container so a host worker can
-    // still reach the image's interpreter, dags and logs.
-    let python = std::env::var("RUST_WORKER_PYTHON").ok();
-    if let Some(python) = &python {
-        let spawned = Command::new(python)
-            .args(["-c", include_str!("../../../../scripts/worker_bridge.py")])
-            .env("AIRFLOW__CORE__EXECUTION_API_SERVER_URL", &execution_url)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .spawn();
-        if let Ok(mut child) = spawned {
-            if let Some(stdin) = child.stdin.as_mut()
-                && let Err(err) = stdin.write_all(payload.as_bytes())
-            {
-                eprintln!("airflow-worker: cannot feed the bridge: {err}");
-            }
-            let status = child.wait();
-            println!(
-                "airflow-worker: slot {slot} {}.{} exited {status:?}",
-                ti.dag_id, ti.task_id
-            );
-            return;
-        }
-        eprintln!("airflow-worker: cannot start {python}; falling back to the container bridge");
+    match bridge.run(&payload) {
+        Ok(exit_code) => println!(
+            "airflow-worker: slot {slot} {}.{} exited exit_code={exit_code}",
+            ti.dag_id, ti.task_id
+        ),
+        Err(err) => eprintln!(
+            "airflow-worker: slot {slot} {}.{} bridge error: {err}",
+            ti.dag_id, ti.task_id
+        ),
     }
-    let mut child = match Command::new(BRIDGE_PREFIX[0])
-        .args(&BRIDGE_PREFIX[1..])
-        .arg("-e")
-        .arg(format!(
-            "AIRFLOW__CORE__EXECUTION_API_SERVER_URL={execution_url}"
-        ))
-        .args(["--entrypoint", "python", "airflow-worker", "-c"])
-        .arg(include_str!("../../../../scripts/worker_bridge.py"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(err) => {
-            eprintln!("airflow-worker: cannot start the bridge: {err}");
-            return;
-        }
-    };
-    if let Some(stdin) = child.stdin.as_mut()
-        && let Err(err) = stdin.write_all(payload.as_bytes())
-    {
-        eprintln!("airflow-worker: cannot feed the bridge: {err}");
-    }
-    let status = child.wait();
-    println!(
-        "airflow-worker: slot {slot} {}.{} exited {status:?}",
-        ti.dag_id, ti.task_id
-    );
 }
 
 fn main() {
@@ -290,11 +226,15 @@ fn main() {
     });
     spawn_pidbox(&url, node);
     println!("airflow-worker: {concurrency} slot(s) on {queue}");
+    let bridge_config = BridgeConfig::from_env();
     let mut slots = Vec::with_capacity(concurrency);
     for slot in 0..concurrency {
         let url = url.clone();
         let queue = queue.clone();
-        slots.push(std::thread::spawn(move || consume(&url, &queue, slot)));
+        let config = bridge_config.clone();
+        slots.push(std::thread::spawn(move || {
+            consume(&url, &queue, slot, config)
+        }));
     }
     for slot in slots {
         let _ = slot.join();
