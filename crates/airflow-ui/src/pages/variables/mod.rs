@@ -233,7 +233,7 @@ pub(crate) fn VariablesPage() -> Element {
                 }),
                 primary_actions: rsx! {
                     ImportVariablesButton { disabled: has_selection }
-                    AddVariableButton { disabled: has_selection }
+                    AddVariableButton { disabled: has_selection, multi_team }
                 },
             }
             ActionBar { open: has_selection,
@@ -299,7 +299,11 @@ fn variable_row(
     }
     cells.push(rsx! {
         div { class: "variables-actions",
-            EditVariableButton { variable: variable.clone(), disabled: has_selection }
+            EditVariableButton {
+                variable: variable.clone(),
+                disabled: has_selection,
+                multi_team,
+            }
             DeleteVariableButton { delete_key: variable.key.clone(), disabled: has_selection }
         }
     });

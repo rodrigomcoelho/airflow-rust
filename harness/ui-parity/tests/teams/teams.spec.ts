@@ -1,6 +1,8 @@
 // The multi-team reference: what React 3.4.1 shows with SimpleAuthManager, `core.multi_team` and two
 // teams (`fixtures/teams.sql`). Runs with `run.sh teams`; the Rust side joins when its gate falls.
-import { expect, test, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { loginState } from "../support/auth.ts";
 import { capture } from "../support/capture.ts";
@@ -43,6 +45,339 @@ const RUST_ADMIN_PAGES = [
   { id: "dag-bundle-detail-team-b", path: "/dag_bundles/ui_parity_team_b", ready: '[data-testid="header-card"]' },
 ];
 const RUST_TEAMS = process.env.UI_PARITY_TEAMS_RUST === "1";
+
+type FormKind = "pools" | "variables" | "connections";
+type Actor = { readonly suffix: string; readonly teams: readonly string[]; readonly username: string };
+
+const FORMS: Record<
+  FormKind,
+  { add: string; edit: string; path: string; ready: string }
+> = {
+  pools: { add: "Add Pool", edit: "Edit Pool", path: "/pools", ready: '[data-testid="card-list"]' },
+  variables: { add: "Add Variable", edit: "Edit Variable", path: "/variables", ready: "table" },
+  connections: {
+    add: "Add Connection",
+    edit: "Edit Connection",
+    path: "/connections",
+    ready: '[data-testid="table-list"]',
+  },
+};
+
+const ACTORS: readonly Actor[] = [
+  { suffix: "admin", teams: ["team_a", "team_b"], username: ADMIN },
+  { suffix: "team_a", teams: ["team_a"], username: TEAM_A },
+];
+
+// The two-team stack keeps postgres private to the compose project; the form tests inspect the
+// rows each UI write left there, not only what the list later renders.
+function sql(sqlText: string): string {
+  const project = process.env.UI_PARITY_PROJECT ?? "airflow-ui-parity-teams";
+  return execFileSync(
+    "docker",
+    [
+      "exec",
+      "-i",
+      `${project}-postgres-1`,
+      "psql",
+      "-U",
+      "airflow",
+      "-d",
+      "airflow",
+      "-X",
+      "-q",
+      "-A",
+      "-t",
+      "-F",
+      "|",
+      "-c",
+      sqlText,
+    ],
+    { encoding: "utf8" },
+  ).trim();
+}
+
+function resourceName(kind: FormKind, actor: Actor): string {
+  return kind === "pools"
+    ? `ui_forms_pool_${actor.suffix}`
+    : kind === "variables"
+      ? `ui_forms_var_${actor.suffix}`
+      : `ui_forms_conn_${actor.suffix}`;
+}
+
+function cleanupRow(kind: FormKind, name: string): void {
+  const statement =
+    kind === "pools"
+      ? `delete from slot_pool where pool = '${name}'`
+      : kind === "variables"
+        ? `delete from variable where key = '${name}'`
+        : `delete from connection where conn_id = '${name}'`;
+  sql(`${statement}; delete from log where extra::text like '%${name}%'`);
+}
+
+function readRow(kind: FormKind, name: string): string {
+  if (kind === "pools") {
+    return sql(
+      `select pool || '|' || slots || '|' || coalesce(description, '<null>') || '|' || ` +
+        `case when include_deferred then 'true' else 'false' end || '|' || ` +
+        `coalesce(team_name, '<null>') from slot_pool where pool = '${name}'`,
+    );
+  }
+  if (kind === "variables") {
+    return sql(
+      `select key || '|' || ` +
+        `case when is_encrypted then 'encrypted' else coalesce(val, '<null>') end || '|' || ` +
+        `coalesce(description, '<null>') || '|' || coalesce(team_name, '<null>') ` +
+        `from variable where key = '${name}'`,
+    );
+  }
+  return sql(
+    `select conn_id || '|' || conn_type || '|' || coalesce(host, '<null>') || '|' || ` +
+      `coalesce(team_name, '<null>') || '|' || ` +
+      `case when password is not null then 'password' else 'no-password' end ` +
+      `from connection where conn_id = '${name}'`,
+  );
+}
+
+function teamOrNull(team: string): string {
+  return team === "" ? "<null>" : team;
+}
+
+function teamControl(dialog: Locator, target: "react" | "rust"): Locator {
+  return target === "react"
+    ? dialog.getByRole("combobox", { name: "Team" })
+    : dialog.getByTestId("team-selector");
+}
+
+async function selectedTeam(dialog: Locator, target: "react" | "rust"): Promise<string> {
+  const control = teamControl(dialog, target);
+  if (target === "rust") {
+    return (await control.inputValue()).trim();
+  }
+  const text = await control.evaluate(
+    (element) => element.parentElement?.parentElement?.innerText ?? "",
+  );
+  const value = text.trim();
+  return value === "Select a team" ? "" : value;
+}
+
+async function chooseTeam(
+  page: Page,
+  dialog: Locator,
+  target: "react" | "rust",
+  teams: readonly string[],
+  team: string,
+): Promise<string[]> {
+  const control = teamControl(dialog, target);
+  await expect(control).toBeVisible();
+  await expect(dialog).toContainText("Optional. Restrict usage to a specific team.");
+  if (target === "react") {
+    await expect(control).toBeEnabled();
+    await control.click();
+    const options = page.getByRole("option");
+    await expect(options.first()).toBeVisible();
+    const offered = (await options.allInnerTexts()).map((text) => text.trim());
+    await page.getByRole("option", { name: team, exact: true }).click();
+    return offered;
+  }
+  await expect(control.locator("option").first()).toHaveText("Select a team");
+  await expect
+    .poll(async () => (await control.locator("option").allInnerTexts()).slice(1).map((text) => text.trim()))
+    .toEqual([...teams]);
+  const offered = (await control.locator("option").allInnerTexts()).slice(1).map((text) => text.trim());
+  await control.selectOption(team);
+  return offered;
+}
+
+async function clearTeam(dialog: Locator, target: "react" | "rust"): Promise<void> {
+  if (target === "rust") {
+    await teamControl(dialog, target).selectOption("");
+    return;
+  }
+  const clear = dialog.locator('button[aria-label="Clear selected options"]');
+  await expect(clear).toHaveCount(1);
+  await clear.click({ force: true });
+  await expect.poll(() => selectedTeam(dialog, target)).toBe("");
+}
+
+async function dismissToasts(page: Page): Promise<void> {
+  const close = page.locator(".airflow-toast-close");
+  while ((await close.count()) > 0) {
+    await close.first().click({ force: true });
+  }
+}
+
+async function saveDialog(page: Page, dialog: Locator): Promise<void> {
+  const save = dialog.getByRole("button", { name: "Save" });
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page.getByRole("dialog")).toBeHidden({ timeout: 15_000 });
+  await dismissToasts(page);
+}
+
+async function variableValue(page: Page, name: string): Promise<string> {
+  const response = await page.request.get(`/api/v2/variables/${encodeURIComponent(name)}`);
+  expect(response.ok(), `variable ${name} REST read`).toBe(true);
+  return ((await response.json()) as { value: string }).value;
+}
+
+async function rowAction(page: Page, name: string, label: string): Promise<Locator> {
+  const row = page.locator("tr").filter({ hasText: name });
+  if ((await row.count()) > 0) {
+    return row.first().getByRole("button", { name: label });
+  }
+  const buttons = page.getByRole("button", { name: label });
+  const count = await buttons.count();
+  let best: { index: number; length: number } | null = null;
+  for (let index = 0; index < count; index += 1) {
+    const length = await buttons.nth(index).evaluate((element, target) => {
+      let node: HTMLElement | null = element.parentElement;
+      let smallest: number | null = null;
+      for (let depth = 0; node !== null && depth < 10; depth += 1, node = node.parentElement) {
+        const text = node.innerText ?? "";
+        if (text.includes(target)) {
+          smallest = smallest === null ? text.length : Math.min(smallest, text.length);
+        }
+      }
+      return smallest ?? -1;
+    }, name);
+    if (length >= 0 && (best === null || length < best.length)) {
+      best = { index, length };
+    }
+  }
+  if (best === null) {
+    throw new Error(`no ${label} button for ${name}`);
+  }
+  return buttons.nth(best.index);
+}
+
+async function openForm(page: Page, kind: FormKind): Promise<void> {
+  const spec = FORMS[kind];
+  await page.goto(spec.path);
+  await page.locator(spec.ready).first().waitFor({ state: "visible" });
+  await page.waitForLoadState("networkidle");
+}
+
+async function openAdd(page: Page, kind: FormKind): Promise<Locator> {
+  await page.getByRole("button", { name: FORMS[kind].add }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function openEdit(page: Page, kind: FormKind, name: string): Promise<Locator> {
+  await expect(page.getByText(name).first()).toBeVisible();
+  await (await rowAction(page, name, FORMS[kind].edit)).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function runFormFlow(
+  page: Page,
+  kind: FormKind,
+  target: "react" | "rust",
+  actor: Actor,
+): Promise<string[]> {
+  const name = resourceName(kind, actor);
+  const steps: string[] = [];
+  const plan =
+    actor.suffix === "admin"
+      ? { create: "team_b", edits: ["team_a", ""] }
+      : { create: "team_a", edits: ["", "team_a"] };
+  const selectOrClear = async (dialog: Locator, team: string): Promise<string[]> => {
+    if (team === "") {
+      await clearTeam(dialog, target);
+      return [];
+    }
+    return chooseTeam(page, dialog, target, actor.teams, team);
+  };
+  const editStep = async (
+    stepIndex: number,
+    currentTeam: string,
+    nextTeam: string,
+    editOther: (dialog: Locator) => Promise<void>,
+  ): Promise<void> => {
+    const dialog = await openEdit(page, kind, name);
+    await expect
+      .poll(() => selectedTeam(dialog, target), { message: `${target} ${kind} edit initial team` })
+      .toBe(currentTeam);
+    await editOther(dialog);
+    const offered = await selectOrClear(dialog, nextTeam);
+    if (offered.length > 0) {
+      expect(offered, `${target} ${kind} edit options`).toEqual([...actor.teams]);
+    }
+    await expect
+      .poll(() => selectedTeam(dialog, target), { message: `${target} ${kind} edit selected team` })
+      .toBe(nextTeam);
+    await saveDialog(page, dialog);
+    await expect(page.getByText(name).first()).toBeVisible();
+    const expected =
+      kind === "pools"
+        ? `${name}|7|edited pool|false|${teamOrNull(nextTeam)}`
+        : kind === "variables"
+          ? `${name}|encrypted|created variable|${teamOrNull(nextTeam)}`
+          : `${name}|http|edited.example|${teamOrNull(nextTeam)}|no-password`;
+    expect(readRow(kind, name), `${target} ${kind} edit ${stepIndex + 1} row`).toBe(expected);
+    if (kind === "variables") {
+      expect(await variableValue(page, name), `${target} ${kind} edit value`).toBe("edited");
+    }
+    steps.push(`edit${stepIndex + 1}:${readRow(kind, name)}`);
+  };
+
+  await openForm(page, kind);
+  let dialog = await openAdd(page, kind);
+  if (kind === "pools") {
+    await dialog.getByLabel(/^Name/).fill(name);
+    await dialog.getByLabel(/^Slots/).fill("7");
+    await dialog.getByLabel(/^Description/).fill("created pool");
+  } else if (kind === "variables") {
+    await dialog.getByLabel(/^Key/).fill(name);
+    await dialog.getByLabel(/^Value/).fill("initial");
+    await dialog.getByLabel(/^Description/).fill("created variable");
+  } else {
+    await dialog.getByLabel(/^Connection ID/).fill(name);
+    if (target === "react") {
+      await dialog.getByRole("combobox").first().click();
+      await page.getByRole("option", { name: "HTTP", exact: true }).click();
+    } else {
+      await dialog.locator("#conn_type").selectOption("http");
+    }
+    await dialog.getByLabel(/^Host/).fill("created.example");
+  }
+  await expect
+    .poll(() => selectedTeam(dialog, target), { message: `${target} ${kind} create default team` })
+    .toBe("");
+  const offered = await chooseTeam(page, dialog, target, actor.teams, plan.create);
+  expect(offered, `${target} ${kind} create options`).toEqual([...actor.teams]);
+  await expect
+    .poll(() => selectedTeam(dialog, target), { message: `${target} ${kind} create selected team` })
+    .toBe(plan.create);
+  await saveDialog(page, dialog);
+  await expect(page.getByText(name).first()).toBeVisible();
+  const expectedCreate =
+    kind === "pools"
+      ? `${name}|7|created pool|false|${plan.create}`
+      : kind === "variables"
+        ? `${name}|encrypted|created variable|${plan.create}`
+        : `${name}|http|created.example|${plan.create}|no-password`;
+  expect(readRow(kind, name), `${target} ${kind} create row`).toBe(expectedCreate);
+  if (kind === "variables") {
+    expect(await variableValue(page, name), `${target} ${kind} create value`).toBe("initial");
+  }
+  steps.push(`create:${readRow(kind, name)}`);
+
+  await editStep(0, plan.create, plan.edits[0]!, async (editDialog) => {
+    if (kind === "pools") {
+      await editDialog.getByLabel(/^Description/).fill("edited pool");
+    } else if (kind === "variables") {
+      await editDialog.getByLabel(/^Value/).fill("edited");
+    } else {
+      await editDialog.getByLabel(/^Host/).fill("edited.example");
+    }
+  });
+  await editStep(1, plan.edits[0]!, plan.edits[1]!, async () => {});
+  return steps;
+}
 
 test.describe("multi-team reference", () => {
   test.skip(!TEAMS, "needs the stack of `run.sh teams`");
@@ -306,6 +641,36 @@ test.describe("multi-team reference", () => {
         }
       }
     });
+
+    for (const kind of ["pools", "variables", "connections"] as const) {
+      for (const actor of ACTORS) {
+        test(`${kind} team selector create/edit flows match React for ${actor.suffix}`, async ({
+          browser,
+        }) => {
+          const name = resourceName(kind, actor);
+          const flows: Record<"react" | "rust", string[]> = { react: [], rust: [] };
+          for (const target of ["react", "rust"] as const) {
+            const baseURL = target === "react" ? REACT_UI_URL : RUST_UI_URL;
+            cleanupRow(kind, name);
+            const context = await browser.newContext({
+              baseURL,
+              storageState: await loginState(browser, baseURL, actor.username),
+            });
+            try {
+              const page = await context.newPage();
+              const pageErrors: string[] = [];
+              page.on("pageerror", (error) => pageErrors.push(error.message));
+              flows[target] = await runFormFlow(page, kind, target, actor);
+              expect(pageErrors, `${target} ${kind} page errors`).toEqual([]);
+            } finally {
+              await context.close();
+              cleanupRow(kind, name);
+            }
+          }
+          expect(flows.rust, `${kind} ${actor.suffix} flow`).toEqual(flows.react);
+        });
+      }
+    }
   });
 
   function flattenText(text: string): string {

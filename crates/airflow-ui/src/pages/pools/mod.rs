@@ -59,6 +59,7 @@ pub(crate) fn PoolsPage() -> Element {
         .map(|config| config.instance_name.clone())
         .unwrap_or_else(|| "Airflow".to_string());
     let title = format!("{} - {instance_name}", shell.t("common", "admin.Pools"));
+    let multi_team = config.data.as_ref().is_some_and(|config| config.multi_team);
 
     let initial_url = use_hook(current_query);
     let initial_state = PoolsUrlState::read(&initial_url, fallback_page_size);
@@ -256,7 +257,7 @@ pub(crate) fn PoolsPage() -> Element {
                         }
                     }
                 },
-                primary_actions: rsx! { AddPoolButton {} },
+                primary_actions: rsx! { AddPoolButton { multi_team } },
             }
         }
     }

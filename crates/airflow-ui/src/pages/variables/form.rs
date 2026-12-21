@@ -23,6 +23,7 @@ struct FormBody {
     key: String,
     value: String,
     description: String,
+    team_name: String,
 }
 
 /// `EditVariableButton.formatValue` (`EditVariableButton.tsx:36-44`).
@@ -46,7 +47,11 @@ fn json_parse_error(value: &str) -> Option<String> {
 
 /// The per-row edit action and its dialog.
 #[component]
-pub(crate) fn EditVariableButton(variable: VariableResponse, disabled: bool) -> Element {
+pub(crate) fn EditVariableButton(
+    variable: VariableResponse,
+    disabled: bool,
+    #[props(default)] multi_team: bool,
+) -> Element {
     let shell = use_shell();
     let label = shell.t("admin", "variables.edit");
     let mut open = use_signal(|| false);
@@ -69,6 +74,7 @@ pub(crate) fn EditVariableButton(variable: VariableResponse, disabled: bool) -> 
             VariableForm {
                 initial: Some(variable.clone()),
                 on_done: move |_| open_signal.set(false),
+                multi_team,
             }
         }
     }
@@ -76,7 +82,10 @@ pub(crate) fn EditVariableButton(variable: VariableResponse, disabled: bool) -> 
 
 /// The add action and its dialog.
 #[component]
-pub(crate) fn AddVariableButton(disabled: bool) -> Element {
+pub(crate) fn AddVariableButton(
+    disabled: bool,
+    #[props(default)] multi_team: bool,
+) -> Element {
     let shell = use_shell();
     let label = shell.t("admin", "variables.add");
     let mut open = use_signal(|| false);
@@ -95,6 +104,7 @@ pub(crate) fn AddVariableButton(disabled: bool) -> Element {
             VariableForm {
                 initial: None,
                 on_done: move |_| open_signal.set(false),
+                multi_team,
             }
         }
     }
@@ -102,19 +112,26 @@ pub(crate) fn AddVariableButton(disabled: bool) -> Element {
 
 /// The dialog body, field rules and save/reset footer (`VariableForm.tsx:48-159`).
 #[component]
-fn VariableForm(initial: Option<VariableResponse>, on_done: EventHandler<()>) -> Element {
+fn VariableForm(
+    initial: Option<VariableResponse>,
+    on_done: EventHandler<()>,
+    #[props(default)] multi_team: bool,
+) -> Element {
     let shell = use_shell();
     let toaster = use_toaster();
+    let team_options = crate::pages::teams::use_team_options(multi_team)?;
     let initial_body = match &initial {
         Some(variable) => FormBody {
             key: variable.key.clone(),
             value: format_value(variable.value.as_deref().unwrap_or_default()),
             description: variable.description.clone().unwrap_or_default(),
+            team_name: crate::pages::teams::initial_team(variable.team_name.as_deref(), multi_team),
         },
         None => FormBody {
             key: String::new(),
             value: String::new(),
             description: String::new(),
+            team_name: String::new(),
         },
     };
     let is_edit = initial.is_some();
@@ -122,12 +139,14 @@ fn VariableForm(initial: Option<VariableResponse>, on_done: EventHandler<()>) ->
     let mut key = use_signal(|| initial_body.key.clone());
     let mut value = use_signal(|| initial_body.value.clone());
     let mut description = use_signal(|| initial_body.description.clone());
+    let mut team_name = use_signal(|| initial_body.team_name.clone());
     let mut key_touched = use_signal(|| false);
     let mut value_touched = use_signal(|| false);
 
     let key_now = key();
     let value_now = value();
     let description_now = description();
+    let team_now = team_name();
     let trimmed_key = key_now.trim();
     let key_error = if trimmed_key.is_empty() {
         Some(shell.t("admin", "variables.form.keyRequired"))
@@ -142,7 +161,8 @@ fn VariableForm(initial: Option<VariableResponse>, on_done: EventHandler<()>) ->
     let valid = key_error.is_none() && value_error.is_none();
     let dirty = key_now != initial_body.key
         || value_now != initial_body.value
-        || description_now != initial_body.description;
+        || description_now != initial_body.description
+        || team_now != initial_body.team_name;
 
     let resource_name = shell.t("admin", "variables.variable_one");
     let create_title = shell.t_args(
@@ -168,6 +188,7 @@ fn VariableForm(initial: Option<VariableResponse>, on_done: EventHandler<()>) ->
     let initial_key = initial_body.key.clone();
     let initial_value = initial_body.value.clone();
     let initial_description = initial_body.description.clone();
+    let initial_team = initial_body.team_name.clone();
 
     let add = use_mutation(
         move |body: VariableBody| async move {
@@ -224,16 +245,23 @@ fn VariableForm(initial: Option<VariableResponse>, on_done: EventHandler<()>) ->
             key: key(),
             value: value(),
             description: description(),
+            team_name: team_name(),
         };
         if is_edit {
-            let update = variable_update(&initial_key, &initial_value, &initial_description, body);
+            let update = variable_update(
+                &initial_key,
+                &initial_value,
+                &initial_description,
+                &initial_team,
+                body,
+            );
             edit.mutate().call(update);
         } else {
             add.mutate().call(VariableBody {
                 key: body.key,
                 value: serde_json::Value::String(body.value),
                 description: Some(body.description).filter(|value| !value.is_empty()),
-                team_name: None,
+                team_name: (!body.team_name.is_empty()).then_some(body.team_name),
             });
         }
     };
@@ -241,6 +269,7 @@ fn VariableForm(initial: Option<VariableResponse>, on_done: EventHandler<()>) ->
         key.set(initial_body.key.clone());
         value.set(initial_body.value.clone());
         description.set(initial_body.description.clone());
+        team_name.set(initial_body.team_name.clone());
         key_touched.set(false);
         value_touched.set(false);
         add.reset();
@@ -315,6 +344,15 @@ fn VariableForm(initial: Option<VariableResponse>, on_done: EventHandler<()>) ->
                 oninput: move |event| description.set(event.value()),
             }
         }
+        if multi_team {
+            div { class: "variables-field--spaced",
+                crate::pages::teams::TeamSelector {
+                    value: team_now,
+                    options: team_options,
+                    on_change: move |value| team_name.set(value),
+                }
+            }
+        }
         if let Some(error) = error {
             div { class: "variables-form-error",
                 ErrorAlert {
@@ -352,6 +390,7 @@ fn variable_update(
     initial_key: &str,
     initial_value: &str,
     initial_description: &str,
+    initial_team: &str,
     body: FormBody,
 ) -> VariableUpdate {
     let mut update_mask = Vec::new();
@@ -361,13 +400,16 @@ fn variable_update(
     if body.description != initial_description {
         update_mask.push("description".to_string());
     }
+    if body.team_name != initial_team {
+        update_mask.push("team_name".to_string());
+    }
     VariableUpdate {
         key: initial_key.to_string(),
         value: serde_json::Value::String(body.value),
         description: Some(body.description)
             .filter(|value| !value.is_empty())
             .map(Some),
-        team_name: None,
+        team_name: (!body.team_name.is_empty()).then_some(body.team_name),
         update_mask,
     }
 }
@@ -381,21 +423,42 @@ mod tests {
             key: key.to_string(),
             value: value.to_string(),
             description: description.to_string(),
+            team_name: String::new(),
         }
     }
 
     #[test]
     fn unchanged_fields_are_left_out_of_the_update_mask() {
-        let update = variable_update("k", "v", "old", body("k", "v", "old"));
+        let update = variable_update("k", "v", "old", "", body("k", "v", "old"));
         assert!(update.update_mask.is_empty());
         assert_eq!(update.value, serde_json::Value::String("v".to_string()));
     }
 
     #[test]
     fn only_the_changed_fields_are_masked_and_an_empty_description_is_omitted() {
-        let update = variable_update("k", "v", "old", body("k", "next", ""));
+        let update = variable_update("k", "v", "old", "", body("k", "next", ""));
         assert_eq!(update.update_mask, ["value", "description"]);
         assert_eq!(update.description, None);
+    }
+
+    #[test]
+    fn team_changes_are_masked_and_an_explicit_clear_sends_null() {
+        let mut unchanged = body("k", "v", "old");
+        unchanged.team_name = "team_a".into();
+        let update = variable_update("k", "v", "old", "team_a", unchanged);
+        assert!(update.update_mask.is_empty());
+        assert_eq!(update.team_name.as_deref(), Some("team_a"));
+
+        let mut changed = body("k", "v", "old");
+        changed.team_name = "team_b".into();
+        let update = variable_update("k", "v", "old", "team_a", changed);
+        assert_eq!(update.update_mask, ["team_name"]);
+        assert_eq!(update.team_name.as_deref(), Some("team_b"));
+
+        let cleared = variable_update("k", "v", "old", "team_a", body("k", "v", "old"));
+        assert_eq!(cleared.update_mask, ["team_name"]);
+        assert_eq!(cleared.team_name, None);
+        assert!(serde_json::to_value(&cleared).unwrap()["team_name"].is_null());
     }
 
     #[test]
@@ -405,5 +468,74 @@ mod tests {
         assert!(json_parse_error(r#"{"a":}"#).is_some());
         assert_eq!(json_parse_error("plain"), None);
         assert_eq!(json_parse_error("[1, 2]"), None);
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod ssr_tests {
+    use super::*;
+    use crate::pages::teams::test_support::{TeamFixture, render};
+
+    fn variable(team_name: Option<&str>) -> VariableResponse {
+        VariableResponse {
+            key: "k".into(),
+            value: Some("v".into()),
+            description: None,
+            is_encrypted: false,
+            team_name: team_name.map(str::to_string),
+        }
+    }
+
+    #[component]
+    fn OffProbe() -> Element {
+        rsx! {
+            TeamFixture {
+                VariableForm { initial: None, on_done: move |_| {}, multi_team: false }
+            }
+        }
+    }
+
+    #[component]
+    fn OnProbe() -> Element {
+        rsx! {
+            TeamFixture {
+                VariableForm { initial: None, on_done: move |_| {}, multi_team: true }
+            }
+        }
+    }
+
+    #[component]
+    fn EditOnProbe() -> Element {
+        rsx! {
+            TeamFixture {
+                VariableForm {
+                    initial: Some(variable(Some("team_a"))),
+                    on_done: move |_| {},
+                    multi_team: true,
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn ssr_renders_the_team_selector_only_when_multi_team_is_on() {
+        let off = render(OffProbe).await;
+        assert!(!off.contains("team-selector"), "{off}");
+        assert!(!off.contains("Select a team"), "{off}");
+        assert!(!off.contains("Optional. Restrict"), "{off}");
+
+        let on = render(OnProbe).await;
+        assert!(on.contains(r#"data-testid="team-selector""#), "{on}");
+        assert!(on.contains(">Team</label>"), "{on}");
+        assert!(on.contains(">Select a team</option>"), "{on}");
+        assert!(on.contains("Optional. Restrict usage to a specific team."), "{on}");
+        assert!(on.contains(r#"<option value="team_a""#), "{on}");
+        assert!(on.contains(r#"<option value="team_b""#), "{on}");
+
+        let edit = render(EditOnProbe).await;
+        assert!(
+            edit.contains(r#"<option value="team_a" selected"#),
+            "{edit}"
+        );
     }
 }

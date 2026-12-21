@@ -21,7 +21,11 @@ const POOL_SLOTS_MIN: i64 = -1;
 
 /// The per-row edit action and its dialog.
 #[component]
-pub(crate) fn EditPoolDialog(pool: PoolResponse, label: String) -> Element {
+pub(crate) fn EditPoolDialog(
+    pool: PoolResponse,
+    label: String,
+    #[props(default)] multi_team: bool,
+) -> Element {
     let mut open = use_signal(|| false);
     let mut open_signal = open;
     rsx! {
@@ -37,7 +41,11 @@ pub(crate) fn EditPoolDialog(pool: PoolResponse, label: String) -> Element {
             open: open(),
             on_open_change: move |next| open.set(next),
             title: label.clone(),
-            PoolForm { initial: Some(pool.clone()), on_done: move |_| open_signal.set(false) }
+            PoolForm {
+                initial: Some(pool.clone()),
+                on_done: move |_| open_signal.set(false),
+                multi_team,
+            }
         }
     }
 }
@@ -146,7 +154,7 @@ pub(crate) fn DeletePoolDialog(pool_name: String, label: String) -> Element {
 
 /// The add action and its dialog.
 #[component]
-pub(crate) fn AddPoolButton() -> Element {
+pub(crate) fn AddPoolButton(#[props(default)] multi_team: bool) -> Element {
     let shell = use_shell();
     let label = shell.t("admin", "pools.add");
     let mut open = use_signal(|| false);
@@ -161,16 +169,25 @@ pub(crate) fn AddPoolButton() -> Element {
             open: open(),
             on_open_change: move |next| open.set(next),
             title: label.clone(),
-            PoolForm { initial: None, on_done: move |_| open_signal.set(false) }
+            PoolForm {
+                initial: None,
+                on_done: move |_| open_signal.set(false),
+                multi_team,
+            }
         }
     }
 }
 
 /// The dialog body, field rules and save/reset footer (`PoolForm.tsx:52-183`).
 #[component]
-fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element {
+fn PoolForm(
+    initial: Option<PoolResponse>,
+    on_done: EventHandler<()>,
+    #[props(default)] multi_team: bool,
+) -> Element {
     let shell = use_shell();
     let toaster = use_toaster();
+    let team_options = crate::pages::teams::use_team_options(multi_team)?;
     let initial_name = initial
         .as_ref()
         .map(|pool| pool.name.clone())
@@ -184,12 +201,17 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
         .as_ref()
         .map(|pool| pool.include_deferred)
         .unwrap_or(false);
+    let initial_team = crate::pages::teams::initial_team(
+        initial.as_ref().and_then(|pool| pool.team_name.as_deref()),
+        multi_team,
+    );
     let is_edit = initial.is_some();
 
     let mut name = use_signal(|| initial_name.clone());
     let mut slots = use_signal(|| initial_slots.to_string());
     let mut description = use_signal(|| initial_description.clone());
     let mut include_deferred = use_signal(|| initial_include_deferred);
+    let mut team_name = use_signal(|| initial_team.clone());
     // react-hook-form only surfaces `fieldState.error` after the field is touched; the initial
     // empty name keeps the dialog quiet while leaving Save disabled (`PoolForm.tsx:71-104`).
     let mut name_touched = use_signal(|| false);
@@ -219,17 +241,22 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
         None
     };
     let valid = name_error.is_none() && slots_error.is_none();
+    let team_now = team_name();
     let dirty = name_now != initial_name
         || parsed_slots != Some(initial_slots)
         || description() != initial_description
-        || include_deferred() != initial_include_deferred;
+        || include_deferred() != initial_include_deferred
+        || team_now != initial_team;
 
-    let body = move || PoolBody {
-        name: name(),
-        slots: parsed_slots.unwrap_or_default(),
-        description: Some(description()).filter(|value| !value.is_empty()),
-        include_deferred: include_deferred(),
-        team_name: None,
+    let body = move || {
+        let team = team_name();
+        PoolBody {
+            name: name(),
+            slots: parsed_slots.unwrap_or_default(),
+            description: Some(description()).filter(|value| !value.is_empty()),
+            include_deferred: include_deferred(),
+            team_name: (!team.is_empty()).then_some(team),
+        }
     };
     let resource_name = shell.t("admin", "pools.pool_one");
     let create_title = shell.t_args(
@@ -273,6 +300,7 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
         },
     );
     let edit_initial_description = initial_description.clone();
+    let edit_initial_team = initial_team.clone();
     let edit = use_mutation(
         move |body: PoolBody| {
             let edit_name = edit_name.clone();
@@ -280,6 +308,7 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
                 initial_slots,
                 &edit_initial_description,
                 initial_include_deferred,
+                &edit_initial_team,
                 body,
             );
             async move {
@@ -326,6 +355,7 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
         slots.set(initial_slots.to_string());
         description.set(initial_description.clone());
         include_deferred.set(initial_include_deferred);
+        team_name.set(initial_team.clone());
         name_touched.set(false);
         slots_touched.set(false);
         add.reset();
@@ -411,6 +441,15 @@ fn PoolForm(initial: Option<PoolResponse>, on_done: EventHandler<()>) -> Element
                 }
                 span { class: "airflow-checkbox-control", aria_hidden: "true", {fi_check(12)} }
                 span { class: "airflow-checkbox-label", "{checkbox_label}" }
+            }
+        }
+        if multi_team {
+            div { class: "pools-field pools-field--spaced",
+                crate::pages::teams::TeamSelector {
+                    value: team_now,
+                    options: team_options,
+                    on_change: move |value| team_name.set(value),
+                }
             }
         }
         if let Some(error) = error {
@@ -530,11 +569,14 @@ fn pool_update(
     initial_slots: i64,
     initial_description: &str,
     initial_include_deferred: bool,
+    initial_team: &str,
     body: PoolBody,
 ) -> PoolUpdate {
     let description = body.description.unwrap_or_default();
     let description_changed = description != initial_description;
     let clear_description = description_changed && description.is_empty();
+    let team = body.team_name.as_deref().unwrap_or_default();
+    let team_changed = team != initial_team;
     PoolUpdate {
         name: body.name,
         slots: (body.slots != initial_slots).then_some(body.slots),
@@ -542,7 +584,8 @@ fn pool_update(
         clear_description,
         include_deferred: (body.include_deferred != initial_include_deferred)
             .then_some(body.include_deferred),
-        team_name: body.team_name,
+        team_name: (team_changed && !team.is_empty()).then_some(team.to_string()),
+        clear_team: team_changed && team.is_empty(),
     }
 }
 
@@ -560,25 +603,48 @@ mod tests {
         }
     }
 
+    fn team_body(team: Option<&str>) -> PoolBody {
+        let mut body = body(10, Some("old"), false);
+        body.team_name = team.map(str::to_string);
+        body
+    }
+
     #[test]
     fn unchanged_fields_are_left_out_of_the_update_mask() {
-        let update = pool_update(10, "old", false, body(10, Some("old"), false));
+        let update = pool_update(10, "old", false, "", body(10, Some("old"), false));
         assert_eq!(update.slots, None);
         assert_eq!(update.description, None);
         assert!(!update.clear_description);
         assert_eq!(update.include_deferred, None);
+        assert_eq!(update.team_name, None);
+        assert!(!update.clear_team);
     }
 
     #[test]
     fn only_the_changed_fields_and_an_explicit_clear_are_sent() {
-        let update = pool_update(10, "old", false, body(25, Some("old"), true));
+        let update = pool_update(10, "old", false, "", body(25, Some("old"), true));
         assert_eq!(update.slots, Some(25));
         assert_eq!(update.description, None);
         assert_eq!(update.include_deferred, Some(true));
 
-        let cleared = pool_update(10, "old", false, body(10, None, false));
+        let cleared = pool_update(10, "old", false, "", body(10, None, false));
         assert_eq!(cleared.description, None);
         assert!(cleared.clear_description);
+    }
+
+    #[test]
+    fn team_changes_are_sent_and_an_explicit_clear_is_flagged() {
+        let unchanged = pool_update(10, "old", false, "team_a", team_body(Some("team_a")));
+        assert_eq!(unchanged.team_name, None);
+        assert!(!unchanged.clear_team);
+
+        let changed = pool_update(10, "old", false, "team_a", team_body(Some("team_b")));
+        assert_eq!(changed.team_name.as_deref(), Some("team_b"));
+        assert!(!changed.clear_team);
+
+        let cleared = pool_update(10, "old", false, "team_a", team_body(None));
+        assert_eq!(cleared.team_name, None);
+        assert!(cleared.clear_team);
     }
 
     #[test]
@@ -591,5 +657,80 @@ mod tests {
             team_name: None,
         };
         assert_eq!(body.description, None);
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod ssr_tests {
+    use super::*;
+    use crate::pages::teams::test_support::{TeamFixture, render};
+
+    fn pool(team_name: Option<&str>) -> PoolResponse {
+        PoolResponse {
+            name: "p".into(),
+            slots: 1,
+            description: None,
+            include_deferred: false,
+            occupied_slots: 0,
+            running_slots: 0,
+            queued_slots: 0,
+            scheduled_slots: 0,
+            open_slots: 1,
+            deferred_slots: 0,
+            team_name: team_name.map(str::to_string),
+        }
+    }
+
+    #[component]
+    fn OffProbe() -> Element {
+        rsx! {
+            TeamFixture {
+                PoolForm { initial: None, on_done: move |_| {}, multi_team: false }
+            }
+        }
+    }
+
+    #[component]
+    fn OnProbe() -> Element {
+        rsx! {
+            TeamFixture {
+                PoolForm { initial: None, on_done: move |_| {}, multi_team: true }
+            }
+        }
+    }
+
+    #[component]
+    fn EditOnProbe() -> Element {
+        rsx! {
+            TeamFixture {
+                PoolForm {
+                    initial: Some(pool(Some("team_a"))),
+                    on_done: move |_| {},
+                    multi_team: true,
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn ssr_renders_the_team_selector_only_when_multi_team_is_on() {
+        let off = render(OffProbe).await;
+        assert!(!off.contains("team-selector"), "{off}");
+        assert!(!off.contains("Select a team"), "{off}");
+        assert!(!off.contains("Optional. Restrict"), "{off}");
+
+        let on = render(OnProbe).await;
+        assert!(on.contains(r#"data-testid="team-selector""#), "{on}");
+        assert!(on.contains(">Team</label>"), "{on}");
+        assert!(on.contains(">Select a team</option>"), "{on}");
+        assert!(on.contains("Optional. Restrict usage to a specific team."), "{on}");
+        assert!(on.contains(r#"<option value="team_a""#), "{on}");
+        assert!(on.contains(r#"<option value="team_b""#), "{on}");
+
+        let edit = render(EditOnProbe).await;
+        assert!(
+            edit.contains(r#"<option value="team_a" selected"#),
+            "{edit}"
+        );
     }
 }
