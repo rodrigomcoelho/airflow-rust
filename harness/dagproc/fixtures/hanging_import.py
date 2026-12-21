@@ -2,5 +2,7 @@
 
 import time
 
+from airflow.sdk import DAG  # noqa: F401
+
 while True:
     time.sleep(1)
