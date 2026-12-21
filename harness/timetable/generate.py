@@ -37,12 +37,17 @@ import pendulum  # noqa: E402
 from airflow.serialization.decoders import decode_timetable  # noqa: E402
 from airflow.serialization.encoders import encode_timetable  # noqa: E402
 from airflow.timetables.base import TimeRestriction  # noqa: E402
+from airflow.timetables.events import EventsTimetable  # noqa: E402
 from airflow.timetables.interval import (  # noqa: E402
     CronDataIntervalTimetable,
     DeltaDataIntervalTimetable,
 )
 from airflow.timetables.simple import ContinuousTimetable, OnceTimetable  # noqa: E402
-from airflow.timetables.trigger import CronTriggerTimetable, DeltaTriggerTimetable  # noqa: E402
+from airflow.timetables.trigger import (  # noqa: E402
+    CronPartitionTimetable,
+    CronTriggerTimetable,
+    DeltaTriggerTimetable,
+)
 
 UTC = pendulum.timezone("UTC")
 NOW_RUNS = [
@@ -64,10 +69,18 @@ SUPPORTED_TYPES = {
     "airflow.timetables.simple.NullTimetable",
     "airflow.timetables.simple.OnceTimetable",
     "airflow.timetables.simple.ContinuousTimetable",
+    "airflow.timetables.simple.AssetTriggeredTimetable",
+    "airflow.timetables.simple.PartitionedAssetTimetable",
+    "airflow.timetables.simple.PartitionedAtRuntime",
     "airflow.timetables.trigger.CronTriggerTimetable",
+    "airflow.timetables.trigger.CronPartitionTimetable",
     "airflow.timetables.trigger.DeltaTriggerTimetable",
+    "airflow.timetables.trigger.MultipleCronTriggerTimetable",
     "airflow.timetables.interval.CronDataIntervalTimetable",
     "airflow.timetables.interval.DeltaDataIntervalTimetable",
+    "airflow.timetables.events.EventsTimetable",
+    "airflow.timetables.assets.AssetOrTimeSchedule",
+    "airflow.timetables.assets.AssetAndTimeSchedule",
 }
 
 
@@ -116,6 +129,33 @@ def chain(timetable, *, now, catchup: bool, earliest, latest) -> list[dict]:
             break
         runs.append(record_run(info))
         last = info.data_interval
+    return runs
+
+
+def chain_v2(timetable, *, now, catchup: bool, earliest, latest) -> list[dict]:
+    """`Dag.next_dagrun_info` path (`next_dagrun_info_v2`) recording partition fields too."""
+    runs: list[dict] = []
+    last = None
+    for _ in range(CHAIN):
+        restriction = TimeRestriction(earliest=earliest, latest=latest, catchup=catchup)
+        with frozen_now(now):
+            info = timetable.next_dagrun_info_v2(
+                last_dagrun_info=last, restriction=restriction
+            )
+        if info is None:
+            break
+        interval = info.data_interval
+        runs.append(
+            {
+                "logical_date_us": to_us(info.logical_date) if info.logical_date else None,
+                "start_us": to_us(interval.start) if interval else None,
+                "end_us": to_us(interval.end) if interval else None,
+                "run_after_us": to_us(info.run_after) if info.run_after else None,
+                "partition_key": info.partition_key,
+                "partition_date_us": to_us(info.partition_date) if info.partition_date else None,
+            }
+        )
+        last = info
     return runs
 
 
@@ -192,6 +232,26 @@ def build_case(case: dict, source: str) -> dict:
                     }
                 )
     entry["manual"] = record_manual(timetable)
+    if declared_type == "airflow.timetables.trigger.CronPartitionTimetable":
+        entry["v2_chains"] = []
+        for now in NOW_RUNS:
+            for catchup in (True, False):
+                for candidate in earliest_variants:
+                    entry["v2_chains"].append(
+                        {
+                            "now_us": to_us(now),
+                            "catchup": catchup,
+                            "earliest_us": None if candidate is None else to_us(candidate),
+                            "latest_us": None if latest is None else to_us(latest),
+                            "runs": chain_v2(
+                                timetable,
+                                now=now,
+                                catchup=catchup,
+                                earliest=candidate,
+                                latest=latest,
+                            ),
+                        }
+                    )
     return entry
 
 
@@ -476,6 +536,60 @@ def synthetic_cases() -> list[dict]:
             ContinuousTimetable(),
             timezone_name="UTC",
             start=None,
+        ),
+        case(
+            "synth_cron_partition_daily_utc",
+            CronPartitionTimetable("0 0 * * *", timezone="UTC"),
+            timezone_name="UTC",
+            start="1609459200.0",
+        ),
+        case(
+            "synth_cron_partition_offset_day",
+            CronPartitionTimetable(
+                "0 0 * * *", timezone="UTC", run_offset=1, key_format="%Y-%m-%d"
+            ),
+            timezone_name="UTC",
+            start="1767225600.0",
+            catchup=True,
+        ),
+        case(
+            "synth_cron_partition_hourly_fall_fold_zurich",
+            CronPartitionTimetable("30 * * * *", timezone="Europe/Zurich"),
+            timezone_name="Europe/Zurich",
+            start="1792800000.0",
+            catchup=True,
+        ),
+        case(
+            "synth_cron_partition_spring_gap_zurich_offset",
+            CronPartitionTimetable(
+                "30 2 * * *", timezone="Europe/Zurich", run_offset=-1, key_format="%Y-%m-%d"
+            ),
+            timezone_name="Europe/Zurich",
+            start="1774656000.0",
+            end="1775000000.0",
+            catchup=True,
+        ),
+        case(
+            "synth_cron_partition_end_date",
+            CronPartitionTimetable("0 0 * * *", timezone="America/New_York", run_offset=-1),
+            timezone_name="America/New_York",
+            start="1767225600.0",
+            end="1767312000.0",
+            catchup=False,
+        ),
+        case(
+            "synth_events",
+            EventsTimetable(
+                event_dates=[
+                    pendulum.datetime(2026, 3, 8, 9, 30, tz="UTC"),
+                    pendulum.datetime(2026, 3, 29, 1, 30, tz="UTC"),
+                    pendulum.datetime(2026, 11, 1, 6, 45, tz="UTC"),
+                ],
+                restrict_to_events=True,
+            ),
+            timezone_name="UTC",
+            start="1774656000.0",
+            catchup=False,
         ),
     ]
     return cases

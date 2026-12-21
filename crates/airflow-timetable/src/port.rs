@@ -1,7 +1,7 @@
-//! Port of the seven core timetables and the scheduling arithmetic behind them.
+//! Port of Airflow's built-in timetables and the scheduling arithmetic behind them.
 //!
-//! Reference: `airflow/timetables/base.py`, `interval.py`, `trigger.py`, `simple.py`, `_cron.py`,
-//! `_delta.py`; serialization: `serialization/{encoders,decoders}.py`; timezone helpers:
+//! Reference: `airflow/timetables/{base,interval,trigger,simple,assets,events,_cron,_delta}.py`;
+//! serialization: `serialization/{encoders,decoders}.py`; timezone helpers:
 //! `shared/timezones/src/airflow_shared/timezones/timezone.py` (`make_aware`, `make_naive`).
 //!
 //! Two reference quirks drive the shape of this file:
@@ -29,34 +29,62 @@ const MAX_DST_SHIFT: Duration = Duration::hours(2);
 const MAX_FOLD_STEPS: usize = 100_000;
 const MAX_FOLD_TICKS: usize = 10_000;
 
-/// One scheduled Dag run, as `DagRunInfo.interval` / `DagRunInfo.exact` build it.
+/// One scheduled Dag run, as `DagRunInfo` builds it.
 ///
-/// `logical_date` is the data interval start; `run_after` is the interval end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Time-based schedules carry `logical_date` and a data interval; a partition timetable
+/// (`CronPartitionTimetable`) carries only `run_after`, `partition_key` and `partition_date`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunInfo {
-    pub logical_date: DateTime<Utc>,
-    pub data_interval_start: DateTime<Utc>,
-    pub data_interval_end: DateTime<Utc>,
+    pub logical_date: Option<DateTime<Utc>>,
+    pub data_interval_start: Option<DateTime<Utc>>,
+    pub data_interval_end: Option<DateTime<Utc>>,
     pub run_after: DateTime<Utc>,
+    pub partition_key: Option<String>,
+    pub partition_date: Option<DateTime<Utc>>,
 }
 
 impl RunInfo {
     fn exact(at: DateTime<Utc>) -> Self {
         Self {
-            logical_date: at,
-            data_interval_start: at,
-            data_interval_end: at,
+            logical_date: Some(at),
+            data_interval_start: Some(at),
+            data_interval_end: Some(at),
             run_after: at,
+            partition_key: None,
+            partition_date: None,
         }
     }
 
     fn interval(start: DateTime<Utc>, end: DateTime<Utc>) -> Self {
         Self {
-            logical_date: start,
-            data_interval_start: start,
-            data_interval_end: end,
+            logical_date: Some(start),
+            data_interval_start: Some(start),
+            data_interval_end: Some(end),
             run_after: end,
+            partition_key: None,
+            partition_date: None,
         }
+    }
+
+    fn partition(
+        run_after: DateTime<Utc>,
+        partition_date: DateTime<Utc>,
+        partition_key: String,
+    ) -> Self {
+        Self {
+            logical_date: None,
+            data_interval_start: None,
+            data_interval_end: None,
+            run_after,
+            partition_key: Some(partition_key),
+            partition_date: Some(partition_date),
+        }
+    }
+
+    /// The data interval, when this run has one (`get_run_data_interval` returns `None` for a
+    /// partitioned run).
+    pub fn data_interval(&self) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        Some((self.data_interval_start?, self.data_interval_end?))
     }
 }
 
@@ -129,6 +157,14 @@ impl CronSchedule {
     /// The serialized timezone name (or offset in seconds rendered as text).
     pub fn timezone(&self) -> &str {
         &self.timezone
+    }
+
+    /// Format an instant in this schedule's timezone (`CronPartitionTimetable._format_key`).
+    fn format_in_timezone(&self, instant: DateTime<Utc>, format: &str) -> String {
+        match self.tz {
+            TzSpec::Named(tz) => instant.with_timezone(&tz).format(format).to_string(),
+            TzSpec::Fixed(offset) => instant.with_timezone(&offset).format(format).to_string(),
+        }
     }
 
     fn new(expression: &str, timezone: &Value) -> Result<Self, TimetableError> {
@@ -426,11 +462,14 @@ pub struct DeltaTimetable {
     interval: Delta,
 }
 
-/// The seven core timetables.
+/// The built-in Airflow 3.4.1 timetables.
 #[derive(Debug, Clone)]
 pub enum Timetable {
     /// `schedule=None`: never schedules.
     Null,
+    /// Asset-triggered / partitioned-asset timetables: no time-based next run, but still
+    /// `can_be_scheduled` in the protocol. `partitioned` keeps the partition flag.
+    Never { partitioned: bool },
     /// `schedule="@once"`: one exact run at the start date (or at `now` without one).
     Once,
     /// `schedule="@continuous"`: one run at a time, as often as the scheduler asks.
@@ -439,10 +478,25 @@ pub enum Timetable {
     CronTrigger { timetable: CronTimetable },
     /// `schedule=<cron>` where the cron tick bounds the data interval.
     CronDataInterval { timetable: CronTimetable },
+    /// `schedule=<cron>` with partition keys formatted from an offset cron tick.
+    CronPartition {
+        timetable: CronTimetable,
+        run_offset: i64,
+        key_format: String,
+    },
     /// `schedule=<timedelta>` with runs every `delta` and a fixed data interval.
     DeltaTrigger { timetable: DeltaTimetable },
     /// `schedule=<timedelta>` where `delta` is the data interval.
     DeltaDataInterval { timetable: DeltaTimetable },
+    /// Several cron expressions; the earliest due trigger wins.
+    MultipleCron { timetables: Vec<CronTimetable> },
+    /// Fixed list of event instants (`EventsTimetable`).
+    Events {
+        event_dates: Vec<DateTime<Utc>>,
+        restrict_to_events: bool,
+    },
+    /// `AssetOrTimeSchedule` / `AssetAndTimeSchedule`: delegate to the wrapped timetable.
+    Wrapper(Box<Timetable>),
 }
 
 impl Timetable {
@@ -451,20 +505,52 @@ impl Timetable {
         from_serialized(value)
     }
 
-    /// `next_dagrun_info`. `last` is the previous run of this timetable (only its data interval
-    /// is used, as in the reference); `now` replaces the reference's `utcnow()`.
+    /// `Dag.next_dagrun_info` -> `Timetable.next_dagrun_info_v2`: the call the dag-processor
+    /// makes. Only `CronPartitionTimetable` overrides v2; every other built-in delegates to its
+    /// classic `next_dagrun_info` with the previous run's data interval.
+    pub fn next_dagrun_info(
+        &self,
+        last: Option<&RunInfo>,
+        now: DateTime<Utc>,
+        restriction: &TimeRestriction,
+    ) -> Result<Option<RunInfo>, TimetableError> {
+        match self {
+            Self::CronPartition {
+                timetable,
+                run_offset,
+                key_format,
+            } => cron_partition_next(timetable, *run_offset, key_format, last, now, restriction),
+            Self::Wrapper(inner) => {
+                inner.next_classic(last.and_then(RunInfo::data_interval), now, restriction)
+            }
+            _ => self.next_classic(last.and_then(RunInfo::data_interval), now, restriction),
+        }
+    }
+
+    /// The classic `next_dagrun_info`: `last` is the previous run, only its data interval is used.
     pub fn next_run_info(
         &self,
         last: Option<&RunInfo>,
         now: DateTime<Utc>,
         restriction: &TimeRestriction,
     ) -> Result<Option<RunInfo>, TimetableError> {
-        let last_interval = last.map(|run| (run.data_interval_start, run.data_interval_end));
+        self.next_classic(last.and_then(RunInfo::data_interval), now, restriction)
+    }
+
+    fn next_classic(
+        &self,
+        last_interval: Option<(DateTime<Utc>, DateTime<Utc>)>,
+        now: DateTime<Utc>,
+        restriction: &TimeRestriction,
+    ) -> Result<Option<RunInfo>, TimetableError> {
         match self {
-            Self::Null => Ok(None),
+            Self::Null | Self::Never { .. } => Ok(None),
             Self::Once => Ok(once_next(last_interval, now, restriction)),
             Self::Continuous => continuous_next(last_interval, now, restriction),
             Self::CronTrigger { timetable } => {
+                trigger_next(timetable, last_interval, now, restriction)
+            }
+            Self::CronPartition { timetable, .. } => {
                 trigger_next(timetable, last_interval, now, restriction)
             }
             Self::CronDataInterval { timetable } => {
@@ -476,6 +562,14 @@ impl Timetable {
             Self::DeltaDataInterval { timetable } => {
                 delta_data_interval_next(timetable, last_interval, now, restriction)
             }
+            Self::MultipleCron { timetables } => {
+                multiple_cron_next(timetables, last_interval, now, restriction)
+            }
+            Self::Events {
+                event_dates,
+                restrict_to_events: _,
+            } => events_next(event_dates, last_interval, now, restriction),
+            Self::Wrapper(inner) => inner.next_classic(last_interval, now, restriction),
         }
     }
 
@@ -483,7 +577,9 @@ impl Timetable {
     /// reading of *value* in the timetable's own timezone (the base is a UTC pass-through).
     pub fn localize_partition_datetime(&self, value: DateTime<Utc>) -> DateTime<Utc> {
         match self {
-            Self::CronTrigger { timetable } | Self::CronDataInterval { timetable } => timetable
+            Self::CronTrigger { timetable }
+            | Self::CronDataInterval { timetable }
+            | Self::CronPartition { timetable, .. } => timetable
                 .schedule()
                 .localize_partition(value.naive_utc())
                 .unwrap_or(value),
@@ -493,7 +589,20 @@ impl Timetable {
 
     /// `Timetable.periodic`: whether the timetable can enumerate runs for a backfill.
     pub fn periodic(&self) -> bool {
-        !matches!(self, Self::Null | Self::Once | Self::Continuous)
+        match self {
+            Self::Null | Self::Never { .. } | Self::Once | Self::Continuous => false,
+            Self::Wrapper(inner) => inner.periodic(),
+            _ => true,
+        }
+    }
+
+    /// `Timetable.partitioned`: whether scheduling is keyed by partitions.
+    pub fn partitioned(&self) -> bool {
+        match self {
+            Self::CronPartition { .. } => true,
+            Self::Never { partitioned } => *partitioned,
+            _ => false,
+        }
     }
 
     /// `Dag.iter_dagrun_infos_between`: every run with a logical date in `[earliest, latest]`,
@@ -516,8 +625,8 @@ impl Timetable {
         let mut infos = Vec::new();
         let mut last: Option<RunInfo> = None;
         while let Some(info) = self.next_run_info(last.as_ref(), now, &restriction)? {
+            infos.push(info.clone());
             last = Some(info);
-            infos.push(info);
         }
         Ok(infos)
     }
@@ -531,7 +640,11 @@ impl Timetable {
         logical_date: DateTime<Utc>,
     ) -> (DateTime<Utc>, DateTime<Utc>) {
         match self {
-            Self::Null | Self::Once | Self::Continuous => (logical_date, logical_date),
+            Self::Null
+            | Self::Never { .. }
+            | Self::Once
+            | Self::Continuous
+            | Self::CronPartition { .. } => (logical_date, logical_date),
             Self::CronTrigger { timetable } => (
                 sub_delta(logical_date, timetable.interval).unwrap_or(logical_date),
                 logical_date,
@@ -552,22 +665,48 @@ impl Timetable {
                 sub_delta(logical_date, timetable.delta).unwrap_or(logical_date),
                 logical_date,
             ),
+            Self::MultipleCron { timetables } => {
+                let mut intervals = timetables
+                    .iter()
+                    .map(|timetable| {
+                        (
+                            sub_delta(logical_date, timetable.interval).unwrap_or(logical_date),
+                            logical_date,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                intervals.sort_by_key(|(start, _)| *start);
+                intervals
+                    .into_iter()
+                    .next()
+                    .unwrap_or((logical_date, logical_date))
+            }
+            Self::Events {
+                event_dates,
+                restrict_to_events,
+            } => events_manual_interval(event_dates, *restrict_to_events, logical_date),
+            Self::Wrapper(inner) => inner.infer_manual_data_interval(logical_date),
         }
     }
 
     /// `Timetable.can_be_scheduled`: whether the scheduler may create runs without an external
-    /// trigger. Only `NullTimetable` answers false among the core time-based timetables.
+    /// trigger. Only `NullTimetable` answers false among the core timetables.
     pub fn generates_runs(&self) -> bool {
-        !matches!(self, Self::Null)
+        match self {
+            Self::Null => false,
+            Self::Wrapper(inner) => inner.generates_runs(),
+            _ => true,
+        }
     }
 
     /// `Timetable.periodic`: false for the trivial timetables (`Null`, `@once`, `@continuous`).
     pub fn is_periodic(&self) -> bool {
-        !matches!(self, Self::Null | Self::Once | Self::Continuous)
+        self.periodic()
     }
 }
 
-/// Decode the `{"__type", "__var"}` timetable value. Unknown types are `Unsupported`, not errors.
+/// Decode the `{"__type", "__var"}` timetable value. Unknown types (custom/plugin timetables or
+/// an unrecognized future class) are `Unsupported`, not errors.
 pub fn from_serialized(value: &Value) -> Result<Timetable, TimetableError> {
     let object = value
         .as_object()
@@ -576,13 +715,27 @@ pub fn from_serialized(value: &Value) -> Result<Timetable, TimetableError> {
         .get("__type")
         .and_then(Value::as_str)
         .ok_or_else(|| TimetableError::Invalid("timetable is missing __type".into()))?;
+    // The Task SDK serializes its timetable classes under its own definition module; Core
+    // decodes them through `coerce_to_core_timetable` into the same shapes.
+    let canonical = match type_name.strip_prefix("airflow.sdk.definitions.timetables.") {
+        Some(rest) => format!("airflow.timetables.{rest}"),
+        None => type_name.to_owned(),
+    };
+    let type_name = canonical.as_str();
     let var = object
         .get("__var")
         .cloned()
         .unwrap_or(Value::Object(Default::default()));
 
     match type_name {
-        "airflow.timetables.simple.NullTimetable" => Ok(Timetable::Null),
+        "airflow.timetables.simple.NullTimetable"
+        | "airflow.timetables.simple.PartitionedAtRuntime" => Ok(Timetable::Null),
+        "airflow.timetables.simple.AssetTriggeredTimetable" => {
+            Ok(Timetable::Never { partitioned: false })
+        }
+        "airflow.timetables.simple.PartitionedAssetTimetable" => {
+            Ok(Timetable::Never { partitioned: true })
+        }
         "airflow.timetables.simple.OnceTimetable" => Ok(Timetable::Once),
         "airflow.timetables.simple.ContinuousTimetable" => Ok(Timetable::Continuous),
         "airflow.timetables.trigger.CronTriggerTimetable" => {
@@ -611,6 +764,25 @@ pub fn from_serialized(value: &Value) -> Result<Timetable, TimetableError> {
                 },
             })
         }
+        "airflow.timetables.trigger.CronPartitionTimetable" => {
+            let var = var_object(&var, type_name)?;
+            let run_offset = match var.get("run_offset") {
+                None | Some(Value::Null) => 0,
+                Some(value) => value.as_i64().unwrap_or(0),
+            };
+            Ok(Timetable::CronPartition {
+                timetable: CronTimetable {
+                    schedule: CronSchedule::new(
+                        required_str(var, "expression", type_name)?,
+                        required(var, "timezone", type_name)?,
+                    )?,
+                    interval: Duration::zero(),
+                    run_immediately: decode_run_immediately(var.get("run_immediately")),
+                },
+                run_offset,
+                key_format: required_str(var, "key_format", type_name)?.to_owned(),
+            })
+        }
         "airflow.timetables.trigger.DeltaTriggerTimetable" => {
             let var = var_object(&var, type_name)?;
             Ok(Timetable::DeltaTrigger {
@@ -629,11 +801,218 @@ pub fn from_serialized(value: &Value) -> Result<Timetable, TimetableError> {
                 },
             })
         }
+        "airflow.timetables.trigger.MultipleCronTriggerTimetable" => {
+            let var = var_object(&var, type_name)?;
+            let expressions = var
+                .get("expressions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    TimetableError::Invalid(format!("{type_name} is missing expressions"))
+                })?;
+            if expressions.is_empty() {
+                return Err(TimetableError::Invalid(
+                    "MultipleCronTriggerTimetable has no expressions".into(),
+                ));
+            }
+            let timezone = required(var, "timezone", type_name)?;
+            let interval = decode_interval(required(var, "interval", type_name)?, "interval")?;
+            let run_immediately = decode_run_immediately(var.get("run_immediately"));
+            let mut timetables = Vec::with_capacity(expressions.len());
+            for expression in expressions {
+                let expression = expression.as_str().ok_or_else(|| {
+                    TimetableError::Invalid(format!("{type_name}.expressions must be strings"))
+                })?;
+                timetables.push(CronTimetable {
+                    schedule: CronSchedule::new(expression, timezone)?,
+                    interval,
+                    run_immediately,
+                });
+            }
+            Ok(Timetable::MultipleCron { timetables })
+        }
+        "airflow.timetables.events.EventsTimetable" => {
+            let var = var_object(&var, type_name)?;
+            let dates = var
+                .get("event_dates")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    TimetableError::Invalid(format!("{type_name} is missing event_dates"))
+                })?;
+            let mut event_dates = Vec::with_capacity(dates.len());
+            for date in dates {
+                let text = date.as_str().ok_or_else(|| {
+                    TimetableError::Invalid(format!("{type_name}.event_dates must be strings"))
+                })?;
+                event_dates.push(parse_event_date(text)?);
+            }
+            Ok(Timetable::Events {
+                event_dates,
+                restrict_to_events: var
+                    .get("restrict_to_events")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        }
+        "airflow.timetables.assets.AssetOrTimeSchedule"
+        | "airflow.timetables.assets.AssetAndTimeSchedule" => {
+            let var = var_object(&var, type_name)?;
+            let inner = from_serialized(required(var, "timetable", type_name)?)?;
+            Ok(Timetable::Wrapper(Box::new(inner)))
+        }
         other => Err(TimetableError::Unsupported(format!(
-            "{other} is an asset/partition or custom timetable; only Null, Once, Continuous, \
-             CronTrigger, CronDataInterval, DeltaTrigger and DeltaDataInterval are ported"
+            "{other} is a custom/plugin timetable; only Airflow's built-in timetables are ported"
         ))),
     }
+}
+
+fn cron_partition_next(
+    timetable: &CronTimetable,
+    run_offset: i64,
+    key_format: &str,
+    last: Option<&RunInfo>,
+    now: DateTime<Utc>,
+    restriction: &TimeRestriction,
+) -> Result<Option<RunInfo>, TimetableError> {
+    let schedule = &timetable.schedule;
+    let next_start = if restriction.catchup {
+        match last {
+            Some(last) => schedule.get_next(last.run_after)?,
+            None => match restriction.earliest {
+                Some(earliest) => schedule.align_to_next(earliest)?,
+                None => calc_first_run(timetable, now)?,
+            },
+        }
+    } else {
+        let mut candidates = vec![schedule.align_to_prev(now)?];
+        match last {
+            Some(last) => candidates.push(schedule.get_next(last.run_after)?),
+            None if restriction.earliest.is_none() => {
+                candidates.push(calc_first_run(timetable, now)?)
+            }
+            None => {}
+        }
+        if let Some(earliest) = restriction.earliest {
+            candidates.push(schedule.align_to_next(earliest)?);
+        }
+        candidates
+            .into_iter()
+            .max()
+            .ok_or_else(|| TimetableError::Invalid("partition timetable had no start".into()))?
+    };
+    if restriction.latest.is_some_and(|latest| latest < next_start) {
+        return Ok(None);
+    }
+    let mut partition_date = next_start;
+    for _ in 0..run_offset.unsigned_abs() {
+        partition_date = if run_offset > 0 {
+            schedule.get_next(partition_date)?
+        } else {
+            schedule.get_prev(partition_date)?
+        };
+    }
+    let partition_key = schedule.format_in_timezone(partition_date, key_format);
+    Ok(Some(RunInfo::partition(
+        next_start,
+        partition_date,
+        partition_key,
+    )))
+}
+
+fn multiple_cron_next(
+    timetables: &[CronTimetable],
+    last_interval: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    now: DateTime<Utc>,
+    restriction: &TimeRestriction,
+) -> Result<Option<RunInfo>, TimetableError> {
+    let now_seconds = now.timestamp_micros() as f64 / 1_000_000.0;
+    let mut selected: Option<(f64, RunInfo)> = None;
+    for timetable in timetables {
+        let Some(info) = trigger_next(timetable, last_interval, now, restriction)? else {
+            continue;
+        };
+        let Some(logical_date) = info.logical_date else {
+            continue;
+        };
+        let timestamp = logical_date.timestamp_micros() as f64 / 1_000_000.0;
+        let key = if restriction.catchup {
+            timestamp
+        } else if timestamp <= now_seconds {
+            -timestamp
+        } else {
+            timestamp
+        };
+        if selected.as_ref().is_none_or(|(best, _)| key < *best) {
+            selected = Some((key, info));
+        }
+    }
+    Ok(selected.map(|(_, info)| info))
+}
+
+fn events_next(
+    event_dates: &[DateTime<Utc>],
+    last_interval: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    now: DateTime<Utc>,
+    restriction: &TimeRestriction,
+) -> Result<Option<RunInfo>, TimetableError> {
+    let mut earliest = restriction.earliest;
+    if !restriction.catchup && earliest.is_none_or(|earliest| now > earliest) {
+        earliest = Some(now);
+    }
+    let next_event = event_dates.iter().find(|event| {
+        if earliest.is_some_and(|earliest| **event < earliest) {
+            return false;
+        }
+        if last_interval.is_some_and(|(_, end)| **event <= end) {
+            return false;
+        }
+        true
+    });
+    let Some(event) = next_event else {
+        return Ok(None);
+    };
+    if restriction.latest.is_some_and(|latest| *event > latest) {
+        return Ok(None);
+    }
+    Ok(Some(RunInfo::exact(*event)))
+}
+
+fn events_manual_interval(
+    event_dates: &[DateTime<Utc>],
+    restrict_to_events: bool,
+    run_after: DateTime<Utc>,
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    if !restrict_to_events || event_dates.is_empty() {
+        return (run_after, run_after);
+    }
+    if let Some(first) = event_dates.first()
+        && run_after < *first
+    {
+        return (*first, *first);
+    }
+    let most_recent = event_dates
+        .iter()
+        .rev()
+        .find(|event| **event <= run_after)
+        .copied()
+        .unwrap_or(run_after);
+    (most_recent, most_recent)
+}
+
+fn parse_event_date(text: &str) -> Result<DateTime<Utc>, TimetableError> {
+    if let Ok(value) = DateTime::parse_from_rfc3339(text) {
+        return Ok(value.with_timezone(&Utc));
+    }
+    if let Ok(value) = NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f") {
+        return Ok(Utc.from_utc_datetime(&value));
+    }
+    if let Ok(value) = NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        && let Some(value) = value.and_hms_opt(0, 0, 0)
+    {
+        return Ok(Utc.from_utc_datetime(&value));
+    }
+    Err(TimetableError::Invalid(format!(
+        "invalid event date {text:?}"
+    )))
 }
 
 fn once_next(
@@ -1258,7 +1637,11 @@ mod tests {
             .expect("run infos");
         let dates: Vec<String> = infos
             .iter()
-            .map(|info| info.logical_date.to_rfc3339())
+            .map(|info| {
+                info.logical_date
+                    .expect("cron run has a logical date")
+                    .to_rfc3339()
+            })
             .collect();
         assert_eq!(
             dates,
@@ -1299,6 +1682,46 @@ mod tests {
                 .to_rfc3339(),
             "2026-01-01T00:00:00+00:00"
         );
+    }
+
+    #[test]
+    fn multiple_cron_picks_the_due_trigger() {
+        let timetable = from_serialized(&serde_json::json!({
+            "__type": "airflow.timetables.trigger.MultipleCronTriggerTimetable",
+            "__var": {
+                "expressions": ["0 6 * * *", "0 18 * * *"],
+                "timezone": "UTC",
+                "interval": 0.0,
+                "run_immediately": false
+            }
+        }))
+        .expect("multiple cron");
+        let earliest = Some("2026-01-01T00:00:00Z".parse().expect("earliest"));
+        let catchup = TimeRestriction {
+            earliest,
+            latest: None,
+            catchup: true,
+        };
+        let run = timetable
+            .next_run_info(None, "2026-01-01T12:00:00Z".parse().expect("now"), &catchup)
+            .expect("schedule")
+            .expect("run");
+        assert_eq!(run.run_after.timestamp_micros(), 1_767_247_200_000_000); // 06:00Z
+
+        let no_catchup = TimeRestriction {
+            earliest,
+            latest: None,
+            catchup: false,
+        };
+        let run = timetable
+            .next_run_info(
+                None,
+                "2026-01-01T20:00:00Z".parse().expect("now"),
+                &no_catchup,
+            )
+            .expect("schedule")
+            .expect("run");
+        assert_eq!(run.run_after.timestamp_micros(), 1_767_290_400_000_000); // 18:00Z
     }
 
     #[test]

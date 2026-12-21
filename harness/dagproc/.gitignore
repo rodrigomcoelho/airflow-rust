@@ -26,3 +26,6 @@ written-dag.json
 parse/
 parse-manifest.json
 next-manifest.json
+next-child.sh
+next-child-calls.log
+dag-next-native.json

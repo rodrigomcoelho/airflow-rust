@@ -1,6 +1,6 @@
 //! The `dag`/`import_error`/staleness writes the manager owns besides the per-document writes.
 
-use serde::Deserialize;
+use airflow_dagrow::NextRun;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -85,28 +85,8 @@ pub async fn import_errors(
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
-pub struct NextRunRow {
-    pub dag_id: String,
-    pub next: Option<Value>,
-}
-
 /// `collection.py:833-835`: the columns `calculate_dagrun_date_fields` writes.
-pub async fn upsert_next_run(pool: &PgPool, row: &NextRunRow) -> sqlx::Result<()> {
-    let next = row.next.as_ref();
-    let field = |name: &str| -> Option<String> {
-        next.and_then(|value| value.get(name))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
-    let date = |name: &str| -> sqlx::Result<Option<chrono::DateTime<chrono::Utc>>> {
-        match field(name) {
-            None => Ok(None),
-            Some(text) => text.parse().map(Some).map_err(|err| {
-                sqlx::Error::Decode(Box::new(std::io::Error::other(format!("{err}"))))
-            }),
-        }
-    };
+pub async fn upsert_next_run(pool: &PgPool, dag_id: &str, next: &NextRun) -> sqlx::Result<()> {
     sqlx::query(
         r#"
         update dag
@@ -116,31 +96,52 @@ pub async fn upsert_next_run(pool: &PgPool, row: &NextRunRow) -> sqlx::Result<()
          where dag_id = $1
         "#,
     )
-    .bind(&row.dag_id)
-    .bind(date("next_dagrun")?)
-    .bind(date("next_dagrun_data_interval_start")?)
-    .bind(date("next_dagrun_data_interval_end")?)
-    .bind(date("next_dagrun_create_after")?)
-    .bind(field("next_dagrun_partition_key"))
-    .bind(date("next_dagrun_partition_date")?)
+    .bind(dag_id)
+    .bind(next.logical_date)
+    .bind(next.data_interval_start)
+    .bind(next.data_interval_end)
+    .bind(next.create_after)
+    .bind(&next.partition_key)
+    .bind(next.partition_date)
     .execute(pool)
     .await?;
     Ok(())
 }
 
-/// `_RunInfo.calculate` (`collection.py:121-206`) for one dag: the latest automated run, as the
-/// child's `next_run` expects it.
+/// `_RunInfo.calculate` (`collection.py:130-206`) for one dag: the latest automated run, as the
+/// native/child timetable computation expects it. Partitioned timetables pick the latest
+/// `partition_key is not null` run ordered by `partition_date`/`run_after`; non-schedulable
+/// Null timetables have no reference run.
 pub async fn next_run_rows(pool: &PgPool) -> sqlx::Result<Vec<(String, Option<Value>)>> {
     let rows = sqlx::query(
         r#"
         select d.dag_id,
-               (select json_build_object(
-                    'run_after', r.run_after, 'data_interval_start', r.data_interval_start,
-                    'data_interval_end', r.data_interval_end, 'logical_date', r.logical_date,
-                    'partition_key', r.partition_key, 'partition_date', r.partition_date)
-                  from dag_run r
-                 where r.dag_id = d.dag_id and r.run_type in ('scheduled', 'backfill')
-                 order by r.logical_date desc limit 1) as reference_run
+               case
+                 when d.timetable_type in ('NullTimetable', 'PartitionedAtRuntime') then null
+                 when d.timetable_partitioned then (
+                   select json_build_object(
+                            'run_after', r.run_after, 'data_interval_start', r.data_interval_start,
+                            'data_interval_end', r.data_interval_end, 'logical_date', r.logical_date,
+                            'partition_key', r.partition_key, 'partition_date', r.partition_date)
+                     from dag_run r
+                    where r.dag_id = d.dag_id and r.run_type in ('scheduled', 'backfill')
+                      and r.partition_key is not null
+                    order by r.partition_date is null, r.partition_date desc, r.run_after desc
+                    limit 1)
+                 else (
+                   select json_build_object(
+                            'run_after', r.run_after, 'data_interval_start', r.data_interval_start,
+                            'data_interval_end', r.data_interval_end, 'logical_date', r.logical_date,
+                            'partition_key', r.partition_key, 'partition_date', r.partition_date)
+                     from dag_run r
+                    where r.dag_id = d.dag_id and r.run_type in ('scheduled', 'backfill')
+                      and r.logical_date = (
+                        select max(latest.logical_date)
+                          from dag_run latest
+                         where latest.dag_id = d.dag_id
+                           and latest.run_type in ('scheduled', 'backfill'))
+                    limit 1)
+               end as reference_run
           from dag d
          order by d.dag_id
         "#,
