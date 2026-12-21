@@ -265,7 +265,7 @@ def fork_batch(manifest: str, out_dir: str) -> int:
                 payload = {"fileloc": entry.get("file"), "error": traceback.format_exc()}
             write_json(os.path.join(out_dir, f"{index}.json"), payload)
             os._exit(0)
-        _, status = _wait_child(pid)
+        status = _wait_child(pid)
         if status != 0:
             failures += 1
             print(f"child {index} ({entry.get('file')}) exited with {status}", file=sys.stderr)
@@ -344,7 +344,7 @@ def fork_callbacks_isolated(manifest: str, out_dir: str) -> int:
                 except BaseException:
                     pass
             os._exit(0)
-        _, status = _wait_child(pid)
+        status = _wait_child(pid)
         if status != 0:
             failures += 1
             print(f"child {index} ({entry.get('file')}) exited with {status}", file=sys.stderr)
