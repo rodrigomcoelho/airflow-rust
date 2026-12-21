@@ -19,9 +19,11 @@ cleanup() {
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
+# The seed decides how many Dags a full parse must refresh (the reference image ships the count).
+expected=$(psql_q "select count(*) from dag where not is_stale")
 for _ in $(seq 1 60); do
   fresh=$(psql_q "select count(*) from dag where last_parsed_time > now() - interval '2 minutes'")
-  [ "$fresh" = "122" ] && break
+  [ "$fresh" = "$expected" ] && break
   sleep 2
 done
 
