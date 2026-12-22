@@ -1,76 +1,111 @@
-"""One executor (sync) callback: the decoded envelope on stdin, one JSON line on stdout.
+"""Minimal Python side of one executor callback: load the user module/callable and invoke it.
 
-The Rust scheduler decodes the stored ExtendedJSON row and passes the callable path, the
-serde-encoded kwargs (or the raw legacy kwargs) and the framed context. This child turns the
-kwargs into Python objects, imports the callable (loading the DAG file for the unusual module
-prefix) and reports success or the reference's error message.
+The Rust scheduler resolves the path/module/file, chooses the kwargs/context call mode and
+formats every error. This child only reports raw signature metadata and exception type/message,
+inflates serde or legacy kwargs and runs the one callable mode requested on its JSON-line pipe.
 """
+import importlib
 import importlib.util
+import inspect
 import json
+import os
 import sys
-from pathlib import Path
+
+RESPONSE_PREFIX = "\x1e"
+PROTOCOL_IN = sys.stdin
+PROTOCOL_OUT = sys.stdout
 
 
-def accepts_context(callback) -> bool:
-    from inspect import signature
+def emit(record):
+    PROTOCOL_OUT.write("\n" + RESPONSE_PREFIX + json.dumps(record, separators=(",", ":")) + "\n")
+    PROTOCOL_OUT.flush()
 
-    return "context" in signature(callback).parameters
+
+def error_record(error):
+    return {"error": {"type": type(error).__name__, "message": str(error)}}
 
 
-def main() -> dict:
-    request = json.load(sys.stdin)
-    path = request.get("path") or ""
-    if not path:
-        return {"state": "failed", "output": "Callback path not found."}
+def signature_metadata(value):
+    try:
+        signature = inspect.signature(value)
+    except (ValueError, TypeError):
+        return None
+    return [[parameter.name, int(parameter.kind)] for parameter in signature.parameters.values()]
+
+
+def decode_kwargs(request):
     if request.get("kwargs_encoding") == "serde":
         from airflow.sdk.serde import deserialize
 
-        kwargs = {
-            key: deserialize(value) for key, value in (request.get("args") or {}).items()
-        }
+        kwargs = {key: deserialize(value) for key, value in (request.get("args") or {}).items()}
         if "context" in request:
             kwargs["context"] = request["context"]
-    else:
-        from airflow.serialization.serialized_objects import BaseSerialization
+        return kwargs
+    legacy_kwargs = request.get("legacy_kwargs")
+    if legacy_kwargs is None:
+        return {}
+    from airflow.serialization.serialized_objects import BaseSerialization
 
-        legacy_kwargs = request.get("legacy_kwargs")
-        kwargs = (
-            BaseSerialization.deserialize(legacy_kwargs) if legacy_kwargs is not None else {}
-        )
-        kwargs = kwargs or {}
-    from airflow._shared.module_loading import import_string
+    return BaseSerialization.deserialize(legacy_kwargs) or {}
 
-    module_path, name = path.rsplit(".", 1)
-    if module_path.startswith("unusual_prefix_"):
-        dags_folder = request.get("dags_folder") or ""
-        relative = request.get("relative_fileloc") or ""
-        file = Path(dags_folder) / relative
+
+def load(request, state):
+    module_path = request["module_path"]
+    file = request.get("file")
+    if file is not None:
         spec = importlib.util.spec_from_file_location(module_path, file)
+        if spec is None:
+            return {"status": "spec_missing"}
+        if spec.loader is None:
+            return {"status": "loader_missing"}
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        callback = getattr(module, name)
     else:
-        callback = import_string(path)
-    context = kwargs.get("context")
-    try:
-        if accepts_context(callback):
-            result = callback(**kwargs)
-        else:
-            result = callback(**{key: value for key, value in kwargs.items() if key != "context"})
-        if callable(result):
-            from airflow._shared.module_loading import accepts_keyword_args
+        module = importlib.import_module(module_path)
+    callback = getattr(module, request["attribute"])
+    kwargs = decode_kwargs(request)
+    state["callback"] = callback
+    state["kwargs"] = kwargs
+    return {"ok": True, "signature": signature_metadata(callback)}
 
-            if accepts_keyword_args(result):
-                result = result(context=context) if accepts_context(result) else result()
+
+def invoke(mode, state):
+    if mode.startswith("callback_"):
+        kwargs = state["kwargs"]
+        without_context = {key: value for key, value in kwargs.items() if key != "context"}
+        if mode == "callback_context":
+            result = state["callback"](**kwargs)
+        else:
+            result = state["callback"](**without_context)
+        if callable(result):
+            state["result"] = result
+            return {"result": "callable", "signature": signature_metadata(result)}
+        return {"result": "done"}
+    result = state["result"]
+    context = state["kwargs"].get("context", {})
+    if mode == "result_keyword_context":
+        result(context=context)
+    elif mode == "result_no_args":
+        result()
+    else:
+        result(context)
+    return {"result": "done"}
+
+
+def main():
+    sys.stdin = open(os.devnull, "r", encoding="utf-8")
+    state = {}
+    for line in PROTOCOL_IN:
+        request = json.loads(line)
+        try:
+            if request.get("op") == "load":
+                response = load(request, state)
             else:
-                result = result(context)
-    except Exception as error:  # noqa: BLE001 - the row carries the reference's message
-        return {
-            "state": "failed",
-            "output": f"Callback execution failed: {type(error).__name__}: {error}",
-        }
-    return {"state": "success"}
+                response = invoke(request["mode"], state)
+        except Exception as error:
+            response = error_record(error)
+        emit(response)
 
 
 if __name__ == "__main__":
-    print(json.dumps(main()))
+    main()
