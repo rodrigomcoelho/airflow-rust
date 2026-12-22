@@ -292,6 +292,10 @@ de referência; o stack empacotado implementa os comandos acima.
 - **O primeiro `up` demora** — a imagem é grande; o primeiro pull depende da sua rede. Um build
   local também compila os binários Rust em release.
 - **Permissão negada em `dags/`/`logs/` (Linux)** — ajuste `AIRFLOW_UID` no `.env` para `id -u`.
+- **Task parada em queued** — as tasks são roteadas para a própria `queue` (como no Airflow), então
+  um worker precisa ouvir essa fila. Inicie um com `airflow celery worker -q my_queue` (separadas
+  por vírgula para várias, ex.: `-q default,my_queue`) ou `airflow-worker -q my_queue`; sem a flag o
+  worker serve `[operators] default_queue`.
 - **Apple Silicon** — a imagem publicada inclui `linux/arm64`, então roda nativamente; não é preciso
   emulação nem build local.
 

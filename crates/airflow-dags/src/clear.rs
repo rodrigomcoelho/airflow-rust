@@ -675,6 +675,228 @@ fn string_field(task: &Value, key: &str, default: &str) -> String {
         .to_string()
 }
 
+/// An error from the shared clear engine, preserving SQLSTATE for backfill lock mapping.
+pub enum ClearError {
+    Sqlx(sqlx::Error),
+    Conflict(Value),
+}
+
+impl From<sqlx::Error> for ClearError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Sqlx(error)
+    }
+}
+
+impl ClearError {
+    fn into_api(self) -> ApiError {
+        match self {
+            Self::Sqlx(error) => internal(error),
+            Self::Conflict(detail) => ApiError::Conflict(detail),
+        }
+    }
+}
+
+struct ClearSelected<'a> {
+    dag_id: &'a str,
+    ids: &'a [String],
+    tasks: &'a HashMap<String, Value>,
+    run_version_id: Option<&'a str>,
+    definition_version: Option<&'a str>,
+    reset_dag_runs: bool,
+    keep_task_state: bool,
+    prevent_running_task: bool,
+    note: Option<&'a str>,
+    user_id: Option<&'a str>,
+    now: DateTime<Utc>,
+}
+
+/// The shared clear engine: archive/refresh `ids`, touch their runs and update notes/state store.
+async fn clear_selected(
+    tx: &mut Transaction<'_, Postgres>,
+    options: ClearSelected<'_>,
+) -> Result<Vec<String>, ClearError> {
+    let mut touched_runs: HashMap<String, Option<Value>> = HashMap::new();
+    let mut successors: Vec<String> = Vec::new();
+    for id in options.ids {
+        let row = sqlx::query(
+            r#"
+            select ti.task_id, ti.run_id, ti.state, ti.dag_version_id::text as version_id,
+                   (select count(*) from task_instance_note n where n.ti_id = ti.id) as note_count
+            from task_instance ti where ti.id = $1::uuid
+            "#,
+        )
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let task_id: String = row.try_get("task_id")?;
+        let run_id: String = row.try_get("run_id")?;
+        let state: Option<String> = row.try_get("state")?;
+
+        // Every cleared run is touched, running tasks included (`clear_task_instances` locks and
+        // requeues the run before it branches on the TI's state).
+        let carrier = match touched_runs.get(&run_id) {
+            Some(carrier) => carrier.clone(),
+            None => {
+                let carrier = touch_run(
+                    tx,
+                    options.dag_id,
+                    &run_id,
+                    options.reset_dag_runs,
+                    options.now,
+                )
+                .await?;
+                if let Some(version) = options.run_version_id {
+                    sqlx::query(
+                        "update task_instance set dag_version_id = $3::uuid where dag_id = $1 and run_id = $2 and dag_version_id is null and working_set",
+                    )
+                    .bind(options.dag_id)
+                    .bind(&run_id)
+                    .bind(version)
+                    .execute(&mut **tx)
+                    .await?;
+                }
+                touched_runs.insert(run_id.clone(), carrier.clone());
+                carrier
+            }
+        };
+
+        let version_id: Option<String> = row.try_get("version_id")?;
+        let run_version = match version_id.or_else(|| options.run_version_id.map(str::to_string)) {
+            Some(version) => Some(version),
+            None => task_version(tx, options.dag_id, None).await?,
+        };
+        let task_value = options
+            .tasks
+            .get(&task_id)
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let retries = task_value
+            .get("retries")
+            .and_then(Value::as_i64)
+            .unwrap_or_default() as i32;
+
+        if state.as_deref() == Some("running") || state.as_deref() == Some("restarting") {
+            if options.prevent_running_task {
+                return Err(ClearError::Conflict(json!(
+                    "AirflowClearRunningTaskException: Disable 'prevent_running_task' to proceed, or wait until the task is not running, queued, or scheduled state."
+                )));
+            }
+            let ti_carrier = crate::task_carrier::new_task_run_carrier(carrier.as_ref());
+            sqlx::query(
+                "update task_instance set state = 'restarting', context_carrier = $2, updated_at = now() where id = $1::uuid",
+            )
+            .bind(id)
+            .bind(crate::task_carrier::encode_carrier(&ti_carrier))
+            .execute(&mut **tx)
+            .await?;
+            successors.push(id.clone());
+            continue;
+        }
+
+        // A pending attempt (never started, or waiting to retry) is cleared in place: it has no
+        // attempt to archive (`taskinstance.py:540-545`).
+        let in_place = state.is_none() || state.as_deref() == Some("up_for_retry");
+        if in_place {
+            weight_into(
+                tx,
+                id,
+                &task_value,
+                retries,
+                run_version,
+                options.definition_version,
+                carrier.as_ref(),
+                options.tasks,
+            )
+            .await?;
+            successors.push(id.clone());
+            continue;
+        }
+
+        let successor = next_attempt(
+            tx,
+            id,
+            &task_value,
+            retries,
+            run_version,
+            options.definition_version,
+            carrier.as_ref(),
+            options.tasks,
+        )
+        .await?;
+        if row.try_get::<i64, _>("note_count").unwrap_or_default() > 0 {
+            sqlx::query(
+                r#"
+                insert into task_instance_note (ti_id, user_id, content, created_at, updated_at)
+                select $1::uuid, user_id, content, created_at, updated_at
+                from task_instance_note where ti_id = $2::uuid
+                "#,
+            )
+            .bind(&successor)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        }
+        successors.push(successor);
+    }
+
+    // `"note": ""` deletes the note; a value updates it in place, keeping `created_at`.
+    if let Some(note) = options.note {
+        for id in &successors {
+            if note.is_empty() {
+                sqlx::query("delete from task_instance_note where ti_id = $1::uuid")
+                    .bind(id)
+                    .execute(&mut **tx)
+                    .await?;
+                continue;
+            }
+            let updated = sqlx::query(
+                "update task_instance_note set content = $2, user_id = $3, updated_at = now() where ti_id = $1::uuid",
+            )
+            .bind(id)
+            .bind(note)
+            .bind(options.user_id)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
+            if updated == 0 {
+                sqlx::query(
+                    r#"
+                    insert into task_instance_note (ti_id, user_id, content, created_at, updated_at)
+                    values ($1::uuid, $2, $3, now(), now())
+                    "#,
+                )
+                .bind(id)
+                .bind(options.user_id)
+                .bind(note)
+                .execute(&mut **tx)
+                .await?;
+            }
+        }
+    }
+
+    if !options.keep_task_state {
+        for id in &successors {
+            sqlx::query(
+                r#"
+                delete from task_state_store tss
+                using task_instance ti
+                where ti.id = $1::uuid
+                  and tss.dag_id = ti.dag_id
+                  and tss.run_id = ti.run_id
+                  and tss.task_id = ti.task_id
+                  and tss.region_id = ti.region_id
+                  and tss.region_index = ti.region_index
+                "#,
+            )
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+
+    Ok(successors)
+}
+
 pub async fn clear(
     pool: &PgPool,
     dag_id: &str,
@@ -780,188 +1002,24 @@ pub async fn clear(
     }
 
     let now = Utc::now();
-    let mut touched_runs: HashMap<String, Option<Value>> = HashMap::new();
-    let mut successors: Vec<String> = Vec::new();
-    for id in &ids {
-        let row = sqlx::query(
-            r#"
-            select ti.task_id, ti.run_id, ti.state, ti.dag_version_id::text as version_id,
-                   (select count(*) from task_instance_note n where n.ti_id = ti.id) as note_count
-            from task_instance ti where ti.id = $1::uuid
-            "#,
-        )
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
-        let task_id: String = row.try_get("task_id").map_err(internal)?;
-        let run_id: String = row.try_get("run_id").map_err(internal)?;
-        let state: Option<String> = row.try_get("state").map_err(internal)?;
-
-        // Every cleared run is touched, running tasks included (`clear_task_instances` locks and
-        // requeues the run before it branches on the TI's state).
-        let carrier = match touched_runs.get(&run_id) {
-            Some(carrier) => carrier.clone(),
-            None => {
-                let carrier = touch_run(&mut tx, dag_id, &run_id, body.reset_dag_runs, now)
-                    .await
-                    .map_err(internal)?;
-                if let Some(version) = run_version_id.as_deref() {
-                    sqlx::query(
-                        "update task_instance set dag_version_id = $3::uuid where dag_id = $1 and run_id = $2 and dag_version_id is null and working_set",
-                    )
-                    .bind(dag_id)
-                    .bind(&run_id)
-                    .bind(version)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(internal)?;
-                }
-                touched_runs.insert(run_id.clone(), carrier.clone());
-                carrier
-            }
-        };
-
-        let version_id: Option<String> = row.try_get("version_id").map_err(internal)?;
-        let run_version = match version_id.or(run_version_id.clone()) {
-            Some(version) => Some(version),
-            None => task_version(&mut tx, dag_id, None)
-                .await
-                .map_err(internal)?,
-        };
-        let task_value = tasks.get(&task_id).cloned().unwrap_or_else(|| json!({}));
-        let retries = task_value
-            .get("retries")
-            .and_then(Value::as_i64)
-            .unwrap_or_default() as i32;
-
-        if state.as_deref() == Some("running") || state.as_deref() == Some("restarting") {
-            if body.prevent_running_task {
-                return Err(ApiError::Conflict(json!(
-                    "AirflowClearRunningTaskException: Disable 'prevent_running_task' to proceed, or wait until the task is not running, queued, or scheduled state."
-                )));
-            }
-            let ti_carrier = crate::task_carrier::new_task_run_carrier(carrier.as_ref());
-            sqlx::query(
-                "update task_instance set state = 'restarting', context_carrier = $2, updated_at = now() where id = $1::uuid",
-            )
-            .bind(id)
-            .bind(crate::task_carrier::encode_carrier(&ti_carrier))
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-            successors.push(id.clone());
-            continue;
-        }
-
-        // A pending attempt (never started, or waiting to retry) is cleared in place: it has no
-        // attempt to archive (`taskinstance.py:540-545`).
-        let in_place = state.is_none() || state.as_deref() == Some("up_for_retry");
-        if in_place {
-            weight_into(
-                &mut tx,
-                id,
-                &task_value,
-                retries,
-                run_version,
-                definition_version.as_deref(),
-                carrier.as_ref(),
-                &tasks,
-            )
-            .await
-            .map_err(internal)?;
-            successors.push(id.clone());
-            continue;
-        }
-
-        let successor = next_attempt(
-            &mut tx,
-            id,
-            &task_value,
-            retries,
-            run_version,
-            definition_version.as_deref(),
-            carrier.as_ref(),
-            &tasks,
-        )
-        .await
-        .map_err(internal)?;
-        if row.try_get::<i64, _>("note_count").unwrap_or_default() > 0 {
-            sqlx::query(
-                r#"
-                insert into task_instance_note (ti_id, user_id, content, created_at, updated_at)
-                select $1::uuid, user_id, content, created_at, updated_at
-                from task_instance_note where ti_id = $2::uuid
-                "#,
-            )
-            .bind(&successor)
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-        }
-        successors.push(successor);
-    }
-
-    // `"note": ""` deletes the note; a value updates it in place, keeping `created_at`.
-    if let Some(note) = body.note.as_deref() {
-        for id in &successors {
-            if note.is_empty() {
-                sqlx::query("delete from task_instance_note where ti_id = $1::uuid")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(internal)?;
-                continue;
-            }
-            let updated = sqlx::query(
-                "update task_instance_note set content = $2, user_id = $3, updated_at = now() where ti_id = $1::uuid",
-            )
-            .bind(id)
-            .bind(note)
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?
-            .rows_affected();
-            if updated == 0 {
-                sqlx::query(
-                    r#"
-                    insert into task_instance_note (ti_id, user_id, content, created_at, updated_at)
-                    values ($1::uuid, $2, $3, now(), now())
-                    "#,
-                )
-                .bind(id)
-                .bind(user_id)
-                .bind(note)
-                .execute(&mut *tx)
-                .await
-                .map_err(internal)?;
-            }
-        }
-    }
-
-    if !body.keep_task_state {
-        for id in &successors {
-            sqlx::query(
-                r#"
-                delete from task_state_store tss
-                using task_instance ti
-                where ti.id = $1::uuid
-                  and tss.dag_id = ti.dag_id
-                  and tss.run_id = ti.run_id
-                  and tss.task_id = ti.task_id
-                  and tss.region_id = ti.region_id
-                  and tss.region_index = ti.region_index
-                "#,
-            )
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-        }
-    }
-
+    let successors = clear_selected(
+        &mut tx,
+        ClearSelected {
+            dag_id,
+            ids: &ids,
+            tasks: &tasks,
+            run_version_id: run_version_id.as_deref(),
+            definition_version: definition_version.as_deref(),
+            reset_dag_runs: body.reset_dag_runs,
+            keep_task_state: body.keep_task_state,
+            prevent_running_task: body.prevent_running_task,
+            note: body.note.as_deref(),
+            user_id,
+            now,
+        },
+    )
+    .await
+    .map_err(ClearError::into_api)?;
     tx.commit().await.map_err(internal)?;
     let collection = crate::task_instances::by_ids(pool, &successors)
         .await
@@ -1008,6 +1066,213 @@ async fn serialized_for(
     .fetch_optional(pool)
     .await?;
     Ok(load(row))
+}
+
+/// A finished run the shared clear engine can reprocess exactly for a backfill, preflighted
+/// before the backfill row is written. Shapes outside this subset stay on the reference proxy.
+pub struct BackfillReprocess {
+    ids: Vec<String>,
+    tasks: HashMap<String, Value>,
+    run_version_id: Option<String>,
+    definition_version: String,
+}
+
+/// Shapes `clear_selected` (`next_attempt`/`weight_into`) would write differently from
+/// `TaskInstance.refresh_from_task`: `is_stub`, differing `_operator_name`,
+/// non-built-in/null `weight_rule`, or non-integer `retries`.
+fn clear_task_shape_supported(task: &Value) -> bool {
+    match task.get("is_stub") {
+        None | Some(Value::Bool(false)) => {}
+        Some(_) => return false,
+    }
+    let task_type = task.get("task_type").and_then(Value::as_str).unwrap_or("");
+    match task.get("_operator_name") {
+        None => {}
+        Some(Value::String(name)) if name == task_type => {}
+        Some(_) => return false,
+    }
+    match task.get("weight_rule") {
+        None => {}
+        Some(Value::String(rule))
+            if matches!(rule.as_str(), "absolute" | "downstream" | "upstream") => {}
+        Some(_) => return false,
+    }
+    match task.get("retries") {
+        None => {}
+        Some(Value::Number(number)) if number.as_i64().is_some() => {}
+        Some(_) => return false,
+    }
+    true
+}
+
+/// The engine preserves stored `executor_config` bytes only for the same definition version;
+/// a version change or missing stored value must stay on the Python proxy.
+fn executor_config_supported(
+    task: &Value,
+    old_version: Option<&str>,
+    definition_version: Option<&str>,
+    config_present: bool,
+) -> bool {
+    !crate::clear_api::task_has_executor_config(task)
+        || (old_version == definition_version && config_present)
+}
+
+fn task_uses_regions(task: &Value) -> bool {
+    task.get("_is_mapped").and_then(Value::as_bool) == Some(true)
+        || task.get("_needs_expansion").and_then(Value::as_bool) == Some(true)
+        || task.get("partial_kwargs").is_some()
+}
+
+/// `Dag.clear(run_id=..., dag_run_state=QUEUED, run_on_latest_version=...)` for a finished run.
+/// Returns `None` when the shared engine does not match the reference for this run/version:
+/// `run_on_latest_version=true`, mapped/loop rows, unsupported task shapes, compressed/absent
+/// serialized versions, or a run-version lookup where `_version_from_dag_run` differs from
+/// `serialized_for`.
+pub async fn prepare_backfill_reprocess(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    run_on_latest_version: bool,
+) -> Result<Option<BackfillReprocess>, sqlx::Error> {
+    if run_on_latest_version {
+        return Ok(None);
+    }
+    let run = sqlx::query(
+        "select created_dag_version_id::text as version_id, bundle_version
+           from dag_run where dag_id = $1 and run_id = $2",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(run) = run else {
+        return Ok(None);
+    };
+    let created: Option<String> = run.try_get("version_id")?;
+    let bundle_version: Option<String> = run.try_get("bundle_version")?;
+    let latest_id: Option<String> = sqlx::query_scalar(
+        "select id::text from dag_version where dag_id = $1 order by version_number desc limit 1",
+    )
+    .bind(dag_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    // `DBDagBag._version_from_dag_run`: a run without a bundle version (or version id) resolves
+    // to the latest version; otherwise it keeps its created version.
+    let reference_version =
+        if bundle_version.as_deref().is_none_or(str::is_empty) || created.is_none() {
+            latest_id.clone()
+        } else {
+            created.clone()
+        };
+    let Some(reference_version) = reference_version else {
+        return Ok(None);
+    };
+    let shared_has_created = match created.as_deref() {
+        Some(version) => sqlx::query_scalar(
+            "select exists(select 1 from serialized_dag where dag_version_id = $1::uuid and data->'dag' is not null)",
+        )
+        .bind(version)
+        .fetch_one(&mut **tx)
+        .await
+        ?,
+        None => false,
+    };
+    let shared_version = if shared_has_created {
+        created.clone()
+    } else {
+        latest_id
+    };
+    if shared_version.as_deref() != Some(reference_version.as_str()) {
+        return Ok(None);
+    }
+    let data: Option<Value> = sqlx::query_scalar(
+        "select data from serialized_dag where dag_version_id = $1::uuid and data_compressed is null",
+    )
+    .bind(&reference_version)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(data) = data.filter(Value::is_object) else {
+        return Ok(None);
+    };
+    let Some(dag) = data.get("dag").filter(|dag| dag.is_object()) else {
+        return Ok(None);
+    };
+    let tasks = serialized_tasks(dag, data.get("client_defaults"));
+    if tasks.values().any(|task| !clear_task_shape_supported(task)) {
+        return Ok(None);
+    }
+    let rows = sqlx::query(
+        "select id::text as id, task_id, state, dag_version_id::text as version_id,
+                (executor_config is not null) as config_present
+           from task_instance
+          where dag_id = $1 and run_id = $2 and working_set
+          order by id",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut ids = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id: String = row.try_get("id")?;
+        let task_id: String = row.try_get("task_id")?;
+        let Some(task) = tasks.get(&task_id) else {
+            return Ok(None);
+        };
+        if task_uses_regions(task) {
+            return Ok(None);
+        }
+        let state: Option<String> = row.try_get("state")?;
+        if !matches!(state.as_deref(), Some("running" | "restarting")) {
+            let old_version: Option<String> = row.try_get("version_id")?;
+            let config_present: bool = row.try_get("config_present")?;
+            if !executor_config_supported(
+                task,
+                old_version.as_deref(),
+                Some(&reference_version),
+                config_present,
+            ) {
+                return Ok(None);
+            }
+        }
+        ids.push(id);
+    }
+    if unported_selection(tx, &ids).await?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(BackfillReprocess {
+        ids,
+        tasks,
+        run_version_id: created,
+        definition_version: reference_version,
+    }))
+}
+
+/// Apply the prepared reprocess through the shared clear engine inside the caller's transaction.
+pub async fn apply_backfill_reprocess(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    prep: &BackfillReprocess,
+    now: DateTime<Utc>,
+) -> Result<(), ClearError> {
+    clear_selected(
+        tx,
+        ClearSelected {
+            dag_id,
+            ids: &prep.ids,
+            tasks: &prep.tasks,
+            run_version_id: prep.run_version_id.as_deref(),
+            definition_version: Some(&prep.definition_version),
+            reset_dag_runs: true,
+            keep_task_state: true,
+            prevent_running_task: false,
+            note: None,
+            user_id: None,
+            now,
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 /// `resolve_run_on_latest_version`: body → Dag setting → `[core] rerun_with_latest_version` → false.
@@ -1366,5 +1631,113 @@ mod tests {
             markers[0],
             TaskMarker::Mapped("b".to_string(), 4_294_967_296)
         );
+    }
+    fn probe_dag(task: Value) -> Value {
+        json!({"tasks": [{"__type": "operator", "__var": task}]})
+    }
+
+    #[test]
+    fn unsupported_clear_task_shapes_return_none() {
+        let base = json!({"task_id": "t", "task_type": "EmptyOperator"});
+        assert!(clear_task_shape_supported(&base));
+        for (name, task) in [
+            (
+                "is_stub",
+                json!({"task_id": "t", "task_type": "EmptyOperator", "is_stub": true}),
+            ),
+            (
+                "operator_name",
+                json!({"task_id": "t", "task_type": "EmptyOperator", "_operator_name": "custom"}),
+            ),
+            (
+                "custom_weight_rule",
+                json!({"task_id": "t", "task_type": "EmptyOperator",
+                       "weight_rule": "example.plugins.CustomWeight"}),
+            ),
+            (
+                "null_weight_rule",
+                json!({"task_id": "t", "task_type": "EmptyOperator", "weight_rule": null}),
+            ),
+            (
+                "float_retries",
+                json!({"task_id": "t", "task_type": "EmptyOperator", "retries": 1.5}),
+            ),
+        ] {
+            assert!(
+                !clear_task_shape_supported(&task),
+                "{name} should stay on the proxy"
+            );
+        }
+        let config = json!({
+            "task_id": "t", "task_type": "EmptyOperator",
+            "executor_config": {"__type": "dict", "__var": {"pod_override": {}}}
+        });
+        assert!(executor_config_supported(
+            &config,
+            Some("v1"),
+            Some("v1"),
+            true
+        ));
+        assert!(!executor_config_supported(
+            &config,
+            Some("v0"),
+            Some("v1"),
+            true
+        ));
+        assert!(!executor_config_supported(
+            &config,
+            Some("v1"),
+            Some("v1"),
+            false
+        ));
+        let empty_executor = json!({
+            "task_id": "t", "task_type": "EmptyOperator",
+            "executor_config": {"__type": "dict", "__var": {}}
+        });
+        assert!(executor_config_supported(
+            &empty_executor,
+            None,
+            Some("v1"),
+            false
+        ));
+    }
+
+    #[test]
+    fn effective_clear_tasks_feed_relative_priority_weights() {
+        let dag = json!({"tasks": [
+            {"__var": {"task_id": "a", "task_type": "EmptyOperator",
+                       "downstream_task_ids": ["b"], "weight_rule": "downstream"}},
+            {"__var": {"task_id": "b", "task_type": "EmptyOperator"}}
+        ]});
+        let defaults = json!({"tasks": {"priority_weight": 4}});
+        let tasks = serialized_tasks(&dag, Some(&defaults));
+        let by_id: HashMap<&str, &Value> =
+            tasks.iter().map(|(id, task)| (id.as_str(), task)).collect();
+        assert_eq!(
+            crate::dags_write::priority_weight(&tasks["a"], &by_id, "downstream"),
+            8
+        );
+    }
+
+    #[test]
+    fn client_defaults_fold_into_effective_clear_tasks() {
+        let dag = probe_dag(json!({"task_id": "t", "task_type": "EmptyOperator"}));
+        let defaults = json!({"tasks": {"retries": 5, "queue": "probe_queue",
+                                       "weight_rule": "absolute"}});
+        let tasks = serialized_tasks(&dag, Some(&defaults));
+        assert_eq!(tasks["t"]["retries"], json!(5));
+        assert_eq!(tasks["t"]["queue"], json!("probe_queue"));
+        assert_eq!(tasks["t"]["weight_rule"], json!("absolute"));
+
+        for (name, defaults) in [
+            ("float_retries", json!({"tasks": {"retries": 2.5}})),
+            ("null_weight_rule", json!({"tasks": {"weight_rule": null}})),
+        ] {
+            let tasks = serialized_tasks(&dag, Some(&defaults));
+            assert!(
+                !clear_task_shape_supported(&tasks["t"]),
+                "client_defaults {name} should stay on the proxy"
+            );
+        }
     }
 }

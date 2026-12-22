@@ -385,7 +385,7 @@ pub fn python_isoformat(datetime: DateTime<Utc>) -> String {
 /// `priority_weight` per `task.priority_strategy`: own weight plus the transitive relatives.
 /// Kept for callers that only have the task map (`clear.rs`); run creation computes all weights
 /// once in [`DagTasks`].
-pub(crate) fn priority_weight(task: &Value, tasks: &HashMap<&str, &Value>, rule: &str) -> i64 {
+pub fn priority_weight(task: &Value, tasks: &HashMap<&str, &Value>, rule: &str) -> i64 {
     let rule = match task.get("weight_rule") {
         Some(Value::Null) => "absolute",
         _ => rule,
