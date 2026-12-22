@@ -755,8 +755,8 @@ run_sequence() {
     PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_mixed_ok","value":"x","team_name":"team_a"},{"key":"bulk_var_mixed_bad","value":"x","team_name":"team_b"}]}]}' \
     PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_mixed_ok","value":"x","team_name":"team_a"},{"key":"bulk_var_mixed_bad","value":"x","team_name":"team_b"}]}]}'
   step team_a_op "$TEAM_A" vars-bulk-create-mixed-ok-missing \
-    GET /api/v2/variables/bulk_var_mixed_ok \
-    GET /api/v2/variables/bulk_var_mixed_ok
+    GET /api/v2/variables/bulk_var_mixed_ok - \
+    GET /api/v2/variables/bulk_var_mixed_ok -
   step team_a_op "$TEAM_A" vars-bulk-create-other-team \
     PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_no","value":"x","team_name":"team_b"}]}]}' \
     PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_no","value":"x","team_name":"team_b"}]}]}'
@@ -947,8 +947,8 @@ run_sequence() {
     PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"bulk_pool_mixed_ok","slots":1,"include_deferred":false},{"name":"bulk_pool_mixed_bad","slots":1,"include_deferred":false,"team_name":"team_b"}]}]}' \
     PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"bulk_pool_mixed_ok","slots":1,"include_deferred":false},{"name":"bulk_pool_mixed_bad","slots":1,"include_deferred":false,"team_name":"team_b"}]}]}'
   step team_a_op "$TEAM_A" pools-bulk-create-mixed-ok-missing \
-    GET /api/v2/pools/bulk_pool_mixed_ok \
-    GET /api/v2/pools/bulk_pool_mixed_ok
+    GET /api/v2/pools/bulk_pool_mixed_ok - \
+    GET /api/v2/pools/bulk_pool_mixed_ok -
   step team_a_op "$TEAM_A" pools-bulk-update-clear \
     PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"bulk_pool_a","slots":6,"description":null,"include_deferred":false,"team_name":null}]}]}' \
     PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"bulk_pool_a","slots":6,"description":null,"include_deferred":false,"team_name":null}]}]}'
@@ -1140,6 +1140,6 @@ fab_bulk_ui="$(curl -sS -o "$TMP/fab-bulk-ui" -w '%{http_code}' -X PATCH -H 'Con
 fab_bulk_rest="$(curl -sS -o "$TMP/fab-bulk-rest" -w '%{http_code}' -X PATCH -H 'Content-Type: application/json' \
   -d '{"actions":[]}' "$FAB_URL/api/v2/variables")"
 [ "$fab_bulk_rest" = "401" ] || { echo "FAB+multi_team REST bulk variables status=$fab_bulk_rest" >&2; exit 1; }
-[ -s "$TMP/fallback-fab" ] || { echo "expected FAB+multi_team bulk REST route to proxy" >&2; exit 1; }
+[ ! -s "$TMP/fallback-fab" ] || { echo "FAB+multi_team bulk REST variables must stay native" >&2; exit 1; }
 
 echo "teams-writes-bulk: $(grep -c '^###' "$TMP/ref.out") calls match 3.4.1, 0 fallbacks; non-multi-team and FAB+multi_team checks passed"

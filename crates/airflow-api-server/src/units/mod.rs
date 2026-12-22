@@ -3979,6 +3979,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn admin_bulk_writes_are_native_without_multi_team() {
+        let app = build_app(echo_original("/").await, false, false);
+        for path in ["/api/v2/pools", "/api/v2/variables", "/api/v2/connections"] {
+            assert_eq!(
+                ask(app.clone(), "PATCH", path).await,
+                (401, r#"{"detail":"Not authenticated"}"#.to_string()),
+                "{path}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn bad_credentials_are_refused_before_readable_dag_prechecks() {
         let original = echo_original("/").await;
         let app = build_app(original, false, false);
