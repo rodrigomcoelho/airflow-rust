@@ -46,10 +46,11 @@ pub mod xcoms;
 pub use api_error::ApiError;
 pub use calendar_planned::{MAX_PLANNED_RUNS, PlannedGranularity, planned_runs};
 pub use clear::{
-    BulkClear, bulk_clear, bulk_clear_body_parse_failed, bulk_clear_entities,
-    bulk_clear_needs_proxy, clear_partitions, clear_partitions_needs_proxy, clear_run,
-    clear_run_needs_proxy, clear_task_instances, clear_task_instances_needs_proxy,
-    parse_bulk_clear, validate_bulk_clear,
+    BackfillReprocess, BulkClear, ClearError, apply_backfill_reprocess, bulk_clear,
+    bulk_clear_body_parse_failed, bulk_clear_entities, bulk_clear_needs_proxy, clear_partitions,
+    clear_partitions_needs_proxy, clear_run, clear_run_needs_proxy, clear_task_instances,
+    clear_task_instances_needs_proxy, parse_bulk_clear, prepare_backfill_reprocess,
+    validate_bulk_clear,
 };
 pub use dag_delete::{DeleteDagError, delete_dag};
 pub use dag_details::{dag_details, details, has_serialized_dag};
@@ -65,7 +66,7 @@ pub use dag_runs::{
 };
 pub use dag_sources::{Accept, dag_source, negotiate};
 pub use dag_stats::{DagStatsCollection, dag_stats, parse_stats_params};
-pub use dag_version_diff::{DEFAULT_MAX_CHANGES, DiffError, diff, unavailable_native};
+pub use dag_version_diff::{DEFAULT_MAX_CHANGES, DiffError, diff};
 pub use dag_versions::{
     DagVersionCollection, dag_version, dag_versions, dag_versions_scoped, parse_version_params,
 };
