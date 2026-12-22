@@ -27,7 +27,12 @@ The document is the inner `serialized_dag.data` object, not the `LazyDeserialize
 from __future__ import annotations
 
 import argparse
+import datetime
+import enum
+import functools
+import inspect
 import json
+import math
 import os
 import signal
 import sys
@@ -128,13 +133,1049 @@ def _terminate(signum: int, _frame: object) -> None:
     os._exit(128 + signum)
 
 
-def parse(file: str, bundle_path: str, bundle_name: str) -> dict:
+# --- neutral Dag IR (row D5) -------------------------------------------------
+#
+# The parse child returns plain object state after importing the user Dag; the Rust serializer
+# owns the Airflow 3.4.1 serialized document schema. Values are tagged with their Python runtime
+# kind (`k`), never with Airflow's `__type`/`__var` encoding. User/plugin hooks that 3.4.1 runs
+# during serialization (custom timetable/mapper/window/wait-policy `serialize()`, custom deadline
+# `serialize_reference()`, trigger `serialize()`, and template-field rendering) run here and
+# their result is carried as an opaque pre-encoded value that Rust embeds verbatim.
+
+_IR_TIMETABLE_NAMES = {
+    "AssetAndTimeSchedule",
+    "AssetOrTimeSchedule",
+    "AssetTriggeredTimetable",
+    "ContinuousTimetable",
+    "CronDataIntervalTimetable",
+    "CronPartitionTimetable",
+    "CronTriggerTimetable",
+    "DeltaDataIntervalTimetable",
+    "DeltaTriggerTimetable",
+    "EventsTimetable",
+    "MultipleCronTriggerTimetable",
+    "NullTimetable",
+    "OnceTimetable",
+    "PartitionedAssetTimetable",
+    "PartitionedAtRuntime",
+}
+_IR_MAPPER_NAMES = {
+    "AllowedKeyMapper",
+    "ChainMapper",
+    "FanOutMapper",
+    "FixedKeyMapper",
+    "IdentityMapper",
+    "ProductMapper",
+    "RollupMapper",
+    "StartOfDayMapper",
+    "StartOfHourMapper",
+    "StartOfMonthMapper",
+    "StartOfQuarterMapper",
+    "StartOfWeekMapper",
+    "StartOfYearMapper",
+}
+_IR_WINDOW_NAMES = {
+    "DayWindow",
+    "HourWindow",
+    "MonthWindow",
+    "QuarterWindow",
+    "SegmentWindow",
+    "WeekWindow",
+    "YearWindow",
+}
+_IR_WAIT_POLICY_NAMES = {"MinimumCount", "WaitForAll"}
+_IR_DEADLINE_BUILTIN_MODULES = (
+    "airflow.sdk.definitions.deadline",
+    "airflow.serialization.definitions.deadline",
+    "airflow.models.deadline",
+)
+
+
+def _class_path(value_or_cls) -> str:
+    cls = value_or_cls if isinstance(value_or_cls, type) else type(value_or_cls)
+    module = getattr(cls, "__module__", "")
+    qualname = getattr(cls, "__qualname__", getattr(cls, "__name__", "object"))
+    return f"{module}.{qualname}" if module and module != "builtins" else qualname
+
+
+def _mro_paths(cls) -> list[str]:
+    return [_class_path(base) for base in cls.__mro__]
+
+
+def _qualname(obj, *, use_qualname: bool = False, exclude_module: bool = False) -> str:
+    if callable(obj) and hasattr(obj, "__module__"):
+        if exclude_module:
+            if hasattr(obj, "__qualname__"):
+                return obj.__qualname__
+            if hasattr(obj, "__name__"):
+                return obj.__name__
+            if isinstance(obj, functools.partial):
+                return _qualname(obj.func, exclude_module=True)
+            return type(obj).__qualname__
+        if use_qualname and hasattr(obj, "__qualname__"):
+            return f"{obj.__module__}.{obj.__qualname__}"
+        if hasattr(obj, "__name__"):
+            return f"{obj.__module__}.{obj.__name__}"
+    cls = obj if isinstance(obj, type) else type(obj)
+    name = getattr(cls, "__qualname__", getattr(cls, "__name__", "object"))
+    module = getattr(cls, "__module__", "")
+    if exclude_module:
+        return name
+    return f"{module}.{name}" if module and module != "builtins" else name
+
+
+def _python_source(value):
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return None
+    source = None
+    if isinstance(value, functools.partial):
+        source = inspect.getsource(value.func)
+    if source is None:
+        try:
+            source = inspect.getsource(value)
+        except TypeError:
+            pass
+    if source is None:
+        try:
+            source = inspect.getsource(value.__call__)
+        except (TypeError, AttributeError):
+            pass
+    if source is None:
+        source = f"No source code available for {type(value)}"
+    return source
+
+
+def _object_state(value) -> dict:
+    state: dict = {}
+    try:
+        if hasattr(value, "__dict__"):
+            state.update(vars(value))
+    except Exception:
+        pass
+    cls = type(value)
+    try:
+        import attrs
+
+        if attrs.has(cls):
+            for field in attrs.fields(cls):
+                try:
+                    state[field.name] = getattr(value, field.name)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    try:
+        import dataclasses
+
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            for field in dataclasses.fields(value):
+                try:
+                    state[field.name] = getattr(value, field.name)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    for klass in cls.__mro__:
+        slots = vars(klass).get("__slots__")
+        if not slots:
+            continue
+        if isinstance(slots, str):
+            slots = (slots,)
+        for name in slots:
+            if name in ("__dict__", "__weakref__"):
+                continue
+            try:
+                state[name] = getattr(value, name)
+            except Exception:
+                pass
+    return state
+
+
+def _safe_str(value) -> str:
+    try:
+        return str(value)
+    except Exception:
+        return f"<{_class_path(value)} object>"
+
+
+def _plain_json(value):
+    """JSON-able hook result carried verbatim (user serializers must return JSON values)."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value
+    if isinstance(value, enum.Enum):
+        return _plain_json(value.value)
+    if isinstance(value, dict):
+        return {str(k): _plain_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_json(v) for v in value]
+    raise TypeError(f"hook result is not JSON-serializable: {type(value).__name__}")
+
+
+def _render_template_field(template_field, name: str):
+    """3.4.1 `serialize_template_field`; runs here because it invokes user hooks/secret masking."""
+    from airflow._shared.secrets_masker import redact
+    from airflow._shared.template_rendering import truncate_rendered_value
+    from airflow.configuration import conf
+
+    def serialize_object(obj):
+        if obj is None or isinstance(obj, (str, int, float, bool)):
+            return obj
+        if isinstance(obj, dict):
+            pairs = [(str(serialize_object(k)), serialize_object(v)) for k, v in obj.items()]
+            return dict(sorted(pairs, key=lambda kv: kv[0]))
+        if isinstance(obj, (list, tuple)):
+            return [serialize_object(item) for item in obj]
+        if isinstance(obj, (set, frozenset)):
+            serialized = [serialize_object(e) for e in obj]
+            return sorted(serialized, key=lambda x: (type(x).__name__, str(x)))
+        if callable(inspect.getattr_static(obj, "serialize", None)):
+            return serialize_object(obj.serialize())
+        if getattr(type(obj), "__module__", "").startswith(
+            ("kubernetes.", "kubernetes_asyncio.")
+        ) and callable(inspect.getattr_static(obj, "to_dict", None)):
+            return serialize_object(obj.to_dict())
+        if callable(obj):
+            return f"<callable {_qualname(obj, use_qualname=True)}>"
+        if type(obj).__str__ is not object.__str__ or type(obj).__repr__ is not object.__repr__:
+            return str(obj)
+        return f"<{_qualname(type(obj), use_qualname=True)} object>"
+
+    max_length = conf.getint("core", "max_templated_field_length")
+    serialized = serialize_object(template_field)
+    if len(str(serialized)) > max_length:
+        rendered = redact(serialized, name)
+        return truncate_rendered_value(str(rendered), max_length)
+    return serialized
+
+
+def _ir_params(params):
+    items = []
+    if params:
+        if hasattr(params, "get_param"):
+            for key in params:
+                items.append([str(key), _ir_value(params.get_param(key))])
+        elif isinstance(params, dict):
+            for key, value in params.items():
+                items.append([str(key), _ir_value(value)])
+    return {"k": "params", "v": items}
+
+
+def _ir_operator_links(links):
+    out = []
+    for link in links or ():
+        out.append(
+            {
+                "name": _ir_value(getattr(link, "name", None)),
+                "xcom_key": _ir_value(getattr(link, "xcom_key", None)),
+            }
+        )
+    return {"k": "oplinks", "v": out}
+
+
+def _ir_weight_rule(value):
+    builtin = {
+        "absolute": "absolute",
+        "downstream": "downstream",
+        "upstream": "upstream",
+        "airflow.task.priority_strategy._AbsolutePriorityWeightStrategy": "absolute",
+        "airflow.task.priority_strategy._DownstreamPriorityWeightStrategy": "downstream",
+        "airflow.task.priority_strategy._UpstreamPriorityWeightStrategy": "upstream",
+    }
+    if isinstance(value, enum.Enum):
+        return _ir_value(value)
+    if isinstance(value, str):
+        if value in builtin:
+            return builtin[value]
+        from airflow import plugins_manager
+
+        if value not in plugins_manager.get_priority_weight_strategy_plugins():
+            raise ValueError(f"Unknown priority strategy {value}")
+        return value
+    cls_path = _class_path(value)
+    if cls_path in builtin:
+        return builtin[cls_path]
+    from airflow import plugins_manager
+
+    if cls_path not in plugins_manager.get_priority_weight_strategy_plugins():
+        raise ValueError(f"Unknown priority strategy {cls_path}")
+    return {
+        "k": "weight_rule",
+        "cls": cls_path,
+        "mro": _mro_paths(type(value)),
+    }
+
+
+def _is_builtin_family(value, names: set[str], prefixes: tuple[str, ...]) -> bool:
+    cls = type(value)
+    module = f"{cls.__module__}."
+    return cls.__name__ in names and any(module.startswith(prefix) for prefix in prefixes)
+
+
+def _has_mro_base(cls, bases: tuple[str, ...]) -> bool:
+    return any(path in bases for path in _mro_paths(cls))
+
+
+def _validate_custom_family(value, kind: str, cls_path: str) -> None:
+    from airflow import plugins_manager
+
+    getters = {
+        "timetable": "get_timetables_plugins",
+        "mapper": "get_partition_mapper_plugins",
+        "window": "get_windows_plugins",
+    }
+    if kind == "wait_policy":
+        raise ValueError(
+            f"WaitPolicy class {cls_path!r} is not a built-in. Custom WaitPolicy subclasses "
+            "are not supported; use one of the built-in policies under "
+            "``airflow.partition_mappers.wait_policy``."
+        )
+    registered = getattr(plugins_manager, getters[kind])()
+    if cls_path not in registered:
+        messages = {
+            "timetable": f"Timetable class {cls_path!r} is not registered or you have a top level database access that disrupted the session.",
+            "mapper": f"PartitionMapper class {cls_path!r} could not be imported or you have a top level database access that disrupted the session.",
+            "window": f"Window class {cls_path!r} is not registered. Custom Window subclasses must be registered via the ``windows`` attribute on an AirflowPlugin.",
+        }
+        raise ValueError(messages[kind])
+
+
+def _ir_family_object(value, kind: str, seen: set[int]):
+    cls = type(value)
+    cls_path = _class_path(cls)
+    names = {
+        "timetable": _IR_TIMETABLE_NAMES,
+        "mapper": _IR_MAPPER_NAMES,
+        "window": _IR_WINDOW_NAMES,
+        "wait_policy": _IR_WAIT_POLICY_NAMES,
+    }[kind]
+    prefixes = {
+        "timetable": ("airflow.timetables.", "airflow.sdk.definitions.timetables."),
+        "mapper": ("airflow.partition_mappers.", "airflow.sdk.definitions.partition_mappers."),
+        "window": ("airflow.partition_mappers.window.", "airflow.sdk.definitions.partition_mappers.window."),
+        "wait_policy": (
+            "airflow.partition_mappers.wait_policy.",
+            "airflow.sdk.definitions.partition_mappers.wait_policy.",
+        ),
+    }[kind]
+    builtin = _is_builtin_family(value, names, prefixes)
+    if not builtin:
+        core_prefix = {
+            "timetable": "airflow.timetables.",
+            "mapper": "airflow.partition_mappers.",
+            "window": "airflow.partition_mappers.window.",
+            "wait_policy": "airflow.partition_mappers.wait_policy.",
+        }[kind]
+        if not cls_path.startswith(core_prefix):
+            _validate_custom_family(value, kind, cls_path)
+        opaque = _plain_json(value.serialize())
+        return {
+            "k": "object",
+            "cls": cls_path,
+            "mro": _mro_paths(cls),
+            "opaque": opaque,
+            "str": _safe_str(value),
+        }
+    state = _object_state(value)
+    mapper_config = None
+    if kind == "timetable" and cls.__name__ == "PartitionedAssetTimetable":
+        config = state.pop("partition_mapper_config", {}) or {}
+        mapper_config = {
+            "k": "list",
+            "v": [
+                [_ir_value(asset, seen), _ir_value(mapper, seen)]
+                for asset, mapper in config.items()
+            ],
+        }
+    attrs = {name: _ir_value(val, seen) for name, val in state.items()}
+    if mapper_config is not None:
+        attrs["partition_mapper_config"] = mapper_config
+    return {
+        "k": "object",
+        "cls": cls_path,
+        "mro": _mro_paths(cls),
+        "attrs": attrs,
+        "str": _safe_str(value),
+        "custom_str": type(value).__str__ is not object.__str__,
+    }
+
+
+def _ir_asset(value, seen: set[int]):
+    from airflow.sdk.definitions.asset import (
+        Asset,
+        AssetAlias,
+        AssetAll,
+        AssetAny,
+        AssetRef,
+        AssetWatcher,
+    )
+
+    cls = type(value)
+    if isinstance(value, Asset):
+        watchers = [
+            {
+                "k": "object",
+                "cls": _class_path(type(w)),
+                "attrs": {
+                    "name": _ir_value(w.name, seen),
+                    "trigger": _ir_trigger(w.trigger, seen),
+                },
+            }
+            for w in value.watchers
+        ]
+        attrs = {
+            "name": _ir_value(value.name, seen),
+            "uri": _ir_value(value.uri, seen),
+            "group": _ir_value(value.group, seen),
+            "extra": _ir_value(value.extra, seen),
+            "watchers": {"k": "list", "v": watchers},
+            "access_control": _ir_asset_access_control(value.access_control, seen),
+        }
+        return {"k": "object", "cls": _class_path(cls), "mro": _mro_paths(cls), "attrs": attrs}
+    if isinstance(value, AssetWatcher):
+        return {
+            "k": "object",
+            "cls": _class_path(cls),
+            "attrs": {"name": _ir_value(value.name, seen), "trigger": _ir_trigger(value.trigger)},
+        }
+    if isinstance(value, AssetAlias):
+        attrs = {"name": _ir_value(value.name, seen), "group": _ir_value(value.group, seen)}
+        return {"k": "object", "cls": _class_path(cls), "mro": _mro_paths(cls), "attrs": attrs}
+    if isinstance(value, (AssetAll, AssetAny)):
+        attrs = {"objects": {"k": "list", "v": [_ir_value(o, seen) for o in value.objects]}}
+        return {"k": "object", "cls": _class_path(cls), "mro": _mro_paths(cls), "attrs": attrs}
+    if isinstance(value, AssetRef):
+        attrs = {name: _ir_value(val, seen) for name, val in _object_state(value).items()}
+        dep = getattr(cls, "_dependency_type", None)
+        if dep is not None:
+            attrs["dependency_type"] = _ir_value(dep)
+        return {"k": "object", "cls": _class_path(cls), "mro": _mro_paths(cls), "attrs": attrs}
+    return None
+
+
+def _ir_asset_access_control(value, seen: set[int]):
+    if isinstance(value, dict):
+        return _ir_value(value, seen)
+    attrs = {
+        "producer_teams": _ir_value(getattr(value, "producer_teams", []), seen),
+        "consumer_teams": _ir_value(getattr(value, "consumer_teams", None), seen),
+        "allow_global": _ir_value(getattr(value, "allow_global", True), seen),
+    }
+    return {"k": "object", "cls": _class_path(value), "attrs": attrs}
+
+
+def _ir_trigger(trigger, seen: set[int] | None = None):
+    classpath, kwargs = trigger.serialize()
+    return {
+        "k": "trigger",
+        "classpath": _ir_value(classpath, seen),
+        "kwargs": _ir_value(kwargs, seen),
+        "queue": _ir_value(getattr(trigger, "queue", None), seen),
+    }
+
+
+def _ir_deadline(value, seen: set[int]):
+    from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
+    from airflow.sdk.definitions.deadline import BaseDeadlineReference, DeadlineAlert
+
+    cls = type(value)
+    if isinstance(value, DeadlineAlert):
+        attrs = {
+            "name": _ir_value(value.name, seen),
+            "reference": _ir_value(value.reference, seen),
+            "interval": _ir_value(value.interval, seen),
+            "callback": _ir_value(value.callback, seen),
+        }
+        return {"k": "object", "cls": _class_path(cls), "mro": _mro_paths(cls), "attrs": attrs}
+    if isinstance(value, BaseDeadlineReference):
+        attrs = {name: _ir_value(val, seen) for name, val in _object_state(value).items()}
+        module = cls.__module__
+        node = {
+            "k": "object",
+            "cls": _class_path(cls),
+            "mro": _mro_paths(cls),
+            "attrs": attrs,
+            "str": _safe_str(value),
+        }
+        if module not in _IR_DEADLINE_BUILTIN_MODULES:
+            node["opaque"] = _plain_json(value.serialize_reference())
+        return node
+    if isinstance(value, (AsyncCallback, SyncCallback)):
+        attrs = {name: _ir_value(val, seen) for name, val in _object_state(value).items()}
+        return {
+            "k": "object",
+            "cls": _class_path(cls),
+            "mro": _mro_paths(cls),
+            "version": getattr(cls, "__version__", 0),
+            "attrs": attrs,
+        }
+    return None
+
+
+def _ir_xcom_arg(value, seen: set[int]):
+    from airflow.sdk.definitions.xcom_arg import (
+        ConcatXComArg,
+        MapXComArg,
+        PlainXComArg,
+        ZipXComArg,
+    )
+
+    if isinstance(value, PlainXComArg):
+        return {
+            "k": "xcomarg",
+            "type": "",
+            "task_id": _ir_value(value.operator.task_id, seen),
+            "key": _ir_value(value.key, seen),
+        }
+    if isinstance(value, MapXComArg):
+        return {
+            "k": "xcomarg",
+            "type": "map",
+            "arg": _ir_xcom_arg(value.arg, seen),
+            "callables": {
+                "k": "list",
+                "v": [
+                    inspect.getsource(c) if callable(c) else _ir_value(c, seen)
+                    for c in value.callables
+                ],
+            },
+        }
+    if isinstance(value, ZipXComArg):
+        node = {
+            "k": "xcomarg",
+            "type": "zip",
+            "args": {"k": "list", "v": [_ir_xcom_arg(a, seen) for a in value.args]},
+        }
+        try:
+            from airflow.sdk.definitions._internal.types import is_arg_set
+
+            if is_arg_set(value.fillvalue):
+                node["fillvalue"] = _ir_value(value.fillvalue, seen)
+        except Exception:
+            pass
+        return node
+    if isinstance(value, ConcatXComArg):
+        return {
+            "k": "xcomarg",
+            "type": "concat",
+            "args": {"k": "list", "v": [_ir_xcom_arg(a, seen) for a in value.args]},
+        }
+    return None
+
+
+def _ir_outlet_events(value, seen: set[int]):
+    cls_path = _class_path(value)
+    cls = type(value)
+    if cls.__name__ == "OutletEventAccessors":
+        items = [
+            [_ir_value(key, seen), _ir_value(accessor, seen)]
+            for key, accessor in value._dict.items()
+        ]
+        return {"k": "outlet_accessors", "cls": cls_path, "items": items}
+    if cls.__name__ == "OutletEventAccessor":
+        attrs = {
+            "key": _ir_value(value.key, seen),
+            "extra": _ir_value(value.extra, seen),
+            "asset_alias_events": _ir_value(value.asset_alias_events, seen),
+        }
+        return {"k": "object", "cls": cls_path, "mro": _mro_paths(cls), "attrs": attrs}
+    if cls.__name__ == "AssetAliasEvent":
+        attrs = {name: _ir_value(val, seen) for name, val in _object_state(value).items()}
+        return {"k": "object", "cls": cls_path, "mro": _mro_paths(cls), "attrs": attrs}
+    return None
+
+
+def _ir_value(value, seen: set[int] | None = None):
+    if seen is None:
+        seen = set()
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, enum.Enum):
+        primitive = isinstance(value, (int, str))
+        return {
+            "k": "enum",
+            "v": _ir_value(value.value, seen),
+            "primitive": primitive,
+            "s": _safe_str(value),
+        }
+    if isinstance(value, (int, str)):
+        return value
+    if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            return {"k": "float", "v": str(value)}
+        return value
+    if any(base.__name__ in ("ArgNotSet", "SetDuringExecution") for base in type(value).__mro__):
+        return {"k": "arg_not_set", "s": _safe_str(value)}
+    if isinstance(value, datetime.datetime):
+        return {
+            "k": "datetime",
+            "v": value.timestamp(),
+            "iso": value.isoformat(),
+            "s": _safe_str(value),
+        }
+    if isinstance(value, datetime.date):
+        return {"k": "date", "v": value.isoformat(), "iso": value.isoformat(), "s": _safe_str(value)}
+    if isinstance(value, datetime.time):
+        return {"k": "time", "v": value.isoformat(), "iso": value.isoformat(), "s": _safe_str(value)}
+    if isinstance(value, datetime.timedelta):
+        return {"k": "timedelta", "v": value.total_seconds(), "s": _safe_str(value)}
+    if isinstance(value, datetime.tzinfo):
+        if hasattr(value, "offset") and type(value).__name__ == "FixedTimezone":
+            encoded = "UTC" if value.offset == 0 else value.offset
+        elif hasattr(value, "name"):
+            encoded = value.name
+        elif hasattr(value, "key"):
+            encoded = value.key
+        else:
+            offset = value.utcoffset(None)
+            if offset is None:
+                raise ValueError(f"DAG timezone should be a pendulum.tz.Timezone, not {value!r}")
+            seconds = int(offset.total_seconds())
+            encoded = "UTC" if seconds == 0 else seconds
+        return {"k": "timezone", "v": encoded, "s": _safe_str(value)}
+    if _class_path(type(value)) == "dateutil.relativedelta.relativedelta":
+        encoded = {
+            key: val for key, val in vars(value).items() if not key.startswith("_") and val
+        }
+        if value.weekday:
+            encoded["weekday"] = (
+                [value.weekday.weekday, value.weekday.n]
+                if value.weekday.n
+                else [value.weekday.weekday]
+            )
+        return {"k": "relativedelta", "v": encoded, "s": _safe_str(value)}
+    if id(value) in seen:
+        return {"k": "unknown", "cls": _class_path(value), "reason": "cycle"}
+    seen = seen | {id(value)}
+    cls = type(value)
+    cls_path = _class_path(cls)
+    if isinstance(value, dict):
+        return {"k": "dict", "v": {str(k): _ir_value(v, seen) for k, v in value.items()}}
+    if isinstance(value, list):
+        return {"k": "list", "v": [_ir_value(v, seen) for v in value]}
+    if cls_path == "airflow.sdk.definitions.taskinstancekey.TaskInstanceKey" or (
+        hasattr(value, "_asdict") and cls.__name__ == "TaskInstanceKey"
+    ):
+        return {
+            "k": "object",
+            "cls": cls_path,
+            "attrs": {str(k): _ir_value(v, seen) for k, v in value._asdict().items()},
+        }
+    if isinstance(value, tuple):
+        return {"k": "tuple", "v": [_ir_value(v, seen) for v in value]}
+    if isinstance(value, (set, frozenset)):
+        return {
+            "k": "set" if isinstance(value, set) else "frozenset",
+            "v": [_ir_value(v, seen) for v in value],
+        }
+    if cls_path == "airflow.sdk.definitions.param.ParamsDict" or hasattr(value, "get_param"):
+        return _ir_params(value)
+    if cls_path == "airflow.sdk.definitions.param.Param" or (
+        cls.__name__ == "Param" and cls.__module__ == "airflow.sdk.definitions.param"
+    ):
+        attrs = {
+            "value": _ir_value(getattr(value, "value", None), seen),
+            "description": _ir_value(getattr(value, "description", None), seen),
+            "schema": _ir_value(getattr(value, "schema", {}), seen),
+            "source": _ir_value(getattr(value, "source", None), seen),
+        }
+        return {
+            "k": "object",
+            "cls": cls_path,
+            "name": cls.__name__,
+            "module": cls.__module__,
+            "mro": _mro_paths(cls),
+            "attrs": attrs,
+        }
+    try:
+        from airflow.sdk.definitions.asset import BaseAsset
+
+        if isinstance(value, BaseAsset):
+            node = _ir_asset(value, seen)
+            if node is not None:
+                return node
+    except Exception:
+        pass
+    try:
+        from airflow.sdk.definitions.deadline import DeadlineAlert
+
+        if isinstance(value, (DeadlineAlert,)):
+            return _ir_deadline(value, seen)
+    except Exception:
+        pass
+    try:
+        from airflow.sdk.definitions.deadline import BaseDeadlineReference
+        from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
+
+        if isinstance(value, (BaseDeadlineReference, AsyncCallback, SyncCallback)):
+            return _ir_deadline(value, seen)
+    except Exception:
+        pass
+    try:
+        from airflow.sdk.definitions.xcom_arg import XComArg
+
+        if isinstance(value, XComArg):
+            node = _ir_xcom_arg(value, seen)
+            if node is not None:
+                return node
+    except Exception:
+        pass
+    if hasattr(cls, "EXPAND_INPUT_TYPE"):
+        return {
+            "k": "expandinput",
+            "type": cls.EXPAND_INPUT_TYPE,
+            "value": _ir_value(getattr(value, "value", None), seen),
+        }
+    if cls.__name__ == "MappedArgument" and hasattr(value, "_input"):
+        return {
+            "k": "mapped_argument",
+            "input": _ir_value(value._input, seen),
+            "key": _ir_value(value._key, seen),
+        }
+    if cls.__name__ in ("OutletEventAccessors", "OutletEventAccessor", "AssetAliasEvent"):
+        node = _ir_outlet_events(value, seen)
+        if node is not None:
+            return node
+    if cls.__name__ == "V1Pod" and getattr(cls, "__module__", "").startswith("kubernetes."):
+        try:
+            from kubernetes.client import ApiClient
+
+            return {"k": "pod", "v": ApiClient().sanitize_for_serialization(value)}
+        except Exception:
+            pass
+    if cls.__name__ in ("AssetUniqueKey", "AssetAliasUniqueKey") and getattr(
+        cls, "__module__", ""
+    ).startswith(("airflow.sdk.", "airflow.serialization.")):
+        attrs = {name: _ir_value(val, seen) for name, val in _object_state(value).items()}
+        return {"k": "object", "cls": cls_path, "mro": _mro_paths(cls), "attrs": attrs}
+    mro = _mro_paths(cls)
+    if _has_mro_base(
+        cls,
+        (
+            "airflow.timetables.base.Timetable",
+            "airflow.sdk.bases.timetable.BaseTimetable",
+        ),
+    ) or cls.__module__.startswith(
+        ("airflow.timetables.", "airflow.sdk.definitions.timetables.")
+    ):
+        return _ir_family_object(value, "timetable", seen)
+    if _has_mro_base(
+        cls,
+        (
+            "airflow.partition_mappers.base.PartitionMapper",
+            "airflow.sdk.definitions.partition_mappers.base.PartitionMapper",
+        ),
+    ):
+        return _ir_family_object(value, "mapper", seen)
+    if _has_mro_base(
+        cls,
+        (
+            "airflow.partition_mappers.window.Window",
+            "airflow.sdk.definitions.partition_mappers.window.Window",
+        ),
+    ):
+        return _ir_family_object(value, "window", seen)
+    if _has_mro_base(
+        cls,
+        (
+            "airflow.partition_mappers.wait_policy.WaitPolicy",
+            "airflow.sdk.definitions.partition_mappers.wait_policy.WaitPolicy",
+        ),
+    ):
+        return _ir_family_object(value, "wait_policy", seen)
+    if isinstance(value, type):
+        return {
+            "k": "class",
+            "cls": _class_path(value),
+            "mro": _mro_paths(value),
+            "qname": _qualname(value, use_qualname=True),
+            "short": _qualname(value, exclude_module=True),
+            "source": _python_source(value),
+        }
+    if callable(value):
+        return {
+            "k": "callable",
+            "cls": cls_path,
+            "qname": _qualname(value, use_qualname=True),
+            "short": _qualname(value, exclude_module=True),
+            "source": _python_source(value),
+        }
+    if isinstance(value, (bytes, bytearray)):
+        return {"k": "repr", "v": _safe_str(value)}
+    if isinstance(value, Exception):
+        if isinstance(value, (KeyError, AttributeError)):
+            data = {
+                "exc_cls_name": cls.__name__,
+                "args": [value.args],
+                "kwargs": {},
+            }
+            return {"k": "base_exc", "v": _ir_value(data, seen)}
+        if callable(getattr(cls, "serialize", None)):
+            try:
+                exc_cls_name, args, kwargs = value.serialize()
+                data = {"exc_cls_name": exc_cls_name, "args": args, "kwargs": kwargs}
+                return {"k": "airflow_exc", "v": _ir_value(data, seen)}
+            except Exception:
+                pass
+    if _has_mro_base(
+        cls,
+        (
+            "airflow.sdk.bases.operator.BaseOperator",
+            "airflow.sdk.definitions.dag.DAG",
+            "airflow.sdk.definitions.taskgroup.TaskGroup",
+        ),
+    ):
+        return {"k": "unknown", "cls": cls_path, "reason": "nested dag/operator/taskgroup"}
+    state = _object_state(value)
+    attrs = {}
+    for name, val in state.items():
+        if name in (
+            "dag",
+            "current_dag",
+            "parent_group",
+            "task_group",
+            "_dag",
+            "task_dict",
+            "operator",
+            "_log",
+        ):
+            continue
+        attrs[name] = _ir_value(val, seen)
+    class_attrs = {}
+    for klass in reversed(cls.__mro__):
+        for name, val in vars(klass).items():
+            if name.startswith("__") and name.endswith("__"):
+                continue
+            if isinstance(val, (str, int, float, bool)) or val is None:
+                class_attrs[name] = val
+    return {
+        "k": "object",
+        "cls": cls_path,
+        "name": cls.__name__,
+        "module": getattr(cls, "__module__", ""),
+        "mro": mro,
+        "version": getattr(cls, "__version__", 0),
+        "attrs": attrs,
+        "class_attrs": class_attrs,
+        "str": _safe_str(value),
+        "custom_str": type(value).__str__ is not object.__str__
+        or type(value).__repr__ is not object.__repr__,
+    }
+
+
+def _ir_operator(op):
+    attrs = {}
+    for name, value in _object_state(op).items():
+        if name in (
+            "task_group",
+            "_dag",
+            "dag",
+            "default_args",
+            "retry_policy",
+            "_BaseOperator__init_kwargs",
+            "_BaseOperator__instantiated",
+            "_BaseOperator__from_mapped",
+            "partial",
+        ):
+            continue
+        attrs[name] = _ir_value(value)
+    for name in (
+        "task_type",
+        "operator_name",
+        "task_display_name",
+        "_task_module",
+        "template_fields",
+        "template_ext",
+        "template_fields_renderers",
+        "ui_color",
+        "ui_fgcolor",
+        "is_setup",
+        "is_teardown",
+        "start_trigger_args",
+        "start_from_trigger",
+        "max_retry_delay",
+        "has_on_execute_callback",
+        "has_on_failure_callback",
+        "has_on_success_callback",
+        "has_on_retry_callback",
+        "has_on_skipped_callback",
+        "has_retry_policy",
+        "returns_dag_result",
+        "on_failure_fail_dagrun",
+        "is_stub",
+        "is_mapped",
+        "inherits_from_empty_operator",
+        "inherits_from_skipmixin",
+        "operator_extra_links",
+        "params",
+        "weight_rule",
+        "_is_sensor",
+        "python_callable",
+        "partial_kwargs",
+        "arg_bindings",
+        "_expand_input_attr",
+        "_disallow_kwargs_override",
+        "_operator_name",
+        "email",
+        "reschedule",
+    ):
+        try:
+            value = getattr(op, name)
+        except AttributeError:
+            continue
+        if name == "operator_extra_links":
+            attrs[name] = _ir_operator_links(value)
+        elif name == "weight_rule":
+            attrs[name] = _ir_weight_rule(value)
+        else:
+            attrs[name] = _ir_value(value)
+    try:
+        attrs["_needs_expansion_resolved"] = bool(op.get_needs_expansion())
+    except Exception:
+        pass
+    if getattr(op, "is_mapped", False):
+        try:
+            attrs["_specified_expand_input"] = _ir_value(op._get_specified_expand_input())
+        except Exception:
+            pass
+    template_rendered = {}
+    template_raw = {}
+    for field in getattr(op, "template_fields", None) or ():
+        try:
+            value = getattr(op, field, None)
+        except AttributeError:
+            value = None
+        if value is None:
+            continue
+        template_rendered[field] = _render_template_field(value, field)
+        template_raw[field] = _ir_value(value)
+    return {
+        "k": "operator",
+        "cls": _class_path(op),
+        "module": type(op).__module__,
+        "name": type(op).__name__,
+        "mro": _mro_paths(type(op)),
+        "attrs": attrs,
+        "template_rendered": template_rendered,
+        "template_raw": template_raw,
+    }
+
+
+def _ir_task_group(group):
+    if group is None:
+        return None
+    from airflow.sdk.definitions.taskgroup import TaskGroup
+
+    attrs = {}
+    for name in (
+        "_group_id",
+        "group_display_name",
+        "prefix_group_id",
+        "tooltip",
+        "ui_color",
+        "ui_fgcolor",
+        "doc_md",
+        "upstream_group_ids",
+        "downstream_group_ids",
+        "upstream_task_ids",
+        "downstream_task_ids",
+        "max_iterations",
+        "has_until",
+        "terminal_task_id",
+        "gate_task_id",
+        "_expand_input",
+    ):
+        try:
+            attrs[name] = _ir_value(getattr(group, name))
+        except AttributeError:
+            pass
+    children = []
+    for label, child in group.children.items():
+        if isinstance(child, TaskGroup):
+            children.append([label, {"k": "taskgroup", "v": _ir_task_group(child)}])
+        else:
+            pair = child.serialize_for_task_group()
+            children.append([label, {"k": "node", "v": _ir_value(pair)}])
+    return {
+        "k": "taskgroup",
+        "cls": _class_path(group),
+        "mro": _mro_paths(type(group)),
+        "attrs": attrs,
+        "children": children,
+    }
+
+
+def dag_ir(dag) -> dict:
+    """Neutral IR of an imported Dag (no Airflow serialized schema)."""
+    from airflow.settings import DAGS_FOLDER
+
+    attrs = {}
+    for name, value in _object_state(dag).items():
+        if name in (
+            "task_dict",
+            "task_group",
+            "_log",
+            "last_loaded",
+            "schedule",
+            "template_undefined",
+            "user_defined_macros",
+            "user_defined_filters",
+            "jinja_environment_kwargs",
+            "sla_miss_callback",
+            "on_success_callback",
+            "on_failure_callback",
+            "partial",
+            "auto_register",
+            "template_searchpath",
+        ):
+            continue
+        attrs[name] = _ir_value(value)
+    attrs["params"] = _ir_params(getattr(dag, "params", None))
+    for name in (
+        "dag_id",
+        "dag_display_name",
+        "timezone",
+        "timetable",
+        "deadline",
+        "edge_info",
+        "allowed_run_types",
+        "has_on_success_callback",
+        "has_on_failure_callback",
+    ):
+        if name in attrs:
+            continue
+        try:
+            attrs[name] = _ir_value(getattr(dag, name))
+        except AttributeError:
+            pass
+    tasks = [_ir_operator(task) for task in dag.task_dict.values()]
+    return {
+        "k": "dag",
+        "cls": _class_path(dag),
+        "attrs": attrs,
+        "tasks": tasks,
+        "task_group": _ir_task_group(dag.task_group),
+        "dags_folder": str(DAGS_FOLDER),
+    }
+
+
+def parse(file: str, bundle_path: str, bundle_name: str, serializer: str = "python") -> dict:
     """Parse one file. Runs in the forked child, after Airflow is already imported."""
     from airflow.configuration import conf
     from airflow.dag_processing.dagbag import BundleDagBag
     from airflow.models.dag import DagModel  # noqa: F401  (registers the DagModel mapper)
     from airflow.sdk.execution_time.task_runner import check_xcom_backend_supports_loops
-    from airflow.serialization.serialized_objects import DagSerialization
+
+    dag_serialization = None
+    if serializer != "rust":
+        from airflow.serialization.serialized_objects import DagSerialization
+
+        dag_serialization = DagSerialization
 
     # `_parse_file` (`processor.py:203`): the process runs client-side user code.
     os.environ["_AIRFLOW_PROCESS_CONTEXT"] = "client"
@@ -156,7 +1197,10 @@ def parse(file: str, bundle_path: str, bundle_name: str) -> dict:
     for dag in bag.dags.values():
         try:
             check_xcom_backend_supports_loops(dag)
-            dags.append({"dag_id": dag.dag_id, "data": DagSerialization.to_dict(dag)})
+            if serializer == "rust":
+                dags.append({"dag_id": dag.dag_id, "ir": dag_ir(dag)})
+            else:
+                dags.append({"dag_id": dag.dag_id, "data": dag_serialization.to_dict(dag)})
         except Exception:
             depth = conf.getint("core", "dagbag_import_error_traceback_depth", fallback=None)
             import_errors[dag.relative_fileloc or dag.fileloc] = traceback.format_exc(limit=-depth)
@@ -379,7 +1423,9 @@ def fork_next_runs(manifest: str, out_dir: str, timeout: float | None = None) ->
     return 0
 
 
-def fork_batch(manifest: str, out_dir: str, timeout: float | None = None) -> int:
+def fork_batch(
+    manifest: str, out_dir: str, timeout: float | None = None, serializer: str | None = None
+) -> int:
     """`parsing_processes` equivalent: one warmed interpreter, one `fork()` per file."""
     import airflow  # noqa: F401  (warm the imports the children inherit)
     import airflow.dag_processing.bundles.local  # noqa: F401
@@ -395,6 +1441,11 @@ def fork_batch(manifest: str, out_dir: str, timeout: float | None = None) -> int
         if pid == 0:
             _child_lifeline(parent)
             try:
+                entry = dict(entry)
+                entry.setdefault(
+                    "serializer",
+                    serializer or os.environ.get("RUST_DAGPROC_SERIALIZER", "python"),
+                )
                 payload = parse(**entry)
             except BaseException:
                 payload = {"fileloc": entry.get("file"), "error": traceback.format_exc()}
@@ -637,6 +1688,7 @@ def main() -> int:
     parser.add_argument("--bundles", action="store_true")
     parser.add_argument("--discover")
     parser.add_argument("--pool", action="store_true")
+    parser.add_argument("--serializer", choices=("python", "rust"))
     args = parser.parse_args()
 
     if args.pool:
@@ -654,10 +1706,13 @@ def main() -> int:
     if args.manifest and args.next_runs:
         return fork_next_runs(args.manifest, args.out_dir or "/tmp/dagproc-next")
     if args.manifest:
-        return fork_batch(args.manifest, args.out_dir or "/tmp/dagproc-out")
+        return fork_batch(
+            args.manifest, args.out_dir or "/tmp/dagproc-out", serializer=args.serializer
+        )
     if not (args.file and args.bundle_path and args.bundle_name):
         parser.error("--file/--bundle-path/--bundle-name or --manifest/--out-dir are required")
-    json.dump(parse(args.file, args.bundle_path, args.bundle_name), sys.stdout)
+    serializer = args.serializer or os.environ.get("RUST_DAGPROC_SERIALIZER", "python")
+    json.dump(parse(args.file, args.bundle_path, args.bundle_name, serializer), sys.stdout)
     sys.stdout.write("\n")
     return 0
 

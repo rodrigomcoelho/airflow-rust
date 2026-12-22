@@ -286,6 +286,7 @@ cli_replay() {
 }
 
 step "dagproc/parse" sh harness/dagproc/parse.sh
+step "dagproc/serializer" sh harness/dagproc/serializer.sh
 step "dagproc/pool" sh harness/dagproc/pool.sh
 step "dagproc/next-run" sh harness/dagproc/next-run.sh
 step "dagproc/bundles" sh harness/dagproc/bundles.sh

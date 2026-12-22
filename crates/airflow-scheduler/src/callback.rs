@@ -21,17 +21,38 @@ pub enum CallbackRow {
 }
 
 impl CallbackRow {
-    /// Build the child request envelope. Rust owns the path, dates-folder metadata and context
-    /// framing; the child only inflates serde kwargs or runs the legacy fallback.
-    pub fn into_request(self, dags_folder: &str, relative_fileloc: &str) -> Value {
+    /// Resolve the callable target in Rust and build the child load request. Missing path,
+    /// `unusual_prefix_` Dag-file resolution and the reference 3.4.1 messages live here; the
+    /// child only loads the module/callable and inflates kwargs.
+    pub fn into_request(self, dags_folder: &str, relative_fileloc: &str) -> Result<Value, String> {
+        let path = match &self {
+            CallbackRow::Serde { path, .. } | CallbackRow::Legacy { path, .. } => path.clone(),
+        };
+        let (module_path, attribute) = split_callback_path(&path)?;
         let mut request = Map::new();
+        request.insert("op".to_string(), Value::String("load".to_string()));
+        request.insert(
+            "module_path".to_string(),
+            Value::String(module_path.to_string()),
+        );
+        request.insert(
+            "attribute".to_string(),
+            Value::String(attribute.to_string()),
+        );
+        if module_path.starts_with(UNUSUAL_MODULE_PREFIX) {
+            if relative_fileloc.is_empty() {
+                return Err("Dag relative path not found.".to_string());
+            }
+            if dags_folder.is_empty() {
+                return Err("Bundle path not found.".to_string());
+            }
+            request.insert(
+                "file".to_string(),
+                Value::String(python_path_join(dags_folder, relative_fileloc)),
+            );
+        }
         match self {
-            CallbackRow::Serde {
-                path,
-                args,
-                context,
-            } => {
-                request.insert("path".to_string(), Value::String(path));
+            CallbackRow::Serde { args, context, .. } => {
                 request.insert(
                     "kwargs_encoding".to_string(),
                     Value::String("serde".to_string()),
@@ -41,23 +62,121 @@ impl CallbackRow {
                     request.insert("context".to_string(), context);
                 }
             }
-            CallbackRow::Legacy { path, kwargs } => {
-                request.insert("path".to_string(), Value::String(path));
+            CallbackRow::Legacy { kwargs, .. } => {
                 request.insert("kwargs_encoding".to_string(), Value::Null);
                 if let Some(kwargs) = kwargs {
                     request.insert("legacy_kwargs".to_string(), kwargs);
                 }
             }
         }
-        request.insert(
-            "dags_folder".to_string(),
-            Value::String(dags_folder.to_string()),
-        );
-        request.insert(
-            "relative_fileloc".to_string(),
-            Value::String(relative_fileloc.to_string()),
-        );
-        Value::Object(request)
+        Ok(Value::Object(request))
+    }
+}
+
+const UNUSUAL_MODULE_PREFIX: &str = "unusual_prefix_";
+
+fn split_callback_path(path: &str) -> Result<(&str, &str), String> {
+    if path.is_empty() {
+        return Err("Callback path not found.".to_string());
+    }
+    path.rsplit_once('.').ok_or_else(|| {
+        callback_failure(
+            "ValueError",
+            "not enough values to unpack (expected 2, got 1)",
+        )
+    })
+}
+
+/// Format a caught user/import exception as the reference `execute_callback` does.
+pub fn callback_failure(kind: &str, message: &str) -> String {
+    format!("Callback execution failed: {kind}: {message}")
+}
+
+/// Plain loader failures returned by `execute_callback` before formatting exceptions.
+pub fn loader_failure(status: &str, module_path: &str) -> Option<String> {
+    match status {
+        "spec_missing" => Some(format!("Could not create module spec for {module_path}")),
+        "loader_missing" => Some(format!("Module spec has no loader for {module_path}")),
+        _ => None,
+    }
+}
+
+/// `accepts_context` from `airflow._shared.module_loading`, over the child's raw
+/// `inspect.signature` parameter list (`[[name, kind], ...]`); `null` means
+/// `inspect.signature` raised `ValueError`/`TypeError` and both predicates are true.
+pub fn accepts_context(signature: &Value) -> bool {
+    let Some(parameters) = signature_parameters(signature) else {
+        return true;
+    };
+    parameters
+        .iter()
+        .any(|(name, kind)| *name == "context" || *kind == 4)
+}
+
+/// `accepts_keyword_args` from `airflow._shared.module_loading`.
+pub fn accepts_keyword_args(signature: &Value) -> bool {
+    let Some(parameters) = signature_parameters(signature) else {
+        return true;
+    };
+    parameters
+        .iter()
+        .any(|(_, kind)| matches!(*kind, 1 | 3 | 4))
+}
+
+fn signature_parameters(signature: &Value) -> Option<Vec<(&str, u64)>> {
+    let items = signature.as_array()?;
+    let mut parameters = Vec::with_capacity(items.len());
+    for item in items {
+        let pair = item.as_array()?;
+        if pair.len() != 2 {
+            return None;
+        }
+        let name = pair[0].as_str()?;
+        let kind = pair[1].as_u64()?;
+        parameters.push((name, kind));
+    }
+    Some(parameters)
+}
+
+/// `Path(bundle_path) / Path(dag_rel_path)` on POSIX (`pathlib` drops empty and `.` parts,
+/// keeps `..`, and an absolute right side replaces the base).
+fn python_path_join(base: &str, relative: &str) -> String {
+    if relative.starts_with('/') {
+        return python_path_normalize(relative);
+    }
+    let base = python_path_normalize(base);
+    let relative = python_path_normalize(relative);
+    if relative == "." {
+        return base;
+    }
+    if base == "." {
+        return relative;
+    }
+    if base == "/" {
+        return format!("/{relative}");
+    }
+    format!("{base}/{relative}")
+}
+
+fn python_path_normalize(path: &str) -> String {
+    let absolute = path.starts_with('/');
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        parts.push(part);
+    }
+    if absolute {
+        if parts.is_empty() {
+            "/".to_string()
+        } else {
+            format!("/{}", parts.join("/"))
+        }
+    } else if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
     }
 }
 
@@ -511,10 +630,17 @@ mod tests {
         };
         assert_eq!(path, "scripts.executor_callback_probe.notify");
         assert_eq!(kept, Some(kwargs));
-        let request =
-            CallbackRow::Legacy { path, kwargs: kept }.into_request("dags", "relative.py");
+        let request = CallbackRow::Legacy { path, kwargs: kept }
+            .into_request("dags", "relative.py")
+            .expect("resolves");
+        assert_eq!(
+            request["module_path"],
+            json!("scripts.executor_callback_probe")
+        );
+        assert_eq!(request["attribute"], json!("notify"));
         assert_eq!(request["kwargs_encoding"], Value::Null);
         assert_eq!(request["legacy_kwargs"]["__type"], json!("dict"));
+        assert!(request.get("file").is_none());
         assert!(request.get("context").is_none());
     }
 
@@ -556,8 +682,10 @@ mod tests {
         };
         assert!(path.is_empty());
         assert!(kwargs.is_none());
-        let request = CallbackRow::Legacy { path, kwargs }.into_request("dags", "relative.py");
-        assert_eq!(request["path"], json!(""));
+        let error = CallbackRow::Legacy { path, kwargs }
+            .into_request("dags", "relative.py")
+            .expect_err("missing path fails");
+        assert_eq!(error, "Callback path not found.");
     }
 
     #[test]
@@ -664,6 +792,107 @@ mod tests {
                 .err()
                 .expect("fails")
                 .starts_with("Callback payload decode failed:")
+        );
+    }
+
+    fn request_row(path: &str, dags_folder: &str, relative: &str) -> Result<Value, String> {
+        CallbackRow::Serde {
+            path: path.to_string(),
+            args: Map::new(),
+            context: None,
+        }
+        .into_request(dags_folder, relative)
+    }
+
+    #[test]
+    fn path_resolution_splits_callable_and_resolves_unusual_dag_file() {
+        let request = request_row(
+            "scripts.executor_callback_probe.notify",
+            "dags",
+            "relative.py",
+        )
+        .expect("normal module");
+        assert_eq!(request["op"], json!("load"));
+        assert_eq!(
+            request["module_path"],
+            json!("scripts.executor_callback_probe")
+        );
+        assert_eq!(request["attribute"], json!("notify"));
+        assert!(request.get("file").is_none());
+
+        let request = request_row(
+            "unusual_prefix_abc_dag.callback",
+            "/opt/airflow/dags/",
+            "./sub/../dag.py",
+        )
+        .expect("unusual dag");
+        assert_eq!(request["module_path"], json!("unusual_prefix_abc_dag"));
+        assert_eq!(request["attribute"], json!("callback"));
+        assert_eq!(request["file"], json!("/opt/airflow/dags/sub/../dag.py"));
+
+        let request = request_row("unusual_prefix_abc_dag.callback", "dags", "/abs/dag.py")
+            .expect("absolute");
+        assert_eq!(request["file"], json!("/abs/dag.py"));
+    }
+
+    #[test]
+    fn path_resolution_matches_341_missing_and_unpack_errors() {
+        assert_eq!(
+            request_row("nodot", "dags", "dag.py").expect_err("no dot"),
+            "Callback execution failed: ValueError: not enough values to unpack (expected 2, got 1)"
+        );
+        assert_eq!(
+            request_row("unusual_prefix_abc_dag.callback", "dags", "").expect_err("no relative"),
+            "Dag relative path not found."
+        );
+        assert_eq!(
+            request_row("unusual_prefix_abc_dag.callback", "", "dag.py").expect_err("no folder"),
+            "Bundle path not found."
+        );
+        assert_eq!(
+            request_row("", "dags", "dag.py").expect_err("no path"),
+            "Callback path not found."
+        );
+    }
+
+    #[test]
+    fn loader_failures_match_341_strings() {
+        assert_eq!(
+            loader_failure("spec_missing", "unusual_prefix_x.dag"),
+            Some("Could not create module spec for unusual_prefix_x.dag".to_string())
+        );
+        assert_eq!(
+            loader_failure("loader_missing", "unusual_prefix_x.dag"),
+            Some("Module spec has no loader for unusual_prefix_x.dag".to_string())
+        );
+        assert_eq!(loader_failure("other", "x"), None);
+    }
+
+    #[test]
+    fn signature_predicates_match_module_loading_semantics() {
+        let context = json!([["context", 1]]);
+        let kwargs = json!([["kwargs", 4]]);
+        let no_params = json!([]);
+        let positional = json!([["a", 0], ["args", 2]]);
+        let keyword = json!([["a", 1], ["kwonly", 3]]);
+        assert!(accepts_context(&context));
+        assert!(accepts_context(&kwargs));
+        assert!(!accepts_context(&no_params));
+        assert!(!accepts_context(&positional));
+        assert!(!accepts_context(&keyword));
+        assert!(accepts_context(&Value::Null));
+        assert!(!accepts_keyword_args(&no_params));
+        assert!(!accepts_keyword_args(&positional));
+        assert!(accepts_keyword_args(&keyword));
+        assert!(accepts_keyword_args(&kwargs));
+        assert!(accepts_keyword_args(&Value::Null));
+    }
+
+    #[test]
+    fn callback_failure_matches_reference_formatting() {
+        assert_eq!(
+            callback_failure("AttributeError", "module 'x' has no attribute 'y'"),
+            "Callback execution failed: AttributeError: module 'x' has no attribute 'y'"
         );
     }
 }
