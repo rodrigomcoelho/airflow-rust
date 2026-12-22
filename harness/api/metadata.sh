@@ -18,7 +18,8 @@ RUST_PORT="${METADATA_RUST_PORT:-18977}"
 REF="http://localhost:$REF_PORT"
 RUST="http://localhost:$RUST_PORT"
 REQUESTS="${METADATA_BENCH_REQUESTS:-5}"
-TMP="$(mktemp -d)"
+mkdir -p target
+TMP="$(mktemp -d "$PWD/target/f2-metadata.XXXXXX")"
 FRONT=""
 
 stop_front() { [ -z "$FRONT" ] || { kill "$FRONT" && wait "$FRONT"; } 2>/dev/null || true; FRONT=""; }
@@ -49,6 +50,7 @@ from airflow.plugins_manager import AirflowPlugin
 class FreshAPlugin(AirflowPlugin):
     name = "fresh_a_plugin"
 PY
+chmod -R a+rX "$TMP/plugins"
 
 docker network create "$NET" >/dev/null
 docker run -d --name "$NET-pg" --network "$NET" -p "127.0.0.1:$PG_PORT:5432" \
@@ -183,17 +185,16 @@ cmp "$TMP/after-restart-providers.json" "$TMP/ref-after-restart-providers.json"
 echo "metadata freshness: fresh_a/fresh_b plugin and fresh provider after install + restart, identical to 3.4.1"
 
 spawn_count() {
-  docker exec "$NET-api" sh -c 'wc -l < /tmp/metadata-spawns 2>/dev/null || echo 0' | tr -d ' '
+  docker exec "$NET-api" sh -c 'if [ -f /tmp/metadata-spawns ]; then wc -l < /tmp/metadata-spawns; else echo 0; fi' | tr -d ' '
 }
 
 benchmark() {
   local mode="$1"
   local base="$RUST"
-  local before after
   curl -sS -H "Authorization: Bearer $TOKEN" "$base/api/v2/plugins" >/dev/null
   local rss children
   rss="$(ps -o rss= -p "$FRONT" | tr -d ' ')"
-  children="$(docker exec "$NET-api" sh -c "pgrep -f 'scripts/metadata_child.py' | wc -l" | tr -d ' ')"
+  children="$(docker exec "$NET-api" sh -c "ps -eo args | grep '[m]etadata_child.py' | wc -l" | tr -d ' ')"
   echo "$mode idle api_server_rss_kb=$rss metadata_children=$children"
   bench_one() {
     local label="$1" method="$2" path="$3" body="$4"
