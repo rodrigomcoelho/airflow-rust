@@ -172,6 +172,8 @@ REST_PATHS=(
   "/api/v2/dags/ui_parity_healthy/dagRuns/$RUN_H/taskInstances/extract/xcomEntries/no_such_key"
   "/api/v2/dags/ui_parity_failed/dagRuns/$RUN_F/taskInstances/failing_task/xcomEntries/return_value"
   "/api/v2/dags/~/dagRuns/~/hitlDetails"
+  "/api/v2/dags/ui_parity_healthy/dagRuns/$RUN_H/upstreamAssetEvents"
+  "/api/v2/dags/ui_parity_failed/dagRuns/$RUN_F/upstreamAssetEvents"
   "/api/v2/dags/~/dagRuns/~/hitlDetails?limit=1&offset=1"
   "/api/v2/dags/~/dagRuns/~/hitlDetails?teams=team_a"
   "/api/v2/dags/~/dagRuns/~/hitlDetails?teams=team_b"

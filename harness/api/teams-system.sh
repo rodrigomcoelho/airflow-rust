@@ -219,6 +219,8 @@ probe() {
     '/ui/dashboard/historical_metrics_data?end_date=2026-01-16T00:00:00Z' \
     '/ui/dashboard/historical_metrics_data?start_date=bad&end_date=2026-01-16T00:00:00Z' \
     /api/v2/monitor/health \
+    '/api/v2/assets?dag_ids=ui_parity_healthy' \
+    '/api/v2/assets?dag_ids=ui_parity_healthy&limit=1&offset=1' \
     /api/v2/assets/events \
     '/api/v2/assets/events?source_dag_id=ui_parity_healthy' \
     '/api/v2/assets/events?source_dag_id=ui_parity_failed' \

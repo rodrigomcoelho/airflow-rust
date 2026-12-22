@@ -39,13 +39,7 @@ fn json(status: StatusCode, body: String) -> Response {
 async fn caller_readable_dags(
     caller: Option<airflow_auth::Claims>,
 ) -> Result<Option<HashSet<String>>, Response> {
-    let Some(caller) = caller else {
-        return Ok(None);
-    };
-    airflow_fab::authorize::Permissions::for_claims(&caller)
-        .await
-        .map(|permissions| permissions.readable_dags())
-        .map_err(|err| json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)))
+    crate::auth::readable_dags(caller).await
 }
 
 /// A query integer: `Ok(None)` when absent, `Err(())` when it does not parse.
@@ -2554,13 +2548,9 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(status, err.body());
             }
         };
-        let readable = if airflow_config::multi_team() {
-            match caller_readable_dags(crate::auth::caller(&req)).await {
-                Ok(readable) => readable,
-                Err(response) => return response,
-            }
-        } else {
-            None
+        let readable = match caller_readable_dags(crate::auth::caller(&req)).await {
+            Ok(readable) => readable,
+            Err(response) => return response,
         };
         return match airflow_dags::hitl::hitl_details_scoped(
             dag_id,
@@ -2757,13 +2747,9 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(status, err.body());
             }
         };
-        let readable = if airflow_config::multi_team() {
-            match caller_readable_dags(crate::auth::caller(&req)).await {
-                Ok(readable) => readable,
-                Err(response) => return response,
-            }
-        } else {
-            None
+        let readable = match caller_readable_dags(crate::auth::caller(&req)).await {
+            Ok(readable) => readable,
+            Err(response) => return response,
         };
         return match airflow_dags::xcom_entries_scoped(
             dag_id,

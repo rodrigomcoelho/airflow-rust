@@ -47,6 +47,7 @@ tower = { version = "0.5", features = ["util"] }
 url = "2"
 unicode-general-category = "1"
 uuid = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib"] }
 
 # Workspace crates.
 airflow-assets = { path = "crates/airflow-assets" }
