@@ -53,7 +53,7 @@ pub async fn dag_run(dag_id: &str, run_id: &str) -> Result<Option<String>, ApiEr
 /// The query string is passed through; [`airflow_dags::parse_run_params`] owns the exact
 /// FastAPI contract (ordering allow-list, repeated `state`, range keys).
 pub async fn dag_runs(dag_id: &str, query: &str) -> Result<String, ApiError> {
-    let params = airflow_dags::parse_run_params(query).map_err(list_error)?;
+    let params = airflow_dags::parse_run_params_unchecked(query).map_err(list_error)?;
     if dag_id != "~" {
         let exists = airflow_dags::has_serialized_dag(dag_id)
             .await
