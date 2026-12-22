@@ -48,6 +48,8 @@ SETTINGS=(
   "AIRFLOW__API_AUTH__JWT_SECRET=custom-auth-harness-secret-custom-auth-harness-secret-custom-auth"
   "AIRFLOW__CORE__FERNET_KEY=MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
 )
+ENV_ARGS=()
+for setting in "${SETTINGS[@]}"; do ENV_ARGS+=(-e "$setting"); done
 
 start_front() {
   stop_front
@@ -98,7 +100,7 @@ docker run -d --name "$NET-api" --network "$NET" -p "127.0.0.1:$REF_PORT:8080" \
   -v "$PWD/harness/api/fixtures:/opt/airflow/custom:ro" \
   -v "$PWD/harness/ui-parity/fixtures/dags:/opt/airflow/dags:ro" \
   -v "$TMP/passwords.json:/tmp/passwords.json:ro" \
-  "${SETTINGS[@]}" \
+  "${ENV_ARGS[@]}" \
   --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
   'airflow db migrate && exec airflow api-server --workers 1' >/dev/null
 wait_for "$REF"
