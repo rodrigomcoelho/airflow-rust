@@ -1360,11 +1360,19 @@ def discover(root: str) -> list[str]:
     from airflow.sdk.importers.base import find_file_dag_definitions
     from airflow.sdk.importers.python_importer import might_contain_dag
 
-    return [
-        str(definition.path.relative_to(root))
-        for definition in find_file_dag_definitions(Path(root), [".py", ".pyc"])
-        if might_contain_dag(definition, safe_mode=True, conf=conf)
-    ]
+    safe_mode = conf.getboolean("core", "dag_discovery_safe_mode", fallback=True)
+    files = []
+    for definition in find_file_dag_definitions(Path(root), [".py", ".pyc"]):
+        try:
+            if not might_contain_dag(definition, safe_mode=safe_mode, conf=conf):
+                continue
+        except Exception:
+            # `PythonDagImporter.list_dag_definitions` yields a `DagImportError` for an
+            # unreadable file; keep it listed so the parse child records that file's error while
+            # the rest of the bundle proceeds.
+            pass
+        files.append(str(definition.path.relative_to(root)))
+    return files
 
 
 def write_json(path: str, payload: dict) -> None:
@@ -1373,12 +1381,28 @@ def write_json(path: str, payload: dict) -> None:
         handle.write("\n")
 
 
+def _open_manifest(manifest: str):
+    """Open a manifest written on the host side of a bind mount.
+
+    Docker Desktop can take a moment to propagate a freshly created round directory; retry a
+    missing manifest briefly instead of failing an otherwise idle worker request.
+    """
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            return open(manifest, encoding="utf-8")
+        except FileNotFoundError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
 def fork_next_runs(manifest: str, out_dir: str, timeout: float | None = None) -> int:
     """One child per plugin-timetable DAG document: the built-ins are computed in Rust."""
     import airflow  # noqa: F401
 
     parent = os.getpid()
-    with open(manifest, encoding="utf-8") as handle:
+    with _open_manifest(manifest) as handle:
         entries = json.load(handle)
     os.makedirs(out_dir, exist_ok=True)
     for index, entry in enumerate(entries):
@@ -1415,7 +1439,7 @@ def fork_batch(
     import airflow.example_dags  # noqa: F401
 
     parent = os.getpid()
-    with open(manifest, encoding="utf-8") as handle:
+    with _open_manifest(manifest) as handle:
         entries = json.load(handle)
     os.makedirs(out_dir, exist_ok=True)
     failures = 0
@@ -1488,7 +1512,7 @@ def _callback_payload(entry: dict, env) -> dict:
 def fork_callbacks(manifest: str, out_dir: str) -> int:
     """Run the callback requests the manager claimed, one `DagFileProcessor`-shaped bag per file."""
     env = _callback_env()
-    with open(manifest, encoding="utf-8") as handle:
+    with _open_manifest(manifest) as handle:
         entries = json.load(handle)
     os.makedirs(out_dir, exist_ok=True)
     for index, entry in enumerate(entries):
@@ -1500,7 +1524,7 @@ def fork_callbacks_isolated(manifest: str, out_dir: str, timeout: float | None =
     """Pool-mode callbacks: one fork per file so user callback code stays isolated."""
     env = _callback_env()
     parent = os.getpid()
-    with open(manifest, encoding="utf-8") as handle:
+    with _open_manifest(manifest) as handle:
         entries = json.load(handle)
     os.makedirs(out_dir, exist_ok=True)
     failures = 0
@@ -1579,8 +1603,13 @@ def _preload_pool() -> None:
     import airflow.example_dags  # noqa: F401
     from airflow.configuration import conf  # noqa: F401
     from airflow.dag_processing.bundles.manager import DagBundlesManager  # noqa: F401
+    from airflow.dag_processing.dagbag import BundleDagBag  # noqa: F401
+    from airflow.models.dag import DagModel  # noqa: F401
+    from airflow.sdk.execution_time.task_runner import check_xcom_backend_supports_loops  # noqa: F401
     from airflow.sdk.importers.base import find_file_dag_definitions  # noqa: F401
     from airflow.sdk.importers.python_importer import might_contain_dag  # noqa: F401
+    from airflow.serialization.serialized_objects import DagSerialization  # noqa: F401
+    from airflow.utils.dag_version_inflation_checker import check_dag_file_stability  # noqa: F401
 
 
 def run_pool() -> int:

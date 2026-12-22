@@ -4,4 +4,7 @@
 
 pub mod port;
 
-pub use port::{BundleError, BundleSpec, discover, parse_specs, sync, validate};
+pub use port::{
+    BundleError, BundleSpec, DiscoveredFile, Discovery, DiscoveryOptions, FileStamp, IgnoreSyntax,
+    discover, discover_with, parse_specs, sync, validate,
+};
