@@ -80,7 +80,7 @@ pub fn verify_password(stored: &str, password: &str) -> bool {
 pub fn csrf_token(now: i64) -> Option<String> {
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
-    let secret = csrf_secret()?;
+    let secret = secret_key()?;
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
     mac.update(format!("login:{now}").as_bytes());
     Some(format!(
@@ -101,7 +101,7 @@ pub fn verify_csrf(token: &str, now: i64) -> bool {
     if timestamp > now + 60 || now - timestamp > 3600 {
         return false;
     }
-    let Some(secret) = csrf_secret() else {
+    let Some(secret) = secret_key() else {
         return false;
     };
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
@@ -115,7 +115,7 @@ pub fn verify_csrf(token: &str, now: i64) -> bool {
 }
 
 /// `[api] secret_key` is the API server's CSRF/session secret (`config.yml:1735-1740`).
-fn csrf_secret() -> Option<String> {
+pub fn secret_key() -> Option<String> {
     airflow_config::secret("api", "secret_key")
         .or_else(|| airflow_config::secret("webserver", "secret_key"))
         .or_else(|| airflow_config::secret("api_auth", "jwt_secret"))

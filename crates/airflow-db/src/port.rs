@@ -7,16 +7,22 @@
 //! Numbers observed in the reference stack: `job` holds one row per daemon with `end_date IS NULL`;
 //! `latest_heartbeat` moves every ~5 s; the thresholds are all 30 s by default.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
-use sqlx::{PgPool, Row};
+use sqlx::{Connection, PgConnection, PgPool, Row};
 
 const SCHEMA: &str = include_str!("../assets/schema.sql");
+const CELERY_SCHEMA: &str = include_str!("../assets/celery_schema.sql");
 const STAMP: &str = include_str!("../assets/stamp.sql");
 /// The FAB auth-manager rows and the default pool the reference's `db migrate` leaves behind.
 const FAB_SEED: &str = include_str!("../assets/fab_seed.sql");
+/// `AIRFLOW_MOVED_TABLE_PREFIX` (`utils/db.py:124`).
+const AIRFLOW_MOVED_TABLE_PREFIX: &str = "_airflow_moved";
+/// `DBLocks.MIGRATIONS.value` (`utils/db.py:1589-1592`).
+const MIGRATIONS_LOCK_ID: i64 = 1;
 
 /// `FabAuthManager.init_flask_resources` → `sync_roles` for the new `Dag Bundles` view: an
 /// existing database that predates it gets the view, its two permission views and the built-in
@@ -233,6 +239,9 @@ pub async fn migrate(dsn: &str) -> Result<Migrate, sqlx::Error> {
     // a half-written database would otherwise look stamped on the next attempt.
     let mut tx = pool.begin().await?;
     sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+    // Celery's result-backend tables live outside Airflow metadata; `db migrate` creates them
+    // (the old schema dump bundled them) while `db reset` leaves existing ones untouched.
+    sqlx::raw_sql(CELERY_SCHEMA).execute(&mut *tx).await?;
     // The dump ends with `set_config('search_path', '', false)`; the stamp and the seed use
     // unqualified names in places.
     sqlx::query("set local search_path = public")
@@ -243,6 +252,273 @@ pub async fn migrate(dsn: &str) -> Result<Migrate, sqlx::Error> {
     tx.commit().await?;
     pool.close().await;
     Ok(Migrate::Created)
+}
+
+/// Parsed object lists from the bundled fresh schema (`schema.sql`, no Celery result tables).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResetSchema {
+    /// Airflow core + FAB tables in a safe children-before-parents drop order.
+    tables: Vec<String>,
+    /// Sequences created by the bundled schema (owned core sequences disappear with their table).
+    sequences: Vec<String>,
+}
+
+fn schema_identifier(rest: &str) -> Option<&str> {
+    let rest = rest.trim_start().strip_prefix('"').unwrap_or(rest);
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    (end > 0).then_some(&rest[..end])
+}
+
+fn parse_reset_schema(schema: &str) -> ResetSchema {
+    let mut tables = Vec::new();
+    let mut sequences = Vec::new();
+    for line in schema.lines() {
+        if let Some(rest) = line.strip_prefix("CREATE TABLE public.")
+            && let Some(name) = schema_identifier(rest)
+        {
+            tables.push(name.to_string());
+        } else if let Some(rest) = line.strip_prefix("CREATE SEQUENCE public.")
+            && let Some(name) = schema_identifier(rest)
+        {
+            sequences.push(name.to_string());
+        }
+    }
+    let known: HashSet<String> = tables.iter().cloned().collect();
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    let mut statement = String::new();
+    for line in schema.lines() {
+        if statement.is_empty() && !line.starts_with("ALTER TABLE ONLY public.") {
+            continue;
+        }
+        statement.push_str(line);
+        statement.push(' ');
+        if !line.trim_end().ends_with(';') {
+            continue;
+        }
+        let child = schema_identifier(&statement["ALTER TABLE ONLY public.".len()..])
+            .map(str::to_string)
+            .filter(|name| known.contains(name));
+        if let Some(child) = child
+            && let Some(pos) = statement.find("REFERENCES public.")
+            && let Some(parent) = schema_identifier(&statement[pos + "REFERENCES public.".len()..])
+            && parent != child
+            && known.contains(parent)
+        {
+            children.entry(parent.to_string()).or_default().push(child);
+        }
+        statement.clear();
+    }
+    for list in children.values_mut() {
+        list.sort();
+        list.dedup();
+    }
+    let mut names = tables.clone();
+    names.sort();
+    let mut state = HashMap::new();
+    let mut order = Vec::with_capacity(names.len());
+    for name in &names {
+        visit_reset_table(name, &children, &mut state, &mut order);
+    }
+    sequences.sort();
+    sequences.dedup();
+    ResetSchema {
+        tables: order,
+        sequences,
+    }
+}
+
+fn visit_reset_table(
+    name: &str,
+    children: &HashMap<String, Vec<String>>,
+    state: &mut HashMap<String, u8>,
+    order: &mut Vec<String>,
+) {
+    if state.get(name).is_some_and(|state| *state > 0) {
+        return;
+    }
+    state.insert(name.to_string(), 1);
+    if let Some(list) = children.get(name) {
+        for child in list {
+            visit_reset_table(child, children, state, order);
+        }
+    }
+    state.insert(name.to_string(), 2);
+    order.push(name.to_string());
+}
+
+fn reset_schema() -> &'static ResetSchema {
+    static PARSED: OnceLock<ResetSchema> = OnceLock::new();
+    PARSED.get_or_init(|| parse_reset_schema(SCHEMA))
+}
+
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn reset_error(err: sqlx::Error) -> String {
+    err.to_string()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ResetOutcome {
+    Done,
+    NonPublicSchema,
+}
+
+/// `airflow db reset --yes`: drop the Airflow core + FAB objects in one transaction under the
+/// migrations advisory lock (`DBLocks.MIGRATIONS`), preserving user objects and existing Celery
+/// result tables, then recreate the fresh 3.4.1 schema and seed unless `skip_init`.
+pub async fn reset(
+    dsn: &str,
+    skip_init: bool,
+    on_public_schema: impl FnOnce(),
+) -> Result<ResetOutcome, String> {
+    let options = dsn
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .map_err(reset_error)?
+        .statement_cache_capacity(0);
+    let mut conn = PgConnection::connect_with(&options)
+        .await
+        .map_err(reset_error)?;
+    let current_schema: Option<String> = sqlx::query_scalar("select current_schema()")
+        .fetch_one(&mut conn)
+        .await
+        .map_err(reset_error)?;
+    if current_schema.as_deref() != Some("public") {
+        let _ = conn.close().await;
+        return Ok(ResetOutcome::NonPublicSchema);
+    }
+    on_public_schema();
+    let result = async {
+        sqlx::query("select pg_advisory_lock($1)")
+            .bind(MIGRATIONS_LOCK_ID)
+            .execute(&mut conn)
+            .await
+            .map_err(reset_error)?;
+        let result = apply_reset(&mut conn, skip_init).await;
+        let _ = sqlx::query("select pg_advisory_unlock($1)")
+            .bind(MIGRATIONS_LOCK_ID)
+            .execute(&mut conn)
+            .await;
+        result
+    }
+    .await;
+    let _ = conn.close().await;
+    result.map(|()| ResetOutcome::Done)
+}
+
+async fn apply_reset(conn: &mut PgConnection, skip_init: bool) -> Result<(), String> {
+    let mut tx = conn.begin().await.map_err(reset_error)?;
+    match reset_transaction(&mut tx, skip_init).await {
+        Ok(()) => tx.commit().await.map_err(reset_error),
+        Err(err) => {
+            let _ = tx.rollback().await;
+            Err(err)
+        }
+    }
+}
+
+async fn reset_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    skip_init: bool,
+) -> Result<(), String> {
+    let schema = reset_schema();
+    // No CASCADE: a user table with an FK to an Airflow table must make the drop fail and roll
+    // back exactly as the reference's metadata drop does, leaving every table intact.
+    for table in &schema.tables {
+        let ident = quote_ident(table);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "drop table if exists public.{ident}"
+        )))
+        .execute(&mut **tx)
+        .await
+        .map_err(reset_error)?;
+    }
+    let existing: Vec<String> =
+        sqlx::query_scalar("select tablename from pg_tables where schemaname = 'public'")
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(reset_error)?;
+    let mut moved: Vec<String> = existing
+        .into_iter()
+        .filter(|name| name.starts_with(AIRFLOW_MOVED_TABLE_PREFIX))
+        .collect();
+    moved.sort();
+    for table in moved {
+        let ident = quote_ident(&table);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "drop table if exists public.{ident}"
+        )))
+        .execute(&mut **tx)
+        .await
+        .map_err(reset_error)?;
+    }
+    for sequence in &schema.sequences {
+        let ident = quote_ident(sequence);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "drop sequence if exists public.{ident}"
+        )))
+        .execute(&mut **tx)
+        .await
+        .map_err(reset_error)?;
+    }
+    if skip_init {
+        return Ok(());
+    }
+    sqlx::raw_sql(SCHEMA)
+        .execute(&mut **tx)
+        .await
+        .map_err(reset_error)?;
+    sqlx::query("set local search_path = public")
+        .execute(&mut **tx)
+        .await
+        .map_err(reset_error)?;
+    let slots: i64 = airflow_config::get("core", "default_pool_task_slot_count")
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(128);
+    sqlx::query(
+        "insert into slot_pool (id, pool, slots, description, include_deferred, team_name) \
+         values (nextval('slot_pool_id_seq'), 'default_pool', $1, 'Default pool', false, null)",
+    )
+    .bind(slots)
+    .execute(&mut **tx)
+    .await
+    .map_err(reset_error)?;
+    // `synchronize_log_template`: the legacy row first when the current templates are defaults,
+    // then the current row (`conf.get` interpolates `%%` to `%`).
+    let filename = airflow_config::get("logging", "log_filename_template")
+        .unwrap_or_default()
+        .replace("%%", "%");
+    let log_id = airflow_config::get("elasticsearch", "log_id_template").unwrap_or_default();
+    const DEFAULT_FILENAME: &str = "dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/{% if ti.map_index >= 0 %}map_index={{ ti.map_index }}/{% endif %}attempt={{ try_number|default(ti.try_number) }}.log";
+    const DEFAULT_LOG_ID: &str = "{dag_id}-{task_id}-{run_id}-{map_index}-{try_number}";
+    if filename == DEFAULT_FILENAME && log_id == DEFAULT_LOG_ID {
+        sqlx::query(
+            "insert into log_template (id, filename, elasticsearch_id, created_at) \
+             values (nextval('log_template_id_seq'), $1, $2, now())",
+        )
+        .bind("{{ ti.dag_id }}/{{ ti.task_id }}/{{ ts }}/{{ try_number }}.log")
+        .bind("{dag_id}-{task_id}-{logical_date}-{try_number}")
+        .execute(&mut **tx)
+        .await
+        .map_err(reset_error)?;
+    }
+    sqlx::query(
+        "insert into log_template (id, filename, elasticsearch_id, created_at) \
+         values (nextval('log_template_id_seq'), $1, $2, now())",
+    )
+    .bind(&filename)
+    .bind(&log_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(reset_error)?;
+    sqlx::raw_sql(STAMP)
+        .execute(&mut **tx)
+        .await
+        .map_err(reset_error)?;
+    Ok(())
 }
 
 /// `COPY … FROM stdin` blocks are a client-side protocol, not SQL: each block goes through
@@ -864,6 +1140,121 @@ mod tests {
         assert!(outside < cutoff);
         assert_eq!(cleanup_cutoff(now, 0), now);
         assert_eq!(cleanup_cutoff(now, u64::MAX), DateTime::<Utc>::MIN_UTC);
+    }
+
+    #[test]
+    fn reset_schema_drop_list_is_derived_and_complete() {
+        let schema = reset_schema();
+        let table_lines: Vec<&str> = SCHEMA
+            .lines()
+            .filter(|line| line.starts_with("CREATE TABLE public."))
+            .collect();
+        assert_eq!(table_lines.len(), 73);
+        assert_eq!(schema.tables.len(), table_lines.len());
+        assert_eq!(
+            schema.tables.iter().collect::<HashSet<_>>().len(),
+            schema.tables.len()
+        );
+        for line in &table_lines {
+            let name = schema_identifier(&line["CREATE TABLE public.".len()..]).unwrap();
+            assert!(schema.tables.iter().any(|table| table == name), "{name}");
+        }
+        for required in [
+            "connection",
+            "ab_user",
+            "ab_role",
+            "session",
+            "alembic_version",
+            "alembic_version_fab",
+        ] {
+            assert!(schema.tables.iter().any(|table| table == required));
+        }
+        assert!(
+            !schema
+                .tables
+                .iter()
+                .any(|table| table.starts_with("celery_"))
+        );
+
+        let sequence_lines: Vec<&str> = SCHEMA
+            .lines()
+            .filter(|line| line.starts_with("CREATE SEQUENCE public."))
+            .collect();
+        assert_eq!(sequence_lines.len(), 30);
+        assert_eq!(schema.sequences.len(), sequence_lines.len());
+        for line in &sequence_lines {
+            let name = schema_identifier(&line["CREATE SEQUENCE public.".len()..]).unwrap();
+            assert!(schema.sequences.iter().any(|sequence| sequence == name));
+        }
+        assert!(schema.sequences.iter().any(|name| name == "ab_user_id_seq"));
+        assert!(
+            schema
+                .sequences
+                .iter()
+                .any(|name| name == "slot_pool_id_seq")
+        );
+        assert!(
+            !schema
+                .sequences
+                .iter()
+                .any(|name| name == "task_id_sequence")
+        );
+        assert!(
+            !schema
+                .sequences
+                .iter()
+                .any(|name| name == "taskset_id_sequence")
+        );
+
+        // Every foreign key between bundled tables points from an earlier drop to a later one.
+        let mut statement = String::new();
+        let mut edges = 0;
+        for line in SCHEMA.lines() {
+            if statement.is_empty() && !line.starts_with("ALTER TABLE ONLY public.") {
+                continue;
+            }
+            statement.push_str(line);
+            statement.push(' ');
+            if !line.trim_end().ends_with(';') {
+                continue;
+            }
+            let child =
+                schema_identifier(&statement["ALTER TABLE ONLY public.".len()..]).expect("child");
+            if let Some(pos) = statement.find("REFERENCES public.") {
+                let parent = schema_identifier(&statement[pos + "REFERENCES public.".len()..])
+                    .expect("parent");
+                edges += 1;
+                if child != parent {
+                    let child_at = schema
+                        .tables
+                        .iter()
+                        .position(|name| name == child)
+                        .expect("child listed");
+                    let parent_at = schema
+                        .tables
+                        .iter()
+                        .position(|name| name == parent)
+                        .expect("parent listed");
+                    assert!(child_at < parent_at, "{child} must drop before {parent}");
+                }
+            }
+            statement.clear();
+        }
+        assert_eq!(edges, 77);
+    }
+
+    #[test]
+    fn celery_result_tables_are_a_separate_schema_piece() {
+        assert!(!SCHEMA.contains("celery_taskmeta"));
+        assert!(!SCHEMA.contains("celery_tasksetmeta"));
+        assert!(!SCHEMA.contains("task_id_sequence"));
+        assert!(!SCHEMA.contains("taskset_id_sequence"));
+        assert!(CELERY_SCHEMA.contains("CREATE TABLE public.celery_taskmeta"));
+        assert!(CELERY_SCHEMA.contains("CREATE TABLE public.celery_tasksetmeta"));
+        assert!(CELERY_SCHEMA.contains("CREATE SEQUENCE public.task_id_sequence"));
+        assert!(CELERY_SCHEMA.contains("CREATE SEQUENCE public.taskset_id_sequence"));
+        assert!(!CELERY_SCHEMA.contains("CREATE TABLE public.connection"));
+        assert_eq!(AIRFLOW_MOVED_TABLE_PREFIX, "_airflow_moved");
     }
 
     #[test]

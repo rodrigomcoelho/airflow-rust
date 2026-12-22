@@ -1,5 +1,8 @@
 //! The `dag`/`import_error`/staleness writes the manager owns besides the per-document writes.
 
+use std::collections::HashMap;
+use std::path::Path;
+
 use airflow_dagrow::NextRun;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -23,6 +26,80 @@ pub async fn mark_stale(
     .bind(live)
     .fetch_all(pool)
     .await
+}
+
+type StaleDagRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
+/// `DagFileProcessorManager.deactivate_stale_dags` (`manager.py:461-559`): DAGs whose bundle is
+/// inactive (or NULL) or whose `last_parsed_time` is more than `stale_dag_threshold` behind the
+/// file's last parse finish are marked stale.
+pub async fn stale_after_threshold(
+    pool: &PgPool,
+    active_bundles: &[String],
+    file_finished: &HashMap<(String, String), chrono::DateTime<chrono::Utc>>,
+    threshold: f64,
+) -> sqlx::Result<Vec<String>> {
+    let rows: Vec<StaleDagRow> = sqlx::query_as(
+        "select dag_id, bundle_name, relative_fileloc, last_parsed_time \
+         from dag where not is_stale",
+    )
+    .fetch_all(pool)
+    .await?;
+    // Truncating toward zero matches the integer config seconds in the reference.
+    let threshold = chrono::Duration::milliseconds((threshold.max(0.0) * 1000.0) as i64);
+    let mut stale = Vec::new();
+    for (dag_id, bundle_name, relative, last_parsed) in rows {
+        let Some(bundle_name) = bundle_name else {
+            stale.push(dag_id);
+            continue;
+        };
+        if !active_bundles.iter().any(|name| name == &bundle_name) {
+            stale.push(dag_id);
+            continue;
+        }
+        let Some(relative) = relative else {
+            continue;
+        };
+        let Some(last_parsed) = last_parsed else {
+            continue;
+        };
+        let finished = file_finished_time(file_finished, &bundle_name, &relative);
+        if finished.is_some_and(|finished| last_parsed + threshold < finished) {
+            stale.push(dag_id);
+        }
+    }
+    if stale.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        "update dag set is_stale = true \
+         where dag_id = any($1) and not is_stale returning dag_id",
+    )
+    .bind(&stale)
+    .fetch_all(pool)
+    .await
+}
+
+fn file_finished_time(
+    file_finished: &HashMap<(String, String), chrono::DateTime<chrono::Utc>>,
+    bundle_name: &str,
+    relative: &str,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    for candidate in Path::new(relative).ancestors() {
+        let key = candidate.to_string_lossy();
+        if key.is_empty() {
+            break;
+        }
+        if let Some(finished) = file_finished.get(&(bundle_name.to_string(), key.to_string())) {
+            return Some(*finished);
+        }
+    }
+    None
 }
 
 /// `clear_orphaned_import_errors` (`manager.py:1088-1108`) + `_update_import_errors`

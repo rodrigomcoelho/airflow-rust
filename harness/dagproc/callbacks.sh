@@ -47,6 +47,9 @@ PY
 $COMPOSE exec -T airflow-apiserver python3.13 - < /tmp/callback-probe.py
 
 if [ "$MODE" = "--rust" ]; then
+  ROOTS="$(mktemp -d "$WORK/roots.XXXXXX")"
+  ROOTS_MAP="$(sh harness/lib/dagproc-roots.sh "$ROOTS")"
+  RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOTS_MAP" \
   RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python3.13 airflow-dag-processor /scripts/dagproc_child.py" \
   RUST_DAGPROC_WORKDIR="$WORK" \
   RUST_DAGPROC_CHILD_WORK=/work \

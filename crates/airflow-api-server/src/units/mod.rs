@@ -22,6 +22,7 @@ mod airflow_fab;
 mod airflow_ops;
 mod airflow_ui;
 mod airflow_version;
+mod fab_login;
 pub mod permissions;
 pub(crate) mod simple_auth;
 mod system;
@@ -671,6 +672,23 @@ pub fn router() -> Router<Original> {
         .route("/ui/api/{*path}", any(route_111))
         .route("/static/{*path}", get(route_61).fallback(original::proxy))
         .route("/static/rust-ui/{*path}", get(route_112).fallback(original::proxy))
+        .route("/auth/login", any(route_fab_login_no_slash))
+        .route(
+            "/auth/login/",
+            get(route_fab_login)
+                .post(route_fab_login)
+                .fallback(original::proxy),
+        )
+        .route("/auth/logout", get(route_fab_logout).fallback(original::proxy))
+        .route(
+            "/auth/logout/",
+            get(route_fab_logout_slash).fallback(original::proxy),
+        )
+        .route(
+            "/auth/static/{*path}",
+            get(route_fab_static).fallback(original::proxy),
+        )
+        .route("/auth/", get(route_fab_index).fallback(original::proxy))
         .route("/auth/token", get(route_114).post(route_51).fallback(original::proxy))
         .route("/auth/token/cli", post(route_115).fallback(original::proxy))
         .route("/auth/token/login", get(route_116).fallback(original::proxy))
@@ -1130,16 +1148,6 @@ async fn route_9(State(original): State<Original>, req: Request) -> Response {
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
         req.uri().path(),
     );
-    let global = match global_reader(crate::auth::token(&req), None).await {
-        Ok(global) => global,
-        Err(response) => return response,
-    };
-    if params.get("dag_id").map(String::as_str) == Some("~")
-        && !global
-        && !simple_auth::multi_team_enabled()
-    {
-        return original::proxy(State(original), req).await;
-    }
     dags_or_proxy(
         original,
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
@@ -1241,16 +1249,6 @@ async fn route_15(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
-    let global = match global_reader(crate::auth::token(&req), None).await {
-        Ok(global) => global,
-        Err(response) => return response,
-    };
-    if params.get("dag_id").map(String::as_str) == Some("~")
-        && !global
-        && !simple_auth::multi_team_enabled()
-    {
-        return original::proxy(State(original), req).await;
-    }
     dags_or_proxy(original, "GET /api/v2/dags/{dag_id}/dagRuns", params, req).await
 }
 
@@ -1719,6 +1717,30 @@ async fn route_50(State(original): State<Original>, req: Request) -> Response {
     }
 }
 
+async fn route_fab_login(State(original): State<Original>, req: Request) -> Response {
+    fab_login::handle_login(original, req).await
+}
+
+async fn route_fab_login_no_slash(State(original): State<Original>, req: Request) -> Response {
+    fab_login::handle_login_no_slash(original, req).await
+}
+
+async fn route_fab_logout(State(original): State<Original>, req: Request) -> Response {
+    fab_login::handle_logout(original, req).await
+}
+
+async fn route_fab_logout_slash(State(original): State<Original>, req: Request) -> Response {
+    fab_login::handle_logout_slash(original, req).await
+}
+
+async fn route_fab_static(State(original): State<Original>, req: Request) -> Response {
+    fab_login::handle_static(original, req).await
+}
+
+async fn route_fab_index(State(original): State<Original>, req: Request) -> Response {
+    fab_login::handle_index(original, req).await
+}
+
 async fn route_51(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_FAB") {
         return original::proxy(State(original), req).await;
@@ -1726,7 +1748,7 @@ async fn route_51(State(original): State<Original>, req: Request) -> Response {
     if ::airflow_auth::simple::enabled() {
         return simple_auth::handle_token(original, req, false).await;
     }
-    airflow_fab::handle_login(req).await
+    airflow_fab::handle_login(original, req).await
 }
 
 /// The three routes below are `SimpleAuthManager`'s; another manager's belong to the original.

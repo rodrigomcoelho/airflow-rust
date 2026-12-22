@@ -8,12 +8,14 @@ cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
+FALLBACK_LOG="/tmp/auth-fallback.log"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 
 BASE="http://localhost:8080"
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
-  (PORT=18080 sh scripts/run-rust-server.sh > /tmp/auth-front.log 2>&1 &)
+  rm -f "$FALLBACK_LOG"
+  (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/auth-front.log 2>&1 &)
   for _ in $(seq 1 60); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
     [ "$code" = "200" ] && break
@@ -69,4 +71,9 @@ sh scripts/db-reset.sh >/dev/null
   printf 'token-on-original=%s\n' \
     "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v2/version)"
 } > /tmp/auth-out.txt
+if [ "$MODE" = "--rust" ] && grep -Eq '^(GET|POST) /auth/token' "$FALLBACK_LOG"; then
+  echo "FAB token login fell back to the original:" >&2
+  cat "$FALLBACK_LOG" >&2
+  exit 1
+fi
 cat /tmp/auth-out.txt

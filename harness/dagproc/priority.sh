@@ -13,6 +13,7 @@ psql_q() {
   $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null
 }
 cleanup() {
+  [ -n "${ROOTS:-}" ] && rm -rf "$ROOTS"
   rm -rf "$WORK"
   $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || true
 }
@@ -41,6 +42,9 @@ psql_q "insert into dag_priority_parsing_request (id, bundle_name, relative_file
                (md5('nope-bundle|nope.py'), 'nope-bundle', 'nope.py')" >/dev/null
 
 if [ "$MODE" = "--rust" ]; then
+  ROOTS="$(mktemp -d "$(pwd)/harness/dagproc/.roots.XXXXXX")"
+  ROOTS_MAP="$(sh harness/lib/dagproc-roots.sh "$ROOTS")"
+  RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOTS_MAP" \
   RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
   RUST_DAGPROC_WORKDIR="$WORK" \
   RUST_DAGPROC_CHILD_WORK=/work \

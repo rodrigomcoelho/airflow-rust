@@ -81,6 +81,16 @@ REGION="$(psql_q "select region_id from task_instance
                     where dag_id='example_task_state_store_mapped' and run_id='mapped_1'
                       and task_id='process_table' and region_index=0 limit 1")"
 [ -n "$REGION" ] || { echo "the mapped task has no dynamic region" >&2; exit 1; }
+TILIST='/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances'
+LOOP_LIST='/api/v2/dags/fixed_task_loop/dagRuns/loop_1/taskInstances'
+LOOP_ID="$(psql_q "select node_id from dynamic_region where id='$LOOP_REGION' limit 1")"
+psql_q "update task_instance set updated_at='2026-11-19T00:00:08Z',
+               try_number=case when region_index=1 then 2 else 1 end,
+               operator='BashOperator',
+               executor=case when region_index=1 then 'LocalExecutor' else null end,
+               custom_operator_name=case when region_index=1 then 'MappedOp' else null end
+         where dag_id='example_task_state_store_mapped' and run_id='mapped_1'
+           and task_id='process_table'" >/dev/null
 hit() {
   printf '### %s\n' "$(printf '%s' "$1" | sed -E 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<uuid>/g')"
   curl -sS -o /tmp/list-mapped-body.json -w 'status=%{http_code}\n' \
@@ -102,6 +112,53 @@ hit() {
   hit "$TI/listMapped?limit=-1"
   hit '/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/get_tables/listMapped'
   hit '/api/v2/dags/example_task_state_store_mapped/dagRuns/mapped_1/taskInstances/nope/listMapped'
+  # Every listMapped filter, region coordinate and pydantic/order error.
+  hit "$TI/listMapped?order_by=map_index"
+  hit "$TI/listMapped?order_by=rendered_map_index&limit=2&offset=1"
+  hit "$TI/listMapped?updated_at_gte=2026-11-19T00:00:08Z&updated_at_lte=2026-11-19T00:01:00Z"
+  hit "$TI/listMapped?duration_gte=0.5&duration_lte=2"
+  hit "$TI/listMapped?logical_date_lte=2026-11-19T00:00:00Z"
+  hit "$TI/listMapped?run_after_gte=2026-11-19T00:00:00Z"
+  hit "$TI/listMapped?start_date_gte=2026-11-19T00:00:01Z&end_date_lte=2026-11-19T00:00:02Z"
+  hit "$TI/listMapped?pool=default_pool&queue=default"
+  hit "$TI/listMapped?pool_name_pattern=default&pool_name_prefix_pattern=def"
+  hit "$TI/listMapped?queue_name_pattern=default&queue_name_prefix_pattern=def"
+  hit "$TI/listMapped?executor=LocalExecutor"
+  hit "$TI/listMapped?version_number=1"
+  hit "$TI/listMapped?version_number=999"
+  hit "$TI/listMapped?try_number=2"
+  hit "$TI/listMapped?try_number=1"
+  hit "$TI/listMapped?operator=BashOperator"
+  hit "$TI/listMapped?operator_name_pattern=Mapped"
+  hit "$TI/listMapped?operator_name_prefix_pattern=Mapped"
+  hit "$TI/listMapped?map_index=0&map_index=2"
+  hit "$TI/listMapped?rendered_map_index_pattern=1"
+  hit "$TI/listMapped?rendered_map_index_prefix_pattern=1"
+  hit "$TI/listMapped?rendered_map_index_pattern=~"
+  hit "$TI/listMapped?region_id=$REGION"
+  hit "$TI/listMapped?region_id=$REGION&region_index=0"
+  hit "$TI/listMapped?state=success&map_index=1"
+  hit "$TI/listMapped?task_id=x&cursor=&dag_id_pattern=x&unknown=1"
+  hit "$TI/listMapped?region_index=0"
+  hit "$TI/listMapped?region_id=nope"
+  hit "$TI/listMapped?region_index=-2"
+  hit "$TI/listMapped?order_by=nope&region_index=0"
+  hit "$TI/listMapped?limit=-1&region_index=0"
+  hit "$TI/listMapped?state=bogus&limit=-1"
+  hit "$TI/listMapped?map_index=x&try_number=y&version_number=z&limit=-1&offset=-2&region_id=nope&region_index=-2"
+  hit "$TILIST?updated_at_gte=2026-11-19T00:00:08Z"
+  hit "$TILIST?operator=BashOperator&try_number=2"
+  hit "$TILIST?version_number=1"
+  hit "$TILIST?pool_name_pattern=default&queue_name_pattern=default&executor=LocalExecutor"
+  hit "$TILIST?rendered_map_index_pattern=1&range=ignored"
+  hit "$TILIST?region_id=$REGION&region_index=0&operator=BashOperator"
+  hit "$TILIST?loop_id=$LOOP_ID"
+  hit "$TILIST?region_index=0"
+  hit "$TILIST?iteration=1"
+  hit "$LOOP_LIST?loop_id=$LOOP_ID"
+  hit "$LOOP_LIST?loop_id=$LOOP_ID&iteration=1"
+  hit "$LOOP_LIST?loop_id=$LOOP_ID&iteration=2"
+  hit "$LOOP_LIST?loop_id=missing"
 
   # The real dynamic region the 3.4.1 scheduler created for the mapped expansion.
   hit "$TI?region_id=$REGION&region_index=0"

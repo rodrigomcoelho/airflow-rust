@@ -329,10 +329,143 @@ psql_q "delete from dag_tag;
   raw '/api/v2/dagTags?order_by=id&limit=-1'
   show '/api/v2/dagWarnings?dag_id=&unknown=1&limit=1'
 } >> /tmp/list-filters-out.txt
+psql_q "update dag_run
+           set conf='{\"team\":\"ops\",\"Case\":\"Mixed\"}'::jsonb, bundle_version='v1',
+               updated_at='2026-11-19T00:00:05Z', partition_key='2026-11-19'
+         where dag_id='canary' and run_id='list_filters_1';
+        update dag_run
+           set conf='{\"team\":\"other\"}'::jsonb, bundle_version='v2',
+               updated_at='2026-11-20T00:00:05Z', partition_key='p|ipe'
+         where dag_id='example_task_group' and run_id='group_1';
+        update task_instance
+           set updated_at='2026-11-19T00:00:06Z', try_number=2,
+               task_display_name='Custom Bash', custom_operator_name='CustomBash',
+               rendered_map_index='label_x'
+         where dag_id='canary' and run_id='list_filters_1' and task_id='bash';
+        update task_instance
+           set updated_at='2026-11-19T00:00:07Z', operator='PythonOperator'
+         where dag_id='canary' and run_id='list_filters_1' and task_id='produce';
+        insert into asset (id, name, uri, \"group\", extra, created_at, updated_at)
+          values (990801, 'f8_asset_name', 's3://f8_asset_uri', 'f8_group', '{}'::json, now(), now())
+          on conflict (id) do nothing;
+        insert into asset_event (id, asset_id, extra, \"timestamp\", source_dag_id,
+                                 source_task_id, source_run_id)
+          values (990802, 990801, '{}'::json, now(), 'canary', 'bash', 'list_filters_1')
+          on conflict (id) do nothing;
+        insert into dagrun_asset_event (dag_run_id, event_id)
+          select dr.id, 990802 from dag_run dr
+           where dr.dag_id='canary' and dr.run_id='list_filters_1'
+          on conflict do nothing" >/dev/null
+run_order() {
+  local path="$1"
+  printf '### %s\n' "$path"
+  local code
+  code=$(curl -sS -o /tmp/list-filters-body.json -w '%{http_code}' \
+    -H "Authorization: Bearer $REST" "$BASE$path")
+  printf 'status=%s ' "$code"
+  python3 - <<'PY'
+import json
+body = json.load(open("/tmp/list-filters-body.json"))
+rows = body.get("dag_runs", [])
+print("total=%s order=%s" % (
+    body.get("total_entries"), ",".join(row["dag_run_id"] for row in rows)))
+PY
+}
+{
+  # Every 3.4.1 DagRun filter applied natively, plus pydantic validation and order/cursor.
+  show '/api/v2/dags/canary/dagRuns?duration_gte=0.5&duration_lte=2'
+  show '/api/v2/dags/canary/dagRuns?updated_at_gte=2026-11-19T00:00:00Z&updated_at_lte=2026-11-19T00:01:00Z'
+  show '/api/v2/dags/canary/dagRuns?conf_contains=ops'
+  show '/api/v2/dags/canary/dagRuns?conf_contains=OPS'
+  show '/api/v2/dags/canary/dagRuns?conf_contains=Case'
+  show '/api/v2/dags/canary/dagRuns?dag_version=1'
+  show '/api/v2/dags/canary/dagRuns?dag_version=999'
+  show '/api/v2/dags/canary/dagRuns?dag_version=1&dag_version=999'
+  show '/api/v2/dags/canary/dagRuns?bundle_version=v1'
+  show '/api/v2/dags/canary/dagRuns?bundle_version=v2&bundle_version='
+  show '/api/v2/dags/canary/dagRuns?run_id_pattern=list_filters'
+  show '/api/v2/dags/canary/dagRuns?run_id_pattern=list_filters%7Cgroup'
+  show '/api/v2/dags/canary/dagRuns?run_id_pattern=~&limit=3'
+  show '/api/v2/dags/canary/dagRuns?run_id_prefix_pattern=list_'
+  show '/api/v2/dags/canary/dagRuns?run_id_prefix_pattern=List_'
+  show '/api/v2/dags/canary/dagRuns?triggering_user_name_pattern=air'
+  show '/api/v2/dags/canary/dagRuns?triggering_user_name_prefix_pattern=air'
+  show '/api/v2/dags/canary/dagRuns?dag_id_pattern=can%7Cexample'
+  show '/api/v2/dags/canary/dagRuns?dag_id_prefix_pattern=can'
+  show '/api/v2/dags/canary/dagRuns?partition_key_pattern=2026-11-19'
+  show '/api/v2/dags/~/dagRuns?partition_key_pattern=%7C'
+  show '/api/v2/dags/~/dagRuns?partition_key_prefix_pattern=p%7C'
+  show '/api/v2/dags/~/dagRuns?consuming_asset_pattern=f8_asset_name'
+  show '/api/v2/dags/~/dagRuns?consuming_asset_pattern=S3%3A%2F%2Ff8'
+  show '/api/v2/dags/~/dagRuns?consuming_asset_pattern=f8%25'
+  show '/api/v2/dags/~/dagRuns?tags=alpha'
+  show '/api/v2/dags/~/dagRuns?tags=alpha&tags=beta&tags_match_mode=any'
+  show '/api/v2/dags/~/dagRuns?tags=alpha&tags=beta&tags_match_mode=all'
+  show '/api/v2/dags/~/dagRuns?tags_match_mode=all'
+  show '/api/v2/dags/~/dagRuns?state=failed&dag_id_pattern=can&bundle_version=v1'
+  show '/api/v2/dags/~/dagRuns?unknown_key=ignored&limit=2'
+  show '/api/v2/dags/~/dagRuns?fields=0'
+  run_order '/api/v2/dags/~/dagRuns?order_by=-updated_at&limit=5'
+  run_order '/api/v2/dags/~/dagRuns?order_by=conf&limit=5&cursor='
+  raw '/api/v2/dags/~/dagRuns?state=failed&partition_date_gte=2026-11-19'
+  raw '/api/v2/dags/canary/dagRuns?partition_date_gte=2026-11-19'
+  raw '/api/v2/dags/canary/dagRuns?partition_date_lte=2026-11-20'
+  raw '/api/v2/dags/canary/dagRuns?partition_date_gte=2026-11-19T12:00:00'
+  raw '/api/v2/dags/canary/dagRuns?dag_version=x&tags_match_mode=nope&partition_date_gte=bad&limit=-1&offset=x'
+  raw '/api/v2/dags/canary/dagRuns?tags_match_mode=nope'
+  raw '/api/v2/dags/canary/dagRuns?duration_gte=z&updated_at_gt=bad&limit=-1'
+  raw '/api/v2/dags/canary/dagRuns?conf_contains=x&order_by=nope'
+  raw '/api/v2/dags/canary/dagRuns?order_by=nope&state=failed'
+  raw '/api/v2/dags/nope/dagRuns?order_by=nope'
+
+  # Every 3.4.1 task-instance list key, region/loop validation, wildcard scopes and 422 order.
+  show "$TI?updated_at_gte=2026-11-19T00:00:06Z&updated_at_lte=2026-11-19T00:01:00Z"
+  show "$TI?duration_gt=0.5"
+  show "$TI?task_display_name_pattern=custom"
+  show "$TI?task_display_name_prefix_pattern=Custom"
+  show "$TI?dag_id_pattern=can%7Cexample"
+  show "$TI?dag_id_prefix_pattern=can"
+  show "$TI?run_id_pattern=list_filters"
+  show "$TI?run_id_prefix_pattern=list_filters"
+  show "$TI?pool_name_pattern=pool"
+  show "$TI?pool_name_prefix_pattern=default"
+  show "$TI?queue_name_pattern=default"
+  show "$TI?queue_name_prefix_pattern=def"
+  show "$TI?version_number=1"
+  show "$TI?version_number=999"
+  show "$TI?try_number=2"
+  show "$TI?operator=BashOperator&operator=PythonOperator"
+  show "$TI?operator_name_pattern=Custom"
+  show "$TI?operator_name_prefix_pattern=Custom"
+  show "$TI?rendered_map_index_pattern=label"
+  show "$TI?rendered_map_index_prefix_pattern=label"
+  show "$TI?region_id=00000000-0000-0000-0000-000000000000&region_index=-1"
+  show "$TI?loop_id=does_not_exist"
+  show "$TI?loop_id=does_not_exist&iteration=1"
+  show "$TI?unknown_key=ignored&fields=0"
+  show '/api/v2/dags/~/dagRuns/~/taskInstances?task_display_name_pattern=custom&dag_id_pattern=canary'
+  show '/api/v2/dags/canary/dagRuns/~/taskInstances?state=failed'
+  show '/api/v2/dags/~/dagRuns/list_filters_1/taskInstances?state=failed'
+  raw '/api/v2/dags/~/dagRuns/list_filters_1/taskInstances?state=failed'
+  raw "$TI?version_number=x&try_number=y&map_index=z&limit=-1&offset=-2&region_id=nope&region_index=-2&iteration=0"
+  raw "$TI?iteration=1"
+  raw '/api/v2/dags/~/dagRuns/~/taskInstances?loop_id=x'
+  raw "$TI?region_index=0"
+  raw "$TI?order_by=nope&iteration=1"
+  raw "$TI?order_by=nope&region_index=0"
+  raw "$TI?state=bogus&limit=-1"
+  raw "$TI?order_by=nope&state=failed"
+} >> /tmp/list-filters-out.txt
 if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] &&
    grep -E 'task_group_id|exclude_internal_keys|map_index' "$FALLBACK_LOG" >/dev/null; then
   echo "task_group_id/exclude_internal_keys/map_index fell back to the original:" >&2
   grep -E 'task_group_id|exclude_internal_keys|map_index' "$FALLBACK_LOG" >&2
+  exit 1
+fi
+if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] &&
+   grep -E '^GET /api/v2/dags/[^ ]+/dagRuns' "$FALLBACK_LOG" | grep -Ev 'xcomEntries' >/dev/null; then
+  echo "the DagRun/task-instance list family fell back to the original:" >&2
+  grep -E '^GET /api/v2/dags/[^ ]+/dagRuns' "$FALLBACK_LOG" | grep -Ev 'xcomEntries' >&2
   exit 1
 fi
 if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] &&

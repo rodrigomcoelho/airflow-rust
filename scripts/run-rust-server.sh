@@ -8,6 +8,21 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -f .env ]; then set -a; . ./.env; set +a; fi
 
+# Host Airflow config overrides must also reach the metadata snapshot child running in the
+# reference container (the database DSN and Celery settings remain the container's own).
+host_metadata_env=""
+names=$(env | sed -n 's/^\(AIRFLOW__[A-Za-z0-9_]*\)=.*/\1/p' | sort)
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  case "$name" in
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN | AIRFLOW__CELERY__*) continue ;;
+  esac
+  eval "value=\${$name}"
+  host_metadata_env="$host_metadata_env -e $(printf '%q' "$name")=$(printf '%q' "$value")"
+done <<EOF
+$names
+EOF
+
 export AIRFLOW_HOME="${AIRFLOW_HOME:-/opt/airflow}"
 export AIRFLOW_CONFIG="${AIRFLOW_CONFIG:-$PWD/config/airflow.cfg}"
 # The reference stack logs in with FAB; the config default is the Simple auth manager.
@@ -32,7 +47,7 @@ if [ -z "${RUST_API_METADATA_CHILD:-}" ]; then
     1 | true | TRUE | yes | YES | on | ON) metadata_script=scripts/metadata_reference_child.py ;;
   esac
   metadata_b64=$(base64 < "$metadata_script" | tr -d '\n')
-  export RUST_API_METADATA_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml exec -T airflow-apiserver python3 -c \"import base64;exec(base64.b64decode('$metadata_b64'))\""
+  export RUST_API_METADATA_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml exec -T$host_metadata_env airflow-apiserver python3 -c \"import base64;exec(base64.b64decode('$metadata_b64'))\""
 fi
 export AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="${AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:-postgresql+psycopg://airflow:airflow@localhost:15432/airflow}"
-exec target/debug/run-original-stack
+exec target/debug/run-original-stack "$@"
