@@ -7,8 +7,7 @@
 use std::time::Duration;
 
 use airflow_worker::bridge::{Bridge, BridgeConfig};
-
-const DEFAULT_QUEUE: &str = "default";
+use airflow_worker::queues::{queues_from_args, resolve_queues};
 
 /// `redis://user:password@host` with the password masked, for logs: the broker URL is a secret
 /// when it carries credentials and the worker prints it at startup.
@@ -38,9 +37,10 @@ fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
 
 /// One consumer slot: `worker_prefetch_multiplier=1` means one in-flight task per slot, so the
 /// slot blocks in `BRPOP` between tasks (ADR-046) and keeps one warm bridge across that lifetime.
-fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig) {
+fn consume(url: &str, queues: &[String], slot: usize, config: BridgeConfig) {
     println!(
-        "airflow-worker: slot {slot} consuming {queue} from {}",
+        "airflow-worker: slot {slot} consuming {} from {}",
+        queues.join(","),
         redact(url)
     );
     let mut bridge = Bridge::new(slot, config);
@@ -56,14 +56,17 @@ fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig) {
             }
         };
         loop {
-            let popped: Option<(String, String)> =
-                match redis::cmd("BRPOP").arg(queue).arg(1).query(&mut connection) {
-                    Ok(popped) => popped,
-                    Err(err) => {
-                        eprintln!("airflow-worker: slot {slot} lost the broker: {err}");
-                        break;
-                    }
-                };
+            let mut command = redis::cmd("BRPOP");
+            for queue in queues {
+                command.arg(queue);
+            }
+            let popped: Option<(String, String)> = match command.arg(1).query(&mut connection) {
+                Ok(popped) => popped,
+                Err(err) => {
+                    eprintln!("airflow-worker: slot {slot} lost the broker: {err}");
+                    break;
+                }
+            };
             let Some((_, raw)) = popped else {
                 continue;
             };
@@ -136,22 +139,37 @@ fn main() {
             }
         }
     }
-    let queue = std::env::var("RUST_WORKER_QUEUE").unwrap_or_else(|_| DEFAULT_QUEUE.to_string());
+    let queues = match queues_from_args(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        Ok(queues) => queues,
+        Err(err) => {
+            eprintln!("airflow-worker: {err}");
+            std::process::exit(2);
+        }
+    };
+    let configured_default = airflow_config::get("operators", "default_queue");
+    let queues = resolve_queues(
+        std::env::var("RUST_WORKER_QUEUE").ok().as_deref(),
+        queues.as_deref(),
+        configured_default.as_deref(),
+    );
     let concurrency: usize = std::env::var("RUST_WORKER_CONCURRENCY")
         .ok()
         .and_then(|value| value.trim().parse().ok())
         .filter(|value| *value > 0)
         .unwrap_or(16);
     airflow_worker::pidbox::spawn(&url, node);
-    println!("airflow-worker: {concurrency} slot(s) on {queue}");
+    println!(
+        "airflow-worker: {concurrency} slot(s) on {}",
+        queues.join(",")
+    );
     let bridge_config = BridgeConfig::from_env();
     let mut slots = Vec::with_capacity(concurrency);
     for slot in 0..concurrency {
         let url = url.clone();
-        let queue = queue.clone();
+        let queues = queues.clone();
         let config = bridge_config.clone();
         slots.push(std::thread::spawn(move || {
-            consume(&url, &queue, slot, config)
+            consume(&url, &queues, slot, config)
         }));
     }
     for slot in slots {

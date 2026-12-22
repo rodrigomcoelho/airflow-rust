@@ -5,5 +5,6 @@
 pub mod bridge;
 pub mod pidbox;
 pub mod port;
+pub mod queues;
 
 pub use port::{DecodeError, decode_envelope};

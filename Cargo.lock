@@ -516,6 +516,7 @@ dependencies = [
 name = "airflow-worker"
 version = "0.2.0"
 dependencies = [
+ "airflow-config",
  "airflow-executor",
  "base64 0.23.1",
  "redis",
