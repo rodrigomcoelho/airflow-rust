@@ -176,7 +176,10 @@ pub fn router(pool: &'static sqlx::PgPool, refresh: Option<Refresh>) -> Router {
         )
         .route(
             "/execution/xcoms/{dag_id}/{run_id}/{task_id}/{*key}",
-            get(get_xcom).post(set_xcom).delete(remove_xcom),
+            get(get_xcom)
+                .head(head_xcom)
+                .post(set_xcom)
+                .delete(remove_xcom),
         )
         .route("/execution/variables/keys", get(get_variable_keys))
         .route(
@@ -708,10 +711,37 @@ struct XcomQuery {
     start: Option<i64>,
     stop: Option<i64>,
     step: Option<i64>,
+    offset: Option<i64>,
+    #[serde(default)]
+    previous_iteration: bool,
+}
+
+/// `HEAD` takes `map_index` as optional: sending it at all is a 400.
+#[derive(serde::Deserialize)]
+struct XcomHeadQuery {
+    map_index: Option<i32>,
+    #[serde(default)]
+    previous_iteration: bool,
 }
 
 fn default_map_index() -> i32 {
     -1
+}
+
+/// A path parameter FastAPI typed as `int` but the caller sent something else.
+fn path_int_error(name: &str, input: &str) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::json!({"detail": [{
+            "type": "int_parsing",
+            "loc": ["path", name],
+            "msg": "Input should be a valid integer, unable to parse string as an integer",
+            "input": input,
+        }]})
+        .to_string(),
+    )
+        .into_response()
 }
 
 async fn get_xcom(
@@ -723,7 +753,32 @@ async fn get_xcom(
     if let Err(response) = authenticate(&headers, None) {
         return response;
     }
-    // `{key:path}` swallows the static `/slice` suffix, so the handler dispatches on it.
+    // `{key:path}` swallows the static `/slice` and `/item/{offset}` suffixes, so the handler
+    // dispatches on them, in the reference's route order.
+    if let Some((key, offset)) = key.rsplit_once("/item/") {
+        let Ok(offset) = offset.parse::<i64>() else {
+            return path_int_error("offset", offset);
+        };
+        return match crate::get_xcom_item(
+            app.pool,
+            &dag_id,
+            &run_id,
+            &task_id,
+            key,
+            offset,
+            query.previous_iteration,
+        )
+        .await
+        {
+            Ok(value) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                value.to_string(),
+            )
+                .into_response(),
+            Err(err) => execution_error(err),
+        };
+    }
     if let Some(key) = key.strip_suffix("/slice") {
         return match read_xcom_slice(
             app.pool,
@@ -735,6 +790,7 @@ async fn get_xcom(
             query.stop,
             query.step,
             query.include_prior_dates,
+            query.previous_iteration,
         )
         .await
         {
@@ -755,6 +811,8 @@ async fn get_xcom(
         &key,
         query.map_index,
         query.include_prior_dates,
+        query.offset,
+        query.previous_iteration,
     )
     .await
     {
@@ -764,6 +822,39 @@ async fn get_xcom(
             value.to_string(),
         )
             .into_response(),
+        Err(err) => execution_error(err),
+    }
+}
+
+/// `HEAD .../{key}`: the count of matching XComs in `Content-Range: map_indexes N`
+/// (`routes/xcoms.py:487-530`).
+async fn head_xcom(
+    State(app): State<std::sync::Arc<App>>,
+    Path((dag_id, run_id, task_id, key)): Path<(String, String, String, String)>,
+    Query(query): Query<XcomHeadQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = authenticate(&headers, None) {
+        return response;
+    }
+    match crate::head_xcom(
+        app.pool,
+        &dag_id,
+        &run_id,
+        &task_id,
+        &key,
+        query.map_index,
+        query.previous_iteration,
+    )
+    .await
+    {
+        Ok(count) => {
+            let mut response = StatusCode::OK.into_response();
+            if let Ok(value) = axum::http::HeaderValue::from_str(&format!("map_indexes {count}")) {
+                response.headers_mut().insert(header::CONTENT_RANGE, value);
+            }
+            response
+        }
         Err(err) => execution_error(err),
     }
 }
@@ -786,6 +877,24 @@ async fn set_xcom(
     let Some(sub) = claims.sub.as_deref() else {
         return unauthorized();
     };
+    // FastAPI validates `mapped_length: int | None = Query(ge=0)` before the route runs.
+    if let Some(length) = query.mapped_length
+        && length < 0
+    {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::json!({"detail": [{
+                "type": "greater_than_equal",
+                "loc": ["query", "mapped_length"],
+                "msg": "Input should be greater than or equal to 0",
+                "input": length,
+                "ctx": {"ge": 0},
+            }]})
+            .to_string(),
+        )
+            .into_response();
+    }
     match write_xcom(
         app.pool,
         sub,
@@ -794,12 +903,18 @@ async fn set_xcom(
         &task_id,
         &key,
         &value,
+        query.map_index,
         query.dag_result,
         query.mapped_length,
     )
     .await
     {
-        Ok(()) => StatusCode::CREATED.into_response(),
+        Ok(()) => (
+            StatusCode::CREATED,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"message":"XCom successfully set"}"#,
+        )
+            .into_response(),
         Err(err) => execution_error(err),
     }
 }

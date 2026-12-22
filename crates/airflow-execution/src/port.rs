@@ -1248,67 +1248,6 @@ pub async fn rtif(pool: &PgPool, id: &str, rendered_fields: &Value) -> Result<()
     Ok(())
 }
 
-/// `GET /execution/xcoms/{dag_id}/{run_id}/{task_id}/{key}`.
-pub async fn get_xcom(
-    pool: &PgPool,
-    dag_id: &str,
-    run_id: &str,
-    task_id: &str,
-    key: &str,
-    map_index: i32,
-    include_prior_dates: bool,
-) -> Result<Value, ExecutionError> {
-    let value: Option<Value> = sqlx::query_scalar(
-        r#"
-        select x.value from xcom_v2 x
-        join task_instance ti on ti.id = x.task_instance_id
-        where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3
-          and ti.region_index = $4 and x.key = $5
-        limit 1
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(task_id)
-    .bind(map_index)
-    .bind(key)
-    .fetch_optional(pool)
-    .await?
-    .flatten();
-    if value.is_some() {
-        return Ok(json!({ "key": key, "value": value }));
-    }
-    if include_prior_dates {
-        let value: Option<Value> = sqlx::query_scalar(
-            r#"
-            select x.value from xcom_v2 x
-            join task_instance ti on ti.id = x.task_instance_id
-            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-            join dag_run cur on cur.dag_id = $1 and cur.run_id = $2
-            where ti.dag_id = $1 and ti.task_id = $3 and ti.region_index = $4 and x.key = $5
-              and cur.logical_date is not null and dr.logical_date < cur.logical_date
-            order by dr.logical_date desc
-            limit 1
-            "#,
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(task_id)
-        .bind(map_index)
-        .bind(key)
-        .fetch_optional(pool)
-        .await?
-        .flatten();
-        if value.is_some() {
-            return Ok(json!({ "key": key, "value": value }));
-        }
-    }
-    Err(ExecutionError::NotFound(json!({
-        "reason": "not_found",
-        "message": format!("XCom with key: {key} not found"),
-    })))
-}
-
 /// `LOOP_XCOM_PREFIX` (`models/dynamic_region.py:56`).
 const LOOP_XCOM_PREFIX: &str = "_airflow_loop_";
 
@@ -1322,63 +1261,8 @@ pub(crate) fn reject_reserved_xcom_key(key: &str) -> Result<(), ExecutionError> 
     Ok(())
 }
 
-/// `POST /execution/xcoms/...`: the writer is the token's task instance (`_find_writer_id`).
-#[expect(clippy::too_many_arguments)]
-pub async fn set_xcom(
-    pool: &PgPool,
-    token_id: &str,
-    dag_id: &str,
-    run_id: &str,
-    task_id: &str,
-    key: &str,
-    value: &Value,
-    dag_result: bool,
-    mapped_length: Option<i32>,
-) -> Result<(), ExecutionError> {
-    reject_reserved_xcom_key(key)?;
-    if key.is_empty() {
-        return Err(ExecutionError::BadRequest(
-            "XCom key must be a non-empty string.".to_string(),
-        ));
-    }
-    let writer = sqlx::query(
-        "select id::text, region_index from task_instance where id = $1::uuid and dag_id = $2 and run_id = $3 and task_id = $4",
-    )
-    .bind(token_id)
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(task_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(writer) = writer else {
-        return Err(ExecutionError::NotFound(json!({
-            "reason": "not_found",
-            "message": format!("Task Instance '{task_id}' not found in '{run_id}'"),
-        })));
-    };
-    let writer_id: String = writer.try_get("id")?;
-    sqlx::query(
-        r#"
-        insert into xcom_v2 (id, task_instance_id, key, value, "timestamp", dag_result, mapped_length)
-        values ($1, $2::uuid, $3, $4, now(), $5, $6)
-        on conflict (task_instance_id, key) do update
-           set value = excluded.value, "timestamp" = excluded."timestamp",
-               dag_result = excluded.dag_result, mapped_length = excluded.mapped_length
-        "#,
-    )
-    .bind(uuid::Uuid::now_v7())
-    .bind(&writer_id)
-    .bind(key)
-    .bind(value)
-    .bind(dag_result)
-    .bind(mapped_length)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 /// Python slice semantics for `start:stop:step`, used by the XCom sequence endpoint.
-fn py_slice(
+pub(crate) fn py_slice(
     values: &[Value],
     start: Option<i64>,
     stop: Option<i64>,
@@ -1422,56 +1306,6 @@ fn py_slice(
     let _ = (&mut start, &mut stop);
     out
 }
-/// `GET /execution/xcoms/{dag_id}/{run_id}/{task_id}/{key}/slice`: a bare JSON array of values.
-#[expect(clippy::too_many_arguments)]
-pub async fn get_xcom_slice(
-    pool: &PgPool,
-    dag_id: &str,
-    run_id: &str,
-    task_id: &str,
-    key: &str,
-    start: Option<i64>,
-    stop: Option<i64>,
-    step: Option<i64>,
-    include_prior_dates: bool,
-) -> Result<Value, ExecutionError> {
-    let rows: Vec<Value> = if include_prior_dates {
-        sqlx::query_scalar(
-            r#"
-            select x.value from xcom_v2 x
-            join task_instance ti on ti.id = x.task_instance_id
-            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-            join dag_run cur on cur.dag_id = $1 and cur.run_id = $2
-            where ti.dag_id = $1 and ti.task_id = $3 and x.key = $4
-              and cur.logical_date is not null and dr.logical_date <= cur.logical_date
-            order by dr.logical_date desc, ti.region_index
-            "#,
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(task_id)
-        .bind(key)
-        .fetch_all(pool)
-        .await?
-    } else {
-        sqlx::query_scalar(
-            r#"
-            select x.value from xcom_v2 x
-            join task_instance ti on ti.id = x.task_instance_id
-            where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and x.key = $4
-            order by ti.region_index
-            "#,
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(task_id)
-        .bind(key)
-        .fetch_all(pool)
-        .await?
-    };
-    Ok(Value::Array(py_slice(&rows, start, stop, step)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
