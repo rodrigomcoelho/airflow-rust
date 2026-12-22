@@ -12,6 +12,7 @@ use airflow_conn::{
 };
 use airflow_ui_api::dto::admin::ConnectionTestResponse;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::error::ApiError;
 
@@ -856,20 +857,61 @@ fn connection_test_not_found(connection_id: &str) -> ConnectionTestError {
 
 /// `POST /api/v2/connections/test` (`routes/public/connections.py:324-390`).
 ///
-/// shortcut: provider hooks are Python-defined; validation, secret lookup and the test run in
-/// `scripts/metadata_child.py` against the upstream datamodel. Upgrade when hooks have a native
-/// registry in the shared crates.
+/// The body validation, `[core] test_connection` gate and stored-vs-transient decision are
+/// native. Only the provider hook boundary (`Connection.get_connection_from_secrets` for a
+/// stored connection and `Connection.test_connection()`) runs in a short-lived metadata child.
+/// `RUST_API_METADATA_REFERENCE=1` keeps the previous two-call Python child flow for A/B.
 pub async fn test_connection(
     body: serde_json::Value,
     access: &ConnectionTestAccess,
 ) -> Result<ConnectionTestResponse, ConnectionTestError> {
-    let raw = airflow_dags::metadata::connection_test(body.clone(), false)
+    if airflow_dags::metadata::reference() {
+        return test_connection_reference(body, access).await;
+    }
+    let validated = validate_connection_test_body(&body)?;
+    ensure_test_connection_enabled()?;
+    let transient_conn_id = transient_conn_id();
+    if validated.is_stored() {
+        let connection_id = validated.connection_id.clone();
+        let stored_team = airflow_conn::connection_team(&connection_id)
+            .await
+            .map_err(|_| connection_test_internal())?;
+        let body_team = validated.team_name.clone().flatten();
+        let effective_team = stored_team.filter(|team| !team.is_empty()).or(body_team);
+        if !access.allows_team(effective_team.as_deref()) {
+            return Err(connection_test_not_found(&connection_id));
+        }
+        let request = json!({
+            "mode": "connection_test",
+            "stored": {"connection_id": connection_id, "team_name": effective_team},
+            "transient_conn_id": transient_conn_id,
+        });
+        let response = airflow_dags::metadata::connection_test_hook(request)
+            .await
+            .map_err(child_error)?;
+        if response.get("found").and_then(serde_json::Value::as_bool) == Some(false) {
+            return Err(connection_test_not_found(&connection_id));
+        }
+        return parse_hook_response(&response);
+    }
+    let request = json!({
+        "mode": "connection_test",
+        "transient": validated.transient_connection(),
+        "transient_conn_id": transient_conn_id,
+    });
+    let response = airflow_dags::metadata::connection_test_hook(request)
         .await
-        .map_err(|error| ConnectionTestError {
-            status: 500,
-            message: error,
-            body: None,
-        })?;
+        .map_err(child_error)?;
+    parse_hook_response(&response)
+}
+
+async fn test_connection_reference(
+    body: serde_json::Value,
+    access: &ConnectionTestAccess,
+) -> Result<ConnectionTestResponse, ConnectionTestError> {
+    let raw = airflow_dags::metadata::connection_test_legacy(body.clone(), false)
+        .await
+        .map_err(child_error)?;
     match parse_connection_test(&raw)? {
         ChildConnectionTest::Response(response) => Ok(response),
         ChildConnectionTest::Stored {
@@ -883,19 +925,440 @@ pub async fn test_connection(
             if !access.allows_team(effective_team.as_deref()) {
                 return Err(connection_test_not_found(&connection_id));
             }
-            let raw = airflow_dags::metadata::connection_test(body, true)
+            let raw = airflow_dags::metadata::connection_test_legacy(body, true)
                 .await
-                .map_err(|error| ConnectionTestError {
-                    status: 500,
-                    message: error,
-                    body: None,
-                })?;
+                .map_err(child_error)?;
             match parse_connection_test(&raw)? {
                 ChildConnectionTest::Response(response) => Ok(response),
                 ChildConnectionTest::Stored { .. } => Err(connection_test_internal()),
             }
         }
     }
+}
+
+fn child_error(error: String) -> ConnectionTestError {
+    ConnectionTestError {
+        status: 500,
+        message: error,
+        body: None,
+    }
+}
+
+fn parse_hook_response(
+    value: &serde_json::Value,
+) -> Result<ConnectionTestResponse, ConnectionTestError> {
+    if value.get("found").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(connection_test_internal());
+    }
+    let status = value
+        .get("status")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(connection_test_internal)?;
+    let message = value
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(connection_test_internal)?;
+    Ok(ConnectionTestResponse {
+        status,
+        message: message.to_string(),
+    })
+}
+
+fn ensure_test_connection_enabled() -> Result<(), ConnectionTestError> {
+    let value =
+        airflow_config::get("core", "test_connection").unwrap_or_else(|| "Disabled".to_string());
+    if value.trim().eq_ignore_ascii_case("enabled") {
+        Ok(())
+    } else {
+        Err(ConnectionTestError {
+            status: 403,
+            message: "Testing connections is disabled in Airflow configuration. Contact your \
+                      deployment admin to enable it."
+                .to_string(),
+            body: None,
+        })
+    }
+}
+
+fn transient_conn_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+}
+
+const CONNECTION_TEST_BODY_FIELDS: [&str; 10] = [
+    "connection_id",
+    "conn_type",
+    "description",
+    "host",
+    "login",
+    "schema",
+    "port",
+    "password",
+    "extra",
+    "team_name",
+];
+
+#[derive(Debug)]
+struct ValidatedConnectionTest {
+    connection_id: String,
+    conn_type: Option<Option<String>>,
+    description: Option<Option<String>>,
+    host: Option<Option<String>>,
+    login: Option<Option<String>>,
+    schema: Option<Option<String>>,
+    port: Option<Option<i64>>,
+    password: Option<Option<String>>,
+    extra: Option<Option<String>>,
+    team_name: Option<Option<String>>,
+    fields_set: Vec<&'static str>,
+}
+
+impl ValidatedConnectionTest {
+    fn is_stored(&self) -> bool {
+        self.fields_set
+            .iter()
+            .all(|field| matches!(*field, "connection_id" | "team_name"))
+    }
+
+    /// `ConnectionTestBody.model_dump(by_alias=True)` for `Connection(**data)`.
+    fn transient_connection(&self) -> serde_json::Value {
+        json!({
+            "conn_id": self.connection_id,
+            "conn_type": self.conn_type.clone().flatten(),
+            "description": self.description.clone().flatten(),
+            "host": self.host.clone().flatten(),
+            "login": self.login.clone().flatten(),
+            "schema": self.schema.clone().flatten(),
+            "port": self.port.flatten(),
+            "password": self.password.clone().flatten(),
+            "extra": self.extra.clone().flatten(),
+            "team_name": self.team_name.clone().flatten(),
+        })
+    }
+}
+
+fn validation_message(errors: &[serde_json::Value]) -> String {
+    let count = errors.len();
+    let header = format!(
+        "{count} validation error{} for ConnectionTestBody",
+        if count == 1 { "" } else { "s" }
+    );
+    let lines: Vec<String> = errors
+        .iter()
+        .map(|error| {
+            let location = error
+                .get("loc")
+                .and_then(serde_json::Value::as_array)
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .filter(|part| *part != "body")
+                        .collect::<Vec<_>>()
+                        .join(".")
+                })
+                .unwrap_or_default();
+            let message = error
+                .get("msg")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Invalid value");
+            if location.is_empty() {
+                format!("  {message}")
+            } else {
+                format!("{location}\n  {message}")
+            }
+        })
+        .collect();
+    format!("{header}\n{}", lines.join("\n"))
+}
+
+fn validation_failure(errors: Vec<serde_json::Value>) -> ConnectionTestError {
+    let message = validation_message(&errors);
+    ConnectionTestError {
+        status: 422,
+        message,
+        body: Some(json!({"detail": errors})),
+    }
+}
+
+fn model_validation_failure(message: &str, input: &serde_json::Value) -> ConnectionTestError {
+    validation_failure(vec![airflow_dags::api_error::model_error(
+        message, input, false,
+    )])
+}
+
+fn extra_validation_error(message: &str, input: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "type": "value_error",
+        "loc": ["body", "extra"],
+        "msg": format!("Value error, {message}"),
+        "input": input,
+        "ctx": {"error": {}},
+    })
+}
+
+fn lax_port(value: &serde_json::Value) -> Option<i64> {
+    match value {
+        serde_json::Value::Bool(flag) => Some(if *flag { 1 } else { 0 }),
+        serde_json::Value::Number(number) => number.as_i64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|float| float.is_finite() && float.fract() == 0.0)
+                .map(|float| float as i64)
+        }),
+        serde_json::Value::String(text) => airflow_dags::api_error::normalize_int_text(text)?
+            .parse::<i64>()
+            .ok(),
+        _ => None,
+    }
+}
+
+fn contains_mask(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => text.contains("***"),
+        serde_json::Value::Array(items) => items.iter().any(contains_mask),
+        serde_json::Value::Object(map) => map.values().any(contains_mask),
+        _ => false,
+    }
+}
+
+fn validate_connection_test_body(
+    value: &serde_json::Value,
+) -> Result<ValidatedConnectionTest, ConnectionTestError> {
+    let Some(map) = value.as_object() else {
+        return Err(validation_failure(vec![json!({
+            "type": "model_attributes_type",
+            "loc": ["body"],
+            "msg": "Input should be a valid dictionary or object to extract fields from",
+            "input": value,
+        })]));
+    };
+    let mut errors = Vec::new();
+    let connection_id = match map.get("connection_id") {
+        None => {
+            errors.push(airflow_dags::api_error::missing_field("connection_id", map));
+            None
+        }
+        Some(serde_json::Value::String(text)) => {
+            if text.chars().count() > 200 {
+                errors.push(airflow_dags::api_error::string_too_long(
+                    "connection_id",
+                    text,
+                    200,
+                ));
+            }
+            let valid = !text.is_empty()
+                && text.chars().all(|character| {
+                    character.is_alphanumeric() || matches!(character, '_' | '.' | '-')
+                });
+            if !valid {
+                errors.push(json!({
+                    "type": "string_pattern_mismatch",
+                    "loc": ["body", "connection_id"],
+                    "msg": r"String should match pattern '^[\w.-]+$'",
+                    "input": text,
+                    "ctx": {"pattern": r"^[\w.-]+$"},
+                }));
+            }
+            if valid && text.chars().count() <= 200 {
+                Some(text.clone())
+            } else {
+                None
+            }
+        }
+        Some(other) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                "connection_id",
+                "Input should be a valid string",
+                other,
+            ));
+            None
+        }
+    };
+    let string_field = |name: &str, errors: &mut Vec<serde_json::Value>| match map.get(name) {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(serde_json::Value::String(text)) => Some(Some(text.clone())),
+        Some(other) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                name,
+                "Input should be a valid string",
+                other,
+            ));
+            None
+        }
+    };
+    let conn_type = match map.get("conn_type") {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(serde_json::Value::String(text)) => Some(Some(text.clone())),
+        Some(other) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                "conn_type",
+                "Input should be a valid string",
+                other,
+            ));
+            None
+        }
+    };
+    let description = string_field("description", &mut errors);
+    let host = string_field("host", &mut errors);
+    let login = string_field("login", &mut errors);
+    let schema = string_field("schema", &mut errors);
+    let port = match map.get("port") {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(port_value) => match lax_port(port_value) {
+            Some(port) => Some(Some(port)),
+            None => {
+                errors.push(airflow_dags::api_error::int_value_error("port", port_value));
+                None
+            }
+        },
+    };
+    let password = string_field("password", &mut errors);
+    let extra = match map.get("extra") {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(serde_json::Value::String(text)) if text.is_empty() => Some(Some("{}".to_string())),
+        Some(serde_json::Value::String(text)) => {
+            match serde_json::from_str::<serde_json::Value>(text) {
+                Ok(serde_json::Value::Object(_)) => Some(Some(text.clone())),
+                Ok(_) => {
+                    errors.push(extra_validation_error(
+                        "The `extra` field must be a valid JSON object (e.g., {'key': 'value'})",
+                        &serde_json::Value::String(text.clone()),
+                    ));
+                    None
+                }
+                Err(_) => {
+                    errors.push(extra_validation_error(
+                        "The `extra` field must be a valid JSON object (e.g., {'key': 'value'}), \
+                         but encountered non-JSON in `extra` field",
+                        &serde_json::Value::String(text.clone()),
+                    ));
+                    None
+                }
+            }
+        }
+        Some(other) => {
+            errors.push(airflow_dags::api_error::field_error(
+                "string_type",
+                "extra",
+                "Input should be a valid string",
+                other,
+            ));
+            None
+        }
+    };
+    let team_name = string_field("team_name", &mut errors);
+    if let Some(Some(name)) = &team_name
+        && name.chars().count() > 50
+    {
+        errors.push(airflow_dags::api_error::string_too_long(
+            "team_name",
+            name,
+            50,
+        ));
+    }
+    errors.extend(airflow_dags::api_error::extra_errors(
+        map,
+        &CONNECTION_TEST_BODY_FIELDS,
+    ));
+    if !errors.is_empty() {
+        return Err(validation_failure(errors));
+    }
+    if team_name
+        .as_ref()
+        .and_then(|value| value.as_ref())
+        .is_some()
+        && !airflow_config::multi_team()
+    {
+        return Err(model_validation_failure(
+            "team_name cannot be set when multi_team mode is disabled. \
+             Please contact your administrator.",
+            value,
+        ));
+    }
+    let fields_set: Vec<&'static str> = CONNECTION_TEST_BODY_FIELDS
+        .iter()
+        .copied()
+        .filter(|field| map.contains_key(*field))
+        .collect();
+    let validated = ValidatedConnectionTest {
+        connection_id: connection_id.unwrap_or_default(),
+        conn_type,
+        description,
+        host,
+        login,
+        schema,
+        port,
+        password,
+        extra,
+        team_name,
+        fields_set,
+    };
+    if validated.is_stored() {
+        return Ok(validated);
+    }
+    let required = [
+        "conn_type",
+        "extra",
+        "host",
+        "login",
+        "password",
+        "port",
+        "schema",
+    ];
+    let mut missing: Vec<&str> = required
+        .iter()
+        .copied()
+        .filter(|field| !validated.fields_set.contains(field))
+        .collect();
+    missing.sort_unstable();
+    if !missing.is_empty() {
+        return Err(model_validation_failure(
+            &format!(
+                "Send only `connection_id` to test the stored connection, or every field of the \
+                 connection to test (null if unset). Missing: {}.",
+                missing.join(", ")
+            ),
+            value,
+        ));
+    }
+    if validated
+        .conn_type
+        .as_ref()
+        .and_then(|value| value.as_ref())
+        .is_none()
+    {
+        return Err(model_validation_failure(
+            "`conn_type` is required to test the connection in the request.",
+            value,
+        ));
+    }
+    let password_masked = validated
+        .password
+        .as_ref()
+        .and_then(|value| value.as_deref())
+        .is_some_and(|password| password.contains("***"));
+    let extra_masked = validated
+        .extra
+        .as_ref()
+        .and_then(|value| value.as_deref())
+        .filter(|extra| !extra.is_empty())
+        .and_then(|extra| serde_json::from_str::<serde_json::Value>(extra).ok())
+        .is_some_and(|extra| contains_mask(&extra));
+    if password_masked || extra_masked {
+        return Err(model_validation_failure(
+            "The connection to test contains masked values (`***`). Send only `connection_id` \
+             to test the stored connection, or include the credentials to test.",
+            value,
+        ));
+    }
+    Ok(validated)
 }
 
 fn parse_connection_test(raw: &str) -> Result<ChildConnectionTest, ConnectionTestError> {
@@ -1110,5 +1573,118 @@ mod tests {
         };
         assert!(!no_read.allows_team(Some("team_a")));
         assert!(!no_read.allows_team(None));
+    }
+
+    fn connection_test_error(value: serde_json::Value) -> ConnectionTestError {
+        validate_connection_test_body(&value).expect_err("body must be rejected")
+    }
+
+    fn error_detail(error: &ConnectionTestError) -> Vec<serde_json::Value> {
+        error.body.as_ref().expect("validation body")["detail"]
+            .as_array()
+            .expect("detail array")
+            .clone()
+    }
+
+    fn complete_test_body() -> serde_json::Value {
+        json!({
+            "connection_id": "new_conn",
+            "conn_type": "fs",
+            "description": null,
+            "host": null,
+            "login": null,
+            "schema": null,
+            "port": null,
+            "password": null,
+            "extra": "{\"path\":\"/\"}"
+        })
+    }
+
+    #[test]
+    fn connection_test_validation_matches_the_pydantic_errors() {
+        let empty = connection_test_error(json!({}));
+        assert_eq!(empty.status, 422);
+        assert_eq!(
+            error_detail(&empty),
+            vec![json!({"type": "missing", "loc": ["body", "connection_id"],
+                        "msg": "Field required", "input": {}})]
+        );
+
+        let stored = validate_connection_test_body(&json!({"connection_id": "stored_global"}))
+            .expect("stored body");
+        assert!(stored.is_stored());
+
+        let bad_id = connection_test_error(json!({"connection_id": "bad id"}));
+        assert_eq!(
+            error_detail(&bad_id)[0],
+            json!({"type": "string_pattern_mismatch", "loc": ["body", "connection_id"],
+                   "msg": r"String should match pattern '^[\w.-]+$'", "input": "bad id",
+                   "ctx": {"pattern": r"^[\w.-]+$"}})
+        );
+
+        let partial =
+            connection_test_error(json!({"connection_id": "new_conn", "conn_type": "fs"}));
+        assert_eq!(
+            error_detail(&partial)[0]["msg"],
+            "Value error, Send only `connection_id` to test the stored connection, or every field of the connection to test (null if unset). Missing: extra, host, login, password, port, schema."
+        );
+        assert_eq!(error_detail(&partial)[0]["loc"], json!(["body"]));
+
+        let null_conn_type = connection_test_error(json!({
+            "connection_id": "new_conn", "conn_type": null, "host": null, "login": null,
+            "schema": null, "port": null, "password": null, "extra": null
+        }));
+        assert_eq!(
+            error_detail(&null_conn_type)[0]["msg"],
+            "Value error, `conn_type` is required to test the connection in the request."
+        );
+
+        let masked = connection_test_error(json!({
+            "connection_id": "new_conn", "conn_type": "fs", "host": null, "login": null,
+            "schema": null, "port": null, "password": "***", "extra": null
+        }));
+        assert_eq!(
+            error_detail(&masked)[0]["msg"],
+            "Value error, The connection to test contains masked values (`***`). Send only `connection_id` to test the stored connection, or include the credentials to test."
+        );
+
+        let masked_extra = connection_test_error(json!({
+            "connection_id": "new_conn", "conn_type": "fs", "host": null, "login": null,
+            "schema": null, "port": null, "password": "pw",
+            "extra": "{\"auth\":{\"token\":\"***\"}}"
+        }));
+        assert_eq!(error_detail(&masked_extra)[0]["type"], "value_error");
+
+        let mut mixed = complete_test_body();
+        mixed["port"] = json!("x");
+        mixed["extra"] = json!("not-json");
+        mixed["zzz"] = json!(1);
+        let errors = error_detail(&connection_test_error(mixed));
+        assert_eq!(errors.len(), 3);
+        assert_eq!(errors[0]["type"], "int_parsing");
+        assert_eq!(errors[1]["type"], "value_error");
+        assert_eq!(errors[2]["type"], "extra_forbidden");
+        assert_eq!(errors[2]["loc"], json!(["body", "zzz"]));
+
+        let mut empty_extra = complete_test_body();
+        empty_extra["extra"] = json!("");
+        let valid = validate_connection_test_body(&empty_extra).expect("empty extra");
+        assert_eq!(valid.transient_connection()["extra"], "{}");
+        assert_eq!(valid.transient_connection()["conn_id"], "new_conn");
+    }
+
+    #[test]
+    fn connection_test_rejects_team_name_outside_multi_team() {
+        let body = json!({"connection_id": "stored_global", "team_name": "team_ghost"});
+        if airflow_config::multi_team() {
+            assert!(validate_connection_test_body(&body).is_ok());
+        } else {
+            let error = connection_test_error(body);
+            assert_eq!(error.status, 422);
+            assert_eq!(
+                error_detail(&error)[0]["msg"],
+                "Value error, team_name cannot be set when multi_team mode is disabled. Please contact your administrator."
+            );
+        }
     }
 }

@@ -374,6 +374,7 @@ step "api/auth" auth_ab
 step "api/token" bash harness/api/token.sh
 step "api/writes" writes_ab
 step "api/connection-test" bash harness/api/connection-test.sh
+step "api/metadata" sh harness/api/metadata.sh
 step "api/task-instance-dry-run" task_instance_dry_run_ab
 step "api/dag-run-wait" dag_run_wait_ab
 step "api/task-group-patch" task_group_patch_ab
