@@ -205,6 +205,22 @@ with DAG(
 '''
 
 
+def asset_dag(marker: str) -> str:
+    return f'''from datetime import datetime
+from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import Asset, DAG
+
+with DAG(
+    dag_id="zip_asset",
+    schedule=[Asset("zip_asset_dataset")],
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    description="zip asset {marker}",
+):
+    EmptyOperator(task_id="task")
+'''
+
+
 def plain_source(marker: str) -> str:
     return f'''from datetime import datetime
 from airflow.providers.standard.operators.empty import EmptyOperator
@@ -238,6 +254,7 @@ def write_archive(path: Path, variant: str) -> None:
     marker = "initial" if variant == "initial" else "edited"
     members = [
         ("good.py", single_dag("zip_good", f"zip good {marker}")),
+        ("asset.py", asset_dag(marker)),
         ("helper.py", HELPER_PY),
         ("__pycache__/cache.py", single_dag("zip_cache", "cached")),
         ("__MACOSX/._good.py", single_dag("zip_macos", "macos")),
@@ -383,6 +400,7 @@ def check_state(state: str) -> dict:
     required = {
         "mixed_plain_a",
         "mixed_plain_b",
+        "zip_asset",
         "zip_pyc",
         "global_alpha",
         "global_beta",
@@ -416,6 +434,8 @@ def check_state(state: str) -> dict:
     if state != "remove_archive":
         assert dags["zip_good"]["relative_fileloc"] == "archive.zip/good.py", dags["zip_good"]
         assert dags["zip_good"]["fileloc"] == "/fixture/mixed/archive.zip/good.py", dags["zip_good"]
+        assert dags["zip_asset"]["relative_fileloc"] == "archive.zip/asset.py", dags["zip_asset"]
+        assert dags["zip_asset"]["fileloc"] == "/fixture/mixed/archive.zip/asset.py", dags["zip_asset"]
     if state in ("initial", "edit_pyc", "edit_plain_zip"):
         assert dags["zip_second"]["relative_fileloc"] == "archive.zip/sub/second.py", dags["zip_second"]
     if state in ("add", "remove_member"):
@@ -452,8 +472,10 @@ def check_state(state: str) -> dict:
         raise SystemExit(f"{state}: zip_pyc description {dags['zip_pyc']['description']!r}")
     if state in ("remove_member", "remove_archive") and not dags["zip_second"]["is_stale"]:
         raise SystemExit(f"{state}: zip_second should be stale")
+    if state == "remove_member" and dags["zip_asset"]["is_stale"]:
+        raise SystemExit(f"{state}: zip_asset should stay live")
     if state == "remove_archive":
-        for dag_id in ("zip_good", "zip_third"):
+        for dag_id in ("zip_good", "zip_asset", "zip_third"):
             if not dags[dag_id]["is_stale"]:
                 raise SystemExit(f"{state}: {dag_id} should be stale")
         for dag_id in ("mixed_plain_a", "mixed_plain_b", "zip_pyc"):
@@ -476,12 +498,12 @@ if sys.argv[2] == "check":
         new = by_id(ref["serialized"])["zip_pyc"]["dag_hash"]
         if old == new:
             raise SystemExit("edit_pyc: hash did not change")
-        for dag_id in ("zip_good", "mixed_plain_a", "mixed_plain_b"):
+        for dag_id in ("zip_good", "zip_asset", "mixed_plain_a", "mixed_plain_b"):
             if by_id(ref["serialized"])[dag_id]["dag_hash"] != by_id(initial["serialized"])[dag_id]["dag_hash"]:
                 raise SystemExit(f"edit_pyc: {dag_id} should not change")
     if state == "edit_plain_zip":
         previous = load(str(WORK / "ref-edit_pyc"))
-        for dag_id in ("zip_good", "mixed_plain_a", "mixed_plain_b"):
+        for dag_id in ("zip_good", "zip_asset", "mixed_plain_a", "mixed_plain_b"):
             if by_id(ref["serialized"])[dag_id]["dag_hash"] == by_id(previous["serialized"])[dag_id]["dag_hash"]:
                 raise SystemExit(f"edit_plain_zip: {dag_id} hash did not change")
     print(f"state {state}: {len(ref['dag'])} dags, {len(ref['code'])} codes, {len(ref['errors'])} errors")
@@ -683,9 +705,44 @@ env \
   target/debug/airflow-dagproc > "$WORK/daemon.log" 2>&1 &
 NATIVE_PID=$!
 
-wait_sql "select count(*) from dag where bundle_name in ($BUNDLE_NAMES) and not is_stale" 11 initial 60
+wait_sql "select count(*) from dag where bundle_name in ($BUNDLE_NAMES) and not is_stale" 12 initial 60
 wait_sql "select count(*) from dag where dag_id='failing_ok' and not is_stale" 1 failing 15
-echo "daemon initial parse: 11 live dags"
+echo "daemon initial parse: 12 live dags"
+
+# A ZIP caught mid-copy (readable but corrupt directory) keeps its member definitions and Dags
+# live; the parse child records one archive import error, which does not touch member rows.
+asset_expression_before="$(psql_scratch "select asset_expression::text from dag where dag_id='zip_asset'")"
+asset_hash_before="$(psql_scratch "select dag_hash from serialized_dag where dag_id='zip_asset'")"
+case "$asset_expression_before" in
+  *zip_asset_dataset*) ;;
+  *) echo "zip_asset has no asset expression: $asset_expression_before" >&2; exit 1 ;;
+esac
+cp "$WORK/fixture/mixed/archive.zip" "$WORK/archive.zip.full"
+.venv/bin/python - "$WORK/fixture/mixed/archive.zip" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+data = path.read_bytes()
+path.write_bytes(data[:100])
+PY
+wait_sql "select count(*) from import_error where bundle_name='mixed' and filename='archive.zip'" 1 "archive-truncated-error" 20
+wait_sql "select count(*) from dag where bundle_name='mixed' and dag_id in ('zip_good','zip_asset') and is_stale = false and has_import_errors = false" 2 "archive-truncated-live" 10
+wait_sql "select count(*) from dag where bundle_name='mixed' and is_stale" 0 "archive-truncated-none-stale" 10
+asset_expression_after="$(psql_scratch "select asset_expression::text from dag where dag_id='zip_asset'")"
+asset_hash_after="$(psql_scratch "select dag_hash from serialized_dag where dag_id='zip_asset'")"
+[ "$asset_expression_after" = "$asset_expression_before" ] || {
+  echo "asset_expression lost while archive truncated" >&2
+  exit 1
+}
+[ "$asset_hash_after" = "$asset_hash_before" ] || {
+  echo "serialized_dag changed while archive truncated" >&2
+  exit 1
+}
+cp "$WORK/archive.zip.full" "$WORK/fixture/mixed/archive.zip"
+wait_sql "select count(*) from import_error where bundle_name='mixed' and filename='archive.zip'" 0 "archive-restored" 20
+wait_sql "select is_stale::text from dag where dag_id='zip_asset'" false "archive-restored-live" 10
+echo "archive truncated: members live, asset references survived, import error only on archive"
 
 old_pyc_hash="$(psql_scratch "select dag_hash from serialized_dag where dag_id='zip_pyc'")"
 .venv/bin/python "$WORK/build_fixture.py" "$WORK" pyc "$WORK/fixture/mixed/pyc.zip" v2
@@ -791,7 +848,7 @@ if grep -qE '^(list_definitions|discover)$' "$WORK/modes.log"; then
   exit 1
 fi
 grep -qx parse "$WORK/modes.log" || { echo "parse request missing" >&2; exit 1; }
-wait_sql "select count(*) from dag where bundle_name='mixed' and not is_stale" 5 "builtin-parsed" 10
+wait_sql "select count(*) from dag where bundle_name='mixed' and not is_stale" 6 "builtin-parsed" 10
 echo "built-in importers: 1 spawn for parse, 0 discovery requests, 2 runs in ${elapsed}s"
 
 # Custom might_contain_dag_callable decides archive members too (Python listing path).
@@ -816,7 +873,7 @@ env \
   tail -40 "$WORK/callable.log" >&2
   exit 1
 }
-wait_sql "select count(*) from dag where bundle_name='mixed' and not is_stale" 4 "callable-parsed" 10
+wait_sql "select count(*) from dag where bundle_name='mixed' and not is_stale" 5 "callable-parsed" 10
 wait_sql "select count(*) from dag where dag_id='zip_second'" 0 "callable-rejected-member" 5
 grep -qx discover "$WORK/modes.log" || { echo "custom callable did not use Python listing" >&2; exit 1; }
 if grep -qx list_definitions "$WORK/modes.log"; then

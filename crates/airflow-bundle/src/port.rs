@@ -238,6 +238,9 @@ struct CachedCandidate {
 struct ZipListing {
     listed: bool,
     definitions: Vec<String>,
+    /// The archive could not be opened or its central directory could not be read; `definitions`
+    /// is empty and a caller with a previous listing keeps those definitions instead.
+    unreadable: bool,
 }
 
 #[derive(Default)]
@@ -506,7 +509,16 @@ impl Discovery {
                     .to_string_lossy()
                     .replace('\\', "/");
                 let listing = zip_listing(path, &archive_relative, options.safe_mode);
-                (listing.listed, listing.definitions)
+                if listing.unreadable {
+                    let definitions = self
+                        .candidates
+                        .get(path)
+                        .map(|entry| entry.definitions.clone())
+                        .unwrap_or_default();
+                    (true, definitions)
+                } else {
+                    (listing.listed, listing.definitions)
+                }
             }
             None => match sniff(path, options.safe_mode)? {
                 Some(value) => (value, Vec::new()),
@@ -540,25 +552,21 @@ fn is_candidate(path: &Path) -> bool {
 /// safe mode (one member read error keeps the archive listed, like a `DagImportError`). Archive
 /// open/read failures keep the archive as a candidate; the Python parse child records the error.
 fn zip_listing(path: &Path, archive_relative: &str, safe_mode: bool) -> ZipListing {
+    let unreadable = || ZipListing {
+        listed: true,
+        unreadable: true,
+        ..ZipListing::default()
+    };
     let Ok(file) = File::open(path) else {
-        return ZipListing {
-            listed: true,
-            ..ZipListing::default()
-        };
+        return unreadable();
     };
     let Ok(mut archive) = ZipArchive::new(file) else {
-        return ZipListing {
-            listed: true,
-            ..ZipListing::default()
-        };
+        return unreadable();
     };
     let mut names = Vec::with_capacity(archive.len());
     for index in 0..archive.len() {
         let Ok(entry) = archive.by_index_raw(index) else {
-            return ZipListing {
-                listed: true,
-                ..ZipListing::default()
-            };
+            return unreadable();
         };
         let name = entry
             .name()
@@ -619,8 +627,8 @@ fn zip_listing(path: &Path, archive_relative: &str, safe_mode: bool) -> ZipListi
             listing.definitions.push(loc);
             continue;
         }
-        // shortcut: the safe-mode sniff reads at most MAX_ZIP_SNIFF_BYTES per member; a marker
-        // after that prefix is missed, upgrade if huge Dag files need full-member sniffing.
+        // shortcut: the safe-mode sniff reads at most MAX_ZIP_SNIFF_BYTES per member; a member
+        // that reaches the cap is kept for the parse child's own full safe-mode check.
         let mut bytes = Vec::new();
         if member
             .take(MAX_ZIP_SNIFF_BYTES)
@@ -631,7 +639,7 @@ fn zip_listing(path: &Path, archive_relative: &str, safe_mode: bool) -> ZipListi
             listing.definitions.push(loc);
             continue;
         }
-        if might_contain_dag_bytes(&bytes) {
+        if bytes.len() as u64 == MAX_ZIP_SNIFF_BYTES || might_contain_dag_bytes(&bytes) {
             listing.listed = true;
             listing.definitions.push(loc);
         }
@@ -1112,5 +1120,71 @@ mod tests {
             second[0].definitions,
             vec!["dags.zip/one.py", "dags.zip/two.py"]
         );
+    }
+
+    #[test]
+    fn a_truncated_archive_keeps_previous_member_definitions_until_readable_again() {
+        let tree = TempTree::new("zip-truncated");
+        let path = tree.0.join("dags.zip");
+        let dag = b"from airflow import DAG\n";
+        write_zip(&path, &[("good.py", &dag[..]), ("sub/second.py", &dag[..])]);
+        let mut discovery = Discovery::new();
+        let first = discovery
+            .scan(&tree.0, DiscoveryOptions::default())
+            .expect("first");
+        let expected = vec!["dags.zip/good.py", "dags.zip/sub/second.py"];
+        assert_eq!(first[0].definitions, expected);
+        let stamp = first[0].stamp;
+
+        let bytes = fs::read(&path).expect("archive bytes");
+        fs::write(&path, &bytes[..bytes.len() / 2]).expect("truncate");
+        let truncated = discovery
+            .scan(&tree.0, DiscoveryOptions::default())
+            .expect("truncated");
+        assert_eq!(truncated.len(), 1);
+        assert_eq!(truncated[0].definitions, expected);
+        assert_ne!(truncated[0].stamp, stamp);
+
+        write_zip(&path, &[("good.py", &dag[..]), ("sub/second.py", &dag[..])]);
+        let restored = discovery
+            .scan(&tree.0, DiscoveryOptions::default())
+            .expect("restored");
+        assert_eq!(restored[0].definitions, expected);
+    }
+
+    #[test]
+    fn a_readable_archive_drops_a_removed_member_immediately() {
+        let tree = TempTree::new("zip-member-removed");
+        let path = tree.0.join("dags.zip");
+        let dag = b"from airflow import DAG\n";
+        write_zip(&path, &[("good.py", &dag[..]), ("sub/second.py", &dag[..])]);
+        let mut discovery = Discovery::new();
+        let first = discovery
+            .scan(&tree.0, DiscoveryOptions::default())
+            .expect("first");
+        assert_eq!(
+            first[0].definitions,
+            vec!["dags.zip/good.py", "dags.zip/sub/second.py"]
+        );
+
+        write_zip(&path, &[("good.py", &dag[..])]);
+        let second = discovery
+            .scan(&tree.0, DiscoveryOptions::default())
+            .expect("second");
+        assert_eq!(second[0].definitions, vec!["dags.zip/good.py"]);
+    }
+
+    #[test]
+    fn a_member_reaching_the_sniff_cap_is_kept_without_markers() {
+        let tree = TempTree::new("zip-sniff-cap");
+        let path = tree.0.join("dags.zip");
+        let large = vec![b'x'; MAX_ZIP_SNIFF_BYTES as usize + 16];
+        let small = b"x no dag markers\n";
+        write_zip(&path, &[("big.py", &large), ("helper.py", small)]);
+        let listed = Discovery::new()
+            .scan(&tree.0, DiscoveryOptions::default())
+            .expect("scan");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].definitions, vec!["dags.zip/big.py"]);
     }
 }

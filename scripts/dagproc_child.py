@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import enum
+import errno
 import functools
 import inspect
 import json
@@ -1167,13 +1168,17 @@ def dag_ir(dag) -> dict:
 def parse(file: str, bundle_path: str, bundle_name: str, serializer: str = "python") -> dict:
     """Parse one file. Runs in the forked child, after Airflow is already imported."""
     # Docker Desktop bind mounts can briefly report a file replaced by an atomic rename as
-    # present but fail to open it; retry before the Bag records a spurious read error.
+    # present but fail to open it; retry only transient lookup/IO errors before the Bag records
+    # a spurious read error. Permission/directory errors are real and fail immediately.
+    transient_open_errors = {errno.ENOENT, errno.EIO, getattr(errno, "ESTALE", -1)}
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
         try:
             with open(file, "rb"):
                 break
-        except OSError:
+        except OSError as exc:
+            if exc.errno not in transient_open_errors:
+                break
             time.sleep(0.02)
     from airflow.configuration import conf
     from airflow.dag_processing.dagbag import BundleDagBag
