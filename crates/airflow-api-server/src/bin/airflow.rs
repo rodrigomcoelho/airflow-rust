@@ -133,6 +133,12 @@ async fn main() {
                         nodename = rest.get(index + 1).cloned();
                         index += 1;
                     }
+                    flag if flag.starts_with("--queues=") => {
+                        queues = Some(flag["--queues=".len()..].to_string());
+                    }
+                    flag if flag.starts_with("-q") && flag.len() > 2 => {
+                        queues = Some(flag[2..].to_string());
+                    }
                     flag => {
                         eprintln!("airflow: the native celery worker does not support {flag}");
                         exit(2);
@@ -152,9 +158,8 @@ async fn main() {
             if let Some(queues) = queues
                 && std::env::var_os("RUST_WORKER_QUEUE").is_none()
             {
-                // `-q a,b` consumes the first queue; the native worker runs one queue.
-                let first = queues.split(',').next().unwrap_or("default");
-                worker.env("RUST_WORKER_QUEUE", first);
+                // `-q a,b` is a comma-delimited list of queues, as in the Celery worker.
+                worker.env("RUST_WORKER_QUEUE", queues);
             }
             if let Some(nodename) = nodename
                 && std::env::var_os("RUST_WORKER_NODENAME").is_none()

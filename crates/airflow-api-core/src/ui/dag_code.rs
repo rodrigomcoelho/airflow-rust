@@ -98,12 +98,6 @@ pub async fn dag_version_diff(
             message: detail,
         }),
         Err(airflow_dags::DiffError::BadRequest(detail)) => Err(ApiError::BadRequest(detail)),
-        Err(airflow_dags::DiffError::Unsupported) => Err(ApiError::Response {
-            status: 501,
-            message:
-                r#"{"detail":"the native Dag version diff does not cover this stored payload"}"#
-                    .to_string(),
-        }),
         Err(airflow_dags::DiffError::Internal(detail)) => Err(ApiError::Internal(detail)),
     }
 }

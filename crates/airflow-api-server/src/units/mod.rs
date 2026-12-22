@@ -2308,20 +2308,6 @@ async fn route_78(State(original): State<Original>, req: Request) -> Response {
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dependencies",
         req.uri().path(),
     );
-    let query = req.uri().query().unwrap_or_default().to_string();
-    let native = match (
-        params.get("dag_id"),
-        params.get("dag_run_id"),
-        params.get("task_id"),
-    ) {
-        (Some(dag_id), Some(run_id), Some(task_id)) => {
-            ::airflow_dags::dependencies::supported(dag_id, run_id, task_id, -1, &query).await
-        }
-        _ => false,
-    };
-    if !native {
-        return original::proxy(State(original), req).await;
-    }
     airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dependencies",
         params,
@@ -2338,25 +2324,6 @@ async fn route_79(State(original): State<Original>, req: Request) -> Response {
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dependencies",
         req.uri().path(),
     );
-    let query = req.uri().query().unwrap_or_default().to_string();
-    let map_index = params
-        .get("map_index")
-        .and_then(|raw| raw.parse::<i32>().ok());
-    let native = match (
-        map_index,
-        params.get("dag_id"),
-        params.get("dag_run_id"),
-        params.get("task_id"),
-    ) {
-        (Some(map_index), Some(dag_id), Some(run_id), Some(task_id)) => {
-            ::airflow_dags::dependencies::supported(dag_id, run_id, task_id, map_index, &query)
-                .await
-        }
-        _ => true,
-    };
-    if !native {
-        return original::proxy(State(original), req).await;
-    }
     airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dependencies",
         params,
@@ -2715,20 +2682,6 @@ async fn route_100(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagVersions/diff", req.uri().path());
-    let Some(dag_id) = params.get("dag_id") else {
-        return (
-            axum::http::StatusCode::NOT_FOUND,
-            [(axum::http::header::CONTENT_TYPE, "application/json")],
-            r#"{"error":"API route not found"}"#,
-        )
-            .into_response();
-    };
-    let query = req.uri().query().unwrap_or_default().to_string();
-    if let Some((base, target)) = crate::units::airflow_dags::diff_version_pair(&query)
-        && ::airflow_dags::unavailable_native(dag_id, base, target).await
-    {
-        return original::proxy(State(original), req).await;
-    }
     airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagVersions/diff", params, req).await
 }
 
@@ -2765,6 +2718,29 @@ fn json_response(status: axum::http::StatusCode, body: String) -> Response {
     response
 }
 
+fn raw_body_dag_id(bytes: &[u8]) -> Result<Option<String>, Response> {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(bytes)
+    else {
+        return Ok(None);
+    };
+    match map.get("dag_id") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(json_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            r#"{"detail":"'dag_id' must be a string"}"#.to_string(),
+        )),
+    }
+}
+
+fn backfill_error_response(err: ::airflow_ops::BackfillError) -> Response {
+    json_response(
+        axum::http::StatusCode::from_u16(err.status())
+            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+        err.body(),
+    )
+}
+
 fn proxy_check_error(err: ::airflow_dags::ApiError) -> Response {
     if let ::airflow_dags::ApiError::Internal(message) = &err {
         return json_response(
@@ -2785,7 +2761,8 @@ async fn checked_proxy_needed(
     result.map_err(proxy_check_error)
 }
 
-/// `POST /api/v2/backfills`: the native create for the common body; the rest goes to the proxy.
+/// `POST /api/v2/backfills`: the native create, including reprocessing and the supported body
+/// and timetable shapes.
 async fn route_102(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
@@ -2805,48 +2782,56 @@ async fn route_102(State(original): State<Original>, req: Request) -> Response {
             );
         }
     };
-    let Some(create) = ::airflow_ops::parse_create_backfill(&bytes) else {
-        return original::proxy(State(original), rebuild(&parts, bytes)).await;
-    };
     let query = parts.uri.query().unwrap_or_default().to_string();
-    if let Some(response) = authorize_backfill_body(&create.dag_id, caller.as_ref()).await {
-        // The reference lists `action_logging()` before `requires_access_backfill`: a refused
-        // attempt is audited with the addressed Dag's team.
-        crate::action_log::record_parts(
-            "create_backfill",
-            "POST",
-            &query,
-            &HashMap::new(),
-            &bytes,
-            user_id.as_deref(),
-        )
-        .await;
+    let raw_dag_id = match raw_body_dag_id(&bytes) {
+        Ok(dag_id) => dag_id,
+        Err(response) => {
+            record_create_backfill(&query, &bytes, user_id.as_deref()).await;
+            return response;
+        }
+    };
+    if let Some(response) = authorize_backfill_body(raw_dag_id.as_deref(), caller.as_ref()).await {
+        record_create_backfill(&query, &bytes, user_id.as_deref()).await;
+        return response;
+    }
+    let create = match ::airflow_ops::parse_create_backfill(&bytes) {
+        Ok(create) => create,
+        Err(err) => {
+            record_create_backfill(&query, &bytes, user_id.as_deref()).await;
+            return backfill_error_response(err);
+        }
+    };
+    if create.drain_dag
+        && let Some(response) = authorize_drain_dag(&create.dag_id, caller.as_ref()).await
+    {
+        record_create_backfill(&query, &bytes, user_id.as_deref()).await;
         return response;
     }
     let user_name = crate::action_log::user_display_name(user_id.as_deref())
         .await
         .unwrap_or_default();
     let result = ::airflow_ops::create_backfill(&create, &user_name).await;
-    if let Err(::airflow_ops::BackfillError::Unsupported) = result {
+    if matches!(&result, Err(::airflow_ops::BackfillError::Unsupported)) {
+        // The reference audits proxied requests itself; do not record a second row.
         return original::proxy(State(original), rebuild(&parts, bytes)).await;
     }
+    record_create_backfill(&query, &bytes, user_id.as_deref()).await;
+    match result {
+        Ok(body) => json_response(axum::http::StatusCode::OK, body),
+        Err(err) => backfill_error_response(err),
+    }
+}
+
+async fn record_create_backfill(query: &str, bytes: &[u8], user_id: Option<&str>) {
     crate::action_log::record_parts(
         "create_backfill",
         "POST",
-        &query,
+        query,
         &HashMap::new(),
-        &bytes,
-        user_id.as_deref(),
+        bytes,
+        user_id,
     )
     .await;
-    match result {
-        Ok(body) => json_response(axum::http::StatusCode::OK, body),
-        Err(err) => json_response(
-            axum::http::StatusCode::from_u16(err.status())
-                .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
-            err.body(),
-        ),
-    }
 }
 
 /// `POST /api/v2/backfills/dry_run`: the same filter without writes and without `action_logging`.
@@ -2868,27 +2853,28 @@ async fn route_103(State(original): State<Original>, req: Request) -> Response {
             );
         }
     };
-    let Some(create) = ::airflow_ops::parse_create_backfill(&bytes) else {
-        return original::proxy(State(original), rebuild(&parts, bytes)).await;
+    let raw_dag_id = match raw_body_dag_id(&bytes) {
+        Ok(dag_id) => dag_id,
+        Err(response) => return response,
     };
-    if let Some(response) = authorize_backfill_body(&create.dag_id, caller.as_ref()).await {
+    if let Some(response) = authorize_backfill_body(raw_dag_id.as_deref(), caller.as_ref()).await {
         return response;
     }
+    let create = match ::airflow_ops::parse_create_backfill(&bytes) {
+        Ok(create) => create,
+        Err(err) => return backfill_error_response(err),
+    };
     match ::airflow_ops::dry_run_backfill(&create).await {
         Ok(body) => json_response(axum::http::StatusCode::OK, body),
         Err(::airflow_ops::BackfillError::Unsupported) => {
             original::proxy(State(original), rebuild(&parts, bytes)).await
         }
-        Err(err) => json_response(
-            axum::http::StatusCode::from_u16(err.status())
-                .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
-            err.body(),
-        ),
+        Err(err) => backfill_error_response(err),
     }
 }
 
-/// `requires_access_backfill(method="POST")`: RUN on the Dag named in the body.
-async fn authorize_backfill_body(
+/// `drain_dag=true`: `is_authorized_dag(method="PUT", details=DagDetails(id=dag_id))`.
+async fn authorize_drain_dag(
     dag_id: &str,
     caller: Option<&::airflow_auth::Claims>,
 ) -> Option<Response> {
@@ -2909,8 +2895,48 @@ async fn authorize_backfill_body(
     };
     if ::airflow_fab::authorize::authorize_dag_or_missing(
         &permissions,
-        "POST",
+        "PUT",
         Some(dag_id),
+        ::airflow_fab::authorize::Entity::None,
+    )
+    .await
+    {
+        None
+    } else {
+        Some(json_response(
+            axum::http::StatusCode::FORBIDDEN,
+            serde_json::json!({
+                "detail": format!("Draining requires permission to edit Dag: {dag_id}")
+            })
+            .to_string(),
+        ))
+    }
+}
+
+/// `requires_access_backfill(method="POST")`: RUN on the Dag named in the body.
+async fn authorize_backfill_body(
+    dag_id: Option<&str>,
+    caller: Option<&::airflow_auth::Claims>,
+) -> Option<Response> {
+    let Some(caller) = caller else {
+        return Some(json_response(
+            axum::http::StatusCode::FORBIDDEN,
+            r#"{"detail":"Forbidden"}"#.to_string(),
+        ));
+    };
+    let permissions = match ::airflow_fab::authorize::Permissions::for_claims(caller).await {
+        Ok(permissions) => permissions,
+        Err(err) => {
+            return Some(json_response(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&err),
+            ));
+        }
+    };
+    if ::airflow_fab::authorize::authorize_dag_or_missing(
+        &permissions,
+        "POST",
+        dag_id,
         ::airflow_fab::authorize::Entity::Run,
     )
     .await

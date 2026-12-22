@@ -394,7 +394,7 @@ fn task_string(task: &Value, key: &str, default: &str) -> String {
 }
 
 /// `priority_weight` per `task.priority_strategy`: own weight plus the transitive relatives.
-pub(crate) fn priority_weight(task: &Value, tasks: &HashMap<&str, &Value>, rule: &str) -> i64 {
+pub fn priority_weight(task: &Value, tasks: &HashMap<&str, &Value>, rule: &str) -> i64 {
     let own = task
         .get("priority_weight")
         .and_then(Value::as_i64)
