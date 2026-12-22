@@ -114,6 +114,7 @@ pub async fn get_variable(
             });
         }
         Lookup::Denied => return Err(denied()),
+        Lookup::Failed => return Err(ExecutionError::ServerError),
         Lookup::NotFound => {}
     }
     if let Some(value) = environment_variable(key, team) {
@@ -227,25 +228,35 @@ pub async fn connection(
             });
         }
         Lookup::Denied => return Err(denied()),
+        Lookup::Failed => return Err(ExecutionError::ServerError),
         Lookup::NotFound => {}
     }
     if let Some(value) = environment_connection_value(conn_id, team) {
         // A malformed environment connection is an exception in the reference backend, which
         // the dispatcher logs and skips: fall through to the metastore.
-        if let Ok(parsed) = airflow_conn::secret::parse_env_connection(conn_id, &value) {
-            let conn_type = parsed.conn_type.ok_or_else(|| {
-                ExecutionError::Internal("environment connection has no conn_type".into())
-            })?;
-            return Ok(Connection {
-                conn_id: parsed.conn_id,
-                conn_type,
-                host: parsed.host,
-                schema: parsed.schema,
-                login: parsed.login,
-                password: parsed.password,
-                port: parsed.port,
-                extra: parsed.extra,
-            });
+        match airflow_conn::secret::parse_env_connection(conn_id, &value) {
+            Ok(parsed) => {
+                let conn_type = parsed.conn_type.ok_or_else(|| {
+                    ExecutionError::Internal("environment connection has no conn_type".into())
+                })?;
+                return Ok(Connection {
+                    conn_id: parsed.conn_id,
+                    conn_type,
+                    host: parsed.host,
+                    schema: parsed.schema,
+                    login: parsed.login,
+                    password: parsed.password,
+                    port: parsed.port,
+                    extra: parsed.extra,
+                });
+            }
+            Err(_) => {
+                // The value is a secret: only the id is named.
+                eprintln!(
+                    "airflow-execution: AIRFLOW_CONN_{} is malformed",
+                    conn_id.to_uppercase()
+                );
+            }
         }
     }
     let row = sqlx::query(

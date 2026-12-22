@@ -53,7 +53,6 @@ x-rust-common:
     RUST_DAGPROC_CHILD: python3.13 /opt/airflow/scripts/dagproc_child.py
     RUST_DAGPROC_WORKDIR: /tmp/airflow-dagproc
     RUST_DAGPROC_CHILD_WORK: /tmp/airflow-dagproc
-    RUST_EXECUTION_SECRETS_CHILD: python3.13 /opt/airflow/scripts/secrets_child.py
     _PIP_ADDITIONAL_REQUIREMENTS: ''
   volumes:
     - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags

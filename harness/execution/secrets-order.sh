@@ -127,7 +127,6 @@ start_reference() {
     -e AIRFLOW__API__SECRET_KEY=sx-harness \
     -e PYTHONPATH=/opt/airflow/custom \
     -v "$PWD/harness/execution/fixtures:/opt/airflow/custom:ro" \
-    -v "$PWD/scripts:/opt/airflow/scripts:ro" \
     "${env_args[@]}" \
     --entrypoint bash apache/airflow:3.4.1 -c \
     'airflow db migrate && exec airflow api-server --workers 1' >/dev/null
@@ -143,8 +142,8 @@ start_rust() {
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg://airflow:airflow@localhost:$PG_PORT/airflow" \
     AIRFLOW_CONFIG="$TMP/airflow.cfg" AIRFLOW_HOME="$TMP" \
     EXECUTION_PORT="$RUST_PORT" \
-    RUST_EXECUTION_SECRETS_CHILD="docker exec -i $NET-api python3.13 /opt/airflow/scripts/secrets_child.py" \
-    RUST_EXECUTION_SECRETS_TIMEOUT=30 \
+    RUST_EXECUTION_SECRETS_CHILD="docker exec -i $NET-api python3.13" \
+    RUST_EXECUTION_SECRETS_TIMEOUT="${SX_RUST_TIMEOUT:-30}" \
     "$EXECUTION_BIN" > "$TMP/rust.log" 2>&1 &
   RUST_PID=$!
   wait_http "$RUST/execution/health" "the native Execution API" || {
@@ -228,6 +227,59 @@ expect_eq() {
   fi
 }
 
+status_of() {
+  local method="$1" path="$2" token="$3"
+  curl -sS -o "$TMP/probe.body" -w '%{http_code}' -X "$method" \
+    -H "Authorization: Bearer $token" "$RUST$path"
+}
+
+# Native-only checks the reference cannot be compared with: it has no child process, no timeout
+# and no request concurrency bound to observe. The A/B probes above already prove the printing
+# backend does not corrupt the protocol.
+native_robustness() {
+  local token="$1"
+  echo "--- native robustness"
+  local i pids=() bad elapsed_ms start end
+  start=$(python3 -c 'import time; print(time.time_ns())')
+  for i in $(seq 1 200); do
+    ( curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $token" \
+        "$RUST/execution/variables/quick_var" > "$TMP/concurrent.$i" ) &
+    pids+=($!)
+  done
+  wait "${pids[@]}"
+  end=$(python3 -c 'import time; print(time.time_ns())')
+  bad=$(cat "$TMP"/concurrent.* | grep -vc '^200$' || true)
+  elapsed_ms=$(( (end - start) / 1000000 ))
+  expect_eq "$bad" "0" "200 concurrent lookups all answered"
+  if [ "$elapsed_ms" -ge 15000 ]; then
+    echo "DIFF: 200 concurrent lookups took ${elapsed_ms}ms (serial would be ~40000ms)" >&2
+    FAILED=$((FAILED + 1))
+  else
+    printf 'ok   200 concurrent lookups in %sms\n' "$elapsed_ms"
+  fi
+  printf 'ok   child pid/rss: %s kB\n' "$(curl -sS -H "Authorization: Bearer $token" "$RUST/execution/variables/rss_var")"
+
+  # A wedged backend call is a 500, never a silent 404; after three in a row the next lookup
+  # works on a fresh child.
+  stop_rust
+  SX_RUST_TIMEOUT=1 start_rust
+  local attempt
+  for attempt in 1 2 3; do
+    expect_eq "$(status_of GET /execution/variables/slow_var "$token")" "500" \
+      "a slow backend call times out as 500 ($attempt)"
+  done
+  expect_eq "$(status_of GET /execution/connections/backend_conn "$token")" "200" \
+    "the next lookup works after the timeouts"
+
+  # A backend that kills the child: 500, and the server keeps serving.
+  expect_eq "$(status_of GET /execution/variables/exit_var "$token")" "500" \
+    "a backend that exits the child is a 500"
+  expect_eq "$(status_of GET /execution/connections/backend_conn "$token")" "200" \
+    "the next lookup works after the child died"
+  stop_rust
+  SX_RUST_TIMEOUT=30 start_rust
+}
+
 variant() {
   local multi="$1"
   MULTI="$multi"
@@ -249,6 +301,9 @@ variant() {
   token="$(mint "$ti")"
   probe_all "$token"
   write_probes "$token"
+  if [ "$MULTI" = True ]; then
+    native_robustness "$token"
+  fi
   stop_rust
   docker rm -f "$NET-api" >/dev/null 2>&1 || true
 }
