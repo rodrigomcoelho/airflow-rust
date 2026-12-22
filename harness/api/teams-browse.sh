@@ -233,6 +233,92 @@ cursor_probe() {
     "/api/v2/eventLogs?limit=1&order_by=id&cursor=$(enc "$previous")"
 }
 
+wildcard_paths() {
+  cat <<'EOF'
+/api/v2/dags/~/dagRuns?limit=100
+/api/v2/dags/~/dagRuns?limit=100&state=failed
+/api/v2/dags/~/dagRuns?limit=100&run_type=manual
+/api/v2/dags/~/dagRuns?limit=100&run_after_gte=2026-01-01T00:00:00Z
+/api/v2/dags/~/dagRuns?limit=100&logical_date_gte=2026-01-01T00:00:00Z
+/api/v2/dags/~/dagRuns?limit=100&start_date_gte=2026-01-01T00:00:00Z
+/api/v2/dags/~/dagRuns?limit=100&end_date_lte=2026-12-31T00:00:00Z
+/api/v2/dags/~/dagRuns?limit=100&duration_gte=1
+/api/v2/dags/~/dagRuns?limit=100&updated_at_gte=2026-01-01T00:00:00Z
+/api/v2/dags/~/dagRuns?limit=100&conf_contains=x
+/api/v2/dags/~/dagRuns?limit=100&dag_version=1
+/api/v2/dags/~/dagRuns?limit=100&bundle_version=fixture-1
+/api/v2/dags/~/dagRuns?limit=100&teams=team_a
+/api/v2/dags/~/dagRuns?limit=100&teams=team_b
+/api/v2/dags/~/dagRuns?limit=100&tags=ui-parity
+/api/v2/dags/~/dagRuns?limit=100&tags=ui-parity&tags_match_mode=all
+/api/v2/dags/~/dagRuns?limit=100&run_id_pattern=scheduled&run_id_prefix_pattern=scheduled
+/api/v2/dags/~/dagRuns?limit=100&triggering_user_name_pattern=air&triggering_user_name_prefix_pattern=air
+/api/v2/dags/~/dagRuns?limit=100&dag_id_pattern=ui_parity&dag_id_prefix_pattern=ui_parity
+/api/v2/dags/~/dagRuns?limit=100&partition_key_pattern=x&partition_key_prefix_pattern=x
+/api/v2/dags/~/dagRuns?limit=100&consuming_asset_pattern=x
+/api/v2/dags/~/dagRuns?limit=100&partition_date_gte=2026-01-15
+/api/v2/dags/~/dagRuns?limit=100&order_by=-updated_at&cursor=
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&state=success
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&task_id=extract
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&map_index=-1
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&run_after_gte=2026-01-01T00:00:00Z
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&logical_date_gte=2026-01-01T00:00:00Z
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&start_date_gte=2026-01-01T00:00:00Z
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&end_date_lte=2026-12-31T00:00:00Z
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&updated_at_gte=2026-01-01T00:00:00Z
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&duration_gte=1
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&task_display_name_pattern=extract&task_display_name_prefix_pattern=ext
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&dag_id_pattern=ui_parity&dag_id_prefix_pattern=ui_parity
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&run_id_pattern=scheduled&run_id_prefix_pattern=scheduled
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&pool=default_pool&pool_name_pattern=default&pool_name_prefix_pattern=def
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&queue=default&queue_name_pattern=default&queue_name_prefix_pattern=def
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&executor=CeleryExecutor
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&version_number=1
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&teams=team_a
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&teams=team_b
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&try_number=1
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&operator=EmptyOperator
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&operator_name_pattern=Empty&operator_name_prefix_pattern=Emp
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&rendered_map_index_pattern=0&rendered_map_index_prefix_pattern=0
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&region_id=00000000-0000-0000-0000-000000000000&region_index=-1
+/api/v2/dags/~/dagRuns/~/taskInstances?limit=100&order_by=-start_date&cursor=
+/api/v2/dags/canary/dagRuns/~/taskInstances?limit=100&state=success
+/api/v2/dags/~/dagRuns/scheduled__2026-01-15T06%3A00%3A00%2B00%3A00/taskInstances?limit=100&state=success
+EOF
+}
+
+wildcard_probe() {
+  local base="$1" who="$2" token="$3" allowed="$4"
+  local path
+  while IFS= read -r path; do
+    call "$base" "$who wildcard" "$token" "$path"
+    python3 - "$TMP/body" "$allowed" "$path" <<'PY'
+import json, sys
+raw = open(sys.argv[1]).read()
+allowed = sys.argv[2]
+path = sys.argv[3]
+try:
+    body = json.loads(raw)
+except json.JSONDecodeError:
+    raise SystemExit(0)
+if not isinstance(body, dict):
+    raise SystemExit(0)
+rows = body.get("dag_runs", body.get("task_instances"))
+if rows is None:
+    raise SystemExit(0)
+if allowed != "*":
+    allowed_set = set(filter(None, allowed.split()))
+    for row in rows:
+        dag = row.get("dag_id")
+        assert dag in allowed_set, f"{path}: leaked Dag {dag} to a restricted reader"
+if "limit=100" in path:
+    assert body.get("total_entries") == len(rows), (
+        f"{path}: total_entries {body.get('total_entries')} != {len(rows)}")
+PY
+  done < <(wildcard_paths)
+}
+
 rest_calls() {
   local base="$1"
   probe_rest "$base" admin "$ADMIN"
@@ -240,6 +326,10 @@ rest_calls() {
   probe_rest "$base" team_b_op "$TEAM_B"
   probe_rest "$base" viewer_a "$VIEWER_A"
   probe_rest "$base" op_none "$OP_NONE"
+  wildcard_probe "$base" admin "$ADMIN" "*"
+  wildcard_probe "$base" viewer_a "$VIEWER_A" "ui_parity_healthy ui_parity_states ui_parity_partitioned"
+  wildcard_probe "$base" team_b_op "$TEAM_B" "ui_parity_failed ui_parity_mapped"
+  wildcard_probe "$base" op_none "$OP_NONE" ""
   cursor_probe "$base" admin "$ADMIN"
   cursor_probe "$base" team_a_op "$TEAM_A"
   cursor_probe "$base" team_b_op "$TEAM_B"
