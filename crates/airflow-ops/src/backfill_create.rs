@@ -1860,7 +1860,6 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
         sqlx::query("update dag set is_paused = false, is_draining = true where dag_id = $1")
             .bind(&body.dag_id)
             .execute(&mut *tx)
-
             .await
             .map_err(internal)?;
     }
