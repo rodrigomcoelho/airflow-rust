@@ -27,6 +27,7 @@ futures-core = "0.3"
 getrandom = "0.4"
 hex = "0.4"
 hmac = "0.13"
+ignore = "0.4"
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 libc = "0.2"
 md-5 = "0.11"

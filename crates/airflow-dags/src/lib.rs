@@ -58,7 +58,7 @@ pub use dag_list::{
 pub use dag_run_patch::patch_dag_run;
 pub use dag_runs::{
     DagRunCollection, DagRunListParams, DeleteRunError, WaitLine, dag_run, dag_runs,
-    dag_runs_scoped, delete_run, parse_run_params, wait_line,
+    dag_runs_scoped, delete_run, parse_run_params, parse_run_params_unchecked, wait_line,
 };
 pub use dag_sources::{Accept, dag_source, negotiate};
 pub use dag_stats::{DagStatsCollection, dag_stats, parse_stats_params};
@@ -89,8 +89,9 @@ pub use task_instance_history::{task_instance_tries, task_instance_try};
 pub use task_instance_patch::{patch_task_group, patch_task_instance};
 pub use task_instances::{
     TaskInstanceCollection, TaskInstanceListParams, delete_task_instance_attempts,
-    mapped_task_instances, parse_ti_list_params, parse_ti_params, task_instances,
-    task_instances_for, task_instances_for_scoped,
+    mapped_task_instances, parse_mapped_list_params, parse_ti_list_params,
+    parse_ti_list_params_unchecked, parse_ti_params, task_instances, task_instances_for,
+    task_instances_for_scoped,
 };
 pub use tasks::{TaskCollection, dag_task, dag_tasks};
 pub use xcoms::{
