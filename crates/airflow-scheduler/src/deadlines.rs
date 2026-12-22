@@ -242,24 +242,151 @@ fn timeout_from_value(value: Option<&str>) -> Option<Duration> {
         .map(|seconds| Duration::from_secs(seconds as u64))
 }
 
-enum ChildWait {
-    Output(std::process::Output),
-    Timeout,
-    Failed,
+const RESPONSE_PREFIX: &str = "\u{1e}";
+const NO_ANSWER: &str = "callback child produced no answer";
+const CALLBACK_TIMEOUT: &str = "Callback execution timeout exceeded";
+const SPAWN_FAILED: &str = "callback child failed to spawn";
+
+type ChildLines = tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>;
+
+fn callback_mode(signature: &Value) -> &'static str {
+    if crate::callback::accepts_context(signature) {
+        "callback_context"
+    } else {
+        "callback_no_context"
+    }
 }
 
-/// Wait for the callback child, killing it when the configured timeout expires.
-async fn wait_child(child: tokio::process::Child, timeout: Option<Duration>) -> ChildWait {
-    let waited = match timeout {
-        Some(timeout) => match tokio::time::timeout(timeout, child.wait_with_output()).await {
-            Ok(result) => result,
-            Err(_) => return ChildWait::Timeout,
-        },
-        None => child.wait_with_output().await,
+/// Callable-result adaptation chosen by Rust from the child's raw signature metadata.
+fn factory_mode(signature: &Value) -> &'static str {
+    if !crate::callback::accepts_keyword_args(signature) {
+        "result_positional_context"
+    } else if crate::callback::accepts_context(signature) {
+        "result_keyword_context"
+    } else {
+        "result_no_args"
+    }
+}
+
+fn error_output(answer: &Value) -> Option<String> {
+    let error = answer.get("error")?;
+    let kind = error.get("type")?.as_str()?;
+    let message = error.get("message")?.as_str()?;
+    Some(crate::callback::callback_failure(kind, message))
+}
+
+/// Send one JSON command and read the next marker-framed response; user stdout is ignored.
+async fn exchange(
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut ChildLines,
+    request: &Value,
+) -> Result<Value, String> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut payload = request.to_string();
+    payload.push('\n');
+    if stdin.write_all(payload.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+        return Err(NO_ANSWER.to_string());
+    }
+    loop {
+        match lines.next_line().await {
+            Ok(Some(line)) => {
+                let Some(body) = line.strip_prefix(RESPONSE_PREFIX) else {
+                    continue;
+                };
+                return serde_json::from_str(body).map_err(|_| NO_ANSWER.to_string());
+            }
+            _ => return Err(NO_ANSWER.to_string()),
+        }
+    }
+}
+
+async fn drive_protocol(
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut ChildLines,
+    request: &Value,
+) -> Result<(), String> {
+    let module_path = request
+        .get("module_path")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let loaded = exchange(stdin, lines, request).await?;
+    if let Some(output) = error_output(&loaded) {
+        return Err(output);
+    }
+    if let Some(status) = loaded.get("status").and_then(Value::as_str) {
+        return Err(crate::callback::loader_failure(status, &module_path)
+            .unwrap_or_else(|| NO_ANSWER.to_string()));
+    }
+    if loaded.get("ok") != Some(&Value::Bool(true)) {
+        return Err(NO_ANSWER.to_string());
+    }
+    let signature = loaded.get("signature").cloned().unwrap_or(Value::Null);
+    let invoked = exchange(
+        stdin,
+        lines,
+        &json!({"op": "call", "mode": callback_mode(&signature)}),
+    )
+    .await?;
+    if let Some(output) = error_output(&invoked) {
+        return Err(output);
+    }
+    match invoked.get("result").and_then(Value::as_str) {
+        Some("done") => Ok(()),
+        Some("callable") => {
+            let result_signature = invoked.get("signature").cloned().unwrap_or(Value::Null);
+            let finished = exchange(
+                stdin,
+                lines,
+                &json!({"op": "call", "mode": factory_mode(&result_signature)}),
+            )
+            .await?;
+            if let Some(output) = error_output(&finished) {
+                return Err(output);
+            }
+            match finished.get("result").and_then(Value::as_str) {
+                Some("done") => Ok(()),
+                _ => Err(NO_ANSWER.to_string()),
+            }
+        }
+        _ => Err(NO_ANSWER.to_string()),
+    }
+}
+
+async fn drive_child(child: &mut tokio::process::Child, request: &Value) -> Result<(), String> {
+    use tokio::io::AsyncBufReadExt;
+
+    let Some(mut stdin) = child.stdin.take() else {
+        return Err(NO_ANSWER.to_string());
     };
-    match waited {
-        Ok(output) => ChildWait::Output(output),
-        Err(_) => ChildWait::Failed,
+    let Some(stdout) = child.stdout.take() else {
+        return Err(NO_ANSWER.to_string());
+    };
+    let mut lines = tokio::io::BufReader::new(stdout).lines();
+    let outcome = drive_protocol(&mut stdin, &mut lines, request).await;
+    drop(stdin);
+    drop(lines);
+    let _ = child.wait().await;
+    outcome
+}
+
+/// Run the child protocol under the configured timeout, killing the whole child mid-RPC.
+async fn drive_with_timeout(
+    child: &mut tokio::process::Child,
+    request: &Value,
+    timeout: Option<Duration>,
+) -> Result<(), String> {
+    let Some(timeout) = timeout else {
+        return drive_child(child, request).await;
+    };
+    match tokio::time::timeout(timeout, drive_child(child, request)).await {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(CALLBACK_TIMEOUT.to_string())
+        }
     }
 }
 
@@ -269,13 +396,7 @@ async fn run_executor_callback(pool: PgPool, callback_id: String, raw: Value, da
     let row = match crate::callback::decode_row(&raw) {
         Ok(row) => row,
         Err(output) => {
-            let _ = sqlx::query(
-                "update callback set state = 'failed', output = $2 where id = $1::uuid",
-            )
-            .bind(&callback_id)
-            .bind(output)
-            .execute(&pool)
-            .await;
+            record_callback_failure(&pool, &callback_id, &output).await;
             return;
         }
     };
@@ -287,7 +408,13 @@ async fn run_executor_callback(pool: PgPool, callback_id: String, raw: Value, da
             .await
             .ok()
             .flatten();
-    let request = row.into_request(&dags_folder, &relative.unwrap_or_default());
+    let request = match row.into_request(&dags_folder, &relative.unwrap_or_default()) {
+        Ok(request) => request,
+        Err(output) => {
+            record_callback_failure(&pool, &callback_id, &output).await;
+            return;
+        }
+    };
     let python =
         std::env::var("RUST_SCHEDULER_PYTHON").unwrap_or_else(|_| "python3.13".to_string());
     let child = tokio::process::Command::new(python)
@@ -298,53 +425,27 @@ async fn run_executor_callback(pool: PgPool, callback_id: String, raw: Value, da
         .kill_on_drop(true)
         .spawn();
     let Ok(mut child) = child else {
-        let _ = sqlx::query("update callback set state = 'failed', output = 'callback child failed to spawn' where id = $1::uuid")
-            .bind(&callback_id)
-            .execute(&pool)
-            .await;
+        record_callback_failure(&pool, &callback_id, SPAWN_FAILED).await;
         return;
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        let _ = stdin.write_all(request.to_string().as_bytes()).await;
-    }
-    let wait = wait_child(child, callback_execution_timeout()).await;
-    let (state, output) = match wait {
-        ChildWait::Timeout => (
-            "failed".to_string(),
-            Value::String("Callback execution timeout exceeded".to_string()),
-        ),
-        ChildWait::Output(output) => {
-            let line = String::from_utf8(output.stdout).ok().and_then(|stdout| {
-                stdout
-                    .lines()
-                    .rev()
-                    .find(|line| !line.trim().is_empty())
-                    .map(str::to_string)
-            });
-            let answer: Value = line
-                .and_then(|line| serde_json::from_str(&line).ok())
-                .unwrap_or_else(
-                    || json!({"state": "failed", "output": "callback child produced no answer"}),
-                );
-            let state = answer
-                .get("state")
-                .and_then(Value::as_str)
-                .unwrap_or("failed")
-                .to_string();
-            let output = answer.get("output").cloned().unwrap_or(Value::Null);
-            (state, output)
-        }
-        ChildWait::Failed => (
-            "failed".to_string(),
-            Value::String("callback child produced no answer".to_string()),
-        ),
+    let outcome = drive_with_timeout(&mut child, &request, callback_execution_timeout()).await;
+    let (state, output) = match outcome {
+        Ok(()) => ("success".to_string(), Value::Null),
+        Err(output) => ("failed".to_string(), Value::String(output)),
     };
     let _ = sqlx::query("update callback set state = $2, output = $3 where id = $1::uuid")
         .bind(&callback_id)
         .bind(state)
         .bind(output.as_str())
         .execute(&pool)
+        .await;
+}
+
+async fn record_callback_failure(pool: &PgPool, callback_id: &str, output: &str) {
+    let _ = sqlx::query("update callback set state = 'failed', output = $2 where id = $1::uuid")
+        .bind(callback_id)
+        .bind(output)
+        .execute(pool)
         .await;
 }
 
@@ -398,35 +499,68 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_hung_child_is_killed_at_the_timeout() {
-        let child = Command::new("sh")
-            .args(["-c", "sleep 30"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("spawns");
-        let started = std::time::Instant::now();
-        let result = wait_child(child, Some(Duration::from_millis(200))).await;
-        assert!(matches!(result, ChildWait::Timeout));
-        assert!(started.elapsed() < Duration::from_secs(5));
+    #[test]
+    fn modes_follow_the_reference_signature_predicates() {
+        let context = json!([["context", 1]]);
+        let no_params = json!([]);
+        let var_keyword = json!([["kwargs", 4]]);
+        let var_positional = json!([["args", 2]]);
+        assert_eq!(callback_mode(&context), "callback_context");
+        assert_eq!(callback_mode(&var_keyword), "callback_context");
+        assert_eq!(callback_mode(&no_params), "callback_no_context");
+        assert_eq!(factory_mode(&context), "result_keyword_context");
+        assert_eq!(factory_mode(&no_params), "result_positional_context");
+        assert_eq!(factory_mode(&var_keyword), "result_keyword_context");
+        assert_eq!(factory_mode(&var_positional), "result_positional_context");
+    }
+
+    #[test]
+    fn child_error_records_are_formatted_in_rust() {
+        let answer = json!({
+            "error": {"type": "ValueError", "message": "boom"},
+        });
+        assert_eq!(
+            error_output(&answer),
+            Some("Callback execution failed: ValueError: boom".to_string())
+        );
+        assert_eq!(
+            error_output(&json!({"error": {"type": "ValueError"}})),
+            None
+        );
     }
 
     #[tokio::test]
-    async fn a_fast_child_returns_before_the_timeout() {
-        let child = Command::new("sh")
-            .args(["-c", "printf 'quick'"])
-            .stdin(std::process::Stdio::null())
+    async fn marker_framed_protocol_ignores_user_stdout() {
+        let script = "read _; printf 'user log\\n\\036{\"ok\":true,\"signature\":null}\\n'; read _; printf '\\036{\"result\":\"done\"}\\n'";
+        let mut child = Command::new("sh")
+            .args(["-c", script])
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .expect("spawns");
-        match wait_child(child, Some(Duration::from_secs(5))).await {
-            ChildWait::Output(output) => assert_eq!(output.stdout, b"quick"),
-            _ => panic!("expected output"),
-        }
+        let request = json!({"module_path": "mod", "attribute": "fn"});
+        let result = drive_with_timeout(&mut child, &request, Some(Duration::from_secs(5))).await;
+        assert_eq!(result, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_hung_child_is_killed_at_the_timeout() {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawns");
+        let request = json!({"module_path": "mod", "attribute": "fn"});
+        let started = std::time::Instant::now();
+        let result =
+            drive_with_timeout(&mut child, &request, Some(Duration::from_millis(200))).await;
+        assert_eq!(result, Err(CALLBACK_TIMEOUT.to_string()));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(child.try_wait().expect("waits").is_some());
     }
 }
