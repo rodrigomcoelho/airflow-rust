@@ -221,7 +221,10 @@ struct ParsedFile {
 #[derive(Debug, Deserialize, Clone)]
 struct ParsedDag {
     dag_id: String,
+    #[serde(default)]
     data: Value,
+    #[serde(default)]
+    ir: Option<Value>,
 }
 
 struct Worker {
@@ -749,6 +752,10 @@ impl DagProcessor {
         due: &[(String, String, String)],
         mode: &str,
     ) -> Result<Vec<ParsedFile>, Error> {
+        let serializer = match std::env::var("RUST_DAGPROC_SERIALIZER").as_deref() {
+            Ok("python") => "python",
+            _ => "rust",
+        };
         let manifest: Vec<Value> = due
             .iter()
             .map(|(bundle_name, bundle_path, relative)| {
@@ -756,6 +763,7 @@ impl DagProcessor {
                     "file": format!("{bundle_path}/{relative}"),
                     "bundle_path": bundle_path,
                     "bundle_name": bundle_name,
+                    "serializer": serializer,
                 })
             })
             .collect();
@@ -767,6 +775,78 @@ impl DagProcessor {
             let result: ParsedFile =
                 serde_json::from_str(&text).map_err(|err| Error::Json(err.to_string()))?;
             results.push(result);
+        }
+        // The Rust serializer owns the 3.4.1 document schema. An IR construct it does not know
+        // falls back to the Python serializer for that Dag only, never failing the whole file.
+        let mut fallback: Vec<(usize, Vec<String>, String)> = Vec::new();
+        for (index, result) in results.iter_mut().enumerate() {
+            let mut failed = Vec::new();
+            let mut reasons = Vec::new();
+            for dag in &mut result.dags {
+                let Some(ir) = dag.ir.take() else {
+                    continue;
+                };
+                match airflow_serialized::serialize_dag(&ir) {
+                    Ok(data) => dag.data = data,
+                    Err(err) => {
+                        failed.push(dag.dag_id.clone());
+                        reasons.push(err.to_string());
+                    }
+                }
+            }
+            if !failed.is_empty() {
+                fallback.push((index, failed, reasons.join("; ")));
+            }
+        }
+        if !fallback.is_empty() {
+            let count: usize = fallback.iter().map(|(_, dags, _)| dags.len()).sum();
+            println!("airflow-dagproc: rust serializer fell back to Python for {count} dag(s)");
+            let fallback_manifest: Vec<Value> = fallback
+                .iter()
+                .filter_map(|(index, _, _)| due.get(*index))
+                .map(|(bundle_name, bundle_path, relative)| {
+                    json!({
+                        "file": format!("{bundle_path}/{relative}"),
+                        "bundle_path": bundle_path,
+                        "bundle_name": bundle_name,
+                        "serializer": "python",
+                    })
+                })
+                .collect();
+            let fallback_out = self
+                .manifest_round("fallback", "parse", &fallback_manifest)
+                .await?;
+            for ((index, failed_ids, reason), path) in fallback.iter().zip(fallback_out) {
+                println!(
+                    "airflow-dagproc: Python fallback for {}: {reason}",
+                    failed_ids.join(", ")
+                );
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
+                let fallback_result: ParsedFile =
+                    serde_json::from_str(&text).map_err(|err| Error::Json(err.to_string()))?;
+                let result = &mut results[*index];
+                for dag_id in failed_ids {
+                    if let Some(fallback_dag) = fallback_result
+                        .dags
+                        .iter()
+                        .find(|dag| &dag.dag_id == dag_id && !dag.data.is_null())
+                    {
+                        if let Some(dag) = result.dags.iter_mut().find(|dag| &dag.dag_id == dag_id)
+                        {
+                            dag.data = fallback_dag.data.clone();
+                        }
+                    } else {
+                        result.dags.retain(|dag| &dag.dag_id != dag_id);
+                    }
+                }
+                for (name, trace) in &fallback_result.import_errors {
+                    result
+                        .import_errors
+                        .entry(name.clone())
+                        .or_insert_with(|| trace.clone());
+                }
+            }
         }
         Ok(results)
     }
