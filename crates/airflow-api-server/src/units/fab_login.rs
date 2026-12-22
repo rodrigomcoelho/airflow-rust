@@ -9,11 +9,10 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::SocketAddr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -39,7 +38,7 @@ struct RateLimit {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct FabLoginConfig {
+pub(super) struct FabLoginConfig {
     #[serde(default)]
     supported: bool,
     login_url: String,
@@ -54,6 +53,7 @@ struct FabLoginConfig {
     csrf_time_limit: Option<i64>,
     csrf_field_name: String,
     csrf_headers: Vec<String>,
+    csrf_ssl_strict: bool,
     session_backend: String,
     session_permanent: bool,
     session_refresh_each_request: bool,
@@ -112,6 +112,13 @@ async fn raw_config() -> Option<FabLoginConfig> {
 
 async fn native_config() -> Option<FabLoginConfig> {
     raw_config().await.filter(FabLoginConfig::native_ok)
+}
+
+/// FAB token login (`POST /auth/token`) needs the same parsed settings; when the snapshot is
+/// unavailable or the configuration is unsupported, the caller falls back to the reference
+/// process instead of running without its rate limits.
+pub(super) async fn token_config() -> Option<FabLoginConfig> {
+    raw_config().await.filter(|cfg| cfg.supported)
 }
 
 fn now_seconds() -> i64 {
@@ -380,18 +387,15 @@ fn fab_safe_url(next: Option<&str>, host_url: &str, index_url: &str) -> String {
     url_unsplit(&target)
 }
 
-fn request_host_url(req_host: Option<&str>) -> String {
+fn request_host_url(req_host: Option<&str>, scheme: &str) -> String {
     let host = req_host
         .filter(|host| !host.is_empty())
         .unwrap_or("localhost");
-    format!("http://{host}/")
+    format!("{scheme}://{host}/")
 }
 
 pub(super) fn request_remote(req: &Request) -> String {
-    req.extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(address)| address.ip().to_string())
-        .unwrap_or_else(|| "127.0.0.1".to_string())
+    crate::proxy::effective(req).client
 }
 
 fn user_agent(headers: &HeaderMap) -> Option<&str> {
@@ -833,24 +837,24 @@ impl SessionState {
     }
 }
 
-fn token_cookie(cfg: &FabLoginConfig, token: &str) -> String {
+fn token_cookie(cfg: &FabLoginConfig, token: &str, request_https: bool) -> String {
     let root = root_path();
     let mut header = format!("_token={token}");
-    if cfg.api_ssl_cert {
+    if cfg.api_ssl_cert || request_https {
         header.push_str("; Secure");
     }
     header.push_str(&format!("; HttpOnly; Path={root}; SameSite=Lax"));
     header
 }
 
-fn delete_token_cookie(cfg: &FabLoginConfig, now: i64) -> String {
+fn delete_token_cookie(cfg: &FabLoginConfig, now: i64, request_https: bool) -> String {
     let root = root_path();
     let expires = chrono::DateTime::from_timestamp(now, 0)
         .unwrap_or_else(chrono::Utc::now)
         .format("%a, %d %b %Y %H:%M:%S GMT");
     let mut header =
         format!("_token=\"\"; expires={expires}; HttpOnly; Max-Age=0; Path={root}; SameSite=lax");
-    if cfg.api_ssl_cert {
+    if cfg.api_ssl_cert || request_https {
         header.push_str("; Secure");
     }
     header
@@ -883,6 +887,7 @@ async fn authenticated_redirect(
     generation: i64,
     now: i64,
     head_only: bool,
+    request_https: bool,
 ) -> Response {
     let next_url = fab_safe_url(next, host_url, index_url);
     let ttl = token_ttl_for(cfg, state, now_float());
@@ -902,7 +907,7 @@ async fn authenticated_redirect(
     append_header(
         &mut response,
         header::SET_COOKIE,
-        &token_cookie(cfg, &token),
+        &token_cookie(cfg, &token, request_https),
     );
     if let Err(err) = state.commit(&mut response, cfg, secret, now).await {
         eprintln!("airflow: FAB session save failed: {err}");
@@ -1050,9 +1055,11 @@ async fn login_get(
         return original::proxy(State(original), req).await;
     };
     let now = now_seconds();
+    let effective = crate::proxy::effective(&req);
+    let request_https = effective.scheme == "https";
     let host = request_host(&req);
-    let host_url = request_host_url(host.as_deref());
-    let remote = request_remote(&req);
+    let host_url = request_host_url(host.as_deref(), &effective.scheme);
+    let remote = effective.client;
     let next = query_value(req.uri().query().unwrap_or_default(), "next");
     let headers = req.headers().clone();
     let mut state = match SessionState::open(&headers, cfg, &secret, now).await {
@@ -1096,6 +1103,7 @@ async fn login_get(
             generation,
             now,
             head_only,
+            request_https,
         )
         .await;
     }
@@ -1156,11 +1164,234 @@ async fn login_get(
     response
 }
 
+/// Flask-WTF's `WTF_CSRF_SSL_STRICT` Referer check: an effective HTTPS POST must come from the
+/// same origin as the request host.
+fn referer_check(headers: &HeaderMap, host: Option<&str>) -> Result<(), &'static str> {
+    let referer = headers
+        .get(header::REFERER)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .ok_or("The referrer header is missing.")?;
+    let host = host
+        .filter(|value| !value.is_empty())
+        .unwrap_or("localhost");
+    let good = format!("https://{host}/");
+    if same_origin(referer, &good) {
+        Ok(())
+    } else {
+        Err("The referrer does not match the host.")
+    }
+}
+
+fn split_origin(uri: &str) -> Option<(String, Option<String>, Option<u16>)> {
+    let (scheme, rest) = match uri.find(':') {
+        Some(index)
+            if index > 0
+                && uri[..index]
+                    .chars()
+                    .next()
+                    .is_some_and(|first| first.is_ascii_alphabetic())
+                && uri[..index]
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')) =>
+        {
+            (uri[..index].to_ascii_lowercase(), &uri[index + 1..])
+        }
+        _ => (String::new(), uri),
+    };
+    let netloc = match rest.strip_prefix("//") {
+        Some(after) => {
+            let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+            &after[..end]
+        }
+        None => "",
+    };
+    let hostport = netloc
+        .rsplit_once('@')
+        .map_or(netloc, |(_, hostport)| hostport);
+    let (hostname, port_text) = if let Some(after_bracket) = hostport.strip_prefix('[') {
+        let end = after_bracket.find(']')?;
+        let rest = &after_bracket[end + 1..];
+        let port = if rest.is_empty() {
+            None
+        } else {
+            Some(rest.strip_prefix(':')?)
+        };
+        (&after_bracket[..end], port)
+    } else if let Some((host, port)) = hostport.rsplit_once(':') {
+        (host, Some(port))
+    } else {
+        (hostport, None)
+    };
+    if hostname.is_empty() {
+        return None;
+    }
+    let port = match port_text {
+        Some(text) if !text.is_empty() => Some(text.parse::<u16>().ok()?),
+        Some(_) => return None,
+        None => None,
+    };
+    Some((scheme, Some(hostname.to_ascii_lowercase()), port))
+}
+
+fn same_origin(current_uri: &str, compare_uri: &str) -> bool {
+    let Some(current) = split_origin(current_uri) else {
+        return false;
+    };
+    let Some(compare) = split_origin(compare_uri) else {
+        return false;
+    };
+    current == compare
+}
+
 struct FormData {
     fields: Vec<(String, String)>,
 }
 
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    (!needle.is_empty())
+        .then(|| {
+            haystack
+                .windows(needle.len())
+                .position(|window| window == needle)
+        })
+        .flatten()
+}
+
+fn multipart_boundary(content_type: &str) -> Option<String> {
+    let mut parts = content_type.split(';');
+    if !parts
+        .next()?
+        .trim()
+        .eq_ignore_ascii_case("multipart/form-data")
+    {
+        return None;
+    }
+    for parameter in parts {
+        let Some((key, value)) = parameter.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("boundary") {
+            continue;
+        }
+        let value = value.trim();
+        let boundary = value
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or(value);
+        return (!boundary.is_empty()).then(|| boundary.to_string());
+    }
+    None
+}
+
+fn disposition_param(value: &str, wanted: &str) -> Option<String> {
+    for parameter in value.split(';').skip(1) {
+        let Some((key, value)) = parameter.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case(wanted) {
+            continue;
+        }
+        let value = value.trim();
+        if let Some(quoted) = value.strip_prefix('"') {
+            let mut out = String::new();
+            let mut chars = quoted.chars();
+            while let Some(ch) = chars.next() {
+                match ch {
+                    '\\' => out.push(chars.next()?),
+                    '"' => break,
+                    other => out.push(other),
+                }
+            }
+            return Some(out);
+        }
+        return Some(value.to_string());
+    }
+    None
+}
+
 impl FormData {
+    fn is_multipart(headers: &HeaderMap) -> bool {
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("multipart/form-data"))
+            })
+    }
+
+    fn parse_multipart(headers: &HeaderMap, body: &[u8]) -> Option<Self> {
+        let content_type = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())?;
+        let boundary = multipart_boundary(content_type)?;
+        let delimiter = format!("--{boundary}");
+        let delimiter_bytes = delimiter.as_bytes();
+        let mut search = 0;
+        let first = loop {
+            let index = find_bytes(body.get(search..)?, delimiter_bytes)? + search;
+            if index == 0 || body[index - 1] == b'\n' {
+                break index;
+            }
+            search = index + 1;
+        };
+        let mut position = first + delimiter_bytes.len();
+        let mut fields = Vec::new();
+        loop {
+            if body.get(position..position + 2) == Some(b"--") {
+                break;
+            }
+            if body.get(position..position + 2) == Some(b"\r\n") {
+                position += 2;
+            } else if body.get(position) == Some(&b'\n') {
+                position += 1;
+            } else {
+                return None;
+            }
+            let (header_end, separator_len) =
+                if let Some(offset) = find_bytes(body.get(position..)?, b"\r\n\r\n") {
+                    (position + offset, 4)
+                } else {
+                    let offset = find_bytes(body.get(position..)?, b"\n\n")?;
+                    (position + offset, 2)
+                };
+            let header_text = String::from_utf8_lossy(&body[position..header_end]);
+            let content_start = header_end + separator_len;
+            let crlf_marker = format!("\r\n--{boundary}");
+            let lf_marker = format!("\n--{boundary}");
+            let (next, marker_len) = if let Some(offset) =
+                find_bytes(body.get(content_start..)?, crlf_marker.as_bytes())
+            {
+                (content_start + offset, crlf_marker.len())
+            } else {
+                let offset = find_bytes(body.get(content_start..)?, lf_marker.as_bytes())?;
+                (content_start + offset, lf_marker.len())
+            };
+            let mut name = None;
+            for line in header_text.split('\n') {
+                let line = line.trim_end_matches('\r');
+                let Some((header, value)) = line.split_once(':') else {
+                    continue;
+                };
+                if header.trim().eq_ignore_ascii_case("content-disposition") {
+                    name = disposition_param(value, "name");
+                    break;
+                }
+            }
+            if let Some(name) = name {
+                fields.push((
+                    name,
+                    String::from_utf8_lossy(&body[content_start..next]).into_owned(),
+                ));
+            }
+            position = next + marker_len;
+        }
+        Some(Self { fields })
+    }
+
     fn parse(headers: &HeaderMap, body: &[u8]) -> Self {
         let is_form = headers
             .get(header::CONTENT_TYPE)
@@ -1217,12 +1448,40 @@ impl FormData {
 #[derive(Debug)]
 struct RateWindow {
     started: Instant,
+    period_seconds: u64,
     count: u32,
 }
 
-fn rate_state() -> &'static Mutex<HashMap<String, RateWindow>> {
-    static STATE: OnceLock<Mutex<HashMap<String, RateWindow>>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Debug)]
+struct RateLimitState {
+    windows: HashMap<String, RateWindow>,
+    last_sweep: Instant,
+}
+
+const RATE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+impl RateLimitState {
+    fn new() -> Self {
+        Self {
+            windows: HashMap::new(),
+            last_sweep: Instant::now(),
+        }
+    }
+
+    fn sweep(&mut self, now: Instant) {
+        if now.duration_since(self.last_sweep) < RATE_SWEEP_INTERVAL {
+            return;
+        }
+        self.windows.retain(|_, window| {
+            now.duration_since(window.started) < Duration::from_secs(window.period_seconds)
+        });
+        self.last_sweep = now;
+    }
+}
+
+fn rate_state() -> &'static Mutex<RateLimitState> {
+    static STATE: OnceLock<Mutex<RateLimitState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(RateLimitState::new()))
 }
 
 fn rate_limit_breach(cfg: &FabLoginConfig, client: &str) -> Option<String> {
@@ -1231,14 +1490,16 @@ fn rate_limit_breach(cfg: &FabLoginConfig, client: &str) -> Option<String> {
     }
     let now = Instant::now();
     let mut state = rate_state().lock().ok()?;
+    state.sweep(now);
     let mut breach = None;
     for limit in &cfg.rate_limits {
         let key = format!(
             "fab_login|{client}|{}|{}|{}",
             limit.amount, limit.period_seconds, limit.text
         );
-        let window = state.entry(key).or_insert_with(|| RateWindow {
+        let window = state.windows.entry(key).or_insert_with(|| RateWindow {
             started: now,
+            period_seconds: limit.period_seconds,
             count: 0,
         });
         if now.duration_since(window.started) >= Duration::from_secs(limit.period_seconds) {
@@ -1265,9 +1526,10 @@ fn api_limited(limits: &[RateLimit], client: &str) -> bool {
         return false;
     };
     let now = Instant::now();
+    state.sweep(now);
     limits.iter().any(|limit| {
         let key = api_window_key(client, limit);
-        let Some(window) = state.get_mut(&key) else {
+        let Some(window) = state.windows.get_mut(&key) else {
             return false;
         };
         if now.duration_since(window.started) >= Duration::from_secs(limit.period_seconds) {
@@ -1284,10 +1546,12 @@ fn api_record_failure(limits: &[RateLimit], client: &str) {
         return;
     };
     let now = Instant::now();
+    state.sweep(now);
     for limit in limits {
         let key = api_window_key(client, limit);
-        let window = state.entry(key).or_insert_with(|| RateWindow {
+        let window = state.windows.entry(key).or_insert_with(|| RateWindow {
             started: now,
+            period_seconds: limit.period_seconds,
             count: 0,
         });
         if now.duration_since(window.started) >= Duration::from_secs(limit.period_seconds) {
@@ -1299,18 +1563,12 @@ fn api_record_failure(limits: &[RateLimit], client: &str) {
 }
 
 /// `FabAirflowSecurityManagerOverride.is_api_login_allowed` for the FAB token login route.
-pub(super) async fn api_login_limited(client: &str) -> bool {
-    let Some(cfg) = raw_config().await else {
-        return false;
-    };
+pub(super) fn api_login_limited(cfg: &FabLoginConfig, client: &str) -> bool {
     cfg.rate_limited && !cfg.rate_limits.is_empty() && api_limited(&cfg.rate_limits, client)
 }
 
 /// `FabAirflowSecurityManagerOverride.count_failed_api_login` (only 401 answers are counted).
-pub(super) async fn count_failed_api_login(client: &str) {
-    let Some(cfg) = raw_config().await else {
-        return;
-    };
+pub(super) fn count_failed_api_login(cfg: &FabLoginConfig, client: &str) {
     if cfg.rate_limited && !cfg.rate_limits.is_empty() {
         api_record_failure(&cfg.rate_limits, client);
     }
@@ -1321,12 +1579,14 @@ async fn login_post(original: Original, req: Request, cfg: &FabLoginConfig) -> R
         return original::proxy(State(original), req).await;
     };
     let now = now_seconds();
+    let effective = crate::proxy::effective(&req);
+    let request_https = effective.scheme == "https";
     let host = request_host(&req);
-    let host_url = request_host_url(host.as_deref());
-    let remote = request_remote(&req);
+    let host_url = request_host_url(host.as_deref(), &effective.scheme);
+    let remote = effective.client;
     let next = query_value(req.uri().query().unwrap_or_default(), "next");
     let (parts, body) = req.into_parts();
-    let headers = parts.headers;
+    let headers = parts.headers.clone();
     let body = match axum::body::to_bytes(body, 16 << 20).await {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -1338,7 +1598,17 @@ async fn login_post(original: Original, req: Request, cfg: &FabLoginConfig) -> R
             );
         }
     };
-    let form = FormData::parse(&headers, &body);
+    let form = if FormData::is_multipart(&headers) {
+        match FormData::parse_multipart(&headers, &body) {
+            Some(form) => form,
+            None => {
+                let req = Request::from_parts(parts, axum::body::Body::from(body));
+                return original::proxy(State(original), req).await;
+            }
+        }
+    } else {
+        FormData::parse(&headers, &body)
+    };
     let mut state = match SessionState::open(&headers, cfg, &secret, now).await {
         Ok(state) => state,
         Err(err) => {
@@ -1362,6 +1632,14 @@ async fn login_post(original: Original, req: Request, cfg: &FabLoginConfig) -> R
             cfg.csrf_time_limit,
         ) {
             let mut response = csrf_error(error.message());
+            let _ = state.commit(&mut response, cfg, &secret, now).await;
+            return response;
+        }
+        if request_https
+            && cfg.csrf_ssl_strict
+            && let Err(reason) = referer_check(&headers, host.as_deref())
+        {
+            let mut response = csrf_error(reason);
             let _ = state.commit(&mut response, cfg, &secret, now).await;
             return response;
         }
@@ -1405,6 +1683,7 @@ async fn login_post(original: Original, req: Request, cfg: &FabLoginConfig) -> R
             generation,
             now,
             false,
+            request_https,
         )
         .await;
     }
@@ -1503,7 +1782,7 @@ async fn login_post(original: Original, req: Request, cfg: &FabLoginConfig) -> R
     append_header(
         &mut response,
         header::SET_COOKIE,
-        &token_cookie(cfg, &token),
+        &token_cookie(cfg, &token, request_https),
     );
     if let Err(err) = state.commit(&mut response, cfg, &secret, now).await {
         eprintln!("airflow: FAB session save failed: {err}");
@@ -1527,10 +1806,12 @@ pub async fn handle_login_no_slash(original: Original, req: Request) -> Response
     let Some(_cfg) = native_config().await else {
         return original::proxy(State(original), req).await;
     };
+    let effective = crate::proxy::effective(&req);
     let host = request_host(&req);
     let root = root_path();
     let mut location = format!(
-        "http://{}{}auth/login/",
+        "{}://{}{}auth/login/",
+        effective.scheme,
         host.as_deref().unwrap_or("localhost"),
         root
     );
@@ -1560,11 +1841,15 @@ pub async fn handle_logout(original: Original, req: Request) -> Response {
         Method::GET | Method::HEAD => {
             let location = format!("{}/", cfg.logout_url);
             let now = now_seconds();
+            let request_https = crate::proxy::effective(&req).scheme == "https";
             Response::builder()
                 .status(StatusCode::TEMPORARY_REDIRECT)
                 .header(header::CONTENT_LENGTH, "0")
                 .header(header::LOCATION, location)
-                .header(header::SET_COOKIE, delete_token_cookie(&cfg, now))
+                .header(
+                    header::SET_COOKIE,
+                    delete_token_cookie(&cfg, now, request_https),
+                )
                 .body(axum::body::Body::empty())
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
@@ -1642,7 +1927,9 @@ pub async fn handle_index(original: Original, req: Request) -> Response {
                 return original::proxy(State(original), req).await;
             };
             let now = now_seconds();
-            let remote = request_remote(&req);
+            let effective = crate::proxy::effective(&req);
+            let request_https = effective.scheme == "https";
+            let remote = effective.client;
             let headers = req.headers().clone();
             let head_only = *req.method() == Method::HEAD;
             let mut state = match SessionState::open(&headers, &cfg, &secret, now).await {
@@ -1682,7 +1969,7 @@ pub async fn handle_index(original: Original, req: Request) -> Response {
                         append_header(
                             &mut response,
                             header::SET_COOKIE,
-                            &token_cookie(&cfg, &token),
+                            &token_cookie(&cfg, &token, request_https),
                         );
                     }
                     Err(err) => {
@@ -2090,6 +2377,7 @@ mod tests {
             csrf_time_limit: Some(3600),
             csrf_field_name: "csrf_token".into(),
             csrf_headers: vec!["X-CSRFToken".into(), "X-CSRF-Token".into()],
+            csrf_ssl_strict: true,
             session_backend: "database".into(),
             session_permanent: true,
             session_refresh_each_request: true,
@@ -2201,12 +2489,12 @@ mod tests {
             "{cookie}"
         );
         assert!(cookie.contains("; Expires=Thu, 21 Jan 2027"), "{cookie}");
-        let token_cookie = token_cookie(&cfg, "jwt");
+        let token_cookie = token_cookie(&cfg, "jwt", false);
         assert_eq!(
             token_cookie,
             "_token=jwt; Secure; HttpOnly; Path=/; SameSite=Lax"
         );
-        let deleted = delete_token_cookie(&cfg, 1_797_940_577);
+        let deleted = delete_token_cookie(&cfg, 1_797_940_577, false);
         assert!(
             deleted.ends_with("; HttpOnly; Max-Age=0; Path=/; SameSite=lax; Secure"),
             "{deleted}"
@@ -2270,6 +2558,7 @@ mod tests {
             csrf_time_limit: Some(3600),
             csrf_field_name: "csrf_token".into(),
             csrf_headers: vec![],
+            csrf_ssl_strict: true,
             session_backend: "database".into(),
             session_permanent: true,
             session_refresh_each_request: true,
@@ -2320,6 +2609,99 @@ mod tests {
         api_record_failure(&limits, "api-rate-limit-unit-test");
         assert!(api_limited(&limits, "api-rate-limit-unit-test"));
         assert!(!api_limited(&limits, "api-rate-limit-unit-test-other"));
+    }
+
+    #[test]
+    fn csrf_ssl_strict_compares_referer_origin() {
+        assert!(same_origin(
+            "https://example.com/auth/login/",
+            "https://example.com/"
+        ));
+        assert!(same_origin(
+            "https://EXAMPLE.com:8443/path",
+            "https://example.com:8443/"
+        ));
+        assert!(!same_origin(
+            "http://example.com/auth/login/",
+            "https://example.com/"
+        ));
+        assert!(!same_origin(
+            "https://evil.example/",
+            "https://example.com/"
+        ));
+        assert!(!same_origin(
+            "https://example.com:443/",
+            "https://example.com/"
+        ));
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            referer_check(&headers, Some("example.com")),
+            Err("The referrer header is missing.")
+        );
+        headers.insert(
+            header::REFERER,
+            "https://example.com/login".parse().unwrap(),
+        );
+        assert_eq!(referer_check(&headers, Some("example.com")), Ok(()));
+        headers.insert(header::REFERER, "https://evil.example/".parse().unwrap());
+        assert_eq!(
+            referer_check(&headers, Some("example.com")),
+            Err("The referrer does not match the host.")
+        );
+        headers.insert(header::REFERER, "".parse().unwrap());
+        assert_eq!(
+            referer_check(&headers, Some("example.com")),
+            Err("The referrer header is missing.")
+        );
+    }
+
+    #[test]
+    fn multipart_form_fields_are_parsed() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            "multipart/form-data; boundary=abc123".parse().unwrap(),
+        );
+        let body = b"--abc123\r\nContent-Disposition: form-data; name=\"csrf_token\"\r\n\r\ntoken\r\n--abc123\r\nContent-Disposition: form-data; name=\"username\"\r\n\r\nairflow\r\n--abc123--\r\n";
+        let form = FormData::parse_multipart(&headers, body).expect("multipart");
+        assert_eq!(form.get("csrf_token"), Some("token"));
+        assert_eq!(form.get("username"), Some("airflow"));
+        assert!(FormData::parse_multipart(&headers, b"not multipart").is_none());
+        let mut no_boundary = HeaderMap::new();
+        no_boundary.insert(header::CONTENT_TYPE, "multipart/form-data".parse().unwrap());
+        assert!(FormData::parse_multipart(&no_boundary, body).is_none());
+    }
+
+    #[test]
+    fn rate_limit_sweep_drops_only_expired_windows() {
+        let now = Instant::now();
+        let mut state = RateLimitState {
+            windows: HashMap::from([
+                (
+                    "expired".to_string(),
+                    RateWindow {
+                        started: now - Duration::from_secs(120),
+                        period_seconds: 40,
+                        count: 1,
+                    },
+                ),
+                (
+                    "live".to_string(),
+                    RateWindow {
+                        started: now - Duration::from_secs(10),
+                        period_seconds: 40,
+                        count: 1,
+                    },
+                ),
+            ]),
+            last_sweep: now - RATE_SWEEP_INTERVAL,
+        };
+        state.sweep(now);
+        assert!(!state.windows.contains_key("expired"));
+        assert!(state.windows.contains_key("live"));
+        let before = state.last_sweep;
+        state.sweep(now);
+        assert_eq!(state.last_sweep, before);
     }
 
     #[test]

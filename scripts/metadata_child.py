@@ -97,6 +97,78 @@ def snapshot() -> dict:
     }
 
 
+# Config keys a webserver_config.py may set without taking FAB login off the native path. Any
+# other key assigned by the file (RATELIMIT_* storage/keys/limits, SESSION_COOKIE_DOMAIN,
+# SESSION_COOKIE_PARTITIONED, custom views/templates, ...) is answered by the reference FAB app.
+SAFE_WEBSERVER_CONFIG_KEYS = frozenset(
+    {
+        "AUTH_TYPE",
+        # Imported FAB constants from the stock webserver_config.py template; inert config keys.
+        "AUTH_DB",
+        "AUTH_LDAP",
+        "AUTH_OAUTH",
+        "AUTH_REMOTE_USER",
+        "SECURITY_MANAGER_CLASS",
+        "FAB_SECURITY_MANAGER_CLASS",
+        "APP_THEME",
+        "AUTH_USER_REGISTRATION",
+        "BABEL_DEFAULT_LOCALE",
+        "LOGOUT_REDIRECT_URL",
+        "WTF_CSRF_ENABLED",
+        "WTF_CSRF_CHECK_DEFAULT",
+        "WTF_CSRF_TIME_LIMIT",
+        "WTF_CSRF_FIELD_NAME",
+        "WTF_CSRF_HEADERS",
+        "WTF_CSRF_SSL_STRICT",
+        "SESSION_PERMANENT",
+        "SESSION_REFRESH_EACH_REQUEST",
+        "PERMANENT_SESSION_LIFETIME",
+        "SESSION_COOKIE_NAME",
+        "SESSION_COOKIE_HTTPONLY",
+        "SESSION_COOKIE_SECURE",
+        "SESSION_COOKIE_SAMESITE",
+        "SESSION_COOKIE_PATH",
+        "AUTH_RATE_LIMITED",
+        "AUTH_RATE_LIMIT",
+        "RATELIMIT_ENABLED",
+    }
+)
+
+
+def _flask_app_state(app) -> dict:
+    """Values webserver_config.py can mutate through ``flask.current_app`` while it is loaded."""
+
+    def hooks(mapping) -> dict:
+        return {key: tuple(id(func) for func in funcs) for key, funcs in mapping.items() if funcs}
+
+    return {
+        "before_request": hooks(app.before_request_funcs),
+        "after_request": hooks(app.after_request_funcs),
+        "teardown_request": hooks(app.teardown_request_funcs),
+        "url_value_preprocessors": hooks(app.url_value_preprocessors),
+        "url_default_functions": hooks(app.url_default_functions),
+        "template_context_processors": hooks(
+            getattr(app, "template_context_processors", {})
+        ),
+        "before_first_request": hooks(getattr(app, "before_first_request_funcs", {})),
+        "error_handlers": sorted(str(key) for key in app.error_handler_spec),
+        "view_functions": sorted(app.view_functions),
+        "url_rules": len(list(app.url_map.iter_rules())),
+        "blueprints": sorted(app.blueprints),
+        "template_folder": app.template_folder,
+        "static_folder": app.static_folder,
+        "static_url_path": app.static_url_path,
+        "jinja_loader": id(app.jinja_env.loader),
+        "jinja_filters": {key: id(value) for key, value in app.jinja_env.filters.items()},
+        "jinja_tests": {key: id(value) for key, value in app.jinja_env.tests.items()},
+        "jinja_globals": {key: id(value) for key, value in app.jinja_env.globals.items()},
+        "jinja_policies": dict(app.jinja_env.policies),
+        "extensions": sorted(app.extensions),
+        "session_interface": id(type(app.session_interface)),
+        "wsgi_app": id(type(app.wsgi_app)),
+    }
+
+
 def fab_login_settings() -> dict:
     """FAB login/session/CSRF configuration after webserver_config.py and AppBuilder defaults.
 
@@ -137,8 +209,24 @@ def fab_login_settings() -> dict:
         if conf.has_option("fab", "COOKIE_SAMESITE"):
             app.config["SESSION_COOKIE_SAMESITE"] = conf.get("fab", "COOKIE_SAMESITE")
         webserver_config = conf.get_mandatory_value("fab", "config_file")
+        from flask.config import Config
+
+        # Load the file exactly once, keeping the keys it assigned (and any hooks/mutators it
+        # registers through current_app during execution) for the conservative gate below.
+        probe = Config(app.root_path)
+        before_state = _flask_app_state(app)
+        before_config = dict(app.config)
         with app.app_context():
-            app.config.from_pyfile(webserver_config, silent=True)
+            probe.from_pyfile(webserver_config, silent=True)
+        dynamic_changed = {
+            key
+            for key, value in app.config.items()
+            if key not in before_config or before_config[key] != value
+        }
+        app.config.update(probe)
+        after_state = _flask_app_state(app)
+        webserver_keys = set(probe.keys()) | dynamic_changed
+        file_mutated_app = before_state != after_state
         auth_role_public = conf.get("fab", "auth_role_public", fallback="") or ""
         if auth_role_public:
             app.config["AUTH_ROLE_PUBLIC"] = auth_role_public
@@ -154,7 +242,34 @@ def fab_login_settings() -> dict:
         security_manager = app.config.get("SECURITY_MANAGER_CLASS") or app.config.get(
             "FAB_SECURITY_MANAGER_CLASS"
         )
-        supported = auth_type == AUTH_DB and security_manager is None
+        reasons = []
+        if auth_type != AUTH_DB:
+            reasons.append(f"AUTH_TYPE={auth_type!r}")
+        if security_manager is not None:
+            reasons.append("custom security manager")
+        if conf.getboolean("fab", "ENABLE_PROXY_FIX", fallback=False):
+            reasons.append("[fab] enable_proxy_fix is enabled")
+        api_secret = conf.get("api", "SECRET_KEY")
+        if app.secret_key != api_secret:
+            reasons.append("webserver_config.py changes SECRET_KEY")
+        if (
+            "WTF_CSRF_SECRET_KEY" in webserver_keys
+            and app.config.get("WTF_CSRF_SECRET_KEY") is not None
+        ):
+            reasons.append("webserver_config.py sets WTF_CSRF_SECRET_KEY")
+        unknown_keys = sorted(
+            key
+            for key in webserver_keys
+            if key not in SAFE_WEBSERVER_CONFIG_KEYS
+            and key not in {"SECRET_KEY", "WTF_CSRF_SECRET_KEY"}
+        )
+        if unknown_keys:
+            reasons.append(
+                "webserver_config.py sets unsupported keys: " + ", ".join(unknown_keys)
+            )
+        if file_mutated_app:
+            reasons.append("webserver_config.py mutates the Flask app or hooks")
+        supported = not reasons
 
         rate_limited = bool(app.config.get("AUTH_RATE_LIMITED", True)) and bool(
             app.config.get("RATELIMIT_ENABLED", True)
@@ -192,9 +307,7 @@ def fab_login_settings() -> dict:
         expose_hostname = conf.getboolean("fab", "EXPOSE_HOSTNAME")
         return {
             "supported": bool(supported),
-            "reason": None
-            if supported
-            else f"AUTH_TYPE={auth_type!r} or custom security manager",
+            "reason": None if supported else "; ".join(reasons),
             "login_url": auth_manager.get_url_login(),
             "logout_url": auth_manager.get_url_logout(),
             "index_redirect": conf.get("api", "base_url", fallback="/") or "/",

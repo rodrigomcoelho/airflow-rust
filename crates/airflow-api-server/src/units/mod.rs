@@ -1768,7 +1768,7 @@ async fn route_51(State(original): State<Original>, req: Request) -> Response {
     if ::airflow_auth::simple::enabled() {
         return simple_auth::handle_token(original, req, false).await;
     }
-    airflow_fab::handle_login(req).await
+    airflow_fab::handle_login(original, req).await
 }
 
 /// The three routes below are `SimpleAuthManager`'s; another manager's belong to the original.
