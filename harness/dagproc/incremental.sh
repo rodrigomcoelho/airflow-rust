@@ -160,6 +160,7 @@ done
 
 write_probe "token_aaaaaa"
 measure "select (coalesce((select dag_hash from serialized_dag where dag_id = 'incremental_probe'), '') <> '$previous')::text" true "edit-baseline"
+sleep 0.5
 marker="$(psql_q "select now()")"
 .venv/bin/python - "$PWD/$PROBE" <<'PY'
 import os
@@ -179,7 +180,12 @@ os.replace(tmp, path)
 PY
 # The child runs in a Docker bind-mount container; the host-side scan must still notice the
 # atomic replacement with identical size and mtime (inode/ctime or the hash fallback).
-measure "select (last_parsed_time > '$marker')::text from dag where dag_id = 'incremental_probe'" true "atomic-same-mtime-size"
+if ! measure "select (last_parsed_time > '$marker')::text from dag where dag_id = 'incremental_probe'" true "atomic-same-mtime-size"; then
+  psql_q "select dag_id || '|' || last_parsed_time || '|' || is_stale from dag where dag_id = 'incremental_probe'"
+  psql_q "select filename || '|' || coalesce(left(stacktrace, 300), '-') from import_error" || true
+  tail -30 /tmp/dagproc-incremental.log >&2
+  exit 1
+fi
 
 write_added
 measure "select count(*) from serialized_dag where dag_id = 'incremental_added'" 1 "add"
