@@ -300,6 +300,7 @@ step "dagproc/serializer" sh harness/dagproc/serializer.sh
 step "dagproc/pool" sh harness/dagproc/pool.sh
 step "dagproc/next-run" sh harness/dagproc/next-run.sh
 step "dagproc/bundles" sh harness/dagproc/bundles.sh
+step "dagproc/discovery" sh harness/dagproc/discovery.sh
 step "dagproc/write" sh harness/dagproc/write.sh
 step "dagproc/daemon" sh harness/dagproc/daemon.sh
 callbacks_ab() {
@@ -330,6 +331,7 @@ priority_ab() {
 step "dagproc/errors" sh harness/dagproc/errors.sh
 step "dagproc/priority" priority_ab
 step "dagproc/callbacks" callbacks_ab
+step "dagproc/incremental" sh harness/dagproc/incremental.sh
 step "scheduler/callbacks" scheduler_callbacks_ab
 step "scheduler/backfills" scheduler_backfills_ab
 step "scheduler/deadlines" scheduler_deadlines_ab

@@ -58,6 +58,9 @@ fn request_id(payload: &Payload) -> String {
 }
 
 pub async fn insert(pool: &PgPool, payload: &Payload) -> Result<(), sqlx::Error> {
+    // `DagPriorityParsingRequest` insert plus a Postgres notification that wakes the dag-processor
+    // loop early; the loop still polls the table, so the notification is only a wake hint.
+    let mut transaction = pool.begin().await?;
     sqlx::query(
         "insert into dag_priority_parsing_request (id, bundle_name, relative_fileloc) \
          values ($1, $2, $3)",
@@ -65,8 +68,12 @@ pub async fn insert(pool: &PgPool, payload: &Payload) -> Result<(), sqlx::Error>
     .bind(request_id(payload))
     .bind(&payload.bundle_name)
     .bind(&payload.relative_fileloc)
-    .execute(pool)
+    .execute(&mut *transaction)
     .await?;
+    sqlx::query("select pg_notify('airflow_dagproc_priority', '')")
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
     Ok(())
 }
 

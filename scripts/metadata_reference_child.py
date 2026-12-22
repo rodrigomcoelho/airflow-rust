@@ -81,8 +81,39 @@ def connection_test(body, execute: bool = False) -> dict:
         os.environ.pop(conn_env_var, None)
 
 
+def extra_link_registry() -> dict:
+    from airflow import plugins_manager
+
+    teams_by_class = plugins_manager._get_extra_link_class_teams()
+
+    def encode(link, *, with_operators: bool) -> dict:
+        teams = teams_by_class.get(type(link))
+        operators = link.operators if with_operators else ()
+        return {
+            "name": link.name,
+            "teams": None if teams is None else list(teams),
+            "operators": [
+                [operator.__module__, operator.__name__] for operator in operators
+            ],
+        }
+
+    return {
+        "global": [
+            encode(link, with_operators=False)
+            for link in plugins_manager.get_global_operator_extra_links()
+        ],
+        "operator": [
+            encode(link, with_operators=True)
+            for link in plugins_manager.get_operator_extra_links()
+        ],
+    }
+
+
 def main() -> str:
     request = json.load(sys.stdin)
+
+    if request["mode"] == "extra_link_plugins":
+        return json.dumps(extra_link_registry())
 
     if request["mode"] == "hook_meta":
         from airflow.api_fastapi.core_api.services.ui.connections import HookMetaService

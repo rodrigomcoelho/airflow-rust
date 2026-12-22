@@ -34,7 +34,7 @@ dump() {
     > "$1-warnings.json"
 }
 
-trap 'remove_fixtures; $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || true' EXIT
+trap 'remove_fixtures; [ -n "${ROOTS:-}" ] && rm -rf "$ROOTS"; $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || true' EXIT
 
 # Reference run.
 install_fixtures
@@ -50,6 +50,9 @@ remove_fixtures
 sh scripts/db-reset.sh >/dev/null
 $COMPOSE stop airflow-dag-processor >/dev/null
 install_fixtures
+ROOTS="$(mktemp -d "$(pwd)/harness/dagproc/.roots.XXXXXX")"
+ROOTS_MAP="$(sh harness/lib/dagproc-roots.sh "$ROOTS")"
+RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOTS_MAP" \
 RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
 RUST_DAGPROC_WORKDIR="$WORK" \
 RUST_DAGPROC_CHILD_WORK=/work \

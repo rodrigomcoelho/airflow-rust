@@ -16,8 +16,9 @@ use sha1::{Digest, Sha1};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, Row};
 
+use crate::api_error::ApiError;
 pub(crate) use crate::query::percent_decode;
-use crate::query::{self, QueryErrors, QueryParamError, int_parsing, last, pairs};
+use crate::query::{self, QueryErrors, QueryParamError, last, pairs};
 
 /// The Dag row projection shared by the public list and the `/ui/dags` BFF.
 pub const DAG_SELECT: &str = r#"
@@ -29,6 +30,18 @@ pub const DAG_SELECT: &str = r#"
                next_dagrun, next_dagrun_data_interval_start, next_dagrun_data_interval_end,
                next_dagrun_create_after, allowed_run_types, owners
         from dag
+"#;
+
+/// [`DAG_SELECT`] with every `dag` column qualified, for queries that join `dag_run`.
+pub const DAG_SELECT_ALIASED: &str = r#"
+        select d.dag_id, coalesce(d.dag_display_name, d.dag_id) as dag_display_name, d.is_paused, d.is_draining, d.is_stale, d.last_parsed_time,
+               d.last_parse_duration, d.last_expired, d.bundle_name, d.bundle_version, d.relative_fileloc,
+               d.fileloc, d.description, d.timetable_summary, d.timetable_description,
+               d.timetable_partitioned, d.timetable_periodic, d.max_active_tasks, d.max_active_runs,
+               d.max_consecutive_failed_dag_runs, d.has_task_concurrency_limits, d.has_import_errors,
+               d.next_dagrun, d.next_dagrun_data_interval_start, d.next_dagrun_data_interval_end,
+               d.next_dagrun_create_after, d.allowed_run_types, d.owners
+        from dag d
 "#;
 
 const FILE_TOKEN_SALT: &[u8] = b"itsdangerous";
@@ -201,7 +214,7 @@ pub fn ordering_too_many_detail(values: &[String]) -> String {
 
 /// One validation error keeps the legacy `Invalid` shape only when its body is byte-identical;
 /// extra locations, other `ctx` values and multiple errors use `InvalidMany`.
-pub(crate) fn validation_error(errors: Vec<QueryParamError>) -> ListError {
+pub fn validation_error(errors: Vec<QueryParamError>) -> ListError {
     if errors.len() == 1 {
         let error = &errors[0];
         let legacy = error.at_plain_field()
@@ -288,6 +301,25 @@ pub(crate) fn parse_params_query(
     order_fields: &[&str],
     filter_keys: &[&str],
 ) -> Result<ParsedParams, ListError> {
+    parse_params_query_inner(query, order_fields, filter_keys, false)
+}
+
+/// Like [`parse_params_query`], but unknown query keys are ignored the way FastAPI ignores
+/// parameters a route does not declare. Routes with a native `needs_reference` guard stay strict.
+pub(crate) fn parse_params_query_lenient(
+    query: &str,
+    order_fields: &[&str],
+    filter_keys: &[&str],
+) -> Result<ParsedParams, ListError> {
+    parse_params_query_inner(query, order_fields, filter_keys, true)
+}
+
+fn parse_params_query_inner(
+    query: &str,
+    order_fields: &[&str],
+    filter_keys: &[&str],
+    ignore_unknown: bool,
+) -> Result<ParsedParams, ListError> {
     let pairs = pairs(query);
     let mut params = ListParams::default();
     let mut order_error = None;
@@ -312,6 +344,9 @@ pub(crate) fn parse_params_query(
             }
             key if filter_keys.contains(&key) => {
                 params.filters.push((raw_key.clone(), raw_value.clone()));
+            }
+            key if ignore_unknown => {
+                let _ = key;
             }
             key => return Err(ListError::Unsupported(key.to_string())),
         }
@@ -354,17 +389,6 @@ pub fn parse_params_with(
 /// answered natively: it goes back to the reference api-server, so no filter is silently dropped.
 pub fn needs_reference(route: &str, query: &str) -> bool {
     let keys: &[&str] = match route {
-        "GET /api/v2/dags" => &["limit", "offset", "order_by"],
-        "GET /api/v2/dagTags" => crate::TAG_APPLIED_KEYS,
-        "GET /api/v2/dagStats" => &["dag_ids"],
-        "GET /api/v2/dagWarnings" => &["limit", "offset", "order_by", "dag_id", "warning_type"],
-        "GET /api/v2/dags/{dag_id}/dagRuns" => crate::dag_runs::APPLIED_KEYS,
-        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances" => {
-            crate::task_instances::APPLIED_KEYS
-        }
-        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped" => {
-            &["limit", "offset", "order_by"]
-        }
         "GET /api/v2/dags/{dag_id}/dagVersions" => &["limit", "offset", "order_by"],
         // The XCom list applies `limit`, `offset`, `map_index`, `exclude_internal_keys` and the
         // team filter; ordering and other filters still defer to the reference.
@@ -403,6 +427,17 @@ pub(crate) fn clause(sql: impl Into<String>, binds: Vec<Bind>) -> Clause {
     Clause {
         sql: sql.into(),
         binds,
+    }
+}
+
+/// Maps the `SortParam` errors `to_orm` raises in a route body to the API error.
+pub(crate) fn order_api_error(error: ListError) -> ApiError {
+    match error {
+        ListError::Disallowed(name) => ApiError::BadRequest(format!(
+            "Ordering with '{name}' is disallowed or the attribute does not exist on the model"
+        )),
+        ListError::TooMany(values) => ApiError::BadRequest(ordering_too_many_detail(&values)),
+        other => ApiError::BadRequest(other.body()),
     }
 }
 
@@ -480,21 +515,11 @@ pub(crate) fn bind_all_scalar<'q>(
 /// Python integers have no width: `limit=18446744073709551616` is parsed and clamped to 100, while
 /// `limit=-9223372036854775808` is a valid integer that fails `ge=0`.
 fn parse_non_negative(field: &'static str, value: &str) -> Result<i128, QueryParamError> {
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-
-    if let Some(rest) = value.strip_prefix('-') {
-        if digits(rest) {
-            return Err(query::greater_than_equal(field, value, 0));
-        }
-    } else if digits(value) {
-        return Ok(value.parse::<i128>().unwrap_or(i128::MAX));
-    }
-
-    Err(int_parsing(field, value))
+    query::parse_non_negative(field, value).map(i128::from)
 }
 
 /// `AwareDatetime` parsing: RFC 3339, a bare date (midnight UTC) or a naive timestamp (UTC).
-pub(crate) fn parse_datetime(value: &str) -> Option<DateTime<Utc>> {
+pub fn parse_datetime(value: &str) -> Option<DateTime<Utc>> {
     if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
         return Some(parsed.with_timezone(&Utc));
     }
@@ -546,6 +571,226 @@ pub(crate) fn parse_uuid(value: &str) -> Result<uuid::Uuid, String> {
         }
     }
     uuid::Uuid::parse_str(text).map_err(|err| err.to_string())
+}
+
+/// The pydantic `UUID` query-param validation error.
+pub(crate) fn uuid_value(name: &'static str, value: &str) -> Result<uuid::Uuid, QueryParamError> {
+    parse_uuid(value).map_err(|error| {
+        QueryParamError::new(
+            name,
+            value,
+            format!("Input should be a valid UUID, {error}"),
+            "uuid_parsing",
+        )
+        .with_ctx(serde_json::json!({ "error": error }))
+    })
+}
+
+/// A pydantic integer query parameter with an optional lower bound (`ge`).
+pub(crate) fn int_param(
+    name: &'static str,
+    value: &str,
+    minimum: Option<i64>,
+) -> Result<i64, QueryParamError> {
+    let parsed = query::parse_integer(name, value)?;
+    if let Some(minimum) = minimum
+        && parsed < minimum
+    {
+        return Err(query::greater_than_equal(name, value, minimum));
+    }
+    Ok(parsed)
+}
+
+/// Pydantic validates a repeated `list[int]` item by item, with its occurrence index in `loc`.
+pub(crate) fn int_list_values(
+    filters: &[(String, String)],
+    errors: &mut Vec<QueryParamError>,
+    name: &'static str,
+) -> Vec<i32> {
+    let mut values = Vec::new();
+    for (index, (_, raw)) in filters.iter().filter(|(key, _)| key == name).enumerate() {
+        match query::parse_integer(name, raw) {
+            Ok(value) => values.push(i32::try_from(value).unwrap_or(if value < 0 {
+                i32::MIN
+            } else {
+                i32::MAX
+            })),
+            Err(error) => errors.push(error.at_index(index)),
+        }
+    }
+    values
+}
+
+/// `datetime_range_filter_factory` + `NullableDatetimeRangeFilter` for one filter family.
+pub(crate) fn push_datetime_ranges(
+    filters: &[(String, String)],
+    errors: &mut Vec<QueryParamError>,
+    name: &str,
+    column: &str,
+    nullable: bool,
+    end_date_column: Option<&str>,
+    clauses: &mut Vec<Clause>,
+) {
+    for (suffix, comparison) in [("gte", ">="), ("gt", ">"), ("lte", "<="), ("lt", "<")] {
+        let key = format!("{name}_{suffix}");
+        let Some(raw) = query::last(filters, &key) else {
+            continue;
+        };
+        let Some(value) = parse_datetime(raw) else {
+            errors.push(query::datetime_from_date_parsing(&key, raw));
+            continue;
+        };
+        let open_run = end_date_column
+            .map(|end| format!(" and {end} is null"))
+            .unwrap_or_default();
+        let sql = match (nullable, suffix) {
+            (false, _) => format!("{column} {comparison} ?"),
+            (true, "gte" | "gt") => {
+                format!("({column} {comparison} ? or ({column} is null{open_run}))")
+            }
+            (true, _) => {
+                format!("({column} {comparison} ? or ({column} is null and now() {comparison} ?))")
+            }
+        };
+        let mut binds = vec![Bind::Timestamp(value)];
+        if nullable && matches!(suffix, "lte" | "lt") {
+            binds.push(Bind::Timestamp(value));
+        }
+        clauses.push(clause(sql, binds));
+    }
+}
+
+/// `float_range_filter_factory` for one filter family. Python truthiness drops a zero bound.
+pub(crate) fn push_float_ranges(
+    filters: &[(String, String)],
+    errors: &mut Vec<QueryParamError>,
+    name: &str,
+    column: &str,
+    clauses: &mut Vec<Clause>,
+) {
+    for (suffix, comparison) in [("gte", ">="), ("gt", ">"), ("lte", "<="), ("lt", "<")] {
+        let key = format!("{name}_{suffix}");
+        let Some(raw) = query::last(filters, &key) else {
+            continue;
+        };
+        let Ok(value) = raw.parse::<f64>() else {
+            errors.push(query::float_parsing(&key, raw));
+            continue;
+        };
+        if value == 0.0 {
+            continue;
+        }
+        clauses.push(clause(
+            format!("{column} {comparison} ?"),
+            vec![Bind::Float(value)],
+        ));
+    }
+}
+
+fn alnum(c: char) -> bool {
+    c.is_alphanumeric()
+}
+
+fn strip_trailing_non_alnum(term: &str) -> &str {
+    term.trim_end_matches(|c: char| !alnum(c))
+}
+
+/// `_PrefixPatternParam._prefix_range_upper`.
+pub(crate) fn prefix_upper(term: &str) -> Option<String> {
+    let mut term = term;
+    loop {
+        let stripped = strip_trailing_non_alnum(term);
+        let mut chars = stripped.chars();
+        let last = chars.next_back()?;
+        let bumped = char::from_u32(u32::from(last) + 1)?;
+        if alnum(bumped) {
+            return Some(format!("{}{bumped}", chars.as_str()));
+        }
+        term = chars.as_str();
+    }
+}
+
+/// One prefix term: `column >= lower and column < upper and substr(column, 1, len) = lower`.
+fn single_prefix_clause(column: &str, term: &str) -> Clause {
+    let lower = strip_trailing_non_alnum(term);
+    if lower.is_empty() {
+        return Clause {
+            sql: format!("{column} is not null"),
+            binds: Vec::new(),
+        };
+    }
+    let mut binds = vec![Bind::Text(lower.to_string())];
+    let mut sql = format!("{column} >= ?");
+    if let Some(upper) = prefix_upper(term) {
+        sql.push_str(&format!(" and {column} < ?"));
+        binds.push(Bind::Text(upper));
+    }
+    sql.push_str(&format!(" and substr({column}, 1, ?) = ?"));
+    binds.push(Bind::Int(lower.chars().count() as i32));
+    binds.push(Bind::Text(lower.to_string()));
+    Clause { sql, binds }
+}
+
+/// `_PrefixSearchParam.to_orm`: `|` is OR when `pipe_as_or`, `~` matches every non-null.
+pub(crate) fn prefix_clause(column: &str, value: &str, pipe_as_or: bool) -> Clause {
+    let value = if value == "~" { "" } else { value };
+    if pipe_as_or && value.contains('|') {
+        let terms: Vec<&str> = value
+            .split('|')
+            .map(str::trim)
+            .filter(|term| !term.is_empty())
+            .collect();
+        if !terms.is_empty() {
+            let mut sql = Vec::with_capacity(terms.len());
+            let mut binds = Vec::new();
+            for term in terms {
+                let clause = single_prefix_clause(column, term);
+                sql.push(clause.sql);
+                binds.extend(clause.binds);
+            }
+            return Clause {
+                sql: format!("({})", sql.join(" or ")),
+                binds,
+            };
+        }
+    }
+    single_prefix_clause(column, value)
+}
+
+/// `_SearchParam.to_orm`: `ILIKE '%term%'`, `|` is OR when `pipe_as_or`, `~` matches all.
+pub(crate) fn search_clause(column: &str, value: &str, pipe_as_or: bool) -> Clause {
+    let value = if value == "~" { "%" } else { value };
+    if pipe_as_or && value.contains('|') {
+        let terms: Vec<&str> = value
+            .split('|')
+            .map(str::trim)
+            .filter(|term| !term.is_empty())
+            .collect();
+        if !terms.is_empty() {
+            let mut clauses = Vec::with_capacity(terms.len());
+            let mut binds = Vec::with_capacity(terms.len());
+            for term in terms {
+                clauses.push(format!("{column} ilike ?"));
+                binds.push(Bind::Text(format!("%{term}%")));
+            }
+            return Clause {
+                sql: format!("({})", clauses.join(" or ")),
+                binds,
+            };
+        }
+    }
+    Clause {
+        sql: format!("{column} ilike ?"),
+        binds: vec![Bind::Text(format!("%{value}%"))],
+    }
+}
+
+/// Escape literal `LIKE` metacharacters (`_escape_like_pattern`).
+pub(crate) fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 pub(crate) fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
@@ -789,7 +1034,7 @@ pub async fn list_scoped(
 }
 
 /// Tags for the given Dag rows, grouped by Dag id and ordered byte-wise (the API's order).
-async fn tags_for(
+pub async fn tags_for(
     pool: &PgPool,
     rows: &[sqlx::postgres::PgRow],
 ) -> Result<std::collections::HashMap<String, Vec<DagTag>>, sqlx::Error> {
@@ -1065,36 +1310,34 @@ mod tests {
 
     #[test]
     fn the_guard_defers_only_list_routes_with_unapplied_keys() {
-        assert!(!needs_reference(
-            "GET /api/v2/dags",
-            "limit=1&order_by=dag_id"
-        ));
-        assert!(needs_reference("GET /api/v2/dags", "tags=canary"));
+        // The Dag, DagRun, task-instance and listMapped families are fully native.
+        assert!(!needs_reference("GET /api/v2/dags", "tags=canary"));
         assert!(!needs_reference(
             "GET /api/v2/dagTags",
             "limit=10&offset=0&order_by=name&tag_name_pattern=alp&tag_name_prefix_pattern=alp"
         ));
-        assert!(needs_reference("GET /api/v2/dagTags", "bundle_name=x"));
-        assert!(needs_reference("GET /api/v2/dagStats", "limit=1"));
+        assert!(!needs_reference("GET /api/v2/dagTags", "bundle_name=x"));
+        assert!(!needs_reference("GET /api/v2/dagStats", "limit=1"));
         assert!(!needs_reference(
             "GET /api/v2/dagStats",
             "dag_ids=a&dag_ids=b"
         ));
+        assert!(!needs_reference("GET /api/v2/dagWarnings", "unknown=1"));
         assert!(!needs_reference(
-            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
-            "state=failed"
-        ));
-        assert!(needs_reference(
-            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
-            "task_display_name_pattern=x"
+            "GET /api/v2/dags/{dag_id}/dagRuns",
+            "state=failed&dag_version=1&tags=canary&partition_key_pattern=a%7Cb"
         ));
         assert!(!needs_reference(
             "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
-            "cursor="
+            "task_display_name_pattern=x&version_number=1&loop_id=l&iteration=2&region_id=00000000-0000-0000-0000-000000000000&region_index=0"
         ));
         assert!(!needs_reference(
             "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
             "state=failed&state=upstream_failed&limit=1"
+        ));
+        assert!(!needs_reference(
+            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped",
+            "state=failed&map_index=1&region_index=0&version_number=2&unknown=1"
         ));
         assert!(needs_reference(
             "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
@@ -1103,14 +1346,6 @@ mod tests {
         assert!(!needs_reference(
             "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
             "limit=10&offset=0&map_index=-1&exclude_internal_keys=true"
-        ));
-        assert!(!needs_reference(
-            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
-            "task_group_id=group_a"
-        ));
-        assert!(!needs_reference(
-            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
-            "cursor="
         ));
         // A non-list route keeps its existing behaviour.
         assert!(!needs_reference("GET /api/v2/dags/{dag_id}", "anything=1"));

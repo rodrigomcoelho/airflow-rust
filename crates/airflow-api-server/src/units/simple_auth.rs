@@ -133,10 +133,7 @@ pub fn handle_all_admins_login(req: &Request) -> Response {
         .filter(|next| !next.is_empty() && safe_next(next, request_host(req).as_deref(), &root))
         .or_else(|| configured("api", "base_url"))
         .unwrap_or_else(|| "/".to_string());
-    let https = req
-        .headers()
-        .get("x-forwarded-proto")
-        .is_some_and(|value| value == "https");
+    let https = crate::proxy::effective(req).scheme == "https";
     let secure = if https || configured("api", "ssl_cert").is_some() {
         "; Secure"
     } else {

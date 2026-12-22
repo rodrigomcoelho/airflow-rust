@@ -9,5 +9,6 @@ pub mod store;
 pub use port::{Config, DagProcessor, run};
 pub use store::{
     CallbackRow, claim_callbacks, claim_priority_files, clear_import_errors, duplicate_warnings,
-    import_errors, mark_stale, next_run_rows, replace_warnings, upsert_next_run,
+    import_errors, mark_stale, next_run_rows, replace_warnings, stale_after_threshold,
+    upsert_next_run,
 };

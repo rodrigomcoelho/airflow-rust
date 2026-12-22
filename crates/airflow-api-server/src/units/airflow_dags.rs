@@ -2231,7 +2231,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let query = req.uri().query().unwrap_or_default();
-        let list_params = match airflow_dags::parse_ti_params(query) {
+        let list_params = match airflow_dags::parse_mapped_list_params(query) {
             Ok(list_params) => list_params,
             Err(err) => {
                 let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST);
@@ -2575,13 +2575,32 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let query = req.uri().query().unwrap_or_default();
-        let list_params = match airflow_dags::parse_ti_list_params(query) {
+        let list_params = match airflow_dags::parse_ti_list_params_unchecked(query) {
             Ok(list_params) => list_params,
             Err(err) => {
                 let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST);
                 return json(status, err.body());
             }
         };
+        // Route body checks in declaration order, before the Dag/run lookups and sorting.
+        if list_params.iteration.is_some() && list_params.loop_id.is_none() {
+            return json(
+                StatusCode::BAD_REQUEST,
+                r#"{"detail":"iteration requires loop_id"}"#.to_string(),
+            );
+        }
+        if list_params.loop_id.is_some() && (dag_id == "~" || run_id == "~") {
+            return json(
+                StatusCode::BAD_REQUEST,
+                r#"{"detail":"loop_id requires a specific Dag run"}"#.to_string(),
+            );
+        }
+        if list_params.region_index.is_some() && list_params.region_id.is_none() {
+            return json(
+                StatusCode::BAD_REQUEST,
+                r#"{"detail":"region_index requires region_id"}"#.to_string(),
+            );
+        }
         // `DagRunDep`: a concrete run answers 404 when absent; `~` skips both the lookup and the
         // filter. A run id requires a concrete dag id (`task_instances.py:709-720`).
         if run_id != "~" {
@@ -2760,7 +2779,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             );
         };
         let query = req.uri().query().unwrap_or_default();
-        let list_params = match airflow_dags::parse_run_params(query) {
+        let list_params = match airflow_dags::parse_run_params_unchecked(query) {
             Ok(list_params) => list_params,
             Err(err) => {
                 let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST);
@@ -2887,7 +2906,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     }
 
     let query = req.uri().query().unwrap_or_default();
-    let params = match airflow_dags::parse_params(query) {
+    let params = match airflow_api_core::dags::parse_list_query(query) {
         Ok(params) => params,
         Err(err) => {
             let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST);
@@ -2899,10 +2918,13 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         Ok(readable) => readable,
         Err(response) => return response,
     };
-    // Shared with the Dioxus server functions instead of calling the crate directly.
-    match airflow_api_core::dags::list_scoped(&params, readable.as_ref()).await {
+    let user_id = crate::auth::user_id(&req);
+    match airflow_api_core::dags::list_query(&params, user_id.as_deref(), readable.as_ref()).await {
         Ok(dags) => json(StatusCode::OK, dags.to_json()),
-        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+        Err(err) => json(
+            StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            err.body(),
+        ),
     }
 }
 
