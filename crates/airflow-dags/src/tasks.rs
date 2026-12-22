@@ -86,7 +86,7 @@ fn rename_legacy_fields(fields: &mut Map<String, Value>) {
 ///
 /// Explicit task fields win over `client_defaults.tasks`; for a mapped task the stored partial
 /// kwargs win and missing keys fall back to `client_defaults.tasks` before the outer payload.
-fn effective_task(serialized: &Value, client_defaults: Option<&Value>) -> Value {
+pub(crate) fn effective_task(serialized: &Value, client_defaults: Option<&Value>) -> Value {
     let defaults = client_defaults
         .and_then(|defaults| defaults.get("tasks"))
         .and_then(Value::as_object);
