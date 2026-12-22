@@ -522,6 +522,12 @@ pub async fn create_task_instances(
     logical_date: Option<DateTime<Utc>>,
     carrier: &Value,
 ) -> Result<(), CreateTaskInstancesError> {
+    // The inner Dag object is not enough: a caller passing it would create a run with no rows.
+    if data.get("dag").is_none() {
+        return Err(CreateTaskInstancesError::Database(sqlx::Error::Protocol(
+            "serialized Dag data has no 'dag' object".to_string(),
+        )));
+    }
     let tasks = DagTasks::from_data(data);
     if tasks.tasks().is_empty() {
         return Ok(());
