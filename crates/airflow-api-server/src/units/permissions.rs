@@ -62,6 +62,11 @@ pub fn need(route: &str) -> Need {
     if path.starts_with("/api/v2/importErrors") {
         return Need::Resource("ImportError");
     }
+    if path == "/api/v2/eventLogs/{event_log_id}" {
+        // `requires_access_event_log` authorizes against the row itself; the handler does it after
+        // parsing the id so 400/403/404 ordering matches the reference.
+        return Need::Auth;
+    }
     if path.starts_with("/api/v2/eventLogs") {
         return Need::Resource("Audit Logs");
     }
@@ -407,6 +412,18 @@ mod tests {
                 method: Some("GET")
             }
         );
+    }
+
+    #[test]
+    fn event_logs_item_authorizes_per_row_while_the_list_keeps_the_entity_check() {
+        assert!(matches!(
+            need("GET /api/v2/eventLogs"),
+            Need::Resource("Audit Logs")
+        ));
+        assert!(matches!(
+            need("GET /api/v2/eventLogs/{event_log_id}"),
+            Need::Auth
+        ));
     }
 
     #[test]

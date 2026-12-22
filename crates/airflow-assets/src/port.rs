@@ -1672,8 +1672,15 @@ async fn pool() -> Result<&'static PgPool, String> {
 }
 
 pub async fn asset_list(params: &AssetParams) -> Result<AssetCollection, String> {
+    asset_list_scoped(params, None).await
+}
+
+pub async fn asset_list_scoped(
+    params: &AssetParams,
+    readable_dags: Option<&HashSet<String>>,
+) -> Result<AssetCollection, String> {
     let pool = pool().await?;
-    assets(pool, params, None)
+    assets(pool, params, readable_dags)
         .await
         .map_err(|err| err.to_string())
 }

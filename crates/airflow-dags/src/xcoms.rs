@@ -3,8 +3,8 @@
 //! Source: `core_api/routes/public/xcom.py:74,180-200` (prefix, limit/offset, no `order_by`) and
 //! the `XComCollectionResponse` datamodel. The list does not include `value`; only the detail does.
 //!
-//! `task_display_name` lives in the serialized Dag (`data->'dag'->'tasks'[*]->'__var'`); it falls
-//! back to `task_id`, which is what the serialized form stores when the names are equal.
+//! `task_display_name` is `TaskInstance.task_display_name` (`TaskInstance._task_display_property_value`
+//! falling back to `task_id`).
 
 use std::collections::HashSet;
 
@@ -214,13 +214,7 @@ pub async fn entries(
         select x.key, x.timestamp, dr.logical_date, {PUBLIC_MAP_INDEX} as map_index, t.task_id,
                t.dag_id, t.run_id,
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
-               coalesce(
-                   (select task->'__var'->>'task_display_name'
-                    from serialized_dag sd, jsonb_array_elements(sd.data->'dag'->'tasks') as task
-                    where sd.dag_id = t.dag_id
-                      and task->'__var'->>'task_id' = t.task_id),
-                   t.task_id
-               ) as task_display_name,
+               coalesce(t.task_display_name, t.task_id) as task_display_name,
                dr.run_after, bt.team_name as team_name
         from xcom_v2 x
         join task_instance t on t.id = x.task_instance_id
@@ -313,13 +307,7 @@ async fn query_detail(
                t.region_id::text as region_id, t.region_index as raw_region_index,
                t.task_id, t.dag_id, t.run_id,
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
-               coalesce(
-                   (select task->'__var'->>'task_display_name'
-                    from serialized_dag sd, jsonb_array_elements(sd.data->'dag'->'tasks') as task
-                    where sd.dag_id = t.dag_id
-                      and task->'__var'->>'task_id' = t.task_id),
-                   t.task_id
-               ) as task_display_name,
+               coalesce(t.task_display_name, t.task_id) as task_display_name,
                dr.run_after, bt.team_name as team_name
         from xcom_v2 x
         join task_instance t on t.id = x.task_instance_id
