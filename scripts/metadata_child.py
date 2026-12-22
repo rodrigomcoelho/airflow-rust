@@ -10,7 +10,9 @@ metadata list/config value so Rust shapes, masks and caches it:
   `conf.is_sensitive_option` flags, so Rust assembles and masks the Config response;
 - `hook_meta`: `HookMetaService.hook_meta_data()`, the provider hook metadata boundary;
 - `ui_translations`: `plugins_manager.get_ui_translations()`, the plugin locale contributions
-  merged over the embedded bundles by the native i18n routes.
+  merged over the embedded bundles by the native i18n routes;
+- `extra_link_plugins`: the plugin extra-link registry (link names, matching operator classes
+  and class team sets) consumed by the native extra-links route.
 
 `{"mode": "connection_test", ...}` runs only the provider hook: the stored secret lookup
 (`Connection.get_connection_from_secrets`) and `Connection.test_connection()`; validation,
@@ -19,6 +21,34 @@ the config gate and the stored-vs-transient decision live in Rust.
 import json
 import os
 import sys
+
+
+def extra_link_registry() -> dict:
+    from airflow import plugins_manager
+
+    teams_by_class = plugins_manager._get_extra_link_class_teams()
+
+    def encode(link, *, with_operators: bool) -> dict:
+        teams = teams_by_class.get(type(link))
+        operators = link.operators if with_operators else ()
+        return {
+            "name": link.name,
+            "teams": None if teams is None else list(teams),
+            "operators": [
+                [operator.__module__, operator.__name__] for operator in operators
+            ],
+        }
+
+    return {
+        "global": [
+            encode(link, with_operators=False)
+            for link in plugins_manager.get_global_operator_extra_links()
+        ],
+        "operator": [
+            encode(link, with_operators=True)
+            for link in plugins_manager.get_operator_extra_links()
+        ],
+    }
 
 
 def snapshot() -> dict:
@@ -62,6 +92,7 @@ def snapshot() -> dict:
         "config": {"sections": sections},
         "hook_meta": hook_meta,
         "ui_translations": ui_translations,
+        "extra_link_plugins": extra_link_registry(),
     }
 
 
@@ -96,6 +127,8 @@ def main() -> str:
     mode = request["mode"]
     if mode == "snapshot":
         return json.dumps(snapshot(), default=str, separators=(",", ":"), ensure_ascii=False)
+    if mode == "extra_link_plugins":
+        return json.dumps(extra_link_registry(), separators=(",", ":"), ensure_ascii=False)
     if mode == "connection_test":
         return json.dumps(
             connection_test(request), default=str, separators=(",", ":"), ensure_ascii=False

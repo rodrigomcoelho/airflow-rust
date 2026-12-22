@@ -149,6 +149,24 @@ pub async fn ui_translations() -> Result<serde_json::Map<String, serde_json::Val
     }
 }
 
+/// Plugin extra-link registry (`global`/`operator` link metadata), read from the startup snapshot
+/// (F2) or the reference child in A/B mode; consumed by the native extra-links route.
+pub async fn extra_link_plugins() -> Result<Value, String> {
+    let value = if reference() {
+        run_child(&json!({"mode": "extra_link_plugins"})).await?
+    } else {
+        let snap = snapshot().await?;
+        snap.get("extra_link_plugins")
+            .cloned()
+            .ok_or_else(|| "metadata snapshot is missing extra_link_plugins".to_string())?
+    };
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err("metadata child: extra_link_plugins is not an object".to_string())
+    }
+}
+
 fn child_command() -> Result<String, String> {
     let command = std::env::var("RUST_API_METADATA_CHILD")
         .map_err(|_| "RUST_API_METADATA_CHILD is not configured".to_string())?;
