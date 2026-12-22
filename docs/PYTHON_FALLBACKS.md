@@ -30,7 +30,6 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 | Extra-links child (`extra_links_child.py`) | One fresh process per `.../links` request | **Yes** when links are requested | U operator link methods/plugins; TI resolution/DagBag/JSON I |
 | Scheduler executor callback child (`executor_callback_child.py`) | One fresh process per pending executor callback | **Yes per callback** | U callback/DAG-file module; decode/introspection/error framing I |
 | Init config seed | Native `airflow config list` in `airflow-init` (moved to Rust in F1) | **Yes, one-shot** | moved to Rust |
-| Worker healthcheck | `celery ... inspect ping` every 30 s | **Yes** | I entirely |
 | `airflow` CLI fallback | Any invocation outside the 14 native command shapes | **No** for default compose commands; runs the image Python CLI in the packaged image (P0) | Mixed U/I; see §1.9 |
 | `flower` profile | Optional profile only | No | External monitoring tool |
 
@@ -55,8 +54,8 @@ Counts on current `origin/main`:
   prechecks; query keys outside the native allow-lists on 9 list routes; write/route families that
   are currently gated on `SimpleAuthManager` + `multi_team`; clear/dry-run and other valid shapes
   listed in §2.3; and the valid OpenAPI operations that still have no native method. One-shot Python
-  children (metadata, extra links, dagproc, worker, triggerer, callbacks, seed, healthcheck) are
-  default hits outside `original::proxy`.
+  children (metadata, extra links, dagproc, worker, triggerer, callbacks, seed) are default hits
+  outside `original::proxy`; the worker healthcheck moved to native Rust (C3).
 
 ---
 
@@ -438,12 +437,14 @@ path is a directory or its missing parent is outside `AIRFLOW_HOME`.
   `airflow db migrate` (`198`) and Rust `airflow users create` with all six arguments (`199-201`),
   then `chown` (`202`). **U:** none. **I:** moved to `airflow-config` (F1); the writer reproduces
   the reference default file byte-for-byte apart from the generated secrets.
-- **Worker healthcheck** — `docker-compose.yaml:159-164`: every 30 s runs the Celery CLI
-  `celery --app airflow.providers.celery.executors.celery_executor.app inspect ping` with
-  `-d "celery@$HOSTNAME"` (and a second provider app fallback, line `160`), a Python Celery/Kombu
-  CLI. **U:** none. **I:** entirely; the Rust worker already answers the pidbox ping
-  (`airflow-worker.rs:28-105`, `harness/worker/pidbox.sh`), so the healthcheck should be a Rust
-  pidbox/health command.
+- **Worker healthcheck (moved by C3)** — `docker-compose.yaml:159-164`: before C3, every 30 s ran
+  the Python Celery/Kombu CLI `celery ... inspect ping -d "celery@$HOSTNAME"` (with a second
+  provider app fallback) to prove the worker answered a pidbox ping. It now runs the native Rust
+  command `airflow-worker --healthcheck` (`crates/airflow-worker/src/pidbox.rs`), which sends a
+  directed pidbox `ping` over the same Redis fanout topic and waits for the matching pong reply;
+  the 30 s interval, 10 s timeout, 5 retries and 30 s start period are unchanged. **U:** none.
+  **I:** moved to Rust; external `celery inspect ping` still works against the Rust worker
+  (`harness/worker/pidbox.sh`).
 - **`flower` profile** — `docker-compose.yaml:214-218`: optional profile-only
   `command: celery flower` (`216`), a Python Celery monitoring process. **U:** none. **I:**
   external monitoring tool; out of the default deployment and not on the critical path.
@@ -625,7 +626,8 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
   `parsing_processes` `dagproc_child.py --pool` workers, 0 new spawns per steady idle loop, though
   user Dag parsing/timetables/callbacks remain Python), metadata child per metadata request, extra-links child per
   links request, worker bridge per task, triggerer child per trigger, executor callback child per
-  callback, init config seed once, worker `celery inspect ping` healthcheck every 30 s.
+  callback, init config seed once. The worker healthcheck is native Rust (`airflow-worker
+  --healthcheck`, C3).
 - **`original::proxy` hits in normal default use:** FAB `/auth/*` pages/assets (`page_or_proxy`
   final proxy), `/static/i18n/languages.json` and `/static/i18n/locales/*`, restricted-reader
   prechecks for non-global FAB roles, list query keys outside allow-lists, dry-run clear bodies,
@@ -634,8 +636,9 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
   SimpleAuth-only auth routes under FAB if called.
 - **CLI:** default compose commands reach **zero** CLI fallback edges: init uses the direct
   `python3.13 -m airflow config list` seed (a Python process, not the CLI fallback), Rust
-  `airflow db migrate`, Rust `airflow users create` with all flags, and scheduler/dagproc/triggerer
-  healthchecks use native `airflow jobs check`; worker healthcheck calls `celery` directly. Any
+  `airflow db migrate`, Rust `airflow users create` with all flags, scheduler/dagproc/triggerer
+  healthchecks use native `airflow jobs check`, and the worker healthcheck uses native
+  `airflow-worker --healthcheck` (C3). Any
   other admin CLI command in the packaged image runs the image's Python CLI through the fallback
   (P0, §1.9).
 - **React mode opt-out (`AIRFLOW__RUST_UI__MODE=react`)** is non-default and brings back all 36
@@ -655,7 +658,7 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
 | Metadata child (`metadata_child.py`) | Installed plugin/provider metadata and code, provider hook metadata, `Connection.test_connection()` hook, custom secrets backend provider hook | Config assembly/masking/DTOs, plugin/provider/import-error validation/filtering/pagination/JSON, connection-test validation/config gate/stored-transient logic, per-request spawn/timeout/cache |
 | Extra-links child (`extra_links_child.py`) | Operator `task.extra_links`/`get_extra_links()` and plugin link visibility code, user Dag/operator import | JSON/error framing, DBDagBag load, TI query/scope/task resolution, team visibility lookup/filter, sort/null/count, per-request spawn |
 | Executor callback child (`executor_callback_child.py`) | Callback callable body/import and Dag-file callback module; user kwargs objects needed by the callback | JSON protocol, ExtendedJSON/serde decode, path/module resolution/`unusual_prefix_` loader, signature introspection, callable-result adaptation, error formatting, DB/process plumbing |
-| Init seed / healthcheck | None | Config seed file generation (`config list`); Celery pidbox healthcheck |
+| Init seed / healthcheck | None | Config seed file generation (`config list`); worker pidbox healthcheck (moved to Rust in C3) |
 | `airflow` CLI fallback | Commands that execute/import user code (`dags test`, `tasks test`, `dags reserialize`, `plugins/providers` listing) | All admin/service commands, argument parsing/help/errors, CLI fallback script wiring (and the packaged-image 127 bug) |
 
 ---
@@ -703,7 +706,7 @@ every changed/priority file goes through cold imports or full scans. Do these fi
 | **T2** (moved) | `feat(triggerer): move trigger event serde/task-end protocol to Rust` — **moved to Rust/minimal payload shim:** `crates/airflow-triggerer/src/event.rs` classifies yielded events by MRO (`BaseTaskEndEvent` task-end state mapping), parses the callback result/error records and builds `CallbackTrigger` commands/messages; `port.rs` owns the child protocol framing, infers `done`/`error` from exit status plus captured stderr, and runs `CallbackTrigger` states natively (`running`/`success`/`failed`). `scripts/triggerer_child.py` keeps only a local `import_string`, SDK serde payload inflation/encoding (plus legacy `BaseSerialization` fallback) and runs user `run()`/callback code; Airflow trigger-model/callback imports are gone. `RUST_TRIGGERER_REFERENCE=1` selects `scripts/triggerer_reference_child.py` for A/B. | `harness/triggerer/run.sh` (deferrable success/try=1), `harness/execution/trigger.sh`, `harness/execution/hitl.sh`, `scripts/deadline_trigger_probe.sh` (CallbackTrigger), `harness/scheduler/deadlines.sh`; A/B event payloads and task-end states; Rust unit tests for MRO classification/state mapping/callback errors. | High: SDK serde envelope for arbitrary event payloads, BaseTaskEndEvent subclasses, callback trigger behavior and deadline resumption; keep reference fallback via env until parity. |
 | **C1** | `feat(callback): decode executor callback payloads in Rust` — move `BaseSerialization.deserialize` (line 24) and serde kwargs decode (`29-35`) out of `executor_callback_child.py`; pass decoded callable path/args/context envelope from Rust; add a wait timeout to the child (`deadlines.rs:266`). | `harness/scheduler/deadlines.sh`, `callbacks.sh`, `task-callbacks.sh`; A/B callback outputs/states and failure messages. | Medium: ExtendedJSON polymorphism/encoded kwargs compatibility, legacy payload shapes, timeout behavior. |
 | **C2** | `feat(callback): slim executor callback child to user callable invocation` — move path/module resolution, `unusual_prefix_` loader framing, signature introspection/context adaptation, callable-result handling and error formatting (`executor_callback_child.py:13-16,36-64`) to Rust/a minimal contract; child only loads the user module/callable (including user Dag file) and invokes it. | `harness/scheduler/deadlines.sh`, `callbacks.sh`, `task-callbacks.sh`; edge cases for context parameter, callable return factory, `unusual_prefix_`, missing path, exception message. | Medium: Python signature/callable semantics, Dag-file callback loading (user code), error strings. |
-| **C3** | `fix(compose): replace Python worker healthcheck with native Rust check` — replace `celery ... inspect ping` (`docker-compose.yaml:160`) with a native Rust pidbox/health command or worker health endpoint that proves the worker answers ping; keep equivalent health semantics/interval. | `harness/worker/pidbox.sh` (existing pidbox reply proof), `harness/stack/rust.sh` (all healthchecks), canary after compose up. | Low: healthcheck command availability in image, pidbox compatibility with external `celery inspect ping`. |
+| **C3** (moved) | `fix(compose): replace Python worker healthcheck with native Rust check` — **moved to Rust:** `docker-compose.yaml:160` now runs `airflow-worker --healthcheck` (same binary already in the image) instead of `celery ... inspect ping`; `crates/airflow-worker/src/pidbox.rs` builds the same pidbox `ping` envelope, publishes it on the Redis fanout topic, waits up to 1 s for the matching pong from the named node, and always removes its temporary reply list and `_kombu.binding.reply.celery.pidbox` binding (including on timeout). Interval, timeout, retries and start period are unchanged; external `celery inspect ping` compatibility is preserved. | `harness/worker/pidbox.sh` (external `celery inspect ping` proof, native healthcheck success for the matching node, failure for another node, and no leftover reply queue/binding on the no-worker timeout path), `harness/stack/rust.sh` (all 7 healthchecks), canary after compose up. | Low: healthcheck command availability in image, pidbox compatibility with external `celery inspect ping`. |
 
 ### Phase 3 — Remove default Python odds and the fallback api-server from the image
 
