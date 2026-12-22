@@ -305,6 +305,8 @@ struct ParsedFile {
     #[serde(default)]
     source_code: Option<String>,
     #[serde(default)]
+    parsed_definitions: Vec<String>,
+    #[serde(default)]
     dags: Vec<ParsedDag>,
     #[serde(default)]
     import_errors: HashMap<String, String>,
@@ -321,6 +323,32 @@ struct ParsedDag {
     data: Value,
     #[serde(default)]
     ir: Option<Value>,
+    #[serde(default)]
+    source_code: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
+}
+
+fn dag_relative(dag: &ParsedDag, result: &ParsedFile) -> String {
+    dag.data["dag"]["relative_fileloc"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| result.relative.clone())
+}
+
+/// One parse unit returned by a Python bundle listing (`list_bundle_definitions`).
+#[derive(Debug, Deserialize, Clone)]
+struct ListedUnit {
+    #[serde(rename = "file")]
+    relative: String,
+    #[serde(default)]
+    definitions: Vec<String>,
+}
+
+#[derive(Debug)]
+struct PythonListing {
+    units: Vec<ListedUnit>,
+    fetched_at: Instant,
 }
 
 struct Worker {
@@ -631,13 +659,10 @@ fn md5_bytes(bytes: &[u8]) -> [u8; 16] {
     Md5::digest(bytes).into()
 }
 
-fn stat_candidates(
-    local_root: &Path,
-    relatives: Vec<String>,
-) -> Result<Vec<DiscoveredFile>, String> {
-    let mut files = Vec::with_capacity(relatives.len());
-    for relative in relatives {
-        let path = local_root.join(&relative);
+fn stat_listed(local_root: &Path, units: &[ListedUnit]) -> Result<Vec<DiscoveredFile>, String> {
+    let mut files = Vec::with_capacity(units.len());
+    for unit in units {
+        let path = local_root.join(&unit.relative);
         let metadata = match std::fs::metadata(&path) {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
@@ -648,12 +673,46 @@ fn stat_candidates(
         }
         files.push(DiscoveredFile {
             path,
-            relative,
+            relative: unit.relative.clone(),
             stamp: FileStamp::from_metadata(&metadata),
+            definitions: unit.definitions.clone(),
         });
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(files)
+}
+
+/// Locations a bundle must keep live: the parse unit itself plus definitions inside it (ZIP
+/// members).
+fn observed_names(files: &[DiscoveredFile]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut seen = HashSet::new();
+    for file in files {
+        for name in std::iter::once(&file.relative).chain(file.definitions.iter()) {
+            if seen.insert(name.clone()) {
+                names.push(name.clone());
+            }
+        }
+    }
+    names
+}
+
+/// Reference `find_enclosing_file`: a priority/callback relative member path resolves to the file
+/// that actually holds it (an archive for a member path, or itself).
+fn parse_unit_for(local_root: &Path, relative: &str) -> String {
+    let path = Path::new(relative);
+    let mut current = path.to_path_buf();
+    loop {
+        if current.as_os_str().is_empty() {
+            return relative.to_string();
+        }
+        if local_root.join(&current).is_file() {
+            return current.to_string_lossy().to_string();
+        }
+        if !current.pop() {
+            return relative.to_string();
+        }
+    }
 }
 
 /// Snapshot the file before parsing. Read errors affect only this file: its hash is left absent
@@ -681,8 +740,11 @@ pub struct DagProcessor {
     workers: WarmPool,
     inventories: HashMap<String, Discovery>,
     inventory_roots: HashMap<String, String>,
+    python_listings: HashMap<String, PythonListing>,
+    listing_failures: HashMap<String, (String, Instant)>,
     live_files: HashMap<String, Vec<String>>,
     scan_errors: HashMap<String, ScanFailure>,
+    specs_failure: Option<ScanFailure>,
     specs: Option<Vec<BundleSpec>>,
     specs_checked: Option<Instant>,
     last_cleanup: Option<Instant>,
@@ -759,8 +821,11 @@ impl DagProcessor {
             workers,
             inventories: HashMap::new(),
             inventory_roots: HashMap::new(),
+            python_listings: HashMap::new(),
+            listing_failures: HashMap::new(),
             live_files: HashMap::new(),
             scan_errors: HashMap::new(),
+            specs_failure: None,
             specs: None,
             specs_checked: None,
             last_cleanup: None,
@@ -812,7 +877,12 @@ impl DagProcessor {
         for (bundle_name, relative) in store::claim_priority_files(self.pool, &bundle_names).await?
         {
             if let Some(spec) = specs.iter().find(|spec| spec.name == bundle_name) {
-                priority_due.push((bundle_name, spec.path.clone(), relative));
+                let local_root = self.config.local_root(&spec.path);
+                priority_due.push((
+                    bundle_name,
+                    spec.path.clone(),
+                    parse_unit_for(&local_root, &relative),
+                ));
             }
         }
         if !priority_due.is_empty() {
@@ -920,7 +990,7 @@ impl DagProcessor {
                     continue;
                 }
             };
-            let names: Vec<String> = files.iter().map(|file| file.relative.clone()).collect();
+            let names = observed_names(files);
             let inventory_changed = self
                 .live_files
                 .get(&spec.name)
@@ -1071,14 +1141,84 @@ impl DagProcessor {
         })
     }
 
+    /// Discovery for a bundle that needs Python: custom importers, or a non-default
+    /// `might_contain_dag_callable`. Python lists definitions in a fork child; Rust stats the
+    /// listed files every pass and keeps change detection. Listing is cached for
+    /// `refresh_interval`; errors/timeouts keep the previous inventory and never stale Dags.
+    async fn scan_python_bundle(
+        &mut self,
+        spec: &BundleSpec,
+        local_root: &Path,
+    ) -> Result<Vec<DiscoveredFile>, String> {
+        let refresh_secs = self.config.refresh_interval.max(0.1);
+        if let Some((message, at)) = self.listing_failures.get(&spec.name)
+            && at.elapsed().as_secs_f64() < refresh_secs
+        {
+            return Err(message.clone());
+        }
+        let cached_due = self
+            .python_listings
+            .get(&spec.name)
+            .is_none_or(|listing| listing.fetched_at.elapsed().as_secs_f64() >= refresh_secs);
+        if cached_due {
+            let (mode, request) = if spec.custom_importers {
+                (
+                    "list_definitions",
+                    json!({
+                        "mode": "list_definitions",
+                        "bundle_name": spec.name,
+                        "root": spec.path,
+                        "safe_mode": self.config.dag_discovery_safe_mode,
+                    }),
+                )
+            } else {
+                (
+                    "discover",
+                    json!({
+                        "mode": "discover",
+                        "bundle_name": spec.name,
+                        "root": spec.path,
+                        "safe_mode": self.config.dag_discovery_safe_mode,
+                    }),
+                )
+            };
+            let listed = self.workers.call(0, mode, request).await;
+            let units = listed.and_then(|reply| {
+                let value = reply.get("result").cloned().unwrap_or(Value::Null);
+                serde_json::from_value::<Vec<ListedUnit>>(value)
+                    .map_err(|err| Error::Json(err.to_string()))
+            });
+            match units {
+                Ok(units) => {
+                    self.python_listings.insert(
+                        spec.name.clone(),
+                        PythonListing {
+                            units,
+                            fetched_at: Instant::now(),
+                        },
+                    );
+                    self.listing_failures.remove(&spec.name);
+                }
+                Err(err) => {
+                    let message = err.to_string();
+                    self.listing_failures
+                        .insert(spec.name.clone(), (message.clone(), Instant::now()));
+                    return Err(message);
+                }
+            }
+        }
+        let units = self
+            .python_listings
+            .get(&spec.name)
+            .map(|listing| listing.units.as_slice())
+            .unwrap_or(&[]);
+        stat_listed(local_root, units)
+    }
+
     async fn scan_bundle(&mut self, spec: &BundleSpec) -> Result<Vec<DiscoveredFile>, String> {
         let local_root = self.config.local_root(&spec.path);
-        if self.config.custom_might_contain_dag {
-            let relatives = self
-                .discover(&spec.path)
-                .await
-                .map_err(|err| err.to_string())?;
-            return stat_candidates(&local_root, relatives);
+        if spec.custom_importers || self.config.custom_might_contain_dag {
+            return self.scan_python_bundle(spec, &local_root).await;
         }
         let root_text = local_root.to_string_lossy().to_string();
         if self.inventory_roots.get(&spec.name).map(String::as_str) != Some(root_text.as_str()) {
@@ -1133,7 +1273,51 @@ impl DagProcessor {
         if !refresh {
             return Ok((self.specs.clone().unwrap_or_default(), false));
         }
-        let specs = self.bundles().await?;
+        let specs = match self.bundles().await {
+            Ok(specs) => {
+                self.specs_failure = None;
+                specs
+            }
+            Err(err) => {
+                let message = err.to_string();
+                let now = Instant::now();
+                let log = match &mut self.specs_failure {
+                    Some(previous) => {
+                        if previous.message == message {
+                            if now.duration_since(previous.last_logged).as_secs_f64()
+                                >= SCAN_ERROR_LOG_INTERVAL
+                            {
+                                previous.last_logged = now;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            previous.message = message.clone();
+                            previous.last_logged = now;
+                            true
+                        }
+                    }
+                    None => {
+                        self.specs_failure = Some(ScanFailure {
+                            message: message.clone(),
+                            last_logged: now,
+                        });
+                        true
+                    }
+                };
+                if log {
+                    println!("airflow-dagproc: bundle list failed: {message}");
+                }
+                // Keep the previous specs while the child/pool is unavailable; the scan path
+                // reports per-bundle errors and never stales their Dags.
+                let Some(previous) = self.specs.clone() else {
+                    return Err(err);
+                };
+                self.specs_checked = Some(now);
+                return Ok((previous, false));
+            }
+        };
         self.specs_checked = Some(std::time::Instant::now());
         self.specs = Some(specs.clone());
         Ok((specs, true))
@@ -1366,17 +1550,22 @@ impl DagProcessor {
         let parsed: Vec<(String, String)> = result
             .dags
             .iter()
-            .map(|dag| (dag.dag_id.clone(), relative.clone()))
+            .map(|dag| (dag.dag_id.clone(), dag_relative(dag, result)))
             .collect();
         let duplicates = store::duplicate_warnings(self.pool, &result.bundle_name, &parsed).await?;
         let mut tx = self.pool.begin().await?;
         for dag in &result.dags {
             let row = airflow_dagrow::project(&dag.data).map_err(Error::DagRow)?;
+            let dag_fileloc = dag.data["dag"]["fileloc"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| result.fileloc.clone());
+            let dag_relative_loc = dag_relative(dag, result);
             let facts = airflow_dagrow::Facts {
                 bundle_name: result.bundle_name.clone(),
                 bundle_version: None,
-                fileloc: result.fileloc.clone(),
-                relative_fileloc: Some(relative.clone()),
+                fileloc: dag_fileloc.clone(),
+                relative_fileloc: Some(dag_relative_loc),
                 last_parse_duration: result.duration,
                 has_import_errors,
                 exceeds_max_non_backfill: false,
@@ -1402,8 +1591,13 @@ impl DagProcessor {
                 bundle_name: &result.bundle_name,
                 bundle_version: None,
                 data: &dag.data,
-                fileloc: &result.fileloc,
-                source_code: result.source_code.as_deref().unwrap_or(""),
+                fileloc: &dag_fileloc,
+                source_code: dag
+                    .source_code
+                    .as_deref()
+                    .or(result.source_code.as_deref())
+                    .unwrap_or(""),
+                language: dag.language.as_deref().unwrap_or("python"),
                 min_update_interval: self.config.min_serialized_update_interval,
             };
             match airflow_serialized::write_dag(&mut tx, &write).await {
@@ -1423,7 +1617,10 @@ impl DagProcessor {
             .iter()
             .map(|(name, trace)| (name.clone(), trace.clone()))
             .collect();
-        store::import_errors(self.pool, &result.bundle_name, &relative, &errors).await?;
+        let mut files_parsed = vec![relative];
+        files_parsed.extend(result.parsed_definitions.iter().cloned());
+        files_parsed.extend(result.import_errors.keys().cloned());
+        store::import_errors(self.pool, &result.bundle_name, &files_parsed, &errors).await?;
         for dag in &result.dags {
             let mut warnings: Vec<(String, String)> = result
                 .warnings
@@ -1843,12 +2040,21 @@ done
         let root = scratch("custom-candidates");
         std::fs::write(root.join("one.py"), "print('x')\n").expect("write");
         std::fs::write(root.join("two.py"), "print('y')\n").expect("write");
-        let files = stat_candidates(
+        let files = stat_listed(
             &root,
-            vec![
-                "one.py".to_string(),
-                "missing.py".to_string(),
-                "two.py".to_string(),
+            &[
+                ListedUnit {
+                    relative: "one.py".to_string(),
+                    definitions: vec![],
+                },
+                ListedUnit {
+                    relative: "missing.py".to_string(),
+                    definitions: vec![],
+                },
+                ListedUnit {
+                    relative: "two.py".to_string(),
+                    definitions: vec![],
+                },
             ],
         )
         .expect("stat candidates");
@@ -1893,6 +2099,59 @@ done
             .trim()
             .parse()
             .unwrap_or(0)
+    }
+
+    #[test]
+    fn parse_units_resolve_zip_members_to_the_archive() {
+        let root = scratch("parse-unit");
+        std::fs::write(root.join("archive.zip"), b"zip").expect("archive");
+        std::fs::write(root.join("plain.py"), b"x").expect("plain");
+        assert_eq!(
+            parse_unit_for(&root, "archive.zip/sub/dag.py"),
+            "archive.zip"
+        );
+        assert_eq!(parse_unit_for(&root, "plain.py"), "plain.py");
+        assert_eq!(parse_unit_for(&root, "missing.py"), "missing.py");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn observed_names_keep_zip_member_definition_locations() {
+        let files = vec![
+            DiscoveredFile {
+                path: PathBuf::from("/b/archive.zip"),
+                relative: "archive.zip".to_string(),
+                stamp: FileStamp {
+                    size: 1,
+                    mtime_secs: 0,
+                    mtime_nanos: 0,
+                    ctime_secs: 0,
+                    ctime_nanos: 0,
+                    inode: 1,
+                },
+                definitions: vec![
+                    "archive.zip/good.py".to_string(),
+                    "archive.zip/good.py".to_string(),
+                ],
+            },
+            DiscoveredFile {
+                path: PathBuf::from("/b/plain.py"),
+                relative: "plain.py".to_string(),
+                stamp: FileStamp {
+                    size: 1,
+                    mtime_secs: 0,
+                    mtime_nanos: 0,
+                    ctime_secs: 0,
+                    ctime_nanos: 0,
+                    inode: 2,
+                },
+                definitions: vec!["plain.py".to_string()],
+            },
+        ];
+        assert_eq!(
+            observed_names(&files),
+            vec!["archive.zip", "archive.zip/good.py", "plain.py"]
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The `dag`/`import_error`/staleness writes the manager owns besides the per-document writes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use airflow_dagrow::NextRun;
@@ -102,43 +102,37 @@ fn file_finished_time(
     None
 }
 
-/// `clear_orphaned_import_errors` (`manager.py:1088-1108`) + `_update_import_errors`
-/// (`collection.py:386-478`): the errors of a file that parsed cleanly are removed.
-pub async fn clear_import_errors(
-    pool: &PgPool,
-    bundle_name: &str,
-    filename: &str,
-) -> sqlx::Result<()> {
-    sqlx::query("delete from import_error where bundle_name = $1 and filename = $2")
-        .bind(bundle_name)
-        .bind(filename)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
-/// Persist one file's errors and flag the DAGs it declares (`collection.py:467-478`).
+/// `_update_import_errors` (`collection.py:386-478`): clear errors of every parsed definition
+/// that has no error, upsert each error keyed by its own bundle-relative filename and flag the
+/// matching DAGs.
 pub async fn import_errors(
     pool: &PgPool,
     bundle_name: &str,
-    filename: &str,
+    files_parsed: &[String],
     errors: &[(String, String)],
 ) -> sqlx::Result<()> {
-    if errors.is_empty() {
-        return clear_import_errors(pool, bundle_name, filename).await;
+    let error_keys: HashSet<&str> = errors
+        .iter()
+        .map(|(filename, _)| filename.as_str())
+        .collect();
+    let clear: Vec<&String> = files_parsed
+        .iter()
+        .filter(|filename| !error_keys.contains(filename.as_str()))
+        .collect();
+    if !clear.is_empty() {
+        let names: Vec<&str> = clear.into_iter().map(String::as_str).collect();
+        sqlx::query("delete from import_error where bundle_name = $1 and filename = any($2)")
+            .bind(bundle_name)
+            .bind(&names)
+            .execute(pool)
+            .await?;
     }
-    for (source_reference, stacktrace) in errors {
-        sqlx::query(
-            r#"
-            delete from import_error
-             where bundle_name = $1 and filename = $2 and source_reference is not distinct from $3
-            "#,
-        )
-        .bind(bundle_name)
-        .bind(filename)
-        .bind(source_reference)
-        .execute(pool)
-        .await?;
+    for (filename, stacktrace) in errors {
+        sqlx::query("delete from import_error where bundle_name = $1 and filename = $2")
+            .bind(bundle_name)
+            .bind(filename)
+            .execute(pool)
+            .await?;
         sqlx::query(
             r#"
             insert into import_error (timestamp, filename, source_reference, bundle_name, stacktrace)
@@ -146,19 +140,20 @@ pub async fn import_errors(
             "#,
         )
         .bind(filename)
-        .bind(source_reference)
+        .bind(filename)
         .bind(bundle_name)
         .bind(stacktrace)
         .execute(pool)
         .await?;
+        sqlx::query(
+            "update dag set has_import_errors = true, is_stale = true \
+             where bundle_name = $1 and relative_fileloc = $2",
+        )
+        .bind(bundle_name)
+        .bind(filename)
+        .execute(pool)
+        .await?;
     }
-    sqlx::query(
-        "update dag set has_import_errors = true, is_stale = true where bundle_name = $1 and relative_fileloc = $2",
-    )
-    .bind(bundle_name)
-    .bind(filename)
-    .execute(pool)
-    .await?;
     Ok(())
 }
 

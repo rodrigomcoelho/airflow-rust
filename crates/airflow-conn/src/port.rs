@@ -18,7 +18,7 @@ use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
-const MASK: &str = "***";
+pub(crate) const MASK: &str = "***";
 
 #[derive(Debug, Serialize)]
 pub struct PoolResponse {
@@ -595,7 +595,7 @@ pub async fn variable_exists(key: &str) -> Result<bool, String> {
 }
 
 /// `Variable.set` (`models/variable.py:230-283`) and its Fernet encoding (`:111-121`).
-fn stored_value(value: &str) -> Result<(String, bool), String> {
+pub(crate) fn stored_value(value: &str) -> Result<(String, bool), String> {
     match airflow_config::get("core", "fernet_key").filter(|key| !key.trim().is_empty()) {
         Some(keys) => airflow_fernet::encrypt_new(value.as_bytes(), &keys)
             .map(|token| (token, true))
@@ -683,7 +683,14 @@ pub struct ConnectionBulkBody {
     pub team_name: Option<Option<String>>,
 }
 
-/// The stored, decrypted password of a connection (`FernetFieldsMixin.get_password`).
+fn decrypt_required(value: &str) -> Result<String, String> {
+    decrypt_to_string(value).ok_or_else(|| {
+        "Can't decrypt encrypted value, FERNET_KEY configuration is missing or invalid".to_string()
+    })
+}
+
+/// The stored, decrypted password of a connection (`FernetFieldsMixin.get_password`). An encrypted
+/// value whose key is missing or invalid fails like the reference getter instead of becoming NULL.
 async fn stored_password_plain(name: &str, pool: &PgPool) -> Result<Option<String>, String> {
     let row = sqlx::query("select password, is_encrypted from connection where conn_id = $1")
         .bind(name)
@@ -696,7 +703,7 @@ async fn stored_password_plain(name: &str, pool: &PgPool) -> Result<Option<Strin
     let stored: Option<String> = row.try_get("password").map_err(database_error)?;
     let encrypted: bool = row.try_get("is_encrypted").map_err(database_error)?;
     Ok(match (stored, encrypted) {
-        (Some(value), true) => decrypt_to_string(&value),
+        (Some(value), true) => Some(decrypt_required(&value)?),
         (value, false) => value,
         (None, true) => None,
     })
@@ -942,7 +949,11 @@ async fn stored_variable_plain(key: &str, pool: &PgPool) -> Result<Option<String
 /// `update_orm_from_pydantic` (`services/public/variables.py:67-88`): a `***` left by the redacted
 /// response restores the stored secret at any depth; a changed JSON value is re-dumped with
 /// `indent=2`, while an unchanged one keeps the caller's exact layout.
-fn restore_redacted_variable_value(key: &str, new_value: &str, old_value: Option<&str>) -> String {
+pub(crate) fn restore_redacted_variable_value(
+    key: &str,
+    new_value: &str,
+    old_value: Option<&str>,
+) -> String {
     let Some(old_value) = old_value else {
         return new_value.to_string();
     };
@@ -1085,7 +1096,7 @@ pub async fn insert_connection(
         .ok_or_else(|| "the connection disappeared after the insert".to_string())
 }
 
-fn encrypt_stored(value: &str) -> Result<(Option<String>, bool), String> {
+pub(crate) fn encrypt_stored(value: &str) -> Result<(Option<String>, bool), String> {
     match airflow_config::get("core", "fernet_key").filter(|key| !key.trim().is_empty()) {
         Some(keys) => airflow_fernet::encrypt_new(value.as_bytes(), &keys)
             .map(|token| (Some(token), true))
@@ -1147,13 +1158,25 @@ pub async fn update_connection_masked(
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    let (stored_password, is_encrypted) = match password
-        .filter(|value| !value.is_empty())
-        .filter(|value| *value != MASK)
-    {
+    let (stored_password, is_encrypted) = match password {
         Some(value) => {
-            let (token, encrypted) = encrypt_stored(value)?;
-            (token, Some(encrypted))
+            // `update_orm_from_pydantic` reads `orm_conn.password` for any non-null body
+            // password (including `***` and `""`), so an unreadable encrypted row fails.
+            let old = stored_password_plain(name, pool).await?;
+            if value.is_empty() {
+                (None, None)
+            } else if value == MASK {
+                match old.filter(|old| !old.is_empty()) {
+                    Some(old) => {
+                        let (token, encrypted) = encrypt_stored(&old)?;
+                        (token, Some(encrypted))
+                    }
+                    None => (None, None),
+                }
+            } else {
+                let (token, encrypted) = encrypt_stored(value)?;
+                (token, Some(encrypted))
+            }
         }
         None => (None, None),
     };
@@ -1230,14 +1253,14 @@ async fn stored_extra_plain(name: &str, pool: &PgPool) -> Result<Option<String>,
     let stored: Option<String> = row.try_get("extra").map_err(database_error)?;
     let encrypted: bool = row.try_get("is_extra_encrypted").map_err(database_error)?;
     Ok(match (stored, encrypted) {
-        (Some(value), true) => decrypt_to_string(&value),
+        (Some(value), true) => Some(decrypt_required(&value)?),
         (value, false) => value,
         (None, true) => None,
     })
 }
 
 /// `merge(json.loads(new), json.loads(old))` (`services/public/connections.py:79-87`).
-fn merge_masked_extra(new: &str, old: Option<&str>) -> Result<String, String> {
+pub(crate) fn merge_masked_extra(new: &str, old: Option<&str>) -> Result<String, String> {
     let new: Value =
         serde_json::from_str(new).map_err(|err| format!("connection extra is not JSON: {err}"))?;
     let Some(old) = old.and_then(|old| serde_json::from_str::<Value>(old).ok()) else {
@@ -1909,7 +1932,7 @@ fn variable_value(key: &str, stored: &str, is_encrypted: bool) -> Option<String>
 }
 
 /// `[core] fernet_key` (comma separated, MultiFernet) and the decrypted text.
-fn decrypt_to_string(token: &str) -> Option<String> {
+pub(crate) fn decrypt_to_string(token: &str) -> Option<String> {
     let keys = airflow_config::get("core", "fernet_key")?;
     if keys.is_empty() {
         return None;

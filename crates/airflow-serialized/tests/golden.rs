@@ -99,6 +99,7 @@ async fn versions_all_documents() {
                 data: &entry["data"],
                 fileloc: &fileloc(dag_id),
                 source_code: &format!("# {dag_id}\n"),
+                language: "python",
                 min_update_interval: None,
             },
         )
@@ -170,6 +171,7 @@ async fn versions_all_documents() {
                 data: &entry["data"],
                 fileloc: &fileloc(dag_id),
                 source_code: &format!("# {dag_id}\n"),
+                language: "python",
                 min_update_interval: None,
             },
         )
@@ -194,6 +196,7 @@ async fn versions_all_documents() {
             data: &changed,
             fileloc: "/opt/airflow/dags/canary.py",
             source_code: "# canary\n",
+            language: "python",
             min_update_interval: None,
         },
     )
@@ -243,6 +246,7 @@ async fn versions_all_documents() {
             data: &changed,
             fileloc: "/opt/airflow/dags/canary.py",
             source_code: "# canary\n",
+            language: "python",
             min_update_interval: None,
         },
     )
@@ -268,6 +272,7 @@ async fn versions_all_documents() {
             data: &changed,
             fileloc: "/opt/airflow/dags/canary.py",
             source_code: "# canary\n",
+            language: "python",
             min_update_interval: None,
         },
     )
@@ -284,6 +289,7 @@ async fn versions_all_documents() {
             data: &changed,
             fileloc: "/opt/airflow/dags/canary.py",
             source_code: "# canary\n",
+            language: "python",
             min_update_interval: Some(3600.0),
         },
     )
@@ -300,6 +306,7 @@ async fn versions_all_documents() {
             data: &changed,
             fileloc: "/opt/airflow/dags/canary.py",
             source_code: "# canary\n",
+            language: "python",
             min_update_interval: Some(3600.0),
         },
     )

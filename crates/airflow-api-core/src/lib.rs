@@ -10,6 +10,7 @@
 //! never call the Python fallback.
 
 pub mod admin;
+pub mod admin_write;
 pub mod config;
 pub mod dags;
 pub mod error;
