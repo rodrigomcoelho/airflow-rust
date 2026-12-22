@@ -1925,6 +1925,11 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 );
             }
         };
+        // `requires_access_dag_run_clear_bulk` validates the body before authorizing and before
+        // `action_logging()` runs (`security.py:1197-1222`).
+        if let Err(err) = airflow_dags::validate_bulk_clear(&body) {
+            return api_error(err);
+        }
         // `requires_access_dag_run_clear_bulk` runs before the handler's 400s (`security.py:1141`).
         let Some(caller) = caller else {
             return json(
@@ -1995,16 +2000,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             user_id.as_deref(),
         )
         .await;
-        let note = serde_json::from_slice::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|body| {
-                body.get("note")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            });
-        return match airflow_dags::clear_run(dag_id, run_id, note.as_deref(), user_id.as_deref())
-            .await
-        {
+        return match airflow_dags::clear_run(dag_id, run_id, &body, user_id.as_deref()).await {
             Ok(run) => json(StatusCode::OK, run),
             Err(err) => api_error(err),
         };

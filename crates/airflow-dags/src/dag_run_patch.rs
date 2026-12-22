@@ -111,7 +111,7 @@ fn update_set<'a>(body: &'a PatchBody, mask: Option<&[String]>) -> HashSet<&'a s
 }
 
 /// `patch_dag_run_note`: `""` drops the note, a value inserts or overwrites it in place.
-async fn set_note(
+pub(crate) async fn set_note(
     tx: &mut Transaction<'_, Postgres>,
     run_pk: i32,
     note: Option<&str>,

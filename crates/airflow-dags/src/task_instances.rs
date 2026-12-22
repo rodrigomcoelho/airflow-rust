@@ -21,7 +21,7 @@
 //! `run_after`/`logical_date`/`start_date`/`end_date`/`duration` ranges and `pool`/`queue`/
 //! `executor`); any other query key makes the front door answer with the reference api-server.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -874,6 +874,34 @@ pub(crate) async fn by_id(pool: &PgPool, id: &str) -> Result<Option<TaskInstance
         }
         None => Ok(None),
     }
+}
+
+/// Task instances by id, in the caller's id order (clear dry-run lists keep their query order).
+pub(crate) async fn by_ids_ordered(
+    pool: &PgPool,
+    ids: &[String],
+) -> Result<Vec<TaskInstance>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!("{TI_FROM} where ti.id = any($1::uuid[]) and ti.working_set");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(ids)
+        .fetch_all(pool)
+        .await?;
+    let mut by_id = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let id: String = row.try_get("id")?;
+        by_id.insert(id, row);
+    }
+    let mut task_instances = Vec::with_capacity(rows.len());
+    for id in ids {
+        if let Some(row) = by_id.get(id) {
+            task_instances.push(row_to_ti(pool, row).await?);
+        }
+    }
+    enrich(pool, &mut task_instances).await?;
+    Ok(task_instances)
 }
 
 /// Task instances by id, in id order: the shape `/clearTaskInstances` answers.

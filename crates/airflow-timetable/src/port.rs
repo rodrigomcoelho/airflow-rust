@@ -587,6 +587,25 @@ impl Timetable {
         }
     }
 
+    /// `localize_partition_datetime` for a pydantic `datetime` field: Cron timetables re-interpret
+    /// the wall-clock fields (`dt.replace(tzinfo=None)`) in the timetable timezone; the base
+    /// implementation keeps the instant (naive values are UTC).
+    pub fn localize_partition_wall(
+        &self,
+        wall: chrono::NaiveDateTime,
+        instant: DateTime<Utc>,
+    ) -> DateTime<Utc> {
+        match self {
+            Self::CronTrigger { timetable }
+            | Self::CronDataInterval { timetable }
+            | Self::CronPartition { timetable, .. } => timetable
+                .schedule()
+                .localize_partition(wall)
+                .unwrap_or(instant),
+            _ => instant,
+        }
+    }
+
     /// `Timetable.periodic`: whether the timetable can enumerate runs for a backfill.
     pub fn periodic(&self) -> bool {
         match self {
