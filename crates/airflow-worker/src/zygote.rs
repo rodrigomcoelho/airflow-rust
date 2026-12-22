@@ -49,6 +49,7 @@ pub struct ZygoteConfig {
     pub idle_secs: f64,
     pub max_forks: usize,
     pub fork_timeout: Duration,
+    pub kill_cleanup: Duration,
     pub socket_root: PathBuf,
     pub container_mode: bool,
 }
@@ -80,6 +81,11 @@ impl ZygoteConfig {
             .filter(|value| value.is_finite() && *value > 0.0)
             .map(Duration::from_secs_f64)
             .unwrap_or(DEFAULT_FORK_TIMEOUT);
+        let kill_cleanup_secs = airflow_config::get("core", "killed_task_cleanup_time")
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(60.0);
+        let kill_cleanup = Duration::from_secs_f64(kill_cleanup_secs);
         let socket_root = create_private_socket_root()?;
         let (command, env) = match python {
             Some(python) => (
@@ -124,6 +130,7 @@ impl ZygoteConfig {
             idle_secs,
             max_forks,
             fork_timeout,
+            kill_cleanup,
             socket_root,
             container_mode,
         })
@@ -241,7 +248,7 @@ enum ReapTarget {
 
 struct ReaperState {
     targets: HashMap<u32, ReapTarget>,
-    early: HashMap<u32, i32>,
+    early: HashMap<u32, (Instant, i32)>,
 }
 
 struct ReaperShared {
@@ -274,17 +281,18 @@ impl Reaper {
         thread::spawn(move || reaper_loop(shared));
     }
 
-    fn register_zygote(&self, pid: u32, generation: Arc<Generation>) {
+    fn register_zygote(&self, pid: u32, generation: Arc<Generation>, request_started: Instant) {
         self.ensure_started();
         let early = {
             let mut state = self.shared.state.lock().expect("reaper state");
-            if let Some(code) = state.early.remove(&pid) {
-                Some(code)
-            } else {
-                state
-                    .targets
-                    .insert(pid, ReapTarget::Zygote(generation.clone()));
-                None
+            match state.early.remove(&pid) {
+                Some((at, code)) if at >= request_started => Some(code),
+                _ => {
+                    state
+                        .targets
+                        .insert(pid, ReapTarget::Zygote(generation.clone()));
+                    None
+                }
             }
         };
         if let Some(code) = early {
@@ -292,16 +300,17 @@ impl Reaper {
         }
     }
 
-    fn register_task(&self, pid: u32, generation: Arc<Generation>) {
+    fn register_task(&self, pid: u32, generation: Arc<Generation>, request_started: Instant) {
         let early = {
             let mut state = self.shared.state.lock().expect("reaper state");
-            if let Some(code) = state.early.remove(&pid) {
-                Some(code)
-            } else {
-                state
-                    .targets
-                    .insert(pid, ReapTarget::Task(generation.clone()));
-                None
+            match state.early.remove(&pid) {
+                Some((at, code)) if at >= request_started => Some(code),
+                _ => {
+                    state
+                        .targets
+                        .insert(pid, ReapTarget::Task(generation.clone()));
+                    None
+                }
             }
         };
         if let Some(code) = early {
@@ -329,7 +338,7 @@ fn reaper_loop(shared: Arc<ReaperShared>) {
                             if state.early.len() >= 4096 {
                                 state.early.clear();
                             }
-                            state.early.insert(pid, code);
+                            state.early.insert(pid, (Instant::now(), code));
                             None
                         }
                     }
@@ -361,6 +370,7 @@ struct GenInner {
     identity: Option<(String, String)>,
     retired: bool,
     active: HashSet<u32>,
+    forks: u64,
     stop_started: bool,
     process_exited: bool,
     unexpected_exit: bool,
@@ -450,6 +460,12 @@ impl Generation {
             .collect()
     }
 
+    fn record_fork(&self) -> u64 {
+        let mut inner = self.shared.inner.lock().expect("generation");
+        inner.forks = inner.forks.saturating_add(1);
+        inner.forks
+    }
+
     fn start_reader(self: &Arc<Self>, stdout: impl Read + Send + 'static) {
         let generation = Arc::clone(self);
         thread::spawn(move || read_zygote(stdout, generation));
@@ -528,6 +544,27 @@ impl Generation {
         }
     }
 
+    /// Wait a bounded time for an exit code even after the generation was retired or died.
+    pub fn wait_exit_event_any(&self, pid: u32, timeout: Duration) -> Option<i32> {
+        let deadline = Instant::now() + timeout;
+        let mut inner = self.shared.inner.lock().expect("generation");
+        loop {
+            if let Some(code) = inner.exits.remove(&pid) {
+                return Some(code);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (guard, _) = self
+                .shared
+                .cond
+                .wait_timeout(inner, deadline - now)
+                .expect("generation");
+            inner = guard;
+        }
+    }
+
     pub fn mark_task_finished(self: &Arc<Self>, pid: u32) {
         self.reaper.unregister_task(pid);
         let removed = self
@@ -563,6 +600,7 @@ impl Generation {
                 && inner.active.is_empty()
                 && !inner.stop_started
                 && !inner.process_exited
+                && !inner.shutdown_done
             {
                 inner.stop_started = true;
                 true
@@ -583,6 +621,35 @@ impl Generation {
                 let _ = sys::kill(pid, libc::SIGKILL);
             }
         });
+    }
+
+    fn begin_shutdown(&self) {
+        let mut inner = self.shared.inner.lock().expect("generation");
+        if inner.shutdown_done {
+            return;
+        }
+        inner.shutdown_done = true;
+        inner.retired = true;
+        drop(inner);
+        self.shared.cond.notify_all();
+    }
+
+    fn close_stdin(&self) {
+        let _ = self.stdin.lock().expect("generation stdin").take();
+    }
+
+    fn signal_task(&self, pid: u32, signal: i32) {
+        if self.container_mode {
+            let _ = self.signal_child(pid, signal);
+        } else {
+            let _ = sys::killpg(pid, signal);
+        }
+    }
+
+    fn force_kill_zygote(&self) {
+        if self.is_alive() {
+            let _ = sys::kill(self.pid, libc::SIGKILL);
+        }
     }
 
     pub fn signal_child(&self, pid: u32, signal: i32) -> Result<(), String> {
@@ -668,45 +735,6 @@ impl Generation {
             inner = guard;
         }
     }
-
-    fn shutdown_generation(self: &Arc<Self>) {
-        {
-            let mut inner = self.shared.inner.lock().expect("generation");
-            if inner.shutdown_done {
-                return;
-            }
-            inner.shutdown_done = true;
-            inner.retired = true;
-        }
-        let pids = self.active_pids();
-        if self.container_mode {
-            for pid in &pids {
-                let _ = self.signal_child(*pid, libc::SIGTERM);
-            }
-        } else {
-            for pid in &pids {
-                let _ = sys::killpg(*pid, libc::SIGTERM);
-            }
-        }
-        thread::sleep(Duration::from_millis(200));
-        if self.container_mode {
-            for pid in &pids {
-                let _ = self.signal_child(*pid, libc::SIGKILL);
-            }
-        } else {
-            for pid in &pids {
-                let _ = sys::killpg(*pid, libc::SIGKILL);
-            }
-        }
-        let _ = self.stdin.lock().expect("generation stdin").take();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline && self.is_alive() {
-            thread::sleep(Duration::from_millis(25));
-        }
-        if self.is_alive() {
-            let _ = sys::kill(self.pid, libc::SIGKILL);
-        }
-    }
 }
 
 fn read_zygote(stdout: impl Read, generation: Arc<Generation>) {
@@ -778,15 +806,19 @@ fn read_zygote(stdout: impl Read, generation: Arc<Generation>) {
 
 struct ManagerState {
     current: Option<Arc<Generation>>,
+    pending: Option<Arc<Generation>>,
     retired: Vec<Arc<Generation>>,
     next_id: u64,
     retired_total: u64,
     failure_streak: u32,
+    starting: bool,
 }
 
 pub struct Zygote {
     config: ZygoteConfig,
     state: Mutex<ManagerState>,
+    state_cond: Condvar,
+    shutting_down: AtomicBool,
     reaper: Arc<Reaper>,
     next_token: AtomicU64,
 }
@@ -797,11 +829,15 @@ impl Zygote {
             config,
             state: Mutex::new(ManagerState {
                 current: None,
+                pending: None,
                 retired: Vec::new(),
                 next_id: 1,
                 retired_total: 0,
                 failure_streak: 0,
+                starting: false,
             }),
+            state_cond: Condvar::new(),
+            shutting_down: AtomicBool::new(false),
             reaper: Reaper::new(),
             next_token: AtomicU64::new(1),
         }
@@ -815,6 +851,10 @@ impl Zygote {
         self.config.container_mode
     }
 
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
     fn prune_retired_locked(&self, state: &mut ManagerState) {
         state
             .retired
@@ -826,7 +866,7 @@ impl Zygote {
         Duration::from_millis(100 * (1u64 << exponent)).min(Duration::from_secs(5))
     }
 
-    fn retire_locked(&self, state: &mut ManagerState, reason: &str) {
+    fn retire_locked(&self, state: &mut ManagerState, reason: &str, failure: bool) {
         let Some(generation) = state.current.take() else {
             return;
         };
@@ -834,7 +874,11 @@ impl Zygote {
             return;
         }
         generation.mark_retired();
-        state.failure_streak = state.failure_streak.saturating_add(1);
+        if failure {
+            state.failure_streak = state.failure_streak.saturating_add(1);
+        } else {
+            state.failure_streak = 0;
+        }
         state.retired_total = state.retired_total.saturating_add(1);
         state.retired.push(Arc::clone(&generation));
         eprintln!(
@@ -847,46 +891,95 @@ impl Zygote {
         );
     }
 
-    fn acquire_generation(self: &Arc<Self>) -> Result<Arc<Generation>, String> {
+    fn finish_starting(&self) {
         let mut state = self.state.lock().expect("zygote state");
-        self.prune_retired_locked(&mut state);
-        if let Some(generation) = state.current.clone() {
-            if !generation.is_alive() {
-                if generation.active_count() == 0 && !generation.unexpected_exit() {
-                    state.current = None;
-                } else {
-                    self.retire_locked(&mut state, "zygote exited unexpectedly");
+        state.starting = false;
+        self.state_cond.notify_all();
+    }
+
+    fn acquire_generation(self: &Arc<Self>) -> Result<Arc<Generation>, String> {
+        loop {
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err("worker is shutting down".to_string());
+            }
+            let backoff = {
+                let mut state = self.state.lock().expect("zygote state");
+                if self.shutting_down.load(Ordering::Acquire) {
+                    return Err("worker is shutting down".to_string());
                 }
-            } else if generation.is_retired() {
-                self.retire_locked(&mut state, "zygote generation was retired");
+                self.prune_retired_locked(&mut state);
+                if let Some(generation) = state.current.clone() {
+                    if !generation.is_alive() {
+                        if generation.active_count() == 0 && !generation.unexpected_exit() {
+                            state.current = None;
+                        } else {
+                            self.retire_locked(&mut state, "zygote exited unexpectedly", true);
+                        }
+                    } else if generation.is_retired() {
+                        self.retire_locked(&mut state, "zygote generation was retired", true);
+                    }
+                }
+                if let Some(generation) = state.current.clone() {
+                    return Ok(generation);
+                }
+                if state.starting {
+                    let _guard = self.state_cond.wait(state).expect("zygote state");
+                    continue;
+                }
+                state.starting = true;
+                if state.failure_streak > 0 {
+                    Some(Self::backoff(state.failure_streak))
+                } else {
+                    None
+                }
+            };
+            if let Some(delay) = backoff {
+                let deadline = Instant::now() + delay;
+                while Instant::now() < deadline {
+                    if self.shutting_down.load(Ordering::Acquire) {
+                        self.finish_starting();
+                        return Err("worker is shutting down".to_string());
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    thread::sleep(remaining.min(Duration::from_millis(25)));
+                }
             }
-        }
-        if let Some(generation) = state.current.clone() {
-            return Ok(generation);
-        }
-        if state.failure_streak > 0 {
-            let delay = Self::backoff(state.failure_streak);
-            thread::sleep(delay);
-        }
-        match self.spawn_generation(&mut state) {
-            Ok(generation) => {
-                state.current = Some(Arc::clone(&generation));
-                Ok(generation)
+            if self.shutting_down.load(Ordering::Acquire) {
+                self.finish_starting();
+                return Err("worker is shutting down".to_string());
             }
-            Err(err) => {
-                state.failure_streak = state.failure_streak.saturating_add(1);
-                eprintln!(
-                    "airflow-worker: cannot start zygote generation: {err}; consecutive_failures={}",
-                    state.failure_streak
-                );
-                Err(err)
+            let generation_id = {
+                let mut state = self.state.lock().expect("zygote state");
+                if self.shutting_down.load(Ordering::Acquire) {
+                    state.starting = false;
+                    self.state_cond.notify_all();
+                    return Err("worker is shutting down".to_string());
+                }
+                let id = state.next_id;
+                state.next_id = state.next_id.saturating_add(1);
+                id
+            };
+            let result = self.spawn_generation(generation_id);
+            let mut state = self.state.lock().expect("zygote state");
+            state.starting = false;
+            self.state_cond.notify_all();
+            match result {
+                Ok(generation) => return Ok(generation),
+                Err(err) => {
+                    if !self.shutting_down.load(Ordering::Acquire) {
+                        state.failure_streak = state.failure_streak.saturating_add(1);
+                        eprintln!(
+                            "airflow-worker: cannot start zygote generation: {err}; consecutive_failures={}",
+                            state.failure_streak
+                        );
+                    }
+                    return Err(err);
+                }
             }
         }
     }
 
-    fn spawn_generation(&self, state: &mut ManagerState) -> Result<Arc<Generation>, String> {
-        let generation_id = state.next_id;
-        state.next_id = state.next_id.saturating_add(1);
+    fn spawn_generation(&self, generation_id: u64) -> Result<Arc<Generation>, String> {
         let Some((program, arguments)) = self.config.command.split_first() else {
             return Err("empty zygote command".to_string());
         };
@@ -900,6 +993,7 @@ impl Zygote {
             command.env(key, value);
         }
         self.reaper.ensure_started();
+        let spawn_started = Instant::now();
         let mut child = command
             .spawn()
             .map_err(|err| format!("cannot start the worker zygote: {err}"))?;
@@ -923,37 +1017,92 @@ impl Zygote {
             Arc::clone(&self.reaper),
         );
         self.reaper
-            .register_zygote(zygote_pid, Arc::clone(&generation));
+            .register_zygote(zygote_pid, Arc::clone(&generation), spawn_started);
         drop(child);
         generation.start_reader(stdout);
+        {
+            let mut state = self.state.lock().expect("zygote state");
+            if self.shutting_down.load(Ordering::Acquire) {
+                drop(state);
+                generation.begin_shutdown();
+                generation.close_stdin();
+                generation.force_kill_zygote();
+                return Err("worker is shutting down".to_string());
+            }
+            state.pending = Some(Arc::clone(&generation));
+        }
         let deadline = Instant::now() + STARTUP_TIMEOUT;
-        let mut inner = generation.shared.inner.lock().expect("generation");
-        loop {
+        let ready_error = loop {
+            if self.shutting_down.load(Ordering::Acquire) {
+                break Some("worker is shutting down".to_string());
+            }
+            let inner = generation.shared.inner.lock().expect("generation");
             if inner.ready && inner.alive {
-                if inner.identity.is_none() {
-                    break;
+                if inner.identity.is_some() {
+                    break None;
                 }
-                return Ok(Arc::clone(&generation));
+                break Some("worker zygote ready message has no hostname/unixname".to_string());
             }
             if !inner.alive {
-                return Err("worker zygote exited before it was ready".to_string());
+                break Some("worker zygote exited before it was ready".to_string());
+            }
+            if inner.retired {
+                break Some("worker zygote generation was retired".to_string());
             }
             let now = Instant::now();
             if now >= deadline {
-                drop(inner);
-                generation.mark_retired();
-                return Err("worker zygote did not become ready within 60s".to_string());
+                break Some("worker zygote did not become ready within 60s".to_string());
             }
-            let (guard, _) = generation
+            let (_guard, _) = generation
                 .shared
                 .cond
-                .wait_timeout(inner, deadline - now)
+                .wait_timeout(inner, (deadline - now).min(Duration::from_millis(100)))
                 .expect("generation");
-            inner = guard;
+        };
+        if let Some(err) = ready_error {
+            let mut state = self.state.lock().expect("zygote state");
+            let ours = state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| Arc::ptr_eq(pending, &generation));
+            if ours {
+                state.pending = None;
+            }
+            drop(state);
+            generation.begin_shutdown();
+            if ours {
+                generation.close_stdin();
+                generation.force_kill_zygote();
+            }
+            return Err(err);
         }
-        drop(inner);
-        generation.mark_retired();
-        Err("worker zygote ready message has no hostname/unixname".to_string())
+        let mut state = self.state.lock().expect("zygote state");
+        if self.shutting_down.load(Ordering::Acquire) {
+            let ours = state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| Arc::ptr_eq(pending, &generation));
+            if ours {
+                state.pending = None;
+            }
+            drop(state);
+            generation.begin_shutdown();
+            if ours {
+                generation.close_stdin();
+                generation.force_kill_zygote();
+            }
+            return Err("worker is shutting down".to_string());
+        }
+        if state
+            .pending
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, &generation))
+        {
+            state.pending = None;
+        }
+        state.current = Some(Arc::clone(&generation));
+        drop(state);
+        Ok(generation)
     }
 
     pub fn fork_task(
@@ -961,14 +1110,30 @@ impl Zygote {
         transport: &str,
         endpoints: &[String],
     ) -> Result<TaskFork, String> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("worker is shutting down".to_string());
+        }
         let generation = self.acquire_generation()?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("worker is shutting down".to_string());
+        }
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+        let request_started = Instant::now();
         match generation.fork_request(token, transport, endpoints) {
             Ok(ack) => {
+                if self.shutting_down.load(Ordering::Acquire) {
+                    let _ = generation.signal_child(ack.pid, libc::SIGKILL);
+                    generation.mark_task_finished(ack.pid);
+                    return Err("worker is shutting down".to_string());
+                }
                 let Some((hostname, unixname)) = generation.identity() else {
+                    let _ = generation.signal_child(ack.pid, libc::SIGKILL);
+                    generation.mark_task_finished(ack.pid);
                     return Err("worker zygote ready message has no hostname/unixname".to_string());
                 };
-                self.reaper.register_task(ack.pid, Arc::clone(&generation));
+                let forks = generation.record_fork();
+                self.reaper
+                    .register_task(ack.pid, Arc::clone(&generation), request_started);
                 {
                     let mut state = self.state.lock().expect("zygote state");
                     if state
@@ -976,7 +1141,11 @@ impl Zygote {
                         .as_ref()
                         .is_some_and(|current| Arc::ptr_eq(current, &generation))
                     {
-                        state.failure_streak = 0;
+                        if self.config.max_forks > 0 && forks >= self.config.max_forks as u64 {
+                            self.retire_locked(&mut state, "fork limit reached", false);
+                        } else {
+                            state.failure_streak = 0;
+                        }
                     }
                 }
                 Ok(TaskFork {
@@ -995,7 +1164,7 @@ impl Zygote {
                         .as_ref()
                         .is_some_and(|current| Arc::ptr_eq(current, &generation))
                     {
-                        self.retire_locked(&mut state, &format!("fork failed: {err}"));
+                        self.retire_locked(&mut state, &format!("fork failed: {err}"), true);
                     }
                 }
                 Err(err)
@@ -1004,19 +1173,65 @@ impl Zygote {
     }
 
     pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
         let generations = {
             let mut state = self.state.lock().expect("zygote state");
             let mut all = Vec::new();
-            if let Some(generation) = state.current.take() {
-                generation.mark_retired();
+            if let Some(pending) = state.pending.take() {
+                pending.begin_shutdown();
+                all.push(pending);
+            }
+            if let Some(current) = state.current.take() {
+                current.begin_shutdown();
+                all.push(current);
+            }
+            for generation in state.retired.drain(..) {
+                generation.begin_shutdown();
                 all.push(generation);
             }
-            all.append(&mut state.retired);
             state.current = None;
+            self.state_cond.notify_all();
             all
         };
-        for generation in generations {
-            generation.shutdown_generation();
+        if generations.is_empty() {
+            let _ = std::fs::remove_dir_all(&self.config.socket_root);
+            return;
+        }
+        for generation in &generations {
+            for pid in generation.active_pids() {
+                generation.signal_task(pid, libc::SIGTERM);
+            }
+        }
+        let deadline = Instant::now() + self.config.kill_cleanup;
+        loop {
+            if generations
+                .iter()
+                .all(|generation| generation.active_count() == 0)
+            {
+                break;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            thread::sleep((deadline - now).min(Duration::from_millis(25)));
+        }
+        for generation in &generations {
+            for pid in generation.active_pids() {
+                generation.signal_task(pid, libc::SIGKILL);
+            }
+        }
+        for generation in &generations {
+            generation.close_stdin();
+        }
+        let stop_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < stop_deadline
+            && generations.iter().any(|generation| generation.is_alive())
+        {
+            thread::sleep(Duration::from_millis(25));
+        }
+        for generation in &generations {
+            generation.force_kill_zygote();
         }
         let _ = std::fs::remove_dir_all(&self.config.socket_root);
     }
@@ -1366,6 +1581,124 @@ mod tests {
             Arc::clone(&generation),
         );
         assert_eq!(generation.try_take_exit(42), Some(0));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn stale_reaper_exits_are_ignored_and_fresh_early_exits_are_delivered() {
+        let reaper = Reaper::new();
+        reaper.started.store(true, Ordering::SeqCst);
+        let (task_generation, mut task_child) = test_generation();
+        task_generation
+            .shared
+            .inner
+            .lock()
+            .expect("generation")
+            .active
+            .insert(700);
+        let started = Instant::now();
+        reaper
+            .shared
+            .state
+            .lock()
+            .expect("reaper state")
+            .early
+            .insert(700, (started - Duration::from_secs(1), 9));
+        reaper.register_task(700, Arc::clone(&task_generation), started);
+        assert!(task_generation.try_take_exit(700).is_none());
+        assert!(
+            reaper
+                .shared
+                .state
+                .lock()
+                .expect("reaper state")
+                .targets
+                .contains_key(&700)
+        );
+
+        task_generation
+            .shared
+            .inner
+            .lock()
+            .expect("generation")
+            .active
+            .insert(701);
+        let started = Instant::now();
+        reaper
+            .shared
+            .state
+            .lock()
+            .expect("reaper state")
+            .early
+            .insert(701, (Instant::now(), 11));
+        reaper.register_task(701, Arc::clone(&task_generation), started);
+        assert_eq!(task_generation.try_take_exit(701), Some(11));
+
+        let (zygote_generation, mut zygote_child) = test_generation();
+        let started = Instant::now();
+        reaper
+            .shared
+            .state
+            .lock()
+            .expect("reaper state")
+            .early
+            .insert(802, (started - Duration::from_secs(1), 5));
+        reaper.register_zygote(802, Arc::clone(&zygote_generation), started);
+        assert!(zygote_generation.is_alive());
+        assert!(
+            reaper
+                .shared
+                .state
+                .lock()
+                .expect("reaper state")
+                .targets
+                .contains_key(&802)
+        );
+
+        let (fresh_zygote, mut fresh_child) = test_generation();
+        let started = Instant::now();
+        reaper
+            .shared
+            .state
+            .lock()
+            .expect("reaper state")
+            .early
+            .insert(803, (Instant::now(), 1));
+        reaper.register_zygote(803, Arc::clone(&fresh_zygote), started);
+        assert!(!fresh_zygote.is_alive());
+        assert!(fresh_zygote.unexpected_exit());
+
+        for child in [&mut task_child, &mut zygote_child, &mut fresh_child] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    #[test]
+    fn wait_exit_event_any_receives_a_late_exit_code() {
+        let (generation, mut child) = test_generation();
+        generation
+            .shared
+            .inner
+            .lock()
+            .expect("generation")
+            .active
+            .insert(42);
+        let delayed = Arc::clone(&generation);
+        let feeder = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            delayed.deliver_exit(42, 7);
+        });
+        assert_eq!(
+            generation.wait_exit_event_any(42, Duration::from_secs(1)),
+            Some(7)
+        );
+        feeder.join().expect("feeder");
+        assert_eq!(
+            generation.wait_exit_event_any(43, Duration::from_millis(20)),
+            None
+        );
         let _ = child.kill();
         let _ = child.wait();
     }

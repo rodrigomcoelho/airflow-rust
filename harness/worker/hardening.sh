@@ -12,7 +12,9 @@ HOME_DIR="$(mktemp -d)"
 WORK="$HOME_DIR/work"
 mkdir -p "$WORK" "$HOME_DIR/logs" "$HOME_DIR/home"
 SIDE_EFFECT="$WORK/probe-side-effects.txt"
-DAGS="hardening_kill hardening_next hardening_hold hardening_probe hardening_big_xcom hardening_quick"
+ON_KILL="$WORK/on-kill.txt"
+ON_KILL_STARTED="$WORK/on-kill-started.txt"
+DAGS="hardening_kill hardening_next hardening_hold hardening_probe hardening_big_xcom hardening_quick hardening_load hardening_on_kill"
 WORKER_LOG="$WORK/worker.log"
 TLS_PROXY_LOG="$WORK/tls-proxy.log"
 
@@ -25,7 +27,7 @@ cleanup() {
   pkill -f "airflow-execution" 2>/dev/null || true
   pkill -f "harness/worker/fixtures/tls_proxy.py" 2>/dev/null || true
   rm -f dags/hardening_kill.py dags/hardening_fork_timeout.py dags/hardening_big_xcom.py \
-    dags/hardening_quick.py dags/hostname_fixture.py
+    dags/hardening_quick.py dags/hardening_load.py dags/hardening_on_kill.py dags/hostname_fixture.py
   $COMPOSE start airflow-worker >/dev/null 2>&1 || true
   rm -rf "$HOME_DIR"
 }
@@ -55,6 +57,8 @@ start_worker() {
     RUST_WORKER_ZYGOTE_IDLE_SECS=60 \
     RUST_WORKER_ZYGOTE_FORK_TIMEOUT_SECS=2 \
     HARDENING_SIDE_EFFECT_FILE="$SIDE_EFFECT" \
+    HARDENING_ON_KILL_FILE="$ON_KILL" \
+    HARDENING_ON_KILL_STARTED="$ON_KILL_STARTED" \
     AIRFLOW__WORKERS__EXECUTION_API_TIMEOUT=30 \
     "$@" \
     target/debug/airflow-worker > "$log" 2>&1 &)
@@ -157,16 +161,18 @@ cp harness/worker/fixtures/hardening_kill.py \
   harness/worker/fixtures/hardening_fork_timeout.py \
   harness/worker/fixtures/hardening_big_xcom.py \
   harness/worker/fixtures/hardening_quick.py \
+  harness/worker/fixtures/hardening_load.py \
+  harness/worker/fixtures/hardening_on_kill.py \
   harness/worker/fixtures/hostname_fixture.py dags/
 
 sh scripts/db-reset.sh >/dev/null
 for _ in $(seq 1 90); do
-  count=$(psql_q "select count(*) from dag where dag_id in ('hardening_kill','hardening_next','hardening_hold','hardening_probe','hardening_big_xcom','hardening_quick')")
-  [ "$count" = "6" ] && break
+  count=$(psql_q "select count(*) from dag where dag_id in ('hardening_kill','hardening_next','hardening_hold','hardening_probe','hardening_big_xcom','hardening_quick','hardening_load','hardening_on_kill')")
+  [ "$count" = "8" ] && break
   sleep 2
 done
-[ "$count" = "6" ] || { echo "the dag-processor did not pick up hardening fixtures ($count)" >&2; exit 1; }
-psql_q "update dag set is_paused=false where dag_id in ('hardening_kill','hardening_next','hardening_hold','hardening_probe','hardening_big_xcom','hardening_quick')" >/dev/null
+[ "$count" = "8" ] || { echo "the dag-processor did not pick up hardening fixtures ($count)" >&2; exit 1; }
+psql_q "update dag set is_paused=false where dag_id in ('hardening_kill','hardening_next','hardening_hold','hardening_probe','hardening_big_xcom','hardening_quick','hardening_load','hardening_on_kill')" >/dev/null
 
 pkill -f airflow-execution 2>/dev/null || true
 pkill -f "target/debug/airflow-worker" 2>/dev/null || true
@@ -399,5 +405,82 @@ check_fallback "[logging] remote_logging" "$WORK/fb-remote.log" AIRFLOW__LOGGING
 check_fallback "[logging] logging_config_class" "$WORK/fb-logcfg.log" AIRFLOW__LOGGING__LOGGING_CONFIG_CLASS="custom.logging.Config"
 stop_worker
 echo "PASS legacy fallbacks"
+
+# 6. Fork-cap planned recycling under constant load: four slots and max_forks=4 retire the first
+# generation while its tasks are still running; the next task starts a second generation.
+start_worker "$WORK/worker-load.log" RUST_WORKER_BRIDGE_MAX_TASKS=1
+trigger_run hardening_load load_1
+wait_running hardening_load load_1 4
+pid=$(worker_pid)
+old_zygote=$(pgrep -P "$pid" | head -1)
+[ -n "$old_zygote" ] || { echo "no zygote child under worker $pid" >&2; exit 1; }
+new_zygote=""
+for _ in $(seq 1 120); do
+  while read -r candidate; do
+    if [ -n "$candidate" ] && [ "$candidate" != "$old_zygote" ]; then
+      new_zygote="$candidate"
+      break
+    fi
+  done < <(pgrep -P "$pid" || true)
+  if [ -n "$new_zygote" ]; then
+    break
+  fi
+  sleep 0.25
+done
+[ -n "$new_zygote" ] || {
+  echo "fork cap did not recycle a busy zygote generation" >&2
+  tail -40 "$WORK/worker-load.log" >&2
+  exit 1
+}
+grep -q "retired zygote generation .* (fork limit reached)" "$WORK/worker-load.log" || {
+  echo "planned fork-cap retirement was not logged" >&2
+  exit 1
+}
+wait_run_terminal hardening_load load_1 120
+[ "$(run_state hardening_load load_1)" = "success" ] || {
+  echo "constant-load run failed" >&2
+  tail -60 "$WORK/worker-load.log" >&2
+  exit 1
+}
+echo "PASS fork-cap recycle under load"
+
+# 7. Worker SIGTERM gives a task's on_kill the configured killed_task_cleanup_time to finish before
+# the supervisor SIGKILLs it.
+rm -f "$ON_KILL" "$ON_KILL_STARTED"
+start_worker "$WORK/worker-onkill.log" AIRFLOW__CORE__KILLED_TASK_CLEANUP_TIME=5
+trigger_run hardening_on_kill onkill_1
+for _ in $(seq 1 120); do
+  [ -s "$ON_KILL_STARTED" ] && break
+  sleep 0.25
+done
+[ -s "$ON_KILL_STARTED" ] || {
+  echo "on_kill task did not start" >&2
+  tail -60 "$WORK/worker-onkill.log" >&2
+  exit 1
+}
+pid=$(worker_pid)
+started=$(date +%s)
+kill -TERM "$pid"
+for _ in $(seq 1 150); do
+  kill -0 "$pid" 2>/dev/null || break
+  sleep 0.1
+done
+if kill -0 "$pid" 2>/dev/null; then
+  echo "worker did not exit after SIGTERM" >&2
+  tail -40 "$WORK/worker-onkill.log" >&2
+  exit 1
+fi
+elapsed=$(( $(date +%s) - started ))
+[ -s "$ON_KILL" ] && grep -q "on_kill_complete" "$ON_KILL" || {
+  echo "task on_kill did not complete during worker shutdown" >&2
+  tail -60 "$WORK/worker-onkill.log" >&2
+  exit 1
+}
+[ "$elapsed" -ge 3 ] || {
+  echo "worker killed the task before on_kill completed (${elapsed}s)" >&2
+  exit 1
+}
+stop_worker
+echo "PASS SIGTERM on_kill cleanup"
 
 echo "HARDENING MATCHES"

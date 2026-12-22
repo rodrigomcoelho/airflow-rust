@@ -126,6 +126,7 @@ pub struct WorkerRuntime {
     pub zygote: Arc<Zygote>,
     sequence: AtomicU64,
     legacy_reason: Option<String>,
+    shutting_down: AtomicBool,
 }
 
 impl WorkerRuntime {
@@ -133,7 +134,10 @@ impl WorkerRuntime {
         if let Err(err) = sys::make_process_nondumpable() {
             eprintln!("airflow-worker: cannot set PR_SET_DUMPABLE=0: {err}");
         }
-        if let Err(err) = sys::make_child_subreaper() {
+        let legacy_reason = detect_legacy_reason();
+        if legacy_reason.is_none()
+            && let Err(err) = sys::make_child_subreaper()
+        {
             eprintln!("airflow-worker: cannot set PR_SET_CHILD_SUBREAPER: {err}");
         }
         let zygote_config = ZygoteConfig::from_env(concurrency)?;
@@ -142,7 +146,8 @@ impl WorkerRuntime {
             config: Arc::new(SupervisorConfig::new(container_mode)),
             zygote: Arc::new(Zygote::new(zygote_config)),
             sequence: AtomicU64::new(1),
-            legacy_reason: detect_legacy_reason(),
+            legacy_reason,
+            shutting_down: AtomicBool::new(false),
         })
     }
 
@@ -154,7 +159,12 @@ impl WorkerRuntime {
         self.legacy_reason.is_some()
     }
 
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
     pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
         self.zygote.shutdown();
     }
 
@@ -864,10 +874,8 @@ impl Monitor {
 
     fn independent_end(&self) -> bool {
         if !self.generation.container_mode() {
-            if let Some(pidfd) = &self.pidfd
-                && sys::wait_pidfd(pidfd, Duration::ZERO)
-            {
-                return true;
+            if let Some(pidfd) = &self.pidfd {
+                return sys::wait_pidfd(pidfd, Duration::ZERO) || !sys::pid_alive(self.shared.pid);
             }
             if !sys::pid_alive(self.shared.pid) {
                 return true;
@@ -909,6 +917,19 @@ impl Monitor {
                 return Some(code);
             }
             if self.independent_end() {
+                if let Some(code) = self.generation.try_take_exit(pid) {
+                    self.record_exit(code, expected_signal);
+                    return Some(code);
+                }
+                // Let the reaper/zygote deliver the real exit code briefly before treating the
+                // unknown end as abnormal; a hung zygote must not extend this past the budget.
+                if let Some(code) = self
+                    .generation
+                    .wait_exit_event_any(pid, Duration::from_millis(500))
+                {
+                    self.record_exit(code, expected_signal);
+                    return Some(code);
+                }
                 if let Some(code) = self.generation.try_take_exit(pid) {
                     self.record_exit(code, expected_signal);
                     return Some(code);

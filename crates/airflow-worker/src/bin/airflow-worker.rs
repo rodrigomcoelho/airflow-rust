@@ -5,6 +5,7 @@
 //! container's dags folder, logs volume and network; the Rust process owns the queue and slot.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
 
 use airflow_worker::bridge::{Bridge, BridgeConfig};
@@ -49,6 +50,9 @@ fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig, runtime: A
     // A broker restart must not kill the slot (and, with every slot dead, the process): reconnect
     // and keep consuming instead of panicking out of the thread.
     loop {
+        if runtime.is_shutting_down() {
+            return;
+        }
         let mut connection = match connection(url) {
             Ok(connection) => connection,
             Err(err) => {
@@ -58,6 +62,9 @@ fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig, runtime: A
             }
         };
         loop {
+            if runtime.is_shutting_down() {
+                return;
+            }
             let popped: Option<(String, String)> =
                 match redis::cmd("BRPOP").arg(queue).arg(1).query(&mut connection) {
                     Ok(popped) => popped,
@@ -69,7 +76,17 @@ fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig, runtime: A
             let Some((_, raw)) = popped else {
                 continue;
             };
+            if runtime.is_shutting_down() {
+                let _ = redis::cmd("RPUSH")
+                    .arg(queue)
+                    .arg(&raw)
+                    .query::<i64>(&mut connection);
+                return;
+            }
             handle_frame(&mut bridge, &runtime, &raw);
+            if runtime.is_shutting_down() {
+                return;
+            }
         }
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -186,16 +203,22 @@ fn main() {
         Some(reason) => println!("airflow-worker: legacy Python bridge selected ({reason})"),
         None => println!("airflow-worker: native Rust task supervisor selected"),
     }
+    let shutdown_signal = Arc::new(AtomicI32::new(0));
+    let shutdown_done = Arc::new(AtomicBool::new(false));
     if let Some(pipe) = signal_pipe {
         let runtime = Arc::clone(&runtime);
+        let shutdown_signal = Arc::clone(&shutdown_signal);
+        let shutdown_done = Arc::clone(&shutdown_done);
         std::thread::spawn(move || {
             use std::io::Read as _;
             let mut file = std::fs::File::from(pipe);
             let mut byte = [0u8; 1];
             if file.read_exact(&mut byte).is_ok() {
                 let signal = i32::from(byte[0]);
+                shutdown_signal.store(signal, Ordering::Release);
                 eprintln!("airflow-worker: received signal {signal}; shutting down");
                 runtime.shutdown();
+                shutdown_done.store(true, Ordering::Release);
                 std::process::exit(128 + signal);
             }
         });
@@ -212,6 +235,13 @@ fn main() {
     }
     for slot in slots {
         let _ = slot.join();
+    }
+    if runtime.is_shutting_down() {
+        while !shutdown_done.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let signal = shutdown_signal.load(Ordering::Acquire);
+        std::process::exit(128 + signal);
     }
 }
 
