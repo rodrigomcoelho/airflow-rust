@@ -23,7 +23,7 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 | Python entry point | When | Default deployment? | Split |
 |---|---|---|---:|
 | Fallback Python api-server (`Original::start`) | Always at api-server startup, one long-lived process | **Yes, always** | I (U only if child env is unset) |
-| dag-processor child (`dagproc_child.py`) | Every dagproc loop: bundles, discovery; plus parse, next-runs for plugin timetables only and callbacks when due | **Yes** (pre-D1 baseline: 5 fresh interpreters per idle loop on the seeded 4-bundle corpus; **D1 moved** to a warm pool: 0 new interpreters per steady idle loop) | U import/plugin timetables/callbacks; rest I (built-in `next_dagrun*` moved to Rust, D4) |
+| dag-processor child (`dagproc_child.py`) | Every dagproc loop: bundles, discovery; plus parse, next-runs for plugin timetables only and callbacks when due | **Yes** (pre-D1 baseline: 5 fresh interpreters per idle loop on the seeded 4-bundle corpus; **D1 moved** to a warm pool: 0 new interpreters per steady idle loop) | U import/plugin timetables/callbacks; rest I (built-in `next_dagrun*` moved to Rust, D4; `DagSerialization.to_dict` moved to Rust, D5, with `RUST_DAGPROC_SERIALIZER=python` kill switch) |
 | Worker task child (`worker_bridge.py`) + supervisor/task-runner subprocess | One long-lived Python bridge per worker slot (lazily started, recycled after 100 workloads), housing the supervisor and its per-task runner child | **Yes per slot** | U Dag import/operator/callback (task-runner child); supervisor and task-runner glue I |
 | Triggerer child (`triggerer_child.py`) | One child per assigned trigger | **Yes per deferred trigger** | U trigger class/`run()`/callback; decrypt/event protocol/task-end/`CallbackTrigger` moved to Rust; minimal serde payload shim I |
 | Metadata child (`metadata_child.py`) | One snapshot process at API-server startup, plus a short-lived hook child per connection test | **Yes** (one startup snapshot; hook child only for connection tests) | U plugin/provider code and hooks; DTO/validation/masking/pagination/cache moved to Rust (F2) |
@@ -141,6 +141,21 @@ error, with a larger batch-level guard as safety net). Crashed/timed-out slots a
 respawned on the next request. A steady idle loop spawns **zero** new interpreters. The spawn
 table and line references in this section describe the pre-D1 baseline.
 
+**D5 update (2026-12-21) — serialized document moved to Rust.** In the default path
+(`RUST_DAGPROC_SERIALIZER=rust`) the forked parse child returns a neutral IR (`dag_ir()`: reflected
+object state plus the results of user/plugin hooks such as custom timetable/mapper/window/wait
+policy `serialize()`, custom deadline `serialize_reference()`, trigger `serialize()`, and the
+template-field rendering helper that calls user `serialize()`/`__str__`/callable hooks and masks
+secrets) instead of calling `DagSerialization.to_dict`. `crates/airflow-serialized/src/serialize.rs`
+builds the 3.4.1 document from that IR using the embedded 3.4.1 `schema.json` defaults/const/
+optional fields, the Dag/operator/mapped/sensor field lists, the exclusion rules, and the
+timetable/asset/param/deadline/callback/XComArg/StartTriggerArgs/partition-mapper/window/wait-policy
+encoders, task group, dependencies and params. `RUST_DAGPROC_SERIALIZER=python` keeps the old
+`DagSerialization.to_dict` child path as the A/B kill switch. An IR construct the Rust serializer
+does not know falls back to the Python serializer for that Dag only (logged); the corpus fallback
+count is 0. The `parse()` line references below describe the pre-D5 baseline (`DagSerialization`
+import/call is now inside the python kill-switch branch).
+
 **What it does, line-referenced.**
 
 - `parse()` 32-91: imports Airflow (`34-38`), sets `_AIRFLOW_PROCESS_CONTEXT=client` (`41`), runs
@@ -174,9 +189,10 @@ table and line references in this section describe the pre-D1 baseline.
 
 **(I) Airflow internals.**
 
-- `DagSerialization.to_dict(dag)` (line 60) and its serialized schema/versioning; the Python child
-  should hand Rust the imported user definitions (or a minimal neutral IR) and Rust must own the
-  serialized document.
+- `DagSerialization.to_dict(dag)` (line 60) and its serialized schema/versioning; **moved to Rust
+  in D5**: the child now returns neutral IR and `crates/airflow-serialized/src/serialize.rs` builds
+  the 3.4.1 document; `RUST_DAGPROC_SERIALIZER=python` keeps the old child path as kill switch,
+  with a per-Dag Python fallback for unknown IR constructs.
 - `check_dag_file_stability` / inflation checker (43-45), `check_xcom_backend_supports_loops`
   (58-59), xcom-backend loop guard result, warnings collection/formatting (62-63, 76-88),
   import-error traceback formatting (61-63), source read / relative path / duration (65-73, 90).
@@ -534,16 +550,26 @@ script because `/home/airflow/.local/bin` comes first in `PATH` (`Dockerfile:76-
 | `airflow db migrate` | `403-416` |
 | `airflow config get-value <section> <key>` | `417-424` |
 
+**Admin families (F12, partial, 2026-12-22).** `crates/airflow-cli` (dispatched from `airflow.rs`
+before the fallback) handles `pools get/set/delete/import/export`, `variables
+get/set/delete/import/export`, `connections get/add/delete/import/export`, and the `variables
+list`/`connections list` `--show-values`/`--hide-sensitive`/`--output table` shapes natively, with
+JSON and `.env` import/export, `AIRFLOW_VAR_*`/`AIRFLOW_CONN_*` precedence, hidden-source warnings,
+and the existing rich table renderer. YAML import/export, `connections test` (provider hook),
+`connections create-default-connections`, `db` extras, `config` extras, `jobs` list/check edge
+flags, `users` list/delete, `info`, `tasks` admin operations, and argparse/help/uncaught-traceback
+shapes stay on the fallback.
+
 Everything else reaches the single fallback edge (`airflow.rs:428-441`): it logs
 `args.join(" ")` to `RUST_FALLBACK_LOG`, then runs `sh $ROOT/scripts/run-original-cli.sh <args>`
 when that host script exists, or `python3.13 -m airflow <args>` (overridable with `AIRFLOW_PYTHON`)
 when it does not, as in the packaged image (`ROOT` is the compile-time
 `concat!(env!("CARGO_MANIFEST_DIR"), "/../..")`, `airflow.rs:8`; a spawn failure reports the command
 and exits 127). That includes `plugins list`, `providers list`, `tasks *`, the `dags`
-write/test/reserialize subcommands, `db reset|init|clean|check|...`, `pools|variables|connections`
-write subcommands, `users list|delete|...`, `jobs list`, `info`, `api-server`, and edge invocations
-of the native guards (`jobs check --local`, unknown job type, `users create` with missing args or
-an invalid role).
+write/test/reserialize subcommands, `db reset|init|clean|check|...`, the unported pool/variable/
+connection shapes listed above, `users list|delete|...`, `jobs list`, `info`, `api-server`, and edge
+invocations of the native guards (`jobs check --local`, unknown job type, `users create` with
+missing args or an invalid role).
 
 **What it runs.**
 
@@ -568,10 +594,10 @@ the image's own `python3.13 -m airflow` output and exit code.
 `tasks test`, `dags reserialize` (imports user Dag files), `plugins list` and `providers list`
 (read installed plugins/providers). These must keep a Python path only for the user-code part.
 
-**(I) Airflow internals in the fallback.** All other commands: `db *`, `config *` extras,
-`pools`/`variables`/`connections` mutations, `users *`, `jobs *`, `info`, `api-server`, CLI
-argument parsing/error/help formatting, rich table rendering, and service commands. These must
-move to Rust (or be answered natively); none of them should depend on `run-original-cli.sh`.
+**(I) Airflow internals in the fallback.** All other commands: `db *`, `config *` extras, the
+unported `pools`/`variables`/`connections` shapes, `users *`, `jobs *`, `info`, `api-server`, CLI
+argument parsing/error/help formatting, and service commands. These must move to Rust (or be
+answered natively); none of them should depend on `run-original-cli.sh`.
 
 ### 1.10 Host-only adapters and non-product scripts
 
@@ -712,7 +738,7 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
 | Process | (U) must stay Python | (I) porting targets |
 |---|---|---|
 | Fallback api-server (`original.rs`) | Only user plugins/providers/operator links when `RUST_API_CHILD`/`RUST_API_METADATA_CHILD` are unset | FAB HTML/assets, auth-manager routes, readable filters, validation, legacy shapes, method/route fallbacks, full Python api-server process (i18n bundles moved to Rust in F4) |
-| dagproc child (`dagproc_child.py`) | Importing the user Dag file; constructing Dag/operator objects; plugin timetable methods; user Dag/task callbacks; plugin/operator Python imports | `DagSerialization.to_dict`, stability/xcom-loop guards, warnings/import-error formatting, source read, `bundles()`, `discover()`, built-in `next_run()`/timetable math (moved to Rust in D4; plugin timetables keep the minimal child), fork/manifest protocol, cold imports |
+| dagproc child (`dagproc_child.py`) | Importing the user Dag file; constructing Dag/operator objects; plugin timetable methods; user Dag/task callbacks; plugin/operator Python imports; user hooks run during serialization (custom timetable/mapper/window/wait-policy `serialize()`, custom deadline `serialize_reference()`, trigger `serialize()`, template-field rendering) | `DagSerialization.to_dict` (**moved to Rust in D5** over the neutral IR; kill switch `RUST_DAGPROC_SERIALIZER=python`), stability/xcom-loop guards, warnings/import-error formatting, source read, `bundles()`, `discover()`, built-in `next_run()`/timetable math (moved to Rust in D4; plugin timetables keep the minimal child), fork/manifest protocol, cold imports |
 | Worker bridge (`worker_bridge.py`) + supervisor/task-runner | User Dag import/task objects, operator lifecycle/`execute()`, hooks, user callbacks, user Jinja filters/macros/callables, `next_method` resume | Workload validation/dispatch, supervisor `/run`/heartbeat/`/state`, XCom push/pull & serialization, variable/connection/secret fetch, log path/shipping, retries/defer, template rendering engine, Dag bundle loading/context, lifecycle glue, fresh interpreter/process protocol |
 | Triggerer child (`triggerer_child.py`) | Trigger class import/instantiation, `trigger.run()` and event production, user callback callable | Trigger kwargs decrypt + event protocol/task-end classification/state mapping + `CallbackTrigger` mechanics (moved to Rust in T1/T2); child keeps SDK serde payload inflation/encoding and legacy fallback as minimal shim |
 | Metadata child (`metadata_child.py`) | Installed plugin/provider metadata and code, provider hook metadata, `Connection.test_connection()` hook, custom secrets backend provider hook | **Moved in F2:** config assembly/masking/DTOs, plugin/provider/import-error validation/filtering/pagination/JSON, connection-test validation/config gate/stored-transient logic, snapshot cache; only one startup snapshot child and per-connection-test hook child remain |
@@ -750,7 +776,7 @@ every changed/priority file goes through cold imports or full scans. Do these fi
 | **D2** | `feat(dagproc): incremental mtime/hash reparse and fast change pickup` — stop rescanning/re-importing the world every loop: cache the per-bundle file inventory and stat metadata in Rust, reparse only files whose mtime/size (and content hash when mtime is ambiguous) changed, detect added/removed/renamed files cheaply, honor `min_file_process_interval`/`min_serialized_dag_update_interval`/stale marking, and wake the loop on priority requests instead of waiting for the next interval. Replace the Python `--discover` call on the idle path with cached/Rust walk (coordinate with D3; if D3 lands first, use its Rust discovery directly). | A/B change-pickup latency: add/modify/delete a Dag file and a `PUT /parseDagFile` priority request, measure time until `dag`/`serialized_dag`/stale rows update (p50/p95 vs current); `harness/dagproc/daemon.sh`, `priority.sh`, `errors.sh`, `write.sh`, `bundles.sh`. | Medium/High: host bind-mount mtime granularity (hash fallback), atomic writes/rename, `.airflowignore` and provider example-dag changes, stale threshold semantics, interval configs, no missed deletion; keep reference fallback behind an env for A/B until parity. |
 | **D3** | `feat(bundle): move bundle specs and file discovery from dagproc child to Rust` — port `bundles()` (`dagproc_child.py:128-149`: config bundles, `load_examples` core/provider example bundles, classpath/kwargs/path) and `discover()` (`152-167`: suffix pairing, `.airflowignore`, `.pyc`/`__pycache__`, safe-mode marker sniff) into `airflow-bundle`/dagproc; provider example-dag roots come from the metadata provider snapshot or a one-time provider query; remove `--bundles`/`--discover` from the child. | `harness/dagproc/bundles.sh` (4 specs/4 rows, 71/71 files, 7 plugins without Dag) and `daemon.sh`; assert zero Python children on an idle loop (child spawn counter / workdir trace) and measure idle loop time; `harness/dagproc/errors.sh` for file discovery edge cases. | Medium: marker/safe-mode heuristics and `.airflowignore`/`.pyc` parity; provider example-dag discovery depends on installed providers (snapshot freshness); symlink/encoding edge cases. |
 | **D4** (moved) | `feat(dagproc): compute built-in next_dagrun in Rust, keep Python only for plugin timetables` — port `next_run()` (`dagproc_child.py:94-125`) for built-in core timetables using `airflow-timetable` (reference-run mapping, field formatting, partition fields); detect custom/plugin timetable classpath and route only those Dags to a minimal Python timetable child; remove `LazyDeserializedDAG` deserialization/reference pendulum parsing for built-ins. | `harness/dagproc/next-run.sh` (29 exact, 9 within a period, 84 null) plus `daemon.sh`, `harness/timetable` fixtures, and a plugin-timetable Dag fallback case proving only it invokes the child. | Medium: timezone/DST/calendar/partition edge cases, `run_info_from_dag_run` kwargs contract, plugin timetable detection/fallback, reference_run changes. |
-| **D5** | `feat(dagproc): port DagSerialization.to_dict to Rust over a neutral Dag IR` — define the minimal neutral IR the Python parse child returns after importing the user Dag/constructing objects (no Airflow serialized schema in Python); implement the 3.4.1 serialized document in Rust (`airflow-serialized` already owns canonical hash/write) with a kill switch for A/B; one PR with the full corpus comparison before removing the Python serializer. | `harness/dagproc/parse.sh` (122/122 `serialized_dag.data` byte-identical), `daemon.sh` (hashes/versions/rows), `serialized.sh`, `write.sh`; A/B of new-vs-old serializer on the corpus. | High: large schema surface (dag/tasks/timetables/assets/params/deadlines/operators/plugin classes), provider custom objects/fields, version drift vs 3.4.1; keep the old child path behind an env until parity is proven, and do not couple to D3/D4. |
+| **D5 — moved (2026-12-21)** | `feat(dagproc): port DagSerialization.to_dict to Rust over a neutral Dag IR` — **moved:** the forked parse child returns a neutral IR (`dag_ir()`: reflected Dag/operator/task-group object state plus opaque results of user hooks — custom timetable/mapper/window/wait-policy `serialize()`, custom deadline `serialize_reference()`, trigger `serialize()`, and template-field rendering which may call user `serialize()`/`__str__`/callable hooks and masks secrets); no `DagSerialization` schema or `__type`/`__var` encoding in Python on the default path. `crates/airflow-serialized/src/serialize.rs` builds the 3.4.1 `serialized_dag.data` document from the IR with the embedded 3.4.1 `schema.json` defaults/const/optional fields, Dag/operator/mapped/sensor field lists and exclusion rules, decorated fields, `weight_rule`, timetable/asset/param/deadline/callback/XComArg/StartTriggerArgs/partition-mapper/window/wait-policy encoders, template fields, task group, dependencies and params. `RUST_DAGPROC_SERIALIZER=python` keeps the old child `DagSerialization.to_dict` path as A/B kill switch; unknown IR constructs fall back to the Python serializer for that Dag only (logged; 0 on the corpus). Original scope: define the minimal neutral IR the Python parse child returns after importing the user Dag/constructing objects (no Airflow serialized schema in Python); implement the 3.4.1 serialized document in Rust (`airflow-serialized` already owns canonical hash/write) with a kill switch for A/B; one PR with the full corpus comparison before removing the Python serializer. | `harness/dagproc/serializer.sh` (124/124 new-vs-old byte-identical and both vs reference `serialized_dag.data` on the full corpus), `parse.sh` (124/124 `serialized_dag.data` byte-identical), `daemon.sh` (hashes/versions/rows in default Rust mode), `serialized.sh`, `write.sh`; parse-batch time and child RSS before/after in the PR body. | Done: provider overrides of `get_serialized_fields` and unknown IR constructs keep the per-Dag Python fallback (0 corpus hits); the old child path remains behind `RUST_DAGPROC_SERIALIZER=python`; not coupled to D3/D4. |
 | **D6** | `feat(dagproc): move parse post-processing out of Python` — port `check_dag_file_stability`/inflation warnings (`dagproc_child.py:43-45`), xcom-backend loop guard (`58-59`), warning assembly/import-error traceback formatting (`61-63,76-88`), and source read/relative path/duration (`65-73,90`) to Rust; child returns only imported definitions and raw exceptions/IR. | `harness/dagproc/errors.sh` (import error + 3 warnings), `daemon.sh`, `parse.sh`, plus targeted stability/warning cases. | Medium: exact warning text/traceback depth/config keys, source decoding, stability-check semantics; keep parity snapshots. |
 
 ### Phase 2 — Worker, triggerer and callback execution path
@@ -794,7 +820,7 @@ until its blocking conditions in this phase have landed.
 | **F10d** | `feat(api): native validation and config/metadata edge responses` — port the remaining validation/safety-net responses instead of proxying: config expose/masking (`route_2`/`3`, `metadata_child` config mode), invalid metadata query params, plugin/provider/non-Simple claims fallbacks, `dagBundles` `Unsupported` query shapes (`system.rs:73,96,120`), SimpleAuth malformed login body error text (`simple_auth.rs:85`), and remaining metadata simple-auth/team decline paths. | `harness/api/simple-auth.sh`, `plugins.sh`, `dag-bundles.sh`, `token.sh`, `permissions.sh` plus targeted config-expose/malformed-body A/B; fallback log empty for those routes. | Medium: exact pydantic/FastAPI error bodies/status ordering, config masking, plugin/provider validation parity. |
 | **F10e** | `feat(logs): route remote/custom logging handlers through the provider boundary` — replace the `logs`/`externalLogUrl` proxy for remote logging, custom logging config classes/readers/timestamp parsers and custom templates with a bounded provider hook invocation (custom log handlers are user/provider Python code) while keeping local log reads, continuation tokens, worker/triggerer log servers and URL formatting native; remove `logs.rs:411-527,615-618` proxy conditions where native. | `harness/api/logs.sh`, `harness/api/dag-details.sh`, `harness/api/task-instance-dry-run.sh`, custom-logging fixture parity; A/B local vs remote/custom handler cases; fallback log empty. | High: provider hook API surface (read/serve/external URL), custom Jinja log templates, timestamp parser behavior, signatures/streaming headers. |
 | **F11** | `feat(api): retire method fallbacks and route `route_60`/`route_113` ownership` — after F5-F10e, replace the 103 `.fallback(original::proxy)` entries with native 405/`Allow` parity (keeping only deliberate unknown-GET `api_catch_all`), remove the 36-pattern `UI_API_PATTERNS` proxy path (`route_60:1871`) and `page_or_proxy` final proxy (`airflow_ui.rs:534`); ensure the React escape hatch is explicitly documented as out of packaged default or removed. | `harness/api` full corpus (including 405/404/`Allow` probes), `ui.sh`, `harness/ui-parity`, `token.sh`, `simple-auth.sh`; assert `RUST_FALLBACK_LOG` has zero lines for targeted routes and a new guard checks method parity. | Medium: 405/Allow/404 byte quirks, route shadowing, unowned paths, React mode expectations; lands alone after the behavior PRs above are already on `origin/main`. |
-| **F12** | `feat(cli): port core internal airflow CLI admin commands` — port `db` extras, `config` extras, `pools`/`variables`/`connections` mutations, `users` list/delete, `jobs` list/check edge flags, `info`, and `tasks` admin operations (non-executing) to Rust with reference output/exit parity. | Existing CLI replay corpus / `harness/cli` A/B for each command family, `harness/stack/rust.sh` init/healthchecks; assert `RUST_FALLBACK_LOG` has no CLI lines for ported commands. | Medium: byte-identical rich table/help/error/exit codes, config/env precedence, hidden aliases; keep P0 fallback for unported commands. |
+| **F12** (partial, moved 2026-12-22) | `feat(cli): port core internal airflow CLI admin commands` — **moved to Rust in `crates/airflow-cli` (called from `airflow.rs` before the fallback):** `pools get/set/delete/import/export`, `variables get/set/delete/import/export`, `connections get/add/delete/import/export`, `variables list`/`connections list` `--show-values`/`--hide-sensitive` and `--output table`, JSON and `.env` import/export, `AIRFLOW_VAR_*`/`AIRFLOW_CONN_*` precedence, hidden-source warnings and Python-compatible rich tables. **Remaining on the P0 fallback:** YAML import/export (no YAML crate in `Cargo.lock`), `connections test` (provider hook), `connections create-default-connections` (Airflow-internal, not user code), `db` extras, `config` extras, `jobs` list/check edge flags, `users` list/delete, `info`, `tasks` admin operations, and argparse help/error plus uncaught-traceback shapes. | `harness/cli/admin.sh` A/B (original vs rust stdout/stderr/exit/rows, zero `RUST_FALLBACK_LOG` lines for ported shapes), `harness/cli/fallback.sh`, `harness/stack/rust.sh`, `cargo test -p airflow-cli`; `harness/api/users.sh` unchanged. | Medium: byte-identical rich table/help/error/exit codes, config/env precedence, masking; keep P0 fallback for the listed unported commands. |
 | **F12b** | `feat(cli): port metadata listing and keep Python only for CLI user-code commands` — port `plugins list`/`providers list` via the F2 snapshot; route CLI user-code commands (`dags test`, `tasks test`, `dags reserialize`, plugin/provider user code) through the slim user-code helper; remove the `run-original-cli.sh` fallback and the P0 Python CLI fallback for internal commands. | CLI replay corpus for metadata and user-code commands, `harness/stack/rust.sh`, packaged-image smoke (no exit 127), `harness/api/plugins.sh`; `RUST_FALLBACK_LOG` no CLI fallback lines. | Medium: CLI output tables/errors, parser/reserialize helper parity, user-code CLI commands still need Python runtime. |
 | **F13** | `refactor(api): remove the fallback Python api-server child and proxy transport` — delete `Original::start` and `original::proxy` (`original.rs`), `RUST_ORIGINAL_COMMAND`, `RUST_ORIGINAL_UNIT_*` kill switches, `.fallback(original::proxy)` entries, `route_113` proxy fallback, `scripts/run-original-stack.sh`, `scripts/run-original-cli.sh`, compose fallback env lines, and the fallback api-server wiring from `docker-compose.yaml`/Dockerfile; keep the Airflow 3.4.1 Python runtime in the image for (U) user Dag/operator/trigger/plugin execution. Update `docs/MAP.md` only if its rows change scope. | Full `harness/all.sh` + `harness/stack/rust.sh` (7 healthchecks + canary) + `harness/ui-parity` + API/CLI/team suites with a new assertion that `RUST_FALLBACK_LOG` is absent/empty and no `python3.13 -m airflow api-server` process exists; `cargo test` for API server; grep proves zero `original::proxy` occurrences. | High: any missed route returns 404/500 instead of delegating; airtight coverage check required; do only after F1-F12b and Phase 2 blockers are merged and fallback log is zero across suites. |
 
@@ -822,10 +848,13 @@ until its blocking conditions in this phase have landed.
    the plugin extra-link registry), short-lived hook children only for connection tests, and the
    extra-links child only for visible plugin links or a custom `[core] xcom_backend`; default
    operator XCom links resolve natively.
-2. **Serialized schema ownership (D5).** Porting `DagSerialization.to_dict` is the largest parity
-   risk in Phase 1: Airflow's serialized Dag schema is versioned and provider/operator classes
-   contribute fields. Define the neutral Python→Rust IR first, keep a kill switch, and prove with
-   `harness/dagproc/parse.sh` 122/122 and `daemon.sh` hashes before deleting the Python serializer.
+2. **Serialized schema ownership (D5).** **Moved to Rust (2026-12-21):** `airflow-serialized`
+   builds the 3.4.1 document from the child's neutral IR; the old child path stays behind
+   `RUST_DAGPROC_SERIALIZER=python` for A/B. Unknown IR constructs (for example a provider class
+   overriding `get_serialized_fields`) fall back to `DagSerialization.to_dict` for that Dag only
+   (logged; 0 on the corpus), so schema drift stays contained to the fallback path. Keep
+   `harness/dagproc/serializer.sh` and `daemon.sh` green on any Airflow upgrade before removing the
+   Python serializer.
 3. **Plugin timetables, custom Jinja callables, custom logging handlers and provider hooks remain
    Python (U).** Built-in timetables/template engine/log reading/log shipping stay (I) and move to
    Rust. The boundary rule is user/plugin/provider code, not "any Python import named airflow".
