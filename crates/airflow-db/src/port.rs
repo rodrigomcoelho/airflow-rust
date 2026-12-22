@@ -245,6 +245,70 @@ pub async fn migrate(dsn: &str) -> Result<Migrate, sqlx::Error> {
     Ok(Migrate::Created)
 }
 
+/// `airflow db reset --yes` on a fresh database: recreate the 3.4.1 schema, stamp both Alembic
+/// heads and seed the default pool and log templates, without the FAB role rows `db migrate`
+/// seeds for the API server.
+pub async fn reset(dsn: &str) -> Result<(), sqlx::Error> {
+    let pool = sqlx::PgPool::connect_with(
+        dsn.parse::<sqlx::postgres::PgConnectOptions>()?
+            .statement_cache_capacity(0),
+    )
+    .await?;
+    let mut tx = pool.begin().await?;
+    sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+    sqlx::query("set local search_path = public")
+        .execute(&mut *tx)
+        .await?;
+    // `schema.sql` carries the Celery result-backend tables the running stack creates; a fresh
+    // `airflow db migrate` / `db reset` has only the core + FAB schema.
+    sqlx::raw_sql(
+        "drop table if exists celery_taskmeta, celery_tasksetmeta cascade; \
+         drop sequence if exists task_id_sequence, taskset_id_sequence cascade;",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let slots: i64 = airflow_config::get("core", "default_pool_task_slot_count")
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(128);
+    sqlx::query(
+        "insert into slot_pool (id, pool, slots, description, include_deferred, team_name) \
+         values (nextval('slot_pool_id_seq'), 'default_pool', $1, 'Default pool', false, null)",
+    )
+    .bind(slots)
+    .execute(&mut *tx)
+    .await?;
+    // `synchronize_log_template`: the legacy row first when the current templates are defaults,
+    // then the current row (`conf.get` interpolates `%%` to `%`).
+    let filename = airflow_config::get("logging", "log_filename_template")
+        .unwrap_or_default()
+        .replace("%%", "%");
+    let log_id = airflow_config::get("elasticsearch", "log_id_template").unwrap_or_default();
+    const DEFAULT_FILENAME: &str = "dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/{% if ti.map_index >= 0 %}map_index={{ ti.map_index }}/{% endif %}attempt={{ try_number|default(ti.try_number) }}.log";
+    const DEFAULT_LOG_ID: &str = "{dag_id}-{task_id}-{run_id}-{map_index}-{try_number}";
+    if filename == DEFAULT_FILENAME && log_id == DEFAULT_LOG_ID {
+        sqlx::query(
+            "insert into log_template (id, filename, elasticsearch_id, created_at) \
+             values (nextval('log_template_id_seq'), $1, $2, now())",
+        )
+        .bind("{{ ti.dag_id }}/{{ ti.task_id }}/{{ ts }}/{{ try_number }}.log")
+        .bind("{dag_id}-{task_id}-{logical_date}-{try_number}")
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "insert into log_template (id, filename, elasticsearch_id, created_at) \
+         values (nextval('log_template_id_seq'), $1, $2, now())",
+    )
+    .bind(&filename)
+    .bind(&log_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::raw_sql(STAMP).execute(&mut *tx).await?;
+    tx.commit().await?;
+    pool.close().await;
+    Ok(())
+}
+
 /// `COPY … FROM stdin` blocks are a client-side protocol, not SQL: each block goes through
 /// `copy_in_raw` and the sequences are moved past the explicit ids afterwards.
 async fn seed_fab(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), sqlx::Error> {

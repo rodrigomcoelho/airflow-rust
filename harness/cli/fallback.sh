@@ -36,7 +36,7 @@ run() {
   run providers-list providers list
   run plugins-list plugins list
   run users-create-incomplete users create --username x
-  run jobs-check-local jobs check --local
+  run jobs-list jobs list
 } > "$TMP/report"
 
 if [ "$MODE" = "--rust" ]; then
@@ -48,7 +48,7 @@ if [ "$MODE" = "--rust" ]; then
     'providers list' \
     'plugins list' \
     'users create --username x' \
-    'jobs check --local' > "$TMP/expected"
+    'jobs list' > "$TMP/expected"
   if ! diff -u "$TMP/expected" "$TMP/fallback"; then
     echo "unexpected CLI fallback log" >&2
     exit 1

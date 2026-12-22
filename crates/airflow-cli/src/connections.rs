@@ -24,6 +24,7 @@ pub async fn dispatch(args: &[String]) -> Option<i32> {
         Some("delete") => delete(&args[1..]).await,
         Some("export") => export(&args[1..]).await,
         Some("import") => import(&args[1..]).await,
+        Some("create-default-connections") => create_default_connections(&args[1..]).await,
         _ => None,
     }
 }
@@ -1724,6 +1725,104 @@ async fn import(args: &[String]) -> Option<i32> {
     Some(0)
 }
 
+/// `airflow connections create-default-connections`: the 3.4.1 `get_default_connections()` rows
+/// (`airflow/utils/db.py:209-640`), inserted only when the `conn_id` is not already present
+/// (`merge_conn`).
+async fn create_default_connections(args: &[String]) -> Option<i32> {
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if !is_flag(arg) {
+            return None;
+        }
+        match split_flag(arg).0 {
+            "-v" | "--verbose" => {
+                if arg.contains('=') {
+                    return None;
+                }
+                index += 1;
+            }
+            _ => return None,
+        }
+    }
+    let defaults: Vec<DefaultConnectionRow> =
+        serde_json::from_str(DEFAULT_CONNECTIONS_JSON).ok()?;
+    let pool = airflow_db::pool().await?;
+    for row in defaults {
+        let exists: bool =
+            sqlx::query_scalar("select exists(select 1 from connection where conn_id = $1)")
+                .bind(&row.conn_id)
+                .fetch_one(pool)
+                .await
+                .ok()?;
+        if exists {
+            continue;
+        }
+        let host = if row.conn_id == "sqlite_default" {
+            Some(format!("{}/sqlite_default.db", temp_dir()))
+        } else {
+            row.host
+        };
+        let conn = Conn {
+            id: None,
+            conn_id: row.conn_id,
+            conn_type: Some(row.conn_type),
+            description: row.description,
+            host,
+            schema: row.schema,
+            login: row.login,
+            password: row.password,
+            port: row.port,
+            is_encrypted: None,
+            is_extra_encrypted: None,
+            extra: row.extra,
+            team_name: None,
+        };
+        let storage = prepare_storage(conn).ok()?;
+        if insert_stored(&storage).await.is_err() {
+            return None;
+        }
+    }
+    Some(0)
+}
+
+#[derive(serde::Deserialize)]
+struct DefaultConnectionRow {
+    conn_id: String,
+    conn_type: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    login: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    schema: Option<String>,
+    #[serde(default)]
+    port: Option<i32>,
+    #[serde(default)]
+    extra: Option<String>,
+}
+
+const DEFAULT_CONNECTIONS_JSON: &str = include_str!("../assets/default_connections.json");
+
+/// `tempfile.gettempdir()` for the default SQLite connection host.
+fn temp_dir() -> String {
+    for name in ["TMPDIR", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(name) {
+            let text = value.to_string_lossy();
+            let trimmed = text.trim_end_matches('/');
+            let candidate = if trimmed.is_empty() { "/" } else { trimmed };
+            if std::path::Path::new(candidate).is_dir() {
+                return candidate.to_string();
+            }
+        }
+    }
+    "/tmp".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1798,6 +1897,29 @@ mod tests {
             parse_from_json("x", r#"{"conn_type":"http","host":"h","port":"8080"}"#).unwrap();
         assert_eq!(conn.port, Some(8080));
         assert_eq!(conn.get_uri().unwrap(), "http://h:8080");
+    }
+
+    #[test]
+    fn default_connections_are_the_3_4_1_internal_list() {
+        let rows: Vec<DefaultConnectionRow> =
+            serde_json::from_str(DEFAULT_CONNECTIONS_JSON).unwrap();
+        assert_eq!(rows.len(), 62);
+        let mut ids: Vec<&str> = rows.iter().map(|row| row.conn_id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 62);
+        let ydb = rows
+            .iter()
+            .find(|row| row.conn_id == "ydb_default")
+            .unwrap();
+        assert_eq!(ydb.extra.as_deref(), Some(r#"{"database": "/local"}"#));
+        let sqlite = rows
+            .iter()
+            .find(|row| row.conn_id == "sqlite_default")
+            .unwrap();
+        assert_eq!(sqlite.host.as_deref(), Some("/tmp/sqlite_default.db"));
+        let airflow_db = rows.iter().find(|row| row.conn_id == "airflow_db").unwrap();
+        assert_eq!(airflow_db.password.as_deref(), Some(""));
     }
 
     #[test]

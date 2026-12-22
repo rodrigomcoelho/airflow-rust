@@ -8,4 +8,6 @@ export AIRFLOW_HOME="${AIRFLOW_HOME:-/opt/airflow}"
 export AIRFLOW_CONFIG="${AIRFLOW_CONFIG:-$PWD/config/airflow.cfg}"
 export AIRFLOW__CORE__EXECUTOR="${AIRFLOW__CORE__EXECUTOR:-CeleryExecutor}"
 export AIRFLOW__CORE__FERNET_KEY="${AIRFLOW__CORE__FERNET_KEY:-${FERNET_KEY:-}}"
+# The reference container has no TMPDIR, so Python's tempfile.gettempdir() is /tmp there.
+export TMPDIR=/tmp
 exec target/debug/airflow "$@"
