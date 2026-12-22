@@ -74,6 +74,7 @@ pub struct Original {
 
 impl Original {
     pub async fn start() -> Self {
+        airflow_config::ensure_rustls_provider();
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
             .map(|a| a.port())
@@ -138,6 +139,7 @@ impl Original {
     /// An original that is already listening on `port`.
     #[cfg(test)]
     pub fn stub(port: u16, root: &str) -> Self {
+        airflow_config::ensure_rustls_provider();
         Original {
             base: format!("http://127.0.0.1:{port}"),
             prefix: root.trim_end_matches('/').to_string(),
@@ -157,6 +159,7 @@ impl Original {
 
     #[cfg(test)]
     pub(crate) fn for_base(base: String) -> Self {
+        airflow_config::ensure_rustls_provider();
         Self {
             base,
             prefix: String::new(),

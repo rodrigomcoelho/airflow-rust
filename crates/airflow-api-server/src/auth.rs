@@ -242,7 +242,8 @@ pub fn user_id(req: &Request) -> Option<String> {
 }
 
 /// Whether the deployment's auth manager is one whose permissions are ported natively: Simple
-/// and FAB. Any other manager keeps the proxy because its authorization model is unknown.
+/// and FAB. Any other manager keeps the proxy because its authorization model is unknown. An
+/// unset option is 3.4.1's default, `SimpleAuthManager`.
 pub fn native_auth_manager() -> bool {
     #[cfg(test)]
     if let Some(value) = TEST_NATIVE_AUTH_MANAGER.with(std::cell::Cell::get) {
@@ -252,7 +253,7 @@ pub fn native_auth_manager() -> bool {
 }
 
 fn native_auth_manager_name(manager: Option<&str>) -> bool {
-    manager.is_some_and(|value| {
+    manager.is_none_or(|value| {
         value.trim()
             == "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager"
             || is_fab(Some(value))
@@ -487,7 +488,12 @@ mod tests {
             "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager"
         )));
         assert!(!native_auth_manager_name(Some("example.CustomAuthManager")));
-        assert!(!native_auth_manager_name(None));
+        // A subclass of either manager is a custom manager.
+        assert!(!native_auth_manager_name(Some(
+            "example.DenyingSimpleAuthManager"
+        )));
+        // Unset is the 3.4.1 default, SimpleAuthManager.
+        assert!(native_auth_manager_name(None));
     }
 
     #[tokio::test]

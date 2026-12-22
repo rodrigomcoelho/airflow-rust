@@ -372,6 +372,17 @@ mod tests {
     }
 
     #[test]
+    fn frame_routes_by_the_task_queue() {
+        let mut workload = fixture_workload();
+        workload.ti.queue = "queue_b".to_string();
+        let routed = frame(&workload, "task-id");
+        assert_eq!(
+            routed["properties"]["delivery_info"]["routing_key"],
+            "queue_b"
+        );
+    }
+
+    #[test]
     fn frame_matches_the_captured_envelope() {
         let expected = normalize(fixture()["outer"].clone());
         let mut workload = fixture_workload();

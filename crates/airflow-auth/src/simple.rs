@@ -14,9 +14,10 @@ pub struct User {
     pub teams: Vec<String>,
 }
 
-/// Whether `[core] auth_manager` is the Simple one; a subclass or another manager is not.
+/// Whether `[core] auth_manager` is the Simple one; a subclass or another manager is not. An
+/// unset option is 3.4.1's default, `SimpleAuthManager`.
 pub fn enabled() -> bool {
-    airflow_config::get("core", "auth_manager").is_some_and(|value| {
+    airflow_config::get("core", "auth_manager").is_none_or(|value| {
         value.trim()
             == "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager"
     })

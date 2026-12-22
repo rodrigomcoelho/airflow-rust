@@ -1277,16 +1277,18 @@ uma tupla de um item (o JSON sai como `["..."]`). As deps leem o estado da TI/ru
 o pool (`open_slots`/`occupied_slots` com `include_deferred`), a contagem de TIs `running` da DAG e
 as datas da versão serializada (`max_active_tasks`, `start_date`); `dag.get_task` dá à task a
 `start_date` da DAG quando ela não tem a sua.
-Decision: `crates/airflow-dags::dependencies` reproduz esse conjunto para a forma suportada e devolve a
-coleção ordenada por nome. O glue pergunta `supported` e proxy os casos não modelados: região,
-`logical_date` no futuro (a razão imprime o relógio atual), `max_active_tis_per_dag*`, `end_date`
-da task/DAG, pool com `team_name` e versão ausente do `serialized_dag`.
+Decision: `crates/airflow-dags::dependencies` reproduz o conjunto inteiro e devolve a coleção
+ordenada por nome; o glue resolve o escopo/regiões nativamente e não há mais precheck de proxy.
+O módulo decodifica `serialized_dag.data`/`data_compressed` (e rows string), devolve `[]` quando a
+versão ou a task não existem, e calcula `max_active_tasks`, `max_active_tis_per_dag*`, datas de
+task/DAG (herdadas como o reference), `logical_date` futuro (relógio atual), pool/team (incluindo o
+`ValueError` de `multi_team=false` e mismatch de team) e contagens `working_set`.
 Consequences: `harness/api/dependencies.sh` (scheduler parado para a TI não ser agendada) compara
-**13 leituras** byte a byte: `[]` para success/scheduled, `Task Instance State` para `None`,
-`Dagrun Running`, `Dag Not Paused`, pool inexistente, pool sem slots, as **duas** entradas
-`Logical Date` (task e DAG, quando a task herda o start da DAG), 404 (com tupla), `map_index` e os
-proxies de data futura/região. Abertos: `Task Instance Slots Available` não é exercitado (exigiria
-16 TIs running ou uma versão com `max_active_tasks=0`), `max_active_tis_*`/`end_date` e regiões.
+**21 leituras** byte a byte: `[]` para success/scheduled, `Task Instance State` para `None`,
+`Dagrun Running`, `Dag Not Paused`, pool inexistente, pool sem slots, as datas de task/DAG e o
+futuro, concorrência por DAG/run, pool de team, versão/task ausentes, regiões (`region_id` no query
+e no path) e o 404 (com tupla). Abertos: `Task Instance Slots Available` não é exercitado (exigiria
+16 TIs running ou uma versão com `max_active_tasks=0`).
 
 ## ADR-075: Asset state store no Core API
 
@@ -1653,8 +1655,8 @@ limitado por `[scheduler] max_dagruns_per_loop_to_schedule`) mais o laço do `_s
 Consequences: `harness/scheduler/backfills.sh` cria um backfill de 3 dias com `max_active_runs=1`,
 pausa o backfill antes de despausar a Dag e compara a pausa (3 `queued`), os 3 runs `success`, as
 associações e o `completed_at` entre a stack original e a all-native; idêntico. A suíte vai a 61
-passos. Abertos: `reprocess_behavior`, o `prev_dagrun_dep` do backfill, o
-`exceeds_max_non_backfill` e o create/dry-run do backfill (proxy).
+passos. Abertos: `reprocess_behavior`, o `prev_dagrun_dep` do backfill e o
+`exceeds_max_non_backfill` (o create/dry-run do backfill foi para Rust no F10c).
 
 ## ADR-092: O scheduler cria os callbacks de task mortas por heartbeat
 
@@ -1710,18 +1712,20 @@ coletor com a mesclagem da visão redigida. `models/dag_version.py:266-411` dá 
 `serialized_dag_missing`, o `serialized_dag_decode_failed` (só o caminho comprimido) e o
 `deadline_alert_missing`; a proveniência (`bundle_name`/`bundle_version`/`version_data`) entra como
 `/provenance` e o `values_status` vem do `Entity::Code` do FAB.
-O port Rust não cobre `__version` 1 (a conversão v1 monta timetables), `client_defaults`/tasks
-mapeadas (o fold do `partial_kwargs`); esses shapes vão ao proxy por
-`unavailable_native`, antes do handler. O `EmailRequest` fica fora, como no ADR-092.
+O port Rust cobre também `__version` 1 (conversão dataset→asset, `schedule_interval`/timezone em
+timetables compatíveis), a subida 2→3, `client_defaults`/tasks mapeadas (fold do `partial_kwargs`)
+e rows comprimidas (pelo decodificador compartilhado `airflow_db::decode_compressed_payload`) ou guardadas como string; o precheck `unavailable_native` saiu e payloads
+inválidos respondem nativamente `serialized_dag_decode_failed`/`canonicalization_failed`. O
+`EmailRequest` fica fora, como no ADR-092.
 Consequences: `harness/api/dag-version-diff.sh` cria duas versões reais da `diff_probe` (com um
 `TaskGroup`; a versão 1 é pinada por uma run porque uma versão sem TI é reescrita em vez de
-versionada), mexe na proveniência e compara 21 chamadas: admin (valores+digests), papéis sem `DAG
+versionada), mexe na proveniência e compara 28 chamadas: admin (valores+digests), papéis sem `DAG
 Code` (redigido/mesclado), `max_changes` (valores e redigido), a ordem inversa, os 4 shapes
-`unavailable` (versão 4, versão ausente, Dag não-objeto, payload sem row), a versão 2 e os proxies
-(v1/`client_defaults`) e os 404/400/422; idêntico. A suíte vai a 64 passos. As referências de
-deadline guardadas como UUID são resolvidas pelas rows `deadline_alert`
-(`_get_serialized_diff_data`), inclusive o `deadline_alert_missing`. Abertos: os shapes do proxy (v1,
-`client_defaults` e tasks mapeadas).
+`unavailable` (versão 4, versão ausente, Dag não-objeto, payload sem row), versão 2, v1 (com
+`timetable` e com `schedule_interval`), `client_defaults` (vazio e com tasks), row comprimida e
+comprimida inválida, row ausente e os 404/400/422; idêntico. As referências de deadline guardadas
+como UUID são resolvidas pelas rows `deadline_alert` (`_get_serialized_diff_data`), inclusive o
+`deadline_alert_missing`. Abertos: nenhum shape de proxy nomeado.
 
 ## ADR-095: As extra links vêm de um child Python por request
 
@@ -1753,20 +1757,48 @@ Context: `POST /backfills` (`routes/public/backfills.py:280-360`) cria a row `ba
 `already exists`/`in flight` no `reprocess_behavior="none"`) e o `dry_run`
 (`:378-405`) devolve os ticks sem escrever; `models/backfill.py:328-410,664-790` valida as datas, o
 `depends_on_past`, o `allowed_run_types` e a unicidade de backfill ativo.
-Decision: `crates/airflow-ops/src/backfill_create.rs` porta o corpo comum — `reprocess_behavior="none"`, sem
-`dag_run_conf`, sem drain, timetable não-particionado — com `Timetable::run_infos_between`
-(`3a1f0ec`), o `allowed_run_types` da row `dag`, a contagem de backfills ativos, o run id
-`backfill__<run_after.isoformat()>` e a criação das TIs pelo `dags_write::create_task_instances`. As
-exceções seguem a rota: 422 (string) para as datas/o schedule/o `depends_on_past`/sem runs, 400 para
-o `allowed_run_types`, 404 para a Dag e 409 `There is already a running backfill for dag {id}`. O
-`action_logging` grava `create_backfill` (o dry-run não grava) e o `triggering_user_name` é o
-`get_display_name` do FAB. Corpos inválidos, os outros `reprocess_behavior`/`dag_run_conf`/drain, o
-payload comprimido e os timetables particionados/custom vão ao proxy.
-Consequences: `harness/api/backfills-create.sh` para o scheduler, compara 15 chamadas (dry-run,
-create, 409, dry-run pós-create, reverse, future/from-after-to/no-runs/non-periodic, missing dag e os
-proxies) e 5 dumps (backfill, associações, runs, contagem de TIs e audit); idêntico. A suíte vai a 66
-passos. Abertos: `reprocess_behavior` failed/completed com o clear, o `dag_run_conf`, o drain, as
-partições e as rows de `Deadline` de um run (o bloco do deadline segue adiado).
+Decision: `crates/airflow-ops/src/backfill_create.rs` porta o body completo do `BackfillPostBody` com
+os erros 400/422 do pydantic (incluindo chaves reservadas de `dag_run_conf`), o `allowed_run_types`
+da row `dag`, a contagem de backfills ativos, o run id `backfill__<run_after.isoformat()>`,
+`dag_run_conf`, `drain_dag`, `run_on_latest_version`, linhas particionadas/dry-run e a criação das
+TIs pelo `dags_write::create_task_instances` numa única transação (`backfill` + `backfill_dag_run` +
+`dag_run`), serializada por Dag com `pg_advisory_xact_lock` (sem lock da row `dag`) e com savepoint
+por run não particionado para colisões do scheduler (`in flight`). Erros 55P03 respondem o 503 do
+reference. O reprocess de run finished reaproveita o motor compartilhado
+`airflow-dags::clear::clear_selected` (a extração do loop do `clear()` do main, mantendo
+`serialized_tasks` dobrando `client_defaults.tasks`, `definition_version`, carriers de
+`task_carrier.rs`, `executor_config` armazenado preservado na mesma versão e
+`recalculate_queued_at_deadlines` dentro do `touch_run`) só quando ele reproduz o shape exatamente,
+avaliado nas tasks efetivas (`tasks.rs::effective_task` dobra `client_defaults.tasks`/defaults de
+config e os relativos de `priority_weight`): `run_on_latest_version=false`, sem mapped/loop/unported,
+versão do run sem compressão e igual a `_version_from_dag_run`, e toda task da Dag do run com
+`is_stub` ausente/false, `_operator_name` ausente/igual a `task_type`, `weight_rule` ausente ou em
+`absolute`/`downstream`/`upstream` (null incluso no proxy), `retries` inteiro e `executor_config`
+não vazio só quando a TI tem versão igual a `definition_version` e bytes armazenados (mesma versão
+preserva os bytes; mudança de versão/sem bytes vão ao proxy). Os demais shapes de
+reprocess-of-existing-finished-run vão ao proxy depois de rollback explícito da transação
+(follow-up, sem depender de #234): `run_on_latest_version=true`, mapped/loop/unported, `is_stub=true`,
+`_operator_name` diferente de `task_type`, `weight_rule` fora dos três nomes ou null (em 3.4.1 null é
+`absolute`), `retries` não inteiro, `executor_config` em versão diferente ou sem bytes armazenados,
+versão do run diferente/comprimida/ausente ou task row ausente da Dag serializada. O dry-run de
+reprocess não inspeciona shape de clear e responde sempre nativo. Os timetables built-in usam
+`Timetable::run_infos_between`
+(`3a1f0ec`), incluindo `CronPartitionTimetable` e wrappers `AssetOrTimeSchedule`/`AssetAndTimeSchedule`
+com inner recursivo; custom/plugin rodam no child limitado `scripts/backfill_timetable_child.py`
+(um spawn por request, zero para built-ins; `RUST_API_BACKFILL_CHILD` unset usa proxy). O
+`action_logging` grava `create_backfill` uma vez (o dry-run não grava) e o `triggering_user_name` é
+o `get_display_name` do FAB.
+Consequences: `harness/api/backfills-create.sh` (scheduler parado) compara **40 chamadas** e **19
+blocos de dump** (backfill, associações, runs, TIs, audit, drain, reprocess, per-task com
+priority_weight/pool/queue/version, version change com pesos/retries não default, parse com
+`AIRFLOW__CORE__DEFAULT_TASK_RETRIES`/`AIRFLOW__OPERATORS__DEFAULT_QUEUE`, `executor_config`
+plain-dict com valor unpickled, dry-run de reprocess nativo, proxy mapped, race savepoint, parallel
+200/409, custom, partition, compressed), com fallback log contendo só os dois proxies intencionais
+de reprocess (nenhuma linha de dry-run) e spawns do child (0 built-in, 1/request custom, incluindo
+wrappers Asset*Schedule); idêntico. `clear-run.sh` e `bulk-clear.sh` seguem idênticos depois da
+extração do `clear_selected` (incluindo `deadline_time` recalculado no `touch_run`).
+Abertos: o reprocess-of-existing-finished-run fora do motor de clear compartilhado (follow-up) e as
+rows de `Deadline` de um run (o bloco do deadline segue adiado).
 
 ## ADR-097: A serialização dos deadline alerts é nativa
 
@@ -1918,10 +1950,10 @@ Decision: `dag_version_diff.rs` ganhou a lista `PARTIAL_TASK_FIELDS`
 (`SerializedBaseOperator.get_serialized_fields() - SerializedMappedOperator.get_serialized_fields()`)
 e o fold do `partial_kwargs` com `encode_partial_field_value`/`normalize_retry_backoff`, mantendo a
 ordem de precedência do reference; `_is_mapped` continua explícito e o gate `client_defaults`
-(seção v3 legada) fica. `__version` 1 segue no proxy.
+(seção v3 legada) saiu com o F10c (`__version` 1 também é nativo).
 Consequences: os fixtures `diff_probe_v1/v2.py` ganharam uma task mapeada com `expand` e mudanças
-em `partial_kwargs`; `harness/api/dag-version-diff.sh` (24 chamadas) continua idêntico, agora
-exercitando o fold.
+em `partial_kwargs`; `harness/api/dag-version-diff.sh` (28 chamadas, incluindo v1 e
+`client_defaults`) continua idêntico, agora exercitando o fold.
 
 ## ADR-106: A página de login é a do FAB, servida pelo fallback
 
