@@ -18,7 +18,7 @@ use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
-const MASK: &str = "***";
+pub(crate) const MASK: &str = "***";
 
 #[derive(Debug, Serialize)]
 pub struct PoolResponse {
@@ -595,7 +595,7 @@ pub async fn variable_exists(key: &str) -> Result<bool, String> {
 }
 
 /// `Variable.set` (`models/variable.py:230-283`) and its Fernet encoding (`:111-121`).
-fn stored_value(value: &str) -> Result<(String, bool), String> {
+pub(crate) fn stored_value(value: &str) -> Result<(String, bool), String> {
     match airflow_config::get("core", "fernet_key").filter(|key| !key.trim().is_empty()) {
         Some(keys) => airflow_fernet::encrypt_new(value.as_bytes(), &keys)
             .map(|token| (token, true))
@@ -942,7 +942,11 @@ async fn stored_variable_plain(key: &str, pool: &PgPool) -> Result<Option<String
 /// `update_orm_from_pydantic` (`services/public/variables.py:67-88`): a `***` left by the redacted
 /// response restores the stored secret at any depth; a changed JSON value is re-dumped with
 /// `indent=2`, while an unchanged one keeps the caller's exact layout.
-fn restore_redacted_variable_value(key: &str, new_value: &str, old_value: Option<&str>) -> String {
+pub(crate) fn restore_redacted_variable_value(
+    key: &str,
+    new_value: &str,
+    old_value: Option<&str>,
+) -> String {
     let Some(old_value) = old_value else {
         return new_value.to_string();
     };
@@ -1085,7 +1089,7 @@ pub async fn insert_connection(
         .ok_or_else(|| "the connection disappeared after the insert".to_string())
 }
 
-fn encrypt_stored(value: &str) -> Result<(Option<String>, bool), String> {
+pub(crate) fn encrypt_stored(value: &str) -> Result<(Option<String>, bool), String> {
     match airflow_config::get("core", "fernet_key").filter(|key| !key.trim().is_empty()) {
         Some(keys) => airflow_fernet::encrypt_new(value.as_bytes(), &keys)
             .map(|token| (Some(token), true))
@@ -1237,7 +1241,7 @@ async fn stored_extra_plain(name: &str, pool: &PgPool) -> Result<Option<String>,
 }
 
 /// `merge(json.loads(new), json.loads(old))` (`services/public/connections.py:79-87`).
-fn merge_masked_extra(new: &str, old: Option<&str>) -> Result<String, String> {
+pub(crate) fn merge_masked_extra(new: &str, old: Option<&str>) -> Result<String, String> {
     let new: Value =
         serde_json::from_str(new).map_err(|err| format!("connection extra is not JSON: {err}"))?;
     let Some(old) = old.and_then(|old| serde_json::from_str::<Value>(old).ok()) else {
@@ -1909,7 +1913,7 @@ fn variable_value(key: &str, stored: &str, is_encrypted: bool) -> Option<String>
 }
 
 /// `[core] fernet_key` (comma separated, MultiFernet) and the decrypted text.
-fn decrypt_to_string(token: &str) -> Option<String> {
+pub(crate) fn decrypt_to_string(token: &str) -> Option<String> {
     let keys = airflow_config::get("core", "fernet_key")?;
     if keys.is_empty() {
         return None;

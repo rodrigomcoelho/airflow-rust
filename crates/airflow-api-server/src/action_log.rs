@@ -1073,6 +1073,27 @@ mod tests {
     }
 
     #[test]
+    fn bulk_audit_extra_masks_nested_entities() {
+        let body = parse_body(
+            br#"{"actions":[{"action":"create","entities":[{"key":"k","value":"hunter2"}]}]}"#,
+        )
+        .expect("body");
+        let (extra, _) = masked_extra("bulk_variables", "", &HashMap::new(), Some(&body));
+        assert_eq!(
+            extra["actions"][0]["entities"][0]["value"],
+            Value::String(MASK.into())
+        );
+        let body = parse_body(
+            br#"{"actions":[{"action":"update","entities":[{"connection_id":"c","conn_type":"http","password":"hunter2","extra":"{\"nested\":{\"secret\":\"s\"}}"}]}]}"#,
+        )
+        .expect("body");
+        let (extra, _) = masked_extra("bulk_connections", "", &HashMap::new(), Some(&body));
+        let entity = &extra["actions"][0]["entities"][0];
+        assert_eq!(entity["password"], Value::String(MASK.into()));
+        assert_eq!(entity["extra"], serde_json::json!({"nested": MASK}));
+    }
+
+    #[test]
     fn dag_team_cache_keeps_the_first_value() {
         let dag = "test-team-cache-dag";
         assert_eq!(cached_dag_team(dag), None);

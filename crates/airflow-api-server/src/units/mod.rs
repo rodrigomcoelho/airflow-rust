@@ -529,6 +529,7 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("PUT", "/api/v2/parseDagFile/{file_token}"),
     // SimpleAuthManager multi-team write routes (Slice 2: admin resources and assets).
     ("POST", "/api/v2/pools"),
+    ("PATCH", "/api/v2/pools"),
     ("PATCH", "/api/v2/pools/{pool_name}"),
     ("DELETE", "/api/v2/pools/{pool_name}"),
     ("POST", "/api/v2/variables"),
@@ -996,7 +997,13 @@ pub fn router() -> Router<Original> {
         )
         .route("/api/v2/jobs", get(route_32).fallback(original::proxy))
         .route("/api/v2/monitor/health", get(route_1).fallback(original::proxy))
-        .route("/api/v2/pools", get(route_27).post(route_40).fallback(original::proxy))
+        .route(
+            "/api/v2/pools",
+            get(route_27)
+                .post(route_40)
+                .patch(route_bulk_pools)
+                .fallback(original::proxy),
+        )
         .route(
             "/api/v2/variables",
             get(route_28)
@@ -1943,8 +1950,18 @@ async fn route_bulk_task_instances(State(original): State<Original>, req: Reques
     airflow_dags_bulk::handle_bulk_task_instances(req).await
 }
 
+async fn route_bulk_pools(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    match airflow_conn::handle_bulk_write("PATCH /api/v2/pools", req).await {
+        Ok(response) => response,
+        Err(request) => original::proxy(State(original), *request).await,
+    }
+}
+
 async fn route_bulk_variables(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !simple_auth::multi_team_enabled() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_bulk_write("PATCH /api/v2/variables", req).await {
@@ -1954,7 +1971,7 @@ async fn route_bulk_variables(State(original): State<Original>, req: Request) ->
 }
 
 async fn route_bulk_connections(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !simple_auth::multi_team_enabled() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_bulk_write("PATCH /api/v2/connections", req).await {
@@ -3296,7 +3313,6 @@ mod tests {
             ("DELETE", "/api/v2/backfills/1/pause"),
             ("POST", "/api/v2/parseDagFile/token"),
             ("PUT", "/api/v2/pools/ui_parity_pool"),
-            ("PATCH", "/api/v2/pools"),
             ("PUT", "/api/v2/variables/ui_parity_greeting"),
             ("POST", "/api/v2/connections/extra"),
             (
@@ -3320,6 +3336,7 @@ mod tests {
     fn team_admin_asset_and_xcom_writes_are_allowlisted() {
         for (method, path) in [
             ("POST", "/api/v2/pools"),
+            ("PATCH", "/api/v2/pools"),
             ("PATCH", "/api/v2/pools/ui_parity_pool"),
             ("DELETE", "/api/v2/pools/ui_parity_pool"),
             ("POST", "/api/v2/variables"),
