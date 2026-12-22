@@ -140,6 +140,10 @@ async fn main() {
         exit(code);
     }
 
+    if let Some(code) = airflow_cli::dispatch(&args).await {
+        exit(code);
+    }
+
     match args.as_slice() {
         [one] if one == "version" => {
             print!("{}", airflow_version::cli_line());
@@ -149,88 +153,6 @@ async fn main() {
             print!("{}", airflow_config::list_output());
             eprintln!("{}", airflow_config::LIST_STDERR_HINT);
             return;
-        }
-        [group, command] if group == "pools" && command == "list" => {
-            match airflow_conn::pools().await {
-                Ok(collection) => {
-                    let rows: Vec<Vec<String>> = collection
-                        .pools
-                        .iter()
-                        .map(|pool| {
-                            vec![
-                                pool.name.clone(),
-                                pool.slots.to_string(),
-                                pool.description
-                                    .clone()
-                                    .unwrap_or_else(|| "None".to_string()),
-                                if pool.include_deferred {
-                                    "True"
-                                } else {
-                                    "False"
-                                }
-                                .to_string(),
-                                pool.team_name.clone().unwrap_or_else(|| "None".to_string()),
-                            ]
-                        })
-                        .collect();
-                    print!(
-                        "{}",
-                        airflow_cli_dags::render(
-                            &[
-                                "pool",
-                                "slots",
-                                "description",
-                                "include_deferred",
-                                "team_name"
-                            ],
-                            &rows,
-                        )
-                    );
-                    return;
-                }
-                Err(err) => {
-                    eprintln!("airflow: cannot list pools: {err}");
-                    exit(1);
-                }
-            }
-        }
-        [group, command] if group == "variables" && command == "list" => {
-            match airflow_conn::variable_keys().await {
-                Ok(keys) => {
-                    let rows: Vec<Vec<String>> = keys.into_iter().map(|key| vec![key]).collect();
-                    print!("{}", airflow_cli_dags::render(&["key"], &rows));
-                    return;
-                }
-                Err(err) => {
-                    eprintln!("airflow: cannot list variables: {err}");
-                    exit(1);
-                }
-            }
-        }
-        [group, command] if group == "connections" && command == "list" => {
-            match airflow_conn::connections().await {
-                Ok(collection) => {
-                    let rows: Vec<Vec<String>> = collection
-                        .connections
-                        .iter()
-                        .map(|connection| {
-                            vec![
-                                connection.connection_id.clone(),
-                                connection.conn_type.clone(),
-                            ]
-                        })
-                        .collect();
-                    print!(
-                        "{}",
-                        airflow_cli_dags::render(&["conn_id", "conn_type"], &rows)
-                    );
-                    return;
-                }
-                Err(err) => {
-                    eprintln!("airflow: cannot list connections: {err}");
-                    exit(1);
-                }
-            }
         }
         [group, command] if group == "dags" && command == "list" => {
             match airflow_cli_dags::load_rows().await {
