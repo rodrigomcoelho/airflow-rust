@@ -11,3 +11,9 @@ services:
   redis:
     ports:
       - "127.0.0.1:${AIRFLOW_REDIS_PORT:-16379}:6379"
+  # The triggerer imports the harness trigger classes from the DAG folder and writes its markers
+  # into the shared logs volume.
+  airflow-triggerer:
+    environment:
+      PYTHONPATH: /opt/airflow/dags
+      TRIGGER_FIXTURE_DIR: /opt/airflow/logs/trigger_fixture

@@ -1,35 +1,33 @@
-//! The triggerer loop: a TriggererJob row, trigger assignment and one Python child per trigger.
+//! The triggerer loop: a TriggererJob row, trigger assignment and one long-lived Python runner
+//! hosting many triggers on one asyncio loop.
 //!
-//! Sources: `jobs/triggerer_job_runner.py:215-360,769-852` (job row, heartbeat, load/assign),
-//! `models/trigger.py:252-461` (cleanup, assignment, event/failure submit) and `:1738-1800`
-//! (running a trigger). The reference shares one asyncio loop in a subprocess; the port runs one
-//! child per trigger, so a misbehaving trigger cannot starve the others. Multi-event triggers are
-//! stopped after the first event (shortcut: the common operator/sensor contract; upgrade when a
-//! provider trigger needs several events from one run).
+//! Sources: `jobs/triggerer_job_runner.py:215-360,511-930,1332-1960` (job row, heartbeat,
+//! assignment, runner protocol), `models/trigger.py:252-461` (cleanup, assignment), `:291-365`
+//! (event/failure submit) and `:623-822` (task-end routing).
 
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::event;
 
-const CHILD: &str = include_str!("../../../scripts/triggerer_child.py");
-const REFERENCE_CHILD: &str = include_str!("../../../scripts/triggerer_reference_child.py");
+const RUNNER: &str = include_str!("../../../scripts/triggerer_runner.py");
 
-fn reference_child() -> bool {
-    std::env::var("RUST_TRIGGERER_REFERENCE").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
+/// Interpreter state and RSS grow with every imported provider module, so a runner is replaced
+/// after this many trigger lifecycles (the worker bridge uses the same idea).
+fn runner_max_triggers() -> usize {
+    std::env::var("RUST_TRIGGERER_RUNNER_MAX_TRIGGERS")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(100)
 }
 
 #[derive(Debug)]
@@ -66,6 +64,8 @@ pub struct TriggererConfig {
     pub capacity: i64,
     pub heartbeat_secs: f64,
     pub health_check_threshold_secs: f64,
+    pub runner_health_check_threshold_secs: f64,
+    pub on_kill_timeout_secs: f64,
     pub idle_sleep_secs: f64,
     pub python: String,
 }
@@ -86,6 +86,12 @@ impl TriggererConfig {
                 "triggerer_health_check_threshold",
                 30.0,
             ),
+            runner_health_check_threshold_secs: number(
+                "triggerer",
+                "runner_health_check_threshold",
+                30.0,
+            ),
+            on_kill_timeout_secs: number("triggerer", "on_kill_timeout", 30.0),
             idle_sleep_secs: number("triggerer", "triggerer_idle_sleep_time", 1.0),
             python: std::env::var("RUST_TRIGGERER_PYTHON")
                 .or_else(|_| std::env::var("RUST_WORKER_PYTHON"))
@@ -94,24 +100,76 @@ impl TriggererConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CancelReason {
+    /// The user acted on the task: `on_kill()` applies.
+    User,
+    /// The trigger belongs to another triggerer or another queue: drop it silently.
+    Release,
+    /// `trigger_timeout` expired: cancel without `on_kill()`.
+    Timeout,
+}
+
+impl CancelReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            CancelReason::User => "user",
+            CancelReason::Release => "release",
+            CancelReason::Timeout => "timeout",
+        }
+    }
+}
+
+enum RunStatus {
+    Running,
+    Cancelling {
+        reason: CancelReason,
+        since: Instant,
+        redelivered: bool,
+    },
+}
+
+struct TriggerRun {
+    status: RunStatus,
+    /// `task_instance.trigger_timeout` as Unix epoch seconds; the triggerer cancels the trigger
+    /// when it passes instead of waiting for the scheduler sweep.
+    timeout_at: Option<f64>,
+    /// Events the runner produced and this process applied for this run.
+    events: u32,
+}
+
+/// The one runner subprocess of this triggerer.
+struct RunnerHandle {
+    /// Commands are queued and written by a dedicated task: a blocked runner must never block
+    /// the triggerer loop holding the state lock on a full pipe.
+    outbox: mpsc::UnboundedSender<String>,
+    /// Taken when a kill has been requested.
+    kill: Option<oneshot::Sender<()>>,
+    last_message: Instant,
+    handled: usize,
+    /// Shutdown was requested (recycle or triggerer stop), so an exit is expected and the
+    /// triggers are deliberately not released.
+    planned: bool,
+}
+
 struct State {
-    children: HashMap<i32, oneshot::Sender<()>>,
-    /// Triggers whose current child already produced a terminal record or exited.
-    finished: HashSet<i32>,
-    reference: bool,
+    runner: Option<RunnerHandle>,
+    runs: HashMap<i32, TriggerRun>,
+    /// Triggers cancelled for timeout: not re-created while their row stays with this job.
+    suppressed: HashSet<i32>,
     last_heartbeat: Option<Instant>,
 }
 
-enum ChildEvent {
-    Line {
-        id: i32,
-        line: String,
-    },
-    Exit {
-        id: i32,
-        status: Option<i32>,
-        stderr: String,
-    },
+enum RunnerEvent {
+    Line(String),
+    Exit { status: Option<i32>, stderr: String },
+}
+
+struct Assigned {
+    id: i32,
+    classpath: String,
+    kwargs: Result<Value, String>,
+    timeout_at: Option<f64>,
 }
 
 pub struct Triggerer {
@@ -119,8 +177,7 @@ pub struct Triggerer {
     pub job_id: i32,
     config: TriggererConfig,
     state: Arc<Mutex<State>>,
-    sender: mpsc::UnboundedSender<ChildEvent>,
-    reference: bool,
+    sender: mpsc::UnboundedSender<RunnerEvent>,
 }
 
 impl Triggerer {
@@ -159,19 +216,18 @@ impl Triggerer {
         .fetch_one(pool)
         .await?;
         println!("airflow-triggerer: job {job_id} started");
-        let reference = reference_child();
-        let (sender, receiver) = mpsc::unbounded_channel::<ChildEvent>();
+        let (sender, receiver) = mpsc::unbounded_channel::<RunnerEvent>();
         let state = Arc::new(Mutex::new(State {
-            children: HashMap::new(),
-            finished: HashSet::new(),
-            reference,
+            runner: None,
+            runs: HashMap::new(),
+            suppressed: HashSet::new(),
             last_heartbeat: Some(Instant::now()),
         }));
         let dispatcher_state = state.clone();
         tokio::spawn(async move {
             let mut receiver = receiver;
             while let Some(event) = receiver.recv().await {
-                handle_child_event(pool, job_id, &dispatcher_state, event).await;
+                handle_runner_event(pool, job_id, &dispatcher_state, event).await;
             }
         });
         Ok(Triggerer {
@@ -180,7 +236,6 @@ impl Triggerer {
             config,
             state,
             sender,
-            reference,
         })
     }
 
@@ -198,86 +253,11 @@ impl Triggerer {
 
     pub async fn run_once(&self) -> Result<(), TriggererError> {
         self.heartbeat().await?;
+        self.check_runner().await;
         self.assign_unassigned().await?;
         clean_unused(self.pool).await?;
         let assigned = self.assigned().await?;
-        let assigned_ids: HashSet<i32> = assigned.iter().map(|(id, _, _)| *id).collect();
-        let mut to_spawn = Vec::new();
-        {
-            let mut state = self.state.lock().await;
-            let stale: Vec<i32> = state
-                .children
-                .keys()
-                .filter(|id| !assigned_ids.contains(id))
-                .copied()
-                .collect();
-            for id in stale {
-                kill_child(&mut state, id);
-            }
-            for (id, classpath, kwargs) in &assigned {
-                if !state.children.contains_key(id) {
-                    to_spawn.push((*id, classpath.clone(), kwargs.clone()));
-                }
-            }
-        }
-        for (id, classpath, kwargs) in to_spawn {
-            let kwargs = match kwargs {
-                Ok(kwargs) => kwargs,
-                Err(err) => {
-                    eprintln!("airflow-triggerer: cannot decrypt kwargs of trigger {id}: {err}");
-                    submit_failure(self.pool, self.job_id, id, Some(&err)).await;
-                    continue;
-                }
-            };
-            let (script, command, native_callback) = if self.reference {
-                (
-                    REFERENCE_CHILD,
-                    json!({ "id": id, "classpath": classpath, "kwargs": kwargs }),
-                    false,
-                )
-            } else if classpath == event::CALLBACK_TRIGGER_CLASSPATH {
-                match event::callback_command(&kwargs) {
-                    Ok(command) => (CHILD, command, true),
-                    Err(err) => {
-                        eprintln!("airflow-triggerer: cannot start trigger {id}: {err}");
-                        submit_failure(self.pool, self.job_id, id, Some(&err)).await;
-                        continue;
-                    }
-                }
-            } else {
-                (
-                    CHILD,
-                    json!({ "id": id, "classpath": classpath, "kwargs": kwargs }),
-                    false,
-                )
-            };
-            let (kill_tx, kill_rx) = oneshot::channel();
-            {
-                let mut state = self.state.lock().await;
-                state.finished.remove(&id);
-                state.children.insert(id, kill_tx);
-            }
-            match spawn_child(
-                &self.config.python,
-                id,
-                &command,
-                script,
-                kill_rx,
-                self.sender.clone(),
-            )
-            .await
-            {
-                Ok(()) => {
-                    if native_callback {
-                        callback_event(self.pool, id, &json!({ "state": "running" })).await;
-                    }
-                }
-                Err(err) => {
-                    self.state.lock().await.children.remove(&id);
-                    eprintln!("airflow-triggerer: cannot start trigger {id}: {err}");
-                }
-            }
-        }
+        self.reconcile(assigned).await;
         Ok(())
     }
 
@@ -296,7 +276,123 @@ impl Triggerer {
         Ok(())
     }
 
-    /// `Trigger.assign_unassigned` (`models/trigger.py:408-461`): fill the free capacity with
+    /// Keep exactly one healthy runner: start it, kill it when its event loop went silent,
+    /// recycle it when idle and old.
+    async fn check_runner(&self) {
+        enum Action {
+            Spawn,
+            Kill,
+            Recycle,
+            None,
+        }
+        let action = {
+            let mut state = self.state.lock().await;
+            let runs_empty = state.runs.is_empty();
+            match state.runner.as_mut() {
+                None => Action::Spawn,
+                Some(runner) if runner.planned => Action::None,
+                Some(runner)
+                    if runner.kill.is_some()
+                        && runner.last_message.elapsed().as_secs_f64()
+                            > self.config.runner_health_check_threshold_secs =>
+                {
+                    Action::Kill
+                }
+                Some(runner)
+                    if runner.kill.is_some()
+                        && runner.handled >= runner_max_triggers()
+                        && runs_empty =>
+                {
+                    Action::Recycle
+                }
+                Some(_) => Action::None,
+            }
+        };
+        match action {
+            Action::Spawn => self.spawn_runner().await,
+            Action::Kill => {
+                let mut state = self.state.lock().await;
+                if let Some(runner) = state.runner.as_mut()
+                    && let Some(kill) = runner.kill.take()
+                {
+                    eprintln!(
+                        "airflow-triggerer: runner went silent for {:?}; killing it",
+                        runner.last_message.elapsed()
+                    );
+                    let _ = kill.send(());
+                }
+            }
+            Action::Recycle => {
+                let mut state = self.state.lock().await;
+                if let Some(runner) = state.runner.as_mut() {
+                    runner.planned = true;
+                    let _ = runner.outbox.send("{\"type\":\"shutdown\"}\n".to_string());
+                }
+            }
+            Action::None => {}
+        }
+    }
+
+    async fn spawn_runner(&self) {
+        // Hold the state lock until the handle is installed: an instantly-exiting runner must
+        // not report its exit before the dispatcher can see the handle it belongs to.
+        let mut state = self.state.lock().await;
+        if state.runner.is_some() {
+            return;
+        }
+        let mut child = match Command::new(&self.config.python)
+            .args(["-c", RUNNER])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(err) => {
+                eprintln!("airflow-triggerer: cannot start the trigger runner: {err}");
+                return;
+            }
+        };
+        let stdin = child
+            .stdin
+            .take()
+            .expect("the runner was spawned with a pipe");
+        let stdout = child
+            .stdout
+            .take()
+            .expect("the runner was spawned with a pipe");
+        let stderr = child
+            .stderr
+            .take()
+            .expect("the runner was spawned with a pipe");
+        let (outbox, mut outbox_rx) = mpsc::unbounded_channel::<String>();
+        tokio::spawn(async move {
+            let mut stdin = stdin;
+            while let Some(text) = outbox_rx.recv().await {
+                if stdin.write_all(text.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let start = json!({
+            "type": "start",
+            "job_id": self.job_id,
+            "on_kill_timeout": self.config.on_kill_timeout_secs,
+        });
+        let _ = outbox.send(format!("{start}\n"));
+        let (kill_tx, kill_rx) = oneshot::channel();
+        spawn_reader(child, stdout, stderr, kill_rx, self.sender.clone());
+        state.runner = Some(RunnerHandle {
+            outbox,
+            kill: Some(kill_tx),
+            last_message: Instant::now(),
+            handled: 0,
+            planned: false,
+        });
+    }
+
+    /// `Trigger.assign_unassigned` (`models/trigger.py:433-487`): fill the free capacity with
     /// triggers no alive triggerer owns.
     async fn assign_unassigned(&self) -> Result<(), TriggererError> {
         let count: i64 = sqlx::query_scalar("select count(*) from trigger where triggerer_id = $1")
@@ -332,11 +428,17 @@ impl Triggerer {
         Ok(())
     }
 
-    async fn assigned(&self) -> Result<Vec<(i32, String, Result<Value, String>)>, TriggererError> {
+    async fn assigned(&self) -> Result<Vec<Assigned>, TriggererError> {
         let rows = sqlx::query(
-            "select id, classpath, kwargs from trigger
-              where triggerer_id = $1 and queue is null
-              order by id",
+            r#"
+            select t.id, t.classpath, t.kwargs,
+                   (select extract(epoch from min(ti.trigger_timeout))::double precision
+                      from task_instance ti
+                     where ti.trigger_id = t.id and ti.state = 'deferred') as timeout_at
+              from trigger t
+             where t.triggerer_id = $1 and t.queue is null
+             order by t.id
+            "#,
         )
         .bind(self.job_id)
         .fetch_all(self.pool)
@@ -348,7 +450,7 @@ impl Triggerer {
             let classpath: String = row.get("classpath");
             let mut kwargs: String = row.get("kwargs");
             // Persist legacy plaintext rows encrypted at rest when picked up, then decrypt the
-            // stored value for the child.
+            // stored value for the runner.
             match encrypt_plaintext(&kwargs, keys.as_deref()) {
                 Ok(Some(encrypted)) => {
                     match sqlx::query("update trigger set kwargs = $2 where id = $1")
@@ -368,23 +470,385 @@ impl Triggerer {
                     eprintln!("airflow-triggerer: cannot encrypt kwargs of trigger {id}: {err:?}")
                 }
             }
-            assigned.push((id, classpath, decrypt_kwargs(&kwargs, keys.as_deref())));
+            assigned.push(Assigned {
+                id,
+                classpath,
+                kwargs: decrypt_kwargs(&kwargs, keys.as_deref()),
+                timeout_at: row.get("timeout_at"),
+            });
         }
         Ok(assigned)
     }
 
-    async fn stop(&self) {
-        let mut state = self.state.lock().await;
-        let ids: Vec<i32> = state.children.keys().copied().collect();
-        for id in ids {
-            kill_child(&mut state, id);
+    /// Current `triggerer_id` of each row that still exists.
+    async fn trigger_owners(&self, ids: &[i32]) -> HashMap<i32, Option<i32>> {
+        if ids.is_empty() {
+            return HashMap::new();
         }
-        drop(state);
+        let rows = sqlx::query("select id, triggerer_id from trigger where id = any($1::int4[])")
+            .bind(ids.to_vec())
+            .fetch_all(self.pool)
+            .await
+            .unwrap_or_default();
+        rows.iter()
+            .map(|row| (row.get("id"), row.get("triggerer_id")))
+            .collect()
+    }
+
+    /// Diff the DB assignment against what the runner has: create new triggers, cancel gone ones
+    /// (user action vs reassignment), enforce `trigger_timeout`.
+    async fn reconcile(&self, assigned: Vec<Assigned>) {
+        let assigned_ids: HashSet<i32> = assigned.iter().map(|item| item.id).collect();
+        let inspect: Vec<i32> = {
+            let state = self.state.lock().await;
+            state
+                .runs
+                .keys()
+                .chain(state.suppressed.iter())
+                .filter(|id| !assigned_ids.contains(id))
+                .copied()
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        let owners = self.trigger_owners(&inspect).await;
+        let now_epoch = epoch_now();
+        let deadlines: HashMap<i32, Option<f64>> = assigned
+            .iter()
+            .map(|item| (item.id, item.timeout_at))
+            .collect();
+
+        let mut cancels: Vec<(i32, CancelReason)> = Vec::new();
+        let mut commands: Vec<Value> = Vec::new();
+        let mut failures: Vec<(i32, Option<String>)> = Vec::new();
+        let mut running_callbacks: Vec<i32> = Vec::new();
+        {
+            let mut state = self.state.lock().await;
+            // Suppression lasts while an expired deadline is attached to the row: a timed-out
+            // trigger must not be restarted, but once the sweep detaches the expired task
+            // instance (deadline gone or in the future) another deferred task may still need it.
+            state.suppressed.retain(|id| {
+                if let Some(deadline) = deadlines.get(id) {
+                    return deadline.is_some_and(|deadline| deadline <= now_epoch);
+                }
+                match owners.get(id) {
+                    None => false,
+                    Some(Some(owner)) => *owner == self.job_id,
+                    Some(None) => true,
+                }
+            });
+
+            for (id, run) in state.runs.iter_mut() {
+                if assigned_ids.contains(id) {
+                    continue;
+                }
+                let reason = match owners.get(id) {
+                    // The row is gone: the user acted on the task, so `on_kill()` applies.
+                    None => CancelReason::User,
+                    _ => CancelReason::Release,
+                };
+                match &mut run.status {
+                    RunStatus::Running => {
+                        run.status = RunStatus::Cancelling {
+                            reason,
+                            since: Instant::now(),
+                            redelivered: false,
+                        };
+                        cancels.push((*id, reason));
+                    }
+                    RunStatus::Cancelling {
+                        since, redelivered, ..
+                    } => {
+                        // The reference re-sends the cancelling set: a repeat cancel would land
+                        // inside on_kill()'s await and abort it before its grace expired.
+                        if !*redelivered
+                            && since.elapsed().as_secs_f64()
+                                >= self.config.on_kill_timeout_secs + 5.0
+                        {
+                            *redelivered = true;
+                            cancels.push((*id, reason));
+                        }
+                    }
+                }
+            }
+
+            let now = now_epoch;
+            for (id, run) in state.runs.iter_mut() {
+                if let RunStatus::Running = run.status
+                    && run.timeout_at.is_some_and(|deadline| deadline <= now)
+                {
+                    run.status = RunStatus::Cancelling {
+                        reason: CancelReason::Timeout,
+                        since: Instant::now(),
+                        redelivered: false,
+                    };
+                    cancels.push((*id, CancelReason::Timeout));
+                }
+            }
+
+            let can_create = state
+                .runner
+                .as_ref()
+                .is_some_and(|runner| runner.kill.is_some() && !runner.planned);
+            for item in assigned {
+                if !can_create
+                    || state.runs.contains_key(&item.id)
+                    || state.suppressed.contains(&item.id)
+                {
+                    continue;
+                }
+                let kwargs = match &item.kwargs {
+                    Ok(kwargs) => kwargs,
+                    Err(err) => {
+                        failures.push((item.id, Some(err.clone())));
+                        state.suppressed.insert(item.id);
+                        continue;
+                    }
+                };
+                let command = if item.classpath == event::CALLBACK_TRIGGER_CLASSPATH {
+                    match event::callback_command(kwargs) {
+                        Ok(command) => {
+                            running_callbacks.push(item.id);
+                            command
+                        }
+                        Err(err) => {
+                            failures.push((item.id, Some(err)));
+                            state.suppressed.insert(item.id);
+                            continue;
+                        }
+                    }
+                } else {
+                    json!({
+                        "type": "create",
+                        "id": item.id,
+                        "classpath": item.classpath,
+                        "kwargs": kwargs,
+                        "timeout_after": item.timeout_at,
+                    })
+                };
+                state.runs.insert(
+                    item.id,
+                    TriggerRun {
+                        status: RunStatus::Running,
+                        timeout_at: item.timeout_at,
+                        events: 0,
+                    },
+                );
+                commands.push(command);
+            }
+
+            if let Some(runner) = state.runner.as_mut() {
+                for (id, reason) in cancels {
+                    let command = json!({"type": "cancel", "id": id, "reason": reason.as_str()});
+                    let _ = runner.outbox.send(format!("{command}\n"));
+                }
+                for command in commands {
+                    let _ = runner.outbox.send(format!("{command}\n"));
+                }
+            }
+        }
+        for (id, traceback) in failures {
+            submit_failure(self.pool, self.job_id, id, traceback.as_deref()).await;
+        }
+        for id in running_callbacks {
+            callback_event(self.pool, id, &json!({ "state": "running" })).await;
+        }
+    }
+
+    /// Stop the runner gracefully (cancel, `cleanup()`, no `on_kill()`) and close the job.
+    async fn stop(&self) {
+        {
+            let mut state = self.state.lock().await;
+            if let Some(runner) = state.runner.as_mut() {
+                runner.planned = true;
+                let _ = runner.outbox.send("{\"type\":\"shutdown\"}\n".to_string());
+            }
+        }
+        let deadline = Instant::now()
+            + Duration::from_secs_f64(self.config.on_kill_timeout_secs.max(1.0) + 5.0);
+        while Instant::now() < deadline && self.state.lock().await.runner.is_some() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if let Some(runner) = self.state.lock().await.runner.take()
+            && let Some(kill) = runner.kill
+        {
+            let _ = kill.send(());
+        }
         let _ = sqlx::query("update job set state = 'success', end_date = now() where id = $1")
             .bind(self.job_id)
             .execute(self.pool)
             .await;
     }
+}
+
+fn epoch_now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn spawn_reader(
+    mut child: tokio::process::Child,
+    stdout: tokio::process::ChildStdout,
+    stderr: tokio::process::ChildStderr,
+    mut kill_rx: oneshot::Receiver<()>,
+    sender: mpsc::UnboundedSender<RunnerEvent>,
+) {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        let stderr_task = tokio::spawn(async move {
+            let mut stderr = BufReader::new(stderr);
+            let mut line = String::new();
+            let mut tail = String::new();
+            loop {
+                line.clear();
+                match stderr.read_line(&mut line).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        eprint!("{line}");
+                        if tail.len() < 16 * 1024 {
+                            tail.push_str(&line);
+                        }
+                    }
+                }
+            }
+            tail
+        });
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut kill_rx => {
+                    let _ = child.start_kill();
+                    break;
+                }
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => {
+                        if sender.send(RunnerEvent::Line(line)).is_err() {
+                            break;
+                        }
+                    }
+                    _ => break,
+                },
+            }
+        }
+        let status = child.wait().await.ok().and_then(|status| status.code());
+        let stderr = stderr_task.await.unwrap_or_default();
+        let _ = sender.send(RunnerEvent::Exit { status, stderr });
+    });
+}
+
+async fn handle_runner_event(
+    pool: &PgPool,
+    job_id: i32,
+    state: &Arc<Mutex<State>>,
+    event: RunnerEvent,
+) {
+    match event {
+        RunnerEvent::Line(line) => handle_runner_line(pool, job_id, state, &line).await,
+        RunnerEvent::Exit { status, stderr } => {
+            handle_runner_exit(pool, job_id, state, status, &stderr).await
+        }
+    }
+}
+
+async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>>, line: &str) {
+    let Some(frame) = event::parse_runner_frame(line) else {
+        return;
+    };
+    if let Some(runner) = state.lock().await.runner.as_mut() {
+        // Any record, heartbeat included, proves the event loop is running.
+        runner.last_message = Instant::now();
+    }
+    match frame {
+        event::RunnerFrame::Heartbeat => {}
+        event::RunnerFrame::Event { id, payload } => {
+            if let Some(run) = state.lock().await.runs.get_mut(&id) {
+                run.events += 1;
+            }
+            match payload {
+                event::EventPayload::TaskEnd { state: task_state } => {
+                    finish_task(pool, id, &task_state).await
+                }
+                event::EventPayload::Payload(payload) => dispatch_event(pool, id, &payload).await,
+            }
+        }
+        event::RunnerFrame::Callback { id, result } => {
+            let payload = match result {
+                Ok(body) => json!({ "state": "success", "body": body }),
+                Err(error) => json!({
+                    "state": "failed",
+                    "body": event::callback_failure_body(&error),
+                }),
+            };
+            callback_event(pool, id, &payload).await;
+        }
+        event::RunnerFrame::Failed { id, traceback } => {
+            let events = state.lock().await.runs.get(&id).map_or(0, |run| run.events);
+            if events == 0 {
+                submit_failure(pool, job_id, id, traceback.as_deref()).await;
+            } else {
+                eprintln!(
+                    "airflow-triggerer: trigger {id} failed after an event: {}",
+                    traceback.as_deref().unwrap_or("")
+                );
+            }
+        }
+        event::RunnerFrame::Finished { id } => {
+            let mut state = state.lock().await;
+            if let Some(run) = state.runs.remove(&id)
+                && matches!(
+                    run.status,
+                    RunStatus::Cancelling {
+                        reason: CancelReason::Timeout,
+                        ..
+                    }
+                )
+            {
+                state.suppressed.insert(id);
+            }
+            if let Some(runner) = state.runner.as_mut() {
+                runner.handled += 1;
+                runner.last_message = Instant::now();
+            }
+        }
+    }
+}
+
+async fn handle_runner_exit(
+    pool: &PgPool,
+    job_id: i32,
+    state: &Arc<Mutex<State>>,
+    status: Option<i32>,
+    stderr: &str,
+) {
+    // Hold the lock across the release so the main loop cannot start a new runner (and insert
+    // new runs) between the exit and clearing this runner's runs.
+    let mut state = state.lock().await;
+    let Some(runner) = state.runner.take() else {
+        return;
+    };
+    if runner.planned {
+        return;
+    }
+    eprintln!(
+        "airflow-triggerer: trigger runner exited unexpectedly (status {}){}",
+        status.map_or_else(|| "signal".to_string(), |code| code.to_string()),
+        if stderr.trim().is_empty() {
+            String::new()
+        } else {
+            format!(": {}", stderr.trim())
+        }
+    );
+    // Hand the triggers back so any triggerer, this one included, can pick them up again.
+    if let Err(err) = sqlx::query("update trigger set triggerer_id = null where triggerer_id = $1")
+        .bind(job_id)
+        .execute(pool)
+        .await
+    {
+        eprintln!("airflow-triggerer: cannot release triggers of job {job_id}: {err}");
+    }
+    state.runs.clear();
 }
 
 /// `[core] fernet_key` as the comma-separated key list the reference accepts.
@@ -412,9 +876,9 @@ fn encrypt_plaintext(
     Ok((encrypted != kwargs).then_some(encrypted))
 }
 
-/// `Trigger._decrypt_kwargs` (`models/trigger.py:161-186`) decrypt/JSON stage: plaintext rows
+/// `Trigger._decrypt_kwargs` (`models/trigger.py:170-186`) decrypt/JSON stage: plaintext rows
 /// start with `{`; otherwise the token is Fernet-decrypted with the comma-separated key list.
-/// The child deserializes the returned serde (or legacy `BaseSerialization`) kwargs envelope.
+/// The runner deserializes the returned serde (or legacy `BaseSerialization`) kwargs envelope.
 fn decrypt_kwargs(stored: &str, keys: Option<&str>) -> Result<Value, String> {
     let plaintext = if stored.starts_with('{') {
         stored.to_string()
@@ -435,7 +899,7 @@ fn decrypt_kwargs(stored: &str, keys: Option<&str>) -> Result<Value, String> {
     }
 }
 
-/// `Trigger.clean_unused` (`models/trigger.py:252-289`): detach task instances whose state is not
+/// `Trigger.clean_unused` (`models/trigger.py:260-300`): detach task instances whose state is not
 /// `deferred` (a NULL state never satisfies `!=` in SQL) and delete unreferenced triggers.
 pub async fn clean_unused(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -461,208 +925,8 @@ pub async fn clean_unused(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-fn kill_child(state: &mut State, id: i32) {
-    state.finished.insert(id);
-    if let Some(sender) = state.children.remove(&id) {
-        let _ = sender.send(());
-    }
-}
-
-async fn finish_child(state: &Arc<Mutex<State>>, id: i32) {
-    let mut guard = state.lock().await;
-    kill_child(&mut guard, id);
-}
-
-async fn spawn_child(
-    python: &str,
-    id: i32,
-    command: &Value,
-    script: &'static str,
-    mut kill_rx: oneshot::Receiver<()>,
-    sender: mpsc::UnboundedSender<ChildEvent>,
-) -> Result<(), std::io::Error> {
-    let mut child = Command::new(python)
-        .args(["-c", script])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(command.to_string().as_bytes()).await;
-        let _ = stdin.write_all(b"\n").await;
-    }
-    let stdout = child
-        .stdout
-        .take()
-        .expect("the child was spawned with a pipe");
-    let stderr = child
-        .stderr
-        .take()
-        .expect("the child was spawned with a pipe");
-    tokio::spawn(async move {
-        let mut stdout = BufReader::new(stdout).lines();
-        let stderr_task = tokio::spawn(async move {
-            let mut stderr = BufReader::new(stderr);
-            let mut text = String::new();
-            let _ = stderr.read_to_string(&mut text).await;
-            text
-        });
-        loop {
-            tokio::select! {
-                biased;
-                _ = &mut kill_rx => {
-                    let _ = child.start_kill();
-                    break;
-                }
-                line = stdout.next_line() => match line {
-                    Ok(Some(line)) => {
-                        if sender.send(ChildEvent::Line { id, line }).is_err() {
-                            break;
-                        }
-                    }
-                    _ => break,
-                },
-            }
-        }
-        let status = child.wait().await.ok().and_then(|status| status.code());
-        let stderr = stderr_task.await.unwrap_or_default();
-        let _ = sender.send(ChildEvent::Exit { id, status, stderr });
-    });
-    Ok(())
-}
-
-async fn handle_child_event(
-    pool: &PgPool,
-    job_id: i32,
-    state: &Arc<Mutex<State>>,
-    event: ChildEvent,
-) {
-    match event {
-        ChildEvent::Line { id, line } => {
-            let reference = state.lock().await.reference;
-            if reference {
-                handle_reference_line(pool, job_id, state, id, &line).await;
-            } else {
-                handle_native_line(pool, state, id, &line).await;
-            }
-        }
-        ChildEvent::Exit { id, status, stderr } => {
-            handle_exit(pool, job_id, state, id, status, stderr).await;
-        }
-    }
-}
-
-async fn handle_native_line(pool: &PgPool, state: &Arc<Mutex<State>>, id: i32, line: &str) {
-    if state.lock().await.finished.contains(&id) {
-        return;
-    }
-    let Some(frame) = event::parse_frame(line) else {
-        return;
-    };
-    match frame {
-        event::Frame::Event(event::EventPayload::TaskEnd { state: task_state }) => {
-            finish_task(pool, id, &task_state).await;
-        }
-        event::Frame::Event(event::EventPayload::Payload(payload)) => {
-            if let Some(terminal) = callback_event(pool, id, &payload).await {
-                if !terminal {
-                    return;
-                }
-            } else {
-                dispatch_event(pool, id, &payload).await;
-            }
-        }
-        event::Frame::Callback(Ok(result)) => {
-            let payload = json!({ "state": "success", "body": result });
-            callback_event(pool, id, &payload).await;
-        }
-        event::Frame::Callback(Err(error)) => {
-            let payload = json!({
-                "state": "failed",
-                "body": event::callback_failure_body(&error),
-            });
-            callback_event(pool, id, &payload).await;
-        }
-    }
-    finish_child(state, id).await;
-}
-
-async fn handle_reference_line(
-    pool: &PgPool,
-    job_id: i32,
-    state: &Arc<Mutex<State>>,
-    id: i32,
-    line: &str,
-) {
-    let Ok(value) = serde_json::from_str::<Value>(line) else {
-        return;
-    };
-    if let Some(payload) = value.get("event") {
-        if let Some(terminal) = callback_event(pool, id, payload).await {
-            if !terminal {
-                // The callback reports `running` first; keep the child for its terminal event.
-                return;
-            }
-        } else {
-            dispatch_event(pool, id, payload).await;
-        }
-    } else if let Some(task_state) = value.get("task_end").and_then(Value::as_str) {
-        finish_task(pool, id, task_state).await;
-    } else if let Some(traceback) = value.get("error") {
-        submit_failure(pool, job_id, id, traceback.as_str()).await;
-    } else if value.get("done").is_some() {
-        let mut guard = state.lock().await;
-        let first = guard.finished.insert(id);
-        kill_child(&mut guard, id);
-        drop(guard);
-        // A trigger that ended without an event leaves its deferred tasks hanging; the reference
-        // fails them (`jobs/triggerer_job_runner.py:834-851`).
-        if first {
-            submit_failure(pool, job_id, id, None).await;
-        }
-        return;
-    } else {
-        return;
-    }
-    finish_child(state, id).await;
-}
-
-async fn handle_exit(
-    pool: &PgPool,
-    job_id: i32,
-    state: &Arc<Mutex<State>>,
-    id: i32,
-    status: Option<i32>,
-    stderr: String,
-) {
-    let (first, reference) = {
-        let mut guard = state.lock().await;
-        let first = guard.finished.insert(id);
-        // The process is already gone; drop its kill handle without sending.
-        guard.children.remove(&id);
-        (first, guard.reference)
-    };
-    if !first || reference {
-        return;
-    }
-    if status == Some(0) {
-        submit_failure(pool, job_id, id, None).await;
-        return;
-    }
-    let message = if stderr.trim().is_empty() {
-        format!(
-            "Trigger child exited with status {}",
-            status.map_or_else(|| "signal".to_string(), |code| code.to_string())
-        )
-    } else {
-        stderr
-    };
-    submit_failure(pool, job_id, id, Some(&message)).await;
-}
-
-/// `Callback.handle_event` (`models/callback.py:281-296`): the callback linked to this trigger takes
-/// the event's `state`/`body`; `Some(true)` means it reached a terminal state.
+/// `Callback.handle_event` (`models/callback.py:281-296`): the callback linked to this trigger
+/// takes the event's `state`/`body`. The `trigger_id` guard makes a duplicate event a no-op.
 async fn callback_event(pool: &PgPool, trigger_id: i32, payload: &Value) -> Option<bool> {
     let callback_id: Option<String> =
         sqlx::query_scalar("select id::text from callback where trigger_id = $1 limit 1")
@@ -684,17 +948,20 @@ async fn callback_event(pool: &PgPool, trigger_id: i32, payload: &Value) -> Opti
     };
     let result = if terminal {
         sqlx::query(
-            "update callback set state = $2, output = $3, trigger_id = null where id = $1::uuid",
+            "update callback set state = $2, output = $3, trigger_id = null
+              where id = $1::uuid and trigger_id = $4",
         )
         .bind(&callback_id)
         .bind(state)
         .bind(output)
+        .bind(trigger_id)
         .execute(pool)
         .await
     } else {
-        sqlx::query("update callback set state = $2 where id = $1::uuid")
+        sqlx::query("update callback set state = $2 where id = $1::uuid and trigger_id = $3")
             .bind(&callback_id)
             .bind(state)
+            .bind(trigger_id)
             .execute(pool)
             .await
     };
@@ -704,8 +971,9 @@ async fn callback_event(pool: &PgPool, trigger_id: i32, payload: &Value) -> Opti
     Some(terminal)
 }
 
-/// `Trigger.submit_event` (`models/trigger.py:291-326`) for a normal event: resume every deferred
-/// TI with the payload in `next_kwargs["event"]`.
+/// `Trigger.submit_event` (`models/trigger.py:303-350`) for a normal event: resume every
+/// deferred TI with the payload in `next_kwargs["event"]`. The `trigger_id`/state guard makes a
+/// replayed event a no-op.
 async fn dispatch_event(pool: &PgPool, trigger_id: i32, payload: &Value) {
     if let Err(err) = sqlx::query(
         r#"
@@ -726,7 +994,7 @@ async fn dispatch_event(pool: &PgPool, trigger_id: i32, payload: &Value) {
     }
 }
 
-/// `handle_event_submit` for a `BaseTaskEndEvent` (`models/trigger.py:660-720`): the task ends
+/// `handle_event_submit` for a `BaseTaskEndEvent` (`models/trigger.py:711-770`): the task ends
 /// without a worker resume.
 async fn finish_task(pool: &PgPool, trigger_id: i32, task_state: &str) {
     let state = event::task_end_state(task_state);
@@ -750,7 +1018,7 @@ async fn finish_task(pool: &PgPool, trigger_id: i32, task_state: &str) {
     }
 }
 
-/// `Trigger.submit_failure` (`models/trigger.py:328-365`): the worker fails the task through the
+/// `Trigger.submit_failure` (`models/trigger.py:353-390`): the worker fails the task through the
 /// `__fail__` sentinel, so callbacks still run.
 async fn submit_failure(pool: &PgPool, job_id: i32, trigger_id: i32, traceback: Option<&str>) {
     let callback = sqlx::query(
@@ -903,5 +1171,23 @@ mod tests {
         );
         assert_eq!(encrypt_plaintext("{not json", Some(KEY)).unwrap(), None);
         assert!(encrypt_plaintext(plaintext, Some("not-a-fernet-key")).is_err());
+    }
+
+    #[test]
+    fn cancel_reasons_are_named_for_the_runner_protocol() {
+        assert_eq!(CancelReason::User.as_str(), "user");
+        assert_eq!(CancelReason::Release.as_str(), "release");
+        assert_eq!(CancelReason::Timeout.as_str(), "timeout");
+    }
+
+    #[test]
+    fn runner_script_imports_no_airflow_module_at_load_time() {
+        let script = include_str!("../../../scripts/triggerer_runner.py");
+        for line in script.lines() {
+            assert!(
+                !line.starts_with("import airflow") && !line.starts_with("from airflow"),
+                "runner imports Airflow at module load time: {line}"
+            );
+        }
     }
 }

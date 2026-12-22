@@ -1,0 +1,74 @@
+"""Triggerer semantics fixture DAG: multi-event, timeout, user cancel, blocking, healthy.
+
+Each task only defers when the DAG run's ``conf.scenario`` names it, so one scenario runs at a
+time and its markers are unambiguous. Triggers are built inside ``execute()`` from plain
+serializable arguments, like a real deferrable operator.
+"""
+
+from __future__ import annotations
+
+import importlib
+from datetime import datetime, timedelta
+
+from airflow.sdk import DAG
+from airflow.sdk.bases.operator import BaseOperator
+
+
+class DeferOperator(BaseOperator):
+    def __init__(self, scenario, trigger_name, trigger_kwargs=None, timeout=None, **kwargs):
+        super().__init__(**kwargs)
+        self.scenario = scenario
+        self.trigger_name = trigger_name
+        self.trigger_kwargs = trigger_kwargs or {}
+        self.timeout = timeout
+
+    def execute(self, context):
+        if context["dag_run"].conf.get("scenario") != self.scenario:
+            return None
+        fixtures = importlib.import_module("trigger_fixtures")
+        trigger = getattr(fixtures, self.trigger_name)(**self.trigger_kwargs)
+        self.defer(trigger=trigger, method_name="execute_complete", timeout=self.timeout)
+
+    def execute_complete(self, context, event=None):
+        return event
+
+
+with DAG(
+    dag_id="trigger_semantics",
+    description="Triggerer semantics fixture",
+    schedule=None,
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    tags=["harness"],
+) as dag:
+    multi = DeferOperator(
+        task_id="multi",
+        scenario="multi",
+        trigger_name="MultiEventTrigger",
+        trigger_kwargs={"events": 2},
+    )
+    timeout = DeferOperator(
+        task_id="timeout",
+        scenario="timeout",
+        trigger_name="SleepTrigger",
+        trigger_kwargs={"name": "timeout"},
+        timeout=timedelta(seconds=3),
+    )
+    user = DeferOperator(
+        task_id="user", scenario="user", trigger_name="SleepTrigger", trigger_kwargs={"name": "user"}
+    )
+    sigterm = DeferOperator(
+        task_id="sigterm",
+        scenario="sigterm",
+        trigger_name="SleepTrigger",
+        trigger_kwargs={"name": "sigterm"},
+    )
+    blocking = DeferOperator(
+        task_id="blocking",
+        scenario="blocking",
+        trigger_name="BlockingTrigger",
+        trigger_kwargs={"seconds": 20},
+    )
+    healthy = DeferOperator(
+        task_id="healthy", scenario="blocking", trigger_name="HealthyTrigger"
+    )
