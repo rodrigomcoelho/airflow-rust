@@ -1061,35 +1061,27 @@ fn jsonschema_validate(value: &Value, schema: &Value) -> Result<(), String> {
         return Err(jsonschema_failure("const", message, schema, value));
     }
     if let Some(number) = value.as_f64() {
-        for (validator, failed, wording) in [
-            (
-                "minimum",
-                number < schema_map["minimum"].as_f64().unwrap_or(f64::NAN),
-                "less than the minimum of",
-            ),
-            (
-                "maximum",
-                number > schema_map["maximum"].as_f64().unwrap_or(f64::NAN),
-                "greater than the maximum of",
-            ),
-            (
-                "exclusiveMinimum",
-                number <= schema_map["exclusiveMinimum"].as_f64().unwrap_or(f64::NAN),
-                "less than or equal to the minimum of",
-            ),
-            (
-                "exclusiveMaximum",
-                number >= schema_map["exclusiveMaximum"].as_f64().unwrap_or(f64::NAN),
-                "greater than or equal to the maximum of",
-            ),
-        ] {
-            if schema_map.contains_key(validator) && failed {
-                let bound = schema_map.get(validator).cloned().unwrap_or(Value::Null);
-                let message = format!(
-                    "{} is {wording} {}",
-                    python_repr(value),
-                    python_repr(&bound)
-                );
+        for validator in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
+            let Some(bound) = schema_map.get(validator) else {
+                continue;
+            };
+            let Some(bound_number) = bound.as_f64() else {
+                continue;
+            };
+            let (failed, wording) = match validator {
+                "minimum" => (number < bound_number, "less than the minimum of"),
+                "maximum" => (number > bound_number, "greater than the maximum of"),
+                "exclusiveMinimum" => (
+                    number <= bound_number,
+                    "less than or equal to the minimum of",
+                ),
+                _ => (
+                    number >= bound_number,
+                    "greater than or equal to the maximum of",
+                ),
+            };
+            if failed {
+                let message = format!("{} is {wording} {}", python_repr(value), python_repr(bound));
                 return Err(jsonschema_failure(validator, message, schema, value));
             }
         }
@@ -2125,6 +2117,22 @@ mod tests {
         let detail = body["detail"].as_array().expect("detail array");
         assert_eq!(detail.len(), 3);
         assert_eq!(detail[0]["loc"], json!(["body", "dag_id"]));
+    }
+
+    #[test]
+    fn jsonschema_validation_handles_missing_and_present_bounds() {
+        assert!(jsonschema_validate(&json!(1), &json!({})).is_ok());
+        assert!(
+            jsonschema_validate(
+                &json!(200),
+                &json!({
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 128
+                })
+            )
+            .is_err()
+        );
     }
 
     #[test]
