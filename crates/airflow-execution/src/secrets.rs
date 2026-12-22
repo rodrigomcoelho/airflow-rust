@@ -4,17 +4,19 @@
 //! Sources: `execution_api/routes/variables.py:74-190` and `connections.py:59-88` (routing and
 //! error shapes), `execution_api/datamodels/variable.py:27-45` and `connection.py:35-51` (wire
 //! models), `secrets/environment_variables.py:50-79` plus `secrets/metastore.py:38-88` (search
-//! order and query filters), and `models/{variable,crypto}.py` (Fernet at rest).
+//! order and query filters), `models/{variable,connection}.py` (the backend chain and Fernet at
+//! rest), and `execution_api/security.py:363-419` (`team_name` from the task or callback).
 //!
-//! The reference consults every configured secrets backend, defaulting to environment variables
-//! then the metastore (`secrets/base_secrets.py:36-39`). Variables honour that order; connections
-//! only read the database (`shortcut` in [`connection`]).
+//! The order is the reference's `ensure_secrets_loaded()`: a configured `[secrets] backend`
+//! first, then the environment backend, then the metastore. A configured backend is Python code
+//! and runs in the child from [`crate::secrets_child`]; the other two are implemented here.
 
 use serde::Serialize;
 use serde_json::json;
 use sqlx::{PgPool, Row};
 
 use crate::port::ExecutionError;
+use crate::secrets_child::{self, Lookup};
 
 /// `VariableKeysResponse` (`datamodels/variable.py:41-45`).
 #[derive(Debug, Serialize)]
@@ -45,29 +47,45 @@ pub struct Connection {
     pub extra: Option<String>,
 }
 
-/// `get_variable_keys` (`routes/variables.py:74-116`): ordered keys, prefix-filtered.
+/// An authoritative backend deny. The route documents 403, but 3.4.1 has no handler for
+/// `AirflowSecretsBackendAccessDenied` and its api-server answers 500 with the generic body; the
+/// deny still stops the search instead of falling through to a less restrictive backend.
+fn denied() -> ExecutionError {
+    ExecutionError::ServerError
+}
+
+/// `get_variable_keys` (`routes/variables.py:74-116`): ordered keys, prefix-filtered and, in
+/// multi-team, restricted to the caller's team (a team-less caller sees every key).
 pub async fn variable_keys(
     pool: &PgPool,
+    team: Option<&str>,
     prefix: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> Result<VariableKeys, ExecutionError> {
     let pattern = prefix.map(|prefix| format!("{}%", escape_like(prefix)));
     let total_entries: i64 = sqlx::query_scalar(
-        "select count(*) from variable where ($1::text is null or key like $1 escape '\\')",
+        r#"
+        select count(*) from variable
+         where ($1::text is null or key like $1 escape '\')
+           and ($2::text is null or team_name = $2)
+        "#,
     )
     .bind(&pattern)
+    .bind(team)
     .fetch_one(pool)
     .await?;
     let rows = sqlx::query(
         r#"
         select key from variable
          where ($1::text is null or key like $1 escape '\')
+           and ($2::text is null or team_name = $2)
          order by key
-         limit $2 offset $3
+         limit $3 offset $4
         "#,
     )
     .bind(&pattern)
+    .bind(team)
     .bind(limit)
     .bind(offset)
     .fetch_all(pool)
@@ -82,18 +100,37 @@ pub async fn variable_keys(
     })
 }
 
-/// `get_variable` (`routes/variables.py:118-136`): environment first, then the metastore.
-pub async fn get_variable(pool: &PgPool, key: &str) -> Result<Variable, ExecutionError> {
-    if let Some(value) = environment_variable(key) {
+/// `get_variable` (`routes/variables.py:118-136`): the backend chain, then the metastore.
+pub async fn get_variable(
+    pool: &PgPool,
+    team: Option<&str>,
+    key: &str,
+) -> Result<Variable, ExecutionError> {
+    match secrets_child::variable(key, team).await {
+        Lookup::Found(value) => {
+            return Ok(Variable {
+                key: key.to_string(),
+                value: Some(value),
+            });
+        }
+        Lookup::Denied => return Err(denied()),
+        Lookup::NotFound => {}
+    }
+    if let Some(value) = environment_variable(key, team) {
         return Ok(Variable {
             key: key.to_string(),
             value: Some(value),
         });
     }
     let row = sqlx::query(
-        "select val, is_encrypted from variable where key = $1 and team_name is null limit 1",
+        r#"
+        select val, is_encrypted from variable
+         where key = $1 and (team_name = $2 or team_name is null)
+         limit 1
+        "#,
     )
     .bind(key)
+    .bind(team)
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
@@ -116,6 +153,7 @@ pub async fn get_variable(pool: &PgPool, key: &str) -> Result<Variable, Executio
 /// `put_variable` (`routes/variables.py:139-160`): `Variable.set`, an upsert keyed by `key`.
 pub async fn set_variable(
     pool: &PgPool,
+    team: Option<&str>,
     key: &str,
     value: Option<&str>,
     description: Option<&str>,
@@ -134,7 +172,7 @@ pub async fn set_variable(
     sqlx::query(
         r#"
         insert into variable (key, val, description, is_encrypted, team_name)
-        values ($1, $2, $3, $4, null)
+        values ($1, $2, $3, $4, $5)
         on conflict (key) do update
            set val = excluded.val,
                description = excluded.description,
@@ -145,35 +183,82 @@ pub async fn set_variable(
     .bind(stored)
     .bind(description)
     .bind(is_encrypted)
+    .bind(team)
     .execute(pool)
     .await?;
     Ok(())
 }
 
-/// `delete_variable` (`routes/variables.py:163-190`): deletes the unteamed row, no 404.
-pub async fn delete_variable(pool: &PgPool, key: &str) -> Result<(), ExecutionError> {
-    sqlx::query("delete from variable where key = $1 and team_name is null")
+/// `delete_variable` (`routes/variables.py:163-190`): deletes the caller's team row or the
+/// team-less one, no 404.
+pub async fn delete_variable(
+    pool: &PgPool,
+    team: Option<&str>,
+    key: &str,
+) -> Result<(), ExecutionError> {
+    sqlx::query("delete from variable where key = $1 and (team_name = $2 or team_name is null)")
         .bind(key)
+        .bind(team)
         .execute(pool)
         .await?;
     Ok(())
 }
 
-/// `get_connection` (`routes/connections.py:59-88`): the metastore row with its secrets decrypted.
-pub async fn connection(pool: &PgPool, conn_id: &str) -> Result<Connection, ExecutionError> {
-    // shortcut: env-var connections (`AIRFLOW_CONN_<ID>`, `secrets/environment_variables.py:50-60`)
-    // are not consulted; the deployment defines none. Upgrade when one appears, because the URI
-    // parser has dialect-specific host/path rules (`models/connection.py:236-271`).
+/// `get_connection` (`routes/connections.py:59-88`): the backend chain, then the metastore row
+/// with its secrets decrypted.
+pub async fn connection(
+    pool: &PgPool,
+    team: Option<&str>,
+    conn_id: &str,
+) -> Result<Connection, ExecutionError> {
+    match secrets_child::connection(conn_id, team).await {
+        Lookup::Found(value) => {
+            return Ok(Connection {
+                conn_id: value.conn_id,
+                conn_type: value.conn_type.ok_or_else(|| {
+                    ExecutionError::Internal("secrets backend returned no conn_type".into())
+                })?,
+                host: value.host,
+                schema: value.schema,
+                login: value.login,
+                password: value.password,
+                port: value.port,
+                extra: value.extra,
+            });
+        }
+        Lookup::Denied => return Err(denied()),
+        Lookup::NotFound => {}
+    }
+    if let Some(value) = environment_connection_value(conn_id, team) {
+        // A malformed environment connection is an exception in the reference backend, which
+        // the dispatcher logs and skips: fall through to the metastore.
+        if let Ok(parsed) = airflow_conn::secret::parse_env_connection(conn_id, &value) {
+            let conn_type = parsed.conn_type.ok_or_else(|| {
+                ExecutionError::Internal("environment connection has no conn_type".into())
+            })?;
+            return Ok(Connection {
+                conn_id: parsed.conn_id,
+                conn_type,
+                host: parsed.host,
+                schema: parsed.schema,
+                login: parsed.login,
+                password: parsed.password,
+                port: parsed.port,
+                extra: parsed.extra,
+            });
+        }
+    }
     let row = sqlx::query(
         r#"
         select conn_id, conn_type, host, schema, login, port, password, extra,
                is_encrypted, is_extra_encrypted
           from connection
-         where conn_id = $1 and team_name is null
+         where conn_id = $1 and (team_name = $2 or team_name is null)
          limit 1
         "#,
     )
     .bind(conn_id)
+    .bind(team)
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
@@ -216,9 +301,63 @@ fn not_found_variable(key: &str) -> ExecutionError {
     }))
 }
 
-/// `AIRFLOW_VAR_<KEY>` (`secrets/environment_variables.py:62-79`).
-fn environment_variable(key: &str) -> Option<String> {
-    std::env::var(format!("AIRFLOW_VAR_{}", key.to_uppercase())).ok()
+/// `EnvironmentVariablesBackend.get_variable` (`secrets/environment_variables.py:62-79`): the team
+/// form only when it is non-empty, then `AIRFLOW_VAR_<KEY>` (an empty global value is a value).
+fn environment_variable(key: &str, team: Option<&str>) -> Option<String> {
+    environment_variable_with(key, team, airflow_config::multi_team(), |name| {
+        std::env::var(name).ok()
+    })
+}
+
+fn environment_variable_with(
+    key: &str,
+    team: Option<&str>,
+    multi_team: bool,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if multi_team && key.contains("___") {
+        return None;
+    }
+    if let Some(team) = team
+        && let Some(value) = lookup(&format!(
+            "AIRFLOW_VAR__{}___{}",
+            team.to_uppercase(),
+            key.to_uppercase()
+        ))
+        && !value.is_empty()
+    {
+        return Some(value);
+    }
+    lookup(&format!("AIRFLOW_VAR_{}", key.to_uppercase()))
+}
+
+/// `EnvironmentVariablesBackend.get_conn_value` (`secrets/environment_variables.py:50-60`).
+fn environment_connection_value(conn_id: &str, team: Option<&str>) -> Option<String> {
+    environment_connection_value_with(conn_id, team, airflow_config::multi_team(), |name| {
+        std::env::var(name).ok()
+    })
+}
+
+fn environment_connection_value_with(
+    conn_id: &str,
+    team: Option<&str>,
+    multi_team: bool,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if multi_team && conn_id.contains("___") {
+        return None;
+    }
+    if let Some(team) = team
+        && let Some(value) = lookup(&format!(
+            "AIRFLOW_CONN__{}___{}",
+            team.to_uppercase(),
+            conn_id.to_uppercase()
+        ))
+        && !value.is_empty()
+    {
+        return Some(value);
+    }
+    lookup(&format!("AIRFLOW_CONN_{}", conn_id.to_uppercase())).filter(|value| !value.is_empty())
 }
 
 /// `[core] fernet_key` as the comma-separated key list the reference accepts.
@@ -246,11 +385,78 @@ fn escape_like(prefix: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_like;
+    use super::{environment_connection_value_with, environment_variable_with, escape_like};
+
+    fn env<'a>(entries: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            entries
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        }
+    }
 
     #[test]
     fn like_prefix_escapes_wildcards() {
         assert_eq!(escape_like("a_b%c\\d"), "a\\_b\\%c\\\\d");
         assert_eq!(escape_like("plain"), "plain");
+    }
+
+    #[test]
+    fn team_environment_forms_shadow_the_global_one() {
+        let lookup = env(&[
+            ("AIRFLOW_VAR__TEAM_A___KEY", "team"),
+            ("AIRFLOW_VAR_KEY", "global"),
+        ]);
+        assert_eq!(
+            environment_variable_with("key", Some("team_a"), true, &lookup),
+            Some("team".to_string())
+        );
+        assert_eq!(
+            environment_variable_with("key", None, true, &lookup),
+            Some("global".to_string())
+        );
+        // Single-team mode never passes a team, and a team-namespaced id is not read at all.
+        assert_eq!(
+            environment_variable_with("key", None, false, &lookup),
+            Some("global".to_string())
+        );
+        assert_eq!(
+            environment_variable_with("x___y", Some("team_a"), true, &lookup),
+            None
+        );
+    }
+
+    #[test]
+    fn empty_team_value_falls_through_but_an_empty_global_variable_is_a_value() {
+        let lookup = env(&[
+            ("AIRFLOW_VAR__TEAM_A___KEY", ""),
+            ("AIRFLOW_VAR_KEY", ""),
+            ("AIRFLOW_CONN_ID", ""),
+        ]);
+        assert_eq!(
+            environment_variable_with("key", Some("team_a"), true, &lookup),
+            Some(String::new())
+        );
+        assert_eq!(
+            environment_connection_value_with("id", Some("team_a"), true, &lookup),
+            None
+        );
+    }
+
+    #[test]
+    fn connection_team_form_wins_over_the_global_one() {
+        let lookup = env(&[
+            ("AIRFLOW_CONN__TEAM_A___ID", "team-uri"),
+            ("AIRFLOW_CONN_ID", "global-uri"),
+        ]);
+        assert_eq!(
+            environment_connection_value_with("id", Some("team_a"), true, &lookup),
+            Some("team-uri".to_string())
+        );
+        assert_eq!(
+            environment_connection_value_with("id", None, true, &lookup),
+            Some("global-uri".to_string())
+        );
     }
 }

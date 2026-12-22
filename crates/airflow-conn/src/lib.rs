@@ -4,6 +4,7 @@
 
 pub mod bulk;
 pub mod port;
+pub mod secret;
 
 pub use bulk::{
     BulkDb, BulkFailure, BulkOnExistence, BulkOnNonExistence, OpError, OpResult, RestPoolEntity,
