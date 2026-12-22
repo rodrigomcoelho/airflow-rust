@@ -17,7 +17,8 @@ psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "
 redis_cli() { $COMPOSE exec -T redis redis-cli -n 0 --raw "$@" < /dev/null | tr -d '\r'; }
 
 cleanup() {
-  for pid in "${WORKER_PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
+  # macOS bash 3.2 errors on "${arr[@]}" when the array is empty under `set -u`.
+  for pid in ${WORKER_PIDS[@]+"${WORKER_PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
   kill_own "target/debug/airflow-worker"
   kill_own "target/debug/airflow celery worker"
   kill_own "target/debug/airflow-scheduler"
@@ -120,10 +121,10 @@ print("frames route by task queue")
 PY
 
 # 2. `airflow celery worker -q a,b` serves both queues with one worker.
-(worker_env env AIRFLOW_WORKER_BIN="$PWD/target/debug/airflow-worker" \
+worker_env env AIRFLOW_WORKER_BIN="$PWD/target/debug/airflow-worker" \
   target/debug/airflow celery worker -q sc1_queue_a,sc1_queue_b \
-  > /tmp/worker-queues-shim.log 2>&1 &)
-WORKER_PIDS+=($!)
+  > /tmp/worker-queues-shim.log 2>&1 &
+WORKER_PIDS+=("$!")
 wait_state worker_queues queue_run_1 success
 [ "$(psql_q "select string_agg(state || ':' || queue, ',' order by task_id) from task_instance where dag_id='worker_queues' and run_id='queue_run_1'")" = "success:sc1_queue_a,success:sc1_queue_b" ] || {
   echo "queued tasks did not finish on the multi-queue worker" >&2
@@ -134,7 +135,7 @@ grep -q "consuming sc1_queue_a,sc1_queue_b" /tmp/worker-queues-shim.log || {
   echo "the shim did not pass the full queue list to the native worker" >&2
   exit 1
 }
-kill "${WORKER_PIDS[@]}" 2>/dev/null || true
+kill ${WORKER_PIDS[@]+"${WORKER_PIDS[@]}"} 2>/dev/null || true
 kill_own "target/debug/airflow-worker"
 sleep 1
 
@@ -144,16 +145,16 @@ for _ in $(seq 1 90); do
   [ "$(psql_q "select count(*) from task_instance where dag_id='worker_queue_config' and run_id='queue_run_cfg' and state='queued'")" = "1" ] && break
   sleep 1
 done
-(worker_env env AIRFLOW__OPERATORS__DEFAULT_QUEUE=sc1_queue_cfg target/debug/airflow-worker \
-  > /tmp/worker-queues-config.log 2>&1 &)
-WORKER_PIDS+=($!)
+worker_env env AIRFLOW__OPERATORS__DEFAULT_QUEUE=sc1_queue_cfg target/debug/airflow-worker \
+  > /tmp/worker-queues-config.log 2>&1 &
+WORKER_PIDS+=("$!")
 wait_state worker_queue_config queue_run_cfg success
 grep -q "slot(s) on sc1_queue_cfg" /tmp/worker-queues-config.log || {
   echo "the worker did not follow [operators] default_queue" >&2
   cat /tmp/worker-queues-config.log >&2
   exit 1
 }
-kill "${WORKER_PIDS[@]}" 2>/dev/null || true
+kill ${WORKER_PIDS[@]+"${WORKER_PIDS[@]}"} 2>/dev/null || true
 kill_own "target/debug/airflow-worker"
 sleep 1
 
@@ -163,9 +164,9 @@ for _ in $(seq 1 90); do
   [ "$(psql_q "select count(*) from task_instance where dag_id='worker_queue_config' and run_id='queue_run_env' and state='queued'")" = "1" ] && break
   sleep 1
 done
-(worker_env env RUST_WORKER_QUEUE=sc1_queue_cfg target/debug/airflow-worker \
-  > /tmp/worker-queues-env.log 2>&1 &)
-WORKER_PIDS+=($!)
+worker_env env RUST_WORKER_QUEUE=sc1_queue_cfg target/debug/airflow-worker \
+  > /tmp/worker-queues-env.log 2>&1 &
+WORKER_PIDS+=("$!")
 wait_state worker_queue_config queue_run_env success
 grep -q "slot(s) on sc1_queue_cfg" /tmp/worker-queues-env.log || {
   echo "RUST_WORKER_QUEUE was not followed" >&2
