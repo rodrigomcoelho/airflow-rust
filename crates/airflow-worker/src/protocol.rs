@@ -666,8 +666,8 @@ pub fn handle_request(shared: &TaskShared, msg: &Value) -> HandlerResult {
             Ok(Reply::Empty)
         }
         "ResendLoggingFD" => {
-            // shortcut: fd passing is not used (no sudo/reexec path in the Rust supervisor);
-            // the task runner treats the empty ack as an unavailable new log fd and continues.
+            // Unix channels are handled in supervisor.rs with SCM_RIGHTS; TCP container fallback
+            // cannot pass fds and keeps the reference's empty acknowledgment.
             Ok(Reply::Empty)
         }
         "TaskState" | "RetryTask" => {

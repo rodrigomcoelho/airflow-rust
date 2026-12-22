@@ -6,7 +6,8 @@
 //! shared warm zygote and runs Airflow's task runner plus user code only.
 
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -20,17 +21,14 @@ use crate::mask::Masker;
 use crate::msgpack;
 use crate::protocol::{self, Reply};
 use crate::sys;
-use crate::zygote::{ChannelStream, TaskChannels, Zygote, ZygoteConfig};
+use crate::zygote::{ChannelStream, Generation, TaskChannels, TaskFork, Zygote, ZygoteConfig};
 
-const MAX_FRAME: usize = 64 * 1024 * 1024;
 const SIGINT: i32 = libc::SIGINT;
 const SIGTERM: i32 = libc::SIGTERM;
 const SIGKILL: i32 = libc::SIGKILL;
 
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
-    pub hostname: String,
-    pub unixname: String,
     pub container_mode: bool,
     pub heartbeat_timeout_secs: f64,
     pub min_heartbeat_interval_secs: f64,
@@ -47,25 +45,69 @@ fn number(section: &str, key: &str, fallback: f64) -> f64 {
         .unwrap_or(fallback)
 }
 
+fn config_nonempty(section: &str, key: &str) -> Option<String> {
+    airflow_config::get(section, key)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn config_bool(section: &str, key: &str) -> bool {
+    config_nonempty(section, key).is_some_and(|value| {
+        matches!(
+            value.to_ascii_lowercase().as_str(),
+            "true" | "1" | "t" | "yes" | "on"
+        )
+    })
+}
+
+fn config_json_nonempty(section: &str, key: &str) -> bool {
+    let Some(raw) = config_nonempty(section, key) else {
+        return false;
+    };
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(Value::Object(map)) => !map.is_empty(),
+        Ok(Value::Null) => false,
+        Ok(_) => true,
+        Err(_) => true,
+    }
+}
+
+fn detect_legacy_reason() -> Option<String> {
+    if let Ok(value) = std::env::var("RUST_WORKER_SUPERVISOR")
+        && matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "python" | "legacy"
+        )
+    {
+        return Some(format!("RUST_WORKER_SUPERVISOR={}", value.trim()));
+    }
+    if config_bool("logging", "remote_logging") {
+        return Some("[logging] remote_logging (provider Python upload)".to_string());
+    }
+    if config_nonempty("logging", "logging_config_class").is_some() {
+        return Some("[logging] logging_config_class".to_string());
+    }
+    if config_nonempty("logging", "secret_mask_adapter").is_some() {
+        return Some("[logging] secret_mask_adapter".to_string());
+    }
+    if config_json_nonempty("sdk", "coordinators") {
+        return Some("[sdk] coordinators".to_string());
+    }
+    if config_json_nonempty("sdk", "queue_to_coordinator") {
+        return Some("[sdk] queue_to_coordinator".to_string());
+    }
+    if config_bool("core", "execute_tasks_new_python_interpreter") {
+        return Some("[core] execute_tasks_new_python_interpreter".to_string());
+    }
+    if config_bool("traces", "otel_on") {
+        return Some("[traces] otel_on".to_string());
+    }
+    None
+}
+
 impl SupervisorConfig {
     pub fn new(container_mode: bool) -> Self {
-        let unixname = if container_mode {
-            // The container fallback used USER/LOGNAME=default for getpass.getuser().
-            "default".to_string()
-        } else {
-            std::env::var("LOGNAME")
-                .or_else(|_| std::env::var("USER"))
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| "airflow".to_string())
-        };
-        let hostname = std::env::var("HOSTNAME")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "localhost".to_string());
         Self {
-            hostname,
-            unixname,
             container_mode,
             heartbeat_timeout_secs: number("scheduler", "task_instance_heartbeat_timeout", 300.0),
             min_heartbeat_interval_secs: number("workers", "min_heartbeat_interval", 5.0),
@@ -83,36 +125,37 @@ pub struct WorkerRuntime {
     pub config: Arc<SupervisorConfig>,
     pub zygote: Arc<Zygote>,
     sequence: AtomicU64,
+    legacy_reason: Option<String>,
 }
 
 impl WorkerRuntime {
-    pub fn new(concurrency: usize) -> Self {
-        let zygote_config = ZygoteConfig::from_env(concurrency);
+    pub fn new(concurrency: usize) -> Result<Self, String> {
+        if let Err(err) = sys::make_process_nondumpable() {
+            eprintln!("airflow-worker: cannot set PR_SET_DUMPABLE=0: {err}");
+        }
+        if let Err(err) = sys::make_child_subreaper() {
+            eprintln!("airflow-worker: cannot set PR_SET_CHILD_SUBREAPER: {err}");
+        }
+        let zygote_config = ZygoteConfig::from_env(concurrency)?;
         let container_mode = zygote_config.container_mode;
-        Self {
+        Ok(Self {
             config: Arc::new(SupervisorConfig::new(container_mode)),
             zygote: Arc::new(Zygote::new(zygote_config)),
             sequence: AtomicU64::new(1),
-        }
+            legacy_reason: detect_legacy_reason(),
+        })
+    }
+
+    pub fn legacy_reason(&self) -> Option<&str> {
+        self.legacy_reason.as_deref()
     }
 
     pub fn legacy_bridge_required(&self) -> bool {
-        if std::env::var("RUST_WORKER_SUPERVISOR").is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "python" | "legacy"
-            )
-        }) {
-            return true;
-        }
-        // Remote log shipping is provider Python code (documented remaining fallback).
-        airflow_config::get("logging", "remote_logging").is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "1" | "t"
-            )
-        }) || airflow_config::get("logging", "logging_config_class")
-            .is_some_and(|value| !value.trim().is_empty())
+        self.legacy_reason.is_some()
+    }
+
+    pub fn shutdown(&self) {
+        self.zygote.shutdown();
     }
 
     pub fn run_task(&self, workload: &Value) -> Result<i32, String> {
@@ -153,23 +196,63 @@ impl WorkerRuntime {
                 .map_err(|err| format!("cannot open the task log: {err}"))?,
         );
         let api = Arc::new(ApiClient::from_env(token, self.config.container_mode)?);
-        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
-        let channels = TaskChannels::create(
-            self.zygote.socket_root(),
-            sequence,
-            self.zygote.container_mode(),
-        )?;
-        let (transport, endpoints) = channels.endpoints();
-        let pid = self.zygote.fork_task(transport, &endpoints)?;
+        let mut fork_pair = None;
+        let mut last_error = String::new();
+        for attempt in 0..2 {
+            let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
+            let channels = TaskChannels::create(
+                self.zygote.socket_root(),
+                sequence,
+                self.zygote.container_mode(),
+            )?;
+            let (transport, endpoints) = channels.endpoints();
+            match self.zygote.fork_task(transport, &endpoints) {
+                Ok(fork) => {
+                    let pid = fork.pid;
+                    match channels.accept(Duration::from_secs(15), Some(pid)) {
+                        Ok(streams) => {
+                            // Drop the listeners and unlink this attempt's sockets before the task
+                            // runs; a late fork from a retired generation cannot connect here.
+                            drop(channels);
+                            fork_pair = Some((fork, streams));
+                            break;
+                        }
+                        Err(err) => {
+                            let _ = fork.generation.signal_child(pid, SIGKILL);
+                            let _ = fork
+                                .generation
+                                .wait_exit_event(pid, Some(Duration::from_secs(1)));
+                            fork.generation.mark_task_finished(pid);
+                            drop(channels);
+                            return Err(err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    // Remove this attempt's socket directory before retrying with a fresh one.
+                    drop(channels);
+                    last_error = err;
+                    if attempt == 0 {
+                        continue;
+                    }
+                }
+            }
+        }
+        let Some((fork, streams)) = fork_pair else {
+            return Err(last_error);
+        };
+        let TaskFork {
+            pid,
+            generation,
+            hostname,
+            unixname,
+            pidfd,
+        } = fork;
         let mut guard = TaskGuard {
             pid,
-            zygote: Arc::clone(&self.zygote),
+            generation: Arc::clone(&generation),
             armed: true,
         };
-        let streams = channels.accept(Duration::from_secs(15)).inspect_err(|_| {
-            let _ = self.zygote.signal_child(pid, SIGKILL);
-        })?;
-        drop(channels);
         let [mut request_stream, stdout_stream, stderr_stream, log_stream] = streams;
 
         let shared = Arc::new(TaskShared {
@@ -177,16 +260,18 @@ impl WorkerRuntime {
             api,
             masker,
             log,
-            hostname: self.config.hostname.clone(),
-            unixname: self.config.unixname.clone(),
+            hostname,
+            unixname,
             pid,
-            zygote: Arc::clone(&self.zygote),
             config: Arc::clone(&self.config),
             lifecycle: Mutex::new(Lifecycle::default()),
             exit_code: std::sync::atomic::AtomicI32::new(1),
         });
         let mut monitor = Monitor {
             shared: Arc::clone(&shared),
+            generation: Arc::clone(&generation),
+            pidfd,
+            io: None,
             exit_code: None,
             process_exit_at: None,
             logged_exit: false,
@@ -299,7 +384,8 @@ impl WorkerRuntime {
             guard.disarm();
         }
 
-        let io = Arc::new(IoSignal::default());
+        let io = Arc::new(IoSignal::new(4));
+        monitor.io = Some(Arc::clone(&io));
         let handles = spawn_io(
             Arc::clone(&shared),
             Arc::clone(&io),
@@ -329,7 +415,7 @@ impl WorkerRuntime {
 
 struct TaskGuard {
     pid: u32,
-    zygote: Arc<Zygote>,
+    generation: Arc<Generation>,
     armed: bool,
 }
 
@@ -342,10 +428,11 @@ impl TaskGuard {
 impl Drop for TaskGuard {
     fn drop(&mut self) {
         if self.armed {
-            let _ = self.zygote.signal_child(self.pid, SIGKILL);
+            let _ = self.generation.signal_child(self.pid, SIGKILL);
             let _ = self
-                .zygote
-                .wait_exit(self.pid, Some(Duration::from_secs(1)));
+                .generation
+                .wait_exit_event(self.pid, Some(Duration::from_secs(1)));
+            self.generation.mark_task_finished(self.pid);
         }
     }
 }
@@ -362,6 +449,7 @@ pub struct Lifecycle {
     pub failed_heartbeats: u32,
     pub last_successful_heartbeat: Option<Instant>,
     pub last_heartbeat_attempt: Option<Instant>,
+    pub terminal_accepted: bool,
 }
 
 pub struct TaskShared {
@@ -372,7 +460,6 @@ pub struct TaskShared {
     pub hostname: String,
     pub unixname: String,
     pub pid: u32,
-    pub zygote: Arc<Zygote>,
     pub config: Arc<SupervisorConfig>,
     pub lifecycle: Mutex<Lifecycle>,
     exit_code: std::sync::atomic::AtomicI32,
@@ -529,10 +616,9 @@ impl TaskShared {
             true,
         ) {
             Ok(response) if response.success() => {
-                self.lifecycle
-                    .lock()
-                    .expect("lifecycle")
-                    .pending_terminal_msg = None;
+                let mut lifecycle = self.lifecycle.lock().expect("lifecycle");
+                lifecycle.pending_terminal_msg = None;
+                lifecycle.terminal_accepted = true;
                 Ok(())
             }
             Ok(response) if response.status == 409 => {
@@ -654,6 +740,11 @@ impl TaskShared {
                 Err(err) => return Err(transport_error_body(&err)),
             }
         }
+        if self.lifecycle.lock().expect("lifecycle").terminal_accepted {
+            // A terminal state already accepted by the server (success/defer/await-input/retry/
+            // reschedule) is final even if the process later exits with an unknown/abnormal code.
+            return Ok(());
+        }
         let final_state = self.final_state(exit_code, terminal.as_deref(), should_retry);
         if !STATES_SENT_DIRECTLY.contains(&final_state.as_str()) {
             let body = self.finish_body(&final_state, iso_now(), rendered.as_deref(), None);
@@ -716,6 +807,9 @@ impl TaskShared {
 
 struct Monitor {
     shared: Arc<TaskShared>,
+    generation: Arc<Generation>,
+    pidfd: Option<OwnedFd>,
+    io: Option<Arc<IoSignal>>,
     exit_code: Option<i32>,
     process_exit_at: Option<Instant>,
     logged_exit: bool,
@@ -729,6 +823,7 @@ impl Monitor {
         self.exit_code = Some(code);
         self.process_exit_at = Some(Instant::now());
         self.shared.set_exit_code(code);
+        self.generation.mark_task_finished(self.shared.pid);
         if self.logged_exit {
             return;
         }
@@ -767,13 +862,81 @@ impl Monitor {
         }
     }
 
-    fn wait_for_exit(&mut self, timeout: Option<Duration>) -> Option<i32> {
+    fn independent_end(&self) -> bool {
+        if !self.generation.container_mode() {
+            if let Some(pidfd) = &self.pidfd
+                && sys::wait_pidfd(pidfd, Duration::ZERO)
+            {
+                return true;
+            }
+            if !sys::pid_alive(self.shared.pid) {
+                return true;
+            }
+        }
+        self.io.as_ref().is_some_and(|io| io.all_done())
+    }
+
+    fn wait_for_exit(
+        &mut self,
+        timeout: Option<Duration>,
+        expected_signal: Option<i32>,
+    ) -> Option<i32> {
         if let Some(code) = self.exit_code {
             return Some(code);
         }
-        let code = self.shared.zygote.wait_exit(self.shared.pid, timeout)?;
-        self.record_exit(code, None);
-        Some(code)
+        let pid = self.shared.pid;
+        if let Some(code) = self.generation.try_take_exit(pid) {
+            self.record_exit(code, expected_signal);
+            return Some(code);
+        }
+        let independent = self.generation.is_retired() || !self.generation.is_alive();
+        if !independent {
+            if let Some(code) = self.generation.wait_exit_event(pid, timeout) {
+                self.record_exit(code, expected_signal);
+                return Some(code);
+            }
+            return None;
+        }
+        let deadline = timeout.map(|limit| Instant::now() + limit);
+        loop {
+            if let Some(code) = self.generation.try_take_exit(pid) {
+                self.record_exit(code, expected_signal);
+                return Some(code);
+            }
+            if let sys::WaitResult::Exited(code) = sys::waitpid_nohang(pid) {
+                self.generation.mark_task_finished(pid);
+                self.record_exit(code, expected_signal);
+                return Some(code);
+            }
+            if self.independent_end() {
+                if let Some(code) = self.generation.try_take_exit(pid) {
+                    self.record_exit(code, expected_signal);
+                    return Some(code);
+                }
+                self.generation.mark_task_finished(pid);
+                // No real exit status is available after the zygote is gone; treat it as abnormal.
+                self.record_exit(1, expected_signal);
+                return Some(1);
+            }
+            let remaining = match deadline {
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return None;
+                    }
+                    deadline - now
+                }
+                None => Duration::from_secs(3600),
+            };
+            let slice = remaining.min(Duration::from_millis(100));
+            if let Some(pidfd) = &self.pidfd {
+                let _ = sys::wait_pidfd(pidfd, slice);
+            } else if let Some(io) = &self.io {
+                let _ = io.wait(slice);
+            } else {
+                thread::sleep(slice.min(Duration::from_millis(10)));
+            }
+        }
     }
 
     fn kill(&mut self, signal: i32, force: bool, escalation: Duration, expected: Option<i32>) {
@@ -791,13 +954,11 @@ impl Monitor {
             vec![signal]
         };
         for sig in path {
-            let _ = self.shared.zygote.signal_child(self.shared.pid, sig);
-            if let Some(code) = self
-                .shared
-                .zygote
-                .wait_exit(self.shared.pid, Some(escalation))
+            let _ = self.generation.signal_child(self.shared.pid, sig);
+            if self
+                .wait_for_exit(Some(escalation), expected.or(Some(sig)))
+                .is_some()
             {
-                self.record_exit(code, expected.or(Some(sig)));
                 return;
             }
             if sig != SIGKILL {
@@ -819,8 +980,7 @@ impl Monitor {
         while self.exit_code.is_none() {
             // Check an already-finished child before sending a heartbeat (fast tasks must not
             // produce a trailing heartbeat).
-            if let Some(code) = self.wait_for_exit(Some(Duration::ZERO)) {
-                self.record_exit(code, None);
+            if self.wait_for_exit(Some(Duration::ZERO), None).is_some() {
                 break;
             }
             let now = Instant::now();
@@ -899,8 +1059,7 @@ impl Monitor {
                 wait = wait.min(due.saturating_duration_since(Instant::now()));
             }
             let wait = wait.max(Duration::from_millis(1));
-            if let Some(code) = self.wait_for_exit(Some(wait)) {
-                self.record_exit(code, None);
+            if self.wait_for_exit(Some(wait), None).is_some() {
                 break;
             }
         }
@@ -965,23 +1124,41 @@ impl Monitor {
     }
 }
 
-#[derive(Default)]
 struct IoSignal {
-    done: [AtomicBool; 4],
+    pending: AtomicUsize,
     stop: AtomicBool,
     mutex: Mutex<()>,
     cond: Condvar,
+    dynamic: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl IoSignal {
-    fn mark_done(&self, index: usize) {
-        self.done[index].store(true, Ordering::Release);
+    fn new(count: usize) -> Arc<Self> {
+        Arc::new(Self {
+            pending: AtomicUsize::new(count),
+            stop: AtomicBool::new(false),
+            mutex: Mutex::new(()),
+            cond: Condvar::new(),
+            dynamic: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn add_stream(&self) {
+        self.pending.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn add_dynamic(&self, handle: JoinHandle<()>) {
+        self.dynamic.lock().expect("io dynamic").push(handle);
+    }
+
+    fn mark_done(&self) {
+        self.pending.fetch_sub(1, Ordering::AcqRel);
         let _guard = self.mutex.lock().expect("io lock");
         self.cond.notify_all();
     }
 
     fn all_done(&self) -> bool {
-        self.done.iter().all(|flag| flag.load(Ordering::Acquire))
+        self.pending.load(Ordering::Acquire) == 0
     }
 
     fn wait(&self, timeout: Duration) -> bool {
@@ -1011,7 +1188,7 @@ fn spawn_io(
             let mut writer = match request_stream.try_clone() {
                 Ok(stream) => stream,
                 Err(_) => {
-                    io.mark_done(0);
+                    io.mark_done();
                     return;
                 }
             };
@@ -1025,18 +1202,38 @@ fn spawn_io(
                     }
                     let size =
                         u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as usize;
-                    if size > MAX_FRAME {
-                        eprintln!("airflow-worker: task request frame too large");
-                        io.mark_done(0);
+                    let Some(total) = 4usize.checked_add(size) else {
+                        eprintln!("airflow-worker: task request frame length overflows usize");
+                        io.mark_done();
                         return;
-                    }
-                    if buffer.len() < 4 + size {
+                    };
+                    if buffer.len() < total {
                         break;
                     }
-                    let frame: Vec<u8> = buffer[4..4 + size].to_vec();
-                    buffer.drain(..4 + size);
+                    let frame: Vec<u8> = buffer[4..total].to_vec();
+                    buffer.drain(..total);
                     match decode_request_frame(&frame) {
                         Ok((id, body)) => {
+                            if body.get("type").and_then(Value::as_str) == Some("ResendLoggingFD")
+                                && writer.supports_fd()
+                            {
+                                if let Err(err) =
+                                    handle_resend_logging_fd(&shared, &io, &writer, id)
+                                {
+                                    eprintln!("airflow-worker: cannot send logging fd: {err}");
+                                    let error = transport_error_body(&err);
+                                    let response = encode_response_frame(id, None, Some(&error));
+                                    if writer
+                                        .write_all(&response)
+                                        .and_then(|()| writer.flush())
+                                        .is_err()
+                                    {
+                                        io.mark_done();
+                                        return;
+                                    }
+                                }
+                                continue;
+                            }
                             let reply = protocol::handle_request(&shared, &body);
                             let response = match reply {
                                 Ok(Reply::Empty) => encode_response_frame(id, None, None),
@@ -1050,7 +1247,7 @@ fn spawn_io(
                                 .and_then(|()| writer.flush())
                                 .is_err()
                             {
-                                io.mark_done(0);
+                                io.mark_done();
                                 return;
                             }
                         }
@@ -1078,18 +1275,18 @@ fn spawn_io(
                     Err(_) => break,
                 }
             }
-            io.mark_done(0);
+            io.mark_done();
         }));
     }
     let stream_specs = [
-        (1usize, stdout_stream, "task.stdout", "info"),
-        (2usize, stderr_stream, "task.stderr", "error"),
+        (stdout_stream, "task.stdout", "info"),
+        (stderr_stream, "task.stderr", "error"),
     ];
-    for (index, stream, logger, level) in stream_specs {
+    for (stream, logger, level) in stream_specs {
         let shared = Arc::clone(&shared);
         let io = Arc::clone(&io);
         handles.push(thread::spawn(move || {
-            read_text_stream(&shared, &io, stream, index, logger, level);
+            read_text_stream(&shared, &io, stream, logger, level);
         }));
     }
     {
@@ -1102,10 +1299,36 @@ fn spawn_io(
     handles
 }
 
+fn handle_resend_logging_fd(
+    shared: &Arc<TaskShared>,
+    io: &Arc<IoSignal>,
+    writer: &ChannelStream,
+    id: i64,
+) -> Result<(), String> {
+    let (supervisor_end, child_end) = sys::unix_socketpair()
+        .map_err(|err| format!("cannot create a logging socketpair: {err}"))?;
+    let child_fd = child_end.as_raw_fd();
+    let body = json!({"type": "SentFDs", "fds": [child_fd]});
+    let response = encode_response_frame(id, Some(&body), None);
+    writer
+        .send_with_fd(&response, child_fd)
+        .map_err(|err| format!("cannot send the new logging fd: {err}"))?;
+    drop(child_end);
+    io.add_stream();
+    let shared = Arc::clone(shared);
+    let reader_io = Arc::clone(io);
+    let handle = thread::spawn(move || {
+        read_log_channel(&shared, &reader_io, ChannelStream::Unix(supervisor_end));
+    });
+    io.add_dynamic(handle);
+    Ok(())
+}
+
 fn stream_loop(stream: &mut ChannelStream, io: &IoSignal, mut on_line: impl FnMut(&str)) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
     let mut buffer = Vec::new();
-    let mut chunk = vec![0u8; 4096];
+    let mut scan_from = 0usize;
+    let mut chunk = vec![0u8; 64 * 1024];
     loop {
         if io.stop.load(Ordering::Acquire) {
             break;
@@ -1120,9 +1343,16 @@ fn stream_loop(stream: &mut ChannelStream, io: &IoSignal, mut on_line: impl FnMu
             }
             Ok(n) => {
                 buffer.extend_from_slice(&chunk[..n]);
-                while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+                loop {
+                    let Some(offset) = buffer[scan_from..].iter().position(|byte| *byte == b'\n')
+                    else {
+                        scan_from = buffer.len();
+                        break;
+                    };
+                    let position = scan_from + offset;
                     let line = String::from_utf8_lossy(&buffer[..position]).into_owned();
                     buffer.drain(..=position);
+                    scan_from = 0;
                     on_line(&line);
                 }
             }
@@ -1146,21 +1376,20 @@ fn read_text_stream(
     shared: &TaskShared,
     io: &IoSignal,
     mut stream: ChannelStream,
-    index: usize,
     logger: &str,
     level: &str,
 ) {
     stream_loop(&mut stream, io, |line| {
         shared.log.write_stream_line(logger, level, line);
     });
-    io.mark_done(index);
+    io.mark_done();
 }
 
 fn read_log_channel(shared: &TaskShared, io: &IoSignal, mut stream: ChannelStream) {
     stream_loop(&mut stream, io, |line| {
         shared.log.write_structured_line(line);
     });
-    io.mark_done(3);
+    io.mark_done();
 }
 
 fn drain_io(
@@ -1183,6 +1412,10 @@ fn drain_io(
         io.wait((dead_line - now).min(Duration::from_millis(100)));
     }
     for handle in handles {
+        let _ = handle.join();
+    }
+    let dynamic: Vec<JoinHandle<()>> = std::mem::take(&mut *io.dynamic.lock().expect("io dynamic"));
+    for handle in dynamic {
         let _ = handle.join();
     }
 }
@@ -1248,7 +1481,6 @@ mod tests {
             hostname: "h".into(),
             unixname: "u".into(),
             pid: 1,
-            zygote: Arc::new(Zygote::new(ZygoteConfig::from_env(1))),
             config: Arc::new(SupervisorConfig::new(true)),
             lifecycle: Mutex::new(Lifecycle::default()),
             exit_code: std::sync::atomic::AtomicI32::new(1),
@@ -1273,5 +1505,56 @@ mod tests {
         assert_eq!(lifecycle.terminal_state.as_deref(), Some("up_for_retry"));
         assert_eq!(lifecycle.rendered_map_index.as_deref(), Some("2"));
         assert!(lifecycle.pending_terminal_msg.is_some());
+    }
+
+    #[test]
+    fn accepted_terminal_state_is_not_overwritten_by_an_unknown_exit_code() {
+        let shared = Arc::new(TaskShared {
+            ti_id: "ti".into(),
+            api: Arc::new(ApiClient::from_env("t", true).expect("client")),
+            masker: Arc::new(Mutex::new(Masker::default())),
+            log: Arc::new(
+                TaskLog::open("ti".into(), None, Arc::new(Mutex::new(Masker::default())))
+                    .expect("log"),
+            ),
+            hostname: "h".into(),
+            unixname: "u".into(),
+            pid: 1,
+            config: Arc::new(SupervisorConfig::new(true)),
+            lifecycle: Mutex::new(Lifecycle::default()),
+            exit_code: std::sync::atomic::AtomicI32::new(1),
+        });
+        {
+            let mut lifecycle = shared.lifecycle.lock().expect("lifecycle");
+            lifecycle.terminal_state = Some("success".to_string());
+            lifecycle.terminal_accepted = true;
+        }
+        // With terminal_accepted, update_task_state_if_needed returns without contacting the API
+        // (a failed request would error on the unreachable default URL).
+        shared
+            .update_task_state_if_needed()
+            .expect("accepted terminal state must not send failed afterwards");
+    }
+
+    #[test]
+    fn stream_loop_handles_a_line_larger_than_the_read_chunk() {
+        let (mut writer, reader) = sys::unix_socketpair().expect("socketpair");
+        let io = IoSignal::new(0);
+        let huge = "x".repeat(2 * 1024 * 1024);
+        let expected = huge.clone();
+        let feeder = thread::spawn(move || {
+            writer.write_all(huge.as_bytes()).expect("write huge line");
+            writer
+                .write_all(b"\nsecond\n")
+                .expect("write trailing lines");
+        });
+        let mut lines = Vec::new();
+        stream_loop(&mut ChannelStream::Unix(reader), &io, |line| {
+            lines.push(line.to_string());
+        });
+        feeder.join().expect("feeder");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], expected);
+        assert_eq!(lines[1], "second");
     }
 }

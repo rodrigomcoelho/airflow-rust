@@ -271,21 +271,58 @@ unsafe there. It exits after `RUST_WORKER_ZYGOTE_IDLE_SECS` (default 60) idle se
 after `RUST_WORKER_BRIDGE_MAX_TASKS * worker_concurrency` forks, so idle Python memory is one
 process regardless of slot count. On stdin EOF it kills active child process groups (and in the
 container fallback the zygote delivers kills in the container PID namespace), so a crashed worker
-leaves no orphan task running. The old per-slot `worker_bridge.py` path remains behind
-`RUST_WORKER_SUPERVISOR=python` for A/B and rollback, and is also selected when remote logging
-(`logging.remote_logging`/`logging_config_class`) is configured because remote upload is provider
-Python code. Task-runner internals (template rendering, XCom serialization, context/Dag loading)
-still run in Python (W3-W4b); the remaining Python in this path is the user-code task-runner child
-plus those internal steps.
+leaves no orphan task running.
+
+Zygote health is generation-scoped: a fork write error, error reply, timeout or dead zygote retires
+that generation without closing its stdin or signalling its running children; new slots fork from a
+new generation while the retired one keeps draining exits. Tasks remember their generation and use
+an independent end check (pidfd opened at fork ack, or `kill(pid,0)` plus channel EOF; a subreaper
+and reaper thread collect orphaned task exits with `waitpid`) when their generation is retired or
+dead, so a dead zygote cannot leave a task "running" forever or busy-spin the monitor. Retired
+generations stop when their last task finishes, repeated generation failures back off and log the
+retired count, and worker exit (including SIGTERM via the self-pipe handler) signals every active
+task process group, including groups whose zygote is already dead. Every fork attempt gets a fresh
+task socket directory removed before retry, so a late fork from a retired/stopped zygote cannot run
+a task twice (its child cannot connect and exits before user code).
+
+Supervisor hardening: `PR_SET_DUMPABLE=0` is set in the Rust worker and in the zygote before the
+first task; task channels live under an unpredictable `0700` directory with `0600` Unix sockets and
+validate `SO_PEERCRED`/`LOCAL_PEERPID` against the forked pid (TCP channels are only for host
+harnesses, bound to loopback on macOS or the docker bridge on Linux, and rejected inside the
+packaged container). HTTPS is supported with `[api] ssl_cert`, `ssl_ca_file`,
+`client_use_public_certs`, `client_ssl_cert`/`client_ssl_key` (rustls, no certificate verification
+bypass), and an empty `[core] execution_api_server_url` derives `{api.base_url}/execution/` like
+the SDK, prefixing relative `base_url` with `http://localhost:{api.port}`. The zygote ready message
+returns Airflow's `get_hostname()` (honouring `[core] hostname_callable`) and `getuser()`, which
+`/run`, heartbeats and `server_terminated` use. `ResendLoggingFD` sends a new structured log socket
+with SCM_RIGHTS for `run_as_user`/`default_impersonation`. Request frames accept the full 4-byte
+length range and grow with received data rather than preallocating the announced length.
+
+The old per-slot `worker_bridge.py` path is decided once at worker startup and logged; it remains
+behind `RUST_WORKER_SUPERVISOR=python|legacy` for A/B and rollback, and is also selected for the
+following Python-only configuration features not implemented by the native supervisor:
+`[logging] remote_logging` / `logging_config_class` (provider Python upload),
+`[logging] secret_mask_adapter` (custom masking callable), `[sdk] coordinators` and
+`[sdk] queue_to_coordinator` (language-SDK coordinator routing),
+`[core] execute_tasks_new_python_interpreter=true` (exec path exists only for macOS in the zygote;
+the Linux config toggle is not wired) and `[traces] otel_on=true` (OpenTelemetry traces).
+Task-runner internals (template rendering, XCom serialization, context/Dag loading) still run in
+Python (W3-W4b); the remaining Python in this path is the user-code task-runner child plus those
+internal steps.
+
+**W2b (not in this PR):** `server_terminated` for a `restarting` task instance still answers 501 in
+`crates/airflow-execution/src/port.rs`; clearing a running task only recovers through the heartbeat
+timeout until W2b implements the restarting-attempt successor archival path.
 
 **Spawn and frequency.** `crates/airflow-worker/src/bin/airflow-worker.rs` consumes a Redis frame
-per task (`handle_frame`, lines 170-208). Each slot owns one `Bridge`
-(`crates/airflow-worker/src/bridge.rs`), which lazily starts the bridge on its first workload.
-With `RUST_WORKER_PYTHON` set (compose line 51: `python3.13`), it runs `python -c
+per task (`handle_frame`). In the native W2 path (`WorkerRuntime`), a slot creates its per-task
+Unix/TCP channel directory and asks the current zygote generation to fork; generations are created
+lazily and retired/replaced as described above. In the legacy bridge path (`Bridge`, still used for
+the fallback configurations listed above), each slot lazily starts one `worker_bridge.py`:
+with `RUST_WORKER_PYTHON` set (compose line 51: `python3.13`) it runs `python -c
 <worker_bridge.py>` in the worker's namespace (`bridge.rs:48-61`); without it, a long-lived
 `docker compose -p airflow-original ... run ... airflow-worker -c <worker_bridge.py>` container
-(`bridge.rs:22-37,62-84`) for host harnesses. The previous spawn lines 216-240 and 243-260 are
-replaced by this one-process-per-slot path.
+(`bridge.rs:22-37,62-84`) for host harnesses.
 
 **What it does, line-referenced.**
 
@@ -845,7 +882,8 @@ every changed/priority file goes through cold imports or full scans. Do these fi
 | ID | PR / scope | Proof | Risk |
 |---|---|---|---|
 | **W1** | **Moved (2026-12-21):** `feat(worker): reuse one Python bridge per worker slot` — replaced the fresh per-task `python -c worker_bridge.py` spawn with one long-lived bridge per worker slot (`crates/airflow-worker/src/bridge.rs`, `scripts/worker_bridge.py`), workload frames over a 4-byte length-prefixed stdin/stdout protocol; restarts on crash, timeout, dirty exit or non-zero workload, recycles after `RUST_WORKER_BRIDGE_MAX_TASKS` (default 100), keeps `BaseExecutor.run_workload` semantics and cleans up slots on exit/EOF. | `harness/worker/run.sh`, `local.sh`, `concurrency.sh`, `pidbox.sh`, `bridge.sh` (same-slot Dag side-effect isolation + recycle), `harness/canary/all-native.sh` / `run.sh`; A/B per-task latency and process count (warm vs cold bridge). | Medium: long-lived interpreter state/leaks, fork safety in a reused interpreter, crash recovery, signal forwarding, slot concurrency isolation. |
-| **W2** | **Moved (2026-12-22):** `feat(worker): move supervisor heartbeat, state reporting and log shipping to Rust` — the Rust worker drives each forked task-runner child: `/run` registration, heartbeats and timeout/failure kills, one terminal `/state` (retry/defer/await-input/reschedule/failure/skipped/removed/server-terminated), token refresh, execution timeout/overtime and process-group signals, log path creation + local JSON log shipping with secret masking, and the full `ToSupervisor` msgpack request protocol over the Execution API (variables/connections/keys, XCom, state stores, assets, DAG/DagRun reads, RTIF, HITL, etc.). Shares one warm zygote per worker (`scripts/worker_zygote.py`, Linux fork COW, macOS exec, idle shutdown, fork-cap recycle); old per-slot bridge stays behind `RUST_WORKER_SUPERVISOR=python`. Remote logging still uses that legacy path (`logging.remote_logging`/`logging_config_class`); task-runner internals remain Python for W3-W4b. | `harness/execution/run.sh`, `routes.sh`, `reschedules.sh`, `hitl.sh`, `secrets.sh`, `state-store.sh`, `supervisor-states.sh`; `harness/worker/run.sh`, `local.sh`, `concurrency.sh`, `bridge.sh`, `secrets.sh`; `harness/canary/run.sh` (retry/deferrable); A/B execution API request trace, task latency, idle/busy worker-tree RSS (16 slots) and `bench_wide` throughput/drain before/after. | High: SDK process/signal contract, token refresh, process groups, exactly-one-terminal-state, log path parity, RetryTask/DeferTask semantics; old supervisor kept behind env for A/B/rollback. |
+| **W2** | **Moved (2026-12-22):** `feat(worker): move supervisor heartbeat, state reporting and log shipping to Rust` — the Rust worker drives each forked task-runner child: `/run` registration, heartbeats and timeout/failure kills, one terminal `/state` (retry/defer/await-input/reschedule/failure/skipped/removed/server-terminated), token refresh, execution timeout/overtime and process-group signals, log path creation + local JSON log shipping with secret masking, and the full `ToSupervisor` msgpack request protocol over the Execution API (variables/connections/keys, XCom, state stores, assets, DAG/DagRun reads, RTIF, HITL, etc.). Shares one active warm zygote generation per worker (`scripts/worker_zygote.py`, Linux fork COW, macOS exec, idle shutdown, fork-cap recycle, generation retirement/reaping on failure), with nondumpable worker/zygote, private `0700`/`0600` sockets + peer pid check, HTTPS/TLS `[api]` settings and `base_url` fallback, zygote-provided hostname/user, SCM_RIGHTS `ResendLoggingFD` and full 4-byte msgpack frame support. Old per-slot bridge is selected once/logged for `RUST_WORKER_SUPERVISOR=python|legacy`, remote logging/`logging_config_class`, `secret_mask_adapter`, `[sdk] coordinators`/`queue_to_coordinator`, `execute_tasks_new_python_interpreter` and `[traces] otel_on`; task-runner internals remain Python for W3-W4b. | `harness/execution/run.sh`, `routes.sh`, `reschedules.sh`, `hitl.sh`, `secrets.sh`, `state-store.sh`, `supervisor-states.sh`; `harness/worker/run.sh`, `local.sh`, `concurrency.sh`, `bridge.sh`, `secrets.sh`, `hardening.sh`; `harness/canary/run.sh` (retry/deferrable); A/B execution API request trace, task latency, idle/busy worker-tree RSS (16 slots) and `bench_wide` throughput/drain before/after. | High: SDK process/signal contract, token refresh, process groups, exactly-one-terminal-state, log path parity, RetryTask/DeferTask semantics; old supervisor kept behind env/config fallbacks for A/B/rollback. |
+| **W2b** | `feat(worker): port restarting-attempt server_terminated archival` — `server_terminated` for a task instance in `restarting` state currently answers 501 in `crates/airflow-execution/src/port.rs`; clearing a running task only recovers through the heartbeat timeout until this successor archival path is ported. | `harness/execution/supervisor-states.sh` (restarting case), clear-running-task recovery timeout case. | Medium: restarting attempt archival/state ownership on server termination. |
 | **W3** | `feat(worker): render Airflow template fields in Rust` — port the Airflow template rendering engine for built-in filters/tests/macros and context assembly (`render_template_fields`, `templates_dict`, rendered fields/RTIF) to Rust; keep a Python helper only for custom user/plugin Jinja callables (user code boundary). | Templated-Dag A/B corpus (rendered fields / RTIF values, Jinja built-ins, dates, macros), `harness/canary/run.sh`, `harness/worker/run.sh`; targeted custom-filter fallback case. | High: Jinja semantics/edge cases, built-in filters/macros, custom filters/extensions fallback, context fidelity; scope strictly to Airflow-internal rendering, do not try to port user filters. |
 | **W4** | `feat(worker): encode and push XCom and terminal result state natively` — move XCom serialization/push and `SucceedTask`/`RetryTask`/`DeferTask` result/state mapping out of the Python task-runner/supervisor path into Rust, preserving the Execution API and XCom contracts; the Python child returns a minimal result/interrupt message. | `harness/execution/run.sh`, `state-store.sh`, `version-kwargs.sh`, `harness/worker/run.sh`, `concurrency.sh`, `harness/canary/run.sh` (retry/deferrable/XCom); A/B XCom values and state transitions. | High: SDK task-runner result protocol, XCom serializer/stringifier parity, defer/retry/state edge cases, provider task objects. |
 | **W4b** | `feat(worker): thin task-runner child to user Dag/operator execution` — move Dag bundle/version loading, serialized-Dag-to-task context construction and lifecycle invocation glue to Rust; the Python child only imports the user Dag, constructs user task objects, calls operator hooks/`execute()`/callbacks and returns the user result; keep any custom Jinja helper boundary from W3. | `harness/worker/run.sh`, `concurrency.sh`, `local.sh`, `harness/canary/run.sh` (Bash/Python/templated/retry/deferrable), `harness/execution/routes.sh`; A/B Dag bundle/version loading and operator lifecycle across the canary corpus. | High: task-runner SDK protocol, Dag version loading/serialized inputs, operator/provider lifecycle semantics, deferred resume/next_method, user callback timing. |

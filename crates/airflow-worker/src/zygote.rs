@@ -1,23 +1,31 @@
-//! One warm Python zygote per Rust worker and the per-task fork protocol.
+//! Warm Python zygote generations for the Rust worker supervisor and the per-task fork protocol.
 //!
-//! The zygote imports Airflow's task runner once (never user Dag code); every task asks it to
-//! fork a child which connects four Unix sockets owned by the supervisor. One process serves
-//! every worker slot, so idle Python memory does not grow with `worker_concurrency`.
+//! Each generation is a separate Python process (or host-harness container fallback) that imports
+//! Airflow's task runner once and forks task children. A failed fork retires that generation without
+//! touching its running children: the retired process stays alive and its reader keeps draining exit
+//! events until its last child finishes, then it is stopped. Every task is tied to the generation
+//! that forked it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs::DirBuilder;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::sys;
+
 pub const ZYGOTE_SCRIPT: &str = include_str!("../../../scripts/worker_zygote.py");
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
-const FORK_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_FORK_TIMEOUT: Duration = Duration::from_secs(30);
+const RETIRED_STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// Container fallback flags used by host harnesses (`RUST_WORKER_PYTHON` unset), matching the
 /// one-off worker container the Python bridge used.
@@ -40,13 +48,21 @@ pub struct ZygoteConfig {
     pub env: Vec<(String, String)>,
     pub idle_secs: f64,
     pub max_forks: usize,
+    pub fork_timeout: Duration,
     pub socket_root: PathBuf,
     pub container_mode: bool,
 }
 
 impl ZygoteConfig {
-    pub fn from_env(concurrency: usize) -> Self {
+    pub fn from_env(concurrency: usize) -> Result<Self, String> {
         let python = std::env::var("RUST_WORKER_PYTHON").ok();
+        let container_mode = python.is_none();
+        if container_mode && running_inside_container() {
+            return Err(
+                "container fallback TCP task channels are for host harnesses only; set RUST_WORKER_PYTHON inside the packaged worker"
+                    .to_string(),
+            );
+        }
         let idle_secs = std::env::var("RUST_WORKER_ZYGOTE_IDLE_SECS")
             .ok()
             .and_then(|value| value.trim().parse::<f64>().ok())
@@ -58,20 +74,14 @@ impl ZygoteConfig {
             .filter(|value| *value > 0)
             .unwrap_or(100);
         let max_forks = max_tasks.saturating_mul(concurrency.max(1));
-        let socket_root =
-            PathBuf::from("/tmp").join(format!("airflow-worker-{}-sockets", std::process::id()));
-        let _ = std::fs::remove_dir_all(&socket_root);
-        if let Err(err) = std::fs::create_dir_all(&socket_root) {
-            eprintln!(
-                "airflow-worker: cannot create zygote socket folder {}: {err}",
-                socket_root.display()
-            );
-        }
-        let _ = std::fs::set_permissions(
-            &socket_root,
-            std::os::unix::fs::PermissionsExt::from_mode(0o777),
-        );
-        let (command, env, container_mode) = match python {
+        let fork_timeout = std::env::var("RUST_WORKER_ZYGOTE_FORK_TIMEOUT_SECS")
+            .ok()
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .map(Duration::from_secs_f64)
+            .unwrap_or(DEFAULT_FORK_TIMEOUT);
+        let socket_root = create_private_socket_root()?;
+        let (command, env) = match python {
             Some(python) => (
                 vec![python, "-c".to_string(), ZYGOTE_SCRIPT.to_string()],
                 vec![
@@ -84,17 +94,13 @@ impl ZygoteConfig {
                         max_forks.to_string(),
                     ),
                 ],
-                false,
             ),
             None => {
                 let mut command: Vec<String> = CONTAINER_RUN
                     .iter()
                     .map(|value| value.to_string())
                     .collect();
-                let root = socket_root.to_string_lossy().into_owned();
                 command.extend([
-                    "-v".to_string(),
-                    format!("{root}:{root}"),
                     "-e".to_string(),
                     "USER=default".to_string(),
                     "-e".to_string(),
@@ -109,252 +115,399 @@ impl ZygoteConfig {
                     "-c".to_string(),
                     ZYGOTE_SCRIPT.to_string(),
                 ]);
-                (command, Vec::new(), true)
+                (command, Vec::new())
             }
         };
-        Self {
+        Ok(Self {
             command,
             env,
             idle_secs,
             max_forks,
+            fork_timeout,
             socket_root,
             container_mode,
+        })
+    }
+}
+
+fn running_inside_container() -> bool {
+    Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists()
+}
+
+fn create_private_socket_root() -> Result<PathBuf, String> {
+    // Unix socket paths must stay under SUN_LEN; /tmp is short on both Linux and macOS.
+    let temp = if Path::new("/tmp").is_dir() {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    let uid = sys::effective_uid();
+    for _ in 0..8 {
+        let path = temp.join(format!(
+            "airflow-worker-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700);
+        match builder.create(&path) {
+            Ok(()) => {
+                if let Err(err) = std::fs::set_permissions(&path, PermissionsExt::from_mode(0o700))
+                {
+                    let _ = std::fs::remove_dir_all(&path);
+                    return Err(format!(
+                        "cannot secure zygote socket folder {}: {err}",
+                        path.display()
+                    ));
+                }
+                let meta = match std::fs::symlink_metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(err) => {
+                        let _ = std::fs::remove_dir_all(&path);
+                        return Err(format!(
+                            "cannot inspect zygote socket folder {}: {err}",
+                            path.display()
+                        ));
+                    }
+                };
+                if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & 0o077 != 0 {
+                    let _ = std::fs::remove_dir_all(&path);
+                    return Err(format!(
+                        "zygote socket folder {} is not a private 0700 directory",
+                        path.display()
+                    ));
+                }
+                return Ok(path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!(
+                    "cannot create zygote socket folder {}: {err}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Err("cannot allocate a unique zygote socket folder".to_string())
+}
+
+fn task_tcp_bind_addr() -> Result<IpAddr, String> {
+    #[cfg(target_os = "macos")]
+    {
+        Ok(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(value) = std::env::var("RUST_WORKER_TCP_BIND")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+        {
+            let ip: IpAddr = value
+                .parse()
+                .map_err(|err| format!("invalid RUST_WORKER_TCP_BIND '{value}': {err}"))?;
+            if ip.is_unspecified() {
+                return Err("RUST_WORKER_TCP_BIND cannot be an unspecified address".to_string());
+            }
+            return Ok(ip);
+        }
+        sys::docker_bridge_ipv4().map(IpAddr::V4).ok_or_else(|| {
+            "cannot find the docker bridge address for TCP task channels".to_string()
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Err("TCP task channels are not supported on this platform".to_string())
+    }
+}
+
+struct ForkAck {
+    pid: u32,
+    pidfd: Option<OwnedFd>,
+}
+
+pub struct TaskFork {
+    pub pid: u32,
+    pub generation: Arc<Generation>,
+    pub hostname: String,
+    pub unixname: String,
+    pub pidfd: Option<OwnedFd>,
+}
+
+enum ReapTarget {
+    Zygote(Arc<Generation>),
+    Task(Arc<Generation>),
+}
+
+struct ReaperState {
+    targets: HashMap<u32, ReapTarget>,
+    early: HashMap<u32, i32>,
+}
+
+struct ReaperShared {
+    state: Mutex<ReaperState>,
+}
+
+struct Reaper {
+    shared: Arc<ReaperShared>,
+    started: AtomicBool,
+}
+
+impl Reaper {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            shared: Arc::new(ReaperShared {
+                state: Mutex::new(ReaperState {
+                    targets: HashMap::new(),
+                    early: HashMap::new(),
+                }),
+            }),
+            started: AtomicBool::new(false),
+        })
+    }
+
+    fn ensure_started(&self) {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let shared = Arc::clone(&self.shared);
+        thread::spawn(move || reaper_loop(shared));
+    }
+
+    fn register_zygote(&self, pid: u32, generation: Arc<Generation>) {
+        self.ensure_started();
+        let early = {
+            let mut state = self.shared.state.lock().expect("reaper state");
+            if let Some(code) = state.early.remove(&pid) {
+                Some(code)
+            } else {
+                state
+                    .targets
+                    .insert(pid, ReapTarget::Zygote(generation.clone()));
+                None
+            }
+        };
+        if let Some(code) = early {
+            generation.mark_zygote_dead(Some(code));
+        }
+    }
+
+    fn register_task(&self, pid: u32, generation: Arc<Generation>) {
+        let early = {
+            let mut state = self.shared.state.lock().expect("reaper state");
+            if let Some(code) = state.early.remove(&pid) {
+                Some(code)
+            } else {
+                state
+                    .targets
+                    .insert(pid, ReapTarget::Task(generation.clone()));
+                None
+            }
+        };
+        if let Some(code) = early {
+            generation.deliver_exit(pid, code);
+        }
+    }
+
+    fn unregister_task(&self, pid: u32) {
+        let mut state = self.shared.state.lock().expect("reaper state");
+        if matches!(state.targets.get(&pid), Some(ReapTarget::Task(_))) {
+            state.targets.remove(&pid);
         }
     }
 }
 
-struct Inner {
-    alive: bool,
-    ready: bool,
-    reply: Option<(u64, Result<u32, String>)>,
-    exits: HashMap<u32, i32>,
+fn reaper_loop(shared: Arc<ReaperShared>) {
+    loop {
+        match sys::waitpid_any() {
+            sys::AnyChild::Exited(pid, code) => {
+                let target = {
+                    let mut state = shared.state.lock().expect("reaper state");
+                    match state.targets.remove(&pid) {
+                        Some(target) => Some(target),
+                        None => {
+                            if state.early.len() >= 4096 {
+                                state.early.clear();
+                            }
+                            state.early.insert(pid, code);
+                            None
+                        }
+                    }
+                };
+                if let Some(target) = target {
+                    match target {
+                        ReapTarget::Zygote(generation) => {
+                            generation.mark_zygote_dead(Some(code));
+                        }
+                        ReapTarget::Task(generation) => {
+                            generation.deliver_exit(pid, code);
+                        }
+                    }
+                }
+            }
+            sys::AnyChild::NoChildren => {
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
 }
 
-struct Shared {
-    inner: Mutex<Inner>,
+#[derive(Default)]
+struct GenInner {
+    alive: bool,
+    ready: bool,
+    reply: Option<(u64, Result<ForkAck, String>)>,
+    exits: HashMap<u32, i32>,
+    identity: Option<(String, String)>,
+    retired: bool,
+    active: HashSet<u32>,
+    stop_started: bool,
+    process_exited: bool,
+    unexpected_exit: bool,
+    shutdown_done: bool,
+}
+
+struct GenShared {
+    inner: Mutex<GenInner>,
     cond: Condvar,
 }
 
-struct Process {
-    child: Child,
-    stdin: ChildStdin,
+pub struct Generation {
+    id: u64,
+    pid: u32,
+    container_mode: bool,
+    fork_timeout: Duration,
+    shared: Arc<GenShared>,
+    stdin: Mutex<Option<ChildStdin>>,
+    fork_gate: Mutex<()>,
+    reaper: Arc<Reaper>,
 }
 
-pub struct Zygote {
-    config: ZygoteConfig,
-    process: Mutex<Option<Process>>,
-    shared: Arc<Shared>,
-    next_token: AtomicU64,
-}
-
-impl Zygote {
-    pub fn new(config: ZygoteConfig) -> Self {
-        Self {
-            config,
-            process: Mutex::new(None),
-            shared: Arc::new(Shared {
-                inner: Mutex::new(Inner {
-                    alive: false,
-                    ready: false,
-                    reply: None,
-                    exits: HashMap::new(),
+impl Generation {
+    fn new(
+        id: u64,
+        pid: u32,
+        container_mode: bool,
+        fork_timeout: Duration,
+        stdin: ChildStdin,
+        reaper: Arc<Reaper>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            pid,
+            container_mode,
+            fork_timeout,
+            shared: Arc::new(GenShared {
+                inner: Mutex::new(GenInner {
+                    alive: true,
+                    ..GenInner::default()
                 }),
                 cond: Condvar::new(),
             }),
-            next_token: AtomicU64::new(1),
-        }
+            stdin: Mutex::new(Some(stdin)),
+            fork_gate: Mutex::new(()),
+            reaper,
+        })
     }
 
-    pub fn socket_root(&self) -> &Path {
-        &self.config.socket_root
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.shared.inner.lock().expect("generation").alive
+    }
+
+    pub fn is_retired(&self) -> bool {
+        self.shared.inner.lock().expect("generation").retired
     }
 
     pub fn container_mode(&self) -> bool {
-        self.config.container_mode
+        self.container_mode
     }
 
-    /// Signal a task child's whole process group. In container mode the child lives in the
-    /// container's PID namespace, so the zygote delivers the signal.
-    pub fn signal_child(&self, pid: u32, signal: i32) -> Result<(), String> {
-        if !self.config.container_mode {
-            return crate::sys::killpg(pid, signal).map_err(|err| err.to_string());
-        }
-        let mut process = self.process.lock().expect("zygote lock");
-        let Some(running) = process.as_mut() else {
-            return Err("worker zygote is not running".to_string());
-        };
-        let request = serde_json::json!({"cmd": "kill", "pid": pid, "signal": signal});
-        running
-            .stdin
-            .write_all(format!("{request}\n").as_bytes())
-            .and_then(|()| running.stdin.flush())
-            .map_err(|err| format!("cannot signal task child through zygote: {err}"))
+    fn identity(&self) -> Option<(String, String)> {
+        self.shared
+            .inner
+            .lock()
+            .expect("generation")
+            .identity
+            .clone()
     }
 
-    pub fn stop(&self) {
-        let mut process = self.process.lock().expect("zygote lock");
-        stop_process(process.take(), &self.shared);
+    fn active_count(&self) -> usize {
+        self.shared.inner.lock().expect("generation").active.len()
     }
 
-    fn stop_locked(process: &mut Option<Process>, shared: &Shared) {
-        stop_process(process.take(), shared);
+    fn active_pids(&self) -> Vec<u32> {
+        self.shared
+            .inner
+            .lock()
+            .expect("generation")
+            .active
+            .iter()
+            .copied()
+            .collect()
     }
 
-    fn ensure_ready(&self, process: &mut Option<Process>) -> Result<(), String> {
-        let ready = {
-            let inner = self.shared.inner.lock().expect("zygote state");
-            inner.alive && inner.ready
-        };
-        if ready && process.is_some() {
-            return Ok(());
-        }
-        Self::stop_locked(process, &self.shared);
-        self.spawn(process)
+    fn start_reader(self: &Arc<Self>, stdout: impl Read + Send + 'static) {
+        let generation = Arc::clone(self);
+        thread::spawn(move || read_zygote(stdout, generation));
     }
 
-    fn spawn(&self, process: &mut Option<Process>) -> Result<(), String> {
-        {
-            let mut inner = self.shared.inner.lock().expect("zygote state");
+    fn mark_zygote_dead(&self, status: Option<i32>) {
+        let changed = {
+            let mut inner = self.shared.inner.lock().expect("generation");
+            let changed = inner.alive || inner.ready;
             inner.alive = false;
             inner.ready = false;
-            inner.reply = None;
-        }
-        let Some((program, arguments)) = self.config.command.split_first() else {
-            return Err("empty zygote command".to_string());
+            inner.process_exited = true;
+            if status.is_some_and(|code| code != 0) {
+                inner.unexpected_exit = true;
+            }
+            changed
         };
-        let mut command = Command::new(program);
-        command
-            .args(arguments)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
-        for (key, value) in &self.config.env {
-            command.env(key, value);
+        let _ = self.stdin.lock().expect("generation stdin").take();
+        if changed {
+            self.shared.cond.notify_all();
         }
-        let mut child = command
-            .spawn()
-            .map_err(|err| format!("cannot start the worker zygote: {err}"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "zygote stdin is not piped".to_string())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "zygote stdout is not piped".to_string())?;
-        {
-            let mut inner = self.shared.inner.lock().expect("zygote state");
-            inner.alive = true;
-        }
-        let shared = Arc::clone(&self.shared);
-        thread::spawn(move || read_zygote(stdout, shared));
-        *process = Some(Process { child, stdin });
-        let deadline = Instant::now() + STARTUP_TIMEOUT;
-        let mut inner = self.shared.inner.lock().expect("zygote state");
-        loop {
-            if inner.ready && inner.alive {
-                break;
-            }
-            if !inner.alive {
-                drop(inner);
-                Self::stop_locked(process, &self.shared);
-                return Err("worker zygote exited before it was ready".to_string());
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                drop(inner);
-                Self::stop_locked(process, &self.shared);
-                return Err("worker zygote did not become ready within 60s".to_string());
-            }
-            let (guard, _) = self
-                .shared
-                .cond
-                .wait_timeout(inner, deadline - now)
-                .expect("zygote state");
-            inner = guard;
-        }
-        Ok(())
     }
 
-    pub fn fork_task(&self, transport: &str, endpoints: &[String]) -> Result<u32, String> {
-        let mut process = self.process.lock().expect("zygote lock");
-        self.ensure_ready(&mut process)?;
-        for attempt in 0..2 {
-            let token = self.next_token.fetch_add(1, Ordering::Relaxed);
-            {
-                let mut inner = self.shared.inner.lock().expect("zygote state");
-                inner.reply = None;
+    fn deliver_exit(self: &Arc<Self>, pid: u32, code: i32) {
+        self.reaper.unregister_task(pid);
+        let accepted = {
+            let mut inner = self.shared.inner.lock().expect("generation");
+            if inner.active.remove(&pid) {
+                inner.exits.insert(pid, code);
+                true
+            } else {
+                false
             }
-            let request = serde_json::json!({
-                "cmd": "fork",
-                "token": token,
-                "transport": transport,
-                "endpoints": endpoints,
-            });
-            let write_result = process
-                .as_mut()
-                .ok_or_else(|| "worker zygote is not running".to_string())
-                .and_then(|running| {
-                    running
-                        .stdin
-                        .write_all(format!("{request}\n").as_bytes())
-                        .and_then(|()| running.stdin.flush())
-                        .map_err(|err| format!("cannot ask the zygote to fork: {err}"))
-                });
-            if let Err(err) = write_result {
-                if attempt == 0 {
-                    Self::stop_locked(&mut process, &self.shared);
-                    self.ensure_ready(&mut process)?;
-                    continue;
-                }
-                return Err(err);
-            }
-            let deadline = Instant::now() + FORK_TIMEOUT;
-            let mut inner = self.shared.inner.lock().expect("zygote state");
-            loop {
-                if let Some((reply_token, result)) = inner.reply.take() {
-                    if reply_token == token {
-                        return result;
-                    }
-                    inner.reply = Some((reply_token, result));
-                    return Err("zygote reply token mismatch".to_string());
-                }
-                if !inner.alive {
-                    drop(inner);
-                    if attempt == 0 {
-                        Self::stop_locked(&mut process, &self.shared);
-                        self.ensure_ready(&mut process)?;
-                        break;
-                    }
-                    return Err("worker zygote exited while forking".to_string());
-                }
-                let now = Instant::now();
-                if now >= deadline {
-                    drop(inner);
-                    Self::stop_locked(&mut process, &self.shared);
-                    return Err("worker zygote did not answer a fork request".to_string());
-                }
-                let (guard, _) = self
-                    .shared
-                    .cond
-                    .wait_timeout(inner, deadline - now)
-                    .expect("zygote state");
-                inner = guard;
-            }
+        };
+        if accepted {
+            self.shared.cond.notify_all();
+            self.maybe_stop_retired();
         }
-        Err("worker zygote could not fork".to_string())
     }
 
-    /// Wait for a child exit code reported by the zygote. `None` on timeout or a dead zygote.
-    pub fn wait_exit(&self, pid: u32, timeout: Option<Duration>) -> Option<i32> {
+    pub fn try_take_exit(&self, pid: u32) -> Option<i32> {
+        self.shared
+            .inner
+            .lock()
+            .expect("generation")
+            .exits
+            .remove(&pid)
+    }
+
+    pub fn wait_exit_event(&self, pid: u32, timeout: Option<Duration>) -> Option<i32> {
         let deadline = timeout.map(|limit| Instant::now() + limit);
-        let mut inner = self.shared.inner.lock().expect("zygote state");
+        let mut inner = self.shared.inner.lock().expect("generation");
         loop {
             if let Some(code) = inner.exits.remove(&pid) {
                 return Some(code);
             }
-            if !inner.alive {
-                return inner.exits.remove(&pid);
+            if !inner.alive || inner.retired {
+                return None;
             }
             let wait = match deadline {
                 Some(deadline) => {
@@ -370,41 +523,193 @@ impl Zygote {
                 .shared
                 .cond
                 .wait_timeout(inner, wait)
-                .expect("zygote state");
+                .expect("generation");
             inner = guard;
         }
     }
-}
 
-fn stop_process(process: Option<Process>, shared: &Shared) {
-    if let Some(mut process) = process {
-        drop(process.stdin);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline {
-            match process.child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => thread::sleep(Duration::from_millis(20)),
-                Err(_) => break,
+    pub fn mark_task_finished(self: &Arc<Self>, pid: u32) {
+        self.reaper.unregister_task(pid);
+        let removed = self
+            .shared
+            .inner
+            .lock()
+            .expect("generation")
+            .active
+            .remove(&pid);
+        if removed {
+            self.shared.cond.notify_all();
+            self.maybe_stop_retired();
+        }
+    }
+
+    fn mark_retired(self: &Arc<Self>) {
+        let changed = {
+            let mut inner = self.shared.inner.lock().expect("generation");
+            let changed = !inner.retired;
+            inner.retired = true;
+            changed
+        };
+        if changed {
+            self.shared.cond.notify_all();
+            self.maybe_stop_retired();
+        }
+    }
+
+    fn maybe_stop_retired(self: &Arc<Self>) {
+        let should_stop = {
+            let mut inner = self.shared.inner.lock().expect("generation");
+            if inner.retired
+                && inner.active.is_empty()
+                && !inner.stop_started
+                && !inner.process_exited
+            {
+                inner.stop_started = true;
+                true
+            } else {
+                false
+            }
+        };
+        if !should_stop {
+            return;
+        }
+        let _ = self.stdin.lock().expect("generation stdin").take();
+        let shared = Arc::clone(&self.shared);
+        let pid = self.pid;
+        thread::spawn(move || {
+            thread::sleep(RETIRED_STOP_GRACE);
+            let alive = shared.inner.lock().expect("generation").alive;
+            if alive {
+                let _ = sys::kill(pid, libc::SIGKILL);
+            }
+        });
+    }
+
+    pub fn signal_child(&self, pid: u32, signal: i32) -> Result<(), String> {
+        if !self.container_mode {
+            return sys::killpg(pid, signal).map_err(|err| err.to_string());
+        }
+        let mut guard = self.stdin.lock().expect("generation stdin");
+        let Some(stdin) = guard.as_mut() else {
+            return Err("worker zygote generation is not running".to_string());
+        };
+        let request = serde_json::json!({"cmd": "kill", "pid": pid, "signal": signal});
+        stdin
+            .write_all(format!("{request}\n").as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|err| format!("cannot signal task child through zygote: {err}"))
+    }
+
+    fn fork_request(
+        &self,
+        token: u64,
+        transport: &str,
+        endpoints: &[String],
+    ) -> Result<ForkAck, String> {
+        let _gate = self.fork_gate.lock().expect("fork gate");
+        {
+            let mut inner = self.shared.inner.lock().expect("generation");
+            if inner.retired {
+                return Err("worker zygote generation is retired".to_string());
+            }
+            if !inner.alive {
+                return Err("worker zygote exited before forking".to_string());
+            }
+            if !inner.ready {
+                return Err("worker zygote is not ready".to_string());
+            }
+            inner.reply = None;
+        }
+        let request = serde_json::json!({
+            "cmd": "fork",
+            "token": token,
+            "transport": transport,
+            "endpoints": endpoints,
+        });
+        let write_result = {
+            let mut guard = self.stdin.lock().expect("generation stdin");
+            match guard.as_mut() {
+                Some(stdin) => stdin
+                    .write_all(format!("{request}\n").as_bytes())
+                    .and_then(|()| stdin.flush())
+                    .map_err(|err| format!("cannot ask the zygote to fork: {err}")),
+                None => Err("worker zygote stdin is closed".to_string()),
+            }
+        };
+        write_result?;
+        let deadline = Instant::now() + self.fork_timeout;
+        let mut inner = self.shared.inner.lock().expect("generation");
+        loop {
+            if let Some((reply_token, result)) = inner.reply.take() {
+                if reply_token == token {
+                    return result;
+                }
+                inner.reply = Some((reply_token, result));
+                return Err("zygote reply token mismatch".to_string());
+            }
+            if !inner.alive {
+                return Err("worker zygote exited while forking".to_string());
+            }
+            if inner.retired {
+                return Err("worker zygote generation was retired while forking".to_string());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(format!(
+                    "worker zygote did not answer a fork request within {}s",
+                    self.fork_timeout.as_secs_f64()
+                ));
+            }
+            let (guard, _) = self
+                .shared
+                .cond
+                .wait_timeout(inner, deadline - now)
+                .expect("generation");
+            inner = guard;
+        }
+    }
+
+    fn shutdown_generation(self: &Arc<Self>) {
+        {
+            let mut inner = self.shared.inner.lock().expect("generation");
+            if inner.shutdown_done {
+                return;
+            }
+            inner.shutdown_done = true;
+            inner.retired = true;
+        }
+        let pids = self.active_pids();
+        if self.container_mode {
+            for pid in &pids {
+                let _ = self.signal_child(*pid, libc::SIGTERM);
+            }
+        } else {
+            for pid in &pids {
+                let _ = sys::killpg(*pid, libc::SIGTERM);
             }
         }
-        let _ = process.child.kill();
-        let _ = process.child.wait();
-    }
-    let mut inner = shared.inner.lock().expect("zygote state");
-    inner.alive = false;
-    inner.ready = false;
-    shared.cond.notify_all();
-}
-
-impl Drop for Zygote {
-    fn drop(&mut self) {
-        if let Ok(mut process) = self.process.lock() {
-            stop_process(process.take(), &self.shared);
+        thread::sleep(Duration::from_millis(200));
+        if self.container_mode {
+            for pid in &pids {
+                let _ = self.signal_child(*pid, libc::SIGKILL);
+            }
+        } else {
+            for pid in &pids {
+                let _ = sys::killpg(*pid, libc::SIGKILL);
+            }
+        }
+        let _ = self.stdin.lock().expect("generation stdin").take();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && self.is_alive() {
+            thread::sleep(Duration::from_millis(25));
+        }
+        if self.is_alive() {
+            let _ = sys::kill(self.pid, libc::SIGKILL);
         }
     }
 }
 
-fn read_zygote(stdout: impl std::io::Read, shared: Arc<Shared>) {
+fn read_zygote(stdout: impl Read, generation: Arc<Generation>) {
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     loop {
@@ -417,13 +722,25 @@ fn read_zygote(stdout: impl std::io::Read, shared: Arc<Shared>) {
             eprintln!("airflow-worker: malformed zygote line: {}", line.trim());
             continue;
         };
-        let mut inner = shared.inner.lock().expect("zygote state");
         if value.get("ready").and_then(serde_json::Value::as_bool) == Some(true) {
+            let hostname = value
+                .get("hostname")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_string);
+            let unixname = value
+                .get("unixname")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_string);
+            let mut inner = generation.shared.inner.lock().expect("generation");
             inner.ready = true;
-        } else if let Some(pid) = value.get("exit").and_then(serde_json::Value::as_u64)
-            && let Some(code) = value.get("code").and_then(serde_json::Value::as_i64)
-        {
-            inner.exits.insert(pid as u32, code as i32);
+            inner.identity = hostname.zip(unixname);
+            generation.shared.cond.notify_all();
+        } else if let Some(pid) = value.get("exit").and_then(serde_json::Value::as_u64) {
+            if let Some(code) = value.get("code").and_then(serde_json::Value::as_i64) {
+                generation.deliver_exit(pid as u32, code as i32);
+            }
         } else if let Some(token) = value.get("token").and_then(serde_json::Value::as_u64) {
             let result = if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
                 value
@@ -431,6 +748,10 @@ fn read_zygote(stdout: impl std::io::Read, shared: Arc<Shared>) {
                     .and_then(serde_json::Value::as_u64)
                     .map(|pid| pid as u32)
                     .ok_or_else(|| "zygote reply has no pid".to_string())
+                    .map(|pid| ForkAck {
+                        pid,
+                        pidfd: sys::pidfd_open(pid),
+                    })
             } else {
                 Err(value
                     .get("error")
@@ -438,14 +759,287 @@ fn read_zygote(stdout: impl std::io::Read, shared: Arc<Shared>) {
                     .unwrap_or("zygote fork failed")
                     .to_string())
             };
-            inner.reply = Some((token, result));
+            let mut inner = generation.shared.inner.lock().expect("generation");
+            if let Ok(ack) = &result {
+                // A pid reused from an earlier task must not inherit its stale exit event, and the
+                // exit event for this pid (written after this reply) can arrive immediately after.
+                inner.exits.remove(&ack.pid);
+                inner.active.insert(ack.pid);
+                inner.reply = Some((token, result));
+                generation.shared.cond.notify_all();
+            } else {
+                inner.reply = Some((token, result));
+                generation.shared.cond.notify_all();
+            }
         }
-        shared.cond.notify_all();
     }
-    let mut inner = shared.inner.lock().expect("zygote state");
-    inner.alive = false;
-    inner.ready = false;
-    shared.cond.notify_all();
+    generation.mark_zygote_dead(None);
+}
+
+struct ManagerState {
+    current: Option<Arc<Generation>>,
+    retired: Vec<Arc<Generation>>,
+    next_id: u64,
+    retired_total: u64,
+    failure_streak: u32,
+}
+
+pub struct Zygote {
+    config: ZygoteConfig,
+    state: Mutex<ManagerState>,
+    reaper: Arc<Reaper>,
+    next_token: AtomicU64,
+}
+
+impl Zygote {
+    pub fn new(config: ZygoteConfig) -> Self {
+        Self {
+            config,
+            state: Mutex::new(ManagerState {
+                current: None,
+                retired: Vec::new(),
+                next_id: 1,
+                retired_total: 0,
+                failure_streak: 0,
+            }),
+            reaper: Reaper::new(),
+            next_token: AtomicU64::new(1),
+        }
+    }
+
+    pub fn socket_root(&self) -> &Path {
+        &self.config.socket_root
+    }
+
+    pub fn container_mode(&self) -> bool {
+        self.config.container_mode
+    }
+
+    fn prune_retired_locked(&self, state: &mut ManagerState) {
+        state
+            .retired
+            .retain(|generation| !(generation.process_exited() && generation.active_count() == 0));
+    }
+
+    fn backoff(streak: u32) -> Duration {
+        let exponent = streak.saturating_sub(1).min(5);
+        Duration::from_millis(100 * (1u64 << exponent)).min(Duration::from_secs(5))
+    }
+
+    fn retire_locked(&self, state: &mut ManagerState, reason: &str) {
+        let Some(generation) = state.current.take() else {
+            return;
+        };
+        if generation.is_retired() {
+            return;
+        }
+        generation.mark_retired();
+        state.failure_streak = state.failure_streak.saturating_add(1);
+        state.retired_total = state.retired_total.saturating_add(1);
+        state.retired.push(Arc::clone(&generation));
+        eprintln!(
+            "airflow-worker: retired zygote generation {} ({reason}); retired_active={} retired_total={} consecutive_failures={} active_tasks={}",
+            generation.id(),
+            state.retired.len(),
+            state.retired_total,
+            state.failure_streak,
+            generation.active_count()
+        );
+    }
+
+    fn acquire_generation(self: &Arc<Self>) -> Result<Arc<Generation>, String> {
+        let mut state = self.state.lock().expect("zygote state");
+        self.prune_retired_locked(&mut state);
+        if let Some(generation) = state.current.clone() {
+            if !generation.is_alive() {
+                if generation.active_count() == 0 && !generation.unexpected_exit() {
+                    state.current = None;
+                } else {
+                    self.retire_locked(&mut state, "zygote exited unexpectedly");
+                }
+            } else if generation.is_retired() {
+                self.retire_locked(&mut state, "zygote generation was retired");
+            }
+        }
+        if let Some(generation) = state.current.clone() {
+            return Ok(generation);
+        }
+        if state.failure_streak > 0 {
+            let delay = Self::backoff(state.failure_streak);
+            thread::sleep(delay);
+        }
+        match self.spawn_generation(&mut state) {
+            Ok(generation) => {
+                state.current = Some(Arc::clone(&generation));
+                Ok(generation)
+            }
+            Err(err) => {
+                state.failure_streak = state.failure_streak.saturating_add(1);
+                eprintln!(
+                    "airflow-worker: cannot start zygote generation: {err}; consecutive_failures={}",
+                    state.failure_streak
+                );
+                Err(err)
+            }
+        }
+    }
+
+    fn spawn_generation(&self, state: &mut ManagerState) -> Result<Arc<Generation>, String> {
+        let generation_id = state.next_id;
+        state.next_id = state.next_id.saturating_add(1);
+        let Some((program, arguments)) = self.config.command.split_first() else {
+            return Err("empty zygote command".to_string());
+        };
+        let mut command = Command::new(program);
+        command
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        for (key, value) in &self.config.env {
+            command.env(key, value);
+        }
+        self.reaper.ensure_started();
+        let mut child = command
+            .spawn()
+            .map_err(|err| format!("cannot start the worker zygote: {err}"))?;
+        let zygote_pid = child.id();
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("zygote stdin is not piped".to_string());
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("zygote stdout is not piped".to_string());
+        };
+        let generation = Generation::new(
+            generation_id,
+            zygote_pid,
+            self.config.container_mode,
+            self.config.fork_timeout,
+            stdin,
+            Arc::clone(&self.reaper),
+        );
+        self.reaper
+            .register_zygote(zygote_pid, Arc::clone(&generation));
+        drop(child);
+        generation.start_reader(stdout);
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        let mut inner = generation.shared.inner.lock().expect("generation");
+        loop {
+            if inner.ready && inner.alive {
+                if inner.identity.is_none() {
+                    break;
+                }
+                return Ok(Arc::clone(&generation));
+            }
+            if !inner.alive {
+                return Err("worker zygote exited before it was ready".to_string());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                drop(inner);
+                generation.mark_retired();
+                return Err("worker zygote did not become ready within 60s".to_string());
+            }
+            let (guard, _) = generation
+                .shared
+                .cond
+                .wait_timeout(inner, deadline - now)
+                .expect("generation");
+            inner = guard;
+        }
+        drop(inner);
+        generation.mark_retired();
+        Err("worker zygote ready message has no hostname/unixname".to_string())
+    }
+
+    pub fn fork_task(
+        self: &Arc<Self>,
+        transport: &str,
+        endpoints: &[String],
+    ) -> Result<TaskFork, String> {
+        let generation = self.acquire_generation()?;
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+        match generation.fork_request(token, transport, endpoints) {
+            Ok(ack) => {
+                let Some((hostname, unixname)) = generation.identity() else {
+                    return Err("worker zygote ready message has no hostname/unixname".to_string());
+                };
+                self.reaper.register_task(ack.pid, Arc::clone(&generation));
+                {
+                    let mut state = self.state.lock().expect("zygote state");
+                    if state
+                        .current
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &generation))
+                    {
+                        state.failure_streak = 0;
+                    }
+                }
+                Ok(TaskFork {
+                    pid: ack.pid,
+                    generation,
+                    hostname,
+                    unixname,
+                    pidfd: ack.pidfd,
+                })
+            }
+            Err(err) => {
+                {
+                    let mut state = self.state.lock().expect("zygote state");
+                    if state
+                        .current
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &generation))
+                    {
+                        self.retire_locked(&mut state, &format!("fork failed: {err}"));
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub fn shutdown(&self) {
+        let generations = {
+            let mut state = self.state.lock().expect("zygote state");
+            let mut all = Vec::new();
+            if let Some(generation) = state.current.take() {
+                generation.mark_retired();
+                all.push(generation);
+            }
+            all.append(&mut state.retired);
+            state.current = None;
+            all
+        };
+        for generation in generations {
+            generation.shutdown_generation();
+        }
+        let _ = std::fs::remove_dir_all(&self.config.socket_root);
+    }
+}
+
+impl Generation {
+    fn process_exited(&self) -> bool {
+        self.shared.inner.lock().expect("generation").process_exited
+    }
+
+    fn unexpected_exit(&self) -> bool {
+        self.shared
+            .inner
+            .lock()
+            .expect("generation")
+            .unexpected_exit
+    }
+}
+
+impl Drop for Zygote {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
 #[derive(Debug)]
@@ -473,6 +1067,20 @@ impl ChannelStream {
         match self {
             ChannelStream::Unix(stream) => stream.set_write_timeout(timeout),
             ChannelStream::Tcp(stream) => stream.set_write_timeout(timeout),
+        }
+    }
+
+    pub fn supports_fd(&self) -> bool {
+        matches!(self, ChannelStream::Unix(_))
+    }
+
+    pub fn send_with_fd(&self, data: &[u8], fd: std::os::fd::RawFd) -> std::io::Result<()> {
+        match self {
+            ChannelStream::Unix(stream) => sys::unix_send_fd(stream, data, fd),
+            ChannelStream::Tcp(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "file descriptor passing requires a Unix task channel",
+            )),
         }
     }
 }
@@ -508,8 +1116,7 @@ enum Listeners {
 }
 
 /// Per-task channel listeners; each child connects its four sockets here (Unix in the worker
-/// namespace, TCP loopback for the container fallback because Docker Desktop does not expose
-/// host Unix sockets through bind mounts).
+/// namespace, TCP loopback/bridge only for the host-harness container fallback).
 pub struct TaskChannels {
     dir: Option<PathBuf>,
     listeners: Listeners,
@@ -518,10 +1125,12 @@ pub struct TaskChannels {
 impl TaskChannels {
     pub fn create(socket_root: &Path, sequence: u64, container_mode: bool) -> Result<Self, String> {
         if container_mode {
+            let bind_ip = task_tcp_bind_addr()?;
             let mut listeners = Vec::with_capacity(4);
             for _ in 0..4 {
-                let listener = TcpListener::bind("0.0.0.0:0")
-                    .map_err(|err| format!("cannot bind a task channel port: {err}"))?;
+                let listener = TcpListener::bind(SocketAddr::new(bind_ip, 0)).map_err(|err| {
+                    format!("cannot bind a task channel port on {bind_ip}: {err}")
+                })?;
                 listener
                     .set_nonblocking(true)
                     .map_err(|err| format!("cannot make task listener non-blocking: {err}"))?;
@@ -533,20 +1142,35 @@ impl TaskChannels {
                 listeners: Listeners::Tcp(listeners),
             });
         }
+        verify_private_dir(socket_root)?;
         let dir = socket_root.join(format!("task-{sequence}"));
-        std::fs::create_dir_all(&dir)
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700);
+        builder
+            .create(&dir)
             .map_err(|err| format!("cannot create task socket folder: {err}"))?;
-        let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o777));
+        if let Err(err) = std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o700)) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("cannot secure task socket folder: {err}"));
+        }
         let names = ["requests.sock", "stdout.sock", "stderr.sock", "logs.sock"];
         let mut listeners = Vec::with_capacity(4);
         for name in names {
             let path = dir.join(name);
-            let listener = UnixListener::bind(&path)
-                .map_err(|err| format!("cannot bind {}: {err}", path.display()))?;
-            let _ = std::fs::set_permissions(
-                &path,
-                std::os::unix::fs::PermissionsExt::from_mode(0o777),
-            );
+            let listener = match UnixListener::bind(&path) {
+                Ok(listener) => listener,
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return Err(format!("cannot bind {}: {err}", path.display()));
+                }
+            };
+            if let Err(err) = std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)) {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(format!("cannot secure socket {}: {err}", path.display()));
+            }
+            listener
+                .set_nonblocking(true)
+                .map_err(|err| format!("cannot make task listener non-blocking: {err}"))?;
             listeners.push(listener);
         }
         let listeners: [UnixListener; 4] = listeners.try_into().expect("four listeners");
@@ -584,18 +1208,41 @@ impl TaskChannels {
         }
     }
 
-    pub fn accept(&self, timeout: Duration) -> Result<[ChannelStream; 4], String> {
+    pub fn accept(
+        &self,
+        timeout: Duration,
+        expected_pid: Option<u32>,
+    ) -> Result<[ChannelStream; 4], String> {
         let deadline = Instant::now() + timeout;
         let mut streams = Vec::with_capacity(4);
         match &self.listeners {
             Listeners::Unix(listeners) => {
                 for listener in listeners {
-                    listener
-                        .set_nonblocking(true)
-                        .map_err(|err| format!("cannot make task listener non-blocking: {err}"))?;
                     let stream = loop {
                         match listener.accept() {
-                            Ok((stream, _)) => break stream,
+                            Ok((stream, _)) => {
+                                let peer = sys::unix_peer_pid(&stream);
+                                let accepted = match (&peer, expected_pid) {
+                                    (Ok(pid), Some(expected)) if *pid == expected => true,
+                                    (Ok(pid), Some(expected)) => {
+                                        eprintln!(
+                                            "airflow-worker: rejected task channel connection from pid {pid}, expected {expected}"
+                                        );
+                                        false
+                                    }
+                                    (Err(err), _) => {
+                                        eprintln!(
+                                            "airflow-worker: cannot verify task channel peer pid: {err}"
+                                        );
+                                        false
+                                    }
+                                    (Ok(_), None) => true,
+                                };
+                                if accepted {
+                                    break stream;
+                                }
+                                drop(stream);
+                            }
                             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                                 if Instant::now() >= deadline {
                                     return Err("timed out waiting for the task child to connect"
@@ -603,9 +1250,16 @@ impl TaskChannels {
                                 }
                                 thread::sleep(Duration::from_millis(5));
                             }
-                            Err(err) => return Err(format!("cannot accept task channel: {err}")),
+                            Err(err) => {
+                                return Err(format!("cannot accept task channel: {err}"));
+                            }
                         }
                     };
+                    // macOS accepts inherit O_NONBLOCK from a non-blocking listener; clear it so
+                    // SO_RCVTIMEO drives the reader loops instead of spinning on EAGAIN.
+                    stream
+                        .set_nonblocking(false)
+                        .map_err(|err| format!("cannot make task channel blocking: {err}"))?;
                     let _ = listener.set_nonblocking(false);
                     let channel = ChannelStream::Unix(stream);
                     configure_channel(&channel)?;
@@ -627,6 +1281,9 @@ impl TaskChannels {
                             Err(err) => return Err(format!("cannot accept task channel: {err}")),
                         }
                     };
+                    stream
+                        .set_nonblocking(false)
+                        .map_err(|err| format!("cannot make task channel blocking: {err}"))?;
                     let _ = stream.set_nodelay(true);
                     let channel = ChannelStream::Tcp(stream);
                     configure_channel(&channel)?;
@@ -636,6 +1293,21 @@ impl TaskChannels {
         }
         Ok(streams.try_into().expect("four streams"))
     }
+}
+
+fn verify_private_dir(path: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|err| format!("cannot inspect socket folder {}: {err}", path.display()))?;
+    if !meta.is_dir()
+        || meta.uid() != sys::effective_uid()
+        || meta.permissions().mode() & 0o077 != 0
+    {
+        return Err(format!(
+            "socket folder {} is not a private 0700 directory",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn configure_channel(channel: &ChannelStream) -> Result<(), String> {
@@ -652,5 +1324,100 @@ impl Drop for TaskChannels {
         if let Some(dir) = &self.dir {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn test_generation() -> (Arc<Generation>, std::process::Child) {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn fake zygote");
+        let stdin = child.stdin.take().expect("stdin");
+        let generation = Generation::new(
+            1,
+            child.id(),
+            false,
+            Duration::from_secs(1),
+            stdin,
+            Reaper::new(),
+        );
+        (generation, child)
+    }
+
+    #[test]
+    fn fork_reply_clears_a_stale_exit_in_the_reader_thread() {
+        let (generation, mut child) = test_generation();
+        let lines = concat!(
+            "{\"exit\":42,\"code\":7}\n",
+            "{\"ok\":true,\"token\":1,\"pid\":42}\n",
+            "{\"exit\":42,\"code\":0}\n",
+        );
+        read_zygote(
+            Cursor::new(lines.as_bytes().to_vec()),
+            Arc::clone(&generation),
+        );
+        assert_eq!(generation.try_take_exit(42), Some(0));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn task_sockets_are_private_and_reject_another_process() {
+        let root = create_private_socket_root().expect("private socket root");
+        let root_mode = std::fs::symlink_metadata(&root)
+            .expect("root metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(root_mode, 0o700);
+        let channels = TaskChannels::create(&root, 1, false).expect("channels");
+        let dir = channels.dir.clone().expect("unix task dir");
+        let dir_mode = std::fs::symlink_metadata(&dir)
+            .expect("task dir metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        for name in ["requests.sock", "stdout.sock", "stderr.sock", "logs.sock"] {
+            let mode = std::fs::symlink_metadata(dir.join(name))
+                .expect("socket metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "{name}");
+        }
+        let (_, endpoints) = channels.endpoints();
+        let script = "import socket,sys,time\nsocks=[]\nfor path in sys.argv[2:]:\n s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n s.connect(path)\n socks.append(s)\ntime.sleep(float(sys.argv[1]))\n";
+        let mut attacker = Command::new("python3")
+            .args(["-c", script, "5"])
+            .args(&endpoints)
+            .spawn()
+            .expect("attacker");
+        let legit_script = "import socket,sys,time\ntime.sleep(0.5)\nsocks=[]\nfor path in sys.argv[2:]:\n s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n s.connect(path)\n socks.append(s)\ntime.sleep(float(sys.argv[1]))\n";
+        let mut legit = Command::new("python3")
+            .args(["-c", legit_script, "5"])
+            .args(&endpoints)
+            .spawn()
+            .expect("legit");
+        let streams = channels
+            .accept(Duration::from_secs(5), Some(legit.id()))
+            .expect("peer pid check accepts only the forked pid");
+        assert_eq!(streams.len(), 4);
+        drop(streams);
+        drop(channels);
+        let _ = attacker.kill();
+        let _ = attacker.wait();
+        let _ = legit.kill();
+        let _ = legit.wait();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -19,6 +19,23 @@ import sys
 import time
 import traceback
 
+
+def _make_process_nondumpable():
+    if sys.platform != "linux":
+        return
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        rc = libc.prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 4
+        if rc != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0)")
+    except Exception:
+        traceback.print_exc()
+
+
+_make_process_nondumpable()
+
 # stdout carries only the JSON-line protocol; all prints/logging go to stderr.
 _PROTOCOL_FD = os.dup(sys.stdout.fileno())
 os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
@@ -26,16 +43,42 @@ sys.stdout = sys.stderr
 
 import airflow.sdk.execution_time.task_runner as task_runner  # noqa: E402
 import airflow.sdk.execution_time.supervisor as supervisor_module  # noqa: E402
+from airflow.sdk.api.client import get_hostname, getuser  # noqa: E402
 from airflow.sdk.execution_time.supervisor import _fork_main  # noqa: E402
 
 _IDLE_SECS = float(os.environ.get("RUST_WORKER_ZYGOTE_IDLE_SECS") or 60.0)
 _MAX_FORKS = int(os.environ.get("RUST_WORKER_ZYGOTE_MAX_FORKS") or 0)
 _DARWIN = sys.platform == "darwin"
 
+# macOS cannot use bare fork, so posix_spawn starts a fresh interpreter. It must connect the four
+# task sockets in that child (not in the zygote) so SO_PEERCRED/LOCAL_PEERPID matches the pid the
+# supervisor was told to expect.
+_EXEC_CHILD_BOOTSTRAP = """\
+import json, os, socket
+endpoints = json.loads(os.environ.pop("_W2_TASK_CHANNELS"))
+socks = []
+for path in endpoints:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(path)
+    socks.append(sock)
+for target, sock in enumerate(socks):
+    fd = sock.fileno()
+    os.dup2(fd, target)
+    if fd != target:
+        os.close(fd)
+    sock.detach()
+socks.clear()
+from airflow.sdk.execution_time.supervisor import _child_exec_main
+_child_exec_main()
+"""
+
 
 def _emit(payload):
     data = (json.dumps(payload, separators=(",", ":")) + "\n").encode()
-    os.write(_PROTOCOL_FD, data)
+    view = memoryview(data)
+    while view:
+        written = os.write(_PROTOCOL_FD, view)
+        view = view[written:]
 
 
 def _connect(path):
@@ -133,26 +176,17 @@ def _fork_child(token, request, wake_r, wake_w, active, forks):
         request.get("logs"),
     ]
     if _DARWIN:
-        socks = _channel_sockets(transport, endpoints)
-        file_actions = [
-            (os.POSIX_SPAWN_DUP2, socks[0].fileno(), 0),
-            (os.POSIX_SPAWN_DUP2, socks[1].fileno(), 1),
-            (os.POSIX_SPAWN_DUP2, socks[2].fileno(), 2),
-            (os.POSIX_SPAWN_DUP2, socks[3].fileno(), 3),
-        ]
         env = dict(
             os.environ,
             _AIRFLOW_CHILD_TARGET="airflow.sdk.execution_time.supervisor:_subprocess_main",
+            _W2_TASK_CHANNELS=json.dumps(endpoints),
         )
         pid = os.posix_spawn(
             sys.executable,
-            [sys.executable, "-c", supervisor_module._CHILD_EXEC_BOOTSTRAP],
+            [sys.executable, "-c", _EXEC_CHILD_BOOTSTRAP],
             env,
-            file_actions=file_actions,
             setpgroup=0,
         )
-        for sock in socks:
-            sock.close()
     else:
         pid = os.fork()
         if pid == 0:
@@ -197,9 +231,11 @@ def main():
     signal.signal(signal.SIGCHLD, _wake)
     active = set()
     forks = 0
+    hostname = get_hostname()
+    unixname = getuser()
     last_activity = time.monotonic()
     buffer = bytearray()
-    _emit({"ready": True})
+    _emit({"ready": True, "hostname": hostname, "unixname": unixname})
 
     while True:
         _reap_into(active)

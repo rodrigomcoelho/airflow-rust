@@ -165,10 +165,41 @@ fn main() {
         .and_then(|value| value.trim().parse().ok())
         .filter(|value| *value > 0)
         .unwrap_or(16);
+    let signal_pipe = match airflow_worker::sys::install_shutdown_signal_pipe() {
+        Ok(pipe) => Some(pipe),
+        Err(err) => {
+            eprintln!("airflow-worker: cannot install shutdown signal handlers: {err}");
+            None
+        }
+    };
     airflow_worker::pidbox::spawn(&url, node);
     println!("airflow-worker: {concurrency} slot(s) on {queue}");
     let bridge_config = BridgeConfig::from_env();
-    let runtime = Arc::new(WorkerRuntime::new(concurrency));
+    let runtime = match WorkerRuntime::new(concurrency) {
+        Ok(runtime) => Arc::new(runtime),
+        Err(err) => {
+            eprintln!("airflow-worker: cannot start the worker runtime: {err}");
+            std::process::exit(1);
+        }
+    };
+    match runtime.legacy_reason() {
+        Some(reason) => println!("airflow-worker: legacy Python bridge selected ({reason})"),
+        None => println!("airflow-worker: native Rust task supervisor selected"),
+    }
+    if let Some(pipe) = signal_pipe {
+        let runtime = Arc::clone(&runtime);
+        std::thread::spawn(move || {
+            use std::io::Read as _;
+            let mut file = std::fs::File::from(pipe);
+            let mut byte = [0u8; 1];
+            if file.read_exact(&mut byte).is_ok() {
+                let signal = i32::from(byte[0]);
+                eprintln!("airflow-worker: received signal {signal}; shutting down");
+                runtime.shutdown();
+                std::process::exit(128 + signal);
+            }
+        });
+    }
     let mut slots = Vec::with_capacity(concurrency);
     for slot in 0..concurrency {
         let url = url.clone();

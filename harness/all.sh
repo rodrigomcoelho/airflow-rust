@@ -396,6 +396,7 @@ step "worker/local" sh harness/worker/local.sh
 step "worker/concurrency" sh harness/worker/concurrency.sh
 step "worker/bridge" sh harness/worker/bridge.sh
 step "worker/secrets" sh harness/worker/secrets.sh
+step "worker/hardening" sh harness/worker/hardening.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
 step "scheduler/scheduled-run" scheduled_run
