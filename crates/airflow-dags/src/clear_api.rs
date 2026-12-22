@@ -1498,6 +1498,7 @@ async fn touch_run(
                context_carrier = $4,
                state = case when $5 then 'queued' else state end,
                start_date = case when $5 then null else start_date end,
+               end_date = case when $5 then null else end_date end,
                last_scheduling_decision = case when $5 then null else last_scheduling_decision end,
                updated_at = $3
          where dag_id = $1 and run_id = $2
