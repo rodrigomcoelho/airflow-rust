@@ -69,7 +69,8 @@ login() {
 FAILED=0
 CHECKED=0
 probe() {
-  local method="$1" path="$2" body="${3:-}" args=(-sS -o /dev/null -w '%{http_code}' -X "$method")
+  local method="$1" path="$2" body="${3:-}"
+  local args=(-sS -o /dev/null -w '%{http_code}' -X "$method")
   [ -n "$body" ] && args+=(-H "$JSON" -d "$body")
   local want got
   want="$(curl "${args[@]}" -H "Authorization: Bearer $TOKEN" "$REF$path")"
