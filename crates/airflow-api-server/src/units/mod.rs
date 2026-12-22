@@ -1562,7 +1562,7 @@ async fn route_39(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_40(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_write("POST /api/v2/pools", HashMap::new(), req).await {
@@ -1572,7 +1572,7 @@ async fn route_40(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_41(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/pools/{pool_name}", req.uri().path());
@@ -1591,7 +1591,7 @@ async fn route_42(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_43(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_write("POST /api/v2/variables", HashMap::new(), req).await {
@@ -1601,7 +1601,7 @@ async fn route_43(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_44(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/variables/{*variable_key}", req.uri().path());
@@ -1612,7 +1612,7 @@ async fn route_44(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_45(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/variables/{*variable_key}", req.uri().path());
@@ -1624,7 +1624,7 @@ async fn route_45(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_46(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_write("POST /api/v2/connections", HashMap::new(), req).await {
@@ -1652,7 +1652,7 @@ async fn route_47(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_48(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/connections/{*connection_id}", req.uri().path());
@@ -1665,7 +1665,7 @@ async fn route_48(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_49(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/pools/{pool_name}", req.uri().path());
@@ -1676,7 +1676,7 @@ async fn route_49(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_50(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/connections/{*connection_id}", req.uri().path());
@@ -1915,7 +1915,7 @@ async fn route_bulk_task_instances(State(original): State<Original>, req: Reques
 }
 
 async fn route_bulk_pools(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_bulk_write("PATCH /api/v2/pools", req).await {
@@ -1925,7 +1925,7 @@ async fn route_bulk_pools(State(original): State<Original>, req: Request) -> Res
 }
 
 async fn route_bulk_variables(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_bulk_write("PATCH /api/v2/variables", req).await {
@@ -1935,7 +1935,7 @@ async fn route_bulk_variables(State(original): State<Original>, req: Request) ->
 }
 
 async fn route_bulk_connections(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") {
+    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_bulk_write("PATCH /api/v2/connections", req).await {
@@ -3878,6 +3878,34 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn custom_auth_manager_proxies_connection_admin_writes() {
+        let original = echo_original("/").await;
+        let app = build_app(original, false, false);
+        crate::auth::set_native_auth_manager_for_test(Some(false));
+        for (method, path) in [
+            ("PATCH", "/api/v2/pools"),
+            ("PATCH", "/api/v2/variables"),
+            ("PATCH", "/api/v2/connections"),
+            ("POST", "/api/v2/pools"),
+            ("PATCH", "/api/v2/pools/p"),
+            ("DELETE", "/api/v2/pools/p"),
+            ("POST", "/api/v2/variables"),
+            ("PATCH", "/api/v2/variables/v"),
+            ("DELETE", "/api/v2/variables/v"),
+            ("POST", "/api/v2/connections"),
+            ("PATCH", "/api/v2/connections/c"),
+            ("DELETE", "/api/v2/connections/c"),
+        ] {
+            assert_eq!(
+                ask(app.clone(), method, path).await,
+                (200, format!("original {method} {path}")),
+                "{method} {path}"
+            );
+        }
+        crate::auth::set_native_auth_manager_for_test(None);
     }
 
     #[tokio::test]
