@@ -1037,6 +1037,20 @@ fn validate_terminal_payload(body: &Value) -> Result<Option<DateTime<Utc>>, Exec
     Ok(Some(parsed))
 }
 
+/// The `/state` payload must name the running task exactly. A missing payload hostname or pid is
+/// a mismatch even when the row is NULL, as `task_instances.py` compares in 3.4.1.
+fn running_elsewhere(
+    row_hostname: Option<&str>,
+    row_pid: Option<i32>,
+    body_hostname: Option<&str>,
+    body_pid: Option<i32>,
+) -> bool {
+    body_hostname.is_none()
+        || body_pid.is_none()
+        || body_hostname != row_hostname
+        || body_pid != row_pid
+}
+
 async fn acknowledge_server_terminated(
     pool: &PgPool,
     ti_id: uuid::Uuid,
@@ -1057,18 +1071,14 @@ async fn acknowledge_server_terminated(
         tx.commit().await?;
         return Ok(StateOutcome { duplicate: false });
     }
-    let hostname: String = row.try_get("hostname")?;
+    let hostname: Option<String> = row.try_get("hostname")?;
     let pid: Option<i32> = row.try_get("pid")?;
     let body_hostname = body.get("hostname").and_then(Value::as_str);
     let body_pid = body
         .get("pid")
         .and_then(Value::as_i64)
         .and_then(|value| i32::try_from(value).ok());
-    if body_hostname.is_none()
-        || body_pid.is_none()
-        || body_hostname != Some(hostname.as_str())
-        || body_pid != pid
-    {
+    if running_elsewhere(hostname.as_deref(), pid, body_hostname, body_pid) {
         return Err(ExecutionError::Conflict(
             json!({"reason": "running_elsewhere"}),
         ));
@@ -1619,6 +1629,16 @@ mod tests {
         assert_eq!(error.body(), r#"{"detail":"Reserved loop XCom key"}"#);
         reject_reserved_xcom_key("_airflow_loop").unwrap();
         reject_reserved_xcom_key("plain").unwrap();
+    }
+
+    #[test]
+    fn a_null_hostname_never_matches_the_running_task() {
+        // A NULL row hostname (retry successors start with NULL) must not equal a payload name,
+        // and a payload without hostname is a mismatch even when the row is NULL too.
+        assert!(running_elsewhere(None, Some(1), Some("h"), Some(1)));
+        assert!(running_elsewhere(None, Some(1), None, Some(1)));
+        assert!(running_elsewhere(Some("h"), Some(1), None, Some(1)));
+        assert!(!running_elsewhere(Some("h"), Some(1), Some("h"), Some(1)));
     }
 
     #[test]
