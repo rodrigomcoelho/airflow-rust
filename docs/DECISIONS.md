@@ -1765,18 +1765,24 @@ TIs pelo `dags_write::create_task_instances` numa única transação (`backfill`
 `dag_run`), serializada por Dag com `pg_advisory_xact_lock` (sem lock da row `dag`) e com savepoint
 por run não particionado para colisões do scheduler (`in flight`). Erros 55P03 respondem o 503 do
 reference. O reprocess de run finished reaproveita o motor compartilhado
-`airflow-dags::clear` só quando ele reproduz o shape exatamente, avaliado nas tasks efetivas
-(`tasks.rs::effective_task` dobra `client_defaults.tasks`/defaults de config e os relativos de
-`priority_weight`): `run_on_latest_version=false`, sem mapped/loop/unported, sem deadline
-queued-at, versão do run sem compressão e igual a `_version_from_dag_run`, e toda task da Dag do
-run com `executor_config` vazio/ausente, `is_stub` ausente/false, `_operator_name` ausente/igual a
-`task_type`, `weight_rule` ausente ou em `absolute`/`downstream`/`upstream` (null incluso no proxy)
-e `retries` inteiro. Os demais shapes de reprocess-of-existing-finished-run vão ao proxy depois de
-rollback explícito da transação (follow-up, sem depender de #234): `run_on_latest_version=true`,
-mapped/loop/unported, `executor_config` não vazio, `is_stub=true`, `_operator_name` diferente de
-`task_type`, `weight_rule` fora dos três nomes ou null (em 3.4.1 null é `absolute`), `retries` não
-inteiro, deadline queued-at, versão do run diferente/comprimida/ausente ou task row ausente da Dag
-serializada. O dry-run de reprocess não inspeciona shape de clear e responde sempre nativo. Os timetables built-in usam `Timetable::run_infos_between`
+`airflow-dags::clear::clear_selected` (a extração do loop do `clear()` do main, mantendo
+`serialized_tasks` dobrando `client_defaults.tasks`, `definition_version`, carriers de
+`task_carrier.rs`, `executor_config` armazenado preservado na mesma versão e
+`recalculate_queued_at_deadlines` dentro do `touch_run`) só quando ele reproduz o shape exatamente,
+avaliado nas tasks efetivas (`tasks.rs::effective_task` dobra `client_defaults.tasks`/defaults de
+config e os relativos de `priority_weight`): `run_on_latest_version=false`, sem mapped/loop/unported,
+versão do run sem compressão e igual a `_version_from_dag_run`, e toda task da Dag do run com
+`is_stub` ausente/false, `_operator_name` ausente/igual a `task_type`, `weight_rule` ausente ou em
+`absolute`/`downstream`/`upstream` (null incluso no proxy), `retries` inteiro e `executor_config`
+não vazio só quando a TI tem versão igual a `definition_version` e bytes armazenados (mesma versão
+preserva os bytes; mudança de versão/sem bytes vão ao proxy). Os demais shapes de
+reprocess-of-existing-finished-run vão ao proxy depois de rollback explícito da transação
+(follow-up, sem depender de #234): `run_on_latest_version=true`, mapped/loop/unported, `is_stub=true`,
+`_operator_name` diferente de `task_type`, `weight_rule` fora dos três nomes ou null (em 3.4.1 null é
+`absolute`), `retries` não inteiro, `executor_config` em versão diferente ou sem bytes armazenados,
+versão do run diferente/comprimida/ausente ou task row ausente da Dag serializada. O dry-run de
+reprocess não inspeciona shape de clear e responde sempre nativo. Os timetables built-in usam
+`Timetable::run_infos_between`
 (`3a1f0ec`), incluindo `CronPartitionTimetable` e wrappers `AssetOrTimeSchedule`/`AssetAndTimeSchedule`
 com inner recursivo; custom/plugin rodam no child limitado `scripts/backfill_timetable_child.py`
 (um spawn por request, zero para built-ins; `RUST_API_BACKFILL_CHILD` unset usa proxy). O
@@ -1786,10 +1792,11 @@ Consequences: `harness/api/backfills-create.sh` (scheduler parado) compara **40 
 blocos de dump** (backfill, associações, runs, TIs, audit, drain, reprocess, per-task com
 priority_weight/pool/queue/version, version change com pesos/retries não default, parse com
 `AIRFLOW__CORE__DEFAULT_TASK_RETRIES`/`AIRFLOW__OPERATORS__DEFAULT_QUEUE`, `executor_config`
-plain-dict com valor unpickled, dry-run de reprocess nativo, proxies mapped/executor, race
-savepoint, parallel 200/409, custom, partition, compressed), com fallback log contendo só os três
-proxies intencionais de reprocess (nenhuma linha de dry-run) e spawns do child (0 built-in,
-1/request custom, incluindo wrappers Asset*Schedule); idêntico.
+plain-dict com valor unpickled, dry-run de reprocess nativo, proxy mapped, race savepoint, parallel
+200/409, custom, partition, compressed), com fallback log contendo só os dois proxies intencionais
+de reprocess (nenhuma linha de dry-run) e spawns do child (0 built-in, 1/request custom, incluindo
+wrappers Asset*Schedule); idêntico. `clear-run.sh` e `bulk-clear.sh` seguem idênticos depois da
+extração do `clear_selected` (incluindo `deadline_time` recalculado no `touch_run`).
 Abertos: o reprocess-of-existing-finished-run fora do motor de clear compartilhado (follow-up) e as
 rows de `Deadline` de um run (o bloco do deadline segue adiado).
 

@@ -70,10 +70,10 @@ psql_q "insert into slot_pool (pool, slots, description, include_deferred, team_
 REST="$(cat .dev-token)"
 
 create_existing_run() {
-  local dag="$1" run="$2" date="$3" state="$4"
+  local dag="$1" run="$2" date="$3" state="$4" base="${5:-$BASE}"
   curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
     -d "{\"dag_run_id\":\"$run\",\"logical_date\":\"$date\"}" \
-    "$BASE/api/v2/dags/$dag/dagRuns"
+    "$base/api/v2/dags/$dag/dagRuns"
   psql_q "update dag_run set state='$state' where dag_id='$dag' and run_id='$run';
           update task_instance set state='success' where dag_id='$dag' and run_id='$run'" >/dev/null
 }
@@ -129,10 +129,10 @@ EXECUTOR_VERSION=$(psql_q "select v.id from dag_version v
                                and s.data->'client_defaults'->'tasks'->>'retries' = '4'
                                and s.data->'client_defaults'->'tasks'->>'queue' = 'probe_default_queue'
                              order by v.version_number desc limit 1")
-create_existing_run backfill_defaults_probe repro_defaults_run 2026-11-21T00:00:00Z success
+create_existing_run backfill_defaults_probe repro_defaults_run 2026-11-21T00:00:00Z success http://localhost:8080
 psql_q "update dag_run set bundle_version='defaults-probe', created_dag_version_id='$DEFAULTS_VERSION'::uuid
          where dag_id='backfill_defaults_probe' and run_id='repro_defaults_run'" >/dev/null
-create_existing_run backfill_executor_probe repro_executor_run 2026-11-22T00:00:00Z success
+create_existing_run backfill_executor_probe repro_executor_run 2026-11-22T00:00:00Z success http://localhost:8080
 psql_q "update dag_run set bundle_version='executor-probe', created_dag_version_id='$EXECUTOR_VERSION'::uuid
          where dag_id='backfill_executor_probe' and run_id='repro_executor_run'" >/dev/null
 
@@ -393,8 +393,7 @@ create trigger backfill_race_probe before insert on dag_run
           from task_instance ti
           left join dag_version v on v.id = ti.dag_version_id
           where ti.dag_id = 'backfill_defaults_probe' and ti.run_id = 'repro_defaults_run'
-            and ti.working_set
-          order by ti.task_id"
+          order by ti.task_id, ti.try_number, ti.working_set nulls last"
   printf '### reprocess-executor-tasks\n'
   psql_q "select ti.task_id || '|' || ti.region_index || '|' ||
                  coalesce(ti.state, 'null') || '|' || ti.try_number || '|' || ti.max_tries || '|' ||
@@ -404,21 +403,20 @@ create trigger backfill_race_probe before insert on dag_run
           from task_instance ti
           left join dag_version v on v.id = ti.dag_version_id
           where ti.dag_id = 'backfill_executor_probe' and ti.run_id = 'repro_executor_run'
-            and ti.working_set
-          order by ti.task_id"
+          order by ti.task_id, ti.try_number, ti.working_set nulls last"
   printf '### reprocess-executor-config\n'
-  psql_q "select ti.task_id || '|' || encode(ti.executor_config, 'hex')
+  psql_q "select ti.task_id || '|' || coalesce(ti.working_set::text, 'null') || '|' ||
+                 encode(ti.executor_config, 'hex')
           from task_instance ti
           where ti.dag_id = 'backfill_executor_probe' and ti.run_id = 'repro_executor_run'
-            and ti.working_set
-          order by ti.task_id" | .venv/bin/python -c '
+          order by ti.task_id, ti.try_number, ti.working_set nulls last" | .venv/bin/python -c '
 import dill, sys
 for line in sys.stdin:
     if not line.strip():
         continue
-    task_id, encoded = line.rstrip("\n").split("|", 1)
+    task_id, working_set, encoded = line.rstrip("\n").split("|", 2)
     value = dill.loads(bytes.fromhex(encoded)) if encoded else None
-    print(f"{task_id}|{value!r}")
+    print(f"{task_id}|{working_set}|{value!r}")
 '
   printf '### reprocess-race\n'
   psql_q "select coalesce(d.run_id, '-') || '|' || coalesce(r.exception_reason, '-') || '|' ||
@@ -476,8 +474,8 @@ for line in sys.stdin:
 } > /tmp/backfills-create-out.txt
 if [ "$MODE" = "--rust" ] && [ -s "$FALLBACK_LOG" ]; then
   fallback_count=$(grep -c '/api/v2/backfills' "$FALLBACK_LOG" || true)
-  if [ "$fallback_count" != "3" ]; then
-    echo "expected exactly the three unsupported reprocess requests to proxy, got $fallback_count:" >&2
+  if [ "$fallback_count" != "2" ]; then
+    echo "expected exactly the two unsupported reprocess requests to proxy, got $fallback_count:" >&2
     cat "$FALLBACK_LOG" >&2
     exit 1
   fi
