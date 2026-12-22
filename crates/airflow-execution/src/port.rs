@@ -865,6 +865,8 @@ async fn successor(
     .execute(&mut **tx)
     .await?;
     let new_id = uuid::Uuid::now_v7().to_string();
+    // Every column the reference keeps is copied; `_PER_ATTEMPT_COLUMNS`
+    // (`models/taskinstance.py:149-160`) start empty and are the only ones nulled.
     sqlx::query(
         r#"
         insert into task_instance (
@@ -877,7 +879,7 @@ async fn successor(
             trigger_timeout, next_method, next_kwargs, rendered_map_index, updated_at
         )
         select $1::uuid, ti.task_id, ti.dag_id, ti.run_id, ti.region_index, ti.region_id,
-               'up_for_retry', $2, ti.max_tries, true, null, ti.hostname, ti.unixname, ti.pool,
+               'up_for_retry', $2, ti.max_tries, true, null, null, null, ti.pool,
                ti.pool_slots, ti.queue, ti.priority_weight, ti.operator, ti.custom_operator_name,
                ti.is_stub, ti.executor, ti.executor_config, null, null, null, null, null, null,
                null, null, ti.dag_version_id, ti.context_carrier, ti.task_display_name,
@@ -886,12 +888,25 @@ async fn successor(
                     then coalesce(ti.end_date, now()) + make_interval(secs => ti.retry_delay_override)
                     else null end,
                ti.retry_delay_override, null, null, ti.trigger_timeout,
-               ti.next_method, ti.next_kwargs, ti.rendered_map_index, now()
+               ti.next_method, ti.next_kwargs, ti.rendered_map_index, ti.updated_at
         from task_instance ti where ti.id = $3
         "#,
     )
     .bind(&new_id)
     .bind(old_try + 1)
+    .bind(old_id)
+    .execute(&mut **tx)
+    .await?;
+    // `prepare_db_for_next_try` carries `TaskInstanceNote` over to the successor
+    // (`models/taskinstance.py:1806-1812`), timestamps included.
+    sqlx::query(
+        r#"
+        insert into task_instance_note (ti_id, user_id, content, created_at, updated_at)
+        select $1::uuid, user_id, content, created_at, updated_at
+        from task_instance_note where ti_id = $2
+        "#,
+    )
+    .bind(&new_id)
     .bind(old_id)
     .execute(&mut **tx)
     .await?;
