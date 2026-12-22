@@ -76,35 +76,36 @@ pub struct Collected {
     pub assets: Vec<AssetDef>,
     /// `asset_aliases`: name -> definition, first position, last value wins.
     pub asset_aliases: Vec<AliasDef>,
+    asset_index: HashMap<(String, String), usize>,
+    alias_index: HashMap<String, usize>,
     watcher_dags: HashSet<String>,
 }
 
 impl Collected {
     fn asset(&self, name: &str, uri: &str) -> Option<&AssetDef> {
-        self.assets
-            .iter()
-            .find(|asset| asset.name == name && asset.uri == uri)
+        let position = *self.asset_index.get(&(name.to_string(), uri.to_string()))?;
+        self.assets.get(position)
     }
 
     fn push_asset(&mut self, asset: AssetDef) {
-        match self
-            .assets
-            .iter_mut()
-            .find(|existing| existing.name == asset.name && existing.uri == asset.uri)
-        {
-            Some(existing) => *existing = asset,
-            None => self.assets.push(asset),
+        let key = (asset.name.clone(), asset.uri.clone());
+        match self.asset_index.get(&key) {
+            Some(position) => self.assets[*position] = asset,
+            None => {
+                self.asset_index.insert(key, self.assets.len());
+                self.assets.push(asset);
+            }
         }
     }
 
     fn push_alias(&mut self, alias: AliasDef) {
-        match self
-            .asset_aliases
-            .iter_mut()
-            .find(|existing| existing.name == alias.name)
-        {
-            Some(existing) => *existing = alias,
-            None => self.asset_aliases.push(alias),
+        match self.alias_index.get(&alias.name) {
+            Some(position) => self.asset_aliases[*position] = alias,
+            None => {
+                self.alias_index
+                    .insert(alias.name.clone(), self.asset_aliases.len());
+                self.asset_aliases.push(alias);
+            }
         }
     }
 }
@@ -228,7 +229,7 @@ fn walk_condition(
 }
 
 /// `AssetModelOperation.collect(dags)` (`collection.py:968-1002`).
-pub fn collect(dags: &[(String, Value)]) -> Result<Collected, ProjectError> {
+pub fn collect(dags: &[(&str, &Value)]) -> Result<Collected, ProjectError> {
     let mut collected = Collected::default();
     for (dag_id, data) in dags {
         let dag = data.get("dag").ok_or(ProjectError::MissingDag)?;
@@ -252,10 +253,10 @@ pub fn collect(dags: &[(String, Value)]) -> Result<Collected, ProjectError> {
         }
         collected
             .schedule_names
-            .extend(names.into_iter().map(|name| (dag_id.clone(), name)));
+            .extend(names.into_iter().map(|name| (dag_id.to_string(), name)));
         collected
             .schedule_uris
-            .extend(uris.into_iter().map(|uri| (dag_id.clone(), uri)));
+            .extend(uris.into_iter().map(|uri| (dag_id.to_string(), uri)));
         // `_find_all_assets`/`_find_all_asset_aliases` walk each Dag in turn: timetable first,
         // then task ports. The dedup keeps the first position and the last value.
         for asset in &schedule_assets {
@@ -265,7 +266,7 @@ pub fn collect(dags: &[(String, Value)]) -> Result<Collected, ProjectError> {
             collected.push_alias(alias.clone());
         }
         if schedule_assets.iter().any(|asset| asset.watchers > 0)
-            && collected.watcher_dags.insert(dag_id.clone())
+            && collected.watcher_dags.insert(dag_id.to_string())
         {
             println!(
                 "airflow-dagproc: asset watcher triggers are not supported; dag {dag_id} declares AssetWatcher and no watcher trigger is created"
@@ -273,10 +274,10 @@ pub fn collect(dags: &[(String, Value)]) -> Result<Collected, ProjectError> {
         }
         collected
             .schedule_assets
-            .push((dag_id.clone(), schedule_assets));
+            .push((dag_id.to_string(), schedule_assets));
         collected
             .schedule_aliases
-            .push((dag_id.clone(), schedule_aliases));
+            .push((dag_id.to_string(), schedule_aliases));
 
         // `_get_dag_assets`: only a top-level port that deserializes to SerializedAsset(Alias)
         // counts; a nested boolean condition in a port is not one.
@@ -311,7 +312,12 @@ pub fn collect(dags: &[(String, Value)]) -> Result<Collected, ProjectError> {
                     .into_iter()
                     .flatten()
                 {
-                    match kind(port)? {
+                    // `_get_dag_assets` keeps only ports that deserialize to an asset or an
+                    // alias; a string, number, tuple, dict or boolean condition is ignored.
+                    let Ok(port_kind) = kind(port) else {
+                        continue;
+                    };
+                    match port_kind {
                         "asset" => {
                             let asset = asset_def(port)?;
                             collected.push_asset(asset.clone());
@@ -323,8 +329,8 @@ pub fn collect(dags: &[(String, Value)]) -> Result<Collected, ProjectError> {
                 }
             }
         }
-        collected.inlets.push((dag_id.clone(), inlets));
-        collected.outlets.push((dag_id.clone(), outlets));
+        collected.inlets.push((dag_id.to_string(), inlets));
+        collected.outlets.push((dag_id.to_string(), outlets));
     }
     Ok(collected)
 }
@@ -349,11 +355,13 @@ async fn sync_assets(
     assets: &[AssetDef],
 ) -> Result<HashMap<(String, String), i32>, WriteError> {
     let mut ids = HashMap::new();
-    for asset in assets {
+    let mut ordered: Vec<&AssetDef> = assets.iter().collect();
+    ordered.sort_by(|left, right| (&left.name, &left.uri).cmp(&(&right.name, &right.uri)));
+    for asset in ordered {
         let id: Option<i32> = sqlx::query_scalar(
             r#"
             insert into asset (name, uri, "group", extra, created_at, updated_at)
-            values ($1, $2, $3, $4, now(), now())
+            values ($1, $2, $3, $4::json, now(), now())
             on conflict (name, uri) do update
                set "group" = excluded."group", extra = excluded.extra, updated_at = now()
              where asset."group" is distinct from excluded."group"
@@ -388,7 +396,9 @@ async fn sync_asset_aliases(
     aliases: &[AliasDef],
 ) -> Result<HashMap<String, i32>, WriteError> {
     let mut ids = HashMap::new();
-    for alias in aliases {
+    let mut ordered: Vec<&AliasDef> = aliases.iter().collect();
+    ordered.sort_by_key(|alias| &alias.name);
+    for alias in ordered {
         let id: Option<i32> = sqlx::query_scalar(
             r#"
             insert into asset_alias (name, "group") values ($1, $2)
@@ -464,7 +474,7 @@ async fn add_dag_asset_references(
                 r#"
                 insert into dag_schedule_asset_reference
                     (asset_id, dag_id, allow_producer_teams, allow_global_producers, created_at, updated_at)
-                values ($1, $2, $3, $4, now(), now())
+                values ($1, $2, $3::json, $4, now(), now())
                 on conflict (asset_id, dag_id) do update
                    set allow_producer_teams = excluded.allow_producer_teams,
                        allow_global_producers = excluded.allow_global_producers,
@@ -728,7 +738,7 @@ async fn add_task_asset_references(
                 insert into task_outlet_asset_reference
                     (asset_id, dag_id, task_id, allow_consumer_teams, allow_global_consumers,
                      created_at, updated_at)
-                values ($1, $2, $3, $4, $5, now(), now())
+                values ($1, $2, $3, $4::json, $5, now(), now())
                 on conflict (asset_id, dag_id, task_id) do update
                    set allow_consumer_teams = excluded.allow_consumer_teams,
                        allow_global_consumers = excluded.allow_global_consumers,
@@ -761,8 +771,13 @@ async fn activate_assets_if_possible(
     if assets.is_empty() {
         return Ok(());
     }
-    let names: Vec<String> = assets.iter().map(|asset| asset.name.clone()).collect();
-    let uris: Vec<String> = assets.iter().map(|asset| asset.uri.clone()).collect();
+    let mut pairs: Vec<(&str, &str)> = assets
+        .iter()
+        .map(|asset| (asset.name.as_str(), asset.uri.as_str()))
+        .collect();
+    pairs.sort();
+    let names: Vec<&str> = pairs.iter().map(|(name, _)| *name).collect();
+    let uris: Vec<&str> = pairs.iter().map(|(_, uri)| *uri).collect();
     sqlx::query(
         r#"
         insert into asset_active (name, uri)
@@ -781,7 +796,7 @@ async fn activate_assets_if_possible(
 /// projection could not know. Aliases and references keep their shape.
 async fn update_dag_asset_expression(
     tx: &mut Transaction<'_, Postgres>,
-    dags: &[(String, Value)],
+    dags: &[(&str, &Value)],
     ids: &HashMap<(String, String), i32>,
 ) -> Result<(), WriteError> {
     for (dag_id, data) in dags {
@@ -798,7 +813,7 @@ async fn update_dag_asset_expression(
             }
             None => None,
         };
-        sqlx::query("update dag set asset_expression = $2 where dag_id = $1")
+        sqlx::query("update dag set asset_expression = $2::json where dag_id = $1")
             .bind(dag_id)
             .bind(&expression)
             .execute(&mut **tx)
@@ -846,6 +861,12 @@ fn expand_expression(
 /// `AssetModelOperation` as the manager runs it, in the reference order
 /// (`serialization/definitions/dag.py:259-267`): assets, aliases, references, activation. The
 /// expression update is [`update_expressions`], after the trigger references in 3.4.1.
+///
+/// Two Dag processors may parse files at the same time, and the rows are written in document
+/// order by the reference: `asset`, `asset_alias` and `asset_active` are therefore written sorted
+/// by their unique key so two processors that see the same assets in another order take the same
+/// row locks in the same order. The collected definitions keep the reference's first-position,
+/// last-value rule.
 pub async fn sync(
     tx: &mut Transaction<'_, Postgres>,
     collected: &Collected,
@@ -863,7 +884,7 @@ pub async fn sync(
 /// `update_dag_asset_expression` for every Dag of the batch.
 pub async fn update_expressions(
     tx: &mut Transaction<'_, Postgres>,
-    dags: &[(String, Value)],
+    dags: &[(&str, &Value)],
     ids: &AssetIds,
 ) -> Result<(), WriteError> {
     update_dag_asset_expression(tx, dags, &ids.assets).await
@@ -890,7 +911,7 @@ mod tests {
                 ]}
             }}),
         );
-        let collected = collect(&[("d".to_string(), data)]).unwrap();
+        let collected = collect(&[("d", &data)]).unwrap();
         assert_eq!(collected.assets.len(), 1);
         assert_eq!(collected.assets[0].name, "a");
         assert_eq!(collected.asset_aliases[0].name, "alias");
@@ -927,7 +948,7 @@ mod tests {
             ]),
             json!({"__type": "airflow.timetables.simple.NullTimetable", "__var": {}}),
         );
-        let collected = collect(&[("d".to_string(), data)]).unwrap();
+        let collected = collect(&[("d", &data)]).unwrap();
         let outlet = &collected.outlets[0].1[0];
         assert_eq!(outlet.1.name, "out");
         assert_eq!(outlet.1.access_control.producer_teams, vec!["p"]);
@@ -951,7 +972,7 @@ mod tests {
                 ]}
             }}),
         );
-        let collected = collect(&[("d".to_string(), data)]).unwrap();
+        let collected = collect(&[("d", &data)]).unwrap();
         assert_eq!(collected.assets.len(), 2);
         assert_eq!(collected.assets[0].name, "a");
         assert_eq!(collected.assets[0].group, "last");
@@ -978,6 +999,26 @@ mod tests {
     }
 
     #[test]
+    fn ports_that_are_not_assets_or_aliases_are_ignored() {
+        let data = dag(
+            json!([{"__type": "operator", "__var": {
+                "task_id": "t",
+                "inlets": ["plain_text", 5, {"__type": "dict", "__var": {}},
+                           {"__type": "tuple", "__var": ["a", "b"]}],
+                "outlets": [{"__type": "asset_any", "objects": [
+                    {"__type": "asset", "__var": {"name": "a", "uri": "u",
+                     "group": "asset", "extra": {}}}
+                ]}],
+            }}]),
+            json!({"__type": "airflow.timetables.simple.NullTimetable", "__var": {}}),
+        );
+        let collected = collect(&[("d", &data)]).unwrap();
+        assert!(collected.inlets[0].1.is_empty());
+        assert!(collected.outlets[0].1.is_empty());
+        assert!(collected.assets.is_empty());
+    }
+
+    #[test]
     fn unknown_asset_leaf_is_an_error() {
         let data = dag(
             json!([]),
@@ -985,6 +1026,6 @@ mod tests {
                 "asset_condition": {"__type": "asset_mystery", "name": "a"}
             }}),
         );
-        assert!(collect(&[("d".to_string(), data)]).is_err());
+        assert!(collect(&[("d", &data)]).is_err());
     }
 }

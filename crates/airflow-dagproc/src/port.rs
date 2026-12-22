@@ -1613,10 +1613,10 @@ impl DagProcessor {
         }
         // `AssetModelOperation` and `update_dag_asset_expression` run after every Dag row of the
         // file, in the same transaction (`serialization/definitions/dag.py:257-276`).
-        let documents: Vec<(String, Value)> = result
+        let documents: Vec<(&str, &Value)> = result
             .dags
             .iter()
-            .map(|dag| (dag.dag_id.clone(), dag.data.clone()))
+            .map(|dag| (dag.dag_id.as_str(), &dag.data))
             .collect();
         let collected = airflow_dagrow::assets::collect(&documents).map_err(Error::DagRow)?;
         let ids = airflow_dagrow::assets::sync(&mut tx, &collected)
