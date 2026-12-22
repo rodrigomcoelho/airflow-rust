@@ -1053,9 +1053,9 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
 }
 
 pub use crate::clear_api::{
-    BulkClear, bulk_clear, bulk_clear_entities, bulk_clear_needs_proxy, clear_partitions,
-    clear_partitions_needs_proxy, clear_run, clear_run_needs_proxy, parse_bulk_clear,
-    validate_bulk_clear,
+    BulkClear, bulk_clear, bulk_clear_body_parse_failed, bulk_clear_entities,
+    bulk_clear_needs_proxy, clear_partitions, clear_partitions_needs_proxy, clear_run,
+    clear_run_needs_proxy, parse_bulk_clear, validate_bulk_clear,
 };
 
 pub async fn clear_task_instances(

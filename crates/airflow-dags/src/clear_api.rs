@@ -679,10 +679,27 @@ fn resolve_bulk_entries(
     Ok(entries)
 }
 
+/// FastAPI's JSON body decode fails before dependencies (and `action_logging`) run, so these errors
+/// are neither logged nor collected twice.
+pub fn bulk_clear_body_parse_failed(err: &ApiError) -> bool {
+    match err {
+        ApiError::Unprocessable(Value::Array(errors)) => errors.iter().any(|error| {
+            matches!(
+                error.get("type").and_then(Value::as_str),
+                Some("json_invalid" | "missing")
+            )
+        }),
+        _ => false,
+    }
+}
+
 /// `BulkDAGRunClearBody` is validated twice by FastAPI: once for the
 /// `requires_access_dag_run_clear_bulk` dependency body and once for the endpoint body. The
 /// collected `RequestValidationError` errors are therefore rounded twice.
 fn duplicate_bulk_validation(err: ApiError) -> ApiError {
+    if bulk_clear_body_parse_failed(&err) {
+        return err;
+    }
     match err {
         ApiError::Unprocessable(Value::Array(errors)) => {
             let mut doubled = errors.clone();
