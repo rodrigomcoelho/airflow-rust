@@ -95,25 +95,40 @@ hit() {
                                 join dag_version v on v.id = s.dag_version_id
                                where v.dag_id = 'canary'
                                order by v.version_number desc limit 1")
+  BASE_VERSION_ID=$(psql_q "select dag_version_id from serialized_dag where id = '$TARGET_SERIALIZED'")
   psql_q "drop table if exists deps_backup;
           create table deps_backup as select * from serialized_dag where id = '$TARGET_SERIALIZED'" >/dev/null
-  mutate_canary() { psql_q "update serialized_dag set data = $1 where id = '$TARGET_SERIALIZED'" >/dev/null; }
-  restore_canary() {
-    psql_q "update serialized_dag s set data = b.data, data_compressed = b.data_compressed
-              from deps_backup b where s.id = b.id" >/dev/null
+  # The reference api-server caches decoded Dags by version id: give each mutation
+  # a fresh dag_version + serialized_dag pair so both servers decode the edited payload.
+  mutate_version() {
+    local version_id="$1" serialized_id="$2" data_expr="$3"
+    psql_q "insert into dag_version (id, version_number, dag_id, bundle_name, bundle_version, version_data, created_at, last_updated)
+            select '$version_id', (select max(version_number) + 1 from dag_version where dag_id = 'canary'),
+                   dag_id, bundle_name, bundle_version, version_data, now(), now()
+              from dag_version where id = '$BASE_VERSION_ID';
+            insert into serialized_dag (id, dag_id, data, data_compressed, created_at, last_updated, dag_hash, dag_version_id)
+            select '$serialized_id', dag_id, data, data_compressed, now(), now(), dag_hash, '$version_id'
+              from deps_backup;
+            update serialized_dag set data = $data_expr where id = '$serialized_id';
+            update task_instance set dag_version_id = '$version_id'
+             where dag_id = 'canary' and run_id = 'deps_1' and task_id = 'bash'" >/dev/null
   }
-  mutate_canary "jsonb_set(data, '{dag,end_date}', '1767225600.0')"
+  mutate_version '44444444-4444-7444-8444-444444444441' '55555555-5555-7555-8555-555555555551' \
+    "jsonb_set(data, '{dag,end_date}', '1767225600.0')"
   hit "$TI/dependencies"
-  restore_canary
-  mutate_canary "jsonb_set(data, '{dag,tasks}', (select jsonb_agg(case when t->'__var'->>'task_id' = 'bash' then jsonb_set(jsonb_set(t, '{__var,end_date}', '1767225600.0'), '{__var,max_active_tis_per_dag}', '0') else t end) from jsonb_array_elements(data->'dag'->'tasks') t))"
+  mutate_version '44444444-4444-7444-8444-444444444442' '55555555-5555-7555-8555-555555555552' \
+    "jsonb_set(data, '{dag,tasks}', (select jsonb_agg(case when t->'__var'->>'task_id' = 'bash' then jsonb_set(jsonb_set(t, '{__var,end_date}', '1767225600.0'), '{__var,max_active_tis_per_dag}', '0') else t end) from jsonb_array_elements(data->'dag'->'tasks') t))"
   hit "$TI/dependencies"
-  restore_canary
-  mutate_canary "jsonb_set(data, '{dag,tasks}', (select jsonb_agg(case when t->'__var'->>'task_id' = 'bash' then jsonb_set(t, '{__var,max_active_tis_per_dagrun}', '0') else t end) from jsonb_array_elements(data->'dag'->'tasks') t))"
+  mutate_version '44444444-4444-7444-8444-444444444443' '55555555-5555-7555-8555-555555555553' \
+    "jsonb_set(data, '{dag,tasks}', (select jsonb_agg(case when t->'__var'->>'task_id' = 'bash' then jsonb_set(t, '{__var,max_active_tis_per_dagrun}', '0') else t end) from jsonb_array_elements(data->'dag'->'tasks') t))"
   hit "$TI/dependencies"
-  restore_canary
-  mutate_canary "jsonb_set(data, '{dag,tasks}', (select jsonb_agg(t) from jsonb_array_elements(data->'dag'->'tasks') t where t->'__var'->>'task_id' <> 'bash'))"
+  mutate_version '44444444-4444-7444-8444-444444444444' '55555555-5555-7555-8555-555555555554' \
+    "jsonb_set(data, '{dag,tasks}', (select jsonb_agg(t) from jsonb_array_elements(data->'dag'->'tasks') t where t->'__var'->>'task_id' <> 'bash'))"
   hit "$TI/dependencies"
-  restore_canary
+  psql_q "update task_instance set dag_version_id = '$BASE_VERSION_ID'
+           where dag_id = 'canary' and run_id = 'deps_1' and task_id = 'bash';
+          delete from serialized_dag where id in ('55555555-5555-7555-8555-555555555551','55555555-5555-7555-8555-555555555552','55555555-5555-7555-8555-555555555553','55555555-5555-7555-8555-555555555554');
+          delete from dag_version where id in ('44444444-4444-7444-8444-444444444441','44444444-4444-7444-8444-444444444442','44444444-4444-7444-8444-444444444443','44444444-4444-7444-4444-444444444444')" >/dev/null
   psql_q "delete from serialized_dag where id = '$TARGET_SERIALIZED'" >/dev/null
   hit "$TI/dependencies"
   psql_q "insert into serialized_dag select * from deps_backup" >/dev/null
