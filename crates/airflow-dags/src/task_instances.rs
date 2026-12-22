@@ -8,9 +8,9 @@
 //! name from `dag` (hybrid property with a `dag_id` fallback).
 //!
 //! Known gaps, marked at the field:
-//! - `executor_config` is a dill-pickled dict; the API renders `str(value)`. A missing value is
-//!   `"None"` and the empty dict is `"{}"`; other dicts are not decoded.
-//!   shortcut: non-empty pickled configs render as `"{}"`, upgrade when such rows reach the API.
+//! - `executor_config` is a dill-pickled dict; the API renders `str(value)`. Plain values written
+//!   by this stack or the reference decode strictly; rows with object pickles (datetime,
+//!   timezone, old raw `V1Pod`) keep the previous `"{}"` output until a follow-up row.
 //! - `in_loop`/`loop_iteration` come from the serialized Dag's loop tree and `dynamic_region`
 //!   ancestry; `trigger`/`triggerer_job` are answered with the values the reference produces for
 //!   a completed, non-deferred task.
@@ -607,10 +607,7 @@ fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
 
 /// `Annotated[str, BeforeValidator(str)]` over the pickled `executor_config` column.
 pub fn executor_config_str(pickled: Option<&[u8]>) -> String {
-    match pickled {
-        Some(_) => "{}".to_string(),
-        None => "None".to_string(),
-    }
+    crate::executor_config::str_from_pickle(pickled)
 }
 
 /// `TaskInstance.operator_name`: the custom operator name, else the operator class.

@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
 use crate::dag_details::{epoch_to_iso, latest_serialized_dag};
-use crate::dag_version_diff::partial_task_field;
+pub(crate) use crate::task_settings::effective_task;
 
 /// `BaseOperator` defaults as the API reports them for a task that overrides nothing.
 const DEFAULT_OWNER: &str = "airflow";
@@ -60,86 +60,6 @@ fn base_string(serialized: &Value, key: &str, default: &str) -> Value {
         .get(key)
         .cloned()
         .unwrap_or_else(|| json!(default))
-}
-
-/// Encoded partial/default values (`{"__type": …, "__var": …}`) carry the value in `__var`.
-fn unwrap_encoded(value: &Value) -> Value {
-    value.get("__var").cloned().unwrap_or_else(|| value.clone())
-}
-
-/// `_upgrade_encoded_operator`: legacy field names map onto the v3 names, legacy wins.
-fn rename_legacy_fields(fields: &mut Map<String, Value>) {
-    for (old, new) in [
-        ("task_display_name", "_task_display_name"),
-        ("_downstream_task_ids", "downstream_task_ids"),
-        ("_task_type", "task_type"),
-        ("_outlets", "outlets"),
-        ("_inlets", "inlets"),
-    ] {
-        if let Some(value) = fields.remove(old) {
-            fields.insert(new.to_string(), value);
-        }
-    }
-}
-
-/// `OperatorSerialization._apply_defaults_to_encoded_op` and the mapped `partial_kwargs` fold.
-///
-/// Explicit task fields win over `client_defaults.tasks`; for a mapped task the stored partial
-/// kwargs win and missing keys fall back to `client_defaults.tasks` before the outer payload.
-pub(crate) fn effective_task(serialized: &Value, client_defaults: Option<&Value>) -> Value {
-    let defaults = client_defaults
-        .and_then(|defaults| defaults.get("tasks"))
-        .and_then(Value::as_object);
-    let mut merged = serialized.clone();
-    let Some(fields) = merged.as_object_mut() else {
-        return merged;
-    };
-    if let Some(defaults) = defaults {
-        for (key, value) in defaults {
-            fields
-                .entry(key.clone())
-                .or_insert_with(|| unwrap_encoded(value));
-        }
-    }
-    rename_legacy_fields(fields);
-    let is_mapped = fields
-        .get("_is_mapped")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !is_mapped {
-        return merged;
-    }
-
-    let mut partial = fields
-        .get("partial_kwargs")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if let Some(defaults) = defaults {
-        for (key, value) in defaults {
-            partial
-                .entry(key.clone())
-                .or_insert_with(|| unwrap_encoded(value));
-        }
-    }
-    let outer: Vec<(String, Value)> = fields
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    for (key, value) in outer {
-        if partial_task_field(&key) {
-            partial.entry(key).or_insert_with(|| unwrap_encoded(&value));
-        }
-    }
-    let lifted: Vec<(String, Value)> = partial
-        .iter()
-        .filter(|(key, _)| key.as_str() == "task_display_name" || partial_task_field(key))
-        .map(|(key, value)| (key.clone(), unwrap_encoded(value)))
-        .collect();
-    for (key, value) in lifted {
-        fields.insert(key, value);
-    }
-    merged
 }
 
 fn task_json(
