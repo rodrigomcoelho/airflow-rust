@@ -35,11 +35,12 @@ wait_for() {
   done
   echo "$1 did not become healthy" >&2
   docker logs --tail 30 "$NET-api" >&2 || true
-  cat "$TMP/front.log" >&2 || true
+  [ ! -f "$TMP/front.log" ] || cat "$TMP/front.log" >&2
   exit 1
 }
 
 JSON='Content-Type: application/json'
+PASSWORDS='{"root":"rootpw","viewer":"viewerpw"}'
 SETTINGS=(
   "AIRFLOW__CORE__AUTH_MANAGER=$MANAGER"
   "AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS=root:admin,viewer:viewer"
@@ -54,6 +55,7 @@ for setting in "${SETTINGS[@]}"; do ENV_ARGS+=(-e "$setting"); done
 start_front() {
   stop_front
   env "${SETTINGS[@]}" PORT="$RUST_PORT" \
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE="$TMP/passwords.json" \
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://airflow:airflow@localhost:$PG_PORT/airflow" \
     RUST_FALLBACK_LOG="$TMP/fallback" \
     RUST_ORIGINAL_COMMAND="python3 scripts/port-forward.py {port} 127.0.0.1 $REF_PORT" \
@@ -92,17 +94,17 @@ docker run -d --name "$NET-pg" --network "$NET" -p "127.0.0.1:$PG_PORT:5432" \
   -e POSTGRES_USER=airflow -e POSTGRES_PASSWORD=airflow -e POSTGRES_DB=airflow postgres:16 >/dev/null
 until docker exec "$NET-pg" pg_isready -h 127.0.0.1 -U airflow >/dev/null 2>&1; do sleep 1; done
 
-echo '{"root":"rootpw","viewer":"viewerpw"}' > "$TMP/passwords.json"
+echo "$PASSWORDS" > "$TMP/passwords.json"
 docker run -d --name "$NET-api" --network "$NET" -p "127.0.0.1:$REF_PORT:8080" \
   -e "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@$NET-pg/airflow" \
   -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
   -e PYTHONPATH=/opt/airflow/custom \
+  -e "PASSWORDS=$PASSWORDS" \
   -v "$PWD/harness/api/fixtures:/opt/airflow/custom:ro" \
   -v "$PWD/harness/ui-parity/fixtures/dags:/opt/airflow/dags:ro" \
-  -v "$TMP/passwords.json:/tmp/passwords.json:ro" \
   "${ENV_ARGS[@]}" \
   --entrypoint bash "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
-  'airflow db migrate && exec airflow api-server --workers 1' >/dev/null
+  'echo "$PASSWORDS" > /tmp/passwords.json; airflow db migrate && exec airflow api-server --workers 1' >/dev/null
 wait_for "$REF"
 
 docker exec "$NET-api" airflow dags reserialize >/dev/null
