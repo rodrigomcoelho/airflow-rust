@@ -6,7 +6,22 @@ use sqlx::Row;
 use crate::json::dumps;
 use crate::{exit_message, table, write_stdout};
 
+const FAB_AUTH_MANAGER: &str = "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager";
+
+/// The reference only registers the `users` command group for the FAB auth manager; leave other
+/// configured auth managers to the fallback.
+fn fab_auth_manager() -> bool {
+    is_fab_auth_manager(airflow_config::get("core", "auth_manager").as_deref())
+}
+
+fn is_fab_auth_manager(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value.trim() == FAB_AUTH_MANAGER)
+}
+
 pub async fn dispatch(args: &[String]) -> Option<i32> {
+    if !fab_auth_manager() {
+        return None;
+    }
     match args.first().map(String::as_str) {
         Some("list") => list(&args[1..]).await,
         Some("delete") => delete(&args[1..]).await,
@@ -216,5 +231,15 @@ mod tests {
         assert_eq!(split_flag(&args[0]).0, "--username");
         assert_eq!(take_value(&args, &mut index).as_deref(), Some("x"));
         assert_eq!(index, 1);
+    }
+
+    #[test]
+    fn users_group_is_only_native_for_the_fab_auth_manager() {
+        assert!(is_fab_auth_manager(Some(FAB_AUTH_MANAGER)));
+        assert!(is_fab_auth_manager(Some(&format!(" {FAB_AUTH_MANAGER} "))));
+        assert!(!is_fab_auth_manager(Some(
+            "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager"
+        )));
+        assert!(!is_fab_auth_manager(None));
     }
 }

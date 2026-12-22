@@ -24,12 +24,14 @@ FALLBACK="$TMP/fallback.log"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 DB=airflow_cli_admin
 FRESH_DB=airflow_cli_fresh
+FK_DB=airflow_cli_fk
 ORIG_DSN="postgresql+psycopg://airflow:airflow@postgres/$DB"
 RUST_DSN="postgresql+psycopg://airflow:airflow@localhost:15432/$DB"
 FRESH_DSN="postgresql+psycopg://airflow:airflow@postgres/$FRESH_DB"
 psql_admin() { $COMPOSE exec -T postgres psql -U airflow -d postgres -X -q -v ON_ERROR_STOP=1 -c "$1" < /dev/null; }
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d "$DB" -X -q -A -t -c "$1" < /dev/null; }
 psql_db() { $COMPOSE exec -T postgres psql -U airflow -d "$1" -X -q -A -t -c "$2" < /dev/null; }
+psql_file() { $COMPOSE exec -T postgres psql -U airflow -d "$1" -X -q -v ON_ERROR_STOP=1 < "$2" > /dev/null; }
 drop_isolated() {
   local db="$1"
   psql_admin "select pg_terminate_backend(pid) from pg_stat_activity where datname = '$db' and pid <> pg_backend_pid()" >/dev/null 2>&1 || true
@@ -40,15 +42,52 @@ create_isolated() {
   drop_isolated "$db"
   psql_admin "create database $db owner airflow" >/dev/null
 }
-trap 'rm -rf "$HOST_TMP"; drop_isolated "$DB"; drop_isolated "$FRESH_DB"' EXIT
-cli() {
+trap 'rm -rf "$HOST_TMP"; drop_isolated "$DB"; drop_isolated "$FRESH_DB"; drop_isolated "$FK_DB"' EXIT
+cli_db() {
+  local db="$1"
+  shift
   if [ "$MODE" = "--rust" ]; then
-    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="$RUST_DSN" RUST_FALLBACK_LOG="$FALLBACK" \
-      sh scripts/run-rust-cli.sh "$@"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg://airflow:airflow@localhost:15432/$db" \
+      RUST_FALLBACK_LOG="$FALLBACK" sh scripts/run-rust-cli.sh "$@"
   else
-    $COMPOSE exec -T -e "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=$ORIG_DSN" \
+    $COMPOSE exec -T -e "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg://airflow:airflow@postgres/$db" \
       airflow-apiserver airflow "$@"
   fi
+}
+cli() {
+  cli_db "$DB" "$@"
+}
+run_db() {
+  local name="$1"
+  local db="$2"
+  shift 2
+  printf '### %s\n' "$name"
+  set +e
+  cli_db "$db" "$@" > "$TMP/out" 2> "$TMP/err"
+  local status=$?
+  set -e
+  strip_logs "$TMP/out"
+  strip_logs "$TMP/err"
+  normalize_paths "$TMP/out"
+  normalize_paths "$TMP/err"
+  normalize_dsn "$TMP/out"
+  normalize_dsn "$TMP/err"
+  echo "exit=$status"
+  echo '--- stdout'
+  cat "$TMP/out"
+  echo '--- stderr'
+  cat "$TMP/err"
+}
+run_quiet_db() {
+  local name="$1"
+  local db="$2"
+  shift 2
+  printf '### %s\n' "$name"
+  set +e
+  cli_db "$db" "$@" > "$TMP/out" 2> "$TMP/err"
+  local status=$?
+  set -e
+  echo "exit=$status"
 }
 run() {
   local name="$1"
@@ -139,6 +178,45 @@ seed_state() {
     select 'pvr|' || count(*) from ab_permission_view_role;
     select 'seq_pool|' || last_value || '|' || is_called from slot_pool_id_seq;
     select 'seq_log|' || last_value || '|' || is_called from log_template_id_seq;"
+}
+reference_migrate() {
+  $COMPOSE exec -T -e "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg://airflow:airflow@postgres/$1" \
+    airflow-apiserver airflow db migrate >/dev/null 2>&1
+}
+# `db reset` isolation fixture: user table with rows, user sequence, exact Celery result tables
+# with rows, a moved-prefix table and FAB rows that must be dropped/recreated. `user_fk` is only
+# populated in the FK fixture database.
+reset_objects_sql() {
+  local db="$1"
+  psql_file "$db" crates/airflow-db/assets/celery_schema.sql
+  psql_db "$db" "
+    create table user_keep (id int primary key, v text);
+    insert into user_keep values (1, 'keep');
+    create sequence user_seq;
+    select nextval('user_seq');
+    create table _airflow_moved__harness (id int primary key);
+    insert into _airflow_moved__harness values (1);
+    insert into celery_taskmeta (id, task_id, status) values (1, 'c1', 'SUCCESS');
+    insert into celery_tasksetmeta (id, taskset_id) values (1, 'cs1');
+    insert into ab_role (id, name) values (1, 'Admin');
+    insert into session (id, session_id, expiry) values (1, 'sess', now()::timestamp);
+  " >/dev/null
+}
+reset_state() {
+  psql_db "$1" "
+    select t.name || '=' || case
+      when to_regclass('public.' || t.name) is null then 'absent'
+      else (xpath('/row/c/text()', query_to_xml(
+        format('select count(*) as c from public.%I', t.name), false, true, '')))[1]::text
+    end
+    from (values ('user_keep'), ('user_fk'), ('celery_taskmeta'), ('celery_tasksetmeta'),
+                 ('_airflow_moved__harness'), ('ab_role'), ('session'), ('connection'),
+                 ('alembic_version'), ('alembic_version_fab'), ('slot_pool'), ('log_template'))
+         as t(name)
+    union all
+    select 'user_seq=' || count(*) from pg_sequences
+     where schemaname = 'public' and sequencename = 'user_seq'
+    order by 1;"
 }
 
 # Isolated metadata databases: the corpus never touches the shared `airflow` database. The fresh
@@ -319,6 +397,21 @@ JSON
   run users-delete-by-username users delete --username alice_probe
   run users-delete-again users delete --username alice_probe
   run users-list-final users list
+  echo '### users non-FAB auth manager'
+  run_env users-list-simple-auth \
+    "AIRFLOW__CORE__AUTH_MANAGER=airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager" \
+    users list
+  run_env users-delete-simple-auth \
+    "AIRFLOW__CORE__AUTH_MANAGER=airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager" \
+    users delete --username ghost
+  if [ "$MODE" = "--rust" ]; then
+    printf '%s\n' 'users list' 'users delete --username ghost' > "$TMP/fallback-non-fab.expected"
+    if ! diff -u "$TMP/fallback-non-fab.expected" "$FALLBACK"; then
+      echo "non-FAB users commands did not fall back as expected" >&2
+      exit 1
+    fi
+    : > "$FALLBACK"
+  fi
   echo '### db users'
   psql_q "select id || '|' || username || '|' || first_name || '|' || last_name || '|' || email
                  || '|' || active
@@ -367,6 +460,38 @@ JSON
     echo 'seed: differs from fresh reference init' >&2
     exit 1
   fi
+
+  echo '### db reset user objects'
+  reset_objects_sql "$DB"
+  run db-reset-objects db reset --yes
+  echo '### db reset user objects state'
+  reset_state "$DB"
+  psql_q "
+    create table _airflow_moved__harness (id int primary key);
+    insert into _airflow_moved__harness values (1);
+    insert into ab_role (id, name) values (1, 'Admin');
+    insert into session (id, session_id, expiry) values (1, 'sess', now()::timestamp);
+  " >/dev/null
+  run db-reset-objects-skip db reset --yes --skip-init
+  echo '### db reset user objects skip state'
+  reset_state "$DB"
+
+  echo '### db reset user fk'
+  create_isolated "$FK_DB"
+  reference_migrate "$FK_DB"
+  reset_objects_sql "$FK_DB"
+  psql_db "$FK_DB" "
+    insert into connection (id, conn_id, conn_type, is_encrypted, is_extra_encrypted)
+    values (1, 'keep_conn', 'http', false, false);
+    create table user_fk (id int primary key, conn_id varchar(250) references public.connection(conn_id));
+    insert into user_fk values (1, 'keep_conn');
+  " >/dev/null
+  run_quiet_db db-reset-user-fk "$FK_DB" db reset --yes
+  echo '### db reset user fk state'
+  reset_state "$FK_DB"
+  run_quiet_db db-reset-user-fk-skip "$FK_DB" db reset --yes --skip-init
+  echo '### db reset user fk skip state'
+  reset_state "$FK_DB"
 } >> "$TMP/report"
 
 rm -rf "$HOST_TMP"

@@ -8,6 +8,23 @@ use crate::{exit_message, write_stdout};
 
 /// The only Alembic head in the Airflow 3.4.1 `airflow/migrations/versions` scripts.
 const CORE_MIGRATION_HEAD: &str = "b4f1a7d2c903";
+/// The only external DB manager this port implements for `db reset`.
+const FAB_DB_MANAGER: &str = "airflow.providers.fab.auth_manager.models.db.FABDBManager";
+
+/// `[database] external_db_managers`: anything besides FAB needs the Python provider manager.
+fn only_fab_external_managers() -> bool {
+    external_managers_supported(airflow_config::get("database", "external_db_managers").as_deref())
+}
+
+fn external_managers_supported(value: Option<&str>) -> bool {
+    value.is_none_or(|value| {
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .all(|name| name == FAB_DB_MANAGER)
+    })
+}
 
 pub async fn dispatch(args: &[String]) -> Option<i32> {
     match args.first().map(String::as_str) {
@@ -324,43 +341,16 @@ async fn reset(args: &[String]) -> Option<i32> {
     if !yes {
         return None;
     }
+    if !only_fab_external_managers() {
+        return None;
+    }
     let raw = airflow_db::configured_dsn();
     let dsn = parse_dsn(&raw)?;
     write_stdout(&format!("DB: {}\n", url_repr(&dsn)));
-    let pool = airflow_db::pool().await?;
-    let tables: Vec<String> =
-        sqlx::query_scalar("select tablename from pg_tables where schemaname = 'public'")
-            .fetch_all(pool)
-            .await
-            .ok()?;
-    for table in tables {
-        let quoted = table.replace('"', "\"\"");
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "drop table if exists public.\"{quoted}\" cascade"
-        )))
-        .execute(pool)
-        .await
-        .ok()?;
+    if let Err(err) = airflow_db::reset(&airflow_db::database_url(), skip_init).await {
+        eprintln!("airflow: cannot reset the metadata database: {err}");
+        return Some(1);
     }
-    // FAB's `ab_*` sequences are standalone (not OWNED BY), so dropping the tables leaves them.
-    let sequences: Vec<String> =
-        sqlx::query_scalar("select sequencename from pg_sequences where schemaname = 'public'")
-            .fetch_all(pool)
-            .await
-            .ok()?;
-    for sequence in sequences {
-        let quoted = sequence.replace('"', "\"\"");
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "drop sequence if exists public.\"{quoted}\" cascade"
-        )))
-        .execute(pool)
-        .await
-        .ok()?;
-    }
-    if skip_init {
-        return Some(0);
-    }
-    airflow_db::reset(&airflow_db::database_url()).await.ok()?;
     Some(0)
 }
 
@@ -425,6 +415,21 @@ mod tests {
         );
         let dsn = parse_dsn("sqlite:////tmp/airflow.db").unwrap();
         assert_eq!(url_repr(&dsn), "sqlite:////tmp/airflow.db");
+    }
+
+    #[test]
+    fn only_fab_external_managers_are_supported() {
+        assert!(external_managers_supported(None));
+        assert!(external_managers_supported(Some("")));
+        assert!(external_managers_supported(Some(" , ")));
+        assert!(external_managers_supported(Some(FAB_DB_MANAGER)));
+        assert!(external_managers_supported(Some(&format!(
+            " {FAB_DB_MANAGER} , "
+        ))));
+        assert!(!external_managers_supported(Some("no.such.Manager")));
+        assert!(!external_managers_supported(Some(&format!(
+            "{FAB_DB_MANAGER},no.such.Manager"
+        ))));
     }
 
     #[test]
