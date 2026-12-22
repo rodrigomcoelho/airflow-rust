@@ -131,6 +131,21 @@ pub async fn connection_test_hook(request: Value) -> Result<Value, String> {
     run_child(&request).await
 }
 
+/// Configured FAB login/session/CSRF settings from the startup snapshot (F5).
+///
+/// The child evaluates the same `webserver_config.py` + AppBuilder defaults as 3.4.1 and returns
+/// `supported = false` for AUTH_LDAP/AUTH_OAUTH/AUTH_REMOTE_USER or a custom security manager, so
+/// those deployments stay on the original FAB views.
+pub async fn fab_login_config() -> Result<serde_json::Value, String> {
+    if reference() {
+        return Err("fab login uses the startup snapshot".to_string());
+    }
+    let snap = snapshot().await?;
+    snap.get("fab_login")
+        .cloned()
+        .ok_or_else(|| "metadata snapshot is missing fab_login".to_string())
+}
+
 /// Plugin-contributed UI translations (`language -> namespace -> keys`), read from the startup
 /// snapshot (F2) or the reference child in A/B mode; consumed once at startup by `units::ui_i18n`.
 pub async fn ui_translations() -> Result<serde_json::Map<String, serde_json::Value>, String> {

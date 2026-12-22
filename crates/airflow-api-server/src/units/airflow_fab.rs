@@ -1,6 +1,6 @@
 //! Glue for `POST /auth/token`: the FAB login and the JWT it returns.
 
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Response};
 
@@ -8,6 +8,7 @@ use airflow_auth::simple::{self, User};
 
 use super::simple_auth;
 use crate::base_path::root_path;
+use crate::original::{self, Original};
 
 pub(super) fn json(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
@@ -20,7 +21,19 @@ pub(super) fn detail(message: &str) -> String {
     )
 }
 
-pub async fn handle_login(req: Request) -> Response {
+pub async fn handle_login(original: Original, req: Request) -> Response {
+    // The token login's shared rate-limit state lives in the FAB config snapshot. A missing or
+    // unsupported snapshot must fall back rather than run without the reference's limiter.
+    let Some(cfg) = super::fab_login::token_config().await else {
+        return original::proxy(State(original), req).await;
+    };
+    let client = super::fab_login::request_remote(&req);
+    if super::fab_login::api_login_limited(&cfg, &client) {
+        return json(
+            StatusCode::TOO_MANY_REQUESTS,
+            detail("Too many login attempts"),
+        );
+    }
     let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
         Ok(body) => body,
         Err(_) => return json(StatusCode::BAD_REQUEST, detail("Invalid request body")),
@@ -62,7 +75,10 @@ pub async fn handle_login(req: Request) -> Response {
                 Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, detail(&err.message())),
             }
         }
-        Ok(None) => json(StatusCode::UNAUTHORIZED, detail("Invalid credentials")),
+        Ok(None) => {
+            super::fab_login::count_failed_api_login(&cfg, &client);
+            json(StatusCode::UNAUTHORIZED, detail("Invalid credentials"))
+        }
         Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
     }
 }
@@ -263,23 +279,31 @@ pub async fn handle_api_login(req: Request) -> Response {
 }
 
 /// One cookie at the root path and, below a prefix, one for a stale token at `/`.
-fn clear_token_cookies(root: &str) -> Vec<(header::HeaderName, String)> {
+fn clear_token_cookies(root: &str, secure: bool) -> Vec<(header::HeaderName, String)> {
     let expires = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT");
     let mut paths = vec![root];
     if root != "/" {
         paths.push("/");
     }
+    let secure = if secure { "; Secure" } else { "" };
     paths
         .into_iter()
         .map(|path| {
             (
                 header::SET_COOKIE,
                 format!(
-                    "_token=\"\"; expires={expires}; HttpOnly; Max-Age=0; Path={path}; SameSite=lax"
+                    "_token=\"\"; expires={expires}; HttpOnly; Max-Age=0; Path={path}; SameSite=lax{secure}"
                 ),
             )
         })
         .collect()
+}
+
+/// `request_cookie_is_secure` (`api_fastapi/app.py`): FastAPI sees the uvicorn scope scheme (not
+/// the Flask `ProxyFix`), plus `[api] ssl_cert`.
+fn request_cookie_secure(req: &Request) -> bool {
+    crate::proxy::effective(req).scheme == "https"
+        || airflow_config::get("api", "ssl_cert").is_some_and(|value| !value.is_empty())
 }
 
 /// `GET /api/v2/auth/logout` (`routes/public/auth.py:68-...`): revoke the presented credentials,
@@ -287,13 +311,14 @@ fn clear_token_cookies(root: &str) -> Vec<(header::HeaderName, String)> {
 pub async fn handle_api_logout(req: Request) -> Response {
     crate::auth::revoke_tokens(crate::auth::tokens(&req)).await;
     let root = root_path();
+    let secure = request_cookie_secure(&req);
     let location = if simple::enabled() {
         simple_auth::login_url(&root)
     } else {
         format!("{root}auth/logout")
     };
     (
-        AppendHeaders(clear_token_cookies(&root)),
+        AppendHeaders(clear_token_cookies(&root, secure)),
         redirect(&location),
     )
         .into_response()
@@ -519,7 +544,7 @@ mod tests {
     #[test]
     fn a_prefixed_logout_also_clears_the_cookie_at_the_root() {
         let paths = |root: &str| -> Vec<String> {
-            clear_token_cookies(root)
+            clear_token_cookies(root, false)
                 .into_iter()
                 .filter_map(|(_, value)| {
                     let path = value.split("; ").find(|part| part.starts_with("Path="))?;
@@ -529,5 +554,11 @@ mod tests {
         };
         assert_eq!(paths("/"), ["Path=/"]);
         assert_eq!(paths("/airflow/"), ["Path=/airflow/", "Path=/"]);
+        let secure = clear_token_cookies("/", true);
+        assert!(
+            secure[0].1.ends_with("; SameSite=lax; Secure"),
+            "{:?}",
+            secure[0]
+        );
     }
 }

@@ -77,8 +77,8 @@ pub use extra_links::{
     extra_links, native as extra_links_native, parse_query as parse_extra_links_query,
 };
 pub use metadata::{
-    fetch as fetch_metadata, fetch_plugins as fetch_plugins_metadata, native as metadata_native,
-    ui_translations,
+    fab_login_config, fetch as fetch_metadata, fetch_plugins as fetch_plugins_metadata,
+    native as metadata_native, ui_translations,
 };
 pub use port::{
     DagBundle, TAG_APPLIED_KEYS, TagCollection, TagParams, bundle_collection, bundles, dag_tags,
