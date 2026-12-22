@@ -23,3 +23,7 @@ harness/dagproc/dag-rows.json
 # Rust build artifacts
 /target
 target/
+
+# Local scale benchmark artifacts
+harness/bench/results/
+harness/bench/.work-*/

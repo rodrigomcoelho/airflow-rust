@@ -1,0 +1,26 @@
+# Shared benchmark overlay for both stacks: identical behavioural settings on the reference and
+# Rust stacks so the benchmark compares the same parse/change cadence. Applied by bench.py.
+# `min_file_process_interval` stays at its default (30s) on both stacks.
+x-bench-env: &bench-env
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "2"
+  AIRFLOW__DAG_PROCESSOR__BUNDLE_REFRESH_CHECK_INTERVAL: "2"
+  AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: "30"
+  AIRFLOW__DAG_PROCESSOR__DAG_FILE_PROCESSOR_TIMEOUT: "1800"
+  AIRFLOW__CORE__MIN_SERIALIZED_DAG_UPDATE_INTERVAL: "0"
+
+services:
+  airflow-apiserver:
+    environment: *bench-env
+    ports: !override
+      - "127.0.0.1:18080:8080"
+  airflow-scheduler:
+    environment: *bench-env
+  airflow-dag-processor:
+    environment: *bench-env
+  airflow-worker:
+    environment: *bench-env
+  airflow-triggerer:
+    environment: *bench-env
+  airflow-init:
+    environment: *bench-env
