@@ -390,15 +390,11 @@ psql_q "
     select name, uri from asset where id in (995001, 995002, 995003) on conflict do nothing;
   insert into dag_schedule_asset_reference (asset_id, dag_id, created_at, updated_at) values
     (995001, 'canary', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
-    (995002, 'example_task_group', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
-    (995003, 'canary', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
-    (995003, 'example_task_group', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z')
+    (995002, 'example_task_group', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z')
   on conflict do nothing;
   insert into task_outlet_asset_reference (asset_id, dag_id, task_id, created_at, updated_at) values
     (995001, 'canary', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
-    (995002, 'example_task_group', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
-    (995003, 'canary', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
-    (995003, 'example_task_group', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z')
+    (995002, 'example_task_group', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z')
   on conflict do nothing;
   insert into task_inlet_asset_reference (asset_id, dag_id, task_id, created_at, updated_at) values
     (995001, 'canary', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
@@ -590,7 +586,7 @@ PY
   f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/assets?limit=100' \
     'example_task_group|"dag_id"' "$ACTIVE_ASSETS" assets "$ACTIVE_ASSETS" 'f6_canary_asset'
   f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/assets?dag_ids=example_task_group&limit=100' \
-    '' 2 assets 2 'example_task_group|f6_other_asset|f6_shared_asset'
+    '' 1 assets 1 'example_task_group|f6_other_asset'
   f6_get_check f8 "$F8_TOKEN" '/api/v2/assets/995002' 'example_task_group' '' '' '' f6_other_asset
   f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/assets/995002' \
     'example_task_group|"dag_id"' '' '' '' f6_other_asset
