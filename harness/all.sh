@@ -403,6 +403,7 @@ step "worker/concurrency" sh harness/worker/concurrency.sh
 step "worker/bridge" sh harness/worker/bridge.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
+step "scheduler/core-state" sh harness/scheduler/core-state.sh
 step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab
