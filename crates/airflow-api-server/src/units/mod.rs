@@ -1119,7 +1119,7 @@ async fn route_8(State(original): State<Original>, req: Request) -> Response {
             Err(response) => return response,
         }
     };
-    dags_or_proxy(original, "GET /api/v2/dagStats", HashMap::new(), req).await
+    airflow_dags::handle("GET /api/v2/dagStats", HashMap::new(), req).await
 }
 
 async fn route_9(State(original): State<Original>, req: Request) -> Response {
@@ -1329,7 +1329,7 @@ async fn route_21(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    dags_or_proxy(original, "GET /api/v2/dags", HashMap::new(), req).await
+    airflow_dags::handle("GET /api/v2/dags", HashMap::new(), req).await
 }
 
 async fn route_22(State(original): State<Original>, req: Request) -> Response {
@@ -1372,7 +1372,7 @@ async fn route_25(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    dags_or_proxy(original, "GET /api/v2/dagTags", HashMap::new(), req).await
+    airflow_dags::handle("GET /api/v2/dagTags", HashMap::new(), req).await
 }
 
 async fn route_26(State(original): State<Original>, req: Request) -> Response {
@@ -1992,7 +1992,7 @@ async fn route_62(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    dags_or_proxy(original, "GET /api/v2/dagWarnings", HashMap::new(), req).await
+    airflow_dags::handle("GET /api/v2/dagWarnings", HashMap::new(), req).await
 }
 
 async fn route_63(State(original): State<Original>, req: Request) -> Response {
