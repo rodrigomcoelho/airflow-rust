@@ -659,27 +659,56 @@ pub async fn update_state(
                 .get("next_method")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ExecutionError::BadRequest("next_method is required".to_string()))?;
-            let next_kwargs = body
+            let mut next_kwargs = body
                 .get("next_kwargs")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let timeout = duration_field(body, "timeout")?;
-            sqlx::query(
-                r#"
-                update task_instance
-                   set state = 'awaiting_input', trigger_id = null,
-                       next_method = $2, next_kwargs = $3,
-                       trigger_timeout = case when $4::double precision is null then null
-                                              else now() + make_interval(secs => $4) end
-                 where id = $1
-                "#,
-            )
-            .bind(ti_id)
-            .bind(next_method)
-            .bind(&next_kwargs)
-            .bind(timeout)
-            .execute(&mut *tx)
-            .await?;
+            // Fixed lock order (`routes/task_instances.py:1012-1042`): the task instance row is
+            // locked above, then the HITL detail. A response that landed before this park resumes
+            // the task straight to `scheduled`; parking it would strand it with no trigger/sweep.
+            let response = crate::hitl::lock_response(&mut tx, ti_id)
+                .await?
+                .filter(|response| response.responded_at.is_some());
+            if let Some(response) = response {
+                let event = crate::hitl::resume_event(&response);
+                match &mut next_kwargs {
+                    Value::Object(kwargs) => {
+                        kwargs.insert("event".to_string(), event);
+                    }
+                    _ => next_kwargs = json!({ "event": event }),
+                }
+                sqlx::query(
+                    r#"
+                    update task_instance
+                       set state = 'scheduled', trigger_id = null, next_method = $2,
+                           next_kwargs = $3, scheduled_dttm = now()
+                     where id = $1
+                    "#,
+                )
+                .bind(ti_id)
+                .bind(next_method)
+                .bind(&next_kwargs)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                sqlx::query(
+                    r#"
+                    update task_instance
+                       set state = 'awaiting_input', trigger_id = null,
+                           next_method = $2, next_kwargs = $3,
+                           trigger_timeout = case when $4::double precision is null then null
+                                                  else now() + make_interval(secs => $4) end
+                     where id = $1
+                    "#,
+                )
+                .bind(ti_id)
+                .bind(next_method)
+                .bind(&next_kwargs)
+                .bind(timeout)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
         "up_for_reschedule" => {
             // `TIRescheduleStatePayload` (`datamodels/taskinstance.py:191-205`): one
