@@ -62,6 +62,7 @@ start_reference() {
     -e AIRFLOW__CORE__TEST_CONNECTION=Enabled \
     -e AIRFLOW__CORE__LOAD_EXAMPLES=False \
     -e AIRFLOW__CORE__MULTI_TEAM=False \
+    -e AIRFLOW__CORE__AUTH_MANAGER=airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager \
     -e AIRFLOW__CORE__FERNET_KEY="$FERNET" \
     -e AIRFLOW__API__SECRET_KEY=metadata-harness \
     -e AIRFLOW__API_AUTH__JWT_SECRET="$JWT" \

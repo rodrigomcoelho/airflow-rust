@@ -131,6 +131,24 @@ pub async fn connection_test_hook(request: Value) -> Result<Value, String> {
     run_child(&request).await
 }
 
+/// Plugin-contributed UI translations (`language -> namespace -> keys`), read from the startup
+/// snapshot (F2) or the reference child in A/B mode; consumed once at startup by `units::ui_i18n`.
+pub async fn ui_translations() -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let value = if reference() {
+        let body = request_legacy(json!({"mode": "ui_translations"})).await?;
+        serde_json::from_str::<Value>(&body).map_err(|err| format!("metadata child: {err}"))?
+    } else {
+        let snap = snapshot().await?;
+        snap.get("ui_translations")
+            .cloned()
+            .ok_or_else(|| "metadata snapshot is missing ui_translations".to_string())?
+    };
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err("metadata child: ui_translations is not an object".to_string()),
+    }
+}
+
 fn child_command() -> Result<String, String> {
     let command = std::env::var("RUST_API_METADATA_CHILD")
         .map_err(|_| "RUST_API_METADATA_CHILD is not configured".to_string())?;

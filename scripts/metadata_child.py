@@ -8,7 +8,9 @@ metadata list/config value so Rust shapes, masks and caches it:
 - `providers`: package-name/description/version/documentation-url from `ProvidersManager()`;
 - `config`: raw `conf.as_dict(display_source=False, display_sensitive=True)` values plus
   `conf.is_sensitive_option` flags, so Rust assembles and masks the Config response;
-- `hook_meta`: `HookMetaService.hook_meta_data()`, the provider hook metadata boundary.
+- `hook_meta`: `HookMetaService.hook_meta_data()`, the provider hook metadata boundary;
+- `ui_translations`: `plugins_manager.get_ui_translations()`, the plugin locale contributions
+  merged over the embedded bundles by the native i18n routes.
 
 `{"mode": "connection_test", ...}` runs only the provider hook: the stored secret lookup
 (`Connection.get_connection_from_secrets`) and `Connection.test_connection()`; validation,
@@ -52,12 +54,14 @@ def snapshot() -> dict:
             )
         sections.append({"name": section, "options": entries})
     hook_meta = [meta.model_dump(mode="json") for meta in HookMetaService.hook_meta_data()]
+    ui_translations = plugins_manager.get_ui_translations()
     return {
         "plugins": plugin_info,
         "import_errors": import_errors,
         "providers": providers,
         "config": {"sections": sections},
         "hook_meta": hook_meta,
+        "ui_translations": ui_translations,
     }
 
 

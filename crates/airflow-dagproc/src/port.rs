@@ -11,13 +11,21 @@
 //! imports the DAG and serialises it. The command prefix comes from `RUST_DAGPROC_CHILD`; the
 //! work directory must be the same path on both sides (`RUST_DAGPROC_WORKDIR`,
 //! `RUST_DAGPROC_CHILD_WORK`).
+//!
+//! Each `[dag_processor] parsing_processes` slot owns one long-lived warm Python worker
+//! (`dagproc_child.py --pool`): Airflow is imported once per slot, every manifest/request is a
+//! line-delimited JSON message, and user DAGs still `fork()` per file. `RUST_DAGPROC_POOL_RECYCLE`
+//! sets how many requests a slot serves before it is replaced (default 1000, 0 disables).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::store;
 
@@ -32,6 +40,8 @@ pub struct Config {
     pub min_serialized_update_interval: Option<f64>,
     pub max_callbacks_per_loop: i64,
     pub dags_are_paused_at_creation: bool,
+    pub parsing_processes: usize,
+    pub pool_recycle_requests: u64,
     pub max_runs: Option<u32>,
 }
 
@@ -69,6 +79,11 @@ impl Config {
             dags_are_paused_at_creation: airflow_config::get("core", "dags_are_paused_at_creation")
                 .map(|value| value.trim().eq_ignore_ascii_case("true"))
                 .unwrap_or(true),
+            parsing_processes: number("dag_processor", "parsing_processes", 2.0).max(1.0) as usize,
+            pool_recycle_requests: std::env::var("RUST_DAGPROC_POOL_RECYCLE")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(1000),
             max_runs: None,
         }
     }
@@ -209,12 +224,293 @@ struct ParsedDag {
     data: Value,
 }
 
+struct Worker {
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    stdout: BufReader<tokio::process::ChildStdout>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    served: u64,
+}
+
+impl Worker {
+    async fn send(&mut self, request: &Value) -> Result<(), String> {
+        let mut line = serde_json::to_vec(request).map_err(|err| err.to_string())?;
+        line.push(b'\n');
+        self.stdin
+            .write_all(&line)
+            .await
+            .map_err(|err| format!("write failed: {err}"))?;
+        self.stdin
+            .flush()
+            .await
+            .map_err(|err| format!("flush failed: {err}"))
+    }
+
+    async fn receive(&mut self) -> Result<Value, String> {
+        let mut line = String::new();
+        match self.stdout.read_line(&mut line).await {
+            Ok(0) => Err(format!("worker exited{}", self.stderr_suffix())),
+            Ok(_) => {
+                let reply: Value = serde_json::from_str(line.trim())
+                    .map_err(|err| format!("invalid worker reply ({err}): {}", line.trim()))?;
+                if reply.get("ok").and_then(Value::as_bool) == Some(false) {
+                    let error = reply
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown error");
+                    return Err(error.to_string());
+                }
+                if let Some(failures) = reply
+                    .get("failures")
+                    .and_then(Value::as_u64)
+                    .filter(|failures| *failures > 0)
+                {
+                    return Err(format!(
+                        "{failures} child(ren) exited non-zero{}",
+                        self.stderr_suffix()
+                    ));
+                }
+                Ok(reply)
+            }
+            Err(err) => Err(format!("read failed: {err}{}", self.stderr_suffix())),
+        }
+    }
+
+    fn stderr_suffix(&self) -> String {
+        let lines = self
+            .stderr_tail
+            .lock()
+            .map(|tail| tail.iter().cloned().collect::<Vec<_>>().join(" | "))
+            .unwrap_or_default();
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!(": {lines}")
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
+}
+
+fn spawn_worker(child: &[String]) -> Result<Worker, Error> {
+    let (program, rest) = child
+        .split_first()
+        .ok_or_else(|| Error::Child("empty RUST_DAGPROC_CHILD".into()))?;
+    let mut process = tokio::process::Command::new(program)
+        .args(rest)
+        .arg("--pool")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| Error::Child(format!("{program}: {err}")))?;
+    let stdin = process
+        .stdin
+        .take()
+        .ok_or_else(|| Error::Child(format!("{program}: no stdin pipe")))?;
+    let stdout = process
+        .stdout
+        .take()
+        .ok_or_else(|| Error::Child(format!("{program}: no stdout pipe")))?;
+    let stderr = process
+        .stderr
+        .take()
+        .ok_or_else(|| Error::Child(format!("{program}: no stderr pipe")))?;
+    let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
+    let tail = Arc::clone(&stderr_tail);
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Ok(mut tail) = tail.lock() {
+                if tail.len() == 8 {
+                    tail.pop_front();
+                }
+                tail.push_back(line);
+            }
+        }
+    });
+    Ok(Worker {
+        child: process,
+        stdin,
+        stdout: BufReader::new(stdout),
+        stderr_tail,
+        served: 0,
+    })
+}
+
+struct WarmPool {
+    size: usize,
+    child: Vec<String>,
+    timeout: std::time::Duration,
+    timeout_secs: f64,
+    recycle_requests: u64,
+    round: u64,
+    slots: Vec<Option<Worker>>,
+}
+
+impl WarmPool {
+    fn new(config: &Config) -> Self {
+        let size = config.parsing_processes.max(1);
+        WarmPool {
+            size,
+            child: config.child.clone(),
+            timeout: std::time::Duration::from_secs_f64(config.child_timeout.max(1.0)),
+            timeout_secs: config.child_timeout,
+            recycle_requests: config.pool_recycle_requests,
+            round: 0,
+            slots: (0..size).map(|_| None).collect(),
+        }
+    }
+
+    fn size(&self) -> usize {
+        self.size
+    }
+
+    fn next_round(&mut self) -> u64 {
+        self.round += 1;
+        self.round
+    }
+
+    fn ensure(&mut self, slot: usize) -> Result<(), Error> {
+        if self.slots[slot].is_none() {
+            self.slots[slot] = Some(spawn_worker(&self.child)?);
+            println!("airflow-dagproc: warm worker slot {slot} started");
+        }
+        Ok(())
+    }
+
+    async fn reset(&mut self, slot: usize) {
+        if let Some(worker) = self.slots[slot].take() {
+            kill_worker(worker).await;
+        }
+    }
+
+    async fn recycle(&mut self, slot: usize) {
+        if let Some(worker) = self.slots[slot].take() {
+            stop_worker(worker).await;
+        }
+    }
+
+    async fn after_request(&mut self, slot: usize) {
+        let due = match self.slots[slot].as_mut() {
+            Some(worker) => {
+                worker.served += 1;
+                self.recycle_requests > 0 && worker.served >= self.recycle_requests
+            }
+            None => false,
+        };
+        if due {
+            self.recycle(slot).await;
+        }
+    }
+
+    async fn receive_until(
+        &mut self,
+        slot: usize,
+        label: &str,
+        started: std::time::Instant,
+        timeout: std::time::Duration,
+    ) -> Result<Value, Error> {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        let timeout_error = || {
+            Error::Child(format!(
+                "{label} killed after {:.0}s",
+                timeout.as_secs_f64()
+            ))
+        };
+        if remaining.is_zero() {
+            return Err(timeout_error());
+        }
+        let reply = {
+            let worker = self.slots[slot]
+                .as_mut()
+                .ok_or_else(|| Error::Child(format!("{label}: warm worker missing")))?;
+            tokio::time::timeout(remaining, worker.receive()).await
+        };
+        match reply {
+            Err(_) => Err(timeout_error()),
+            Ok(Err(message)) => Err(Error::Child(format!("{label}: {message}"))),
+            Ok(Ok(reply)) => Ok(reply),
+        }
+    }
+
+    async fn call(&mut self, slot: usize, label: &str, mut request: Value) -> Result<Value, Error> {
+        if let Some(fields) = request.as_object_mut() {
+            fields
+                .entry("timeout")
+                .or_insert_with(|| json!(self.timeout_secs));
+        }
+        self.ensure(slot)?;
+        let started = std::time::Instant::now();
+        let sent = {
+            let worker = self.slots[slot].as_mut().expect("ensured worker");
+            worker.send(&request).await
+        };
+        if let Err(message) = sent {
+            self.reset(slot).await;
+            return Err(Error::Child(format!("{label}: {message}")));
+        }
+        match self.receive_until(slot, label, started, self.timeout).await {
+            Ok(reply) => {
+                self.after_request(slot).await;
+                Ok(reply)
+            }
+            Err(err) => {
+                self.reset(slot).await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn shutdown(&mut self) {
+        for slot in 0..self.slots.len() {
+            if let Some(worker) = self.slots[slot].take() {
+                stop_worker(worker).await;
+            }
+        }
+    }
+}
+
+async fn kill_worker(mut worker: Worker) {
+    let _ = worker.child.start_kill();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), worker.child.wait()).await;
+}
+
+async fn stop_worker(mut worker: Worker) {
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        worker.stdin.write_all(b"{\"mode\":\"shutdown\"}\n").await?;
+        worker.stdin.flush().await
+    })
+    .await;
+    match tokio::time::timeout(std::time::Duration::from_secs(3), worker.child.wait()).await {
+        Ok(_) => {}
+        Err(_) => {
+            let _ = worker.child.start_kill();
+            let _ = worker.child.wait().await;
+        }
+    }
+}
+
+struct ShardPlan {
+    slot: usize,
+    offset: usize,
+    host_out: PathBuf,
+    guard: std::time::Duration,
+    request: Value,
+}
+
 pub struct DagProcessor {
     pool: &'static PgPool,
     job_id: i32,
     config: Config,
     parsed: HashMap<(String, String), std::time::Instant>,
     heartbeat_task: Option<tokio::task::JoinHandle<()>>,
+    workers: WarmPool,
 }
 
 impl DagProcessor {
@@ -260,12 +556,14 @@ impl DagProcessor {
                     .await;
             }
         });
+        let workers = WarmPool::new(&config);
         Ok(DagProcessor {
             pool,
             job_id,
             config,
             parsed: HashMap::new(),
             heartbeat_task: Some(heartbeat),
+            workers,
         })
     }
 
@@ -277,7 +575,8 @@ impl DagProcessor {
         Ok(())
     }
 
-    pub async fn complete(&self) -> Result<(), Error> {
+    pub async fn complete(&mut self) -> Result<(), Error> {
+        self.workers.shutdown().await;
         if let Some(task) = &self.heartbeat_task {
             task.abort();
         }
@@ -313,7 +612,7 @@ impl DagProcessor {
                 "airflow-dagproc: parsing {} priority file(s)",
                 priority_due.len()
             );
-            let parsed = self.parse_files(&priority_due).await?;
+            let parsed = self.parse_files(&priority_due, "priority").await?;
             for result in &parsed {
                 self.persist(result).await?;
                 self.parsed.insert(
@@ -370,7 +669,7 @@ impl DagProcessor {
                     manifest.len()
                 );
                 let results = self
-                    .manifest_round("callbacks", &manifest, &["--callbacks"])
+                    .manifest_round("callbacks", "callbacks", &manifest)
                     .await?;
                 for path in results {
                     let text = std::fs::read_to_string(&path)
@@ -388,7 +687,7 @@ impl DagProcessor {
         let mut due: Vec<(String, String, String)> = Vec::new();
         let mut live: HashMap<String, Vec<String>> = HashMap::new();
         for spec in &specs {
-            let files: Vec<String> = self.child_json(&["--discover", &spec.path]).await?;
+            let files: Vec<String> = self.discover(&spec.path).await?;
             live.insert(spec.name.clone(), files.clone());
             for relative in files {
                 let key = (spec.name.clone(), relative.clone());
@@ -412,7 +711,7 @@ impl DagProcessor {
         }
         println!("airflow-dagproc: parsing {} file(s)", due.len());
         let started = std::time::Instant::now();
-        let parsed = self.parse_files(&due).await?;
+        let parsed = self.parse_files(&due, "parse").await?;
         for result in &parsed {
             self.persist(result).await?;
             actions += 1;
@@ -426,17 +725,29 @@ impl DagProcessor {
         Ok(actions)
     }
 
-    async fn bundles(&self) -> Result<Vec<airflow_bundle::BundleSpec>, Error> {
-        let output = self.child(&["--bundles"]).await?;
-        let text = String::from_utf8_lossy(&output);
-        let line = text.lines().rev().find(|line| !line.trim().is_empty());
-        let line = line.ok_or_else(|| Error::Child("no bundle output".into()))?;
-        airflow_bundle::parse_specs(line).map_err(|err| Error::Json(err.to_string()))
+    async fn bundles(&mut self) -> Result<Vec<airflow_bundle::BundleSpec>, Error> {
+        let reply = self
+            .workers
+            .call(0, "bundles", json!({"mode": "bundles"}))
+            .await?;
+        let result = reply.get("result").cloned().unwrap_or(Value::Null);
+        let text = serde_json::to_string(&result).map_err(|err| Error::Json(err.to_string()))?;
+        airflow_bundle::parse_specs(&text).map_err(|err| Error::Json(err.to_string()))
+    }
+
+    async fn discover(&mut self, root: &str) -> Result<Vec<String>, Error> {
+        let reply = self
+            .workers
+            .call(0, "discover", json!({"mode": "discover", "root": root}))
+            .await?;
+        serde_json::from_value(reply.get("result").cloned().unwrap_or(Value::Null))
+            .map_err(|err| Error::Json(err.to_string()))
     }
 
     async fn parse_files(
-        &self,
+        &mut self,
         due: &[(String, String, String)],
+        mode: &str,
     ) -> Result<Vec<ParsedFile>, Error> {
         let manifest: Vec<Value> = due
             .iter()
@@ -448,7 +759,7 @@ impl DagProcessor {
                 })
             })
             .collect();
-        let out = self.manifest_round("parse", &manifest, &[]).await?;
+        let out = self.manifest_round(mode, mode, &manifest).await?;
         let mut results = Vec::with_capacity(out.len());
         for path in out {
             let text = std::fs::read_to_string(&path)
@@ -551,7 +862,7 @@ impl DagProcessor {
     /// Second round: the timetable turns each dag's reference run into its next slot. Built-in
     /// timetables are computed natively; only custom/plugin timetables go to the Python child.
     async fn write_next_runs(
-        &self,
+        &mut self,
         parsed: &[ParsedFile],
         live: &HashMap<String, Vec<String>>,
     ) -> Result<usize, Error> {
@@ -602,7 +913,7 @@ impl DagProcessor {
             plugin_manifest.len()
         );
         let out = self
-            .manifest_round("next", &plugin_manifest, &["--next-runs"])
+            .manifest_round("next", "next-runs", &plugin_manifest)
             .await?;
         for path in out {
             let text = std::fs::read_to_string(&path)
@@ -623,62 +934,134 @@ impl DagProcessor {
         Ok(actions)
     }
 
-    /// Write a manifest into the workdir, run one batch child call, and return its output files.
+    /// Write one manifest per pool slot into the workdir, run the shards concurrently, and
+    /// return their output files in the old per-index filename order.
     async fn manifest_round(
-        &self,
+        &mut self,
         name: &str,
+        mode: &str,
         manifest: &[Value],
-        extra: &[&str],
     ) -> Result<Vec<PathBuf>, Error> {
-        let manifest_path = Path::new(&self.config.workdir).join(format!("{name}-manifest.json"));
-        let out_dir = Path::new(&self.config.workdir).join(name);
-        let _ = std::fs::remove_dir_all(&out_dir);
-        ensure_private_dir(&out_dir)
-            .map_err(|err| Error::Child(format!("{}: {err}", out_dir.display())))?;
-        if std::fs::symlink_metadata(&manifest_path).is_ok_and(|meta| meta.file_type().is_symlink())
-        {
-            return Err(Error::Child(format!(
-                "{} is a symlink",
-                manifest_path.display()
-            )));
+        if manifest.is_empty() {
+            return Ok(Vec::new());
         }
-        std::fs::write(
-            &manifest_path,
-            serde_json::to_vec(manifest).map_err(|err| Error::Json(err.to_string()))?,
-        )
-        .map_err(|err| Error::Child(format!("{}: {err}", manifest_path.display())))?;
-        let child_manifest = format!("{}/{name}-manifest.json", self.config.child_work);
-        let child_out = format!("{}/{name}", self.config.child_work);
-        let mut args: Vec<String> = vec!["--manifest".to_string(), child_manifest];
-        args.extend(extra.iter().map(|flag| flag.to_string()));
-        args.push("--out-dir".to_string());
-        args.push(child_out);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.child(&refs).await?;
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&out_dir)
-            .map_err(|err| Error::Child(format!("{}: {err}", out_dir.display())))?
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_type().is_ok_and(|file_type| file_type.is_file()))
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-            .collect();
-        files.sort();
-        Ok(files)
-    }
-
-    async fn child_json<T: serde::de::DeserializeOwned>(&self, args: &[&str]) -> Result<T, Error> {
-        let output = self.child(args).await?;
-        let text = String::from_utf8_lossy(&output);
-        let line = text
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .ok_or_else(|| Error::Child(format!("no output for {args:?}")))?;
-        serde_json::from_str(line).map_err(|err| Error::Json(err.to_string()))
-    }
-
-    async fn child(&self, args: &[&str]) -> Result<Vec<u8>, Error> {
-        run_child(&self.config, args).await
+        let shard_count = self.workers.size().min(manifest.len()).max(1);
+        let name_dir = Path::new(&self.config.workdir).join(name);
+        let _ = std::fs::remove_dir_all(&name_dir);
+        ensure_private_dir(&name_dir)
+            .map_err(|err| Error::Child(format!("{}: {err}", name_dir.display())))?;
+        let round = self.workers.next_round();
+        let round_dir = name_dir.join(round.to_string());
+        ensure_private_dir(&round_dir)
+            .map_err(|err| Error::Child(format!("{}: {err}", round_dir.display())))?;
+        let per = manifest.len() / shard_count;
+        let extra = manifest.len() % shard_count;
+        let mut plans = Vec::with_capacity(shard_count);
+        let mut offset = 0;
+        for slot in 0..shard_count {
+            let end = offset + per + usize::from(slot < extra);
+            let host_out = round_dir.join(slot.to_string());
+            ensure_private_dir(&host_out)
+                .map_err(|err| Error::Child(format!("{}: {err}", host_out.display())))?;
+            let host_manifest = round_dir.join(format!("{slot}-manifest.json"));
+            if std::fs::symlink_metadata(&host_manifest)
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                return Err(Error::Child(format!(
+                    "{} is a symlink",
+                    host_manifest.display()
+                )));
+            }
+            std::fs::write(
+                &host_manifest,
+                serde_json::to_vec(&manifest[offset..end])
+                    .map_err(|err| Error::Json(err.to_string()))?,
+            )
+            .map_err(|err| Error::Child(format!("{}: {err}", host_manifest.display())))?;
+            let child_manifest = format!(
+                "{}/{name}/{round}/{slot}-manifest.json",
+                self.config.child_work
+            );
+            let child_out = format!("{}/{name}/{round}/{slot}", self.config.child_work);
+            // Per-file timeout runs in the worker; this is only the batch safety net.
+            let guard_secs = self.config.child_timeout.max(1.0) * (end - offset) as f64 + 30.0;
+            plans.push(ShardPlan {
+                slot,
+                offset,
+                host_out,
+                guard: std::time::Duration::from_secs_f64(guard_secs),
+                request: json!({
+                    "mode": mode,
+                    "manifest": child_manifest,
+                    "out_dir": child_out,
+                    "timeout": self.config.child_timeout,
+                    "guard": guard_secs,
+                }),
+            });
+            offset = end;
+        }
+        for plan in &plans {
+            self.workers.ensure(plan.slot)?;
+        }
+        let started = std::time::Instant::now();
+        for plan in &plans {
+            let sent = {
+                let worker = self.workers.slots[plan.slot]
+                    .as_mut()
+                    .expect("worker ensured");
+                worker.send(&plan.request).await
+            };
+            if let Err(message) = sent {
+                for other in &plans {
+                    self.workers.reset(other.slot).await;
+                }
+                return Err(Error::Child(format!("{mode}: {message}")));
+            }
+        }
+        let mut first_error: Option<Error> = None;
+        for plan in &plans {
+            if let Err(err) = self
+                .workers
+                .receive_until(plan.slot, mode, started, plan.guard)
+                .await
+            {
+                self.workers.reset(plan.slot).await;
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+        }
+        if let Some(err) = first_error {
+            return Err(err);
+        }
+        for plan in &plans {
+            self.workers.after_request(plan.slot).await;
+        }
+        let mut outputs: Vec<(String, PathBuf)> = Vec::new();
+        for plan in &plans {
+            let entries = std::fs::read_dir(&plan.host_out)
+                .map_err(|err| Error::Child(format!("{}: {err}", plan.host_out.display())))?;
+            for entry in entries {
+                let entry = entry
+                    .map_err(|err| Error::Child(format!("{}: {err}", plan.host_out.display())))?;
+                if !entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
+                    continue;
+                }
+                let path = entry.path();
+                if path.extension().is_none_or(|extension| extension != "json") {
+                    continue;
+                }
+                let local: usize = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .and_then(|stem| stem.parse().ok())
+                    .ok_or_else(|| Error::Child(format!("unexpected output {}", path.display())))?;
+                let global = plan.offset + local;
+                outputs.push((format!("{global}.json"), path));
+            }
+        }
+        outputs.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(outputs.into_iter().map(|(_, path)| path).collect())
     }
 
     /// `max_runs_reached`: the harness runs a finite number of loops.
@@ -736,50 +1119,23 @@ pub async fn run(max_runs: Option<u32>) -> Result<(), Error> {
     processor.run(max_runs).await
 }
 
-/// Run one batch child call and kill it at `[dag_processor] dag_file_processor_timeout`, like the
-/// reference's file-processor timeout: a DAG file that hangs in import must not stop the loop.
-async fn run_child(config: &Config, args: &[&str]) -> Result<Vec<u8>, Error> {
-    let (program, rest) = config
-        .child
-        .split_first()
-        .ok_or_else(|| Error::Child("empty RUST_DAGPROC_CHILD".into()))?;
-    let child = tokio::process::Command::new(program)
-        .args(rest)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| Error::Child(format!("{program}: {err}")))?;
-    let timeout = std::time::Duration::from_secs_f64(config.child_timeout.max(1.0));
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .map_err(|_| {
-            Error::Child(format!(
-                "{args:?} killed after {:.0}s",
-                config.child_timeout
-            ))
-        })?
-        .map_err(|err| Error::Child(format!("{program}: {err}")))?;
-    if !output.status.success() {
-        return Err(Error::Child(format!(
-            "{args:?} exited {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .rev()
-                .take(3)
-                .collect::<Vec<_>>()
-                .join(" | ")
-        )));
-    }
-    Ok(output.stdout)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FAKE_WORKER: &str = r#"#!/bin/sh
+counter="$1"
+echo spawn >> "$counter"
+while IFS= read -r line; do
+  case "$line" in
+    *'"mode":"shutdown"'*) exit 0 ;;
+    *'"mode":"crash"'*) exit 7 ;;
+    *'"mode":"hang"'*) exec sleep 30 ;;
+    *'"mode":"fail"'*) printf '{"ok":false,"error":"boom"}\n' ;;
+    *) printf '{"ok":true,"failures":0,"pid":%s}\n' "$$" ;;
+  esac
+done
+"#;
 
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
@@ -802,8 +1158,29 @@ mod tests {
             min_serialized_update_interval: None,
             max_callbacks_per_loop: 20,
             dags_are_paused_at_creation: true,
+            parsing_processes: 1,
+            pool_recycle_requests: 0,
             max_runs: None,
         }
+    }
+
+    fn pool_config(root: &Path, child_timeout: f64) -> Config {
+        let script = root.join("worker.sh");
+        std::fs::write(&script, FAKE_WORKER).expect("fake worker");
+        config(
+            vec![
+                "sh".to_string(),
+                script.to_string_lossy().to_string(),
+                root.join("spawns").to_string_lossy().to_string(),
+            ],
+            child_timeout,
+        )
+    }
+
+    fn spawns(root: &Path) -> usize {
+        std::fs::read_to_string(root.join("spawns"))
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
     }
 
     /// `/tmp/airflow-dagproc` is shared: a planted symlink or a world-writable directory would let
@@ -843,17 +1220,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A DAG that hangs in import must be killed at the reference's file-processor timeout, not
-    /// block every later bundle pass.
     #[tokio::test]
-    async fn a_hung_child_is_killed_at_the_timeout() {
-        let config = config(vec!["sh".to_string(), "-c".to_string()], 0.2);
+    async fn warm_pool_reuses_one_worker_across_requests() {
+        let root = scratch("pool-reuse");
+        let config = pool_config(&root, 5.0);
+        let mut pool = WarmPool::new(&config);
+        let first = pool
+            .call(0, "ping", json!({"mode": "ping"}))
+            .await
+            .expect("first request");
+        let second = pool
+            .call(0, "ping", json!({"mode": "ping"}))
+            .await
+            .expect("second request");
+        assert_eq!(first["pid"], second["pid"]);
+        assert_eq!(spawns(&root), 1);
+        pool.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A hung DAG must not stop the manager, and a crashed/timed-out worker must be replaced for
+    /// the next manifest instead of staying wedged in its slot.
+    #[tokio::test]
+    async fn warm_pool_restarts_after_crash_and_timeout() {
+        let root = scratch("pool-restart");
+        let config = pool_config(&root, 0.2);
+        let mut pool = WarmPool::new(&config);
+        let crashed = pool.call(0, "crash", json!({"mode": "crash"})).await;
+        assert!(matches!(crashed, Err(Error::Child(_))), "{crashed:?}");
+        let ok = pool
+            .call(0, "ping", json!({"mode": "ping"}))
+            .await
+            .expect("restarted after crash");
+        assert!(ok["pid"].is_number());
+        assert_eq!(spawns(&root), 2);
+
         let started = std::time::Instant::now();
-        let result = run_child(&config, &["sleep 30"]).await;
+        let timed_out = pool.call(0, "hang", json!({"mode": "hang"})).await;
         assert!(
-            matches!(&result, Err(Error::Child(message)) if message.contains("killed after")),
-            "{result:?}"
+            matches!(&timed_out, Err(Error::Child(message)) if message.contains("killed after")),
+            "{timed_out:?}"
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        let ok = pool
+            .call(0, "ping", json!({"mode": "ping"}))
+            .await
+            .expect("restarted after timeout");
+        assert!(ok["pid"].is_number());
+        assert_eq!(spawns(&root), 3);
+        pool.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn warm_pool_recycles_a_slot_after_the_request_limit() {
+        let root = scratch("pool-recycle");
+        let mut config = pool_config(&root, 5.0);
+        config.pool_recycle_requests = 2;
+        let mut pool = WarmPool::new(&config);
+        let first = pool
+            .call(0, "ping", json!({"mode": "ping"}))
+            .await
+            .expect("first request");
+        let second = pool
+            .call(0, "ping", json!({"mode": "ping"}))
+            .await
+            .expect("second request");
+        assert_eq!(first["pid"], second["pid"]);
+        assert_eq!(spawns(&root), 1);
+        let third = pool
+            .call(0, "ping", json!({"mode": "ping"}))
+            .await
+            .expect("third request");
+        assert_ne!(second["pid"], third["pid"]);
+        assert_eq!(spawns(&root), 2);
+        pool.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

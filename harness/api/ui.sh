@@ -20,9 +20,11 @@ fi
 ASSET=$(cd "$DIST/assets" && ls index-*.js | head -1)
 
 BASE="http://localhost:8080"
+FALLBACK_LOG="/tmp/ui-fallback.log"
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
-  (PORT=18080 RUST_UI_DIST="$DIST" AIRFLOW__RUST_UI__MODE=react sh scripts/run-rust-server.sh > /tmp/ui-front.log 2>&1 &)
+  rm -f "$FALLBACK_LOG"
+  (PORT=18080 RUST_UI_DIST="$DIST" RUST_FALLBACK_LOG="$FALLBACK_LOG" AIRFLOW__RUST_UI__MODE=react sh scripts/run-rust-server.sh > /tmp/ui-front.log 2>&1 &)
   for _ in $(seq 1 60); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
     [ "$code" = "200" ] && break
@@ -42,6 +44,17 @@ fetch() {
   printf '%s|%s|%s\n' "$label" "$meta" "$(shasum -a 256 "$file" | cut -d' ' -f1)"
 }
 
+# Conditional GET using whatever ETag the side under test returns; both must answer 304.
+fetch_304() {
+  local label="$1" path="$2"
+  local etag status
+  etag=$(curl -sS -D - -o /dev/null "$BASE$path" | tr -d '\r' |
+    awk -F': ' 'tolower($1) == "etag" { print $2 }')
+  status=$(curl -sS -o /tmp/ui-304.bin -w '%{http_code}|%{size_download}' \
+    -H "If-None-Match: $etag" "$BASE$path")
+  printf '%s|etag=%s|%s\n' "$label" "$([ -n "$etag" ] && echo yes || echo no)" "$status"
+}
+
 {
   fetch shell /ui/
   fetch shell-without-slash /ui
@@ -50,5 +63,22 @@ fetch() {
   fetch bundle "/static/assets/$ASSET"
   fetch missing /static/nope.js
   fetch traversal /static/../apache/airflow/config
+  fetch languages /static/i18n/languages.json
+  fetch locale-en-common /static/i18n/locales/en/common.json
+  fetch locale-en-common-v '/static/i18n/locales/en/common.json?v=3.4.1'
+  fetch locale-en-dag /static/i18n/locales/en/dag.json
+  fetch locale-ar-common /static/i18n/locales/ar/common.json
+  fetch locale-he-components /static/i18n/locales/he/components.json
+  fetch locale-de-dags /static/i18n/locales/de/dags.json
+  fetch locale-zh-cn-tasks /static/i18n/locales/zh-CN/tasks.json
+  fetch locale-zh-tw-hitl /static/i18n/locales/zh-TW/hitl.json
+  fetch locale-missing /static/i18n/locales/en/nope.json
+  fetch locale-unknown /static/i18n/locales/xx/common.json
+  fetch_304 locale-conditional /static/i18n/locales/ar/common.json
 } > /tmp/ui-out.txt
+if [ "$MODE" = "--rust" ] && grep -Eq '^GET /static/i18n' "$FALLBACK_LOG"; then
+  echo "i18n routes fell back to the original:" >&2
+  cat "$FALLBACK_LOG" >&2
+  exit 1
+fi
 cat /tmp/ui-out.txt
