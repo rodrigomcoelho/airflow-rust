@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::port::{Scheduler, SchedulerError, run_json, ti_json};
-use crate::state::{self, RunVerdict};
+use crate::state::{self, RunVerdict, TaskFacts};
 
 /// `(relative_fileloc, bundle_name, has_success_callback, has_failure_callback)`.
 type DagCallbackRow = (Option<String>, Option<String>, Option<bool>, Option<bool>);
@@ -66,26 +66,26 @@ struct ReadyOutcome {
 }
 
 impl Scheduler {
-    /// The parsed facts of a Dag: from the bounded cache when the stored version matches,
-    /// otherwise read once and cached. Only [`DagFacts`] is kept, never the raw document.
+    /// The parsed facts of a Dag: from the bounded cache when the stored version and hash
+    /// match, otherwise read once and cached. Only [`DagFacts`] is kept, never the raw document.
     pub(super) async fn dag_facts(
         &self,
         dag_id: &str,
     ) -> Result<Option<std::sync::Arc<crate::state::DagFacts>>, SchedulerError> {
-        let row: Option<(String, Value)> = sqlx::query_as(
-            "select dag_version_id::text, data->'dag' from serialized_dag where dag_id = $1",
+        let row: Option<(String, String, Value)> = sqlx::query_as(
+            "select dag_version_id::text, dag_hash, data->'dag' from serialized_dag where dag_id = $1",
         )
         .bind(dag_id)
         .fetch_optional(self.pool)
         .await?;
-        let Some((version, serialized)) = row else {
+        let Some((version, hash, serialized)) = row else {
             return Ok(None);
         };
         if let Some(facts) = self
             .dag_cache
             .lock()
             .expect("dag cache")
-            .get(dag_id, &version)
+            .get(dag_id, &version, &hash)
         {
             return Ok(Some(facts));
         }
@@ -93,25 +93,31 @@ impl Scheduler {
         self.dag_cache
             .lock()
             .expect("dag cache")
-            .insert(dag_id, version, facts.clone());
+            .insert(dag_id, version, hash, facts.clone());
         Ok(Some(facts))
     }
 
-    /// Plain version reconcile once per pass: changed or deleted Dags leave the cache.
+    /// Plain version reconcile once per pass: changed, rewritten or deleted Dags leave the cache.
     pub(super) async fn reconcile_dag_cache(&self) -> Result<(), SchedulerError> {
         let dag_ids = self.dag_cache.lock().expect("dag cache").dag_ids();
         if dag_ids.is_empty() {
             return Ok(());
         }
         let rows = sqlx::query(
-            "select dag_id, dag_version_id::text from serialized_dag where dag_id = any($1)",
+            "select dag_id, dag_version_id::text, dag_hash from serialized_dag where dag_id = any($1)",
         )
         .bind(&dag_ids)
         .fetch_all(self.pool)
         .await?;
-        let current: Vec<(String, String)> = rows
+        let current: Vec<(String, String, String)> = rows
             .iter()
-            .map(|row| (row.get("dag_id"), row.get("dag_version_id")))
+            .map(|row| {
+                (
+                    row.get("dag_id"),
+                    row.get("dag_version_id"),
+                    row.get("dag_hash"),
+                )
+            })
             .collect();
         self.dag_cache
             .lock()
@@ -145,15 +151,27 @@ impl Scheduler {
             return Ok(0);
         }
         let outcome: Result<usize, SchedulerError> = async {
-            if self.handle_run_timeout(&mut tx, dag_id, run_id).await? {
+            let Some(facts) = self.dag_facts(dag_id).await? else {
+                return Err(SchedulerError::MissingDag(dag_id.to_string()));
+            };
+            if facts.fail_fast {
+                // The real fail_fast lands with the executor integration (PR3); until then
+                // the Dag must not fail silently.
+                self.warn_unsupported(&mut tx, dag_id, "", "fail_fast")
+                    .await?;
+            }
+            if self
+                .handle_run_timeout(&mut tx, dag_id, run_id, &facts)
+                .await?
+            {
                 return Ok(1);
             }
-            let ready = self.get_ready(&mut tx, dag_id, run_id).await?;
+            let ready = self.get_ready(&mut tx, dag_id, run_id, &facts).await?;
             let actions = self
                 .update_run_state(&mut tx, dag_id, run_id, &ready)
                 .await?;
             if actions == 0 {
-                return self.schedule_tis(&mut tx, dag_id, &ready).await;
+                return self.schedule_tis(&mut tx, dag_id, &facts, &ready).await;
             }
             Ok(actions)
         }
@@ -200,10 +218,8 @@ impl Scheduler {
         tx: &mut Transaction<'_, Postgres>,
         dag_id: &str,
         run_id: &str,
+        facts: &crate::state::DagFacts,
     ) -> Result<bool, SchedulerError> {
-        let Some(facts) = self.dag_facts(dag_id).await? else {
-            return Ok(false);
-        };
         let Some(timeout) = facts.dagrun_timeout_secs else {
             return Ok(false);
         };
@@ -246,7 +262,7 @@ impl Scheduler {
         .execute(&mut **tx)
         .await?;
         println!("airflow-scheduler: run {run_id} of {dag_id} timed out");
-        self.produce_dag_callback(tx, dag_id, run_id, true, "timeout")
+        self.produce_dag_callback(tx, dag_id, run_id, true, "timed_out")
             .await?;
         Ok(true)
     }
@@ -257,10 +273,8 @@ impl Scheduler {
         tx: &mut Transaction<'_, Postgres>,
         dag_id: &str,
         run_id: &str,
+        facts: &crate::state::DagFacts,
     ) -> Result<ReadyOutcome, SchedulerError> {
-        let Some(facts) = self.dag_facts(dag_id).await? else {
-            return Err(SchedulerError::MissingDag(dag_id.to_string()));
-        };
         let mut outcome = ReadyOutcome::default();
         let rows = sqlx::query(
             r#"
@@ -307,6 +321,62 @@ impl Scheduler {
                 (task_id, region),
                 (row.get("id"), state, row.get("retry_at")),
             );
+        }
+
+        // Plain version reconcile: a task added to the Dag after the run started has no TI row,
+        // and without one its downstream would wait forever. The document is re-read only in
+        // this rare case and filtered to the missing tasks, so the cache keeps parsed facts
+        // only; `create_task_instances` itself is reused untouched.
+        let missing: Vec<&str> = facts
+            .order
+            .iter()
+            .filter(|task_id| !by_task.contains_key(*task_id))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            let dag: Option<Value> =
+                sqlx::query_scalar("select data->'dag' from serialized_dag where dag_id = $1")
+                    .bind(dag_id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            let version: Option<String> = sqlx::query_scalar(
+                "select dag_version_id::text from serialized_dag where dag_id = $1",
+            )
+            .bind(dag_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if let (Some(mut dag), Some(version)) = (dag, version) {
+                if let Some(tasks) = dag.get_mut("tasks").and_then(Value::as_array_mut) {
+                    tasks.retain(|item| {
+                        item.get("__var")
+                            .and_then(|task| task.get("task_id"))
+                            .and_then(Value::as_str)
+                            .is_some_and(|task_id| missing.contains(&task_id))
+                    });
+                }
+                let run = sqlx::query(
+                    "select logical_date, context_carrier from dag_run where dag_id = $1 and run_id = $2",
+                )
+                .bind(dag_id)
+                .bind(run_id)
+                .fetch_one(&mut **tx)
+                .await?;
+                let logical_date: Option<DateTime<Utc>> = run.get("logical_date");
+                let carrier: Option<Value> = run.try_get("context_carrier")?;
+                let carrier = carrier
+                    .and_then(|value| value.get("__var").cloned())
+                    .unwrap_or(Value::Null);
+                airflow_dags::dags_write::create_task_instances(
+                    tx,
+                    dag_id,
+                    run_id,
+                    &version,
+                    &dag,
+                    logical_date,
+                    &carrier,
+                )
+                .await?;
+            }
         }
 
         // `ReadyToRescheduleDep`: one grouped read for the whole run.
@@ -377,7 +447,7 @@ impl Scheduler {
             select ti.task_id, ti.region_index, x.value
               from xcom_v2 x
               join task_instance ti on ti.id = x.task_instance_id
-             where x.dag_id = $1 and x.run_id = $2 and x.key = 'skipmixin_key'
+             where ti.dag_id = $1 and ti.run_id = $2 and x.key = 'skipmixin_key'
             "#,
         )
         .bind(dag_id)
@@ -396,11 +466,13 @@ impl Scheduler {
             let Some(task) = facts.tasks.get(task_id) else {
                 continue;
             };
-            if !airflow_readiness::is_scheduleable(old_state.as_deref()) {
+            if is_finished(old_state.as_deref()) {
                 continue;
             }
+            let scheduleable = airflow_readiness::is_scheduleable(old_state.as_deref());
             let mut retry_at = *retry_at;
-            if old_state.as_deref() == Some("up_for_retry") {
+            let mut retry_pending = false;
+            if scheduleable && old_state.as_deref() == Some("up_for_retry") {
                 if retry_at.is_none() {
                     let base: Option<DateTime<Utc>> = sqlx::query_scalar(
                         "select end_date from task_instance where id = $1::uuid",
@@ -413,7 +485,8 @@ impl Scheduler {
                             (task.retry_delay_secs * 1_000_000.0) as i64,
                         );
                     sqlx::query(
-                        "update task_instance set retry_at = $2 where id = $1::uuid and retry_at is null",
+                        "update task_instance set retry_at = $2 \
+                         where id = $1::uuid and retry_at is null and state = 'up_for_retry'",
                     )
                     .bind(id)
                     .bind(deadline)
@@ -421,17 +494,13 @@ impl Scheduler {
                     .await?;
                     retry_at = Some(deadline);
                 }
-                if retry_at.is_some_and(|at| at >= now) {
-                    // Not due yet; `_are_premature_tis` still counts it as runnable.
-                    outcome.runnable = true;
-                    continue;
-                }
+                retry_pending = retry_at.is_some_and(|at| at >= now);
             }
 
             // Setup constraint (`trigger_rule_dep._evaluate_setup_constraint`), skipped for
             // teardowns. A skipped setup skips the task; a failed one fails it upstream.
             let (direct_setups, _) = facts.setup_context(task_id);
-            if !task.is_teardown {
+            if scheduleable && !retry_pending && !task.is_teardown {
                 let mut blocked = None;
                 for setup in facts.setup_ancestors.get(task_id).into_iter().flatten() {
                     let setup_states: Vec<Option<&str>> = by_task
@@ -571,14 +640,15 @@ impl Scheduler {
                 skip: skip_decision,
                 now,
             };
-            match airflow_readiness::is_ready(&ti, &upstream) {
-                airflow_readiness::Ready::Ready => outcome.ready.push(ReadyTi {
+            let verdict = airflow_readiness::is_ready(&ti, &upstream);
+            match verdict {
+                airflow_readiness::Ready::Ready if scheduleable => outcome.ready.push(ReadyTi {
                     id: id.clone(),
                     task_id: task_id.clone(),
                     old_state: old_state.clone(),
                     action: ReadyAction::Schedule,
                 }),
-                airflow_readiness::Ready::UpstreamFailed => {
+                airflow_readiness::Ready::UpstreamFailed if scheduleable => {
                     outcome.changed = true;
                     outcome.ready.push(ReadyTi {
                         id: id.clone(),
@@ -587,7 +657,7 @@ impl Scheduler {
                         action: ReadyAction::UpstreamFailed,
                     });
                 }
-                airflow_readiness::Ready::Skipped => {
+                airflow_readiness::Ready::Skipped if scheduleable => {
                     outcome.changed = true;
                     outcome.ready.push(ReadyTi {
                         id: id.clone(),
@@ -596,7 +666,24 @@ impl Scheduler {
                         action: ReadyAction::Skipped,
                     });
                 }
-                airflow_readiness::Ready::Waiting(_) | airflow_readiness::Ready::Undecidable(_) => {
+                _ => {}
+            }
+            if verdict == airflow_readiness::Ready::Ready {
+                outcome.runnable = true;
+            } else {
+                // `_are_premature_tis`: ignore the retry and reschedule periods, so a live
+                // TI (running, queued, scheduled) or a parked retry still counts as runnable
+                // and the run is not declared deadlocked.
+                let mut premature = ti.clone();
+                premature.retry_at = None;
+                premature.reschedule_at = None;
+                if premature.state == Some("up_for_retry") {
+                    premature.state = None;
+                }
+                if airflow_readiness::is_ready(&premature, &upstream)
+                    == airflow_readiness::Ready::Ready
+                {
+                    outcome.runnable = true;
                 }
             }
         }
@@ -633,72 +720,21 @@ impl Scheduler {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         dag_id: &str,
+        facts: &crate::state::DagFacts,
         ready: &ReadyOutcome,
     ) -> Result<usize, SchedulerError> {
-        let Some(facts) = self.dag_facts(dag_id).await? else {
-            return Ok(0);
-        };
         let mut count = 0;
         for item in &ready.ready {
             let task = facts.tasks.get(&item.task_id);
-            let affected = match item.action {
-                ReadyAction::Schedule if task.is_some_and(|task| task.runs_inline()) => {
-                    sqlx::query(
-                        r#"
-                        update task_instance
-                           set state = 'success', start_date = now(), end_date = now(),
-                               duration = 0, try_number = greatest(try_number, 1),
-                               retry_at = null, retry_delay_override = null, retry_reason = null
-                         where id = $1::uuid and state is not distinct from $2
-                        "#,
-                    )
-                    .bind(&item.id)
-                    .bind(&item.old_state)
-                    .execute(&mut **tx)
-                    .await?
-                    .rows_affected()
-                }
-                ReadyAction::Schedule => {
-                    if let Some(task) = task
-                        && task.start_from_trigger
-                    {
-                        self.warn_unsupported(tx, dag_id, &item.task_id, "start_from_trigger")
-                            .await?;
-                    }
-                    sqlx::query(
-                        r#"
-                        update task_instance
-                           set state = 'scheduled', scheduled_dttm = now(),
-                               try_number = greatest(try_number, 1),
-                               retry_at = null, retry_delay_override = null, retry_reason = null
-                         where id = $1::uuid and state is not distinct from $2
-                        "#,
-                    )
-                    .bind(&item.id)
-                    .bind(&item.old_state)
-                    .execute(&mut **tx)
-                    .await?
-                    .rows_affected()
-                }
-                ReadyAction::UpstreamFailed | ReadyAction::Skipped => {
-                    let next = if item.action == ReadyAction::Skipped {
-                        "skipped"
-                    } else {
-                        "upstream_failed"
-                    };
-                    sqlx::query(
-                        "update task_instance set state = $2 \
-                         where id = $1::uuid and state is not distinct from $3",
-                    )
-                    .bind(&item.id)
-                    .bind(next)
-                    .bind(&item.old_state)
-                    .execute(&mut **tx)
-                    .await?
-                    .rows_affected()
-                }
-            };
-            count += affected as usize;
+            if item.action == ReadyAction::Schedule
+                && let Some(task) = task
+                && task.start_from_trigger
+                && !task.runs_inline()
+            {
+                self.warn_unsupported(tx, dag_id, &item.task_id, "start_from_trigger")
+                    .await?;
+            }
+            count += write_ready(tx, item, task).await? as usize;
         }
         Ok(count)
     }
@@ -712,13 +748,15 @@ impl Scheduler {
         run_id: &str,
         outcome: &ReadyOutcome,
     ) -> Result<usize, SchedulerError> {
-        // `update_state` stamps the decision before evaluating dependencies.
+        // `update_state` stamps the decision before evaluating dependencies; the reference
+        // also records which scheduler job is responsible for the run.
         sqlx::query(
-            "update dag_run set last_scheduling_decision = now() \
+            "update dag_run set last_scheduling_decision = now(), scheduled_by_job_id = $3 \
              where dag_id = $1 and run_id = $2 and state = 'running'",
         )
         .bind(dag_id)
         .bind(run_id)
+        .bind(self.job_id)
         .execute(&mut **tx)
         .await?;
         let should_schedule = !outcome.unfinished.is_empty()
@@ -878,16 +916,24 @@ impl Scheduler {
         task_id: &str,
         feature: &str,
     ) -> Result<(), SchedulerError> {
-        let message = format!(
-            "Rust scheduler: {feature} is not supported yet (task {task_id}); the task is queued \
-             to a worker instead. See docs/FUNCTIONAL_GAPS_SCHEDULER.md#{feature}",
-        );
+        let message = if task_id.is_empty() {
+            format!(
+                "Rust scheduler: {feature} is not supported yet. See \
+                 docs/FUNCTIONAL_GAPS_SCHEDULER.md#{feature}"
+            )
+        } else {
+            format!(
+                "Rust scheduler: {feature} is not supported yet (task {task_id}); the task is \
+                 queued to a worker instead. See docs/FUNCTIONAL_GAPS_SCHEDULER.md#{feature}"
+            )
+        };
         sqlx::query(
             r#"
             insert into dag_warning (dag_id, warning_type, message, timestamp)
             values ($1, $2, $3, now())
             on conflict (dag_id, warning_type) do update
                set message = excluded.message, timestamp = excluded.timestamp
+             where dag_warning.message is distinct from excluded.message
             "#,
         )
         .bind(dag_id)
@@ -897,6 +943,64 @@ impl Scheduler {
         .await?;
         Ok(())
     }
+}
+
+/// One ready action as a state-checked write. It targets the row id and the state that was
+/// read for it - never `(dag_id, run_id, task_id)`, which hits every mapped row of the task
+/// and would run a finished row again.
+async fn write_ready(
+    tx: &mut Transaction<'_, Postgres>,
+    item: &ReadyTi,
+    task: Option<&TaskFacts>,
+) -> Result<u64, SchedulerError> {
+    let affected = match item.action {
+        ReadyAction::Schedule if task.is_some_and(|task| task.runs_inline()) => sqlx::query(
+            r#"
+                update task_instance
+                   set state = 'success', start_date = now(), end_date = now(),
+                       duration = 0, try_number = greatest(try_number, 1),
+                       retry_at = null, retry_delay_override = null, retry_reason = null
+                 where id = $1::uuid and state is not distinct from $2
+                "#,
+        )
+        .bind(&item.id)
+        .bind(&item.old_state)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected(),
+        ReadyAction::Schedule => sqlx::query(
+            r#"
+            update task_instance
+               set state = 'scheduled', scheduled_dttm = now(),
+                   try_number = greatest(try_number, 1),
+                   retry_at = null, retry_delay_override = null, retry_reason = null
+             where id = $1::uuid and state is not distinct from $2
+            "#,
+        )
+        .bind(&item.id)
+        .bind(&item.old_state)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected(),
+        ReadyAction::UpstreamFailed | ReadyAction::Skipped => {
+            let next = if item.action == ReadyAction::Skipped {
+                "skipped"
+            } else {
+                "upstream_failed"
+            };
+            sqlx::query(
+                "update task_instance set state = $2 \
+                 where id = $1::uuid and state is not distinct from $3",
+            )
+            .bind(&item.id)
+            .bind(next)
+            .bind(&item.old_state)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected()
+        }
+    };
+    Ok(affected)
 }
 
 #[cfg(test)]
@@ -918,5 +1022,59 @@ mod tests {
             assert!(!is_finished(Some(state)), "{state}");
         }
         assert!(!is_finished(None));
+    }
+
+    /// Two mapped rows of one task: a write keyed by `(dag_id, run_id, task_id)` would hit both
+    /// and run the finished one again; the id + read-state guard may change only the second.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn a_mapped_write_only_changes_the_row_whose_state_was_read() {
+        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let pool = sqlx::PgPool::connect(&dsn).await.expect("connect");
+        let mut tx = pool.begin().await.expect("transaction");
+        sqlx::raw_sql(
+            r#"
+            create temp table task_instance (
+                id uuid primary key,
+                state varchar(20),
+                scheduled_dttm timestamptz,
+                try_number integer not null default 0,
+                retry_at timestamptz,
+                retry_delay_override integer,
+                retry_reason varchar(100)
+            );
+            insert into task_instance (id, state) values
+                ('00000000-0000-0000-0000-000000000001', 'success'),
+                ('00000000-0000-0000-0000-000000000002', 'up_for_retry');
+            "#,
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("fixture");
+
+        let item = ReadyTi {
+            id: "00000000-0000-0000-0000-000000000002".to_string(),
+            task_id: "mapped".to_string(),
+            old_state: Some("up_for_retry".to_string()),
+            action: ReadyAction::Schedule,
+        };
+        assert_eq!(write_ready(&mut tx, &item, None).await.expect("write"), 1);
+
+        let rows: Vec<(String, Option<String>)> =
+            sqlx::query_as("select id::text, state from task_instance order by id")
+                .fetch_all(&mut *tx)
+                .await
+                .expect("read back");
+        assert_eq!(
+            rows[0].1.as_deref(),
+            Some("success"),
+            "the finished mapped row must not change"
+        );
+        assert_eq!(
+            rows[1].1.as_deref(),
+            Some("scheduled"),
+            "the up_for_retry row is scheduled"
+        );
+        tx.rollback().await.expect("rollback");
     }
 }

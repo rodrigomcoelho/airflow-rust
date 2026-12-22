@@ -125,6 +125,8 @@ pub struct DagFacts {
     /// `dagrun_timeout`, in seconds (a timedelta in the serialized Dag).
     pub dagrun_timeout_secs: Option<f64>,
     pub catchup: bool,
+    /// `fail_fast`: the reference stops the run at the first failed task (PR3 here).
+    pub fail_fast: bool,
 }
 
 impl DagFacts {
@@ -164,6 +166,10 @@ impl DagFacts {
             setup_scope: HashMap::new(),
             dagrun_timeout_secs: timedelta(dag.get("dagrun_timeout")),
             catchup: dag.get("catchup").and_then(Value::as_bool).unwrap_or(true),
+            fail_fast: dag
+                .get("fail_fast")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         };
         facts.leaves = facts.effective_leaves();
         facts.setup_ancestors = facts
