@@ -71,6 +71,22 @@ async fn dags_or_proxy(
     airflow_dags::handle(route, params, req).await
 }
 
+/// The PATCH routes that can prepare a downstream attempt: an unsupported `executor_config`
+/// encoding goes to the reference server before anything is written.
+async fn dags_write_or_proxy(
+    original: Original,
+    route: &str,
+    params: HashMap<String, String>,
+    req: Request,
+) -> Response {
+    if let Some(dag_id) = params.get("dag_id")
+        && ::airflow_dags::dag_has_unsupported_executor_config(dag_id).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle(route, params, req).await
+}
+
 /// The parameters of `route` (`/users/{id}`, `/files/{*rest}`) in `path`, percent-decoded; one
 /// whose escapes are not UTF-8 stays as sent.
 pub(crate) fn path_params(route: &str, path: &str) -> HashMap<String, String> {
@@ -1251,7 +1267,8 @@ async fn route_13(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
+    dags_write_or_proxy(
+        original,
         "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
         path_params(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
@@ -1291,12 +1308,13 @@ async fn route_16(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
-        "POST /api/v2/dags/{dag_id}/dagRuns",
-        path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path()),
-        req,
-    )
-    .await
+    let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
+    if let Some(dag_id) = params.get("dag_id")
+        && ::airflow_dags::dag_has_unsupported_executor_config(dag_id).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle("POST /api/v2/dags/{dag_id}/dagRuns", params, req).await
 }
 
 async fn route_17(State(original): State<Original>, req: Request) -> Response {
@@ -1835,7 +1853,8 @@ async fn route_118(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
+    dags_write_or_proxy(
+        original,
         "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
         path_params(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}",
@@ -2485,12 +2504,15 @@ async fn route_86(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
-        "POST /api/v2/assets/{asset_id}/materialize",
-        path_params("/api/v2/assets/{asset_id}/materialize", req.uri().path()),
-        req,
-    )
-    .await
+    let params = path_params("/api/v2/assets/{asset_id}/materialize", req.uri().path());
+    if let Some(asset_id) = params.get("asset_id").and_then(|id| id.parse::<i32>().ok())
+        && let Ok(dags) = ::airflow_dags::dags_write::materializing_dags(asset_id).await
+        && let [dag_id] = dags.as_slice()
+        && ::airflow_dags::dag_has_unsupported_executor_config(dag_id).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle("POST /api/v2/assets/{asset_id}/materialize", params, req).await
 }
 
 async fn route_87(State(original): State<Original>, req: Request) -> Response {
@@ -3022,7 +3044,8 @@ async fn route_106(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
+    dags_write_or_proxy(
+        original,
         "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dry_run",
         path_params(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/dry_run",
@@ -3037,7 +3060,8 @@ async fn route_107(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
+    dags_write_or_proxy(
+        original,
         "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dry_run",
         path_params(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dry_run",
@@ -3169,7 +3193,8 @@ async fn route_109(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
+    dags_write_or_proxy(
+        original,
         "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}",
         path_params(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}",
@@ -3184,7 +3209,8 @@ async fn route_110(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
+    dags_write_or_proxy(
+        original,
         "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}/dry_run",
         path_params(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}/dry_run",

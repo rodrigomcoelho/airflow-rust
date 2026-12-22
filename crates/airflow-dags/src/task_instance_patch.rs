@@ -27,6 +27,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use crate::api_error::{
     ApiError, as_bool, bool_error, extra_errors, field_error, parse_body, unprocessable,
 };
+use crate::task_settings::{DagTasks, TaskInstanceSettings};
 
 const FIELDS: [&str; 8] = [
     "new_state",
@@ -342,21 +343,8 @@ fn merge_region(
     validate_region(body)
 }
 
-fn serialized_tasks(dag: &Value) -> HashMap<String, Value> {
-    dag.get("tasks")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.get("__var"))
-                .filter_map(|task| {
-                    task.get("task_id")
-                        .and_then(Value::as_str)
-                        .map(|id| (id.to_string(), task.clone()))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+fn effective_tasks(data: &Value) -> HashMap<String, Value> {
+    DagTasks::from_data(data).tasks().iter().cloned().collect()
 }
 
 fn is_teardown(task: Option<&Value>) -> bool {
@@ -474,13 +462,6 @@ async fn set_states(
     Ok(())
 }
 
-fn string_field(task: &Value, key: &str, default: &str) -> String {
-    task.get(key)
-        .and_then(Value::as_str)
-        .unwrap_or(default)
-        .to_string()
-}
-
 fn new_carrier() -> Value {
     let trace_id = uuid::Uuid::new_v4().simple().to_string();
     let span_id = &uuid::Uuid::new_v4().simple().to_string()[..16];
@@ -492,11 +473,9 @@ fn new_carrier() -> Value {
 async fn next_attempt(
     tx: &mut Transaction<'_, Postgres>,
     old_id: &str,
-    task: &Value,
-    retries: i32,
+    settings: &TaskInstanceSettings,
     run_version: Option<&str>,
     carrier: &Value,
-    tasks: &HashMap<String, Value>,
 ) -> Result<String, sqlx::Error> {
     let old_try: i32 =
         sqlx::query_scalar("select try_number from task_instance where id = $1::uuid")
@@ -519,18 +498,6 @@ async fn next_attempt(
     .await?;
 
     let successor = uuid::Uuid::now_v7().to_string();
-    let pool_slots = task
-        .get("pool_slots")
-        .and_then(Value::as_f64)
-        .unwrap_or(1.0) as i64;
-    let by_id: HashMap<&str, &Value> = tasks.iter().map(|(id, task)| (id.as_str(), task)).collect();
-    let weight = crate::dags_write::priority_weight(
-        task,
-        &by_id,
-        task.get("weight_rule")
-            .and_then(Value::as_str)
-            .unwrap_or("downstream"),
-    );
     sqlx::query(
         r#"
         insert into task_instance (
@@ -543,24 +510,25 @@ async fn next_attempt(
             trigger_timeout, next_method, next_kwargs, rendered_map_index, updated_at
         )
         select $1::uuid, ti.task_id, ti.dag_id, ti.run_id, ti.region_index, ti.region_id, null,
-               $2, $3, true, null, null, null, $4, $5, $6, $7, $8, $9, false, $10, $11,
-               null, null, null, null, null, null, null, null, coalesce(ti.dag_version_id, $12::uuid),
-               $13, ti.task_display_name, null, null, null, null, null, ti.trigger_timeout, null,
+               $2, $3, true, null, null, null, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+               null, null, null, null, null, null, null, null, coalesce(ti.dag_version_id, $13::uuid),
+               $14, ti.task_display_name, null, null, null, null, null, ti.trigger_timeout, null,
                null, ti.rendered_map_index, now()
-        from task_instance ti where ti.id = $14::uuid
+        from task_instance ti where ti.id = $15::uuid
         "#,
     )
     .bind(&successor)
     .bind(old_try + 1)
-    .bind(old_try + retries)
-    .bind(string_field(task, "pool", "default_pool"))
-    .bind(pool_slots)
-    .bind(string_field(task, "queue", "default"))
-    .bind(weight)
-    .bind(string_field(task, "task_type", ""))
-    .bind(string_field(task, "task_type", ""))
-    .bind(task.get("executor").and_then(Value::as_str))
-    .bind(vec![0x80_u8, 0x05, 0x7d, 0x94, 0x2e])
+    .bind(i64::from(old_try).saturating_add(settings.max_tries))
+    .bind(&settings.pool)
+    .bind(settings.pool_slots)
+    .bind(&settings.queue)
+    .bind(settings.priority_weight)
+    .bind(&settings.operator)
+    .bind(settings.custom_operator_name.as_deref())
+    .bind(settings.is_stub)
+    .bind(settings.executor.as_deref())
+    .bind(settings.executor_config.as_deref())
     .bind(run_version)
     .bind(json!({ "__var": carrier, "__type": "dict" }))
     .bind(old_id)
@@ -629,6 +597,7 @@ async fn clear_failed_downstream(
     run_id: &str,
     task_ids: &[String],
     tasks: &HashMap<String, Value>,
+    dag_tasks: &DagTasks,
 ) -> Result<(), sqlx::Error> {
     let mut downstream = crate::clear::relatives(tasks, task_ids, false, true);
     for task_id in task_ids {
@@ -671,24 +640,12 @@ async fn clear_failed_downstream(
     for row in &rows {
         let old_id: String = row.try_get("id")?;
         let failed_task_id: String = row.try_get("task_id")?;
-        let task = tasks
-            .get(&failed_task_id)
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let retries = task
-            .get("retries")
-            .and_then(Value::as_i64)
-            .unwrap_or_default() as i32;
-        next_attempt(
-            tx,
-            &old_id,
-            &task,
-            retries,
-            run_version.as_deref(),
-            &carrier,
-            tasks,
-        )
-        .await?;
+        let settings = match dag_tasks.settings(&failed_task_id) {
+            Some(Ok(settings)) => settings,
+            Some(Err(err)) => return Err(sqlx::Error::Protocol(err.to_string())),
+            None => continue,
+        };
+        next_attempt(tx, &old_id, &settings, run_version.as_deref(), &carrier).await?;
     }
     touch_run(tx, dag_id, run_id, now).await
 }
@@ -724,7 +681,10 @@ pub async fn patch(
     let mask_present = update_mask.as_ref().is_some_and(|mask| !mask.is_empty());
     let fields = update_set(&body, update_mask.as_deref());
 
-    let Some(serialized) = latest_dag(pool, dag_id).await.map_err(internal)? else {
+    let Some(data) = crate::dag_details::latest_serialized_dag(pool, dag_id)
+        .await
+        .map_err(internal)?
+    else {
         return Err(ApiError::NotFound(format!(
             "The Dag with ID: `{dag_id}` was not found"
         )));
@@ -741,7 +701,8 @@ pub async fn patch(
                 .to_string(),
         ));
     }
-    let tasks = serialized_tasks(&serialized);
+    let dag_tasks = DagTasks::from_data(&data);
+    let tasks = effective_tasks(&data);
     if !tasks.contains_key(task_id) {
         return Err(ApiError::NotFound(format!(
             "Task '{task_id}' not found in Dag '{dag_id}'"
@@ -835,9 +796,16 @@ pub async fn patch(
         }
         response_ids = ids.clone();
         set_states(&mut tx, &ids, state).await.map_err(internal)?;
-        clear_failed_downstream(&mut tx, dag_id, run_id, &[task_id.to_string()], &tasks)
-            .await
-            .map_err(internal)?;
+        clear_failed_downstream(
+            &mut tx,
+            dag_id,
+            run_id,
+            &[task_id.to_string()],
+            &tasks,
+            &dag_tasks,
+        )
+        .await
+        .map_err(internal)?;
     }
     if dry_run {
         // The reference reloads the rows after the uncommitted change, so the response is the
@@ -982,11 +950,15 @@ pub async fn patch_task_group(
     let mask_present = update_mask.as_ref().is_some_and(|mask| !mask.is_empty());
     let fields = update_set(&body, update_mask.as_deref());
 
-    let Some(serialized) = latest_dag(pool, dag_id).await.map_err(internal)? else {
+    let Some(data) = crate::dag_details::latest_serialized_dag(pool, dag_id)
+        .await
+        .map_err(internal)?
+    else {
         return Err(ApiError::NotFound(format!(
             "The Dag with ID: `{dag_id}` was not found"
         )));
     };
+    let serialized = data.get("dag").cloned().unwrap_or(Value::Null);
     if body.region_id.is_some() || body.region_index.is_some() {
         return Err(ApiError::NotPorted(
             "regional task group selection is not ported: it needs the dynamic_region machinery"
@@ -1004,7 +976,8 @@ pub async fn patch_task_group(
             "Task group '{group_id}' not found in DAG '{dag_id}'"
         )));
     };
-    let tasks = serialized_tasks(&serialized);
+    let dag_tasks = DagTasks::from_data(&data);
+    let tasks = effective_tasks(&data);
 
     // `_get_task_group_task_instances`: the group's rows in this run, ordered like the reference.
     let rows = sqlx::query(
@@ -1108,7 +1081,7 @@ pub async fn patch_task_group(
             set_states(&mut tx, &response_ids, state)
                 .await
                 .map_err(internal)?;
-            clear_failed_downstream(&mut tx, dag_id, run_id, &group_tasks, &tasks)
+            clear_failed_downstream(&mut tx, dag_id, run_id, &group_tasks, &tasks, &dag_tasks)
                 .await
                 .map_err(internal)?;
             state_applied = true;

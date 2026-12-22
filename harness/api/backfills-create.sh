@@ -333,6 +333,8 @@ create trigger backfill_race_probe before insert on dag_run
           order by dag_id, logical_date"
   printf '### tis\n'
   psql_q "select count(*) from task_instance where run_id like 'backfill__%'"
+  new_tis=$(psql_q "select count(*) from task_instance where run_id like 'backfill__%'")
+  [ "$new_tis" -gt 0 ] || { echo "new backfill runs have no task instances" >&2; exit 1; }
   printf '### audit\n'
   psql_q "select event || '|' || dag_id || '|' || owner || '|' || owner_display_name || '|' || extra
           from log where event = 'create_backfill'
@@ -360,6 +362,12 @@ create trigger backfill_race_probe before insert on dag_run
           where dag_id in ('example_branch_datetime_operator_3','example_branch_labels')
           order by dag_id, logical_date"
   printf '### reprocess-tis\n'
+  reprocess_tis=$(psql_q "select count(*) from task_instance ti
+    where exists (select 1 from dag_run d
+                   where d.dag_id = ti.dag_id and d.run_id = ti.run_id
+                     and d.backfill_id is not null
+                     and d.dag_id in ('example_branch_datetime_operator_3','example_branch_labels'))")
+  [ "$reprocess_tis" -gt 0 ] || { echo "reprocessed backfill runs have no task instances" >&2; exit 1; }
   psql_q "select ti.dag_id || '|' || ti.task_id || '|' || ti.region_index || '|' ||
                  coalesce(ti.state, 'null') || '|' || ti.try_number || '|' || ti.max_tries || '|' ||
                  coalesce(ti.priority_weight::text, 'null') || '|' || ti.pool || '|' || ti.queue || '|' ||
