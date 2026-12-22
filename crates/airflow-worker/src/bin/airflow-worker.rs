@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
 
-use airflow_worker::bridge::{Bridge, BridgeConfig};
+use airflow_worker::bridge::{Bridge, BridgeConfig, BridgeError};
+use airflow_worker::broker;
 use airflow_worker::queues::{queues_from_args, resolve_queues};
-use airflow_worker::supervisor::WorkerRuntime;
+use airflow_worker::supervisor::{TaskRunError, WorkerRuntime};
 
 /// `redis://user:password@host` with the password masked, for logs: the broker URL is a secret
 /// when it carries credentials and the worker prints it at startup.
@@ -38,14 +39,26 @@ fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
     redis::Client::open(url)?.get_connection()
 }
 
+/// `[celery_broker_transport_options] visibility_timeout`, Airflow's 24 h default.
+fn visibility_timeout() -> u64 {
+    airflow_config::get("celery_broker_transport_options", "visibility_timeout")
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| *value >= 0.0)
+        .map(|value| value as u64)
+        .unwrap_or(broker::DEFAULT_VISIBILITY_TIMEOUT_SECS)
+}
+
 /// One consumer slot: `worker_prefetch_multiplier=1` means one in-flight task per slot, so the
 /// slot blocks in `BRPOP` between tasks (ADR-046) and keeps one warm bridge across that lifetime.
+/// Every popped message is tracked in kombu's unacked hash until it is acked, so a crash or a
+/// failed start restores instead of losing it.
 fn consume(
     url: &str,
     queues: &[String],
     slot: usize,
     config: BridgeConfig,
     runtime: Arc<WorkerRuntime>,
+    visibility_timeout: u64,
 ) {
     println!(
         "airflow-worker: slot {slot} consuming {} from {}",
@@ -56,6 +69,7 @@ fn consume(
     // so a busy queue cannot starve the others. Each slot keeps its own order.
     let mut order = queues.to_vec();
     let mut bridge = Bridge::new(slot, config);
+    let mut pops: u64 = 0;
     // A broker restart must not kill the slot (and, with every slot dead, the process): reconnect
     // and keep consuming instead of panicking out of the thread.
     loop {
@@ -74,29 +88,44 @@ fn consume(
             if runtime.is_shutting_down() {
                 return;
             }
-            let mut command = redis::cmd("BRPOP");
-            for queue in &order {
-                command.arg(queue);
+            // Kombu restores expired unacked messages on every tenth poll loop.
+            pops += 1;
+            if pops % 10 == 1
+                && let Err(err) = broker::restore_visible(&mut connection, visibility_timeout)
+            {
+                eprintln!("airflow-worker: slot {slot} cannot restore unacked messages: {err}");
             }
-            let popped: Option<(String, String)> = match command.arg(1).query(&mut connection) {
-                Ok(popped) => popped,
+            let delivery = match broker::pop(&mut connection, &order) {
+                Ok(Some(delivery)) => delivery,
+                Ok(None) => continue,
                 Err(err) => {
                     eprintln!("airflow-worker: slot {slot} lost the broker: {err}");
                     break;
                 }
             };
-            let Some((queue, raw)) = popped else {
-                continue;
-            };
-            rotate_to_end(&mut order, &queue);
+            rotate_to_end(&mut order, &delivery.queue);
             if runtime.is_shutting_down() {
-                let _ = redis::cmd("RPUSH")
-                    .arg(&queue)
-                    .arg(&raw)
-                    .query::<i64>(&mut connection);
+                let _ = broker::restore_by_tag(&mut connection, &delivery.tag, true);
                 return;
             }
-            handle_frame(&mut bridge, &runtime, &raw);
+            match handle_frame(&mut bridge, &runtime, &delivery.raw) {
+                DeliveryOutcome::Ack(reason) => {
+                    if let Some(reason) = reason {
+                        eprintln!("airflow-worker: slot {slot} discarding the delivery: {reason}");
+                    }
+                    if let Err(err) = broker::ack(&mut connection, &delivery) {
+                        eprintln!("airflow-worker: slot {slot} cannot ack the delivery: {err}");
+                    }
+                }
+                DeliveryOutcome::Requeue(reason) => {
+                    eprintln!("airflow-worker: slot {slot} requeueing the delivery: {reason}");
+                    if let Err(err) = broker::restore_by_tag(&mut connection, &delivery.tag, true) {
+                        eprintln!("airflow-worker: slot {slot} cannot requeue the delivery: {err}");
+                    }
+                    // Do not hot-loop a message that fails before it can start.
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
             if runtime.is_shutting_down() {
                 return;
             }
@@ -114,64 +143,82 @@ fn rotate_to_end(order: &mut Vec<String>, popped: &str) {
     }
 }
 
-fn handle_frame(bridge: &mut Bridge, runtime: &WorkerRuntime, raw: &str) {
+/// What the slot does with the broker message once a workload attempt is over.
+enum DeliveryOutcome {
+    /// The attempt ended, or the server already owns it (`Ignore`): remove the unacked entry.
+    Ack(Option<String>),
+    /// The attempt never started: put the message back for another slot or worker.
+    Requeue(String),
+}
+
+fn handle_frame(bridge: &mut Bridge, runtime: &WorkerRuntime, raw: &str) -> DeliveryOutcome {
     let slot = bridge.slot();
     let envelope: serde_json::Value = match serde_json::from_str(raw) {
         Ok(envelope) => envelope,
-        Err(err) => {
-            eprintln!("airflow-worker: dropping a non-JSON frame: {err}");
-            return;
-        }
+        Err(err) => return DeliveryOutcome::Ack(Some(format!("non-JSON frame: {err}"))),
     };
     let workload = match airflow_worker::decode_envelope(&envelope) {
         Ok(workload) => workload,
-        Err(err) => {
-            eprintln!("airflow-worker: dropping a frame: {err}");
-            return;
-        }
+        Err(err) => return DeliveryOutcome::Ack(Some(format!("undecodable frame: {err}"))),
     };
     let ti = workload.ti.clone();
     println!(
         "airflow-worker: slot {slot} running {}.{} try={}",
         ti.dag_id, ti.task_id, ti.try_number
     );
-    let outcome = if runtime.legacy_bridge_required() {
+    if runtime.legacy_bridge_required() {
         let payload = match serde_json::to_string(&workload) {
             Ok(payload) => payload,
             Err(err) => {
-                eprintln!("airflow-worker: cannot serialise the workload: {err}");
-                return;
+                return DeliveryOutcome::Ack(Some(format!("cannot serialise the workload: {err}")));
             }
         };
-        bridge.run(&payload)
-    } else {
-        let payload = match airflow_worker::port::decode_payload(&envelope) {
-            Ok(payload) => payload,
-            Err(err) => {
-                eprintln!("airflow-worker: cannot read the workload payload: {err}");
-                return;
+        return match bridge.run(&payload) {
+            Ok(exit_code) => {
+                println!(
+                    "airflow-worker: slot {slot} {}.{} exited exit_code={exit_code}",
+                    ti.dag_id, ti.task_id
+                );
+                DeliveryOutcome::Ack(None)
             }
+            // The workload itself was rejected: the attempt is over, like a Celery failure.
+            Err(BridgeError::Workload(message)) => DeliveryOutcome::Ack(Some(format!(
+                "{}.{} bridge rejected the workload: {message}",
+                ti.dag_id, ti.task_id
+            ))),
+            // The bridge died before it could run the workload: the message can run again.
+            Err(err) => DeliveryOutcome::Requeue(format!(
+                "{}.{} bridge error: {err}",
+                ti.dag_id, ti.task_id
+            )),
         };
-        let value: serde_json::Value = match serde_json::from_str(&payload) {
-            Ok(value) => value,
-            Err(err) => {
-                eprintln!("airflow-worker: cannot parse the workload payload: {err}");
-                return;
-            }
-        };
-        runtime
-            .run_task(&value)
-            .map_err(airflow_worker::bridge::BridgeError::Workload)
+    }
+    let payload = match airflow_worker::port::decode_payload(&envelope) {
+        Ok(payload) => payload,
+        Err(err) => {
+            return DeliveryOutcome::Ack(Some(format!("cannot read the workload payload: {err}")));
+        }
     };
-    match outcome {
-        Ok(exit_code) => println!(
-            "airflow-worker: slot {slot} {}.{} exited exit_code={exit_code}",
-            ti.dag_id, ti.task_id
-        ),
-        Err(err) => eprintln!(
-            "airflow-worker: slot {slot} {}.{} bridge error: {err}",
-            ti.dag_id, ti.task_id
-        ),
+    let value: serde_json::Value = match serde_json::from_str(&payload) {
+        Ok(value) => value,
+        Err(err) => {
+            return DeliveryOutcome::Ack(Some(format!("cannot parse the workload payload: {err}")));
+        }
+    };
+    match runtime.run_task(&value) {
+        Ok(exit_code) => {
+            println!(
+                "airflow-worker: slot {slot} {}.{} exited exit_code={exit_code}",
+                ti.dag_id, ti.task_id
+            );
+            DeliveryOutcome::Ack(None)
+        }
+        Err(TaskRunError::Ack(message)) => {
+            DeliveryOutcome::Ack(Some(format!("{}.{}: {message}", ti.dag_id, ti.task_id)))
+        }
+        Err(TaskRunError::Requeue(message)) => {
+            DeliveryOutcome::Requeue(format!("{}.{}: {message}", ti.dag_id, ti.task_id))
+        }
     }
 }
 
@@ -260,6 +307,7 @@ fn main() {
             }
         });
     }
+    let visibility_timeout = visibility_timeout();
     let mut slots = Vec::with_capacity(concurrency);
     for slot in 0..concurrency {
         let url = url.clone();
@@ -267,7 +315,7 @@ fn main() {
         let config = bridge_config.clone();
         let runtime = Arc::clone(&runtime);
         slots.push(std::thread::spawn(move || {
-            consume(&url, &queues, slot, config, runtime)
+            consume(&url, &queues, slot, config, runtime, visibility_timeout)
         }));
     }
     for slot in slots {

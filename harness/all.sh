@@ -420,6 +420,7 @@ step "worker/bridge" sh harness/worker/bridge.sh
 step "worker/secrets" sh harness/worker/secrets.sh
 step "worker/hardening" sh harness/worker/hardening.sh
 step "worker/queues" sh harness/worker/queues.sh
+step "worker/late_ack" sh harness/worker/late_ack.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
 step "scheduler/scheduled-run" scheduled_run

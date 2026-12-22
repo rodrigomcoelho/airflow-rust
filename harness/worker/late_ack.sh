@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# WK-02/WK-11 late ack: kombu-compatible unacked tracking and visibility restore. A worker
+# SIGKILLed with a task in flight, and a message left popped-but-not-started, both come back; a
+# redelivery for a running or finished task instance is discarded instead of run twice; a broker
+# that refuses publishes is retried and fails the TI instead of aborting the scheduler loop.
+set -euo pipefail
+exec < /dev/null
+cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
+
+BASE="http://localhost:8080"
+TOKEN="$(cat .dev-token)"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
+HOME_DIR="$(mktemp -d)"
+WORK="$HOME_DIR/work"
+mkdir -p "$WORK" "$HOME_DIR/logs" "$HOME_DIR/home"
+SIDE_EFFECT="$PWD/logs/late_ack_side_effects.txt"
+WORKER_LOG="$WORK/worker.log"
+VISIBILITY=2
+WORKER_PIDS=()
+
+psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
+redis_cli() { $COMPOSE exec -T redis redis-cli -n 0 --raw "$@" < /dev/null | tr -d '\r'; }
+
+cleanup() {
+  # macOS bash 3.2 errors on "${arr[@]}" when the array is empty under `set -u`.
+  for pid in ${WORKER_PIDS[@]+"${WORKER_PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
+  kill_own "target/debug/airflow-worker"
+  kill_own "target/debug/airflow-scheduler"
+  kill_own "target/debug/airflow-execution"
+  rm -f dags/late_ack.py "$SIDE_EFFECT"
+  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+  rm -rf "$HOME_DIR"
+}
+trap cleanup EXIT
+
+cp harness/worker/fixtures/late_ack.py dags/late_ack.py
+rm -f "$SIDE_EFFECT"
+sh scripts/db-reset.sh >/dev/null
+for _ in $(seq 1 90); do
+  [ "$(psql_q "select count(*) from dag where dag_id in ('late_ack_kill','late_ack_restore','late_ack_duplicate','late_ack_many')")" = "4" ] && break
+  sleep 2
+done
+[ "$(psql_q "select count(*) from dag where dag_id in ('late_ack_kill','late_ack_restore','late_ack_duplicate','late_ack_many')")" = "4" ] || {
+  echo "the dag-processor did not pick up the late-ack fixtures" >&2
+  exit 1
+}
+psql_q "update dag set is_paused=false where dag_id like 'late_ack%'" >/dev/null
+
+$COMPOSE stop airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+kill_own "target/debug/airflow-scheduler"
+kill_own "target/debug/airflow-execution"
+kill_own "target/debug/airflow-worker"
+(sh scripts/run-rust-execution.sh > /tmp/late-ack-execution.log 2>&1 &)
+for _ in $(seq 1 30); do
+  code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18093/execution/health || true)
+  [ "$code" = "200" ] && break
+  sleep 1
+done
+[ "$code" = "200" ] || { echo "the native Execution API did not start" >&2; exit 1; }
+(sh scripts/run-rust-scheduler.sh > /tmp/late-ack-scheduler.log 2>&1 &)
+sleep 2
+
+redis_cli DEL default unacked unacked_index unacked_mutex >/dev/null
+
+submit() {
+  local dag="$1" run="$2" logical="$3"
+  curl -sS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"dag_run_id\":\"$run\",\"logical_date\":\"$logical\"}" \
+    "$BASE/api/v2/dags/$dag/dagRuns"
+}
+
+wait_run() {
+  local dag="$1" run="$2" expected="$3" state=""
+  for _ in $(seq 1 180); do
+    state=$(psql_q "select coalesce(state, '') from dag_run where dag_id = '$dag' and run_id = '$run'")
+    [ "$state" = "$expected" ] && return 0
+    sleep 1
+  done
+  echo "$dag/$run did not reach $expected (state=${state:-missing})" >&2
+  return 1
+}
+
+start_worker() {
+  local sleep_for="${1:-0}" concurrency="${2:-2}"
+  env AIRFLOW_HOME="$HOME_DIR/home" \
+    AIRFLOW__CORE__DAGS_FOLDER="$PWD/dags" \
+    AIRFLOW__LOGGING__BASE_LOG_FOLDER="$HOME_DIR/logs" \
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL="http://localhost:18093/execution/" \
+    AIRFLOW__CELERY_BROKER_TRANSPORT_OPTIONS__VISIBILITY_TIMEOUT="$VISIBILITY" \
+    RUST_WORKER_PYTHON="$PWD/.venv/bin/python" \
+    RUST_WORKER_EXECUTION_URL="http://localhost:18093/execution/" \
+    RUST_WORKER_CONCURRENCY="$concurrency" \
+    LATE_ACK_FILE="$SIDE_EFFECT" LATE_ACK_SLEEP="$sleep_for" \
+    target/debug/airflow-worker > "$WORKER_LOG" 2>&1 &
+  WORKER_PIDS+=("$!")
+  sleep 2
+}
+
+stop_worker() {
+  kill_own "target/debug/airflow-worker"
+  for _ in $(seq 1 100); do
+    pgrep -f "target/debug/airflow-worker" >/dev/null || break
+    sleep 0.1
+  done
+}
+
+wait_unacked_empty() {
+  for _ in $(seq 1 120); do
+    [ "$(redis_cli HLEN unacked)" = "0" ] && [ "$(redis_cli LLEN default)" = "0" ] && return 0
+    sleep 1
+  done
+  echo "unacked/default did not drain" >&2
+  redis_cli HKEYS unacked >&2 || true
+  return 1
+}
+
+# Pop a published frame off the queue and leave it in kombu's unacked hash, exactly as a worker
+# killed between BRPOP and the task start would. Prints the frame.
+park_unacked() {
+  local dag="$1" run="$2" logical="$3" frame tag payload score
+  submit "$dag" "$run" "$logical"
+  for _ in $(seq 1 60); do
+    [ "$(redis_cli LLEN default)" = "1" ] && break
+    sleep 1
+  done
+  frame=$(redis_cli LINDEX default 0)
+  redis_cli LPOP default >/dev/null
+  tag=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["properties"]["delivery_tag"])' "$frame")
+  payload=$(python3 -c 'import json,sys; m=json.loads(sys.argv[1]); i=m["properties"]["delivery_info"]; print(json.dumps([m, i["exchange"], i["routing_key"]]))' "$frame")
+  score=$(python3 -c 'import time; print(time.time()-100)')
+  # Payload before index: the restore scan reads the index, so it can never see a tag
+  # with no payload.
+  redis_cli HSET unacked "$tag" "$payload" >/dev/null
+  redis_cli ZADD unacked_index "$score" "$tag" >/dev/null
+  printf '%s' "$frame"
+}
+
+# 1. Popped but not started: the Rust worker restores the parked message and runs it once.
+park_unacked late_ack_restore restore_1 2026-11-19T00:00:00Z >/dev/null
+start_worker
+wait_run late_ack_restore restore_1 success
+[ "$(grep -c restore "$SIDE_EFFECT" || true)" = "1" ] || { echo "restored task did not run exactly once" >&2; exit 1; }
+wait_unacked_empty
+
+# 1b. The same parked entry restored by kombu's own restore path (a Python worker's code).
+stop_worker
+park_unacked late_ack_restore restore_2 2026-11-20T00:00:00Z >/dev/null
+.venv/bin/python - <<'PY'
+from kombu import Connection
+with Connection("redis://localhost:16379/0") as connection:
+    channel = connection.channel()
+    channel.qos.visibility_timeout = 1
+    channel.qos.restore_visible()
+PY
+[ "$(redis_cli LLEN default)" = "1" ] || { echo "kombu did not restore the parked message" >&2; exit 1; }
+start_worker
+wait_run late_ack_restore restore_2 success
+[ "$(grep -c restore "$SIDE_EFFECT" || true)" = "2" ] || { echo "kombu-restored task did not run exactly once" >&2; exit 1; }
+wait_unacked_empty
+
+# 2. SIGKILL with a task in flight: the unacked entry survives the process and is restored after
+# the visibility timeout; the redelivery is ignored, never run twice.
+stop_worker
+start_worker 8 1
+submit late_ack_kill kill_1 2026-11-19T00:00:00Z
+for _ in $(seq 1 120); do
+  [ "$(redis_cli HLEN unacked)" = "1" ] && break
+  sleep 0.5
+done
+[ "$(redis_cli HLEN unacked)" = "1" ] || { echo "the running task was not tracked in unacked" >&2; exit 1; }
+tag=$(redis_cli HKEYS unacked)
+# The entry is kombu's own: [message, exchange, routing_key], keyed by the message's tag.
+.venv/bin/python - "$tag" <<'PY'
+import json, sys, redis
+entry = redis.Redis(host="localhost", port=16379).hget("unacked", sys.argv[1])
+message, exchange, routing_key = json.loads(entry)
+assert message["properties"]["delivery_tag"] == sys.argv[1], "tag"
+assert exchange == "", exchange
+assert routing_key == "default", routing_key
+PY
+pid=$(pgrep -f "target/debug/airflow-worker" | head -1)
+kill -9 "$pid"
+sleep 1
+[ "$(redis_cli HLEN unacked)" = "1" ] || { echo "SIGKILL removed the unacked entry" >&2; exit 1; }
+start_worker
+wait_unacked_empty
+for _ in $(seq 1 60); do
+  [ "$(grep -c kill "$SIDE_EFFECT" || true)" = "1" ] && break
+  sleep 1
+done
+[ "$(grep -c kill "$SIDE_EFFECT" || true)" = "1" ] || { echo "the in-flight task did not end exactly once" >&2; exit 1; }
+
+# 3. A redelivery for a finished task instance is discarded, not run again.
+stop_worker
+frame=$(park_unacked late_ack_duplicate duplicate_1 2026-11-19T00:00:00Z)
+start_worker
+wait_run late_ack_duplicate duplicate_1 success
+count=$(grep -c duplicate "$SIDE_EFFECT" || true)
+redis_cli RPUSH default "$frame" >/dev/null
+wait_unacked_empty
+[ "$(grep -c duplicate "$SIDE_EFFECT" || true)" = "$count" ] || { echo "a redelivery ran the task twice" >&2; exit 1; }
+
+# 4. A broker that refuses publishes is retried and the TI is failed, not left queued, and the
+# scheduler loop survives.
+stop_worker
+kill_own "target/debug/airflow-scheduler"
+(RUST_SCHEDULER_REDIS_URL=redis://127.0.0.1:1/0 sh scripts/run-rust-scheduler.sh > /tmp/late-ack-scheduler-down.log 2>&1 &)
+sleep 2
+submit late_ack_many many_down 2026-11-19T00:00:00Z
+for _ in $(seq 1 90); do
+  [ "$(psql_q "select count(*) from task_instance where dag_id='late_ack_many' and run_id='many_down' and state='failed'")" = "6" ] && break
+  sleep 1
+done
+[ "$(psql_q "select count(*) from task_instance where dag_id='late_ack_many' and run_id='many_down' and state='failed'")" = "6" ] || {
+  echo "a refused publish did not fail the queued task instances" >&2
+  tail -20 /tmp/late-ack-scheduler-down.log >&2
+  exit 1
+}
+pgrep -f "target/debug/airflow-scheduler" >/dev/null || { echo "the scheduler loop died on a publish error" >&2; exit 1; }
+
+echo "LATE ACK MATCHES"
