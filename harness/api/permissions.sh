@@ -8,23 +8,30 @@ cd "$(dirname "$0")/../.."
 
 MODE="${1:-original}"
 BASE="http://localhost:8080"
+RUST_PORT="${PERMISSIONS_RUST_PORT:-18080}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
-  (PORT=18080 sh scripts/run-rust-server.sh > /tmp/permissions-front.log 2>&1 &)
+  (PORT="$RUST_PORT" sh scripts/run-rust-server.sh > "/tmp/permissions-front-$RUST_PORT.log" 2>&1 &)
   for _ in $(seq 1 60); do
-    code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
+    code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' "http://localhost:$RUST_PORT/api/v2/version" || true)
     [ "$code" = "200" ] && break
     sleep 1
   done
   [ "$code" = "200" ] || { echo "the front door did not become healthy" >&2; exit 1; }
-  BASE="http://localhost:18080"
+  BASE="http://localhost:$RUST_PORT"
 fi
-cleanup() { kill_own target/debug/run-original-stack; }
+cleanup() {
+  kill_own target/debug/run-original-stack
+  $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
+# The dag-processor reconciles Dag and import-error rows while a scenario seeds them; keep the
+# seeded rows for the duration of the API checks, like ops-reads.sh does.
+$COMPOSE stop airflow-dag-processor >/dev/null 2>&1 || true
 sh scripts/run-original-cli.sh users create --username viewer_user --firstname Viewer \
   --lastname User --email viewer@example.com --role Viewer --password viewerpw >/dev/null 2>&1
 TOKEN=$(curl -sS -X POST -H 'Content-Type: application/json' \
@@ -107,7 +114,7 @@ psql_q "insert into ab_role (id, name)
                  p.id, vm.id
             from ab_permission p, ab_view_menu vm
            where p.name='can_read'
-             and vm.name in ('DAG:canary', 'DAG Runs', 'Task Instances')
+             and vm.name in ('DAG:canary', 'DAG Runs', 'Task Instances', 'XComs', 'HITL Detail', 'Audit Logs', 'ImportError', 'Assets', 'Asset Aliases')
              and not exists (select 1 from ab_permission_view pv
                               where pv.permission_id=p.id and pv.view_menu_id=vm.id);
         insert into ab_permission_view_role (id, permission_view_id, role_id)
@@ -117,7 +124,7 @@ psql_q "insert into ab_role (id, name)
             join ab_permission p on p.id=pv.permission_id and p.name='can_read'
             join ab_view_menu vm on vm.id=pv.view_menu_id
             cross join ab_role r
-           where vm.name in ('DAG:canary', 'DAG Runs', 'Task Instances')
+           where vm.name in ('DAG:canary', 'DAG Runs', 'Task Instances', 'XComs', 'HITL Detail', 'Audit Logs', 'ImportError', 'Assets', 'Asset Aliases')
              and r.name='f8_one_dag'
              and not exists (select 1 from ab_permission_view_role x
                               where x.permission_view_id=pv.id and x.role_id=r.id);" >/dev/null
@@ -258,3 +265,369 @@ for path in \
   '/api/v2/dags/example_task_group/dagRuns/group_1/taskInstances'; do
   f8_get "$path"
 done
+
+# F6 restricted readers: one FAB role limited to `canary` across every native readable-Dag
+# filter, a role with the entity permissions but no readable Dag, a role with both All views,
+# and admin. Every answer is diffed against the reference; the assertions reject the second
+# Dag's rows, counts, ids, stacktraces and nested asset references.
+fab_role_user() {
+  local username="$1" password="$2" role="$3"
+  shift 3
+  sh scripts/run-original-cli.sh users create --username "$username" --firstname F6 \
+    --lastname Reader --email "$username@example.com" --role Viewer --password "$password" >/dev/null 2>&1
+  local values="" views="" view
+  for view in "$@"; do
+    values+="${values:+,}('$view')"
+    views+="${views:+,}'$view'"
+  done
+  psql_q "
+    insert into ab_role (id, name)
+      select (select coalesce(max(id), 0) + 1 from ab_role), '$role'
+       where not exists (select 1 from ab_role where name='$role');
+    delete from ab_user_role where user_id=(select id from ab_user where username='$username');
+    insert into ab_user_role (id, user_id, role_id)
+      select (select coalesce(max(id), 0) + 1 from ab_user_role), u.id, r.id
+        from ab_user u, ab_role r
+       where u.username='$username' and r.name='$role';
+    insert into ab_view_menu (id, name)
+      select (select coalesce(max(id), 0) from ab_view_menu) + row_number() over (order by v.name), v.name
+        from (values $values) as v(name)
+       where not exists (select 1 from ab_view_menu vm where vm.name=v.name);
+    insert into ab_permission_view (id, permission_id, view_menu_id)
+      select (select coalesce(max(id), 0) from ab_permission_view) + row_number() over (order by p.id, vm.id),
+             p.id, vm.id
+        from ab_permission p, ab_view_menu vm
+       where p.name='can_read'
+         and vm.name in ($views)
+         and not exists (select 1 from ab_permission_view pv
+                          where pv.permission_id=p.id and pv.view_menu_id=vm.id);
+    insert into ab_permission_view_role (id, permission_view_id, role_id)
+      select (select coalesce(max(id), 0) from ab_permission_view_role) + row_number() over (order by pv.id),
+             pv.id, r.id
+        from ab_permission_view pv
+        join ab_permission p on p.id=pv.permission_id and p.name='can_read'
+        join ab_view_menu vm on vm.id=pv.view_menu_id
+        cross join ab_role r
+       where vm.name in ($views)
+         and r.name='$role'
+         and not exists (select 1 from ab_permission_view_role x
+                          where x.permission_view_id=pv.id and x.role_id=r.id);" >/dev/null
+}
+
+f6_login() {
+  curl -sS -X POST -H 'Content-Type: application/json' \
+    -d "{\"username\":\"$1\",\"password\":\"$2\"}" "$BASE/auth/token" \
+    | .venv/bin/python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])'
+}
+
+F6_ENTITY_VIEWS=('DAG Runs' 'Task Instances' 'XComs' 'HITL Detail' 'Audit Logs' 'ImportError' 'Assets' 'Asset Aliases')
+fab_role_user f6_nodag f6pw f6_nodag_role "${F6_ENTITY_VIEWS[@]}"
+fab_role_user f6_all f6pw f6_all_views "DAG:canary" "${F6_ENTITY_VIEWS[@]}" 'All Import Errors' 'All Audit Logs'
+sh scripts/run-original-cli.sh users create --username f6_admin --firstname F6 --lastname Admin \
+  --email f6_admin@example.com --role Admin --password f6pw >/dev/null 2>&1
+F6_NODAG_TOKEN="$(f6_login f6_nodag f6pw)"
+F6_ALL_TOKEN="$(f6_login f6_all f6pw)"
+F6_ADMIN_TOKEN="$(f6_login f6_admin f6pw)"
+
+# Put an unreadable Dag (`example_display_name`) in canary's file so the per-file import-error
+# redaction has a co-located unreadable Dag; `example_task_group` stays a hidden-only file and
+# `no_such_file_f6.py` / a NULL bundle are files with no registered Dag.
+psql_q "
+  update dag set relative_fileloc='canary.py', bundle_name='dags-folder'
+   where dag_id='example_display_name';
+
+  insert into import_error (id, \"timestamp\", filename, source_reference, bundle_name, stacktrace) values
+    (995201, '2026-11-19T00:00:10Z', 'canary.py', null, 'dags-folder', 'f6_import_canary_stack'),
+    (995202, '2026-11-19T00:00:11Z', 'example_task_group.py', null, 'example_dags', 'f6_import_hidden_stack'),
+    (995203, '2026-11-19T00:00:12Z', 'no_such_file_f6.py', null, 'dags-folder', 'f6_import_nodag_stack'),
+    (995204, '2026-11-19T00:00:13Z', 'canary.py', null, null, 'f6_import_null_bundle_stack')
+  on conflict (id) do nothing;
+
+  insert into log (id, dttm, dag_id, task_id, map_index, event, logical_date, run_id, owner,
+                   owner_display_name, extra, try_number, task_instance_id, team_name) values
+    (995301, '2026-11-19T00:00:20Z', 'canary', 'bash', -1, 'f6_log_canary',
+     '2026-11-19T00:00:00Z', 'f8_run_1', 'f6', 'F6 User', '{\"f6\":\"canary\"}', 1,
+     'f8000000-0000-4000-8000-000000000001', null),
+    (995302, '2026-11-19T00:00:21Z', 'example_task_group', 'bash', -1, 'f6_log_hidden',
+     '2026-11-19T00:00:00Z', 'f8_run_1', 'f6', 'F6 User', '{\"f6\":\"hidden\"}', 1,
+     'f8000000-0000-4000-8000-000000000002', null),
+    (995303, '2026-11-19T00:00:22Z', null, null, null, 'f6_log_nondag',
+     null, null, 'f6', 'F6 User', '{\"f6\":\"nondag\"}', null, null, null),
+    (995304, null, 'example_task_group', 'bash', -1, 'f6_log_hidden_null_dttm',
+     '2026-11-19T00:00:00Z', 'f8_run_1', 'f6', 'F6 User', '{\"f6\":\"hidden_null\"}', 1, null, null),
+    (995305, null, 'canary', 'bash', -1, 'f6_log_canary_null_dttm',
+     '2026-11-19T00:00:00Z', 'f8_run_1', 'f6', 'F6 User', '{\"f6\":\"canary_null\"}', 1, null, null),
+    (995306, null, null, null, null, 'f6_log_nondag_null_dttm',
+     null, null, 'f6', 'F6 User', '{\"f6\":\"nondag_null\"}', null, null, null),
+    (995307, '2026-11-19T00:00:23Z', 'canary', 'bash', -1, 'f6_log_canary2',
+     '2026-11-19T00:00:00Z', 'f8_run_1', 'f6', 'F6 User', '{\"f6\":\"canary2\"}', 1,
+     'f8000000-0000-4000-8000-000000000001', null)
+  on conflict (id) do nothing;
+
+  insert into xcom_v2 (id, task_instance_id, key, value, \"timestamp\", dag_result, mapped_length) values
+    ('f6000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-000000000001',
+     'f6_xcom_canary_a', '\"a\"', '2026-11-19T00:00:30Z', false, null),
+    ('f6000000-0000-4000-8000-000000000002', 'f8000000-0000-4000-8000-000000000002',
+     'f6_xcom_hidden', '\"b\"', '2026-11-19T00:00:31Z', false, null),
+    ('f6000000-0000-4000-8000-000000000003', 'f8000000-0000-4000-8000-000000000001',
+     'f6_xcom_canary_b', '\"c\"', '2026-11-19T00:00:32Z', false, null)
+  on conflict (id) do nothing;
+
+  insert into hitl_detail (ti_id, options, subject, body, defaults, multiple, params, assignees,
+                           created_at, responded_at, responded_by, chosen_options, params_input) values
+    ('f8000000-0000-4000-8000-000000000001', '[\"Approve\"]', 'f6_hitl_canary', 'canary body',
+     null, false, '{}', '[]', '2026-11-19T00:01:00Z', null, null, null, '{}'),
+    ('f8000000-0000-4000-8000-000000000002', '[\"Approve\"]', 'f6_hitl_hidden', 'hidden body',
+     null, false, '{}', '[]', '2026-11-19T00:01:01Z', null, null, null, '{}')
+  on conflict (ti_id) do nothing;
+
+  insert into asset (id, name, uri, \"group\", extra, created_at, updated_at) values
+    (995001, 'f6_canary_asset', 's3://f6/canary', 'f6', '{}', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
+    (995002, 'f6_other_asset', 's3://f6/other', 'f6', '{}', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
+    (995003, 'f6_shared_asset', 's3://f6/shared', 'f6', '{}', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z')
+  on conflict (id) do nothing;
+  insert into asset_active (name, uri)
+    select name, uri from asset where id in (995001, 995002, 995003) on conflict do nothing;
+  insert into dag_schedule_asset_reference (asset_id, dag_id, created_at, updated_at) values
+    (995001, 'canary', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
+    (995002, 'example_task_group', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
+    (995003, 'canary', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
+    (995003, 'example_task_group', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z')
+  on conflict do nothing;
+  insert into task_outlet_asset_reference (asset_id, dag_id, task_id, created_at, updated_at) values
+    (995001, 'canary', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
+    (995002, 'example_task_group', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
+    (995003, 'canary', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
+    (995003, 'example_task_group', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z')
+  on conflict do nothing;
+  insert into task_inlet_asset_reference (asset_id, dag_id, task_id, created_at, updated_at) values
+    (995001, 'canary', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z'),
+    (995002, 'example_task_group', 'bash', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z')
+  on conflict do nothing;
+
+  insert into asset_event (id, asset_id, extra, source_task_id, source_dag_id, source_run_id,
+                           source_task_instance_id, source_map_index, \"timestamp\", partition_key) values
+    (995401, 995001, '{\"f6\":\"f6_evt_canary\"}', 'bash', 'canary', 'f8_run_1', null, -1,
+     '2026-11-19T00:02:00Z', null),
+    (995402, 995002, '{\"f6\":\"f6_evt_hidden\"}', 'bash', 'example_task_group', 'f8_run_1', null, -1,
+     '2026-11-19T00:02:01Z', null),
+    (995403, 995003, '{\"f6\":\"f6_evt_nondag\"}', null, null, null, null, -1,
+     '2026-11-19T00:02:02Z', null),
+    (995404, 999999, '{\"f6\":\"f6_evt_deleted_asset\"}', null, null, null, null, -1,
+     '2026-11-19T00:02:03Z', null),
+    (995405, 995003, '{\"f6\":\"f6_evt_shared_canary\"}', 'bash', 'canary', 'f8_run_1', null, -1,
+     '2026-11-19T00:02:04Z', null),
+    (995406, 995003, '{\"f6\":\"f6_evt_shared_hidden\"}', 'bash', 'example_task_group', 'f8_run_1',
+     null, -1, '2026-11-19T00:02:05Z', null)
+  on conflict (id) do nothing;
+  insert into dagrun_asset_event (dag_run_id, event_id)
+    select dr.id, e.id
+      from dag_run dr
+      join asset_event e on e.id in (995401, 995402, 995403, 995406)
+     where (dr.dag_id='canary' and dr.run_id='f8_run_1' and e.id in (995401, 995403, 995406))
+        or (dr.dag_id='example_task_group' and dr.run_id='f8_run_1' and e.id in (995401, 995402, 995406))
+  on conflict do nothing;" >/dev/null
+
+ACTIVE_ASSETS="$(psql_q "select count(*) from asset_active")"
+EVENT_LOGS_F8="$(psql_q "select count(*) from log where dttm is not null and owner='f6' and dag_id='canary'")"
+EVENT_LOGS_ALL="$(psql_q "select count(*) from log where dttm is not null and owner='f6' and (dag_id='canary' or dag_id is null)")"
+EVENT_LOGS_ADMIN="$(psql_q "select count(*) from log where dttm is not null and owner='f6'")"
+
+F6_JSON="/tmp/permissions-f6-$$.json"
+F6_OUT="/tmp/permissions-f6-$$.txt"
+: > "$F6_OUT"
+f6_get_check() {
+  local who="$1" token="$2" path="$3" forbidden="${4:-}" total="${5:-}"
+  local rows_key="${6:-}" rows="${7:-}" required="${8:-}"
+  printf '### %s %s\n' "$who" "$path"
+  local code
+  code=$(curl -sS -o "$F6_JSON" -w '%{http_code}' \
+    -H "Authorization: Bearer $token" "$BASE$path")
+  printf 'status=%s\n' "$code"
+  cat "$F6_JSON"
+  echo
+  python3 - "$F6_JSON" "$code" "$forbidden" "$total" "$rows_key" "$rows" "$required" <<'PY'
+import json, sys
+path, code, forbidden, total, rows_key, rows, required = sys.argv[1:8]
+raw = open(path).read()
+for bad in filter(None, forbidden.split('|')):
+    assert bad not in raw, f"leaked {bad!r} in {raw[:600]}"
+for good in filter(None, required.split('|')):
+    assert good in raw, f"missing {good!r} in {raw[:600]}"
+if total:
+    body = json.loads(raw)
+    assert str(body.get("total_entries")) == total, (body.get("total_entries"), total)
+    if rows_key:
+        assert len(body.get(rows_key, [])) == int(rows), (len(body.get(rows_key, [])), rows)
+PY
+}
+
+{
+  # dagStats: readable DagRun filter, dag_ids intersection, empty-Dag reader refused.
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dagStats' 'example_task_group' 1 dags 1 canary
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dagStats?dag_ids=example_task_group' 'example_task_group' 0 dags 0
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dagStats?dag_ids=canary&dag_ids=example_task_group' 'example_task_group' 1 dags 1 canary
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/dagStats'
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/dagStats' '' 2 dags 2 'canary|example_task_group'
+
+  # XCom list: wildcard readable filter before count/order/pagination, direct other-Dag 403.
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/~/dagRuns/~/taskInstances/~/xcomEntries?limit=100' \
+    'f6_xcom_hidden|example_task_group' 2 xcom_entries 2 'f6_xcom_canary_a|f6_xcom_canary_b'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/~/dagRuns/~/taskInstances/~/xcomEntries?limit=1&offset=1' \
+    'f6_xcom_hidden|example_task_group' 2 xcom_entries 1
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/canary/dagRuns/f8_run_1/taskInstances/bash/xcomEntries?limit=100' \
+    'f6_xcom_hidden|example_task_group' 2 xcom_entries 2 'f6_xcom_canary_a'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/example_task_group/dagRuns/f8_run_1/taskInstances/bash/xcomEntries?limit=100' \
+    'f6_xcom_canary_a|f6_xcom_hidden'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/dags/~/dagRuns/~/taskInstances/~/xcomEntries?limit=100'
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/dags/~/dagRuns/~/taskInstances/~/xcomEntries?limit=100' \
+    '' 3 xcom_entries 3 'f6_xcom_hidden|f6_xcom_canary_a|f6_xcom_canary_b'
+
+  # HITL list: wildcard readable-TI filter; direct hidden Dag 403; empty page keeps total.
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/~/dagRuns/~/hitlDetails?limit=100' \
+    'f6_hitl_hidden|example_task_group' 1 hitl_details 1 f6_hitl_canary
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/~/dagRuns/~/hitlDetails?limit=1&offset=1' \
+    'f6_hitl_hidden|example_task_group' 1 hitl_details 0
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/canary/dagRuns/f8_run_1/hitlDetails?limit=100' \
+    'f6_hitl_hidden|example_task_group' 1 hitl_details 1 f6_hitl_canary
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/example_task_group/dagRuns/f8_run_1/hitlDetails?limit=100' \
+    'f6_hitl_canary|f6_hitl_hidden'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/dags/~/dagRuns/~/hitlDetails?limit=100'
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/dags/~/dagRuns/~/hitlDetails?limit=100' \
+    '' 2 hitl_details 2 'f6_hitl_canary|f6_hitl_hidden'
+
+  # Import errors list: file's readable Dags, All Import Errors for files without a Dag,
+  # stacktrace redaction against the COMPLETE file Dag set, pagination/order after scoping.
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/importErrors?limit=100' \
+    'f6_import_canary_stack|f6_import_hidden_stack|f6_import_nodag_stack|f6_import_null_bundle_stack|example_task_group.py' \
+    1 import_errors 1 'REDACTED - you do not have read permission on all Dags in the file'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/importErrors?limit=1&offset=1&order_by=id' \
+    'f6_import_canary_stack|f6_import_hidden_stack|f6_import_nodag_stack|f6_import_null_bundle_stack' \
+    1 import_errors 0
+  f6_get_check all "$F6_ALL_TOKEN" '/api/v2/importErrors?limit=2&offset=1&order_by=id' \
+    'f6_import_canary_stack|f6_import_hidden_stack|example_task_group.py' \
+    3 import_errors 2 'f6_import_nodag_stack'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/importErrors?limit=100' \
+    'f6_import_canary_stack|f6_import_hidden_stack|f6_import_nodag_stack|f6_import_null_bundle_stack' \
+    0 import_errors 0
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/importErrors?limit=100' \
+    '' 4 import_errors 4 \
+    'f6_import_canary_stack|f6_import_hidden_stack|f6_import_nodag_stack|f6_import_null_bundle_stack'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/importErrors/995201' \
+    'f6_import_canary_stack' '' '' '' 'REDACTED - you do not have read permission on all Dags in the file'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/importErrors/995202' 'f6_import_hidden_stack'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/importErrors/995203' 'f6_import_nodag_stack'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/importErrors/995204' 'f6_import_null_bundle_stack'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/importErrors/999999'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/importErrors/x'
+  f6_get_check all "$F6_ALL_TOKEN" '/api/v2/importErrors/995203' 'f6_import_hidden_stack' '' '' '' f6_import_nodag_stack
+  f6_get_check all "$F6_ALL_TOKEN" '/api/v2/importErrors/995204' 'f6_import_hidden_stack' '' '' '' f6_import_null_bundle_stack
+  f6_get_check all "$F6_ALL_TOKEN" '/api/v2/importErrors/995201' \
+    'f6_import_canary_stack' '' '' '' 'REDACTED - you do not have read permission on all Dags in the file'
+  f6_get_check all "$F6_ALL_TOKEN" '/api/v2/importErrors/995202' 'f6_import_hidden_stack'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/importErrors/999999'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/importErrors/995201' 'f6_import_canary_stack'
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/importErrors/995201' '' '' '' '' f6_import_canary_stack
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/importErrors/995202' '' '' '' '' f6_import_hidden_stack
+
+  # Event logs list: readable Dags + All Audit Logs for NULL-dag rows, query dag_id auth
+  # before query validation, cursor/offset totals after scoping.
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs?owner=f6&limit=100&order_by=id' \
+    'f6_log_hidden|f6_log_nondag|example_task_group' "$EVENT_LOGS_F8" event_logs "$EVENT_LOGS_F8" f6_log_canary
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs?owner=f6&limit=1&offset=1&order_by=id' \
+    'f6_log_hidden|f6_log_nondag|example_task_group' "$EVENT_LOGS_F8" event_logs 1
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs?owner=f6&dag_id=canary&limit=100&order_by=id' \
+    'f6_log_hidden|f6_log_nondag|example_task_group' "$EVENT_LOGS_F8" event_logs "$EVENT_LOGS_F8"
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs?dag_id=example_task_group&limit=100'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs?dag_id=missing&limit=100'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs?owner=f6&cursor=&limit=1&offset=1&order_by=id' \
+    'f6_log_hidden|f6_log_nondag|example_task_group' "$EVENT_LOGS_F8" event_logs 1
+  f6_get_check all "$F6_ALL_TOKEN" '/api/v2/eventLogs?owner=f6&limit=100&order_by=id' \
+    'f6_log_hidden|example_task_group' "$EVENT_LOGS_ALL" event_logs "$EVENT_LOGS_ALL" 'f6_log_canary|f6_log_nondag'
+  f6_get_check all "$F6_ALL_TOKEN" '/api/v2/eventLogs?owner=f6&limit=1&offset=1&order_by=id' \
+    'f6_log_hidden|example_task_group' "$EVENT_LOGS_ALL" event_logs 1
+  f6_get_check all "$F6_ALL_TOKEN" '/api/v2/eventLogs?dag_id=example_task_group&limit=100'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/eventLogs?limit=100'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/eventLogs?dag_id=canary&limit=100'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/eventLogs?limit=-1'
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/eventLogs?owner=f6&limit=100&order_by=id' \
+    '' "$EVENT_LOGS_ADMIN" event_logs "$EVENT_LOGS_ADMIN" \
+    'f6_log_canary|f6_log_hidden|f6_log_nondag'
+
+  # Event logs item: row-based auth (non-Dag rows All Audit Logs, Dag rows readable Dag,
+  # missing rows list-Dag/query-Dag auth before 404; raw row before dttm filter; 400 bad id).
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs/995301' \
+    'f6_log_hidden|example_task_group' '' '' '' f6_log_canary
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs/995302' 'f6_log_hidden'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs/995303' 'f6_log_nondag'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs/995304' 'f6_log_hidden'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs/995305' 'f6_log_canary'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs/995306' 'f6_log_nondag'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs/999999'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs/999999?dag_id=example_task_group'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs/999999?dag_id=canary'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs/999999?dag_id=~'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/eventLogs/x'
+  f6_get_check all "$F6_ALL_TOKEN" '/api/v2/eventLogs/995303' \
+    'f6_log_hidden|example_task_group' '' '' '' f6_log_nondag
+  f6_get_check all "$F6_ALL_TOKEN" '/api/v2/eventLogs/995302' 'f6_log_hidden'
+  f6_get_check all "$F6_ALL_TOKEN" '/api/v2/eventLogs/995306' 'f6_log_nondag'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/eventLogs/995301' 'f6_log_canary'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/eventLogs/995303' 'f6_log_nondag'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/eventLogs/999999'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/eventLogs/999999?dag_id=canary'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/eventLogs/x'
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/eventLogs/995303' \
+    '' '' '' '' f6_log_nondag
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/eventLogs/995302' \
+    '' '' '' '' f6_log_hidden
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/eventLogs/995304'
+
+  # Assets list: all assets stay visible (3.4.1 has no per-asset grant), nested Dag/task refs
+  # are narrowed; an empty readable set strips every nested reference.
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/assets?limit=100' \
+    'example_task_group' "$ACTIVE_ASSETS" assets "$ACTIVE_ASSETS" 'f6_canary_asset|f6_shared_asset'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/assets?limit=100' \
+    'example_task_group|"dag_id"' "$ACTIVE_ASSETS" assets "$ACTIVE_ASSETS" 'f6_canary_asset'
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/assets?dag_ids=example_task_group&limit=100' \
+    '' 2 assets 2 'example_task_group|f6_other_asset|f6_shared_asset'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/assets/995002' 'example_task_group' '' '' '' f6_other_asset
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/assets/995002' \
+    'example_task_group|"dag_id"' '' '' '' f6_other_asset
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/assets/995002' '' '' '' '' 'example_task_group|f6_other_asset'
+
+  # Asset events list: readable source Dag or NULL source; deleted-asset events stay visible;
+  # all filters and pagination apply before limit/offset.
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/assets/events?limit=100' \
+    'f6_evt_hidden|f6_evt_shared_hidden|example_task_group' 4 asset_events 4 \
+    'f6_evt_canary|f6_evt_nondag|f6_evt_deleted_asset|f6_evt_shared_canary'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/assets/events?limit=2&offset=1' \
+    'f6_evt_hidden|f6_evt_shared_hidden|example_task_group' 4 asset_events 2
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/assets/events?source_dag_id=example_task_group&limit=100' \
+    'f6_evt_hidden|f6_evt_shared_hidden|example_task_group|f6_evt_canary' 0 asset_events 0
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/assets/events?source_dag_id=canary&limit=100' \
+    'f6_evt_hidden|f6_evt_shared_hidden|example_task_group' 2 asset_events 2
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/assets/events?limit=100' \
+    'f6_evt_hidden|f6_evt_canary|f6_evt_shared|example_task_group' 2 asset_events 2 \
+    'f6_evt_nondag|f6_evt_deleted_asset'
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/assets/events?limit=100' \
+    '' 6 asset_events 6 'f6_evt_hidden|f6_evt_shared_hidden|f6_evt_canary'
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/assets/events?source_dag_id=example_task_group&limit=100' \
+    '' 2 asset_events 2 'f6_evt_hidden|f6_evt_shared_hidden'
+
+  # Upstream asset events: source-Dag filter plus created runs narrowed; hidden Dag 403 before
+  # the missing-run 404.
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/canary/dagRuns/f8_run_1/upstreamAssetEvents' \
+    'f6_evt_hidden|f6_evt_shared_hidden|example_task_group' 2 asset_events 2 \
+    'f6_evt_canary|f6_evt_nondag'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/example_task_group/dagRuns/f8_run_1/upstreamAssetEvents' \
+    'f6_evt_canary|f6_evt_hidden'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/canary/dagRuns/nope/upstreamAssetEvents'
+  f6_get_check f8 "$F8_TOKEN" '/api/v2/dags/example_task_group/dagRuns/nope/upstreamAssetEvents'
+  f6_get_check nodag "$F6_NODAG_TOKEN" '/api/v2/dags/canary/dagRuns/f8_run_1/upstreamAssetEvents'
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/dags/canary/dagRuns/f8_run_1/upstreamAssetEvents' \
+    '' 3 asset_events 3 'f6_evt_canary|f6_evt_nondag|f6_evt_shared_hidden'
+  f6_get_check admin "$F6_ADMIN_TOKEN" '/api/v2/dags/example_task_group/dagRuns/f8_run_1/upstreamAssetEvents' \
+    '' 3 asset_events 3 'f6_evt_canary|f6_evt_hidden|f6_evt_shared_hidden'
+} >> "$F6_OUT"
+cat "$F6_OUT"

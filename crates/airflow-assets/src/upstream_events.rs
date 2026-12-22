@@ -139,7 +139,7 @@ pub async fn upstream_events(
     let mut query = QueryBuilder::new(format!(
         "select {EVENT_COLUMNS} from asset_event e \
          join dagrun_asset_event d on d.event_id = e.id \
-         join asset a on a.id = e.asset_id \
+         left join asset a on a.id = e.asset_id \
          left join task_instance ti on ti.id = e.source_task_instance_id \
          where d.dag_run_id = "
     ));
@@ -691,14 +691,14 @@ pub async fn asset_events(
     readable_dags: Option<&HashSet<String>>,
 ) -> Result<Collection, sqlx::Error> {
     let mut count = QueryBuilder::new(
-        "select count(*) from asset_event e join asset a on a.id = e.asset_id where true",
+        "select count(*) from asset_event e left join asset a on a.id = e.asset_id where true",
     );
     push_filters(&mut count, params);
     push_readable(&mut count, readable_dags);
     let total_entries: i64 = count.build_query_scalar().fetch_one(pool).await?;
 
     let mut list = QueryBuilder::new(format!(
-        "select {EVENT_COLUMNS} from asset_event e join asset a on a.id = e.asset_id \
+        "select {EVENT_COLUMNS} from asset_event e left join asset a on a.id = e.asset_id \
          left join task_instance ti on ti.id = e.source_task_instance_id where true"
     ));
     push_filters(&mut list, params);
