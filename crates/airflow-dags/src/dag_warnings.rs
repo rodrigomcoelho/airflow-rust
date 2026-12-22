@@ -10,8 +10,7 @@ use std::collections::HashSet;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
-use crate::dag_list::check_order;
-use crate::dag_list::{ListError, ListParams, isoformat_z, parse_params_query, percent_decode};
+use crate::dag_list::{ListError, ListParams, MAX_ORDER_BY, isoformat_z};
 use crate::query::{self, QueryParamError};
 
 const ORDER_FIELDS: [&str; 4] = ["dag_id", "warning_type", "message", "timestamp"];
@@ -52,27 +51,84 @@ pub enum WarningError {
     Invalid(Vec<QueryParamError>),
 }
 
-fn warning_type_errors(input: &str) -> [QueryParamError; 2] {
-    let expected = "'asset conflict', 'asset partition pending', 'duplicate dag id', 'non-existent pool', 'runtime varying value' or 'task group cycle'";
-    let pattern = "^[a-z][a-z0-9_]*:[a-z0-9_.\\-]+$";
-    [
+const WARNING_TYPE_EXPECTED: &str = "'asset conflict', 'asset partition pending', 'duplicate dag id', 'non-existent pool', 'runtime varying value' or 'task group cycle'";
+const WARNING_TYPE_PATTERN: &str = "^[a-z][a-z0-9_]*:[a-z0-9_.\\-]+$";
+const WARNING_TYPE_MAX_LENGTH: usize = 50;
+
+fn importer_warning_type_matches(input: &str) -> bool {
+    let mut chars = input.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() {
+        return false;
+    }
+    let mut colon = false;
+    let mut suffix = 0;
+    for character in chars {
+        if !colon {
+            if character == ':' {
+                colon = true;
+                continue;
+            }
+            if character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_' {
+                continue;
+            }
+            return false;
+        }
+        if character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || matches!(character, '_' | '.' | '-')
+        {
+            suffix += 1;
+            continue;
+        }
+        return false;
+    }
+    colon && suffix > 0
+}
+
+fn warning_type_valid(input: &str) -> bool {
+    WARNING_TYPES.contains(&input)
+        || (input.chars().count() <= WARNING_TYPE_MAX_LENGTH
+            && importer_warning_type_matches(input))
+}
+
+fn warning_type_errors(input: &str) -> Vec<QueryParamError> {
+    let mut errors = vec![
         QueryParamError::new(
             "warning_type",
             input,
-            format!("Input should be {expected}"),
+            format!("Input should be {WARNING_TYPE_EXPECTED}"),
             "enum",
         )
         .with_branch("str-enum[DagWarningType]")
-        .with_ctx(serde_json::json!({ "expected": expected })),
-        QueryParamError::new(
-            "warning_type",
-            input,
-            format!("String should match pattern '{pattern}'"),
-            "string_pattern_mismatch",
-        )
-        .with_branch("constrained-str")
-        .with_ctx(serde_json::json!({ "pattern": pattern })),
-    ]
+        .with_ctx(serde_json::json!({ "expected": WARNING_TYPE_EXPECTED })),
+    ];
+    if input.chars().count() > WARNING_TYPE_MAX_LENGTH {
+        errors.push(
+            QueryParamError::new(
+                "warning_type",
+                input,
+                format!("String should have at most {WARNING_TYPE_MAX_LENGTH} characters"),
+                "string_too_long",
+            )
+            .with_branch("constrained-str")
+            .with_ctx(serde_json::json!({ "max_length": WARNING_TYPE_MAX_LENGTH })),
+        );
+    } else if !importer_warning_type_matches(input) {
+        errors.push(
+            QueryParamError::new(
+                "warning_type",
+                input,
+                format!("String should match pattern '{WARNING_TYPE_PATTERN}'"),
+                "string_pattern_mismatch",
+            )
+            .with_branch("constrained-str")
+            .with_ctx(serde_json::json!({ "pattern": WARNING_TYPE_PATTERN })),
+        );
+    }
+    errors
 }
 
 impl WarningError {
@@ -100,41 +156,51 @@ pub struct WarningParams {
 }
 
 pub fn parse_warning_params(query: &str) -> Result<WarningParams, WarningError> {
-    let mut dag_id = None;
-    let mut warning_type = None;
-    let base: String = query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .filter(|pair| {
-            let key = pair.split_once('=').map_or(*pair, |(key, _)| key);
-            !matches!(percent_decode(key).as_str(), "dag_id" | "warning_type")
-        })
-        .collect::<Vec<_>>()
-        .join("&");
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        match percent_decode(key).as_str() {
-            "dag_id" => dag_id = Some(percent_decode(value)),
-            "warning_type" => warning_type = Some(percent_decode(value)),
-            _ => {}
-        }
-    }
-    let parsed = parse_params_query(&base, &ORDER_FIELDS, &[]).map_err(WarningError::List)?;
+    let pairs = query::pairs(query);
+    let last = |name: &str| query::last(&pairs, name).map(str::to_string);
+    let dag_id = last("dag_id").filter(|value| !value.is_empty());
+    let warning_type = last("warning_type");
     let mut errors = Vec::new();
     if let Some(kind) = &warning_type
-        && !WARNING_TYPES.contains(&kind.as_str())
+        && !warning_type_valid(kind)
     {
         errors.extend(warning_type_errors(kind));
     }
-    errors.extend(parsed.validation);
+    let mut list = ListParams::default();
+    if let Some(raw) = query::last(&pairs, "limit") {
+        match query::parse_non_negative("limit", raw) {
+            Ok(value) => list.limit = value.min(100),
+            Err(error) => errors.push(error),
+        }
+    }
+    if let Some(raw) = query::last(&pairs, "offset") {
+        match query::parse_non_negative("offset", raw) {
+            Ok(value) => list.offset = value,
+            Err(error) => errors.push(error),
+        }
+    }
     if !errors.is_empty() {
         return Err(WarningError::Invalid(errors));
     }
-    check_order(parsed.order_error, &parsed.order_values).map_err(WarningError::List)?;
+    let order_values: Vec<String> = pairs
+        .iter()
+        .filter(|(key, _)| key == "order_by")
+        .map(|(_, value)| value.clone())
+        .collect();
+    if order_values.len() > MAX_ORDER_BY {
+        return Err(WarningError::List(ListError::TooMany(order_values)));
+    }
+    for raw in &order_values {
+        let name = raw.trim_start_matches('-');
+        if !ORDER_FIELDS.contains(&name) {
+            return Err(WarningError::List(ListError::Disallowed(name.to_string())));
+        }
+        list.order.push((name.to_string(), raw.starts_with('-')));
+    }
     Ok(WarningParams {
         dag_id,
         warning_type,
-        list: parsed.params,
+        list,
     })
 }
 
@@ -272,5 +338,31 @@ mod tests {
         let params = parse_warning_params("dag_id=canary").expect("valid");
         assert_eq!(params.list.order, Vec::<(String, bool)>::new());
         assert_eq!(order_clause(&params.list), "w.dag_id asc");
+    }
+
+    #[test]
+    fn importer_warning_types_follow_the_namespace_pattern() {
+        assert!(parse_warning_params("warning_type=yaml%3Adeprecated_field").is_ok());
+        assert!(parse_warning_params("warning_type=a%3Ab").is_ok());
+        let err = parse_warning_params("warning_type=Yaml%3Ax").unwrap_err();
+        assert_eq!(err.status(), 422);
+        assert!(err.body().contains("string_pattern_mismatch"));
+        let long = format!("a:{}", "b".repeat(60));
+        let err = parse_warning_params(&format!("warning_type={long}")).unwrap_err();
+        assert_eq!(err.status(), 422);
+        assert!(err.body().contains("string_too_long"));
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored_and_empty_dag_id_is_no_filter() {
+        let params = parse_warning_params("dag_id=&other=x&limit=-1&limit=5").expect("valid");
+        assert_eq!(params.dag_id, None);
+        assert_eq!(params.list.limit, 5);
+    }
+
+    #[test]
+    fn validation_precedes_disallowed_order_or_limit() {
+        let err = parse_warning_params("order_by=nope&limit=-1").unwrap_err();
+        assert_eq!(err.status(), 422);
     }
 }

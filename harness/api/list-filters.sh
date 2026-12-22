@@ -32,6 +32,8 @@ cleanup() {
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
+# The scheduler only starts queued runs of unpaused Dags (`get_queued_dag_runs_to_set_running`).
+psql_q "update dag set is_paused=false where dag_id in ('canary', 'example_task_group')" >/dev/null
 REST="$(cat .dev-token)"
 curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
   -d '{"dag_run_id":"list_filters_1","logical_date":"2026-11-19T00:00:00Z"}' \
@@ -106,12 +108,36 @@ elif "dag_runs" in body:
 elif "dags" in body:
     rows = body["dags"]
     key = lambda row: (row["dag_id"],)
+elif "tags" in body:
+    rows = body["tags"]
+    key = lambda row: (row,)
+elif "dag_warnings" in body:
+    rows = body["dag_warnings"]
+    key = lambda row: (row["dag_id"], row["warning_type"])
 else:
     rows = []
     key = lambda row: ()
 print("total=%s rows=%s" % (
     body.get("total_entries"),
     ",".join(":".join(part) for part in sorted(key(row) for row in rows)),
+))
+PY
+}
+
+ordered() {
+  local path="$1"
+  printf '### %s\n' "$path"
+  local code
+  code=$(curl -sS -o /tmp/list-filters-body.json -w '%{http_code}' \
+    -H "Authorization: Bearer $REST" "$BASE$path")
+  printf 'status=%s ' "$code"
+  python3 - <<'PY'
+import json
+body = json.load(open("/tmp/list-filters-body.json"))
+rows = body.get("dags", [])
+print("total=%s rows=%s" % (
+    body.get("total_entries"),
+    ",".join(row["dag_id"] for row in rows),
 ))
 PY
 }
@@ -196,10 +222,123 @@ psql_q "delete from dag_tag;
   raw '/api/v2/dagTags?order_by=id'
   raw '/api/v2/dagTags?order_by=name&order_by=-name&limit=2'
 } >> /tmp/list-filters-out.txt
+{
+  # Previously rejected keys on the Dag list family, all valid filters, special LIKE characters
+  # and the pydantic 400/422 bodies.
+  psql_q "update dag
+             set owners='ops_lead%test\\team', dag_display_name='Canary\\100%_x'
+           where dag_id='canary'" >/dev/null
+  psql_q "update dag set owners='ops_leadXtestYteam' where dag_id='example_task_group'" >/dev/null
+  psql_q "insert into dag_tag (name, dag_id) values
+            ('pct%tag', 'canary'), ('under_score', 'canary'), ('back\\slash', 'canary')" >/dev/null
+  psql_q "insert into dag_favorite (user_id, dag_id) values ('other_user', 'example_task_group')" >/dev/null
+  curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" "$BASE/api/v2/dags/canary/favorite"
+  ordered '/api/v2/dags?limit=3&offset=1'
+  ordered '/api/v2/dags?order_by=dag_id&limit=3'
+  ordered '/api/v2/dags?order_by=-dag_display_name&limit=3'
+  ordered '/api/v2/dags?order_by=dag_display_name&limit=3'
+  ordered '/api/v2/dags?order_by=next_dagrun&limit=3'
+  ordered '/api/v2/dags?order_by=last_run_state&limit=5'
+  ordered '/api/v2/dags?order_by=-last_run_start_date&limit=5'
+  ordered '/api/v2/dags?order_by=last_run_state&order_by=dag_id&limit=5'
+  ordered '/api/v2/dags?order_by=--dag_id&limit=3'
+  show '/api/v2/dags?tags=canary'
+  show '/api/v2/dags?tags=alpha&tags=beta&tags_match_mode=any'
+  show '/api/v2/dags?tags=alpha&tags=beta&tags_match_mode=all'
+  show '/api/v2/dags?owners=ops_lead%25test%5Cteam'
+  show '/api/v2/dags?owners=ops_lead_'
+  show '/api/v2/dags?owners=ops%25'
+  show '/api/v2/dags?dag_id_pattern=can%25'
+  show '/api/v2/dags?dag_id_pattern=can_ry'
+  show '/api/v2/dags?dag_id_pattern=can%5C_ry'
+  show '/api/v2/dags?dag_id_pattern=canary%7Cexample_task_group'
+  show '/api/v2/dags?dag_id_pattern=~&limit=2'
+  show '/api/v2/dags?dag_id_prefix_pattern=can'
+  show '/api/v2/dags?dag_id_prefix_pattern=Can'
+  show '/api/v2/dags?dag_id_prefix_pattern=can%7Cexample_task_group'
+  show '/api/v2/dags?dag_id_prefix_pattern=~&limit=2'
+  show '/api/v2/dags?dag_display_name_pattern=canary'
+  show '/api/v2/dags?dag_display_name_pattern=Canary%5C%5C100%5C%25%5C_x'
+  show '/api/v2/dags?dag_display_name_pattern=ops_lead'
+  show '/api/v2/dags?dag_display_name_prefix_pattern=Canary'
+  show '/api/v2/dags?dag_display_name_prefix_pattern=canary'
+  show '/api/v2/dags?dag_display_name_prefix_pattern=bridge_bench'
+  show '/api/v2/dags?exclude_stale=true&limit=5'
+  show '/api/v2/dags?exclude_stale=false&limit=5'
+  show '/api/v2/dags?paused=true&limit=5'
+  show '/api/v2/dags?paused=false&limit=5'
+  show '/api/v2/dags?has_import_errors=false&limit=5'
+  show '/api/v2/dags?has_import_errors=true&limit=5'
+  show '/api/v2/dags?last_dag_run_state=failed'
+  show '/api/v2/dags?last_dag_run_state=success'
+  show '/api/v2/dags?dag_run_state=failed'
+  show '/api/v2/dags?dag_run_state=failed&dag_run_state=success'
+  show '/api/v2/dags?dag_run_state=none'
+  show '/api/v2/dags?dag_run_start_date_gte=2026-11-19T00:00:01Z'
+  show '/api/v2/dags?dag_run_start_date_gt=2026-11-19T00:00:01Z'
+  show '/api/v2/dags?dag_run_start_date_lte=2026-11-19T00:00:00Z'
+  show '/api/v2/dags?dag_run_start_date_lt=2026-11-19T00:00:01Z'
+  show '/api/v2/dags?dag_run_end_date_gte=2026-11-19T00:00:02Z'
+  show '/api/v2/dags?dag_run_end_date_lte=2026-11-19T00:00:02Z'
+  show '/api/v2/dags?dag_run_end_date_lt=2026-11-19T00:00:02Z'
+  show '/api/v2/dags?bundle_name=dags-folder&limit=5'
+  show '/api/v2/dags?bundle_name=does_not_exist'
+  show '/api/v2/dags?bundle_version=nope'
+  show '/api/v2/dags?bundle_name='
+  show '/api/v2/dags?has_asset_schedule=true'
+  show '/api/v2/dags?has_asset_schedule=false&limit=5'
+  show '/api/v2/dags?asset_dependency=example'
+  show '/api/v2/dags?asset_dependency=does_not_exist'
+  show '/api/v2/dags?asset_dependency='
+  show '/api/v2/dags?is_favorite=true'
+  show '/api/v2/dags?is_favorite=false&limit=5'
+  show '/api/v2/dags?timetable_type=NullTimetable'
+  show '/api/v2/dags?timetable_type=CronTriggerTimetable'
+  show '/api/v2/dags?timetable_type=NullTimetable&timetable_type=OnceTimetable'
+  show '/api/v2/dags?is_scheduled=true&limit=5'
+  show '/api/v2/dags?is_scheduled=false&limit=5'
+  show '/api/v2/dags?unknown_key=ignored&limit=2'
+  show '/api/v2/dags?limit=-1&limit=5&offset=%2B1&paused=maybe&paused=true'
+  show '/api/v2/dags?tags_match_mode=nope&tags_match_mode=any&limit=2'
+  raw '/api/v2/dags?paused=maybe'
+  raw '/api/v2/dags?tags_match_mode=nope'
+  raw '/api/v2/dags?last_dag_run_state=nope'
+  raw '/api/v2/dags?dag_run_state=nope'
+  raw '/api/v2/dags?order_by=nope'
+  raw '/api/v2/dags?order_by=last_run_run_after'
+  raw '/api/v2/dags?limit=-1&offset=x&paused=maybe&tags_match_mode=x&last_dag_run_state=x&is_scheduled=x&exclude_stale=x&has_import_errors=x'
+  raw '/api/v2/dags?dag_run_start_date_gte=bad'
+  raw '/api/v2/dags?dag_run_start_date_gte=2026-13-99'
+  raw '/api/v2/dags?dag_run_start_date_gte=&dag_run_end_date_lte=also-bad&is_scheduled=x'
+  raw '/api/v2/dags?limit=-1&order_by=nope'
+  raw '/api/v2/dags?is_favorite=maybe&has_asset_schedule=maybe'
+  raw '/api/v2/dags?tags=canary&tags_match_mode=nope'
+  raw '/api/v2/dags?dag_run_state=nope&limit=-1'
+  raw '/api/v2/dags?order_by=last_run_state&order_by=nope'
+  show '/api/v2/dagTags?tag_name_pattern=pct%25'
+  show '/api/v2/dagTags?tag_name_pattern=back%5C%5Cslash'
+  show '/api/v2/dagTags?tag_name_prefix_pattern=pct%25'
+  show '/api/v2/dagTags?tag_name_prefix_pattern=back%5Cslash'
+  show '/api/v2/dagTags?tag_name_prefix_pattern=under_'
+  show '/api/v2/dagTags?limit=-1&limit=2&offset=%2B1&order_by=-name'
+  show '/api/v2/dagStats?limit=1'
+  show '/api/v2/dagStats?unknown=1'
+  show '/api/v2/dagStats?dag_ids='
+  show '/api/v2/dags?tags=canary&tags=alpha&tags_match_mode=all'
+  raw '/api/v2/dags?limit=-1&offset=-1'
+  raw '/api/v2/dagTags?order_by=id&limit=-1'
+  show '/api/v2/dagWarnings?dag_id=&unknown=1&limit=1'
+} >> /tmp/list-filters-out.txt
 if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] &&
    grep -E 'task_group_id|exclude_internal_keys|map_index' "$FALLBACK_LOG" >/dev/null; then
   echo "task_group_id/exclude_internal_keys/map_index fell back to the original:" >&2
   grep -E 'task_group_id|exclude_internal_keys|map_index' "$FALLBACK_LOG" >&2
+  exit 1
+fi
+if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] &&
+   grep -E '^(GET|POST) (/api/v2/dags\?|/api/v2/dags$|/api/v2/dagTags|/api/v2/dagStats|/api/v2/dagWarnings)' "$FALLBACK_LOG" >/dev/null; then
+  echo "the Dag list family fell back to the original:" >&2
+  grep -E '^(GET|POST) (/api/v2/dags\?|/api/v2/dags$|/api/v2/dagTags|/api/v2/dagStats|/api/v2/dagWarnings)' "$FALLBACK_LOG" >&2
   exit 1
 fi
 cat /tmp/list-filters-out.txt

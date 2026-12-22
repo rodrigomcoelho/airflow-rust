@@ -2887,7 +2887,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     }
 
     let query = req.uri().query().unwrap_or_default();
-    let params = match airflow_dags::parse_params(query) {
+    let params = match airflow_api_core::dags::parse_list_query(query) {
         Ok(params) => params,
         Err(err) => {
             let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::BAD_REQUEST);
@@ -2899,10 +2899,13 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         Ok(readable) => readable,
         Err(response) => return response,
     };
-    // Shared with the Dioxus server functions instead of calling the crate directly.
-    match airflow_api_core::dags::list_scoped(&params, readable.as_ref()).await {
+    let user_id = crate::auth::user_id(&req);
+    match airflow_api_core::dags::list_query(&params, user_id.as_deref(), readable.as_ref()).await {
         Ok(dags) => json(StatusCode::OK, dags.to_json()),
-        Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
+        Err(err) => json(
+            StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            err.body(),
+        ),
     }
 }
 

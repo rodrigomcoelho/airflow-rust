@@ -31,6 +31,18 @@ pub const DAG_SELECT: &str = r#"
         from dag
 "#;
 
+/// [`DAG_SELECT`] with every `dag` column qualified, for queries that join `dag_run`.
+pub const DAG_SELECT_ALIASED: &str = r#"
+        select d.dag_id, coalesce(d.dag_display_name, d.dag_id) as dag_display_name, d.is_paused, d.is_draining, d.is_stale, d.last_parsed_time,
+               d.last_parse_duration, d.last_expired, d.bundle_name, d.bundle_version, d.relative_fileloc,
+               d.fileloc, d.description, d.timetable_summary, d.timetable_description,
+               d.timetable_partitioned, d.timetable_periodic, d.max_active_tasks, d.max_active_runs,
+               d.max_consecutive_failed_dag_runs, d.has_task_concurrency_limits, d.has_import_errors,
+               d.next_dagrun, d.next_dagrun_data_interval_start, d.next_dagrun_data_interval_end,
+               d.next_dagrun_create_after, d.allowed_run_types, d.owners
+        from dag d
+"#;
+
 const FILE_TOKEN_SALT: &[u8] = b"itsdangerous";
 const ORDER_FIELDS: [&str; 3] = ["dag_id", "dag_display_name", "next_dagrun"];
 /// `config_templates/config.yml` ships this placeholder and `airflow db init` replaces it with a
@@ -201,7 +213,7 @@ pub fn ordering_too_many_detail(values: &[String]) -> String {
 
 /// One validation error keeps the legacy `Invalid` shape only when its body is byte-identical;
 /// extra locations, other `ctx` values and multiple errors use `InvalidMany`.
-pub(crate) fn validation_error(errors: Vec<QueryParamError>) -> ListError {
+pub fn validation_error(errors: Vec<QueryParamError>) -> ListError {
     if errors.len() == 1 {
         let error = &errors[0];
         let legacy = error.at_plain_field()
@@ -354,10 +366,6 @@ pub fn parse_params_with(
 /// answered natively: it goes back to the reference api-server, so no filter is silently dropped.
 pub fn needs_reference(route: &str, query: &str) -> bool {
     let keys: &[&str] = match route {
-        "GET /api/v2/dags" => &["limit", "offset", "order_by"],
-        "GET /api/v2/dagTags" => crate::TAG_APPLIED_KEYS,
-        "GET /api/v2/dagStats" => &["dag_ids"],
-        "GET /api/v2/dagWarnings" => &["limit", "offset", "order_by", "dag_id", "warning_type"],
         "GET /api/v2/dags/{dag_id}/dagRuns" => crate::dag_runs::APPLIED_KEYS,
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances" => {
             crate::task_instances::APPLIED_KEYS
@@ -494,7 +502,7 @@ fn parse_non_negative(field: &'static str, value: &str) -> Result<i128, QueryPar
 }
 
 /// `AwareDatetime` parsing: RFC 3339, a bare date (midnight UTC) or a naive timestamp (UTC).
-pub(crate) fn parse_datetime(value: &str) -> Option<DateTime<Utc>> {
+pub fn parse_datetime(value: &str) -> Option<DateTime<Utc>> {
     if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
         return Some(parsed.with_timezone(&Utc));
     }
@@ -789,7 +797,7 @@ pub async fn list_scoped(
 }
 
 /// Tags for the given Dag rows, grouped by Dag id and ordered byte-wise (the API's order).
-async fn tags_for(
+pub async fn tags_for(
     pool: &PgPool,
     rows: &[sqlx::postgres::PgRow],
 ) -> Result<std::collections::HashMap<String, Vec<DagTag>>, sqlx::Error> {
@@ -1065,21 +1073,19 @@ mod tests {
 
     #[test]
     fn the_guard_defers_only_list_routes_with_unapplied_keys() {
-        assert!(!needs_reference(
-            "GET /api/v2/dags",
-            "limit=1&order_by=dag_id"
-        ));
-        assert!(needs_reference("GET /api/v2/dags", "tags=canary"));
+        // The Dag family (F7) is fully native: no query key sends it back to the reference.
+        assert!(!needs_reference("GET /api/v2/dags", "tags=canary"));
         assert!(!needs_reference(
             "GET /api/v2/dagTags",
             "limit=10&offset=0&order_by=name&tag_name_pattern=alp&tag_name_prefix_pattern=alp"
         ));
-        assert!(needs_reference("GET /api/v2/dagTags", "bundle_name=x"));
-        assert!(needs_reference("GET /api/v2/dagStats", "limit=1"));
+        assert!(!needs_reference("GET /api/v2/dagTags", "bundle_name=x"));
+        assert!(!needs_reference("GET /api/v2/dagStats", "limit=1"));
         assert!(!needs_reference(
             "GET /api/v2/dagStats",
             "dag_ids=a&dag_ids=b"
         ));
+        assert!(!needs_reference("GET /api/v2/dagWarnings", "unknown=1"));
         assert!(!needs_reference(
             "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
             "state=failed"
