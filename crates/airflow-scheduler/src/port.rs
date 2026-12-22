@@ -860,7 +860,11 @@ impl Scheduler {
             .bind(&dag_id)
             .fetch_optional(self.pool)
             .await?;
-            let Some(data) = data else {
+            // A compressed row stays JSON null here: treat it as missing, never as an empty Dag.
+            let Some(data) = data.filter(|value| {
+                !value.is_null() && !value.get("dag").unwrap_or(&Value::Null).is_null()
+            }) else {
+                println!("airflow-scheduler: skipping {dag_id}: serialized DAG data is missing");
                 continue;
             };
             let serialized = data.get("dag").cloned().unwrap_or(Value::Null);
@@ -1621,7 +1625,8 @@ impl Scheduler {
                 .bind(&dag_hash)
                 .fetch_optional(self.pool)
                 .await?;
-                let Some(data) = data else {
+                // A compressed row reads as JSON null here: missing, never an empty Dag.
+                let Some(data) = data.filter(|value| !value.is_null()) else {
                     return Ok(0);
                 };
                 let built = Arc::new(DagTasks::from_data(&data));

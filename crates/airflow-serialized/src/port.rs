@@ -13,6 +13,7 @@
 //! (`serialized_dag.py:413-513,657-821`): the stored UUIDs are reused when the definitions match,
 //! so a re-parse keeps the hash stable; a new version gets fresh alert rows.
 
+use airflow_db::decode_compressed_payload;
 use md5::{Digest, Md5};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -352,6 +353,7 @@ pub async fn write_dag(
         r#"
         select s.id::text as serialized_id, s.dag_hash, s.last_updated,
                s.dag_version_id::text as version_id, s.data->'dag'->'deadline' as deadlines,
+               s.data_compressed as data_compressed,
                v.version_number, v.bundle_name, v.bundle_version
           from serialized_dag s
           join dag_version v on v.id = s.dag_version_id
@@ -364,7 +366,30 @@ pub async fn write_dag(
     .fetch_optional(&mut **tx)
     .await?;
 
-    if let Some(row) = &existing
+    let compressed_blob: Option<Vec<u8>> = match &existing {
+        Some(row) => row.try_get("data_compressed")?,
+        None => None,
+    };
+    let mut decoded_existing: Option<Value> = None;
+    if let Some(blob) = &compressed_blob {
+        match decode_compressed_payload(blob) {
+            Ok(value) => decoded_existing = Some(value),
+            Err(reason) => {
+                let version_number: i32 = existing
+                    .as_ref()
+                    .expect("compressed row has an existing row")
+                    .try_get("version_number")?;
+                eprintln!(
+                    "airflow: serialized_dag {dag_id} version {version_number}: {reason}; cannot rewrite compressed data"
+                );
+            }
+        }
+    }
+
+    // A compressed row must be rewritten even when its hash and bundle version are unchanged;
+    // throttling it would leave the Dag unreadable until the next component start.
+    if compressed_blob.is_none()
+        && let Some(row) = &existing
         && let Some(interval) = min_update_interval
     {
         let last_updated: chrono::DateTime<chrono::Utc> = row.try_get("last_updated")?;
@@ -379,11 +404,20 @@ pub async fn write_dag(
     let mut rewritten: Option<Value> = None;
     let mut plan: Option<DeadlinePlan> = None;
     if !definitions.is_empty() {
-        let stored: Option<Value> = match &existing {
-            Some(row) => row
-                .try_get::<Option<sqlx::types::Json<Value>>, _>("deadlines")?
-                .map(|value| value.0),
-            None => None,
+        let stored: Option<Value> = if let Some(decoded) = &decoded_existing {
+            decoded
+                .pointer("/dag/deadline")
+                .cloned()
+                .filter(|value| !value.is_null())
+        } else if compressed_blob.is_some() {
+            None
+        } else {
+            match &existing {
+                Some(row) => row
+                    .try_get::<Option<sqlx::types::Json<Value>>, _>("deadlines")?
+                    .map(|value| value.0),
+                None => None,
+            }
         };
         let prepared = prepare_deadlines(tx, &definitions, stored.as_ref()).await?;
         let mut copy = original_data.clone();
@@ -399,8 +433,26 @@ pub async fn write_dag(
         let stored_version: Option<String> = row.try_get("bundle_version")?;
         if stored_hash == hash && stored_bundle.as_deref() == Some(bundle_name) {
             let updates = plan.as_ref().map(DeadlinePlan::name_updates).unwrap_or(&[]);
+            let serialized_id: String = row.get("serialized_id");
+            let mut rewrote = false;
+            if let (Some(blob), Some(decoded)) = (&compressed_blob, &decoded_existing) {
+                let done = sqlx::query(
+                    "update serialized_dag set data = $2, data_compressed = null \
+                     where id = $1::uuid and data_compressed = $3",
+                )
+                .bind(&serialized_id)
+                .bind(decoded)
+                .bind(blob.as_slice())
+                .execute(&mut **tx)
+                .await?;
+                rewrote = done.rows_affected() > 0;
+            }
             if stored_version.as_deref() == bundle_version && updates.is_empty() {
-                return Ok(Outcome::Unchanged);
+                return Ok(if rewrote {
+                    Outcome::Updated
+                } else {
+                    Outcome::Unchanged
+                });
             }
             if !updates.is_empty() {
                 apply_name_updates(tx, updates).await?;
@@ -466,6 +518,19 @@ pub async fn write_dag(
             .await?;
             update_code(tx, dag_id, fileloc, source_code, language).await?;
             return Ok(Outcome::Updated);
+        }
+        // Keep the old version readable even when a new version is about to replace it as latest.
+        if let (Some(blob), Some(decoded)) = (&compressed_blob, &decoded_existing) {
+            let serialized_id: String = row.get("serialized_id");
+            sqlx::query(
+                "update serialized_dag set data = $2, data_compressed = null \
+                 where id = $1::uuid and data_compressed = $3",
+            )
+            .bind(&serialized_id)
+            .bind(decoded)
+            .bind(blob.as_slice())
+            .execute(&mut **tx)
+            .await?;
         }
     }
 

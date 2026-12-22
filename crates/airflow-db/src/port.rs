@@ -14,6 +14,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use sqlx::{Connection, PgConnection, PgPool, Row};
 
+use crate::compressed::{decompress_serialized_dags, is_missing_table};
+
 const SCHEMA: &str = include_str!("../assets/schema.sql");
 const CELERY_SCHEMA: &str = include_str!("../assets/celery_schema.sql");
 const STAMP: &str = include_str!("../assets/stamp.sql");
@@ -230,6 +232,7 @@ pub async fn migrate(dsn: &str) -> Result<Migrate, sqlx::Error> {
             if let Err(err) = sync_fab_permissions(&pool).await {
                 eprintln!("airflow: syncing FAB permissions: {err}");
             }
+            rewrite_compressed(&pool).await;
             pool.close().await;
             return Ok(Migrate::AlreadyDone);
         }
@@ -250,6 +253,7 @@ pub async fn migrate(dsn: &str) -> Result<Migrate, sqlx::Error> {
     seed_fab(&mut tx).await?;
     sqlx::raw_sql(STAMP).execute(&mut *tx).await?;
     tx.commit().await?;
+    rewrite_compressed(&pool).await;
     pool.close().await;
     Ok(Migrate::Created)
 }
@@ -618,11 +622,35 @@ pub struct HealthResponse {
 
 static POOL: tokio::sync::OnceCell<PgPool> = tokio::sync::OnceCell::const_new();
 
+/// `db migrate`: best-effort rewrite of Airflow-compressed `serialized_dag` rows; the next
+/// component start retries if the database is momentarily unavailable.
+async fn rewrite_compressed(pool: &PgPool) {
+    if let Err(err) = decompress_serialized_dags(pool).await {
+        eprintln!("airflow: rewriting compressed serialized DAGs: {err}");
+    }
+}
+
 /// The shared pool, created on first use. `None` when the database cannot be reached.
+///
+/// Before the pool is published, rewrite any `serialized_dag` rows Airflow stored compressed so
+/// every caller reads the uncompressed `data` column. With no compressed rows this is one cheap
+/// existence query. An unmigrated database (no `serialized_dag` table) stays silent; a connection
+/// error is logged and leaves the pool uncached so the next call tries again.
 pub async fn pool() -> Option<&'static PgPool> {
-    POOL.get_or_try_init(|| async { PgPool::connect(&database_url()).await })
-        .await
-        .ok()
+    POOL.get_or_try_init(|| async {
+        let pool = PgPool::connect(&database_url()).await?;
+        match decompress_serialized_dags(&pool).await {
+            Ok(_) => Ok(pool),
+            Err(err) if is_missing_table(&err) => Ok(pool),
+            Err(err) => {
+                eprintln!("airflow: rewriting compressed serialized DAGs: {err}");
+                let _ = pool.close().await;
+                Err(err)
+            }
+        }
+    })
+    .await
+    .ok()
 }
 
 /// Whether a token's `jti` was revoked by a logout (`RevokedToken.is_revoked`).

@@ -243,6 +243,7 @@ version = "0.2.0"
 dependencies = [
  "airflow-config",
  "chrono",
+ "flate2",
  "serde",
  "serde_json",
  "sqlx",
@@ -374,7 +375,9 @@ name = "airflow-serialized"
 version = "0.2.0"
 dependencies = [
  "airflow-daghash",
+ "airflow-db",
  "chrono",
+ "flate2",
  "md-5",
  "serde_json",
  "sqlx",
