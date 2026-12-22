@@ -264,6 +264,10 @@ pub fn authorize_bulk_team(
     user: &User,
     requirements: &[(String, Option<String>)],
 ) -> Result<(), TeamWriteError> {
+    // `batch_is_authorized_*` is `all(...)`: an action with no entities produces no request.
+    if requirements.is_empty() {
+        return Ok(());
+    }
     if user.is_admin() {
         return Ok(());
     }
@@ -432,6 +436,20 @@ mod tests {
         let empty = Some(Vec::new());
         assert!(!team_forbidden(&empty, None));
         assert!(team_forbidden(&empty, Some("team_a")));
+    }
+
+    #[test]
+    fn empty_bulk_requirements_pass_like_all() {
+        let viewer = User {
+            username: "v".into(),
+            role: "viewer".into(),
+            teams: vec![],
+        };
+        assert_eq!(authorize_bulk_team(&viewer, &[]), Ok(()));
+        assert_eq!(
+            authorize_bulk_team(&viewer, &[("PUT".into(), None)]),
+            Err(TeamWriteError::Forbidden)
+        );
     }
 
     #[test]

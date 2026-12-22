@@ -751,6 +751,12 @@ run_sequence() {
   step team_a_op "$TEAM_A" vars-bulk-create-own \
     PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_a","value":"v1","description":"d","team_name":"team_a"}]}]}' \
     PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_a","value":"v1","description":"d","team_name":"team_a"}]}]}'
+  step team_a_op "$TEAM_A" vars-bulk-create-mixed-denied \
+    PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_mixed_ok","value":"x","team_name":"team_a"},{"key":"bulk_var_mixed_bad","value":"x","team_name":"team_b"}]}]}' \
+    PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_mixed_ok","value":"x","team_name":"team_a"},{"key":"bulk_var_mixed_bad","value":"x","team_name":"team_b"}]}]}'
+  step team_a_op "$TEAM_A" vars-bulk-create-mixed-ok-missing \
+    GET /api/v2/variables/bulk_var_mixed_ok - \
+    GET /api/v2/variables/bulk_var_mixed_ok -
   step team_a_op "$TEAM_A" vars-bulk-create-other-team \
     PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_no","value":"x","team_name":"team_b"}]}]}' \
     PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_no","value":"x","team_name":"team_b"}]}]}'
@@ -855,6 +861,12 @@ run_sequence() {
   step team_a_op "$TEAM_A" conn-bulk-update-own \
     PATCH /api/v2/connections '{"actions":[{"action":"update","entities":[{"connection_id":"ui_parity_http","conn_type":"http","description":"UPDATED","host":"upd.invalid","password":"***","extra":"{\"path\":\"/new\",\"secret\":\"***\"}"}],"update_mask":["host"]}]}' \
     PATCH /api/v2/connections '{"actions":[{"action":"update","entities":[{"connection_id":"ui_parity_http","conn_type":"http","description":"UPDATED","host":"upd.invalid","password":"***","extra":"{\"path\":\"/new\",\"secret\":\"***\"}"}],"update_mask":["host"]}]}'
+  step team_a_op "$TEAM_A" conn-bulk-update-mixed-denied \
+    PATCH /api/v2/connections '{"actions":[{"action":"update","entities":[{"connection_id":"ui_parity_http","conn_type":"http","host":"mixed.invalid"},{"connection_id":"ui_parity_postgres","conn_type":"http","host":"mixed2.invalid"}]}]}' \
+    PATCH /api/v2/connections '{"actions":[{"action":"update","entities":[{"connection_id":"ui_parity_http","conn_type":"http","host":"mixed.invalid"},{"connection_id":"ui_parity_postgres","conn_type":"http","host":"mixed2.invalid"}]}]}'
+  step team_a_op "$TEAM_A" conn-bulk-update-clear \
+    PATCH /api/v2/connections '{"actions":[{"action":"update","entities":[{"connection_id":"ui_parity_http","conn_type":"http","description":null,"host":null,"extra":null}]}]}' \
+    PATCH /api/v2/connections '{"actions":[{"action":"update","entities":[{"connection_id":"ui_parity_http","conn_type":"http","description":null,"host":null,"extra":null}]}]}'
   step team_a_op "$TEAM_A" conn-bulk-update-other \
     PATCH /api/v2/connections '{"actions":[{"action":"update","entities":[{"connection_id":"ui_parity_postgres","conn_type":"http","host":"x.invalid"}]}]}' \
     PATCH /api/v2/connections '{"actions":[{"action":"update","entities":[{"connection_id":"ui_parity_postgres","conn_type":"http","host":"x.invalid"}]}]}'
@@ -885,6 +897,76 @@ run_sequence() {
   step op_none "$OP_NONE" conn-bulk-delete-global \
     PATCH /api/v2/connections '{"actions":[{"action":"delete","entities":["tw_global_conn"]}]}' \
     PATCH /api/v2/connections '{"actions":[{"action":"delete","entities":["tw_global_conn"]}]}'
+
+  # ---------------------------------------------------------------------------------------
+  # REST bulk pools
+  # ---------------------------------------------------------------------------------------
+  step team_a_op "$TEAM_A" pools-bulk-create-own \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"bulk_pool_a","slots":2,"description":"A","include_deferred":false,"team_name":"team_a"}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"bulk_pool_a","slots":2,"description":"A","include_deferred":false,"team_name":"team_a"}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-create-other-team \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"bulk_pool_no","slots":2,"include_deferred":false,"team_name":"team_b"}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"bulk_pool_no","slots":2,"include_deferred":false,"team_name":"team_b"}]}]}'
+  step viewer_a "$VIEWER_A" pools-bulk-create-viewer \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"bulk_pool_v","slots":2,"include_deferred":false}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"bulk_pool_v","slots":2,"include_deferred":false}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-create-existing-fail \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"ui_parity_pool","slots":2,"include_deferred":false}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"ui_parity_pool","slots":2,"include_deferred":false}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-overwrite-own \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","action_on_existence":"overwrite","entities":[{"name":"bulk_pool_a","slots":3}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","action_on_existence":"overwrite","entities":[{"name":"bulk_pool_a","slots":3}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-overwrite-other \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","action_on_existence":"overwrite","entities":[{"name":"ui_parity_team_b_pool","slots":3,"include_deferred":false}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","action_on_existence":"overwrite","entities":[{"name":"ui_parity_team_b_pool","slots":3,"include_deferred":false}]}]}'
+  step team_b_op "$TEAM_B" pools-bulk-overwrite-own-b \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","action_on_existence":"overwrite","entities":[{"name":"ui_parity_team_b_pool","slots":6}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","action_on_existence":"overwrite","entities":[{"name":"ui_parity_team_b_pool","slots":6}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-update-own \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"bulk_pool_a","slots":4,"description":"A2","include_deferred":true,"team_name":"team_a"}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"bulk_pool_a","slots":4,"description":"A2","include_deferred":true,"team_name":"team_a"}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-update-mask \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"bulk_pool_a","slots":5,"description":"ignored","include_deferred":false}],"update_mask":["slots"]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"bulk_pool_a","slots":5,"description":"ignored","include_deferred":false}],"update_mask":["slots"]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-update-missing-include \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"bulk_pool_a","slots":7}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"bulk_pool_a","slots":7}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-update-missing-fail \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"missing_bulk_pool","slots":2,"include_deferred":false}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"missing_bulk_pool","slots":2,"include_deferred":false}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-update-missing-skip \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","action_on_non_existence":"skip","entities":[{"name":"missing_bulk_pool","slots":2,"include_deferred":false}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","action_on_non_existence":"skip","entities":[{"name":"missing_bulk_pool","slots":2,"include_deferred":false}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-update-other \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"ui_parity_team_b_pool","slots":2,"include_deferred":false}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"ui_parity_team_b_pool","slots":2,"include_deferred":false}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-update-default \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"default_pool","slots":9,"include_deferred":false}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"default_pool","slots":9,"include_deferred":false}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-create-mixed-denied \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"bulk_pool_mixed_ok","slots":1,"include_deferred":false},{"name":"bulk_pool_mixed_bad","slots":1,"include_deferred":false,"team_name":"team_b"}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"bulk_pool_mixed_ok","slots":1,"include_deferred":false},{"name":"bulk_pool_mixed_bad","slots":1,"include_deferred":false,"team_name":"team_b"}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-create-mixed-ok-missing \
+    GET /api/v2/pools/bulk_pool_mixed_ok - \
+    GET /api/v2/pools/bulk_pool_mixed_ok -
+  step team_a_op "$TEAM_A" pools-bulk-update-clear \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"bulk_pool_a","slots":6,"description":null,"include_deferred":false,"team_name":null}]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"update","entities":[{"name":"bulk_pool_a","slots":6,"description":null,"include_deferred":false,"team_name":null}]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-delete-own \
+    PATCH /api/v2/pools '{"actions":[{"action":"delete","entities":["bulk_pool_a"]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"delete","entities":["bulk_pool_a"]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-delete-missing-fail \
+    PATCH /api/v2/pools '{"actions":[{"action":"delete","entities":["missing_bulk_pool"]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"delete","entities":["missing_bulk_pool"]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-delete-missing-skip \
+    PATCH /api/v2/pools '{"actions":[{"action":"delete","action_on_non_existence":"skip","entities":["missing_bulk_pool"]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"delete","action_on_non_existence":"skip","entities":["missing_bulk_pool"]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-delete-other \
+    PATCH /api/v2/pools '{"actions":[{"action":"delete","entities":["ui_parity_team_b_pool"]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"delete","entities":["ui_parity_team_b_pool"]}]}'
+  step team_a_op "$TEAM_A" pools-bulk-delete-default \
+    PATCH /api/v2/pools '{"actions":[{"action":"delete","entities":["default_pool"]}]}' \
+    PATCH /api/v2/pools '{"actions":[{"action":"delete","entities":["default_pool"]}]}'
 
   # ---------------------------------------------------------------------------------------
   # Clears through the UI bridge
@@ -1005,8 +1087,26 @@ nm_bulk_rest="$(curl -sS -o "$TMP/nm-bulk-rest" -w '%{http_code}' -X PATCH \
   -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
   -d '{"actions":[{"action":"delete","action_on_non_existence":"skip","entities":["missing_nonmt_rest"]}]}' \
   "$NM_URL/api/v2/variables")"
-[ "$nm_bulk_rest" != "000" ] || { echo "non-multi-team REST bulk variables failed status=$nm_bulk_rest" >&2; exit 1; }
-[ -s "$TMP/fallback-nm" ] || { echo "expected the non-multi-team bulk REST route to proxy" >&2; exit 1; }
+[ "$nm_bulk_rest" = "200" ] || { echo "non-multi-team REST bulk variables status=$nm_bulk_rest body=$(cat "$TMP/nm-bulk-rest")" >&2; exit 1; }
+[ ! -s "$TMP/fallback-nm" ] || { echo "non-multi-team bulk REST must stay native" >&2; exit 1; }
+nm_pool_bulk="$(curl -sS -o "$TMP/nm-pool-bulk" -w '%{http_code}' -X PATCH \
+  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"actions":[{"action":"create","entities":[{"name":"nm_bulk_pool","slots":2,"description":"nm","include_deferred":false}]},{"action":"update","entities":[{"name":"nm_bulk_pool","slots":4,"description":"nm2","include_deferred":true}]},{"action":"delete","entities":["nm_bulk_pool"]}]}' \
+  "$NM_URL/api/v2/pools")"
+[ "$nm_pool_bulk" = "200" ] || { echo "non-multi-team REST bulk pools status=$nm_pool_bulk body=$(cat "$TMP/nm-pool-bulk")" >&2; exit 1; }
+[ ! -s "$TMP/fallback-nm" ] || { echo "non-multi-team bulk pools must stay native" >&2; exit 1; }
+nm_var_bulk="$(curl -sS -o "$TMP/nm-var-bulk" -w '%{http_code}' -X PATCH \
+  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"actions":[{"action":"create","entities":[{"key":"nm_bulk_var","value":"nm secret","description":"nm"}]},{"action":"delete","entities":["nm_bulk_var"]}]}' \
+  "$NM_URL/api/v2/variables")"
+[ "$nm_var_bulk" = "200" ] || { echo "non-multi-team REST bulk variables write status=$nm_var_bulk body=$(cat "$TMP/nm-var-bulk")" >&2; exit 1; }
+[ ! -s "$TMP/fallback-nm" ] || { echo "non-multi-team bulk variables must stay native" >&2; exit 1; }
+nm_conn_bulk="$(curl -sS -o "$TMP/nm-conn-bulk" -w '%{http_code}' -X PATCH \
+  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"actions":[{"action":"create","entities":[{"connection_id":"nm_bulk_conn","conn_type":"http","password":"nm-secret","extra":"{\"a\":1}"}]},{"action":"delete","entities":["nm_bulk_conn"]}]}' \
+  "$NM_URL/api/v2/connections")"
+[ "$nm_conn_bulk" = "200" ] || { echo "non-multi-team REST bulk connections status=$nm_conn_bulk body=$(cat "$TMP/nm-conn-bulk")" >&2; exit 1; }
+[ ! -s "$TMP/fallback-nm" ] || { echo "non-multi-team bulk connections must stay native" >&2; exit 1; }
 
 # Non-regression: FAB + multi_team hides /ui/api server functions and proxies the new REST
 # prerequisites to the original, exactly as before the bridge existed.
@@ -1040,6 +1140,6 @@ fab_bulk_ui="$(curl -sS -o "$TMP/fab-bulk-ui" -w '%{http_code}' -X PATCH -H 'Con
 fab_bulk_rest="$(curl -sS -o "$TMP/fab-bulk-rest" -w '%{http_code}' -X PATCH -H 'Content-Type: application/json' \
   -d '{"actions":[]}' "$FAB_URL/api/v2/variables")"
 [ "$fab_bulk_rest" = "401" ] || { echo "FAB+multi_team REST bulk variables status=$fab_bulk_rest" >&2; exit 1; }
-[ -s "$TMP/fallback-fab" ] || { echo "expected FAB+multi_team bulk REST route to proxy" >&2; exit 1; }
+[ ! -s "$TMP/fallback-fab" ] || { echo "FAB+multi_team bulk REST variables must stay native" >&2; exit 1; }
 
 echo "teams-writes-bulk: $(grep -c '^###' "$TMP/ref.out") calls match 3.4.1, 0 fallbacks; non-multi-team and FAB+multi_team checks passed"

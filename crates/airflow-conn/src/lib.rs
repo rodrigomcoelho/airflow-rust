@@ -2,8 +2,15 @@
 
 #![deny(unsafe_code)]
 
+pub mod bulk;
 pub mod port;
 
+pub use bulk::{
+    BulkDb, BulkFailure, BulkOnExistence, BulkOnNonExistence, OpError, OpResult, RestPoolEntity,
+    RestVariableEntity, begin_bulk, bulk_create_connections, bulk_create_pools,
+    bulk_create_variables, bulk_delete_connections, bulk_delete_pools, bulk_delete_variables,
+    bulk_update_connections, bulk_update_pools, bulk_update_variables,
+};
 pub use port::{
     ConnectionBulkBody, ConnectionCollection, ConnectionListParams, ConnectionResponse,
     PoolCollection, PoolListError, PoolListParams, PoolResponse, VariableCollection,
