@@ -369,6 +369,7 @@ async fn write_dag_rewrites_compressed_rows_in_place() {
             data: &doc,
             fileloc: "/opt/airflow/dags/write_probe.py",
             source_code: "# write_probe\n",
+            language: "python",
             min_update_interval: Some(3600.0),
         },
     )
@@ -431,6 +432,7 @@ async fn write_dag_rewrites_compressed_rows_in_place() {
             data: &doc,
             fileloc: "/opt/airflow/dags/write_probe.py",
             source_code: "# write_probe\n",
+            language: "python",
             min_update_interval: Some(3600.0),
         },
     )
@@ -542,6 +544,7 @@ async fn write_dag_reuses_compressed_deadline_uuids_without_a_new_version() {
             data: &incoming,
             fileloc: "/opt/airflow/dags/deadline_probe.py",
             source_code: "# deadline_probe\n",
+            language: "python",
             min_update_interval: Some(3600.0),
         },
     )
