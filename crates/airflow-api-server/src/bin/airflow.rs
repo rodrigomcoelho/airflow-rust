@@ -37,87 +37,6 @@ fn seed_config() {
     }
 }
 
-/// `airflow jobs check`. `None` means the reference CLI should answer (an unknown `--job-type`
-/// prints argparse's help, and `--local` compares a hostname this process does not share).
-async fn jobs_check(args: &[String]) -> Option<i32> {
-    let mut job_type: Option<String> = None;
-    let mut hostname: Option<String> = None;
-    let mut limit = 1_i64;
-    let mut allow_multiple = false;
-    let mut local = false;
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--job-type" => {
-                job_type = args.get(index + 1).cloned();
-                index += 1;
-            }
-            "--hostname" => {
-                hostname = args.get(index + 1).cloned();
-                index += 1;
-            }
-            "--limit" => {
-                limit = match args.get(index + 1).and_then(|value| value.parse().ok()) {
-                    Some(limit) => limit,
-                    None => return None,
-                };
-                index += 1;
-            }
-            "--allow-multiple" => allow_multiple = true,
-            "--local" => local = true,
-            "-v" | "--verbose" => {}
-            value if value.starts_with('-') => return None,
-            _ => {}
-        }
-        index += 1;
-    }
-    if job_type
-        .as_deref()
-        .is_some_and(|value| !matches!(value, "SchedulerJob" | "TriggererJob" | "DagProcessorJob"))
-    {
-        return None;
-    }
-    if local {
-        return None;
-    }
-    if allow_multiple && limit == 1 {
-        eprintln!(
-            "To use option --allow-multiple, you must set the limit to a value greater than 1 or 0 to disable it."
-        );
-        return Some(1);
-    }
-    if hostname.is_some() && local {
-        eprintln!("You can't use --hostname and --local at the same time");
-        return Some(1);
-    }
-    let job_type = job_type.unwrap_or_default();
-    let count = match airflow_ops::alive_job_count(&job_type, hostname.as_deref(), limit).await {
-        Ok(count) => count,
-        Err(err) => {
-            eprintln!("airflow: cannot check jobs: {err}");
-            return Some(1);
-        }
-    };
-    match count {
-        0 => {
-            eprintln!("No alive jobs found.");
-            Some(1)
-        }
-        1 => {
-            println!("Found one alive job.");
-            Some(0)
-        }
-        count if count > 1 && !allow_multiple => {
-            eprintln!("Found {count} alive jobs. Expected only one.");
-            Some(1)
-        }
-        count => {
-            println!("Found {count} alive jobs.");
-            Some(0)
-        }
-    }
-}
-
 #[tokio::main]
 async fn main() {
     report_fallbacks();
@@ -131,13 +50,6 @@ async fn main() {
         && !args.iter().any(|arg| arg == "-h" || arg == "--help");
     if seeds_config {
         seed_config();
-    }
-
-    if args.first().map(String::as_str) == Some("jobs")
-        && args.get(1).map(String::as_str) == Some("check")
-        && let Some(code) = jobs_check(&args[2..]).await
-    {
-        exit(code);
     }
 
     if let Some(code) = airflow_cli::dispatch(&args).await {

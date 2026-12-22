@@ -30,7 +30,7 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 | Extra-links child (`extra_links_child.py`) | A fresh links child only when a visible plugin link exists (or a custom `[core] xcom_backend` routes operator XCom links through it) | **Yes** when plugin links are requested; default operator XCom links are native (0 child spawns per request; plugin registry comes from the F2 startup snapshot) | U plugin `get_link` methods; TI/scope/version/task resolution, XCom link read/rendering, team lookup/filtering, sort/null/count/JSON moved to Rust (F3) |
 | Scheduler executor callback child (`executor_callback_child.py`) | One fresh process per pending executor callback | **Yes per callback** | U callback/DAG-file module; outer envelope/context/timeout (C1), path/loader framing/signature predicates/result adaptation/error formatting (C2) moved to Rust; serde kwargs decode I |
 | Init config seed | Native `airflow config list` in `airflow-init` (moved to Rust in F1) | **Yes, one-shot** | moved to Rust |
-| `airflow` CLI fallback | Any invocation outside the 14 native command shapes | **No** for default compose commands; runs the image Python CLI in the packaged image (P0) | Mixed U/I; see §1.9 |
+| `airflow` CLI fallback | Any invocation outside the native command shapes (§1.9) | **No** for default compose commands; runs the image Python CLI in the packaged image (P0) | Mixed U/I; see §1.9 |
 | `flower` profile | Optional profile only | No | External monitoring tool |
 
 Counts on current `origin/main`:
@@ -47,8 +47,9 @@ Counts on current `origin/main`:
 - **36 `UI_API_PATTERNS`** (`airflow_ui.rs:153-190`) still funnel into the single `route_60` proxy
   at `units/mod.rs:1871` (legacy `/ui/<pattern>` and React-mode paths; in the default `rust` UI
   mode the React BFF traffic is gone and `/ui/api/*` is native).
-- **CLI**: 14 native command shapes in `crates/airflow-api-server/src/bin/airflow.rs`; one fallback
-  edge at lines 428-441, which runs the image Python CLI when the host script is absent (P0, §1.9).
+- **CLI**: native guards in `crates/airflow-api-server/src/bin/airflow.rs` plus the admin families
+  in `crates/airflow-cli` (§1.9); one fallback edge at `airflow.rs:428-441`, which runs the image
+  Python CLI when the host script is absent (P0).
 - **Default deployment proxy hits**: the fallback api-server process always; FAB `/auth/*` security
   pages (login/logout/static moved in F5); SimpleAuth-only `/auth/token*` routes under FAB; restricted-reader
   prechecks; query keys outside the native allow-lists on 9 list routes; write/route families that
@@ -566,7 +567,7 @@ script because `/home/airflow/.local/bin` comes first in `PATH` (`Dockerfile:76-
 
 | Native shape | Lines |
 |---|---:|
-| `airflow jobs check` (supported job types, no `--local`, known flags, parsable `--limit`) | `airflow.rs:26-110`, dispatch `117-122` |
+| `airflow jobs check` (all three job types, `--local`, `--hostname`, `--limit`, `--allow-multiple`) | `crates/airflow-cli/src/jobs.rs` (guards: `airflow.rs:26-110`) |
 | `airflow version` | `125-127` |
 | `airflow config list` | `129-133` |
 | `airflow pools list` | `134-177` |
@@ -581,15 +582,31 @@ script because `/home/airflow/.local/bin` comes first in `PATH` (`Dockerfile:76-
 | `airflow db migrate` | `403-416` |
 | `airflow config get-value <section> <key>` | `417-424` |
 
-**Admin families (F12, partial, 2026-12-22).** `crates/airflow-cli` (dispatched from `airflow.rs`
-before the fallback) handles `pools get/set/delete/import/export`, `variables
+**Admin families (F12, continuation, 2026-12-22).** `crates/airflow-cli` (dispatched from
+`airflow.rs` before the fallback) handles `pools get/set/delete/import/export`, `variables
 get/set/delete/import/export`, `connections get/add/delete/import/export`, and the `variables
 list`/`connections list` `--show-values`/`--hide-sensitive`/`--output table` shapes natively, with
 JSON and `.env` import/export, `AIRFLOW_VAR_*`/`AIRFLOW_CONN_*` precedence, hidden-source warnings,
-and the existing rich table renderer. YAML import/export, `connections test` (provider hook),
-`connections create-default-connections`, `db` extras, `config` extras, `jobs` list/check edge
-flags, `users` list/delete, `info`, `tasks` admin operations, and argparse/help/uncaught-traceback
-shapes stay on the fallback.
+and the existing rich table renderer. The continuation adds `connections create-default-connections`
+(the 62 built-in 3.4.1 default rows, inserted only when the `conn_id` is absent), `db check` and
+`db check-migrations` (migrated-database success paths), `db reset --yes` (drops only the bundled
+Airflow core + FAB tables, both Alembic version tables, `_airflow_moved*` tables and the schema's
+own sequences in one transaction under the migrations advisory lock, so user tables/sequences and
+existing Celery result tables survive and a mid-way failure rolls back; recreates the fresh 3.4.1
+schema, stamps both Alembic heads and seeds the default pool and log templates when not
+`--skip-init`; external DB managers other than FAB, non-empty `[database] sql_alchemy_schema` and
+non-public `current_schema()`/search_path stay on the fallback), `db shell` (PostgreSQL `psql`
+with the URL's `PG*` environment), `jobs check` edge flags including `--local`, and `users list`
+(table and `--output json`) / `users delete` when the configured auth manager is FAB (other auth
+managers stay on the fallback; ambiguous case-insensitive username matches delete nobody like the
+reference, and deleting a user nulls `created_by_fk`/`changed_by_fk` on other users like the
+SQLAlchemy backrefs). YAML import/export, `connections test` (provider hook),
+database cleanup/downgrade commands (`db clean`, `export-archived`, `drop-archived`, `downgrade`),
+`db reset` prompts, `db reset` with non-FAB `[database] external_db_managers` or a non-public
+schema, `db check` failure/retry paths, `db check-migrations` timeout traces, `db shell` on
+non-PostgreSQL drivers, `config lint/update`, `info`, `tasks` admin operations, `users create`
+argparse/invalid-role errors, `users list/delete` under non-FAB auth managers, `jobs list`, and
+argparse/help/uncaught-traceback shapes stay on the fallback.
 
 Everything else reaches the single fallback edge (`airflow.rs:428-441`): it logs
 `args.join(" ")` to `RUST_FALLBACK_LOG`, then runs `sh $ROOT/scripts/run-original-cli.sh <args>`
@@ -597,10 +614,9 @@ when that host script exists, or `python3.13 -m airflow <args>` (overridable wit
 when it does not, as in the packaged image (`ROOT` is the compile-time
 `concat!(env!("CARGO_MANIFEST_DIR"), "/../..")`, `airflow.rs:8`; a spawn failure reports the command
 and exits 127). That includes `plugins list`, `providers list`, `tasks *`, the `dags`
-write/test/reserialize subcommands, `db reset|init|clean|check|...`, the unported pool/variable/
-connection shapes listed above, `users list|delete|...`, `jobs list`, `info`, `api-server`, and edge
-invocations of the native guards (`jobs check --local`, unknown job type, `users create` with
-missing args or an invalid role).
+write/test/reserialize subcommands, the unported shapes listed above, `api-server`, and edge
+invocations of the native guards (unknown job type, `users create` with missing args or an invalid
+role).
 
 **What it runs.**
 
@@ -616,19 +632,20 @@ missing args or an invalid role).
 **Packaged fallback (moved by P0).** Before P0 the fallback always ran
 `sh /build/scripts/run-original-cli.sh`, which does not exist in the final image, so every
 non-native command (`airflow providers list`, `airflow plugins list`,
-`airflow users create --username x`, `airflow jobs check --local`, ...) exited 127 without reaching
-Python. P0 runs the image Python CLI instead; `harness/cli/fallback.sh` asserts one
-`RUST_FALLBACK_LOG` line per invocation and `harness/stack/rust.sh` compares the packaged path with
-the image's own `python3.13 -m airflow` output and exit code.
+`airflow users create --username x`, `airflow jobs list`, ...) exited 127 without reaching Python.
+P0 runs the image Python CLI instead; `harness/cli/fallback.sh` asserts one `RUST_FALLBACK_LOG`
+line per invocation and `harness/stack/rust.sh` compares the packaged path with the image's own
+`python3.13 -m airflow` output and exit code.
 
 **(U) User code in the fallback.** Commands that execute or import user Python: `dags test`,
 `tasks test`, `dags reserialize` (imports user Dag files), `plugins list` and `providers list`
 (read installed plugins/providers). These must keep a Python path only for the user-code part.
 
-**(I) Airflow internals in the fallback.** All other commands: `db *`, `config *` extras, the
-unported `pools`/`variables`/`connections` shapes, `users *`, `jobs *`, `info`, `api-server`, CLI
-argument parsing/error/help formatting, and service commands. These must move to Rust (or be
-answered natively); none of them should depend on `run-original-cli.sh`.
+**(I) Airflow internals in the fallback.** All other commands: `db clean`/`downgrade`/archived-table
+cleanup, `config lint`/`update`, the unported `pools`/`variables`/`connections` shapes, `users create`
+edge shapes, `jobs list`, `info`, `api-server`, CLI argument parsing/error/help formatting, and
+service commands. These must move to Rust (or be answered natively); none of them should depend on
+`run-original-cli.sh`.
 
 ### 1.10 Host-only adapters and non-product scripts
 
@@ -673,8 +690,8 @@ sed -n '648,988p' crates/airflow-api-server/src/units/mod.rs | grep -c '\.route(
 - `UI_API_PATTERNS` has 36 patterns (`airflow_ui.rs:153-190`), all served by the one `route_60`
   proxy (`mod.rs:1871`) when reached, plus the 103 route-table fallbacks. The commonly quoted
   additive numbers mix call sites and patterns; they are not independent proxy functions.
-- CLI: 14 native command shapes in `airflow.rs`; 1 fallback edge at `airflow.rs:428-436` reached
-  by every other invocation.
+- CLI: native guards in `airflow.rs` plus the admin families in `crates/airflow-cli` (§1.9); 1
+  fallback edge at `airflow.rs:428-441` reached by every other invocation.
 
 ### 2.2 Explicit conditions and route families
 
@@ -757,10 +774,13 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
   SimpleAuth-only auth routes under FAB if called.
 - **CLI:** default compose commands reach **zero** CLI fallback edges: init uses the direct
   `python3.13 -m airflow config list` seed (a Python process, not the CLI fallback), Rust
-  `airflow db migrate`, Rust `airflow users create` with all flags, scheduler/dagproc/triggerer
-  healthchecks use native `airflow jobs check`, and the worker healthcheck uses native
-  `airflow-worker --healthcheck` (C3). Any
-  other admin CLI command in the packaged image runs the image's Python CLI through the fallback
+  `airflow db migrate` and `airflow users create` with all flags, native `airflow config list`,
+  scheduler/dagproc/triggerer healthchecks use native `airflow jobs check`, and the worker
+  healthcheck uses native `airflow-worker --healthcheck` (C3). F12 also serves the default
+  pools/variables/connections mutations, `connections create-default-connections`, `db check`,
+  `db check-migrations`, `db reset --yes`, `db shell`, `users list/delete` and `jobs check --local`
+  natively. Any other admin CLI command in the packaged image runs the image's Python CLI through
+  the fallback
   (P0, §1.9).
 - **React mode opt-out (`AIRFLOW__RUST_UI__MODE=react`)** is non-default and brings back all 36
   `UI_API_PATTERNS`, page-document proxies, React static fallbacks and `/ui/api` odd-method
@@ -798,7 +818,7 @@ a targeted A/B or latency measurement when the harness does not cover the new pa
 
 | ID | PR / scope | Proof | Risk |
 |---|---|---|---|
-| **P0** — **moved** | `fix(cli): make the packaged airflow fallback execute the image Python CLI` — `airflow.rs:428-441`: before P0 it always ran `sh $ROOT/scripts/run-original-cli.sh`, which does not exist in the final image (`ROOT=/build`, only three `/opt/airflow/scripts/*.py` copied at `Dockerfile:84-86`), causing exit 127 for every non-native command (§1.9). Now, when the host script is absent, it executes `python3.13 -m airflow <args>` (overridable with `AIRFLOW_PYTHON`; preserving env/stdout/stderr/exit code) and keeps the host script path for checkouts; a spawn failure reports the command and exits 127. This is a temporary parity fix; it does not make Python CLI internals the boundary target. | Recorded CLI replay cases for `users create --username x` and `jobs check --local` (`providers list`/`plugins list` already present) plus `harness/cli/fallback.sh` fallback-log assertions; `harness/stack/rust.sh` compares the four packaged commands with the image's own `python3.13 -m airflow` output/exit and asserts one fallback-log line each. | Done: keeps a Python admin path until the CLI ports land; later replaced/removed by F12/F12b and F13. |
+| **P0** — **moved** | `fix(cli): make the packaged airflow fallback execute the image Python CLI` — `airflow.rs:428-441`: before P0 it always ran `sh $ROOT/scripts/run-original-cli.sh`, which does not exist in the final image (`ROOT=/build`, only three `/opt/airflow/scripts/*.py` copied at `Dockerfile:84-86`), causing exit 127 for every non-native command (§1.9). Now, when the host script is absent, it executes `python3.13 -m airflow <args>` (overridable with `AIRFLOW_PYTHON`; preserving env/stdout/stderr/exit code) and keeps the host script path for checkouts; a spawn failure reports the command and exits 127. This is a temporary parity fix; it does not make Python CLI internals the boundary target. | Recorded CLI replay cases for `users create --username x` and `jobs list` (`providers list`/`plugins list` already present) plus `harness/cli/fallback.sh` fallback-log assertions; `harness/stack/rust.sh` compares the packaged fallback commands with the image's own `python3.13 -m airflow` output/exit and asserts one fallback-log line each (F12 moved `jobs check --local` to native). | Done: keeps a Python admin path until the CLI ports land; later replaced/removed by F12/F12b and F13. |
 
 ### Phase 1 — Dag parse throughput and change-pickup latency (dagproc)
 
@@ -855,7 +875,7 @@ until its blocking conditions in this phase have landed.
 | **F10d** | `feat(api): native validation and config/metadata edge responses` — port the remaining validation/safety-net responses instead of proxying: config expose/masking (`route_2`/`3`, `metadata_child` config mode), invalid metadata query params, plugin/provider/non-Simple claims fallbacks, `dagBundles` `Unsupported` query shapes (`system.rs:73,96,120`), SimpleAuth malformed login body error text (`simple_auth.rs:85`), and remaining metadata simple-auth/team decline paths. | `harness/api/simple-auth.sh`, `plugins.sh`, `dag-bundles.sh`, `token.sh`, `permissions.sh` plus targeted config-expose/malformed-body A/B; fallback log empty for those routes. | Medium: exact pydantic/FastAPI error bodies/status ordering, config masking, plugin/provider validation parity. |
 | **F10e** | `feat(logs): route remote/custom logging handlers through the provider boundary` — replace the `logs`/`externalLogUrl` proxy for remote logging, custom logging config classes/readers/timestamp parsers and custom templates with a bounded provider hook invocation (custom log handlers are user/provider Python code) while keeping local log reads, continuation tokens, worker/triggerer log servers and URL formatting native; remove `logs.rs:411-527,615-618` proxy conditions where native. | `harness/api/logs.sh`, `harness/api/dag-details.sh`, `harness/api/task-instance-dry-run.sh`, custom-logging fixture parity; A/B local vs remote/custom handler cases; fallback log empty. | High: provider hook API surface (read/serve/external URL), custom Jinja log templates, timestamp parser behavior, signatures/streaming headers. |
 | **F11** | `feat(api): retire method fallbacks and route `route_60`/`route_113` ownership` — after F5-F10e, replace the 103 `.fallback(original::proxy)` entries with native 405/`Allow` parity (keeping only deliberate unknown-GET `api_catch_all`), remove the 36-pattern `UI_API_PATTERNS` proxy path (`route_60:1871`) and `page_or_proxy` final proxy (`airflow_ui.rs:534`); ensure the React escape hatch is explicitly documented as out of packaged default or removed. | `harness/api` full corpus (including 405/404/`Allow` probes), `ui.sh`, `harness/ui-parity`, `token.sh`, `simple-auth.sh`; assert `RUST_FALLBACK_LOG` has zero lines for targeted routes and a new guard checks method parity. | Medium: 405/Allow/404 byte quirks, route shadowing, unowned paths, React mode expectations; lands alone after the behavior PRs above are already on `origin/main`. |
-| **F12** (partial, moved 2026-12-22) | `feat(cli): port core internal airflow CLI admin commands` — **moved to Rust in `crates/airflow-cli` (called from `airflow.rs` before the fallback):** `pools get/set/delete/import/export`, `variables get/set/delete/import/export`, `connections get/add/delete/import/export`, `variables list`/`connections list` `--show-values`/`--hide-sensitive` and `--output table`, JSON and `.env` import/export, `AIRFLOW_VAR_*`/`AIRFLOW_CONN_*` precedence, hidden-source warnings and Python-compatible rich tables. **Remaining on the P0 fallback:** YAML import/export (no YAML crate in `Cargo.lock`), `connections test` (provider hook), `connections create-default-connections` (Airflow-internal, not user code), `db` extras, `config` extras, `jobs` list/check edge flags, `users` list/delete, `info`, `tasks` admin operations, and argparse help/error plus uncaught-traceback shapes. | `harness/cli/admin.sh` A/B (original vs rust stdout/stderr/exit/rows, zero `RUST_FALLBACK_LOG` lines for ported shapes), `harness/cli/fallback.sh`, `harness/stack/rust.sh`, `cargo test -p airflow-cli`; `harness/api/users.sh` unchanged. | Medium: byte-identical rich table/help/error/exit codes, config/env precedence, masking; keep P0 fallback for the listed unported commands. |
+| **F12** (partial, moved 2026-12-22; continuation) | `feat(cli): port core internal airflow CLI admin commands` — **moved to Rust in `crates/airflow-cli` (called from `airflow.rs` before the fallback):** `pools get/set/delete/import/export`, `variables get/set/delete/import/export`, `connections get/add/delete/import/export`, `variables list`/`connections list` `--show-values`/`--hide-sensitive` and `--output table`, JSON and `.env` import/export, `AIRFLOW_VAR_*`/`AIRFLOW_CONN_*` precedence, hidden-source warnings and Python-compatible rich tables. The continuation adds `connections create-default-connections` (62 built-in default rows, skip existing), `db check`, `db check-migrations` (already migrated), `db reset --yes` (drops only the bundled Airflow core + FAB tables, both version tables, `_airflow_moved*` tables and the schema's sequences in one transaction under the migrations advisory lock, preserving user objects and existing Celery result tables; recreates the fresh 3.4.1 schema, both Alembic heads, default pool and log templates; `--skip-init` drops only; non-empty `sql_alchemy_schema` or non-public `current_schema()` falls back before writing/printing), `db shell` (PostgreSQL), `jobs check` `--local` and edge flags, `users list` (table/JSON) and `users delete` (FAB auth manager only; ambiguous case-insensitive matches delete nobody, deleting a user nulls `created_by_fk`/`changed_by_fk`). **Remaining on the P0 fallback:** database cleanup family `db clean`/`export-archived`/`drop-archived`/`downgrade` (own follow-up PR; scale work), YAML import/export (no YAML crate in `Cargo.lock`), `connections test` (provider hook), `config lint`/`update`, `info`, `tasks` admin operations, `users create` argparse/invalid-role shapes, `db reset` without `--yes`, with non-FAB `[database] external_db_managers`, or in a non-public schema, `db check` failure/retry, `db check-migrations` timeout, `db shell` non-PostgreSQL drivers, `users list`/`delete` under non-FAB auth managers, and argparse help/error plus uncaught-traceback shapes. | `harness/cli/admin.sh` A/B on an isolated database (original vs rust stdout/stderr/exit/rows, zero `RUST_FALLBACK_LOG` lines for ported shapes, schema dump + Alembic heads + seed parity of `db reset` against a fresh reference init, plus `db reset --yes`/`--skip-init` A/B with user tables/rows, user sequence, user FK to an Airflow table, existing Celery tables and moved-prefix tables, ambiguous Bob/bob delete leaving both users, creator delete nulling `created_by_fk`/`changed_by_fk`, non-public-schema reset via `sql_alchemy_schema` and DSN `search_path` preserving public.connection rows, and non-FAB auth manager fallback), `harness/cli/db-shell.sh` A/B (fake `psql` environment under a pty), `harness/cli/fallback.sh`, `harness/stack/rust.sh`, `cargo test -p airflow-cli`; `harness/api/users.sh` unchanged. | Medium: byte-identical rich table/help/error/exit codes, config/env precedence, masking; keep P0 fallback for the listed unported commands. |
 | **F12b** | `feat(cli): port metadata listing and keep Python only for CLI user-code commands` — port `plugins list`/`providers list` via the F2 snapshot; route CLI user-code commands (`dags test`, `tasks test`, `dags reserialize`, plugin/provider user code) through the slim user-code helper; remove the `run-original-cli.sh` fallback and the P0 Python CLI fallback for internal commands. | CLI replay corpus for metadata and user-code commands, `harness/stack/rust.sh`, packaged-image smoke (no exit 127), `harness/api/plugins.sh`; `RUST_FALLBACK_LOG` no CLI fallback lines. | Medium: CLI output tables/errors, parser/reserialize helper parity, user-code CLI commands still need Python runtime. |
 | **F13** | `refactor(api): remove the fallback Python api-server child and proxy transport` — delete `Original::start` and `original::proxy` (`original.rs`), `RUST_ORIGINAL_COMMAND`, `RUST_ORIGINAL_UNIT_*` kill switches, `.fallback(original::proxy)` entries, `route_113` proxy fallback, `scripts/run-original-stack.sh`, `scripts/run-original-cli.sh`, compose fallback env lines, and the fallback api-server wiring from `docker-compose.yaml`/Dockerfile; keep the Airflow 3.4.1 Python runtime in the image for (U) user Dag/operator/trigger/plugin execution. Update `docs/MAP.md` only if its rows change scope. | Full `harness/all.sh` + `harness/stack/rust.sh` (7 healthchecks + canary) + `harness/ui-parity` + API/CLI/team suites with a new assertion that `RUST_FALLBACK_LOG` is absent/empty and no `python3.13 -m airflow api-server` process exists; `cargo test` for API server; grep proves zero `original::proxy` occurrences. | High: any missed route returns 404/500 instead of delegating; airtight coverage check required; do only after F1-F12b and Phase 2 blockers are merged and fallback log is zero across suites. |
 
