@@ -141,6 +141,8 @@ run_rust() {
   warnings=$(psql_q "select count(*) from dag_warning where warning_type = 'scheduler unsupported feature'")
   [ "$warnings" -ge 1 ] || {
     echo "expected the fail_fast warning, found $warnings" >&2
+    psql_q "select dag_id, warning_type from dag_warning order by 1,2" >&2 || true
+    psql_q "select dag_id, is_stale from dag where dag_id like 'sc1\_%' order by 1" >&2 || true
     exit 1
   }
   before=$(psql_q "select max(last_parsed_time) from dag where dag_id like 'sc1\_%'")

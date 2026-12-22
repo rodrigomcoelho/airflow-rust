@@ -10,11 +10,13 @@
 //! a terminal state with the Python worker. See `docs/research/scheduler.md` for what is deferred.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
+use airflow_dags::task_settings::DagTasks;
 use airflow_executor::{BundleInfo, TiRef, Workload, WorkloadType, frame, publish, token};
 use airflow_timetable::RunInfo;
 
@@ -260,6 +262,9 @@ pub fn resolve_run_options(
     })
 }
 
+/// `(dag_version_id, dag_hash, effective tasks)` of one cached Dag.
+type EffectiveEntry = (String, String, Arc<DagTasks>);
+
 pub struct Scheduler {
     pool: &'static PgPool,
     pub job_id: i32,
@@ -267,10 +272,28 @@ pub struct Scheduler {
     last_adoption: std::sync::Mutex<Option<std::time::Instant>>,
     last_drain: std::sync::Mutex<Option<std::time::Instant>>,
     last_heartbeat_check: std::sync::Mutex<Option<std::time::Instant>>,
-    /// Parsed Dag facts, bounded and reconciled by `dag_version_id` (ADR-033).
+    /// Parsed Dag facts, bounded and reconciled by `(dag_version_id, dag_hash)` (ADR-033).
     dag_cache: std::sync::Mutex<crate::dag_cache::DagCache>,
     /// Backoff per run whose scheduling errored, so a broken run does not hot-loop.
     run_failures: std::sync::Mutex<HashMap<String, (u32, std::time::Instant)>>,
+    /// Effective tasks per Dag, keyed by `dag_version_id` plus `dag_hash`: `write_dag` can rewrite
+    /// a version row in place, so the version id alone is not a safe key.
+    effective: std::sync::Mutex<HashMap<String, EffectiveEntry>>,
+}
+
+/// Cache lookup for the effective tasks of one Dag version (version id and hash must both match).
+fn effective_cached<'a>(
+    cache: &'a HashMap<String, EffectiveEntry>,
+    dag_id: &str,
+    version_id: &str,
+    dag_hash: &str,
+) -> Option<&'a Arc<DagTasks>> {
+    cache
+        .get(dag_id)
+        .filter(|(cached_version, cached_hash, _)| {
+            cached_version == version_id && cached_hash == dag_hash
+        })
+        .map(|(_, _, tasks)| tasks)
 }
 
 /// `prepare_db_for_next_try` for an adopted-nowhere attempt: archive it, successor state NULL.
@@ -421,6 +444,7 @@ impl Scheduler {
                 crate::dag_cache::DagCache::capacity_from_env(),
             )),
             run_failures: std::sync::Mutex::new(HashMap::new()),
+            effective: std::sync::Mutex::new(HashMap::new()),
         };
         let _ = scheduler.adopt_or_reset_orphaned_tasks().await?;
         Ok(scheduler)
@@ -494,6 +518,13 @@ impl Scheduler {
             eprintln!("airflow-scheduler: dag cache reconcile: {err}");
         }
         let runs = self.running_runs().await?;
+        {
+            let mut cache = self
+                .effective
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.retain(|dag_id, _| runs.iter().any(|(active, _)| active == dag_id));
+        }
         for (dag_id, run_id) in &runs {
             match self.schedule_run(dag_id, run_id).await {
                 Ok(done) => actions += done,
@@ -712,19 +743,27 @@ impl Scheduler {
             let interval_start: Option<DateTime<Utc>> = row.get("next_dagrun_data_interval_start");
             let interval_end: Option<DateTime<Utc>> = row.get("next_dagrun_data_interval_end");
 
-            let serialized_row =
-                sqlx::query("select data->'dag' as dag from serialized_dag where dag_id = $1")
-                    .bind(&dag_id)
-                    .fetch_optional(self.pool)
-                    .await?;
-            let serialized: Option<Value> = match serialized_row {
-                Some(row) => row.try_get::<Option<Value>, _>("dag")?,
-                None => None,
-            };
-            let Some(serialized) = serialized.filter(|value| !value.is_null()) else {
+            let data = sqlx::query_scalar::<_, Value>(
+                r#"
+                select s.data
+                  from serialized_dag s
+                  join dag_version v on v.id = s.dag_version_id
+                 where s.dag_id = $1
+                 order by v.version_number desc
+                 limit 1
+                "#,
+            )
+            .bind(&dag_id)
+            .fetch_optional(self.pool)
+            .await?;
+            // A compressed row stays JSON null here: treat it as missing, never as an empty Dag.
+            let Some(data) = data.filter(|value| {
+                !value.is_null() && !value.get("dag").unwrap_or(&Value::Null).is_null()
+            }) else {
                 println!("airflow-scheduler: skipping {dag_id}: serialized DAG data is missing");
                 continue;
             };
+            let serialized = data.get("dag").cloned().unwrap_or(Value::Null);
             let timetable = match airflow_timetable::from_serialized(&serialized["timetable"]) {
                 Ok(timetable) => timetable,
                 Err(_) => {
@@ -834,16 +873,27 @@ impl Scheduler {
             };
             let version_id: Option<String> = inserted.try_get("created_dag_version_id")?;
             if let Some(version_id) = version_id {
-                airflow_dags::dags_write::create_task_instances(
+                match airflow_dags::dags_write::create_task_instances(
                     &mut tx,
                     &dag_id,
                     &run_id,
                     &version_id,
-                    &serialized,
+                    &data,
                     Some(logical_date),
                     &carrier,
                 )
-                .await?;
+                .await
+                {
+                    Ok(()) => {}
+                    Err(airflow_dags::CreateTaskInstancesError::Database(err)) => {
+                        return Err(err.into());
+                    }
+                    Err(airflow_dags::CreateTaskInstancesError::ExecutorConfig(err)) => {
+                        eprintln!("airflow-scheduler: error: dag {dag_id}: {err}");
+                        tx.rollback().await?;
+                        continue;
+                    }
+                }
                 let run_pk: i32 = inserted.try_get("id")?;
                 airflow_dags::deadlines::create_for_run(&mut tx, &dag_id, run_pk, &version_id)
                     .await?;
@@ -1716,16 +1766,36 @@ mod tests {
 
     #[test]
     fn edges_are_reversed_from_downstream_lists() {
-        let dag = serde_json::json!({
-            "tasks": [
-                {"__var": {"task_id": "a", "downstream_task_ids": ["b"]}},
-                {"__var": {"task_id": "b", "downstream_task_ids": ["c"]}},
-                {"__var": {"task_id": "c"}}
-            ]
+        let data = serde_json::json!({
+            "dag": {
+                "dag_id": "d",
+                "tasks": [
+                    {"__var": {"task_id": "a", "downstream_task_ids": ["b"]}},
+                    {"__var": {"task_id": "b", "downstream_task_ids": ["c"]}},
+                    {"__var": {"task_id": "c"}}
+                ]
+            }
         });
-        let facts = crate::state::DagFacts::from_serialized(&dag);
+        let tasks = DagTasks::from_data(&data);
+        let facts = crate::state::DagFacts::from_tasks(&tasks, data.get("dag").unwrap());
         assert_eq!(facts.order, ["a", "b", "c"]);
         assert_eq!(facts.upstream.get("b").unwrap(), &["a"]);
         assert!(!facts.upstream.contains_key("a"));
+    }
+
+    #[test]
+    fn effective_cache_misses_when_a_version_is_rewritten_in_place() {
+        let data = serde_json::json!({"dag": {"dag_id": "d", "tasks": []}});
+        let tasks = Arc::new(DagTasks::from_data(&data));
+        let mut cache = HashMap::new();
+        cache.insert(
+            "d".to_string(),
+            ("v1".to_string(), "hash-a".to_string(), Arc::clone(&tasks)),
+        );
+        assert!(effective_cached(&cache, "d", "v1", "hash-a").is_some());
+        assert!(
+            effective_cached(&cache, "d", "v1", "hash-b").is_none(),
+            "a rewritten version row must not reuse the old effective tasks"
+        );
     }
 }

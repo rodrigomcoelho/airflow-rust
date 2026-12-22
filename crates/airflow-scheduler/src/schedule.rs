@@ -73,7 +73,7 @@ impl Scheduler {
         dag_id: &str,
     ) -> Result<Option<std::sync::Arc<crate::state::DagFacts>>, SchedulerError> {
         let row = sqlx::query(
-            "select dag_version_id::text as version, dag_hash, data->'dag' as dag \
+            "select dag_version_id::text as version, dag_hash, data \
              from serialized_dag where dag_id = $1",
         )
         .bind(dag_id)
@@ -82,12 +82,41 @@ impl Scheduler {
         let Some(row) = row else {
             return Ok(None);
         };
-        // `data->'dag'` can be SQL NULL (a compressed Dag rewritten to `data` by #241).
-        let Some(serialized) = row.try_get::<Option<Value>, _>("dag")? else {
+        // A compressed row stays JSON null here: treat it as missing, never as an empty Dag.
+        let data: Option<Value> = row.try_get("data")?;
+        let Some(data) = data.filter(|value| {
+            !value.is_null() && !value.get("dag").unwrap_or(&Value::Null).is_null()
+        }) else {
             return Ok(None);
         };
         let version: String = row.get("version");
         let hash: String = row.get("dag_hash");
+
+        // Effective task settings, shared with the rest of the scheduler and keyed like the
+        // facts; retries, trigger rules and past-dependency flags come from it, never from a
+        // second parse of the raw task payload.
+        let tasks = {
+            let mut cache = self
+                .effective
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match super::effective_cached(&cache, dag_id, &version, &hash)
+                .map(std::sync::Arc::clone)
+            {
+                Some(tasks) => tasks,
+                None => {
+                    let tasks = std::sync::Arc::new(
+                        airflow_dags::task_settings::DagTasks::from_data(&data),
+                    );
+                    cache.insert(
+                        dag_id.to_string(),
+                        (version.clone(), hash.clone(), tasks.clone()),
+                    );
+                    tasks
+                }
+            }
+        };
+
         if let Some(facts) = self
             .dag_cache
             .lock()
@@ -96,7 +125,10 @@ impl Scheduler {
         {
             return Ok(Some(facts));
         }
-        let facts = std::sync::Arc::new(crate::state::DagFacts::from_serialized(&serialized));
+        let facts = std::sync::Arc::new(crate::state::DagFacts::from_tasks(
+            &tasks,
+            data.get("dag").unwrap_or(&Value::Null),
+        ));
         self.dag_cache
             .lock()
             .expect("dag cache")
@@ -342,22 +374,25 @@ impl Scheduler {
             .collect();
         if !missing.is_empty() {
             let row = sqlx::query(
-                "select dag_version_id::text as version, data->'dag' as dag \
-                 from serialized_dag where dag_id = $1",
+                "select dag_version_id::text as version, data from serialized_dag where dag_id = $1",
             )
             .bind(dag_id)
             .fetch_optional(&mut **tx)
             .await?;
-            let dag = match &row {
-                Some(row) => row.try_get::<Option<Value>, _>("dag")?,
+            let data: Option<Value> = match &row {
+                Some(row) => row.try_get("data")?,
                 None => None,
             };
             let version: Option<String> = match &row {
                 Some(row) => row.try_get("version")?,
                 None => None,
             };
-            if let (Some(mut dag), Some(version)) = (dag, version) {
-                if let Some(tasks) = dag.get_mut("tasks").and_then(Value::as_array_mut) {
+            if let (Some(mut data), Some(version)) = (data, version) {
+                if let Some(tasks) = data
+                    .get_mut("dag")
+                    .and_then(|dag| dag.get_mut("tasks"))
+                    .and_then(Value::as_array_mut)
+                {
                     tasks.retain(|item| {
                         item.get("__var")
                             .and_then(|task| task.get("task_id"))
@@ -377,16 +412,25 @@ impl Scheduler {
                 let carrier = carrier
                     .and_then(|value| value.get("__var").cloned())
                     .unwrap_or(Value::Null);
-                airflow_dags::dags_write::create_task_instances(
+                match airflow_dags::dags_write::create_task_instances(
                     tx,
                     dag_id,
                     run_id,
                     &version,
-                    &dag,
+                    &data,
                     logical_date,
                     &carrier,
                 )
-                .await?;
+                .await
+                {
+                    Ok(()) => {}
+                    Err(airflow_dags::CreateTaskInstancesError::Database(err)) => {
+                        return Err(err.into());
+                    }
+                    Err(airflow_dags::CreateTaskInstancesError::ExecutorConfig(err)) => {
+                        eprintln!("airflow-scheduler: error: dag {dag_id}: {err}");
+                    }
+                }
             }
         }
 

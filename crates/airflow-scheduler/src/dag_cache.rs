@@ -119,9 +119,9 @@ mod tests {
     use serde_json::json;
 
     fn facts() -> Arc<DagFacts> {
-        Arc::new(DagFacts::from_serialized(&json!({
-            "tasks": [{"__var": {"task_id": "only"}}]
-        })))
+        let data = json!({"dag": {"tasks": [{"__var": {"task_id": "only"}}]}});
+        let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
+        Arc::new(DagFacts::from_tasks(&tasks, data.get("dag").unwrap()))
     }
 
     #[test]
@@ -190,7 +190,9 @@ mod tests {
                 "retry_delay": 300.0,
             }})).collect::<Vec<_>>(),
         });
-        let serialized_bytes = dag.to_string().len();
+        let data = json!({"dag": dag});
+        let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
+        let serialized_bytes = data.to_string().len();
         let rss_before = process_rss_kib();
         let mut cache = DagCache::new(DEFAULT_CAPACITY);
         for index in 0..1000 {
@@ -198,7 +200,7 @@ mod tests {
                 &format!("dag_{index}"),
                 "1".into(),
                 "h".into(),
-                Arc::new(DagFacts::from_serialized(&dag)),
+                Arc::new(DagFacts::from_tasks(&tasks, data.get("dag").unwrap())),
             );
         }
         let rss_after = process_rss_kib();

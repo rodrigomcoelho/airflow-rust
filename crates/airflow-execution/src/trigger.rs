@@ -133,7 +133,7 @@ pub async fn trigger(
 
     let latest = sqlx::query(
         r#"
-        select v.id::text as id, s.data->'dag' as dag
+        select v.id::text as id, s.data as data
           from dag_version v
           left join serialized_dag s on s.dag_version_id = v.id
          where v.dag_id = $1
@@ -151,7 +151,8 @@ pub async fn trigger(
         }))
     })?;
     let version_id: String = latest.get("id");
-    let serialized: Value = latest.try_get("dag").unwrap_or(Value::Null);
+    let data: Value = latest.try_get("data").unwrap_or(Value::Null);
+    let serialized = data.get("dag").cloned().unwrap_or(Value::Null);
 
     validate_run_id(run_id).map_err(|message| rejected("value_error", message))?;
 
@@ -275,11 +276,17 @@ pub async fn trigger(
         dag_id,
         run_id,
         &version_id,
-        &serialized,
+        &data,
         payload.logical_date,
         &carrier,
     )
-    .await?;
+    .await
+    .map_err(|err| match err {
+        airflow_dags::CreateTaskInstancesError::Database(err) => ExecutionError::from(err),
+        airflow_dags::CreateTaskInstancesError::ExecutorConfig(err) => {
+            ExecutionError::NotPorted(err.to_string())
+        }
+    })?;
     airflow_dags::deadlines::create_for_run(&mut tx, dag_id, run_pk, &version_id).await?;
     tx.commit().await?;
     Ok(())

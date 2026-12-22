@@ -143,7 +143,7 @@ fn dx_asset_file(dist: &Path, raw: &str) -> Option<String> {
 /// Every path served by upstream's `ui_router` (`api_fastapi/core_api/routes/ui/*.py`). The
 /// upstream app registers the UI API before the SPA catch-all, so these must go to the Python
 /// fallback, never get `index.html`; `{param}` matches one non-empty segment.
-const UI_API_PATTERNS: &[&str] = &[
+pub(crate) const UI_API_PATTERNS: &[&str] = &[
     "assets",
     "assets/{asset_id}/partitions",
     "next_run_assets/{dag_id}",
@@ -294,7 +294,8 @@ async fn static_or_proxy_with(
 ///
 /// `[rust_ui] mode` comes from `airflow.cfg`, overridable with `AIRFLOW__RUST_UI__MODE`. `rust`
 /// is the default; only `react` opts out, and an unknown value keeps the default after one
-/// startup warning.
+/// startup warning. A non-native auth manager always gets the React SPA: the Dioxus server
+/// functions authorize with the ported FAB/Simple rules, which do not apply to another manager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     React,
@@ -336,6 +337,9 @@ fn warn_invalid_mode(value: Option<&str>) {
 pub fn mode() -> Mode {
     let value = airflow_config::get("rust_ui", "mode");
     warn_invalid_mode(value.as_deref());
+    if !crate::auth::native_auth_manager() {
+        return Mode::React;
+    }
     Mode::from_config(value.as_deref())
 }
 
@@ -685,6 +689,14 @@ mod tests {
         // Multi-team opens only with SimpleAuthManager; FAB and every other manager stay closed.
         assert!(environment_supported_for(true, true));
         assert!(!environment_supported_for(true, false));
+    }
+
+    #[test]
+    fn a_custom_auth_manager_forces_the_react_ui() {
+        crate::auth::set_native_auth_manager_for_test(Some(false));
+        let forced = mode();
+        crate::auth::set_native_auth_manager_for_test(None);
+        assert_eq!(forced, Mode::React);
     }
 
     #[tokio::test]

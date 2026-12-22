@@ -39,8 +39,13 @@ pub struct TaskFacts {
 }
 
 impl TaskFacts {
-    pub fn from_serialized(task: &Value) -> Option<Self> {
-        let task_id = task.get("task_id").and_then(Value::as_str)?.to_string();
+    /// Build from the *effective* task payload (`DagTasks::effective`, defaults already folded)
+    /// plus the typed settings the dags crate computes for it.
+    pub fn from_effective(
+        task_id: &str,
+        task: &Value,
+        settings: Option<&airflow_dags::task_settings::TaskInstanceSettings>,
+    ) -> Option<Self> {
         let flag = |key: &str| task.get(key).and_then(Value::as_bool).unwrap_or(false);
         let list = |key: &str| {
             task.get(key)
@@ -55,7 +60,7 @@ impl TaskFacts {
                 .unwrap_or_default()
         };
         Some(Self {
-            task_id,
+            task_id: task_id.to_string(),
             task_type: task
                 .get("task_type")
                 .and_then(Value::as_str)
@@ -79,17 +84,19 @@ impl TaskFacts {
                 .get("outlets")
                 .and_then(Value::as_array)
                 .is_some_and(|items| !items.is_empty()),
-            depends_on_past: flag("depends_on_past"),
-            wait_for_downstream: flag("wait_for_downstream"),
+            depends_on_past: settings
+                .map(|settings| settings.depends_on_past)
+                .unwrap_or_else(|| flag("depends_on_past")),
+            wait_for_downstream: settings
+                .map(|settings| settings.wait_for_downstream)
+                .unwrap_or_else(|| flag("wait_for_downstream")),
             ignore_first_depends_on_past: flag("ignore_first_depends_on_past"),
-            trigger_rule: task
-                .get("trigger_rule")
-                .and_then(Value::as_str)
+            trigger_rule: settings
+                .map(|settings| settings.trigger_rule.as_str())
                 .and_then(airflow_readiness::parse_rule)
                 .unwrap_or(TriggerRule::AllSuccess),
-            retry_delay_secs: task
-                .get("retry_delay")
-                .and_then(Value::as_f64)
+            retry_delay_secs: settings
+                .map(|settings| settings.retry_delay)
                 .unwrap_or(300.0),
             max_active_tis_per_dag: task.get("max_active_tis_per_dag").and_then(Value::as_i64),
             max_active_tis_per_dagrun: task
@@ -130,22 +137,23 @@ pub struct DagFacts {
 }
 
 impl DagFacts {
-    pub fn from_serialized(dag: &Value) -> Self {
-        let items: Vec<&Value> = dag
-            .get("tasks")
-            .and_then(Value::as_array)
-            .map(|tasks| tasks.iter().filter_map(|item| item.get("__var")).collect())
-            .unwrap_or_default();
-        let mut order = Vec::with_capacity(items.len());
-        let mut tasks = HashMap::new();
-        for task in items {
-            if let Some(facts) = TaskFacts::from_serialized(task) {
-                order.push(facts.task_id.clone());
-                tasks.insert(facts.task_id.clone(), facts);
+    /// Reduce the effective tasks (`DagTasks`, defaults already folded) plus the Dag payload
+    /// to the facts the scheduler reads; no task JSON survives the call.
+    pub fn from_tasks(tasks: &airflow_dags::task_settings::DagTasks, dag: &Value) -> Self {
+        let mut order = Vec::with_capacity(tasks.tasks().len());
+        let mut facts_by_id = HashMap::new();
+        for (task_id, _) in tasks.tasks() {
+            let Some(task) = tasks.effective(task_id) else {
+                continue;
+            };
+            let settings = tasks.settings(task_id).and_then(Result::ok);
+            if let Some(facts) = TaskFacts::from_effective(task_id, task, settings.as_ref()) {
+                order.push(task_id.clone());
+                facts_by_id.insert(task_id.clone(), facts);
             }
         }
         let mut upstream: HashMap<String, Vec<String>> = HashMap::new();
-        for (task_id, task) in &tasks {
+        for (task_id, task) in &facts_by_id {
             for child in &task.downstream {
                 upstream
                     .entry(child.clone())
@@ -153,19 +161,19 @@ impl DagFacts {
                     .push(task_id.clone());
             }
         }
-        for task in tasks.values_mut() {
+        for task in facts_by_id.values_mut() {
             task.upstream = upstream.get(&task.task_id).cloned().unwrap_or_default();
         }
 
         let mut facts = Self {
             order,
             upstream,
-            tasks,
+            tasks: facts_by_id,
             leaves: HashSet::new(),
             setup_ancestors: HashMap::new(),
             setup_scope: HashMap::new(),
             dagrun_timeout_secs: timedelta(dag.get("dagrun_timeout")),
-            catchup: dag.get("catchup").and_then(Value::as_bool).unwrap_or(true),
+            catchup: tasks.catchup(),
             fail_fast: dag
                 .get("fail_fast")
                 .and_then(Value::as_bool)
@@ -446,17 +454,21 @@ mod tests {
     use serde_json::json;
 
     fn dag() -> DagFacts {
-        DagFacts::from_serialized(&json!({
-            "catchup": false,
-            "dagrun_timeout": {"__type": "timedelta", "__var": 3600.0},
-            "tasks": [
-                {"__var": {"task_id": "setup", "is_setup": true,
-                    "downstream_task_ids": ["work"]}},
-                {"__var": {"task_id": "work", "downstream_task_ids": ["teardown"]}},
-                {"__var": {"task_id": "other"}},
-                {"__var": {"task_id": "teardown", "is_teardown": true}}
-            ]
-        }))
+        let data = json!({
+            "dag": {
+                "catchup": false,
+                "dagrun_timeout": {"__type": "timedelta", "__var": 3600.0},
+                "tasks": [
+                    {"__var": {"task_id": "setup", "is_setup": true,
+                        "downstream_task_ids": ["work"]}},
+                    {"__var": {"task_id": "work", "downstream_task_ids": ["teardown"]}},
+                    {"__var": {"task_id": "other"}},
+                    {"__var": {"task_id": "teardown", "is_teardown": true}}
+                ]
+            }
+        });
+        let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
+        DagFacts::from_tasks(&tasks, data.get("dag").unwrap())
     }
 
     #[test]
@@ -521,7 +533,7 @@ mod tests {
 
     #[test]
     fn deadlock_check_excludes_past_deps_limits_and_deferrals() {
-        let mut task = TaskFacts::from_serialized(&json!({"task_id": "t"})).unwrap();
+        let mut task = TaskFacts::from_effective("t", &json!({}), None).unwrap();
         assert!(allows_deadlock_check(&task, None));
         assert!(!allows_deadlock_check(&task, Some("deferred")));
         task.depends_on_past = true;
@@ -552,7 +564,7 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
-            TaskFacts::from_serialized(&value).unwrap()
+            TaskFacts::from_effective("e", &value, None).unwrap()
         };
         assert!(task(json!({})).runs_inline());
         assert!(!task(json!({"has_on_success_callback": true})).runs_inline());
