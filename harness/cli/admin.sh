@@ -13,6 +13,8 @@ mkdir -p "$TMP"
 HOST_TMP="$PWD/config/cli-admin-tmp"
 rm -rf "$HOST_TMP"
 mkdir -p "$HOST_TMP"
+chmod 777 "$HOST_TMP"
+trap 'rm -rf "$HOST_TMP"' EXIT
 if [ "$MODE" = "--rust" ]; then
   ARG_TMP="$HOST_TMP"
 else
