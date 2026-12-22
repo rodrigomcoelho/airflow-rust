@@ -72,15 +72,22 @@ impl Scheduler {
         &self,
         dag_id: &str,
     ) -> Result<Option<std::sync::Arc<crate::state::DagFacts>>, SchedulerError> {
-        let row: Option<(String, String, Value)> = sqlx::query_as(
-            "select dag_version_id::text, dag_hash, data->'dag' from serialized_dag where dag_id = $1",
+        let row = sqlx::query(
+            "select dag_version_id::text as version, dag_hash, data->'dag' as dag \
+             from serialized_dag where dag_id = $1",
         )
         .bind(dag_id)
         .fetch_optional(self.pool)
         .await?;
-        let Some((version, hash, serialized)) = row else {
+        let Some(row) = row else {
             return Ok(None);
         };
+        // `data->'dag'` can be SQL NULL (a compressed Dag rewritten to `data` by #241).
+        let Some(serialized) = row.try_get::<Option<Value>, _>("dag")? else {
+            return Ok(None);
+        };
+        let version: String = row.get("version");
+        let hash: String = row.get("dag_hash");
         if let Some(facts) = self
             .dag_cache
             .lock()
@@ -334,17 +341,21 @@ impl Scheduler {
             .map(String::as_str)
             .collect();
         if !missing.is_empty() {
-            let dag: Option<Value> =
-                sqlx::query_scalar("select data->'dag' from serialized_dag where dag_id = $1")
-                    .bind(dag_id)
-                    .fetch_optional(&mut **tx)
-                    .await?;
-            let version: Option<String> = sqlx::query_scalar(
-                "select dag_version_id::text from serialized_dag where dag_id = $1",
+            let row = sqlx::query(
+                "select dag_version_id::text as version, data->'dag' as dag \
+                 from serialized_dag where dag_id = $1",
             )
             .bind(dag_id)
             .fetch_optional(&mut **tx)
             .await?;
+            let dag = match &row {
+                Some(row) => row.try_get::<Option<Value>, _>("dag")?,
+                None => None,
+            };
+            let version: Option<String> = match &row {
+                Some(row) => row.try_get("version")?,
+                None => None,
+            };
             if let (Some(mut dag), Some(version)) = (dag, version) {
                 if let Some(tasks) = dag.get_mut("tasks").and_then(Value::as_array_mut) {
                     tasks.retain(|item| {
