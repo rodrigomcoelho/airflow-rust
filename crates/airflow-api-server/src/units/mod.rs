@@ -35,6 +35,15 @@ mod ui_writes;
 /// request.
 pub fn init_ui() {
     airflow_ui::init();
+    let configured =
+        airflow_ui::Mode::from_config(::airflow_config::get("rust_ui", "mode").as_deref());
+    if configured.is_rust() && !crate::auth::native_auth_manager() {
+        eprintln!(
+            "airflow: [core] auth_manager is not SimpleAuthManager or FabAuthManager; serving \
+             the original React UI because the Rust UI server functions only know the native \
+             permission rules"
+        );
+    }
 }
 
 /// Load the plugin-contributed UI translations once at startup (F4).
@@ -155,7 +164,14 @@ fn build_app_with_auth(
         Some(execution) => app.merge(execution),
         None => app,
     };
-    let app = if !multi_team {
+    let native_auth = crate::auth::native_auth_manager();
+    let app = if !native_auth {
+        // One gate for every route: a manager we cannot authorize for is the original's.
+        app.layer(middleware::from_fn_with_state(
+            (original, rust_ui),
+            custom_auth_data,
+        ))
+    } else if !multi_team {
         if !::airflow_auth::simple::enabled() {
             app
         } else {
@@ -173,10 +189,15 @@ fn build_app_with_auth(
         ))
     };
     // `JWTRefreshMiddleware` wraps the whole app: a bad `_token` cookie is cleared on every answer
-    // that does not set its own (an original answer or a Dioxus route already does).
-    app.layer(middleware::from_fn(
-        ::airflow_ui::data::middleware::refresh_jwt,
-    ))
+    // that does not set its own (an original answer or a Dioxus route already does). It signs with
+    // the native secret, so a custom auth manager keeps its own cookies untouched on the original.
+    if native_auth {
+        app.layer(middleware::from_fn(
+            ::airflow_ui::data::middleware::refresh_jwt,
+        ))
+    } else {
+        app
+    }
 }
 
 /// shortcut: no native list filters by team, so while teams exist a Simple user who is not an admin
@@ -215,6 +236,53 @@ async fn without_native_data(
         return next.run(req).await;
     }
     original::proxy(State(original), req).await
+}
+
+/// The gate for an auth manager whose permissions are not ported (anything but Simple/FAB, a
+/// subclass included): every route that reads or writes through it goes to the original. A new
+/// native route is covered without being listed; only the paths in [`custom_auth_native`] stay.
+async fn custom_auth_data(
+    State((original, rust_ui)): State<(Original, bool)>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if custom_auth_native(req.uri().path(), rust_ui) {
+        return next.run(req).await;
+    }
+    // Never answer natively when the original is not there: a custom manager's rules are unknown.
+    original::proxy(State(original), req).await
+}
+
+/// The only paths that stay native under a custom auth manager, each because it does not depend on
+/// that manager:
+/// - `/execution/*`: the Execution API verifies its own `[execution_api]` JWT
+///   (`execution_api/security.py`), not the auth manager's token.
+/// - `/api/v2/version` and `/api/v2/monitor/health`: 3.4.1 serves them on the public router and
+///   `JWTRefreshMiddleware` skips them.
+/// - `/static/*`: static assets, no user.
+/// - the React UI shell (`/ui` and its page paths): static HTML. The `/ui` API paths, `/ui/api/*`
+///   server functions and `/ui/auth/*` are not the shell and proxy.
+///
+/// With the Rust UI selected every `/ui` path proxies too: its server functions authorize with the
+/// native rules, so only the React UI can honor a custom manager.
+fn custom_auth_native(path: &str, rust_ui: bool) -> bool {
+    if path == "/execution"
+        || path.starts_with("/execution/")
+        || matches!(path, "/api/v2/monitor/health" | "/api/v2/version")
+        || path.starts_with("/static/")
+    {
+        return true;
+    }
+    !rust_ui
+        && (path == "/ui"
+            || path.starts_with("/ui/")
+                && !at_or_below(path, "/ui/api")
+                && !at_or_below(path, "/ui/auth")
+                && !airflow_ui::api_path(path.strip_prefix("/ui/").unwrap_or_default()))
+}
+
+fn at_or_below(path: &str, prefix: &str) -> bool {
+    path == prefix || path.starts_with(&format!("{prefix}/"))
 }
 
 /// The SimpleAuthManager + `core.multi_team` middleware: the same team-aware native allowlist as
@@ -1111,14 +1179,14 @@ async fn route_7(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_8(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle("GET /api/v2/dagStats", HashMap::new(), req).await
 }
 
 async fn route_9(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     let params = path_params(
@@ -1195,7 +1263,7 @@ async fn route_13(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_14(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     let params = path_params(
@@ -1212,7 +1280,7 @@ async fn route_14(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_15(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
@@ -1413,14 +1481,14 @@ async fn route_29(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_30(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_OPS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
     airflow_ops::handle("GET /api/v2/importErrors", HashMap::new(), req).await
 }
 
 async fn route_31(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_OPS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
     airflow_ops::handle("GET /api/v2/eventLogs", HashMap::new(), req).await
@@ -1434,7 +1502,7 @@ async fn route_32(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_33(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_ASSETS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_ASSETS") {
         return original::proxy(State(original), req).await;
     }
     airflow_assets::handle("GET /api/v2/assets", HashMap::new(), req).await
@@ -1562,7 +1630,7 @@ async fn route_39(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_40(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_write("POST /api/v2/pools", HashMap::new(), req).await {
@@ -1572,7 +1640,7 @@ async fn route_40(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_41(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/pools/{pool_name}", req.uri().path());
@@ -1591,7 +1659,7 @@ async fn route_42(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_43(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_write("POST /api/v2/variables", HashMap::new(), req).await {
@@ -1601,7 +1669,7 @@ async fn route_43(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_44(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/variables/{*variable_key}", req.uri().path());
@@ -1612,7 +1680,7 @@ async fn route_44(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_45(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/variables/{*variable_key}", req.uri().path());
@@ -1624,7 +1692,7 @@ async fn route_45(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_46(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_write("POST /api/v2/connections", HashMap::new(), req).await {
@@ -1652,7 +1720,7 @@ async fn route_47(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_48(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/connections/{*connection_id}", req.uri().path());
@@ -1665,7 +1733,7 @@ async fn route_48(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_49(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/pools/{pool_name}", req.uri().path());
@@ -1676,7 +1744,7 @@ async fn route_49(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_50(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/connections/{*connection_id}", req.uri().path());
@@ -1915,7 +1983,7 @@ async fn route_bulk_task_instances(State(original): State<Original>, req: Reques
 }
 
 async fn route_bulk_pools(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_bulk_write("PATCH /api/v2/pools", req).await {
@@ -1925,7 +1993,7 @@ async fn route_bulk_pools(State(original): State<Original>, req: Request) -> Res
 }
 
 async fn route_bulk_variables(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_bulk_write("PATCH /api/v2/variables", req).await {
@@ -1935,7 +2003,7 @@ async fn route_bulk_variables(State(original): State<Original>, req: Request) ->
 }
 
 async fn route_bulk_connections(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_CONN") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_CONN") {
         return original::proxy(State(original), req).await;
     }
     match airflow_conn::handle_bulk_write("PATCH /api/v2/connections", req).await {
@@ -2116,7 +2184,7 @@ async fn route_hitl_patch(State(original): State<Original>, req: Request) -> Res
 }
 
 async fn route_67(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     let params = path_params(
@@ -2475,7 +2543,7 @@ async fn route_87(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_88(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_ASSETS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_ASSETS") {
         return original::proxy(State(original), req).await;
     }
     airflow_assets::handle(
@@ -2490,7 +2558,7 @@ async fn route_88(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_89(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_ASSETS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_ASSETS") {
         return original::proxy(State(original), req).await;
     }
     let query = req.uri().query().unwrap_or_default().to_string();
@@ -2501,7 +2569,7 @@ async fn route_89(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_90(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_OPS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
     airflow_ops::handle(
@@ -2513,7 +2581,7 @@ async fn route_90(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_91(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_OPS") || !crate::auth::native_auth_manager() {
+    if sent_to_original("AIRFLOW_OPS") {
         return original::proxy(State(original), req).await;
     }
     airflow_ops::handle(
@@ -3701,6 +3769,23 @@ mod tests {
         }
     }
 
+    /// Selects the auth manager for this thread and restores it when the test ends, including on
+    /// an assertion failure (test threads are reused).
+    struct NativeAuth;
+
+    impl NativeAuth {
+        fn new(native: bool) -> Self {
+            crate::auth::set_native_auth_manager_for_test(Some(native));
+            Self
+        }
+    }
+
+    impl Drop for NativeAuth {
+        fn drop(&mut self) {
+            crate::auth::set_native_auth_manager_for_test(None);
+        }
+    }
+
     async fn ask(app: Router, method: &str, path: &str) -> (u16, String) {
         ask_authorized(app, method, path, None).await
     }
@@ -3882,9 +3967,9 @@ mod tests {
 
     #[tokio::test]
     async fn custom_auth_manager_proxies_connection_admin_writes() {
+        let _native = NativeAuth::new(false);
         let original = echo_original("/").await;
         let app = build_app(original, false, false);
-        crate::auth::set_native_auth_manager_for_test(Some(false));
         for (method, path) in [
             ("PATCH", "/api/v2/pools"),
             ("PATCH", "/api/v2/variables"),
@@ -3905,7 +3990,162 @@ mod tests {
                 "{method} {path}"
             );
         }
-        crate::auth::set_native_auth_manager_for_test(None);
+    }
+
+    /// Concrete path for a reference OpenAPI pattern: a parameter is `x`, a path converter `x/y`.
+    fn concrete(pattern: &str) -> String {
+        pattern
+            .split('/')
+            .map(|segment| {
+                if !segment.starts_with('{') {
+                    segment
+                } else if segment.ends_with(":path}") {
+                    "x/y"
+                } else {
+                    "x"
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    #[test]
+    fn a_custom_auth_manager_only_leaves_the_documented_exceptions_native() {
+        // Every API route the reference registers: only the two public ones stay native.
+        for pattern in crate::api_routes::PATHS {
+            let path = concrete(pattern);
+            let expected = matches!(path.as_str(), "/api/v2/monitor/health" | "/api/v2/version");
+            assert_eq!(custom_auth_native(&path, false), expected, "{path}");
+        }
+        // Every React UI BFF path, plus the auth pages and the Rust UI server functions.
+        for pattern in airflow_ui::UI_API_PATTERNS {
+            assert!(
+                !custom_auth_native(&format!("/ui/{}", concrete(pattern)), false),
+                "{pattern}"
+            );
+        }
+        for path in [
+            "/ui/api",
+            "/ui/api/dags",
+            "/ui/api/auth/token",
+            "/ui/auth",
+            "/ui/auth/me",
+            "/ui/auth/token",
+        ] {
+            assert!(!custom_auth_native(path, false), "{path}");
+        }
+        // The shell, static files, the Execution API and the public endpoints do not read it.
+        for path in [
+            "/ui",
+            "/ui/home",
+            "/static/index.html",
+            "/static/rust-ui/app.js",
+            "/execution",
+            "/execution/task-instances/1/run",
+            "/api/v2/monitor/health",
+            "/api/v2/version",
+        ] {
+            assert!(custom_auth_native(path, false), "{path}");
+        }
+        // With the Rust UI selected even its shell and pages proxy; the rest is unchanged.
+        for path in ["/ui", "/ui/home"] {
+            assert!(!custom_auth_native(path, true), "{path}");
+        }
+        assert!(custom_auth_native("/static/index.html", true));
+        assert!(custom_auth_native("/execution/health", true));
+    }
+
+    #[tokio::test]
+    async fn a_custom_auth_manager_proxies_every_native_route() {
+        let _native = NativeAuth::new(false);
+        let original = echo_original("/").await;
+        let app = build_app_with_auth(original, false, false, None, false);
+        for (method, path) in [
+            ("GET", "/api/v2/dags"),
+            ("GET", "/api/v2/dags/a/dagVersions/diff"),
+            (
+                "GET",
+                "/api/v2/dags/a/dagRuns/r/taskInstances/t/dependencies",
+            ),
+            ("POST", "/api/v2/backfills"),
+            ("POST", "/api/v2/dags/a/dagRuns"),
+            ("PATCH", "/api/v2/dags/a/dagRuns/r"),
+            ("PATCH", "/api/v2/dags/a/dagRuns/r/taskInstances/t"),
+            ("POST", "/api/v2/variables"),
+            ("PATCH", "/api/v2/connections"),
+            ("GET", "/ui/dags"),
+            ("GET", "/ui/auth/me"),
+            ("POST", "/ui/auth/token"),
+            ("POST", "/auth/token"),
+            ("GET", "/auth/login/"),
+            ("GET", "/ui/api/dags"),
+        ] {
+            assert_eq!(
+                ask(app.clone(), method, path).await,
+                (200, format!("original {method} {path}")),
+                "{method} {path}"
+            );
+        }
+        // The public endpoint stays native.
+        let (status, body) = ask(app, "GET", "/api/v2/version").await;
+        assert_eq!(status, 200);
+        assert!(!body.starts_with("original "), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_custom_auth_manager_without_the_original_answers_an_error() {
+        let _native = NativeAuth::new(false);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        drop(listener);
+        let app = build_app_with_auth(Original::stub(port, "/"), false, false, None, false);
+        let (status, body) = ask(app, "GET", "/api/v2/dags").await;
+        assert_eq!(status, 502, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_custom_auth_manager_keeps_its_token_cookie() {
+        let _native = NativeAuth::new(false);
+        use tower::ServiceExt;
+        let app = build_app_with_auth(echo_original("/").await, false, false, None, false);
+        let request = Request::builder()
+            .uri("/api/v2/dags")
+            .header(axum::http::header::COOKIE, "_token=the-custom-managers")
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.oneshot(request).await.expect("answer");
+        assert_eq!(response.status(), 200);
+        assert!(
+            response
+                .headers()
+                .get_all(axum::http::header::SET_COOKIE)
+                .iter()
+                .next()
+                .is_none(),
+            "the custom manager's cookie must not be cleared"
+        );
+    }
+
+    #[tokio::test]
+    async fn simple_and_fab_routes_stay_native() {
+        let _native = NativeAuth::new(true);
+        let original = echo_original("/").await;
+        for simple_auth in [true, false] {
+            let app = build_app_with_auth(original.clone(), false, false, None, simple_auth);
+            for path in ["/ui/auth/me", "/api/v2/dags"] {
+                let (status, body) = ask(app.clone(), "GET", path).await;
+                assert!(
+                    matches!(status, 401 | 403),
+                    "simple={simple_auth} {path}: {status} {body}"
+                );
+                assert!(
+                    !body.starts_with("original "),
+                    "simple={simple_auth} {path} reached the original"
+                );
+            }
+        }
     }
 
     #[tokio::test]
