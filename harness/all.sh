@@ -383,6 +383,7 @@ step "worker/pidbox" sh harness/worker/pidbox.sh
 step "worker/canary" worker_canary
 step "worker/local" sh harness/worker/local.sh
 step "worker/concurrency" sh harness/worker/concurrency.sh
+step "worker/bridge" sh harness/worker/bridge.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
 step "scheduler/scheduled-run" scheduled_run
