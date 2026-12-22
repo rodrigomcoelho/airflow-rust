@@ -2791,38 +2791,55 @@ async fn route_102(State(original): State<Original>, req: Request) -> Response {
         }
     };
     let query = parts.uri.query().unwrap_or_default().to_string();
-    crate::action_log::record_parts(
-        "create_backfill",
-        "POST",
-        &query,
-        &HashMap::new(),
-        &bytes,
-        user_id.as_deref(),
-    )
-    .await;
     let raw_dag_id = match raw_body_dag_id(&bytes) {
         Ok(dag_id) => dag_id,
-        Err(response) => return response,
+        Err(response) => {
+            record_create_backfill(&query, &bytes, user_id.as_deref()).await;
+            return response;
+        }
     };
     if let Some(response) = authorize_backfill_body(raw_dag_id.as_deref(), caller.as_ref()).await {
+        record_create_backfill(&query, &bytes, user_id.as_deref()).await;
         return response;
     }
     let create = match ::airflow_ops::parse_create_backfill(&bytes) {
         Ok(create) => create,
-        Err(err) => return backfill_error_response(err),
+        Err(err) => {
+            record_create_backfill(&query, &bytes, user_id.as_deref()).await;
+            return backfill_error_response(err);
+        }
     };
     if create.drain_dag
         && let Some(response) = authorize_drain_dag(&create.dag_id, caller.as_ref()).await
     {
+        record_create_backfill(&query, &bytes, user_id.as_deref()).await;
         return response;
     }
     let user_name = crate::action_log::user_display_name(user_id.as_deref())
         .await
         .unwrap_or_default();
-    match ::airflow_ops::create_backfill(&create, &user_name).await {
+    let result = ::airflow_ops::create_backfill(&create, &user_name).await;
+    if matches!(&result, Err(::airflow_ops::BackfillError::Unsupported)) {
+        // The reference audits proxied requests itself; do not record a second row.
+        return original::proxy(State(original), rebuild(&parts, bytes)).await;
+    }
+    record_create_backfill(&query, &bytes, user_id.as_deref()).await;
+    match result {
         Ok(body) => json_response(axum::http::StatusCode::OK, body),
         Err(err) => backfill_error_response(err),
     }
+}
+
+async fn record_create_backfill(query: &str, bytes: &[u8], user_id: Option<&str>) {
+    crate::action_log::record_parts(
+        "create_backfill",
+        "POST",
+        query,
+        &HashMap::new(),
+        bytes,
+        user_id,
+    )
+    .await;
 }
 
 /// `POST /api/v2/backfills/dry_run`: the same filter without writes and without `action_logging`.
@@ -2834,7 +2851,7 @@ async fn route_103(State(original): State<Original>, req: Request) -> Response {
         return response;
     }
     let caller = crate::auth::caller(&req);
-    let (_, body) = req.into_parts();
+    let (parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, 1 << 20).await {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -2857,6 +2874,9 @@ async fn route_103(State(original): State<Original>, req: Request) -> Response {
     };
     match ::airflow_ops::dry_run_backfill(&create).await {
         Ok(body) => json_response(axum::http::StatusCode::OK, body),
+        Err(::airflow_ops::BackfillError::Unsupported) => {
+            original::proxy(State(original), rebuild(&parts, bytes)).await
+        }
         Err(err) => backfill_error_response(err),
     }
 }

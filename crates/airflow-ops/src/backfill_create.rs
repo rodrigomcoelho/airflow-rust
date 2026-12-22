@@ -6,7 +6,6 @@
 //! scheduled natively; a custom/plugin timetable runs only its user methods in the bounded
 //! `scripts/backfill_timetable_child.py` child.
 
-use std::collections::HashMap;
 use std::io::Read;
 use std::process::Stdio;
 use std::time::Duration;
@@ -28,6 +27,11 @@ pub enum BackfillError {
     Validation(Value),
     NotFound(String),
     Conflict(String),
+    ServiceUnavailable(String),
+    /// A stored shape or an unconfigured timetable child that goes to the reference proxy.
+    Unsupported,
+    /// Internal marker for PostgreSQL `lock_not_available`; `create`/`dry_run` map it to 503.
+    LockUnavailable,
     Internal(String),
 }
 
@@ -38,17 +42,27 @@ impl BackfillError {
             BackfillError::Unprocessable(_) | BackfillError::Validation(_) => 422,
             BackfillError::NotFound(_) => 404,
             BackfillError::Conflict(_) => 409,
+            BackfillError::ServiceUnavailable(_) | BackfillError::LockUnavailable => 503,
+            BackfillError::Unsupported => 501,
             BackfillError::Internal(_) => 500,
         }
     }
 
     pub fn body(&self) -> String {
         match self {
+            BackfillError::Unsupported => {
+                r#"{"detail":"the native backfill create does not cover this request"}"#.to_string()
+            }
+            BackfillError::LockUnavailable => json!({
+                "detail": "Backfill operation could not acquire a database lock because another transaction holds it. Retry the request."
+            })
+            .to_string(),
             BackfillError::Validation(detail) => json!({"detail": detail}).to_string(),
             BackfillError::BadRequest(detail)
             | BackfillError::Unprocessable(detail)
             | BackfillError::NotFound(detail)
             | BackfillError::Conflict(detail)
+            | BackfillError::ServiceUnavailable(detail)
             | BackfillError::Internal(detail) => json!({"detail": detail}).to_string(),
         }
     }
@@ -58,8 +72,31 @@ fn validation(errors: Vec<Value>) -> BackfillError {
     BackfillError::Validation(Value::Array(errors))
 }
 
-fn internal(error: impl std::fmt::Display) -> BackfillError {
-    BackfillError::Internal(error.to_string())
+fn internal(error: sqlx::Error) -> BackfillError {
+    if error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .as_deref()
+        == Some("55P03")
+    {
+        BackfillError::LockUnavailable
+    } else {
+        BackfillError::Internal(error.to_string())
+    }
+}
+
+fn lock_unavailable(action: &str) -> BackfillError {
+    BackfillError::ServiceUnavailable(format!(
+        "Backfill {action} could not acquire a database lock because another transaction holds it. Retry the request."
+    ))
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .as_deref()
+        == Some("23505")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -586,24 +623,27 @@ fn is_builtin_timetable_type(value: &Value) -> bool {
         Some(rest) => format!("airflow.timetables.{rest}"),
         None => kind.to_string(),
     };
-    matches!(
-        canonical.as_str(),
+    match canonical.as_str() {
+        "airflow.timetables.assets.AssetOrTimeSchedule"
+        | "airflow.timetables.assets.AssetAndTimeSchedule" => value
+            .get("__var")
+            .and_then(|var| var.get("timetable"))
+            .is_some_and(is_builtin_timetable_type),
         "airflow.timetables.simple.NullTimetable"
-            | "airflow.timetables.simple.PartitionedAtRuntime"
-            | "airflow.timetables.simple.AssetTriggeredTimetable"
-            | "airflow.timetables.simple.PartitionedAssetTimetable"
-            | "airflow.timetables.simple.OnceTimetable"
-            | "airflow.timetables.simple.ContinuousTimetable"
-            | "airflow.timetables.trigger.CronTriggerTimetable"
-            | "airflow.timetables.trigger.CronPartitionTimetable"
-            | "airflow.timetables.trigger.DeltaTriggerTimetable"
-            | "airflow.timetables.trigger.MultipleCronTriggerTimetable"
-            | "airflow.timetables.interval.CronDataIntervalTimetable"
-            | "airflow.timetables.interval.DeltaDataIntervalTimetable"
-            | "airflow.timetables.events.EventsTimetable"
-            | "airflow.timetables.assets.AssetOrTimeSchedule"
-            | "airflow.timetables.assets.AssetAndTimeSchedule"
-    )
+        | "airflow.timetables.simple.PartitionedAtRuntime"
+        | "airflow.timetables.simple.AssetTriggeredTimetable"
+        | "airflow.timetables.simple.PartitionedAssetTimetable"
+        | "airflow.timetables.simple.OnceTimetable"
+        | "airflow.timetables.simple.ContinuousTimetable"
+        | "airflow.timetables.trigger.CronTriggerTimetable"
+        | "airflow.timetables.trigger.CronPartitionTimetable"
+        | "airflow.timetables.trigger.DeltaTriggerTimetable"
+        | "airflow.timetables.trigger.MultipleCronTriggerTimetable"
+        | "airflow.timetables.interval.CronDataIntervalTimetable"
+        | "airflow.timetables.interval.DeltaDataIntervalTimetable"
+        | "airflow.timetables.events.EventsTimetable" => true,
+        _ => false,
+    }
 }
 
 enum TimetableSource {
@@ -675,9 +715,15 @@ fn parse_child_infos(answer: &Value) -> Result<Vec<airflow_timetable::RunInfo>, 
     Ok(out)
 }
 
+fn timetable_child_command(value: Option<String>) -> Result<String, BackfillError> {
+    match value {
+        Some(command) if !command.trim().is_empty() => Ok(command),
+        _ => Err(BackfillError::Unsupported),
+    }
+}
+
 async fn run_timetable_child(request: &Value) -> Result<Value, BackfillError> {
-    let command = std::env::var("RUST_API_BACKFILL_CHILD")
-        .map_err(|_| BackfillError::Internal("RUST_API_BACKFILL_CHILD is not configured".into()))?;
+    let command = timetable_child_command(std::env::var("RUST_API_BACKFILL_CHILD").ok())?;
     let mut child = tokio::process::Command::new("sh")
         .arg("-c")
         .arg(&command)
@@ -1258,6 +1304,7 @@ fn no_create_reason(state: Option<&str>, behavior: ReprocessBehavior) -> Option<
     }
 }
 
+#[derive(Clone)]
 struct LatestRun {
     id: i32,
     run_id: String,
@@ -1381,311 +1428,6 @@ async fn insert_run(
     .await
 }
 
-fn serialized_tasks(dag: &Value) -> HashMap<String, Value> {
-    dag.get("tasks")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.get("__var"))
-                .filter_map(|task| {
-                    task.get("task_id")
-                        .and_then(Value::as_str)
-                        .map(|id| (id.to_string(), task.clone()))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn task_string(task: &Value, key: &str, default: &str) -> String {
-    task.get(key)
-        .and_then(Value::as_str)
-        .unwrap_or(default)
-        .to_string()
-}
-
-fn task_retries(task: &Value) -> i32 {
-    task.get("retries")
-        .and_then(Value::as_i64)
-        .unwrap_or_default() as i32
-}
-
-fn task_pool_slots(task: &Value) -> i64 {
-    task.get("pool_slots")
-        .and_then(Value::as_f64)
-        .unwrap_or(1.0) as i64
-}
-
-/// `clear_task_instances` inside the create transaction: a finished existing run is requeued and
-/// its live task instances get their next attempt rows; the run row stays the same.
-async fn clear_existing_run(
-    tx: &mut Transaction<'_, Postgres>,
-    dag: &Dag,
-    dag_id: &str,
-    run_id: &str,
-    use_latest: bool,
-    now: DateTime<Utc>,
-) -> Result<(), BackfillError> {
-    let run = sqlx::query(
-        "select created_dag_version_id::text as version_id, state from dag_run \
-          where dag_id = $1 and run_id = $2 for update",
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(internal)?;
-    let Some(run) = run else {
-        return Err(BackfillError::Internal(format!(
-            "DagRun with run_id '{run_id}' not found"
-        )));
-    };
-    let run_version: Option<String> = run.try_get("version_id").map_err(internal)?;
-    let use_latest = use_latest || run_version.is_none();
-    let bundle_version = if dag_object(dag)?
-        .get("disable_bundle_versioning")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        None
-    } else {
-        dag.bundle_version.clone()
-    };
-    sqlx::query(
-        r#"
-        update dag_run
-           set clear_number = clear_number + 1,
-               queued_at = $3,
-               context_carrier = $4,
-               state = 'queued',
-               start_date = null,
-               end_date = null,
-               last_scheduling_decision = null,
-               updated_at = $3,
-               created_dag_version_id = case when $5 then $6::uuid else created_dag_version_id end,
-               bundle_version = case when $5 then $7 else bundle_version end
-         where dag_id = $1 and run_id = $2
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(now)
-    .bind(carrier())
-    .bind(use_latest)
-    .bind(&dag.dag_version_id)
-    .bind(&bundle_version)
-    .execute(&mut **tx)
-    .await
-    .map_err(internal)?;
-
-    if use_latest {
-        sqlx::query(
-            "update task_instance set dag_version_id = $3::uuid where dag_id = $1 and run_id = $2 and working_set",
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(&dag.dag_version_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(internal)?;
-    } else if let Some(version) = run_version.as_deref() {
-        sqlx::query(
-            "update task_instance set dag_version_id = $3::uuid \
-              where dag_id = $1 and run_id = $2 and working_set and dag_version_id is null \
-                and (state is null or state in ('queued','running','scheduled','up_for_retry','up_for_reschedule','deferred','restarting','awaiting_input'))",
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(version)
-        .execute(&mut **tx)
-        .await
-        .map_err(internal)?;
-    }
-
-    let dag_body = dag.data.get("dag").cloned().unwrap_or(Value::Null);
-    let tasks = serialized_tasks(&dag_body);
-    let rows = sqlx::query(
-        "select id::text as id, task_id, state, try_number, max_tries, dag_version_id::text as version_id \
-           from task_instance where dag_id = $1 and run_id = $2 and working_set order by id",
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(internal)?;
-
-    let mut next_successor: Vec<String> = Vec::new();
-    for row in &rows {
-        let id: String = row.try_get("id").map_err(internal)?;
-        let task_id: String = row.try_get("task_id").map_err(internal)?;
-        let state: Option<String> = row.try_get("state").map_err(internal)?;
-        let old_try: i32 = row.try_get("try_number").map_err(internal)?;
-        let old_max_tries: Option<i32> = row.try_get("max_tries").map_err(internal)?;
-        let old_version: Option<String> = row.try_get("version_id").map_err(internal)?;
-        let task = tasks.get(&task_id).cloned().unwrap_or_else(|| json!({}));
-        let retries = task_retries(&task);
-        let effective_version = if use_latest {
-            Some(dag.dag_version_id.clone())
-        } else {
-            old_version.or_else(|| run_version.clone())
-        };
-        let new_carrier = carrier();
-
-        if matches!(state.as_deref(), Some("running") | Some("restarting")) {
-            sqlx::query(
-                "update task_instance set state = 'restarting', context_carrier = $2, updated_at = $3 where id = $1::uuid",
-            )
-            .bind(&id)
-            .bind(&new_carrier)
-            .bind(now)
-            .execute(&mut **tx)
-            .await
-            .map_err(internal)?;
-            next_successor.push(id);
-            continue;
-        }
-
-        if state.is_none() || state.as_deref() == Some("up_for_retry") {
-            let max_tries = (old_try - 1).max(0) + retries;
-            sqlx::query(
-                r#"
-                update task_instance
-                   set state = null,
-                       max_tries = $2,
-                       external_executor_id = null,
-                       retry_reason = null,
-                       retry_delay_override = null,
-                       retry_at = null,
-                       next_method = case when next_method is not null then null else next_method end,
-                       next_kwargs = case when next_kwargs is not null then 'null'::jsonb else next_kwargs end,
-                       dag_version_id = coalesce($3::uuid, dag_version_id),
-                       queue = $4,
-                       pool = $5,
-                       pool_slots = $6,
-                       priority_weight = $7,
-                       executor = $8,
-                       executor_config = $9,
-                       operator = $10,
-                       custom_operator_name = $11,
-                       is_stub = false,
-                       context_carrier = $12,
-                       updated_at = $13
-                 where id = $1::uuid
-                "#,
-            )
-            .bind(&id)
-            .bind(max_tries)
-            .bind(&effective_version)
-            .bind(task_string(&task, "queue", "default"))
-            .bind(task_string(&task, "pool", "default_pool"))
-            .bind(task_pool_slots(&task))
-            .bind(
-                task.get("priority_weight")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(1),
-            )
-            .bind(task.get("executor").and_then(Value::as_str))
-            .bind(vec![0x80_u8, 0x05, 0x7d, 0x94, 0x2e])
-            .bind(task_string(&task, "task_type", ""))
-            .bind(task_string(&task, "task_type", ""))
-            .bind(&new_carrier)
-            .bind(now)
-            .execute(&mut **tx)
-            .await
-            .map_err(internal)?;
-            next_successor.push(id);
-            continue;
-        }
-
-        // Finished attempt: archive it and create the successor row.
-        sqlx::query(
-            r#"
-            update task_instance
-               set working_set = null,
-                   archived_reason = 'retry',
-                   state = case when state in ('success', 'failed', 'skipped', 'removed', 'upstream_failed')
-                                then state else 'failed' end,
-                   end_date = case when state in ('success', 'failed', 'skipped', 'removed', 'upstream_failed')
-                                   then end_date else coalesce(end_date, $2) end,
-                   duration = case when state in ('success', 'failed', 'skipped', 'removed', 'upstream_failed')
-                                   then duration
-                                   when start_date is not null
-                                   then extract(epoch from (coalesce(end_date, $2) - start_date))
-                                   else duration end,
-                   trigger_id = null
-             where id = $1::uuid
-            "#,
-        )
-        .bind(&id)
-        .bind(now)
-        .execute(&mut **tx)
-        .await
-        .map_err(internal)?;
-
-        let successor = Uuid::now_v7().to_string();
-        let max_tries = if tasks.contains_key(&task_id) {
-            old_try + retries
-        } else {
-            old_max_tries.unwrap_or(0).max(old_try)
-        };
-        sqlx::query(
-            r#"
-            insert into task_instance (
-                id, task_id, dag_id, run_id, region_index, region_id, state, try_number, max_tries,
-                working_set, archived_reason, hostname, unixname, pool, pool_slots, queue,
-                priority_weight, operator, custom_operator_name, is_stub, executor, executor_config,
-                start_date, end_date, duration, queued_dttm, scheduled_dttm, queued_by_job_id,
-                last_heartbeat_at, pid, dag_version_id, context_carrier, task_display_name,
-                retry_reason, retry_at, retry_delay_override, external_executor_id, trigger_id,
-                trigger_timeout, next_method, next_kwargs, rendered_map_index, updated_at
-            )
-            select $1::uuid, ti.task_id, ti.dag_id, ti.run_id, ti.region_index, ti.region_id, null,
-                   $2, $3, true, null, null, null, $4, $5, $6, $7, $8, $9, false, $10, $11,
-                   null, null, null, null, null, null, null, null, $12::uuid, $13, ti.task_display_name,
-                   null, null, null, null, null, ti.trigger_timeout, null, 'null'::jsonb,
-                   ti.rendered_map_index, $14
-            from task_instance ti where ti.id = $15::uuid
-            "#,
-        )
-        .bind(&successor)
-        .bind(old_try + 1)
-        .bind(max_tries)
-        .bind(task_string(&task, "pool", "default_pool"))
-        .bind(task_pool_slots(&task))
-        .bind(task_string(&task, "queue", "default"))
-        .bind(
-            task.get("priority_weight")
-                .and_then(Value::as_i64)
-                .unwrap_or(1),
-        )
-        .bind(task_string(&task, "task_type", ""))
-        .bind(task_string(&task, "task_type", ""))
-        .bind(task.get("executor").and_then(Value::as_str))
-        .bind(vec![0x80_u8, 0x05, 0x7d, 0x94, 0x2e])
-        .bind(&effective_version)
-        .bind(&new_carrier)
-        .bind(now)
-        .bind(&id)
-        .execute(&mut **tx)
-        .await
-        .map_err(internal)?;
-        sqlx::query(
-            "insert into task_instance_note (ti_id, user_id, content, created_at, updated_at) \
-             select $1::uuid, user_id, content, created_at, updated_at \
-               from task_instance_note where ti_id = $2::uuid",
-        )
-        .bind(&successor)
-        .bind(&id)
-        .execute(&mut **tx)
-        .await
-        .map_err(internal)?;
-        next_successor.push(successor);
-    }
-
-    Ok(())
-}
-
 /// Python `datetime.isoformat()` for a UTC datetime (`+00:00`, microseconds when non-zero).
 fn python_iso(value: &DateTime<Utc>) -> String {
     let base = value.format("%Y-%m-%dT%H:%M:%S").to_string();
@@ -1732,6 +1474,31 @@ fn resolve_run_on_latest_version(body: &CreateBody, dag: &Dag) -> bool {
 
 /// Create the backfill, its associations and the queued/reprocessed Runs in one transaction.
 pub async fn create(body: &CreateBody, user_name: &str) -> Result<String, BackfillError> {
+    create_inner(body, user_name)
+        .await
+        .map_err(|error| match error {
+            BackfillError::LockUnavailable => lock_unavailable("creation"),
+            error => error,
+        })
+}
+
+enum NonPartitionedAction {
+    New,
+    Skip(&'static str),
+    Clear {
+        existing: LatestRun,
+        prep: airflow_dags::BackfillReprocess,
+    },
+}
+
+fn clear_error(error: airflow_dags::ClearError) -> BackfillError {
+    match error {
+        airflow_dags::ClearError::Sqlx(error) => internal(error),
+        airflow_dags::ClearError::Conflict(detail) => BackfillError::Conflict(detail.to_string()),
+    }
+}
+
+async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, BackfillError> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| BackfillError::Internal("database unavailable".to_string()))?;
@@ -1742,6 +1509,14 @@ pub async fn create(body: &CreateBody, user_name: &str) -> Result<String, Backfi
         return Err(non_periodic(body));
     }
     let mut tx = pool.begin().await.map_err(internal)?;
+    // Serialize active-backfill checks per Dag without locking the dag row the scheduler reads.
+    sqlx::query_scalar::<_, i32>(
+        "select 1 from (select pg_advisory_xact_lock(hashtextextended($1, 0))) locked",
+    )
+    .bind(format!("airflow-backfill:{}", body.dag_id))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
     let active: i64 = sqlx::query_scalar(
         "select count(*) from backfill where dag_id = $1 and completed_at is null",
     )
@@ -1767,6 +1542,63 @@ pub async fn create(body: &CreateBody, user_name: &str) -> Result<String, Backfi
     }
     let run_on_latest = resolve_run_on_latest_version(body, &dag);
     let now = Utc::now();
+
+    // Decide every reprocess-of-existing-run target before writing the backfill row. Shapes the
+    // shared clear engine does not reproduce exactly stay on the reference proxy.
+    let mut actions: Vec<Option<NonPartitionedAction>> = Vec::with_capacity(plan.infos.len());
+    if !plan.partitioned {
+        for info in &plan.infos {
+            let logical_date = info.logical_date.ok_or_else(|| {
+                BackfillError::Internal(
+                    "Expected all Dag run infos to have logical date and no partition key.".into(),
+                )
+            })?;
+            if info.partition_key.is_some() {
+                return Err(BackfillError::Internal(
+                    "Expected all Dag run infos to have logical date and no partition key.".into(),
+                ));
+            }
+            let existing = latest_run(&mut tx, &body.dag_id, Some(logical_date), None)
+                .await
+                .map_err(internal)?;
+            let action = if let Some(existing) = existing {
+                if let Some(reason) =
+                    no_create_reason(existing.state.as_deref(), body.reprocess_behavior)
+                {
+                    NonPartitionedAction::Skip(reason)
+                } else {
+                    let locked: Vec<i32> = sqlx::query_scalar(
+                        "select id from dag_run where dag_id = $1 and logical_date = $2 for update skip locked",
+                    )
+                    .bind(&body.dag_id)
+                    .bind(logical_date)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(internal)?;
+                    if locked.is_empty() {
+                        NonPartitionedAction::Skip("in flight")
+                    } else {
+                        let prep = airflow_dags::prepare_backfill_reprocess(
+                            &mut tx,
+                            &body.dag_id,
+                            &existing.run_id,
+                            run_on_latest,
+                        )
+                        .await
+                        .map_err(internal)?;
+                        match prep {
+                            Some(prep) => NonPartitionedAction::Clear { existing, prep },
+                            None => return Err(BackfillError::Unsupported),
+                        }
+                    }
+                }
+            } else {
+                NonPartitionedAction::New
+            };
+            actions.push(Some(action));
+        }
+    }
+
     let backfill_conf = body.dag_run_conf.clone().unwrap_or(Value::Null);
     let backfill_id: i32 = sqlx::query_scalar(
         r#"
@@ -1883,47 +1715,16 @@ pub async fn create(body: &CreateBody, user_name: &str) -> Result<String, Backfi
                 "Expected all Dag run infos to have logical date and no partition key.".into(),
             )
         })?;
-        if info.partition_key.is_some() {
-            return Err(BackfillError::Internal(
-                "Expected all Dag run infos to have logical date and no partition key.".into(),
-            ));
-        }
-        let existing = latest_run(&mut tx, &body.dag_id, Some(logical_date), None)
-            .await
-            .map_err(internal)?;
-        if let Some(existing) = existing {
-            let Some(reason) = no_create_reason(existing.state.as_deref(), body.reprocess_behavior)
-            else {
-                let locked: Vec<i32> = sqlx::query_scalar(
-                    "select id from dag_run where dag_id = $1 and logical_date = $2 for update skip locked",
-                )
-                .bind(&body.dag_id)
-                .bind(logical_date)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(internal)?;
-                if locked.is_empty() {
-                    insert_association(
-                        &mut tx,
-                        backfill_id,
-                        None,
-                        info,
-                        sort_ordinal,
-                        Some("in flight"),
-                    )
+        match actions[index].take().expect("preflight action") {
+            NonPartitionedAction::Skip(reason) => {
+                insert_association(&mut tx, backfill_id, None, info, sort_ordinal, Some(reason))
                     .await
                     .map_err(internal)?;
-                    continue;
-                }
-                clear_existing_run(
-                    &mut tx,
-                    &dag,
-                    &body.dag_id,
-                    &existing.run_id,
-                    run_on_latest,
-                    now,
-                )
-                .await?;
+            }
+            NonPartitionedAction::Clear { existing, prep } => {
+                airflow_dags::apply_backfill_reprocess(&mut tx, &body.dag_id, &prep, now)
+                    .await
+                    .map_err(clear_error)?;
                 // `_handle_clear_run` sets the backfill id on the cleared run(s).
                 sqlx::query(
                     r#"
@@ -1954,52 +1755,96 @@ pub async fn create(body: &CreateBody, user_name: &str) -> Result<String, Backfi
                 )
                 .await
                 .map_err(internal)?;
-                continue;
-            };
-            insert_association(&mut tx, backfill_id, None, info, sort_ordinal, Some(reason))
-                .await
-                .map_err(internal)?;
-            continue;
+            }
+            NonPartitionedAction::New => {
+                let run_id = run_id(info);
+                let new_carrier = carrier();
+                sqlx::query("SAVEPOINT backfill_run")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(internal)?;
+                let created: Result<i32, sqlx::Error> = async {
+                    let run_pk = insert_run(
+                        &mut tx,
+                        RunInsert {
+                            dag_id: &body.dag_id,
+                            run_id: &run_id,
+                            logical_date: Some(logical_date),
+                            partition_key: None,
+                            partition_date: None,
+                            run_after: info.run_after,
+                            data_interval_start: info.data_interval_start,
+                            data_interval_end: info.data_interval_end,
+                            conf: run_conf.clone(),
+                            triggering_user_name: user_name,
+                            backfill_id,
+                            dag_version_id: &dag.dag_version_id,
+                            bundle_version: bundle_version.as_deref(),
+                            now,
+                        },
+                    )
+                    .await?;
+                    airflow_dags::deadlines::create_for_run(
+                        &mut tx,
+                        &body.dag_id,
+                        run_pk,
+                        &dag.dag_version_id,
+                    )
+                    .await?;
+                    airflow_dags::dags_write::create_task_instances(
+                        &mut tx,
+                        &body.dag_id,
+                        &run_id,
+                        &dag.dag_version_id,
+                        &dag_body,
+                        None,
+                        &new_carrier,
+                    )
+                    .await?;
+                    Ok(run_pk)
+                }
+                .await;
+                match created {
+                    Ok(run_pk) => {
+                        sqlx::query("RELEASE SAVEPOINT backfill_run")
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(internal)?;
+                        insert_association(
+                            &mut tx,
+                            backfill_id,
+                            Some(run_pk),
+                            info,
+                            sort_ordinal,
+                            None,
+                        )
+                        .await
+                        .map_err(internal)?;
+                    }
+                    Err(err) if is_unique_violation(&err) => {
+                        sqlx::query("ROLLBACK TO SAVEPOINT backfill_run")
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(internal)?;
+                        sqlx::query("RELEASE SAVEPOINT backfill_run")
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(internal)?;
+                        insert_association(
+                            &mut tx,
+                            backfill_id,
+                            None,
+                            info,
+                            sort_ordinal,
+                            Some("in flight"),
+                        )
+                        .await
+                        .map_err(internal)?;
+                    }
+                    Err(err) => return Err(internal(err)),
+                }
+            }
         }
-        let run_id = run_id(info);
-        let run_pk = insert_run(
-            &mut tx,
-            RunInsert {
-                dag_id: &body.dag_id,
-                run_id: &run_id,
-                logical_date: Some(logical_date),
-                partition_key: None,
-                partition_date: None,
-                run_after: info.run_after,
-                data_interval_start: info.data_interval_start,
-                data_interval_end: info.data_interval_end,
-                conf: run_conf.clone(),
-                triggering_user_name: user_name,
-                backfill_id,
-                dag_version_id: &dag.dag_version_id,
-                bundle_version: bundle_version.as_deref(),
-                now,
-            },
-        )
-        .await
-        .map_err(internal)?;
-        airflow_dags::deadlines::create_for_run(&mut tx, &body.dag_id, run_pk, &dag.dag_version_id)
-            .await
-            .map_err(internal)?;
-        airflow_dags::dags_write::create_task_instances(
-            &mut tx,
-            &body.dag_id,
-            &run_id,
-            &dag.dag_version_id,
-            &dag_body,
-            None,
-            &carrier(),
-        )
-        .await
-        .map_err(internal)?;
-        insert_association(&mut tx, backfill_id, Some(run_pk), info, sort_ordinal, None)
-            .await
-            .map_err(internal)?;
     }
     if body.drain_dag {
         sqlx::query("update dag set is_paused = false, is_draining = true where dag_id = $1")
@@ -2031,6 +1876,13 @@ struct DryRunCollection {
 
 /// `POST /backfills/dry_run` (`routes/public/backfills.py:378-405`): the same filter, no writes.
 pub async fn dry_run(body: &CreateBody) -> Result<String, BackfillError> {
+    dry_run_inner(body).await.map_err(|error| match error {
+        BackfillError::LockUnavailable => lock_unavailable("dry-run"),
+        error => error,
+    })
+}
+
+async fn dry_run_inner(body: &CreateBody) -> Result<String, BackfillError> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| BackfillError::Internal("database unavailable".to_string()))?;
@@ -2052,6 +1904,7 @@ pub async fn dry_run(body: &CreateBody) -> Result<String, BackfillError> {
     serialized_allowed_run_types(&dag, &body.dag_id)?;
     validate(&dag, body)?;
     compute_infos(&mut plan, body)?;
+    let run_on_latest = resolve_run_on_latest_version(body, &dag);
     let mut tx = pool.begin().await.map_err(internal)?;
     let mut rows = Vec::new();
     for info in &plan.infos {
@@ -2063,10 +1916,23 @@ pub async fn dry_run(body: &CreateBody) -> Result<String, BackfillError> {
         )
         .await
         .map_err(internal)?;
-        if let Some(existing) = existing
-            && no_create_reason(existing.state.as_deref(), body.reprocess_behavior).is_some()
-        {
-            continue;
+        if let Some(existing) = existing {
+            if no_create_reason(existing.state.as_deref(), body.reprocess_behavior).is_some() {
+                continue;
+            }
+            if !plan.partitioned {
+                let prep = airflow_dags::prepare_backfill_reprocess(
+                    &mut tx,
+                    &body.dag_id,
+                    &existing.run_id,
+                    run_on_latest,
+                )
+                .await
+                .map_err(internal)?;
+                if prep.is_none() {
+                    return Err(BackfillError::Unsupported);
+                }
+            }
         }
         rows.push(DryRunRow {
             logical_date: info.logical_date.map(|date| python_iso_z(&date)),
@@ -2143,6 +2009,67 @@ mod tests {
         .expect_err("reserved key");
         assert_eq!(error.status(), 422);
         assert!(error.body().contains("dag_run_conf.a[0]"));
+    }
+
+    #[test]
+    fn asset_schedules_recurse_into_their_inner_timetable() {
+        let custom = json!({
+            "__type": "airflow.timetables.assets.AssetOrTimeSchedule",
+            "__var": {
+                "timetable": {
+                    "__type": "example_dags.WorkdayTimetable",
+                    "__var": {}
+                },
+                "assets": []
+            }
+        });
+        assert!(!is_builtin_timetable_type(&custom));
+        let builtin = json!({
+            "__type": "airflow.sdk.definitions.timetables.assets.AssetAndTimeSchedule",
+            "__var": {
+                "timetable": {
+                    "__type": "airflow.sdk.definitions.timetables.trigger.CronTriggerTimetable",
+                    "__var": {
+                        "expression": "0 0 * * *",
+                        "timezone": "UTC",
+                        "interval": 0.0,
+                        "run_immediately": false
+                    }
+                },
+                "assets": []
+            }
+        });
+        assert!(is_builtin_timetable_type(&builtin));
+    }
+
+    #[test]
+    fn missing_backfill_child_is_unsupported_for_proxying() {
+        assert!(matches!(
+            timetable_child_command(None),
+            Err(BackfillError::Unsupported)
+        ));
+        assert!(matches!(
+            timetable_child_command(Some("  ".into())),
+            Err(BackfillError::Unsupported)
+        ));
+        assert_eq!(
+            timetable_child_command(Some("python child.py".into())).expect("configured"),
+            "python child.py"
+        );
+    }
+
+    #[test]
+    fn lock_unavailable_bodies_match_the_reference() {
+        for action in ["creation", "dry-run"] {
+            let error = lock_unavailable(action);
+            assert_eq!(error.status(), 503);
+            assert_eq!(
+                error.body(),
+                format!(
+                    r#"{{"detail":"Backfill {action} could not acquire a database lock because another transaction holds it. Retry the request."}}"#
+                )
+            );
+        }
     }
 
     #[test]

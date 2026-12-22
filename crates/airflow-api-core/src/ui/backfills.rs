@@ -287,7 +287,17 @@ pub async fn dry_run(body: &BackfillPostBody) -> Result<DryRunBackfillCollection
     serde_json::from_str(&json).map_err(|error| ApiError::Internal(error.to_string()))
 }
 
+fn unsupported_create() -> ApiError {
+    ApiError::Response {
+        status: 501,
+        message: "the native backfill create does not cover this request".to_string(),
+    }
+}
+
 fn backfill_error(error: airflow_ops::BackfillError) -> ApiError {
+    if matches!(&error, airflow_ops::BackfillError::Unsupported) {
+        return unsupported_create();
+    }
     let body: serde_json::Value =
         serde_json::from_str(&error.body()).unwrap_or(serde_json::Value::Null);
     let message = match body.get("detail") {

@@ -44,9 +44,10 @@ pub mod xcoms;
 pub use api_error::ApiError;
 pub use calendar_planned::{MAX_PLANNED_RUNS, PlannedGranularity, planned_runs};
 pub use clear::{
-    BulkClear, bulk_clear, bulk_clear_entities, bulk_clear_supported, clear_partitions,
-    clear_partitions_supported, clear_run, clear_run_supported, clear_task_instances,
-    parse_bulk_clear,
+    BackfillReprocess, BulkClear, ClearError, apply_backfill_reprocess, bulk_clear,
+    bulk_clear_entities, bulk_clear_supported, clear_partitions, clear_partitions_supported,
+    clear_run, clear_run_supported, clear_task_instances, parse_bulk_clear,
+    prepare_backfill_reprocess,
 };
 pub use dag_delete::{DeleteDagError, delete_dag};
 pub use dag_details::{dag_details, details, has_serialized_dag};

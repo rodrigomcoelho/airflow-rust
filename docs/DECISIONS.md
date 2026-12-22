@@ -1759,21 +1759,28 @@ Context: `POST /backfills` (`routes/public/backfills.py:280-360`) cria a row `ba
 `depends_on_past`, o `allowed_run_types` e a unicidade de backfill ativo.
 Decision: `crates/airflow-ops/src/backfill_create.rs` porta o body completo do `BackfillPostBody` com
 os erros 400/422 do pydantic (incluindo chaves reservadas de `dag_run_conf`), o `allowed_run_types`
-da row `dag`, a contagem de backfills ativos, o run id `backfill__<run_after.isoformat()>`, o
-`reprocess_behavior` failed/completed com clear/reuso, `dag_run_conf`, `drain_dag`,
-`run_on_latest_version`, linhas particionadas/dry-run e a criação das TIs pelo
-`dags_write::create_task_instances` numa única transação (`backfill` + `backfill_dag_run` +
-`dag_run`). Os timetables built-in usam `Timetable::run_infos_between` (`3a1f0ec`), incluindo
-`CronPartitionTimetable`; apenas métodos de timetable custom/plugin rodam no child limitado
-`scripts/backfill_timetable_child.py` (um spawn por request, zero para built-ins;
-`RUST_API_BACKFILL_CHILD`). O `action_logging` grava `create_backfill` (o dry-run não grava) e o
-`triggering_user_name` é o `get_display_name` do FAB.
-Consequences: `harness/api/backfills-create.sh` (scheduler parado) compara **30 chamadas** (dry-run,
-create, 409, revirada, future/from-after-to/no-runs/non-periodic, missing dag, reprocess
-failed/completed, conf/drain, malformed bodies, custom e particionada, compressed) e **12 blocos de
-dump** (backfill, associações, runs, TIs, audit, drain, reprocess, custom, partition, compressed);
-idêntico, com contagem de spawns do child (0 built-in, 1/request custom). Abertos: as rows de
-`Deadline` de um run (o bloco do deadline segue adiado).
+da row `dag`, a contagem de backfills ativos, o run id `backfill__<run_after.isoformat()>`,
+`dag_run_conf`, `drain_dag`, `run_on_latest_version`, linhas particionadas/dry-run e a criação das
+TIs pelo `dags_write::create_task_instances` numa única transação (`backfill` + `backfill_dag_run` +
+`dag_run`), serializada por Dag com `pg_advisory_xact_lock` (sem lock da row `dag`) e com savepoint
+por run não particionado para colisões do scheduler (`in flight`). Erros 55P03 respondem o 503 do
+reference. O reprocess de run finished reaproveita o motor compartilhado
+`airflow-dags::clear` só quando ele reproduz o shape exatamente (`run_on_latest_version=false`, sem
+mapped/loop, sem deadline queued-at, versão do run sem compressão e igual a
+`_version_from_dag_run`); os demais shapes de reprocess-of-existing-finished-run vão ao proxy
+(follow-up, sem depender de #234). Os timetables built-in usam `Timetable::run_infos_between`
+(`3a1f0ec`), incluindo `CronPartitionTimetable` e wrappers `AssetOrTimeSchedule`/`AssetAndTimeSchedule`
+com inner recursivo; custom/plugin rodam no child limitado `scripts/backfill_timetable_child.py`
+(um spawn por request, zero para built-ins; `RUST_API_BACKFILL_CHILD` unset usa proxy). O
+`action_logging` grava `create_backfill` uma vez (o dry-run não grava) e o `triggering_user_name` é
+o `get_display_name` do FAB.
+Consequences: `harness/api/backfills-create.sh` (scheduler parado) compara **37 chamadas** e **16
+blocos de dump** (backfill, associações, runs, TIs, audit, drain, reprocess, per-task com
+priority_weight/pool/queue/version, race savepoint, mapped proxy, parallel 200/409, custom,
+partition, compressed), com fallback log contendo só os dois proxies intencionais de reprocess e
+spawns do child (0 built-in, 1/request custom, incluindo wrappers Asset*Schedule); idêntico.
+Abertos: o reprocess-of-existing-finished-run fora do motor de clear compartilhado (follow-up) e as
+rows de `Deadline` de um run (o bloco do deadline segue adiado).
 
 ## ADR-097: A serialização dos deadline alerts é nativa
 
