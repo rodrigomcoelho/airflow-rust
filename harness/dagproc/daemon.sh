@@ -41,6 +41,11 @@ dump "$WORK/daemon-before"
 # The original processor must not race the native one.
 $COMPOSE stop airflow-dag-processor >/dev/null
 
+ROOTS="$(mktemp -d "$(pwd)/harness/dagproc/.roots.XXXXXX")"
+trap 'rm -rf "$ROOTS"' EXIT
+ROOTS_MAP="$(sh harness/lib/dagproc-roots.sh "$ROOTS")"
+
+RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOTS_MAP" \
 RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
 RUST_DAGPROC_WORKDIR="$WORK" \
 RUST_DAGPROC_CHILD_WORK=/work \

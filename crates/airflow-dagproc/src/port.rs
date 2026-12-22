@@ -16,18 +16,38 @@
 //! (`dagproc_child.py --pool`): Airflow is imported once per slot, every manifest/request is a
 //! line-delimited JSON message, and user DAGs still `fork()` per file. `RUST_DAGPROC_POOL_RECYCLE`
 //! sets how many requests a slot serves before it is replaced (default 1000, 0 disables).
+//!
+//! Discovery and change detection are native: every pass walks the bundle trees in Rust with a
+//! cached marker sniff, and only files whose stat (mtime/ctime/size/inode), content hash in the
+//! racy mtime window, or `min_file_process_interval` changed are parsed. `RUST_DAGPROC_INCREMENTAL=0`
+//! restores the reference fallback path (Python `--discover` plus interval-only rescan) for A/B.
+//! `PUT /parseDagFile` notifies `airflow_dagproc_priority`; the loop also polls every second, so a
+//! missed connection or NOTIFY still drains the priority table.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
+use airflow_bundle::{
+    BundleSpec, DiscoveredFile, Discovery, DiscoveryOptions, FileStamp, IgnoreSyntax,
+};
+use md5::{Digest, Md5};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use sqlx::postgres::PgListener;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::store;
+
+const PRIORITY_CHANNEL: &str = "airflow_dagproc_priority";
+/// Reference loop poll cadence (`manager.py:607-619`: at most 1 s between loops).
+const POLL_INTERVAL: f64 = 1.0;
+/// Periodic unchanged-file reparse chunk per slot; keeps a full-world pass from blocking changed or
+/// priority files while still honouring `min_file_process_interval`.
+const PERIODIC_CHUNK_PER_SLOT: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -43,6 +63,14 @@ pub struct Config {
     pub parsing_processes: usize,
     pub pool_recycle_requests: u64,
     pub max_runs: Option<u32>,
+    pub incremental: bool,
+    pub dag_discovery_safe_mode: bool,
+    pub ignore_syntax: IgnoreSyntax,
+    pub stale_dag_threshold: f64,
+    pub parsing_cleanup_interval: f64,
+    /// Host-harness adapter (`RUST_DAGPROC_BUNDLE_ROOT_MAP`, JSON `{container: host}`): maps
+    /// bundle roots for native discovery while the child stays inside the reference container.
+    pub bundle_root_map: Vec<(String, String)>,
 }
 
 impl Config {
@@ -85,7 +113,55 @@ impl Config {
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(1000),
             max_runs: None,
+            incremental: std::env::var("RUST_DAGPROC_INCREMENTAL")
+                .map(|value| {
+                    !matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "0" | "false" | "off" | "no"
+                    )
+                })
+                .unwrap_or(true),
+            dag_discovery_safe_mode: airflow_config::get("core", "dag_discovery_safe_mode")
+                .and_then(|value| airflow_config::parse_bool(&value))
+                .unwrap_or(true),
+            ignore_syntax: IgnoreSyntax::parse(
+                &airflow_config::get("core", "dag_ignore_file_syntax").unwrap_or_default(),
+            )
+            .unwrap_or(IgnoreSyntax::Glob),
+            stale_dag_threshold: number("dag_processor", "stale_dag_threshold", 50.0),
+            parsing_cleanup_interval: number("scheduler", "parsing_cleanup_interval", 60.0),
+            bundle_root_map: {
+                let mut map: Vec<(String, String)> = std::env::var("RUST_DAGPROC_BUNDLE_ROOT_MAP")
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(from, to)| {
+                        (
+                            from.trim_end_matches('/').to_string(),
+                            to.trim_end_matches('/').to_string(),
+                        )
+                    })
+                    .collect();
+                map.sort_by_key(|left| std::cmp::Reverse(left.0.len()));
+                map
+            },
         }
+    }
+
+    fn local_root(&self, path: &str) -> PathBuf {
+        let normalized = path.trim_end_matches('/');
+        for (from, to) in &self.bundle_root_map {
+            if normalized == from {
+                return PathBuf::from(to);
+            }
+            if let Some(rest) = normalized.strip_prefix(from.as_str())
+                && let Some(rest) = rest.strip_prefix('/')
+            {
+                return Path::new(to).join(rest);
+            }
+        }
+        PathBuf::from(path)
     }
 }
 
@@ -504,13 +580,71 @@ struct ShardPlan {
     request: Value,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FileSnapshot {
+    stamp: FileStamp,
+    hash: [u8; 16],
+}
+
+#[derive(Debug)]
+struct ParsedState {
+    snapshot: Option<FileSnapshot>,
+    parsed_at: Instant,
+    finished_at: chrono::DateTime<chrono::Utc>,
+}
+
+struct PassOutcome {
+    actions: usize,
+    periodic_pending: bool,
+}
+
+fn md5_bytes(bytes: &[u8]) -> [u8; 16] {
+    Md5::digest(bytes).into()
+}
+
+fn snapshot_file(path: &Path) -> std::io::Result<Option<FileSnapshot>> {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let stamp = FileStamp::from_metadata(&metadata);
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    Ok(Some(FileSnapshot {
+        stamp,
+        hash: md5_bytes(&bytes),
+    }))
+}
+
+fn current_hash(path: &Path) -> std::io::Result<Option<[u8; 16]>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(md5_bytes(&bytes))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 pub struct DagProcessor {
     pool: &'static PgPool,
     job_id: i32,
     config: Config,
-    parsed: HashMap<(String, String), std::time::Instant>,
+    parsed: HashMap<(String, String), ParsedState>,
     heartbeat_task: Option<tokio::task::JoinHandle<()>>,
     workers: WarmPool,
+    inventories: HashMap<String, Discovery>,
+    inventory_roots: HashMap<String, String>,
+    live_files: HashMap<String, Vec<String>>,
+    specs: Option<Vec<BundleSpec>>,
+    specs_checked: Option<Instant>,
+    last_cleanup: Option<Instant>,
+    listener: Option<PgListener>,
 }
 
 impl DagProcessor {
@@ -557,6 +691,23 @@ impl DagProcessor {
             }
         });
         let workers = WarmPool::new(&config);
+        let listener = if config.incremental {
+            match PgListener::connect(&airflow_db::database_url()).await {
+                Ok(mut listener) => match listener.listen(PRIORITY_CHANNEL).await {
+                    Ok(()) => Some(listener),
+                    Err(err) => {
+                        println!("airflow-dagproc: priority listener unavailable: {err}");
+                        None
+                    }
+                },
+                Err(err) => {
+                    println!("airflow-dagproc: priority listener unavailable: {err}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Ok(DagProcessor {
             pool,
             job_id,
@@ -564,6 +715,13 @@ impl DagProcessor {
             parsed: HashMap::new(),
             heartbeat_task: Some(heartbeat),
             workers,
+            inventories: HashMap::new(),
+            inventory_roots: HashMap::new(),
+            live_files: HashMap::new(),
+            specs: None,
+            specs_checked: None,
+            last_cleanup: None,
+            listener,
         })
     }
 
@@ -577,6 +735,7 @@ impl DagProcessor {
 
     pub async fn complete(&mut self) -> Result<(), Error> {
         self.workers.shutdown().await;
+        self.listener = None;
         if let Some(task) = &self.heartbeat_task {
             task.abort();
         }
@@ -589,12 +748,18 @@ impl DagProcessor {
 
     /// One pass: bundles, discovery, due files, parse, persistence, next slots, staleness.
     pub async fn run_once(&mut self) -> Result<usize, Error> {
+        Ok(self.pass().await?.actions)
+    }
+
+    async fn pass(&mut self) -> Result<PassOutcome, Error> {
         self.heartbeat().await?;
         ensure_private_dir(Path::new(&self.config.workdir))
             .map_err(|err| Error::Child(format!("{}: {err}", self.config.workdir)))?;
 
-        let specs = self.bundles().await?;
-        airflow_bundle::sync(self.pool, &specs).await?;
+        let (specs, specs_refreshed) = self.current_specs().await?;
+        if !self.config.incremental || specs_refreshed {
+            airflow_bundle::sync(self.pool, &specs).await?;
+        }
         let mut actions = 0;
 
         // Priority reparse requests (`PUT /parseDagFile`) run before the scan, and their files are
@@ -612,15 +777,8 @@ impl DagProcessor {
                 "airflow-dagproc: parsing {} priority file(s)",
                 priority_due.len()
             );
-            let parsed = self.parse_files(&priority_due, "priority").await?;
-            for result in &parsed {
-                self.persist(result).await?;
-                self.parsed.insert(
-                    (result.bundle_name.clone(), result.relative.clone()),
-                    std::time::Instant::now(),
-                );
-                actions += 1;
-            }
+            let parsed = self.parse_batch(&priority_due, "priority").await?;
+            actions += parsed.len();
         }
 
         // A claimed request is parsed once even with `min_file_process_interval = 0`
@@ -684,15 +842,141 @@ impl DagProcessor {
             }
         }
 
+        if !self.config.incremental {
+            return self.pass_legacy(&specs, &priority_keys, actions).await;
+        }
+
+        let mut scanned: HashMap<String, Vec<DiscoveredFile>> = HashMap::new();
+        let options = DiscoveryOptions {
+            safe_mode: self.config.dag_discovery_safe_mode,
+            ignore_syntax: self.config.ignore_syntax,
+        };
+        for spec in &specs {
+            let local_root = self.config.local_root(&spec.path);
+            let root_text = local_root.to_string_lossy().to_string();
+            if self.inventory_roots.get(&spec.name).map(String::as_str) != Some(root_text.as_str())
+            {
+                self.inventories.insert(spec.name.clone(), Discovery::new());
+                self.inventory_roots.insert(spec.name.clone(), root_text);
+            }
+            let discovery = self
+                .inventories
+                .get_mut(&spec.name)
+                .expect("discovery initialized");
+            let files = discovery.scan(&local_root, options)?;
+            scanned.insert(spec.name.clone(), files);
+        }
+
+        let mut urgent: Vec<(String, String, String)> = Vec::new();
+        let mut periodic: Vec<(String, String, String)> = Vec::new();
+        let mut live: HashMap<String, Vec<String>> = HashMap::new();
+        let now = SystemTime::now();
+        for spec in &specs {
+            let local_root = self.config.local_root(&spec.path);
+            let files = scanned.get(&spec.name).map(Vec::as_slice).unwrap_or(&[]);
+            let names: Vec<String> = files.iter().map(|file| file.relative.clone()).collect();
+            let inventory_changed = self
+                .live_files
+                .get(&spec.name)
+                .is_none_or(|previous| previous != &names);
+            if inventory_changed {
+                for dag_id in store::mark_stale(self.pool, &spec.name, &names).await? {
+                    println!("airflow-dagproc: {dag_id} is stale");
+                    actions += 1;
+                }
+                self.live_files.insert(spec.name.clone(), names.clone());
+            }
+            live.insert(spec.name.clone(), names);
+            for file in files {
+                let key = (spec.name.clone(), file.relative.clone());
+                if priority_keys.contains(&key) {
+                    continue;
+                }
+                let changed = match self.parsed.get(&key) {
+                    None => true,
+                    Some(state) => match &state.snapshot {
+                        None => true,
+                        Some(snapshot) => {
+                            if snapshot.stamp != file.stamp {
+                                true
+                            } else if file.stamp.is_ambiguous(now) {
+                                let path = local_root.join(&file.relative);
+                                current_hash(&path)
+                                    .map_err(|err| {
+                                        Error::Child(format!("{}: {err}", path.display()))
+                                    })?
+                                    .is_some_and(|hash| hash != snapshot.hash)
+                            } else {
+                                false
+                            }
+                        }
+                    },
+                };
+                if changed {
+                    urgent.push((spec.name.clone(), spec.path.clone(), file.relative.clone()));
+                } else if self.parsed.get(&key).is_some_and(|state| {
+                    state.parsed_at.elapsed().as_secs_f64() >= self.config.min_file_process_interval
+                }) {
+                    periodic.push((spec.name.clone(), spec.path.clone(), file.relative.clone()));
+                }
+            }
+        }
+        let live_keys: HashSet<(String, String)> = live
+            .iter()
+            .flat_map(|(bundle, files)| {
+                files
+                    .iter()
+                    .map(move |file| (bundle.clone(), file.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        self.parsed.retain(|key, _| live_keys.contains(key));
+
+        let (batch, pending) = if !urgent.is_empty() {
+            let pending = !periodic.is_empty();
+            (urgent, pending)
+        } else if !periodic.is_empty() {
+            let chunk = (self.workers.size() * PERIODIC_CHUNK_PER_SLOT).max(1);
+            let pending = periodic.len() > chunk;
+            periodic.truncate(chunk);
+            (periodic, pending)
+        } else {
+            (Vec::new(), false)
+        };
+        if !batch.is_empty() {
+            println!("airflow-dagproc: parsing {} file(s)", batch.len());
+            let started = std::time::Instant::now();
+            let parsed = self.parse_batch(&batch, "parse").await?;
+            actions += parsed.len();
+            println!(
+                "airflow-dagproc: {} file(s) parsed in {:.1}s",
+                parsed.len(),
+                started.elapsed().as_secs_f64()
+            );
+            actions += self.write_next_runs(&parsed, &live).await?;
+        }
+        actions += self.cleanup_stale(&specs).await?;
+        Ok(PassOutcome {
+            actions,
+            periodic_pending: pending,
+        })
+    }
+
+    async fn pass_legacy(
+        &mut self,
+        specs: &[BundleSpec],
+        priority_keys: &HashSet<(String, String)>,
+        mut actions: usize,
+    ) -> Result<PassOutcome, Error> {
         let mut due: Vec<(String, String, String)> = Vec::new();
         let mut live: HashMap<String, Vec<String>> = HashMap::new();
-        for spec in &specs {
+        for spec in specs {
             let files: Vec<String> = self.discover(&spec.path).await?;
             live.insert(spec.name.clone(), files.clone());
             for relative in files {
                 let key = (spec.name.clone(), relative.clone());
-                let fresh = self.parsed.get(&key).is_none_or(|at| {
-                    at.elapsed().as_secs_f64() >= self.config.min_file_process_interval
+                let fresh = self.parsed.get(&key).is_none_or(|state| {
+                    state.parsed_at.elapsed().as_secs_f64() >= self.config.min_file_process_interval
                 });
                 if fresh && !priority_keys.contains(&key) {
                     due.push((spec.name.clone(), spec.path.clone(), relative));
@@ -705,24 +989,137 @@ impl DagProcessor {
                 actions += 1;
             }
         }
-
         if due.is_empty() {
-            return Ok(actions);
+            return Ok(PassOutcome {
+                actions,
+                periodic_pending: false,
+            });
         }
         println!("airflow-dagproc: parsing {} file(s)", due.len());
         let started = std::time::Instant::now();
-        let parsed = self.parse_files(&due, "parse").await?;
-        for result in &parsed {
-            self.persist(result).await?;
-            actions += 1;
-        }
+        let parsed = self.parse_batch(&due, "parse").await?;
+        actions += parsed.len();
         println!(
             "airflow-dagproc: {} file(s) parsed in {:.1}s",
             parsed.len(),
             started.elapsed().as_secs_f64()
         );
         actions += self.write_next_runs(&parsed, &live).await?;
+        Ok(PassOutcome {
+            actions,
+            periodic_pending: false,
+        })
+    }
+
+    async fn current_specs(&mut self) -> Result<(Vec<BundleSpec>, bool), Error> {
+        let refresh = !self.config.incremental
+            || self.specs.is_none()
+            || self.specs_checked.is_none_or(|checked| {
+                self.config.refresh_interval <= 0.0
+                    || checked.elapsed().as_secs_f64() >= self.config.refresh_interval
+            });
+        if !refresh {
+            return Ok((self.specs.clone().unwrap_or_default(), false));
+        }
+        let specs = self.bundles().await?;
+        self.specs_checked = Some(std::time::Instant::now());
+        self.specs = Some(specs.clone());
+        Ok((specs, true))
+    }
+
+    async fn cleanup_stale(&mut self, specs: &[BundleSpec]) -> Result<usize, Error> {
+        if !self.config.incremental {
+            return Ok(0);
+        }
+        let due = self
+            .last_cleanup
+            .is_none_or(|at| at.elapsed().as_secs_f64() >= self.config.parsing_cleanup_interval);
+        if !due {
+            return Ok(0);
+        }
+        self.last_cleanup = Some(std::time::Instant::now());
+        let active: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
+        let finished: HashMap<(String, String), chrono::DateTime<chrono::Utc>> = self
+            .parsed
+            .iter()
+            .map(|(key, state)| (key.clone(), state.finished_at))
+            .collect();
+        let mut actions = 0;
+        for dag_id in store::stale_after_threshold(
+            self.pool,
+            &active,
+            &finished,
+            self.config.stale_dag_threshold,
+        )
+        .await?
+        {
+            println!("airflow-dagproc: {dag_id} is stale");
+            actions += 1;
+        }
         Ok(actions)
+    }
+
+    async fn parse_batch(
+        &mut self,
+        files: &[(String, String, String)],
+        mode: &str,
+    ) -> Result<Vec<ParsedFile>, Error> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut snapshots = HashMap::new();
+        if self.config.incremental {
+            for (bundle_name, bundle_path, relative) in files {
+                let path = self.config.local_root(bundle_path).join(relative);
+                let snapshot = snapshot_file(&path)
+                    .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
+                snapshots.insert((bundle_name.clone(), relative.clone()), snapshot);
+            }
+        }
+        let parsed = self.parse_files(files, mode).await?;
+        for result in &parsed {
+            self.persist(result).await?;
+            let legacy_skip =
+                !self.config.incremental && mode != "priority" && result.dags.is_empty();
+            if legacy_skip {
+                continue;
+            }
+            let key = (result.bundle_name.clone(), result.relative.clone());
+            let snapshot = snapshots.remove(&key).flatten();
+            self.parsed.insert(
+                key,
+                ParsedState {
+                    snapshot,
+                    parsed_at: std::time::Instant::now(),
+                    finished_at: chrono::Utc::now(),
+                },
+            );
+        }
+        Ok(parsed)
+    }
+
+    async fn wait_for_priority(&mut self, wait: Duration) {
+        let deadline = tokio::time::Instant::now() + wait;
+        let failed = match self.listener.as_mut() {
+            Some(listener) => {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => false,
+                    result = listener.recv() => result.is_err(),
+                }
+            }
+            None => {
+                tokio::time::sleep_until(deadline).await;
+                false
+            }
+        };
+        if failed {
+            // `PgListener` reconnects on the next `recv()`; sleep out this tick so a broken
+            // connection cannot busy-loop, and the regular poll still claims priority rows.
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if !remaining.is_zero() {
+                tokio::time::sleep(remaining).await;
+            }
+        }
     }
 
     async fn bundles(&mut self) -> Result<Vec<airflow_bundle::BundleSpec>, Error> {
@@ -829,10 +1226,6 @@ impl DagProcessor {
                 }
                 Err(err) => return Err(Error::Write(err)),
             }
-            self.parsed.insert(
-                (result.bundle_name.clone(), relative.clone()),
-                std::time::Instant::now(),
-            );
         }
         tx.commit().await?;
         let errors: Vec<(String, String)> = result
@@ -947,9 +1340,20 @@ impl DagProcessor {
         }
         let shard_count = self.workers.size().min(manifest.len()).max(1);
         let name_dir = Path::new(&self.config.workdir).join(name);
-        let _ = std::fs::remove_dir_all(&name_dir);
+        // Keep the parent directory stable across rounds: Docker Desktop bind mounts can cache
+        // a removed/recreated directory, so only rotate the per-round children inside it.
         ensure_private_dir(&name_dir)
             .map_err(|err| Error::Child(format!("{}: {err}", name_dir.display())))?;
+        if let Ok(entries) = std::fs::read_dir(&name_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+                    let _ = std::fs::remove_dir_all(&path);
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
         let round = self.workers.next_round();
         let round_dir = name_dir.join(round.to_string());
         ensure_private_dir(&round_dir)
@@ -1064,19 +1468,38 @@ impl DagProcessor {
         Ok(outputs.into_iter().map(|(_, path)| path).collect())
     }
 
-    /// `max_runs_reached`: the harness runs a finite number of loops.
+    /// One pass per loop; incremental passes chunk periodic work and wake on priority NOTIFY.
     pub async fn run(&mut self, max_runs: Option<u32>) -> Result<(), Error> {
         let mut runs = 0;
+        if !self.config.incremental {
+            loop {
+                let _ = self.pass().await?;
+                runs += 1;
+                if max_runs.is_some_and(|max| runs >= max) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs_f64(
+                    self.config.refresh_interval.max(0.1),
+                ))
+                .await;
+            }
+            return self.complete().await;
+        }
         loop {
-            self.run_once().await?;
+            let started = std::time::Instant::now();
+            let outcome = self.pass().await?;
             runs += 1;
             if max_runs.is_some_and(|max| runs >= max) {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_secs_f64(
-                self.config.refresh_interval.max(0.1),
-            ))
-            .await;
+            if outcome.periodic_pending {
+                continue;
+            }
+            let elapsed = started.elapsed().as_secs_f64();
+            let wait = POLL_INTERVAL - elapsed;
+            if wait > 0.0 {
+                self.wait_for_priority(Duration::from_secs_f64(wait)).await;
+            }
         }
         self.complete().await
     }
@@ -1161,6 +1584,12 @@ done
             parsing_processes: 1,
             pool_recycle_requests: 0,
             max_runs: None,
+            incremental: true,
+            dag_discovery_safe_mode: true,
+            ignore_syntax: IgnoreSyntax::Glob,
+            stale_dag_threshold: 50.0,
+            parsing_cleanup_interval: 60.0,
+            bundle_root_map: Vec::new(),
         }
     }
 
@@ -1185,6 +1614,24 @@ done
 
     /// `/tmp/airflow-dagproc` is shared: a planted symlink or a world-writable directory would let
     /// another local user swap the manifests and result files the manager trusts.
+    #[test]
+    fn bundle_root_map_uses_the_longest_prefix_on_a_path_boundary() {
+        let mut config = config(Vec::new(), 5.0);
+        config.bundle_root_map = vec![
+            ("/opt/airflow/dags".to_string(), "/host/dags".to_string()),
+            ("/opt".to_string(), "/host/opt".to_string()),
+        ];
+        assert_eq!(
+            config.local_root("/opt/airflow/dags/sub/a.py"),
+            PathBuf::from("/host/dags/sub/a.py")
+        );
+        assert_eq!(
+            config.local_root("/opt/airflow/dags-other/a.py"),
+            PathBuf::from("/host/opt/airflow/dags-other/a.py")
+        );
+        assert_eq!(config.local_root("/tmp/x.py"), PathBuf::from("/tmp/x.py"));
+    }
+
     #[test]
     fn the_work_directory_is_private_and_never_a_symlink() {
         use std::os::unix::fs::{PermissionsExt, symlink};

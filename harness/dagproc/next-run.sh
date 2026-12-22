@@ -38,7 +38,7 @@ done
   exit 1
 }
 
-restore_processor() { $COMPOSE start airflow-dag-processor airflow-scheduler >/dev/null 2>&1 || true; }
+restore_processor() { [ -n "${ROOTS:-}" ] && rm -rf "$ROOTS"; $COMPOSE start airflow-dag-processor airflow-scheduler >/dev/null 2>&1 || true; }
 trap restore_processor EXIT
 $COMPOSE stop airflow-scheduler >/dev/null
 
@@ -59,6 +59,9 @@ chmod +x "$CHILD"
 rm -f "$WORK/next-child-calls.log" "$WORK/next-manifest.json"
 rm -rf "$WORK/next" "$WORK/parse"
 
+ROOTS="$(mktemp -d "$WORK/.roots.XXXXXX")"
+ROOTS_MAP="$(sh harness/lib/dagproc-roots.sh "$ROOTS")"
+RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOTS_MAP" \
 RUST_DAGPROC_CHILD="$CHILD" \
 RUST_DAGPROC_WORKDIR="$WORK" \
 RUST_DAGPROC_CHILD_WORK=/work \
@@ -69,6 +72,8 @@ RUST_DAGPROC_CHILD_WORK=/work \
 
 psql_q "select $next_columns" > "$WORK/dag-next-native.json"
 $COMPOSE start airflow-dag-processor airflow-scheduler >/dev/null 2>&1
+rm -rf "$ROOTS"
+ROOTS=""
 trap - EXIT
 
 .venv/bin/python - "$WORK" <<'PY'
