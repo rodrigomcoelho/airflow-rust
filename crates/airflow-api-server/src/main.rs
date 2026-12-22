@@ -21,6 +21,9 @@ async fn main() {
     }
     units::init_ui();
     let original = original::Original::start().await;
+    if airflow_dags::metadata_native() {
+        airflow_dags::metadata::preload().await;
+    }
     units::init_i18n().await;
     let execution = native_execution().await;
     let app = base_path::mount(
