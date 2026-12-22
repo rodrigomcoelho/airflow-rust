@@ -1,0 +1,18 @@
+# Tag the locally built checkout image with the bench-only tag bench.py builds and removes.
+services:
+  airflow-apiserver:
+    image: rust-airflow:bench
+  airflow-scheduler:
+    image: rust-airflow:bench
+  airflow-dag-processor:
+    image: rust-airflow:bench
+  airflow-worker:
+    image: rust-airflow:bench
+  airflow-triggerer:
+    image: rust-airflow:bench
+  airflow-init:
+    image: rust-airflow:bench
+  airflow-cli:
+    image: rust-airflow:bench
+  flower:
+    image: rust-airflow:bench

@@ -84,7 +84,7 @@ if [ "$MODE" = "--rust" ]; then
     sleep 2
   done
   WORK="$(mktemp -d "$(pwd)/harness/scheduler/.task-callbacks.XXXXXX")"
-  (RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python3.13 airflow-dag-processor /scripts/dagproc_child.py" \
+  (RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python3.13 airflow-dag-processor /scripts/dagproc_child.py" \
     RUST_DAGPROC_WORKDIR="$WORK" \
     RUST_DAGPROC_CHILD_WORK=/work \
     target/debug/airflow-dagproc --num-runs 1 > /tmp/task-callback-dagproc.log 2>&1 &)
