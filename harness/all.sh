@@ -355,6 +355,8 @@ step "canary" canary_diff
 step "execution/canary" execution_canary
 step "execution/secrets" sh harness/execution/secrets.sh
 step "execution/version-kwargs" sh harness/execution/version-kwargs.sh
+step "execution/resume" sh harness/execution/resume.sh
+step "execution/deferral" sh harness/execution/deferral.sh
 [ -x harness/execution/routes.sh ] && step "execution/routes" sh harness/execution/routes.sh
 step "execution/trigger" sh harness/execution/trigger.sh
 step "execution/state-store" sh harness/execution/state-store.sh

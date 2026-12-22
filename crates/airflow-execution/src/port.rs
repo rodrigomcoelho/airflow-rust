@@ -129,6 +129,19 @@ pub(crate) fn enum_value(raw: &str) -> String {
     }
 }
 
+/// Python truthiness for the JSONB `next_kwargs` value (`if ti.next_kwargs` in the 3.4.1
+/// Execution API): SQL NULL and JSON null / `{}` are not resuming; a populated value is.
+fn python_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
 pub(crate) fn dag_run_json(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
     let run_type: String = row.try_get("run_type")?;
     let state: Option<String> = row.try_get("run_state")?;
@@ -274,7 +287,8 @@ pub async fn run_task_instance(
     let hostname: Option<String> = row.try_get("hostname")?;
     let unixname: Option<String> = row.try_get("unixname")?;
     let pid: Option<i32> = row.try_get("pid")?;
-    let resuming = row.try_get::<Option<Value>, _>("next_kwargs")?.is_some();
+    let next_kwargs: Option<Value> = row.try_get("next_kwargs")?;
+    let resuming = next_kwargs.as_ref().is_some_and(python_truthy);
 
     // The client identity is nullable in the table, and a successor attempt starts with it
     // empty (`_PER_ATTEMPT_COLUMNS`), so a queued retry has no hostname yet.
@@ -296,12 +310,12 @@ pub async fn run_task_instance(
         })));
     }
 
-    let start_date = if resuming { None } else { payload.start_date };
     sqlx::query(
         r#"
         update task_instance
            set state = 'running', hostname = $2, unixname = $3, pid = $4,
-               start_date = $5, end_date = null, last_heartbeat_at = now(),
+               start_date = case when $5 then start_date else $6::timestamptz end,
+               end_date = null, last_heartbeat_at = now(),
                retry_delay_override = null, retry_at = null, retry_reason = null
          where id = $1
         "#,
@@ -310,7 +324,8 @@ pub async fn run_task_instance(
     .bind(&payload.hostname)
     .bind(&payload.unixname)
     .bind(payload.pid)
-    .bind(start_date)
+    .bind(resuming)
+    .bind(payload.start_date)
     .execute(&mut *tx)
     .await?;
 
@@ -628,7 +643,7 @@ pub async fn update_state(
                        retry_reason = case when $2 = 'up_for_retry' then $5
                                            when $2 = 'failed' then coalesce($5, retry_reason)
                                            else retry_reason end,
-                       next_method = null, next_kwargs = null,
+                       next_method = null, next_kwargs = 'null'::jsonb,
                        rendered_map_index = case when $7 then $6 else rendered_map_index end
                  where id = $1
                 "#,
@@ -736,7 +751,7 @@ pub async fn update_state(
                        duration = case when start_date is not null
                                        then extract(epoch from ($2::timestamptz - start_date))
                                        else duration end,
-                       next_method = null, next_kwargs = null
+                       next_method = null, next_kwargs = 'null'::jsonb
                  where id = $1
                 "#,
             )
@@ -1580,6 +1595,23 @@ mod tests {
             err.body(),
             r#"{"detail":[{"type":"dict_type","loc":["body","deferred","trigger_kwargs","dict[str,any]"],"msg":"Input should be a valid dictionary","input":null},{"type":"string_type","loc":["body","deferred","trigger_kwargs","str"],"msg":"Input should be a valid string","input":null}]}"#
         );
+    }
+
+    #[test]
+    fn next_kwargs_truthiness_matches_python() {
+        let resuming = |value: Option<Value>| value.as_ref().is_some_and(python_truthy);
+        assert!(!resuming(None));
+        assert!(!resuming(Some(json!(null))));
+        assert!(!resuming(Some(json!({}))));
+        assert!(!resuming(Some(json!([]))));
+        assert!(!resuming(Some(json!(""))));
+        assert!(!resuming(Some(json!(0))));
+        assert!(!resuming(Some(json!(false))));
+        assert!(resuming(Some(json!({"event": "x"}))));
+        assert!(resuming(Some(json!([1]))));
+        assert!(resuming(Some(json!("x"))));
+        assert!(resuming(Some(json!(1))));
+        assert!(resuming(Some(json!(true))));
     }
 
     #[test]
