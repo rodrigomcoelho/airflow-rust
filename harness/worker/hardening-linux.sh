@@ -33,7 +33,8 @@ services:
     image: $IMAGE
     user: "0:0"
     entrypoint: []
-    command: ["/usr/local/bin/airflow-worker"]
+    # run_as_user needs traversal of the Airflow home to exec its Python, as in a real deployment.
+    command: ["sh", "-c", "chmod o+x /home/airflow && exec /usr/local/bin/airflow-worker"]
     environment:
       RUST_WORKER_REDIS_URL: redis://redis:6379/0
       RUST_WORKER_EXECUTION_URL: http://airflow-apiserver:8080/execution/
