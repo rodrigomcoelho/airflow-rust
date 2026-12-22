@@ -94,6 +94,11 @@ def main() -> str:
             connection_test(request.get("body"), request.get("execute", False))
         )
 
+    if request["mode"] == "ui_translations":
+        from airflow import plugins_manager
+
+        return json.dumps(plugins_manager.get_ui_translations())
+
     from airflow.configuration import conf
 
     fallback = conf.getint("api", "fallback_page_limit")

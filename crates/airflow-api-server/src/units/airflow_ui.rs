@@ -140,13 +140,6 @@ fn dx_asset_file(dist: &Path, raw: &str) -> Option<String> {
     path.is_file().then_some(relative)
 }
 
-/// `core_api/app.py:init_ui_translation_views` registers these before the static mount:
-/// `languages.json` always, and the merged plugin locale files when a plugin contributes. The
-/// dist alone cannot answer them, so the fallback keeps them.
-fn dynamic_translation_path(path: &str) -> bool {
-    path == "i18n/languages.json" || path.starts_with("i18n/locales/")
-}
-
 /// Every path served by upstream's `ui_router` (`api_fastapi/core_api/routes/ui/*.py`). The
 /// upstream app registers the UI API before the SPA catch-all, so these must go to the Python
 /// fallback, never get `index.html`; `{param}` matches one non-empty segment.
@@ -288,8 +281,8 @@ async fn static_or_proxy_with(
     path: String,
     req: axum::extract::Request,
 ) -> Response {
-    if dynamic_translation_path(&path) {
-        return crate::original::proxy(axum::extract::State(original), req).await;
+    if let Some(response) = super::ui_i18n::serve(&path, req.headers()) {
+        return response;
     }
     match dist {
         Some(dist) => static_file(Path::new(dist), &path).await,
@@ -595,14 +588,6 @@ mod tests {
         ] {
             assert!(!api_path(path), "{path} must get the shell");
         }
-    }
-
-    #[test]
-    fn translation_routes_stay_on_the_fallback() {
-        assert!(dynamic_translation_path("i18n/languages.json"));
-        assert!(dynamic_translation_path("i18n/locales/pt-BR/common.json"));
-        assert!(!dynamic_translation_path("assets/index-abc.js"));
-        assert!(!dynamic_translation_path("pin_32.png"));
     }
 
     #[test]

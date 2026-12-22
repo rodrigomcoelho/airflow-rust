@@ -2,11 +2,10 @@
 //!
 //! React reads `GET /static/i18n/languages.json` with `resolveExtraLanguages`
 //! (`ui/src/i18n/config.ts`) and i18next's HTTP backend loads
-//! `/static/i18n/locales/{{lng}}/{{ns}}.json` for every namespace. In this repo those dynamic
-//! routes stay on the Python fallback (`airflow_ui.rs::dynamic_translation_path`), so the browser
-//! can read them same-origin while SSR cannot know the deployment's plugin set. The list and the
-//! bundles are therefore fetched after hydration, like the plugin catalog, and every failure is
-//! fail-soft: React's `.catch(() => [])`.
+//! `/static/i18n/locales/{{lng}}/{{ns}}.json` for every namespace. The api-server serves those
+//! routes natively (F4), but SSR does not know the deployment's plugin set, so the list and the
+//! bundles are fetched after hydration, like the plugin catalog, and every failure is fail-soft:
+//! React's `.catch(() => [])`.
 
 use airflow_ui_i18n::PluginResources;
 #[cfg(target_arch = "wasm32")]

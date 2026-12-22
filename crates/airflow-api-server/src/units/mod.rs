@@ -26,6 +26,7 @@ pub mod permissions;
 pub(crate) mod simple_auth;
 mod system;
 mod teams;
+mod ui_i18n;
 mod ui_writes;
 
 /// Build the Dioxus router at startup when `[rust_ui] mode = rust` (the default), so a missing
@@ -33,6 +34,11 @@ mod ui_writes;
 /// request.
 pub fn init_ui() {
     airflow_ui::init();
+}
+
+/// Load the plugin-contributed UI translations once at startup (F4).
+pub async fn init_i18n() {
+    ui_i18n::init().await;
 }
 
 /// `RUST_ORIGINAL_UNIT_<NAME>=original` sends that unit back to the original.

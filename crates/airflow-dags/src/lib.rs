@@ -78,6 +78,7 @@ pub use extra_links::{
 };
 pub use metadata::{
     fetch as fetch_metadata, fetch_plugins as fetch_plugins_metadata, native as metadata_native,
+    ui_translations,
 };
 pub use port::{
     DagBundle, TAG_APPLIED_KEYS, TagCollection, TagParams, bundle_collection, bundles, dag_tags,
