@@ -122,13 +122,13 @@ hit() {
   mutate_version '44444444-4444-7444-8444-444444444443' '55555555-5555-7555-8555-555555555553' \
     "jsonb_set(data, '{dag,tasks}', (select jsonb_agg(case when t->'__var'->>'task_id' = 'bash' then jsonb_set(t, '{__var,max_active_tis_per_dagrun}', '0') else t end) from jsonb_array_elements(data->'dag'->'tasks') t))"
   hit "$TI/dependencies"
-  mutate_version '44444444-4444-7444-8444-444444444444' '55555555-5555-7555-8555-555555555554' \
-    "jsonb_set(data, '{dag,tasks}', (select jsonb_agg(t) from jsonb_array_elements(data->'dag'->'tasks') t where t->'__var'->>'task_id' <> 'bash'))"
-  hit "$TI/dependencies"
-  psql_q "update task_instance set dag_version_id = '$BASE_VERSION_ID'
-           where dag_id = 'canary' and run_id = 'deps_1' and task_id = 'bash';
-          delete from serialized_dag where id in ('55555555-5555-7555-8555-555555555551','55555555-5555-7555-8555-555555555552','55555555-5555-7555-8555-555555555553','55555555-5555-7555-8555-555555555554');
-          delete from dag_version where id in ('44444444-4444-7444-8444-444444444441','44444444-4444-7444-8444-444444444442','44444444-4444-7444-8444-444444444443','44444444-4444-7444-4444-444444444444')" >/dev/null
+  psql_q "update task_instance set dag_version_id = '$BASE_VERSION_ID', task_id = 'ghost'
+           where dag_id = 'canary' and run_id = 'deps_1' and task_id = 'bash'" >/dev/null
+  hit '/api/v2/dags/canary/dagRuns/deps_1/taskInstances/ghost/dependencies'
+  psql_q "update task_instance set task_id = 'bash'
+           where dag_id = 'canary' and run_id = 'deps_1' and task_id = 'ghost';
+          delete from serialized_dag where id in ('55555555-5555-7555-8555-555555555551','55555555-5555-7555-8555-555555555552','55555555-5555-7555-8555-555555555553');
+          delete from dag_version where id in ('44444444-4444-7444-8444-444444444441','44444444-4444-7444-8444-444444444442','44444444-4444-7444-8444-444444444443')" >/dev/null
   psql_q "delete from serialized_dag where id = '$TARGET_SERIALIZED'" >/dev/null
   hit "$TI/dependencies"
   psql_q "insert into serialized_dag select * from deps_backup" >/dev/null
