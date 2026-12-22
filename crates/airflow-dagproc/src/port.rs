@@ -1611,6 +1611,20 @@ impl DagProcessor {
                 Err(err) => return Err(Error::Write(err)),
             }
         }
+        // `AssetModelOperation` and `update_dag_asset_expression` run after every Dag row of the
+        // file, in the same transaction (`serialization/definitions/dag.py:257-276`).
+        let documents: Vec<(String, Value)> = result
+            .dags
+            .iter()
+            .map(|dag| (dag.dag_id.clone(), dag.data.clone()))
+            .collect();
+        let collected = airflow_dagrow::assets::collect(&documents).map_err(Error::DagRow)?;
+        let ids = airflow_dagrow::assets::sync(&mut tx, &collected)
+            .await
+            .map_err(Error::DagWrite)?;
+        airflow_dagrow::assets::update_expressions(&mut tx, &documents, &ids)
+            .await
+            .map_err(Error::DagWrite)?;
         tx.commit().await?;
         let errors: Vec<(String, String)> = result
             .import_errors
