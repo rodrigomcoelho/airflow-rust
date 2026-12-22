@@ -32,6 +32,7 @@ pub mod port;
 pub mod query;
 mod served_logs;
 pub mod stringify;
+mod task_carrier;
 pub mod task_coordinates;
 pub mod task_instance_history;
 pub mod task_instance_patch;
@@ -47,7 +48,8 @@ pub use calendar_planned::{MAX_PLANNED_RUNS, PlannedGranularity, planned_runs};
 pub use clear::{
     BulkClear, bulk_clear, bulk_clear_body_parse_failed, bulk_clear_entities,
     bulk_clear_needs_proxy, clear_partitions, clear_partitions_needs_proxy, clear_run,
-    clear_run_needs_proxy, clear_task_instances, parse_bulk_clear, validate_bulk_clear,
+    clear_run_needs_proxy, clear_task_instances, clear_task_instances_needs_proxy,
+    parse_bulk_clear, validate_bulk_clear,
 };
 pub use dag_delete::{DeleteDagError, delete_dag};
 pub use dag_details::{dag_details, details, has_serialized_dag};

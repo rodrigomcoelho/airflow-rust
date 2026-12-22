@@ -193,10 +193,17 @@ PY
   psql_q "select run_id || '|' || task_id || '|' || region_index || '|' ||
                  case when region_id = '00000000-0000-0000-0000-000000000000'::uuid then 'S' else 'R' end || '|' ||
                  try_number || '|' || coalesce(state, '-') || '|' || coalesce(working_set::text, '-') || '|' ||
-                 coalesce(archived_reason, '-') || '|' || max_tries
+                 coalesce(archived_reason, '-') || '|' || max_tries || '|' || pool || '|' ||
+                 coalesce(pool_slots::text, '-') || '|' || queue || '|' || coalesce(priority_weight::text, '-') || '|' ||
+                 coalesce(executor, '-') || '|' ||
+                 case when executor_config = decode('80057d942e', 'hex') then 'empty'
+                      when executor_config is null then 'null'
+                      else encode(executor_config, 'hex') end || '|' ||
+                 coalesce(dag_version_id::text, '-')
             from task_instance
            where run_id like 'bulk\_%' or run_id like 'part\_%' or run_id = 'mapped_bulk'
-           order by dag_id, run_id, task_id, region_index, try_number"
+           order by dag_id, run_id, task_id, region_index, try_number" |
+    sed -E 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<uuid>/g'
   printf '### audit\n'
   psql_q "select event || '|' || coalesce(dag_id, '-') || '|' || coalesce(run_id, '-') || '|' ||
                  coalesce(owner, '-') || '|' || extra

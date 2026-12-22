@@ -96,9 +96,16 @@ call() {
   printf '### tis\n'
   psql_q "select run_id || '|' || task_id || '|' || region_index || '|' || try_number || '|' ||
                  coalesce(state, '-') || '|' || coalesce(working_set::text, '-') || '|' ||
-                 coalesce(archived_reason, '-') || '|' || max_tries
+                 coalesce(archived_reason, '-') || '|' || max_tries || '|' || pool || '|' ||
+                 coalesce(pool_slots::text, '-') || '|' || queue || '|' || coalesce(priority_weight::text, '-') || '|' ||
+                 coalesce(executor, '-') || '|' ||
+                 case when executor_config = decode('80057d942e', 'hex') then 'empty'
+                      when executor_config is null then 'null'
+                      else encode(executor_config, 'hex') end || '|' ||
+                 coalesce(dag_version_id::text, '-')
             from task_instance where dag_id = 'canary' and run_id like 'cp\_%'
-           order by run_id, task_id, region_index, try_number"
+           order by run_id, task_id, region_index, try_number" |
+    sed -E 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<uuid>/g'
   printf '### audit\n'
   psql_q "select coalesce(dag_id, '-') || '|' || extra from log
            where event = 'clear_dag_run_partitions' order by id"

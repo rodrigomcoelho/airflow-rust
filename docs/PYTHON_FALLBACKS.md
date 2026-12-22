@@ -107,18 +107,23 @@ natively by `crates/airflow-api-server/src/units/ui_i18n.rs`: embedded 3.4.1 bun
 locale files and `Cache-Control: no-cache` on the language list. `dynamic_translation_path` and its proxy are gone; neither route reaches
 `original::proxy`.
 
-**F10b moved (2026-12-22).** `POST …/dagRuns/{run}/clear`, `POST /dags/{dag}/clearDagRuns`
-and `POST /dags/{dag}/clearPartitions` are native in `crates/airflow-dags/src/clear_api.rs`:
-strict 3.4.1 pydantic-equivalent body parsing and 422 ordering, dry-run lists (full
-`TaskInstanceResponse` rows with `only_failed`, sorted `NewTaskResponse` for `only_new`),
-`only_failed`/`only_new`/`run_on_latest_version`/`note` clears in one transaction, mapped-task
-expansion (legacy sentinel rows archived `superseded` with a `dynamic_region` placeholder,
-current region rows archived/retried with successors), bulk dedupe/400s/404/partition
-selectors and partition clear date-window localization/`clear_task_instances` counts. The
+**F10b moved (2026-12-22).** `POST …/dagRuns/{run}/clear`, `POST /dags/{dag}/clearDagRuns`,
+`POST /dags/{dag}/clearPartitions` and `POST /dags/{dag}/clearTaskInstances` are native in
+`crates/airflow-dags/src/clear_api.rs`/`clear.rs`: strict 3.4.1 pydantic-equivalent body
+parsing and 422 ordering, dry-run lists (full `TaskInstanceResponse` rows with `only_failed`,
+sorted `NewTaskResponse` for `only_new`), `only_failed`/`only_new`/`run_on_latest_version`/`note`
+clears in one transaction, mapped-task expansion (legacy sentinel rows archived `superseded`
+with a `dynamic_region` placeholder, current region rows archived/retried with successors),
+mapped `partial_kwargs` + `client_defaults.tasks` field folds, same-version `executor_config`
+preservation, `only_new` with no created/serialized version clearing nothing, queued-at
+deadline recalculation, run-conf-derived trace carriers with TIs derived from the run carrier,
+bulk dedupe/400s/404/partition selectors, partition clear date-window localization/
+`clear_task_instances` counts, and fallible proxy predicates answering 5xx on DB errors. The
 old `clear_run_supported`/`bulk_clear_supported`/`clear_partitions_supported` proxy declines
-are gone. Only internal loop-aware clear shapes remain on the proxy (follow-up row
-**F10b-loops**), and custom/plugin timetable date-window shapes remain Python provider code
-(U).
+are gone. Remaining proxy shapes: internal loop-aware clear (**F10b-loops**), custom/plugin
+timetable date-window clears (U provider code), and version-changing clears on mapped Dags or
+tasks with `executor_config` (**F10b-version-edges**, where `verify_integrity` is incomplete
+or a Python pickle is required).
 
 ### 1.2 dag-processor child — `scripts/dagproc_child.py`
 
@@ -696,8 +701,10 @@ is a safety valve and not a production trigger.
   `xcom_v1` legacy rows exist). Default FAB deployments therefore still send these valid writes to
   the Python api-server.
 - **Shape/query fallbacks that a default deployment can hit with valid requests:** loop-aware clear
-  requests (Dags with loop task groups/`LoopGateOperator`; internal follow-up F10b-loops) and
-  custom/plugin timetable date-window partition clears (U provider timetable), `?update_mask`
+  requests (Dags with loop task groups/`LoopGateOperator`; internal follow-up F10b-loops),
+  version-changing clear requests on Dags with mapped tasks or tasks carrying `executor_config`
+  (internal follow-up F10b-version-edges), and custom/plugin timetable date-window partition
+  clears (U provider timetable), `?update_mask`
   variable/connection/pool PATCHes, list filters outside the allow-list (`dags?paused=true`,
   `dagStats?limit=1`, `dagRuns?run_type=...` where not in `APPLIED_KEYS`, etc.), future scheduled
   dependency lookups, legacy dag-version diff rows, and remote/custom logging configs.
@@ -723,7 +730,8 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
 - **`original::proxy` hits in normal default use:** FAB `/auth/*` pages/assets (`page_or_proxy`
   final proxy), restricted-reader
   prechecks for non-global FAB roles, list query keys outside allow-lists, loop-aware clear shapes
-  (F10b-loops) and custom/plugin timetable date-window clears (U),
+  (F10b-loops), mapped/`executor_config` version-changing clear shapes (F10b-version-edges) and
+  custom/plugin timetable date-window clears (U),
   `update_mask` writes, FAB-default proxies for the multi-team-gated valid writes above, the
   missing OpenAPI operations above, wrong-method/unknown-path safety net, and the three
   SimpleAuth-only auth routes under FAB if called.
@@ -824,6 +832,9 @@ until its blocking conditions in this phase have landed.
 | **F10** | `feat(api): native missing OpenAPI operations` — add native handlers/methods for `POST /api/v2/connections/defaults`, `POST /api/v2/connections/enqueue-test` (and fix `GET /connections/enqueue-test` wildcard precedence), `POST /dagRuns/list`, `POST /taskInstances/list`; remove those route-table method fallbacks. | New route A/B probes against the recorded 3.4.1 contract plus `harness/api/connection-test.sh`, `list-cursor.sh`, `list-filters.sh`, `harness/api/list-mapped.sh`; assert no fallback log lines. | Medium: pydantic 422/400 bodies, connection test/defaults behavior, batch-list semantics, wildcard route precedence. |
 | **F10b — moved (2026-12-22)** | `feat(api): native clear variants and dry-run shapes` — **moved:** `crates/airflow-dags/src/clear_api.rs` owns 3.4.1 pydantic-equivalent validation/422 ordering for `DAGRunClearBody`/`BulkDAGRunClearBody`/`ClearPartitionsBody`, dry-run collections (full rows/sorted `NewTaskResponse`), real single/bulk clear (`only_failed`/`only_new`/`run_on_latest_version`/`note`, one transaction with rollback, `verify_integrity` for new versions), mapped expansion (legacy superseded rows + `dynamic_region`, region-row successors), bulk partition selectors/dedupe/400-404 ordering, and partition clear selectors/date-window localization/`clear_task_instances` counts; old `*_supported` proxy declines removed. Loop-aware clear remains proxied as internal follow-up **F10b-loops**; custom/plugin timetable date-window clears stay Python (U provider code). | `harness/api/clear-run.sh`, `bulk-clear.sh`, `clear-partitions.sh` (A/B body + DB dumps for dry-run/flag/only_new/run_on_latest/note/mapped/partition cases, fallback log empty), `harness/dags/manual-interval.sh`, `harness/scheduler/backfills.sh`; CI fmt/clippy/tests. | Done: mapped/loop expansion edge shapes covered for mapped runs; loop gate/fork semantics and mapped-in-loop expansion remain for F10b-loops. |
 | **F10b-loops** | `feat(api): native loop-aware clear shapes` — port the remaining internal clear proxy: `clear_task_instances_for_runs` loop-gate splitting, `select_loop_clear_scope`/`DynamicRegion.fork_family` later-iteration superseding, and loop-tied mapped expansion for single/bulk clear and `clearPartitions` `clear_task_instances`; remove the loop checks in `clear_run_needs_proxy`/`bulk_clear_needs_proxy`/`clear_partitions_needs_proxy`. | `harness/api/clear-run.sh`, `bulk-clear.sh`, `clear-partitions.sh` plus loop fixtures from `harness/api/list-mapped.sh`; A/B calls + DB dumps (`task_instance`, `dag_run`, `dynamic_region`, `log`) for cleared loop runs; fallback log empty. | High: loop pass ownership/fork lineage, later-iteration archive semantics, mapped tasks inside loops. |
+| **F10b-version-edges** | `feat(api): native mapped/executor_config version-changing clears` — port `_check_for_removed_or_restored_tasks` (`NotMapped` sentinel return, `_is_first_slot_of_untouched_region`, literal count bounds, `NotFullyPopulated` `get_mapped_ti_count`) and Python pickling of task `executor_config` (or a provider-boundary serializer) so version-changing clears on mapped Dags or tasks with `executor_config` no longer proxy; remove those checks from `clear_run_needs_proxy`/`bulk_clear_needs_proxy`/`clear_partitions_needs_proxy`/`clear_task_instances_needs_proxy`. | `harness/api/clear-run.sh` mapped more/fewer/mapped->plain/plain->mapped and executor_config same/new-version cases; A/B DB dumps of TI fields, regions and executor_config bytes; fallback log empty. | High: mapped-region semantics and Python pickle/k8s object fidelity. |
+| **F10b-mutation-hook** | `feat(api): call task_instance_mutation_hook` — `airflow_local_settings.task_instance_mutation_hook` (user code) is not called anywhere in the Rust code, scheduler included; invoke it through the user-code/Python boundary wherever TIs are created, refreshed, cleared or restored (run creation, clear, scheduler expansion, patch), preserving reference field overrides. | New `airflow_local_settings` fixture A/B across run creation, crawl/expand, clear and restore, asserting hook-rewritten TI fields; fallback log unchanged. | High: user code boundary, hook may rewrite arbitrary TI fields and runs on every TI mutation. |
+| **F10b-executor-config** | `feat(api): preserve executor_config on run creation` — `dags_write.rs:568` writes an empty pickled `{}` for every task's `executor_config` on run creation, so a KubernetesExecutor task with `pod_override` loses its pod spec before it is ever cleared; serialize the task's `executor_config` (same Python pickle/provider boundary) or proxy before writing. | Run-creation A/B fixture with a task `executor_config` (`pod_override`/dict) dumping stored bytes; fallback log empty or explicitly proxied shape documented. | High: Python pickle of `k8s.V1Pod`/arbitrary configs. |
 | **F10c** | `feat(api): native remaining edge shapes for backfills, dag-version diff and dependencies` — port unsupported backfill timetable/body shapes (`route_102`/`103`), legacy compressed/v1/`client_defaults` dag-version diff rows (`route_100`), and dependency edge cases (dynamic regions, team pools, future logical dates, unmodeled serialized shapes; `dependencies.rs:186-226`). | `harness/api/backfills-create.sh`, `dag-version-diff.sh`, `dependencies.sh`, `harness/scheduler/backfills.sh`; A/B calls + dumps for every unsupported shape; fallback log empty. | High: serialized legacy decoding, timetable/backfill semantics, future-time reason strings, region/team dependency resolution. |
 | **F10d** | `feat(api): native validation and config/metadata edge responses` — port the remaining validation/safety-net responses instead of proxying: config expose/masking (`route_2`/`3`, `metadata_child` config mode), invalid metadata query params, plugin/provider/non-Simple claims fallbacks, `dagBundles` `Unsupported` query shapes (`system.rs:73,96,120`), SimpleAuth malformed login body error text (`simple_auth.rs:85`), and remaining metadata simple-auth/team decline paths. | `harness/api/simple-auth.sh`, `plugins.sh`, `dag-bundles.sh`, `token.sh`, `permissions.sh` plus targeted config-expose/malformed-body A/B; fallback log empty for those routes. | Medium: exact pydantic/FastAPI error bodies/status ordering, config masking, plugin/provider validation parity. |
 | **F10e** | `feat(logs): route remote/custom logging handlers through the provider boundary` — replace the `logs`/`externalLogUrl` proxy for remote logging, custom logging config classes/readers/timestamp parsers and custom templates with a bounded provider hook invocation (custom log handlers are user/provider Python code) while keeping local log reads, continuation tokens, worker/triggerer log servers and URL formatting native; remove `logs.rs:411-527,615-618` proxy conditions where native. | `harness/api/logs.sh`, `harness/api/dag-details.sh`, `harness/api/task-instance-dry-run.sh`, custom-logging fixture parity; A/B local vs remote/custom handler cases; fallback log empty. | High: provider hook API surface (read/serve/external URL), custom Jinja log templates, timestamp parser behavior, signatures/streaming headers. |

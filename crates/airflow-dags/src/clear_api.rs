@@ -776,17 +776,18 @@ struct DagTasks {
 }
 
 impl DagTasks {
-    fn from_dag(dag: Value) -> Self {
+    fn from_dag(dag: Value, client_defaults: Option<&Value>) -> Self {
         let mut tasks = HashMap::new();
         let mut order = Vec::new();
         if let Some(items) = dag.get("tasks").and_then(Value::as_array) {
             for item in items {
-                let task = item.get("__var").unwrap_or(item);
+                let raw = item.get("__var").unwrap_or(item);
+                let task = crate::tasks::effective_task(raw, client_defaults);
                 if let Some(task_id) = task.get("task_id").and_then(Value::as_str) {
                     if !tasks.contains_key(task_id) {
                         order.push(task_id.to_string());
                     }
-                    tasks.insert(task_id.to_string(), task.clone());
+                    tasks.insert(task_id.to_string(), task);
                 }
             }
         }
@@ -807,6 +808,33 @@ impl DagTasks {
     fn has_dynamic_nodes(&self) -> bool {
         self.tasks.values().any(needs_expansion)
             || self.dag.get("task_group").is_some_and(task_group_has_loop)
+    }
+
+    fn has_mapped(&self) -> bool {
+        self.tasks.values().any(needs_expansion)
+    }
+}
+
+/// True when the task carries a non-empty executor_config (encoded dict, plain dict or object).
+pub(crate) fn task_has_executor_config(task: &Value) -> bool {
+    match task.get("executor_config") {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(map)) => {
+            if map.get("__type").and_then(Value::as_str) == Some("dict") {
+                return map
+                    .get("__var")
+                    .and_then(Value::as_object)
+                    .is_some_and(|inner| !inner.is_empty());
+            }
+            if map.contains_key("__classname__") {
+                return map
+                    .get("__data__")
+                    .and_then(Value::as_object)
+                    .is_some_and(|inner| !inner.is_empty());
+            }
+            !map.is_empty()
+        }
+        Some(_) => true,
     }
 }
 
@@ -966,12 +994,20 @@ struct RunInfo {
     bundle_version: Option<String>,
     run_type: String,
     state: Option<String>,
+    conf: Value,
     context_carrier: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
 struct LatestDag {
     dag: Value,
+    client_defaults: Option<Value>,
+}
+
+impl LatestDag {
+    fn tasks(&self) -> DagTasks {
+        DagTasks::from_dag(self.dag.clone(), self.client_defaults.as_ref())
+    }
 }
 
 async fn query_run(
@@ -983,13 +1019,13 @@ async fn query_run(
     let sql = if lock {
         r#"
         select id, dag_id, run_id, logical_date, created_dag_version_id::text as version_id,
-               bundle_version, run_type, state, context_carrier
+               bundle_version, run_type, state, conf, context_carrier
         from dag_run where dag_id = $1 and run_id = $2 for update
         "#
     } else {
         r#"
         select id, dag_id, run_id, logical_date, created_dag_version_id::text as version_id,
-               bundle_version, run_type, state, context_carrier
+               bundle_version, run_type, state, conf, context_carrier
         from dag_run where dag_id = $1 and run_id = $2
         "#
     };
@@ -1008,6 +1044,9 @@ async fn query_run(
             bundle_version: row.try_get("bundle_version")?,
             run_type: row.try_get("run_type")?,
             state: row.try_get("state")?,
+            conf: row
+                .try_get::<Option<Value>, _>("conf")?
+                .unwrap_or_else(|| json!({})),
             context_carrier: row.try_get("context_carrier")?,
         })
     })
@@ -1037,7 +1076,7 @@ async fn latest_serialized(
 ) -> Result<Option<LatestDag>, sqlx::Error> {
     let row = sqlx::query(
         r#"
-        select s.data->'dag' as dag
+        select s.data->'dag' as dag, s.data->'client_defaults' as client_defaults
         from dag_version v
         join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1
@@ -1054,20 +1093,38 @@ async fn latest_serialized(
             .ok()
             .flatten()
             .unwrap_or(Value::Null),
+        client_defaults: row
+            .try_get::<Option<Value>, _>("client_defaults")
+            .ok()
+            .flatten()
+            .filter(|value| !value.is_null()),
     }))
 }
 
 async fn dag_for_version(
     executor: &mut sqlx::PgConnection,
     version_id: &str,
-) -> Result<Option<Value>, sqlx::Error> {
+) -> Result<Option<LatestDag>, sqlx::Error> {
     let row = sqlx::query(
-        "select data->'dag' as dag from serialized_dag where dag_version_id = $1::uuid",
+        "select data->'dag' as dag, data->'client_defaults' as client_defaults \
+         from serialized_dag where dag_version_id = $1::uuid",
     )
     .bind(version_id)
     .fetch_optional(&mut *executor)
     .await?;
-    Ok(row.and_then(|row| row.try_get::<Option<Value>, _>("dag").ok().flatten()))
+    Ok(row.and_then(|row| {
+        row.try_get::<Option<Value>, _>("dag")
+            .ok()
+            .flatten()
+            .map(|dag| LatestDag {
+                dag,
+                client_defaults: row
+                    .try_get::<Option<Value>, _>("client_defaults")
+                    .ok()
+                    .flatten()
+                    .filter(|value| !value.is_null()),
+            })
+    }))
 }
 
 async fn resolved_run_version(
@@ -1087,7 +1144,7 @@ async fn resolved_run_version(
 async fn run_dag(
     executor: &mut sqlx::PgConnection,
     run: &RunInfo,
-) -> Result<Option<(String, Value)>, sqlx::Error> {
+) -> Result<Option<(String, LatestDag)>, sqlx::Error> {
     let Some(version) = resolved_run_version(&mut *executor, run).await? else {
         return Ok(None);
     };
@@ -1110,7 +1167,7 @@ async fn get_run_and_dag(
     dag_id: &str,
     run_id: &str,
     lock: bool,
-) -> Result<(RunInfo, String, Value), ApiError> {
+) -> Result<(RunInfo, String, LatestDag), ApiError> {
     let Some(run) = query_run(&mut *executor, dag_id, run_id, lock)
         .await
         .map_err(internal)?
@@ -1127,7 +1184,7 @@ async fn get_run_and_dag_pool(
     pool: &PgPool,
     dag_id: &str,
     run_id: &str,
-) -> Result<(RunInfo, String, Value), ApiError> {
+) -> Result<(RunInfo, String, LatestDag), ApiError> {
     let mut conn = pool.acquire().await.map_err(internal)?;
     get_run_and_dag(&mut conn, dag_id, run_id, false).await
 }
@@ -1156,11 +1213,13 @@ struct TiRow {
     try_number: i32,
     max_tries: i32,
     dag_version_id: Option<String>,
+    executor_config_present: bool,
 }
 
 const TI_SELECT: &str = r#"
 select id::text as id, task_id, region_id::text as region_id, region_index,
-       state, try_number, max_tries, dag_version_id::text as dag_version_id
+       state, try_number, max_tries, dag_version_id::text as dag_version_id,
+       (executor_config is not null) as executor_config_present
 from task_instance
 "#;
 
@@ -1174,6 +1233,7 @@ fn ti_from_row(row: &sqlx::postgres::PgRow) -> Result<TiRow, sqlx::Error> {
         try_number: row.try_get("try_number")?,
         max_tries: row.try_get("max_tries")?,
         dag_version_id: row.try_get("dag_version_id")?,
+        executor_config_present: row.try_get("executor_config_present")?,
     })
 }
 
@@ -1198,12 +1258,6 @@ async fn select_run_tis(
         .fetch_all(&mut *executor)
         .await?;
     rows.iter().map(ti_from_row).collect()
-}
-
-fn new_carrier() -> Value {
-    let trace_id = Uuid::new_v4().simple().to_string();
-    let span_id = &Uuid::new_v4().simple().to_string()[..16];
-    json!({ "traceparent": format!("00-{trace_id}-{span_id}-01") })
 }
 
 fn slot_key(dag_id: &str, run_id: &str, node_id: &str) -> Vec<u8> {
@@ -1232,7 +1286,17 @@ async fn insert_ti(
     state: Option<&str>,
     display_name: Option<&str>,
     context_carrier: Option<&Value>,
+    executor_config: Option<&[u8]>,
 ) -> Result<String, sqlx::Error> {
+    let has_config = task_has_executor_config(task);
+    if has_config && executor_config.is_none() {
+        return Err(sqlx::Error::Protocol(
+            "task executor_config requires the Python proxy".into(),
+        ));
+    }
+    let executor_config = executor_config
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| vec![0x80_u8, 0x05, 0x7d, 0x94, 0x2e]);
     let id = Uuid::now_v7().to_string();
     let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
     let pool_slots = task
@@ -1269,8 +1333,8 @@ async fn insert_ti(
     .bind(priority_weight)
     .bind(retries)
     .bind(task.get("executor").and_then(Value::as_str))
-    // Pickle protocol 5 of `{}`; executor_config stays empty for the corpus.
-    .bind(vec![0x80_u8, 0x05, 0x7d, 0x94, 0x2e])
+    // Stored bytes for a same-version refresh; default is pickle protocol 5 of `{}`.
+    .bind(executor_config)
     .bind(task_string(task, "task_type", ""))
     .bind(task_operator_name(task))
     .bind(is_stub)
@@ -1279,7 +1343,7 @@ async fn insert_ti(
     .bind(state)
     .bind(display_name)
     .bind(version_id)
-    .bind(context_carrier)
+    .bind(context_carrier.map(crate::task_carrier::encode_carrier))
     .execute(&mut **tx)
     .await?;
     Ok(id)
@@ -1451,9 +1515,27 @@ async fn refresh_ti_fields(
     task_id: &str,
     max_tries: i32,
     dag_version: Option<&str>,
+    task_version: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     if let Some(task) = task {
+        let has_config = task_has_executor_config(task);
+        if has_config {
+            let row = sqlx::query(
+                "select dag_version_id::text as dag_version_id, executor_config \
+                 from task_instance where id = $1::uuid",
+            )
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await?;
+            let old_version: Option<String> = row.try_get("dag_version_id")?;
+            let old_config: Option<Vec<u8>> = row.try_get("executor_config")?;
+            if old_version.as_deref() != task_version || old_config.is_none() {
+                return Err(sqlx::Error::Protocol(
+                    "task executor_config version change requires the Python proxy".into(),
+                ));
+            }
+        }
         let priority_weight = match tasks {
             Some(tasks) => compute_priority_weight(task, tasks),
             None => compute_priority_weight(
@@ -1477,9 +1559,10 @@ async fn refresh_ti_fields(
             r#"
             update task_instance
                set max_tries = $2, queue = $3, pool = $4, pool_slots = $5,
-                   priority_weight = $6, executor = $7, executor_config = $8, operator = $9,
-                   custom_operator_name = $10, is_stub = $11, dag_version_id = $12::uuid,
-                   updated_at = $13
+                   priority_weight = $6, executor = $7,
+                   executor_config = case when $14 then executor_config else $8 end,
+                   operator = $9, custom_operator_name = $10, is_stub = $11,
+                   dag_version_id = $12::uuid, updated_at = $13
              where id = $1::uuid
             "#,
         )
@@ -1496,6 +1579,7 @@ async fn refresh_ti_fields(
         .bind(is_stub)
         .bind(dag_version)
         .bind(now)
+        .bind(has_config)
         .execute(&mut **tx)
         .await?;
     } else {
@@ -1520,8 +1604,9 @@ async fn touch_run(
     tx: &mut Transaction<'_, Postgres>,
     run: &mut RunInfo,
     now: DateTime<Utc>,
-) -> Result<Value, sqlx::Error> {
-    let carrier = new_carrier();
+) -> Result<Option<Value>, sqlx::Error> {
+    let carrier = crate::task_carrier::new_dagrun_trace_carrier(&run.conf);
+    let encoded = crate::task_carrier::encode_carrier(&carrier);
     let was_finished = matches!(run.state.as_deref(), Some("success" | "failed"));
     sqlx::query(
         r#"
@@ -1540,15 +1625,24 @@ async fn touch_run(
     .bind(&run.dag_id)
     .bind(&run.run_id)
     .bind(now)
-    .bind(&carrier)
+    .bind(&encoded)
     .bind(was_finished)
     .execute(&mut **tx)
+    .await?;
+    crate::deadlines::recalculate_queued_at_deadlines(
+        tx,
+        run.pk,
+        &run.dag_id,
+        now,
+        run.logical_date,
+        now,
+    )
     .await?;
     if was_finished {
         run.state = Some("queued".to_string());
     }
-    run.context_carrier = Some(carrier.clone());
-    Ok(carrier)
+    run.context_carrier = Some(encoded.clone());
+    Ok(Some(encoded))
 }
 
 async fn pin_versionless_tis(
@@ -1578,15 +1672,16 @@ async fn pin_versionless_tis(
 async fn set_working_carriers(
     tx: &mut Transaction<'_, Postgres>,
     ids: &[String],
+    run_carrier: Option<&Value>,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     for id in ids {
-        let carrier = new_carrier();
+        let carrier = crate::task_carrier::new_task_run_carrier(run_carrier);
         sqlx::query(
             "update task_instance set context_carrier = $2, updated_at = $3 where id = $1::uuid",
         )
         .bind(id)
-        .bind(&carrier)
+        .bind(crate::task_carrier::encode_carrier(&carrier))
         .bind(now)
         .execute(&mut **tx)
         .await?;
@@ -1661,7 +1756,7 @@ async fn reconcile_legacy_expansions(
     let Some(dag) = dag_for_version(tx, &version_id).await? else {
         return Ok(());
     };
-    let tasks = DagTasks::from_dag(dag);
+    let tasks = dag.tasks();
     let region_ids: Vec<String> = regions.iter().map(|(id, _)| id.clone()).collect();
     let node_ids: Vec<String> = regions.iter().map(|(_, node)| node.clone()).collect();
     let live: Vec<(String, String)> = sqlx::query_as(
@@ -1698,6 +1793,21 @@ async fn reconcile_legacy_expansions(
         if !needs_expansion(task) {
             continue;
         }
+        let stored_config: Option<Vec<u8>> = sqlx::query_scalar(
+            r#"
+            select executor_config from task_instance
+             where dag_id = $1 and run_id = $2 and task_id = $3
+               and region_id = '00000000-0000-0000-0000-000000000000'::uuid
+               and working_set is null and archived_reason = 'superseded'
+             order by updated_at desc nulls last, id desc limit 1
+            "#,
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(&node_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten();
         insert_ti(
             tx,
             dag_id,
@@ -1711,6 +1821,7 @@ async fn reconcile_legacy_expansions(
             None,
             None,
             None,
+            stored_config.as_deref(),
         )
         .await?;
     }
@@ -1809,7 +1920,7 @@ async fn verify_integrity(
             continue;
         };
         let display = task_display_name(&task_id, task);
-        let carrier = new_carrier();
+        let carrier = crate::task_carrier::new_task_run_carrier(run.context_carrier.as_ref());
         if needs_expansion(task) {
             let region_id = ensure_top_level_region(tx, &run.dag_id, &run.run_id, &task_id).await?;
             let literal = literal_mapped_count(task);
@@ -1828,6 +1939,7 @@ async fn verify_integrity(
                         None,
                         Some(&display),
                         Some(&carrier),
+                        None,
                     )
                     .await?;
                 }
@@ -1857,6 +1969,7 @@ async fn verify_integrity(
                     state,
                     Some(&display),
                     Some(&carrier),
+                    None,
                 )
                 .await?;
             }
@@ -1874,6 +1987,7 @@ async fn verify_integrity(
                 None,
                 Some(&display),
                 Some(&carrier),
+                None,
             )
             .await?;
         }
@@ -1891,9 +2005,7 @@ async fn clear_selected_tis(
     run: &mut RunInfo,
     selected: &[TiRow],
     only_failed: bool,
-    only_new: bool,
     run_on_latest_version: bool,
-    task_filter: Option<&[String]>,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     if selected.is_empty() {
@@ -1929,14 +2041,16 @@ async fn clear_selected_tis(
     } else {
         None
     };
-    let refresh_dag: Option<DagTasks> = if use_latest_for_ti {
-        latest_dag
-            .as_ref()
-            .map(|latest| DagTasks::from_dag(latest.dag.clone()))
+    let refresh_version: Option<String> = if use_latest_for_ti {
+        latest_version_id.clone()
     } else {
-        let version = resolved_run_version(tx, run).await?;
-        match version {
-            Some(version) => dag_for_version(tx, &version).await?.map(DagTasks::from_dag),
+        resolved_run_version(tx, run).await?
+    };
+    let refresh_dag: Option<DagTasks> = if use_latest_for_ti {
+        latest_dag.as_ref().map(LatestDag::tasks)
+    } else {
+        match refresh_version.as_deref() {
+            Some(version) => dag_for_version(tx, version).await?.map(|dag| dag.tasks()),
             None => None,
         }
     };
@@ -2004,6 +2118,7 @@ async fn clear_selected_tis(
                     &ti.task_id,
                     max_tries,
                     dag_version.as_deref(),
+                    refresh_version.as_deref(),
                     now,
                 )
                 .await?;
@@ -2025,14 +2140,14 @@ async fn clear_selected_tis(
             &ti.task_id,
             max_tries,
             dag_version.as_deref(),
+            refresh_version.as_deref(),
             now,
         )
         .await?;
         working_ids.push(successor);
     }
 
-    let _ = (only_new, task_filter);
-    touch_run(tx, run, now).await?;
+    let run_carrier = touch_run(tx, run, now).await?;
 
     if (run_on_latest_version || run.created_dag_version_id.is_none())
         && let (Some(latest), Some((latest_version_id, _))) = (
@@ -2040,7 +2155,7 @@ async fn clear_selected_tis(
             latest_dag_version(tx, &run.dag_id).await?,
         )
     {
-        let latest_tasks = DagTasks::from_dag(latest.dag.clone());
+        let latest_tasks = latest.tasks();
         let disable_bundle = latest_tasks
             .dag
             .get("disable_bundle_versioning")
@@ -2076,7 +2191,7 @@ async fn clear_selected_tis(
     if let Some(version_id) = run.created_dag_version_id.clone() {
         pin_versionless_tis(tx, run, &version_id, now).await?;
     }
-    set_working_carriers(tx, &working_ids, now).await?;
+    set_working_carriers(tx, &working_ids, run_carrier.as_ref(), now).await?;
     if has_legacy {
         reconcile_legacy_expansions(
             tx,
@@ -2124,6 +2239,36 @@ async fn apply_note(
     Ok(())
 }
 
+fn new_task_ids_between(current: Option<&DagTasks>, latest: &DagTasks) -> Vec<String> {
+    let Some(current) = current else {
+        return Vec::new();
+    };
+    let current_ids: HashSet<&str> = current.order.iter().map(String::as_str).collect();
+    latest
+        .order
+        .iter()
+        .filter(|task_id| !current_ids.contains(task_id.as_str()))
+        .cloned()
+        .collect()
+}
+
+async fn get_new_task_ids(
+    executor: &mut sqlx::PgConnection,
+    run: &RunInfo,
+    latest: &LatestDag,
+) -> Result<Vec<String>, sqlx::Error> {
+    let Some(version_id) = run.created_dag_version_id.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let Some(current) = dag_for_version(&mut *executor, version_id).await? else {
+        return Ok(Vec::new());
+    };
+    Ok(new_task_ids_between(
+        Some(&current.tasks()),
+        &latest.tasks(),
+    ))
+}
+
 async fn clear_run_real_tx(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
@@ -2137,26 +2282,14 @@ async fn clear_run_real_tx(
         .map_err(internal)?;
     let now = Utc::now();
     if body.only_new {
-        let current_task_ids: HashSet<String> = match run.created_dag_version_id.as_deref() {
-            Some(version_id) => dag_for_version(tx, version_id)
-                .await
-                .map_err(internal)?
-                .map(|dag| DagTasks::from_dag(dag).order.into_iter().collect())
-                .unwrap_or_default(),
-            None => HashSet::new(),
-        };
         let Some(latest) = latest_serialized(tx, dag_id).await.map_err(internal)? else {
             return Err(ApiError::Internal(format!(
                 "Latest DAG version for '{dag_id}' not found"
             )));
         };
-        let latest_tasks = DagTasks::from_dag(latest.dag.clone());
-        let new_ids: Vec<String> = latest_tasks
-            .order
-            .iter()
-            .filter(|task_id| !current_task_ids.contains(*task_id))
-            .cloned()
-            .collect();
+        let new_ids = get_new_task_ids(tx, &run, &latest)
+            .await
+            .map_err(internal)?;
         if !new_ids.is_empty() {
             if let Some((version_id, bundle_version)) =
                 latest_dag_version(tx, dag_id).await.map_err(internal)?
@@ -2186,6 +2319,7 @@ async fn clear_run_real_tx(
                 .map_err(internal)?;
                 run.created_dag_version_id = Some(version_id.clone());
                 run.bundle_version = bundle_version;
+                let latest_tasks = latest.tasks();
                 verify_integrity(tx, &mut run, &latest_tasks, &version_id, now)
                     .await
                     .map_err(internal)?;
@@ -2198,9 +2332,7 @@ async fn clear_run_real_tx(
                 &mut run,
                 &selected,
                 body.only_failed,
-                true,
                 run_on_latest,
-                Some(&new_ids),
                 now,
             )
             .await
@@ -2215,9 +2347,7 @@ async fn clear_run_real_tx(
             &mut run,
             &selected,
             body.only_failed,
-            false,
             run_on_latest,
-            None,
             now,
         )
         .await
@@ -2251,7 +2381,7 @@ async fn dry_run_items(
             let mut conn = pool.acquire().await.map_err(internal)?;
             latest_dag_required(&mut conn, dag_id).await?
         };
-        let tasks = DagTasks::from_dag(latest.dag);
+        let tasks = latest.tasks();
         let existing: HashSet<String> = sqlx::query_scalar::<_, String>(
             "select distinct task_id from task_instance where dag_id = $1 and run_id = $2 and working_set",
         )
@@ -2433,114 +2563,15 @@ pub async fn bulk_clear(
     let mut tx = pool.begin().await.map_err(internal)?;
     let result: Result<String, ApiError> = async {
         let runs = bulk_runs_to_clear(&mut tx, url_dag_id, &body).await?;
-        let now = Utc::now();
+        let clear_body = ClearRunBody {
+            dry_run: false,
+            only_failed: body.only_failed,
+            only_new: body.only_new,
+            run_on_latest_version: body.run_on_latest_version,
+            note: body.note.clone(),
+        };
         for (dag_id, run_id) in &runs {
-            let (mut run, _, _) = get_run_and_dag(&mut tx, dag_id, run_id, true).await?;
-            let run_on_latest = resolve_run_on_latest_version(
-                &mut tx,
-                dag_id,
-                body.run_on_latest_version,
-            )
-            .await
-            .map_err(internal)?;
-            if body.only_new {
-                let current_task_ids: HashSet<String> = match run.created_dag_version_id.as_deref() {
-                    Some(version_id) => dag_for_version(&mut tx, version_id)
-                        .await
-                        .map_err(internal)?
-                        .map(|dag| DagTasks::from_dag(dag).order.into_iter().collect())
-                        .unwrap_or_default(),
-                    None => HashSet::new(),
-                };
-                let Some(latest) = latest_serialized(&mut tx, dag_id)
-                    .await
-                    .map_err(internal)?
-                else {
-                    return Err(ApiError::Internal(format!(
-                        "Latest DAG version for '{dag_id}' not found"
-                    )));
-                };
-                let latest_tasks = DagTasks::from_dag(latest.dag.clone());
-                let new_ids: Vec<String> = latest_tasks
-                    .order
-                    .iter()
-                    .filter(|task_id| !current_task_ids.contains(*task_id))
-                    .cloned()
-                    .collect();
-                if !new_ids.is_empty() {
-                    if let Some((version_id, bundle_version)) =
-                        latest_dag_version(&mut tx, dag_id).await.map_err(internal)?
-                    {
-                        sqlx::query(
-                            "update dag_run set created_dag_version_id = $3::uuid, bundle_version = $4, updated_at = $5 \
-                             where dag_id = $1 and run_id = $2",
-                        )
-                        .bind(dag_id)
-                        .bind(run_id)
-                        .bind(&version_id)
-                        .bind(&bundle_version)
-                        .bind(now)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(internal)?;
-                        sqlx::query(
-                            "update task_instance set dag_version_id = $3::uuid, updated_at = $4 \
-                             where dag_id = $1 and run_id = $2 and working_set",
-                        )
-                        .bind(dag_id)
-                        .bind(run_id)
-                        .bind(&version_id)
-                        .bind(now)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(internal)?;
-                        run.created_dag_version_id = Some(version_id.clone());
-                        run.bundle_version = bundle_version;
-                        verify_integrity(&mut tx, &mut run, &latest_tasks, &version_id, now)
-                            .await
-                            .map_err(internal)?;
-                    }
-                    let selected = select_run_tis(
-                        &mut tx,
-                        dag_id,
-                        run_id,
-                        body.only_failed,
-                        Some(&new_ids),
-                    )
-                    .await
-                    .map_err(internal)?;
-                    clear_selected_tis(
-                        &mut tx,
-                        &mut run,
-                        &selected,
-                        body.only_failed,
-                        true,
-                        run_on_latest,
-                        Some(&new_ids),
-                        now,
-                    )
-                    .await
-                    .map_err(internal)?;
-                }
-            } else {
-                let selected =
-                    select_run_tis(&mut tx, dag_id, run_id, body.only_failed, None)
-                        .await
-                        .map_err(internal)?;
-                clear_selected_tis(
-                    &mut tx,
-                    &mut run,
-                    &selected,
-                    body.only_failed,
-                    false,
-                    run_on_latest,
-                    None,
-                    now,
-                )
-                .await
-                .map_err(internal)?;
-            }
-            apply_note(&mut tx, run.pk, body.note.as_deref(), user_id).await?;
+            clear_run_real_tx(&mut tx, dag_id, run_id, &clear_body, user_id).await?;
         }
         let mut dag_runs = Vec::with_capacity(runs.len());
         for (dag_id, run_id) in &runs {
@@ -2576,65 +2607,71 @@ pub async fn bulk_clear(
     }
 }
 
+async fn select_partition_runs(
+    executor: &mut sqlx::PgConnection,
+    dag_id: &str,
+    body: &ClearPartitionsBody,
+) -> Result<Vec<(String, Option<String>, Option<DateTime<Utc>>)>, ApiError> {
+    let latest = latest_dag_required(&mut *executor, dag_id).await?;
+    if let Some(run_id) = &body.run_id {
+        return sqlx::query_as(
+            "select run_id, partition_key, partition_date from dag_run \
+             where dag_id = $1 and run_id = $2 order by partition_date, run_id",
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .fetch_all(&mut *executor)
+        .await
+        .map_err(internal);
+    }
+    if let Some(key) = &body.partition_key {
+        return sqlx::query_as(
+            "select run_id, partition_key, partition_date from dag_run \
+             where dag_id = $1 and partition_key = $2 order by partition_date, run_id",
+        )
+        .bind(dag_id)
+        .bind(key)
+        .fetch_all(&mut *executor)
+        .await
+        .map_err(internal);
+    }
+    let Some(timetable) = latest
+        .dag
+        .get("timetable")
+        .and_then(|value| airflow_timetable::from_serialized(value).ok())
+    else {
+        return Err(ApiError::NotPorted(
+            "the partition date window needs the native timetable".to_string(),
+        ));
+    };
+    let start = body
+        .partition_date_start
+        .map(|value| value.localize(&timetable));
+    let end = body
+        .partition_date_end
+        .map(|value| value.localize(&timetable));
+    sqlx::query_as(
+        "select run_id, partition_key, partition_date from dag_run \
+         where dag_id = $1 and (partition_key is not null or partition_date is not null) \
+           and ($2::timestamptz is null or partition_date >= $2) \
+           and ($3::timestamptz is null or partition_date <= $3) \
+         order by partition_date, run_id",
+    )
+    .bind(dag_id)
+    .bind(start)
+    .bind(end)
+    .fetch_all(&mut *executor)
+    .await
+    .map_err(internal)
+}
+
 pub async fn clear_partitions(dag_id: &str, bytes: &[u8]) -> Result<String, ApiError> {
     let body = parse_clear_partitions(bytes)?;
     let pool = pool().await?;
     let mut tx = pool.begin().await.map_err(internal)?;
     let result: Result<String, ApiError> = async {
-        let latest = latest_dag_required(&mut tx, dag_id).await?;
-        let runs: Vec<(String, Option<String>, Option<DateTime<Utc>>)> = if let Some(run_id) =
-            &body.run_id
-        {
-            sqlx::query_as(
-                "select run_id, partition_key, partition_date from dag_run \
-                 where dag_id = $1 and run_id = $2 order by partition_date, run_id",
-            )
-            .bind(dag_id)
-            .bind(run_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(internal)?
-        } else if let Some(key) = &body.partition_key {
-            sqlx::query_as(
-                "select run_id, partition_key, partition_date from dag_run \
-                 where dag_id = $1 and partition_key = $2 order by partition_date, run_id",
-            )
-            .bind(dag_id)
-            .bind(key)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(internal)?
-        } else {
-            let Some(timetable) = latest
-                .dag
-                .get("timetable")
-                .and_then(|value| airflow_timetable::from_serialized(value).ok())
-            else {
-                return Err(ApiError::NotPorted(
-                    "the partition date window needs the native timetable".to_string(),
-                ));
-            };
-            let start = body
-                .partition_date_start
-                .map(|value| value.localize(&timetable));
-            let end = body
-                .partition_date_end
-                .map(|value| value.localize(&timetable));
-            sqlx::query_as(
-                "select run_id, partition_key, partition_date from dag_run \
-                 where dag_id = $1 and (partition_key is not null or partition_date is not null) \
-                   and ($2::timestamptz is null or partition_date >= $2) \
-                   and ($3::timestamptz is null or partition_date <= $3) \
-                 order by partition_date, run_id",
-            )
-            .bind(dag_id)
-            .bind(start)
-            .bind(end)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(internal)?
-        };
-        let mut dag_runs_cleared: i64 = 0;
+        let runs = select_partition_runs(&mut tx, dag_id, &body).await?;
+    let mut dag_runs_cleared: i64 = 0;
         let mut clear_run_ids: Vec<String> = Vec::new();
         let now = Utc::now();
         for (run_id, partition_key, partition_date) in &runs {
@@ -2691,18 +2728,9 @@ pub async fn clear_partitions(dag_id: &str, bytes: &[u8]) -> Result<String, ApiE
                     else {
                         continue;
                     };
-                    clear_selected_tis(
-                        &mut tx,
-                        &mut run,
-                        &selected,
-                        false,
-                        false,
-                        false,
-                        None,
-                        now,
-                    )
-                    .await
-                    .map_err(internal)?;
+                    clear_selected_tis(&mut tx, &mut run, &selected, false, false, now)
+                        .await
+                        .map_err(internal)?;
                 }
             }
         }
@@ -2727,7 +2755,7 @@ pub async fn clear_partitions(dag_id: &str, bytes: &[u8]) -> Result<String, ApiE
 }
 
 // ---------------------------------------------------------------------------
-// Narrow proxy shapes (loop-aware clear and custom/plugin timetables)
+// Narrow proxy shapes (loop-aware clear, custom timetables, mapped/executor shapes)
 // ---------------------------------------------------------------------------
 
 async fn dag_has_loop(
@@ -2737,7 +2765,7 @@ async fn dag_has_loop(
     let Some(latest) = latest_serialized(&mut *executor, dag_id).await? else {
         return Ok(false);
     };
-    Ok(DagTasks::from_dag(latest.dag)
+    Ok(latest
         .dag
         .get("task_group")
         .is_some_and(task_group_has_loop))
@@ -2754,7 +2782,7 @@ async fn run_version_has_loop(
     let Some((_, dag)) = run_dag(&mut *executor, &run).await? else {
         return Ok(false);
     };
-    Ok(dag.get("task_group").is_some_and(task_group_has_loop))
+    Ok(dag.dag.get("task_group").is_some_and(task_group_has_loop))
 }
 
 async fn run_has_gate_ti(
@@ -2797,99 +2825,355 @@ async fn latest_timetable_supported(
     Ok(Some(supported))
 }
 
-pub async fn clear_run_needs_proxy(dag_id: &str, run_id: &str) -> bool {
-    let Ok(pool) = pool().await else {
-        return false;
+fn task_runs_for_date(task: &Value, run: &RunInfo) -> bool {
+    if run.run_type == "backfill" {
+        return true;
+    }
+    let start = task_epoch(task, "start_date");
+    let end = task_epoch(task, "end_date");
+    let start_ok = match (start, run.logical_date) {
+        (Some(start), Some(logical)) => start <= logical,
+        _ => true,
     };
-    let Ok(mut conn) = pool.acquire().await else {
-        return false;
+    let end_ok = match (end, run.logical_date) {
+        (Some(end), Some(logical)) => logical <= end,
+        _ => true,
     };
-    let loop_dag = dag_has_loop(&mut conn, dag_id).await.unwrap_or(false);
-    let loop_run = run_version_has_loop(&mut conn, dag_id, run_id)
-        .await
-        .unwrap_or(false);
-    let gate = run_has_gate_ti(&mut conn, dag_id, Some(run_id))
-        .await
-        .unwrap_or(false);
-    loop_dag || loop_run || gate
+    start_ok && end_ok
 }
 
-pub async fn bulk_clear_needs_proxy(url_dag_id: &str, bytes: &[u8]) -> bool {
-    let Ok(body) = parse_bulk_body(bytes) else {
-        return false;
-    };
-    let Ok(pool) = pool().await else {
-        return false;
-    };
-    let Ok(mut conn) = pool.acquire().await else {
-        return false;
-    };
-    if body.dag_runs.is_empty() {
-        if url_dag_id == "~" {
+async fn missing_tasks_need_config_proxy(
+    executor: &mut sqlx::PgConnection,
+    run: &RunInfo,
+    dag: &DagTasks,
+) -> Result<bool, sqlx::Error> {
+    let live: HashSet<String> = sqlx::query_scalar(
+        "select distinct task_id from task_instance \
+         where dag_id = $1 and run_id = $2 and working_set",
+    )
+    .bind(&run.dag_id)
+    .bind(&run.run_id)
+    .fetch_all(&mut *executor)
+    .await?
+    .into_iter()
+    .collect();
+    Ok(dag.order.iter().any(|task_id| {
+        !live.contains(task_id)
+            && dag
+                .get(task_id)
+                .is_some_and(|task| task_runs_for_date(task, run) && task_has_executor_config(task))
+    }))
+}
+
+fn selected_refresh_config_needs_proxy(
+    selected: &[TiRow],
+    definition: Option<&DagTasks>,
+    definition_version: Option<&str>,
+) -> bool {
+    selected.iter().any(|ti| {
+        if matches!(ti.state.as_deref(), Some("running" | "restarting")) {
             return false;
         }
-        let loop_dag = dag_has_loop(&mut conn, url_dag_id).await.unwrap_or(false)
+        let Some(task) = definition.and_then(|dag| dag.get(&ti.task_id)) else {
+            return false;
+        };
+        task_has_executor_config(task)
+            && (ti.dag_version_id.as_deref() != definition_version || !ti.executor_config_present)
+    })
+}
+
+async fn current_or_latest_has_mapped(
+    executor: &mut sqlx::PgConnection,
+    run: &RunInfo,
+    latest: Option<&LatestDag>,
+    definition: Option<&DagTasks>,
+) -> Result<bool, sqlx::Error> {
+    if definition.is_some_and(DagTasks::has_mapped)
+        || latest.is_some_and(|latest| latest.tasks().has_mapped())
+    {
+        return Ok(true);
+    }
+    if let Some(created) = run.created_dag_version_id.as_deref()
+        && dag_for_version(&mut *executor, created)
+            .await?
+            .is_some_and(|dag| dag.tasks().has_mapped())
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn run_clear_needs_proxy_shapes(
+    executor: &mut sqlx::PgConnection,
+    dag_id: &str,
+    run_id: &str,
+    run_on_latest: bool,
+    only_failed: bool,
+    only_new: bool,
+) -> Result<bool, sqlx::Error> {
+    let Some(run) = query_run(&mut *executor, dag_id, run_id, false).await? else {
+        return Ok(false);
+    };
+    let latest = latest_serialized(&mut *executor, dag_id).await?;
+    let latest_version = latest_dag_version(&mut *executor, dag_id)
+        .await?
+        .map(|(id, _)| id);
+    if only_new {
+        let Some(latest_dag) = latest.as_ref() else {
+            return Ok(false);
+        };
+        let new_ids = get_new_task_ids(&mut *executor, &run, latest_dag).await?;
+        if new_ids.is_empty() {
+            return Ok(false);
+        }
+        let Some(version_id) = latest_version else {
+            return Ok(false);
+        };
+        let definition = latest_dag.tasks();
+        if run.created_dag_version_id.as_deref() != Some(version_id.as_str())
+            && current_or_latest_has_mapped(
+                &mut *executor,
+                &run,
+                Some(latest_dag),
+                Some(&definition),
+            )
+            .await?
+        {
+            return Ok(true);
+        }
+        if missing_tasks_need_config_proxy(&mut *executor, &run, &definition).await? {
+            return Ok(true);
+        }
+        let selected =
+            select_run_tis(&mut *executor, dag_id, run_id, only_failed, Some(&new_ids)).await?;
+        return Ok(selected_refresh_config_needs_proxy(
+            &selected,
+            Some(&definition),
+            Some(&version_id),
+        ));
+    }
+    let selected = select_run_tis(&mut *executor, dag_id, run_id, only_failed, None).await?;
+    if selected.is_empty() {
+        return Ok(false);
+    }
+    let use_latest = run_on_latest || run.created_dag_version_id.is_none();
+    let (definition_version, definition_dag, update_verify) = if use_latest {
+        (
+            latest_version.clone(),
+            latest.as_ref().map(LatestDag::tasks),
+            latest.is_some() && latest_version.is_some(),
+        )
+    } else {
+        let version = resolved_run_version(&mut *executor, &run).await?;
+        let dag = match version.as_deref() {
+            Some(version) => dag_for_version(&mut *executor, version)
+                .await?
+                .map(|dag| dag.tasks()),
+            None => None,
+        };
+        (version, dag, false)
+    };
+    if definition_version != run.created_dag_version_id
+        && current_or_latest_has_mapped(
+            &mut *executor,
+            &run,
+            latest.as_ref(),
+            definition_dag.as_ref(),
+        )
+        .await?
+    {
+        return Ok(true);
+    }
+    if update_verify
+        && let Some(latest_dag) = latest.as_ref()
+        && missing_tasks_need_config_proxy(&mut *executor, &run, &latest_dag.tasks()).await?
+    {
+        return Ok(true);
+    }
+    Ok(selected_refresh_config_needs_proxy(
+        &selected,
+        definition_dag.as_ref(),
+        definition_version.as_deref(),
+    ))
+}
+
+pub async fn clear_run_needs_proxy(
+    dag_id: &str,
+    run_id: &str,
+    bytes: &[u8],
+) -> Result<bool, ApiError> {
+    let Ok(body) = parse_clear_run(bytes) else {
+        return Ok(false);
+    };
+    let mut conn = pool().await?.acquire().await.map_err(internal)?;
+    if dag_has_loop(&mut conn, dag_id).await.map_err(internal)?
+        || run_version_has_loop(&mut conn, dag_id, run_id)
+            .await
+            .map_err(internal)?
+        || run_has_gate_ti(&mut conn, dag_id, Some(run_id))
+            .await
+            .map_err(internal)?
+    {
+        return Ok(true);
+    }
+    if body.dry_run {
+        return Ok(false);
+    }
+    let run_on_latest =
+        resolve_run_on_latest_version(&mut conn, dag_id, body.run_on_latest_version)
+            .await
+            .map_err(internal)?;
+    run_clear_needs_proxy_shapes(
+        &mut conn,
+        dag_id,
+        run_id,
+        run_on_latest,
+        body.only_failed,
+        body.only_new,
+    )
+    .await
+    .map_err(internal)
+}
+
+pub async fn bulk_clear_needs_proxy(url_dag_id: &str, bytes: &[u8]) -> Result<bool, ApiError> {
+    let Ok(body) = parse_bulk_body(bytes) else {
+        return Ok(false);
+    };
+    let mut conn = pool().await?.acquire().await.map_err(internal)?;
+    if body.dag_runs.is_empty() {
+        if url_dag_id == "~" {
+            return Ok(false);
+        }
+        if dag_has_loop(&mut conn, url_dag_id)
+            .await
+            .map_err(internal)?
             || run_has_gate_ti(&mut conn, url_dag_id, None)
                 .await
-                .unwrap_or(false);
-        if loop_dag {
-            return true;
+                .map_err(internal)?
+        {
+            return Ok(true);
         }
         if body.partition_key.is_none()
             && (body.partition_date_start.is_some() || body.partition_date_end.is_some())
-        {
-            return latest_timetable_supported(&mut conn, url_dag_id)
+            && latest_timetable_supported(&mut conn, url_dag_id)
                 .await
-                .map(|supported| supported == Some(false))
-                .unwrap_or(false);
+                .map_err(internal)?
+                == Some(false)
+        {
+            return Ok(true);
         }
-        return false;
+        if body.dry_run {
+            return Ok(false);
+        }
+        let runs = match bulk_runs_to_clear(&mut conn, url_dag_id, &body).await {
+            Ok(runs) => runs,
+            Err(ApiError::Internal(message)) => return Err(ApiError::Internal(message)),
+            Err(_) => return Ok(false),
+        };
+        for (dag_id, run_id) in runs {
+            let run_on_latest =
+                resolve_run_on_latest_version(&mut conn, &dag_id, body.run_on_latest_version)
+                    .await
+                    .map_err(internal)?;
+            if run_clear_needs_proxy_shapes(
+                &mut conn,
+                &dag_id,
+                &run_id,
+                run_on_latest,
+                body.only_failed,
+                body.only_new,
+            )
+            .await
+            .map_err(internal)?
+            {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
     }
     let Ok(entries) = resolve_bulk_entries(url_dag_id, &body) else {
-        return false;
+        return Ok(false);
     };
     for (dag_id, run_id) in entries {
-        if dag_has_loop(&mut conn, &dag_id).await.unwrap_or(false)
+        if dag_has_loop(&mut conn, &dag_id).await.map_err(internal)?
             || run_version_has_loop(&mut conn, &dag_id, &run_id)
                 .await
-                .unwrap_or(false)
+                .map_err(internal)?
             || run_has_gate_ti(&mut conn, &dag_id, Some(&run_id))
                 .await
-                .unwrap_or(false)
+                .map_err(internal)?
         {
-            return true;
+            return Ok(true);
+        }
+        if body.dry_run {
+            continue;
+        }
+        let run_on_latest =
+            resolve_run_on_latest_version(&mut conn, &dag_id, body.run_on_latest_version)
+                .await
+                .map_err(internal)?;
+        if run_clear_needs_proxy_shapes(
+            &mut conn,
+            &dag_id,
+            &run_id,
+            run_on_latest,
+            body.only_failed,
+            body.only_new,
+        )
+        .await
+        .map_err(internal)?
+        {
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
-pub async fn clear_partitions_needs_proxy(dag_id: &str, bytes: &[u8]) -> bool {
+pub async fn clear_partitions_needs_proxy(dag_id: &str, bytes: &[u8]) -> Result<bool, ApiError> {
     let Ok(body) = parse_clear_partitions(bytes) else {
-        return false;
+        return Ok(false);
     };
-    let Ok(pool) = pool().await else {
-        return false;
-    };
-    let Ok(mut conn) = pool.acquire().await else {
-        return false;
-    };
+    let mut conn = pool().await?.acquire().await.map_err(internal)?;
     if body.run_id.is_none()
         && body.partition_key.is_none()
         && (body.partition_date_start.is_some() || body.partition_date_end.is_some())
         && latest_timetable_supported(&mut conn, dag_id)
             .await
-            .map(|supported| supported == Some(false))
-            .unwrap_or(false)
+            .map_err(internal)?
+            == Some(false)
     {
-        return true;
+        return Ok(true);
     }
-    if body.clear_task_instances && !body.dry_run {
-        return dag_has_loop(&mut conn, dag_id).await.unwrap_or(false)
-            || run_has_gate_ti(&mut conn, dag_id, None)
+    if !body.clear_task_instances || body.dry_run {
+        return Ok(false);
+    }
+    if dag_has_loop(&mut conn, dag_id).await.map_err(internal)?
+        || run_has_gate_ti(&mut conn, dag_id, None)
+            .await
+            .map_err(internal)?
+    {
+        return Ok(true);
+    }
+    let runs = match select_partition_runs(&mut conn, dag_id, &body).await {
+        Ok(runs) => runs,
+        Err(ApiError::Internal(message)) => return Err(ApiError::Internal(message)),
+        Err(_) => return Ok(false),
+    };
+    for (run_id, _, _) in runs {
+        if run_version_has_loop(&mut conn, dag_id, &run_id)
+            .await
+            .map_err(internal)?
+            || run_has_gate_ti(&mut conn, dag_id, Some(&run_id))
                 .await
-                .unwrap_or(false);
+                .map_err(internal)?
+            || run_clear_needs_proxy_shapes(&mut conn, dag_id, &run_id, false, false, false)
+                .await
+                .map_err(internal)?
+        {
+            return Ok(true);
+        }
     }
-    false
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -2991,5 +3275,69 @@ mod tests {
             bulk_clear_entities("canary", br#"{"partition_key":"p1"}"#),
             vec!["canary".to_string()]
         );
+    }
+
+    #[test]
+    fn only_new_returns_nothing_without_a_current_version() {
+        let latest = DagTasks::from_dag(
+            json!({"tasks": [{"__var": {"task_id": "added", "task_type": "EmptyOperator"}}]}),
+            None,
+        );
+        assert!(new_task_ids_between(None, &latest).is_empty());
+        let current = DagTasks::from_dag(
+            json!({"tasks": [{"__var": {"task_id": "first", "task_type": "EmptyOperator"}}]}),
+            None,
+        );
+        assert_eq!(new_task_ids_between(Some(&current), &latest), vec!["added"]);
+    }
+
+    #[test]
+    fn dag_tasks_fold_mapped_partial_kwargs_and_client_defaults() {
+        let dag = json!({"tasks": [
+            {"__var": {
+                "task_id": "mapped", "task_type": "_PythonDecoratedOperator", "_is_mapped": true,
+                "downstream_task_ids": ["sink"],
+                "partial_kwargs": {
+                    "retries": 3, "pool": "edge_pool", "pool_slots": 2, "queue": "edge_queue",
+                    "priority_weight": 5,
+                    "executor_config": {"__type": "dict", "__var": {"answer": "v1"}}
+                }
+            }},
+            {"__var": {"task_id": "sink", "task_type": "EmptyOperator", "priority_weight": 2}}
+        ]});
+        let defaults = json!({"tasks": {"retries": 4}});
+        let tasks = DagTasks::from_dag(dag, Some(&defaults));
+        let mapped = tasks.get("mapped").expect("mapped task");
+        assert_eq!(task_retries(mapped), 3);
+        assert_eq!(task_string(mapped, "pool", ""), "edge_pool");
+        assert_eq!(task_string(mapped, "queue", ""), "edge_queue");
+        assert_eq!(mapped.get("pool_slots").and_then(Value::as_f64), Some(2.0));
+        assert_eq!(compute_priority_weight(mapped, &tasks), 7);
+        assert!(task_has_executor_config(mapped));
+        let sink = tasks.get("sink").expect("sink task");
+        assert_eq!(task_retries(sink), 4);
+        assert!(!task_has_executor_config(sink));
+
+        let row = TiRow {
+            id: "id".into(),
+            task_id: "mapped".into(),
+            region_id: SENTINEL.into(),
+            region_index: -1,
+            state: Some("success".into()),
+            try_number: 1,
+            max_tries: 3,
+            dag_version_id: Some("v1".into()),
+            executor_config_present: true,
+        };
+        assert!(!selected_refresh_config_needs_proxy(
+            std::slice::from_ref(&row),
+            Some(&tasks),
+            Some("v1")
+        ));
+        assert!(selected_refresh_config_needs_proxy(
+            std::slice::from_ref(&row),
+            Some(&tasks),
+            Some("v2")
+        ));
     }
 }
