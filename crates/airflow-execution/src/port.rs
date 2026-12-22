@@ -1137,7 +1137,7 @@ async fn acknowledge_server_terminated(
     let row = sqlx::query(
         r#"
         select ti.state, ti.working_set, ti.hostname, ti.pid, ti.try_number, ti.max_tries,
-               ti.task_id, ti.dag_id, ti.region_id,
+               ti.task_id, ti.dag_id, ti.run_id, ti.region_id, ti.region_index,
                dr.created_dag_version_id, dr.bundle_version
           from task_instance ti
           join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
@@ -1216,11 +1216,43 @@ async fn restart_successor(
     old_id: uuid::Uuid,
     row: &sqlx::postgres::PgRow,
 ) -> Result<(), ExecutionError> {
+    let dag_id: String = row.try_get("dag_id")?;
+    let run_id: String = row.try_get("run_id")?;
+    let task_id: String = row.try_get("task_id")?;
+    // `is_replaced_generated_work` (`models/taskinstance.py:1655-1672`): a mapped attempt whose
+    // expansion was replaced has no successor; the attempt is archived as superseded.
+    let replaced: bool = sqlx::query_scalar(
+        r#"
+        select exists (
+            select 1 from dynamic_region
+             where dag_id = $1 and run_id = $2 and node_id = $3
+               and parent_region_id is null and forked_from_region_id is null)
+        "#,
+    )
+    .bind(&dag_id)
+    .bind(&run_id)
+    .bind(&task_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let region_index: i32 = row.try_get("region_index")?;
+    if restart_is_superseded(region_index, replaced) {
+        // `archive(reason="superseded")`, no successor.
+        sqlx::query(
+            r#"
+            update task_instance
+               set state = 'failed', working_set = null, archived_reason = 'superseded',
+                   trigger_id = null
+             where id = $1 and working_set
+            "#,
+        )
+        .bind(old_id)
+        .execute(&mut **tx)
+        .await?;
+        return Ok(());
+    }
     let successor_id = successor(tx, old_id).await?;
     let try_number: i32 = row.try_get("try_number")?;
     let max_tries: i32 = row.try_get("max_tries")?;
-    let dag_id: String = row.try_get("dag_id")?;
-    let task_id: String = row.try_get("task_id")?;
     let version_id = run_version(tx, row).await?;
     let retries = task_retries(tx, &dag_id, &task_id, version_id).await?;
     let max_tries = match retries {
@@ -1243,6 +1275,12 @@ async fn restart_successor(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// A mapped attempt whose task now has a top-level dynamic region was replaced: 3.4.1 archives
+/// it as superseded instead of creating a successor.
+fn restart_is_superseded(region_index: i32, replaced: bool) -> bool {
+    region_index >= 0 && replaced
 }
 
 /// `DBDagBag._version_from_dag_run` (`models/dagbag.py:190-198`): the run's own version, else the
@@ -1273,9 +1311,9 @@ async fn task_retries(
     task_id: &str,
     version_id: Option<uuid::Uuid>,
 ) -> Result<Option<i32>, sqlx::Error> {
-    let data: Option<Value> = sqlx::query_scalar(
+    let row = sqlx::query(
         r#"
-        select data from serialized_dag
+        select data, data_compressed from serialized_dag
          where dag_version_id = coalesce(
                  $1::uuid,
                  (select id from dag_version where dag_id = $2
@@ -1285,11 +1323,32 @@ async fn task_retries(
     .bind(version_id)
     .bind(dag_id)
     .fetch_optional(&mut **tx)
-    .await?
-    .flatten();
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let data: Option<Value> = row.try_get("data")?;
+    let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
+    let data =
+        serialized_document(data.as_ref(), compressed.as_deref()).map_err(sqlx::Error::Protocol)?;
     Ok(data
         .as_ref()
         .and_then(|data| task_retries_in(data, task_id)))
+}
+
+/// The Dag document stored for a version: `data`, else the zlib payload Airflow leaves in
+/// `data_compressed` when `[core] compress_serialized_dags` is on. An undecodable payload is an
+/// error, never "the task is missing".
+fn serialized_document(
+    data: Option<&Value>,
+    compressed: Option<&[u8]>,
+) -> Result<Option<Value>, String> {
+    let data = data.filter(|value| !value.is_null());
+    match (data, compressed) {
+        (Some(data), _) => Ok(Some(data.clone())),
+        (None, Some(blob)) => airflow_db::decode_compressed_payload(blob).map(Some),
+        (None, None) => Ok(None),
+    }
 }
 
 /// `dag.get_task(task_id).retries` over the effective serialized task settings, or None when the
@@ -1812,6 +1871,35 @@ mod tests {
     fn enums_lowercase_except_backfill() {
         assert_eq!(enum_value("MANUAL"), "manual");
         assert_eq!(enum_value("BACKFILL_JOB"), "backfill");
+    }
+
+    #[test]
+    fn a_compressed_serialized_dag_is_decoded_and_an_undecodable_one_errors() {
+        // zlib({"dag": {"tasks": [{"__var": {"task_id": "plain", "retries": 3}}]}})
+        const COMPRESSED: &[u8] = b"x\x9c\xabVJILW\xb2R\xa8V*I,\xce.\x06\xb2\xa2\xab\x95\xe2\xe3\xcb\x12\x8b\xe0\x82\xf1\x99)@\xb6RANbf\x9e\x92\x8e\x82RQjIQf*H\xa9qmmlm-\x00\xd4H\x15\xbc";
+        let data = serialized_document(None, Some(COMPRESSED))
+            .expect("decode")
+            .expect("document");
+        assert_eq!(task_retries_in(&data, "plain"), Some(3));
+        // An undecodable payload is an error, never "the task is missing".
+        assert!(serialized_document(None, Some(b"not zlib")).is_err());
+        assert!(
+            serialized_document(Some(&Value::Null), None)
+                .expect("absent")
+                .is_none()
+        );
+        assert!(
+            serialized_document(Some(&json!({"dag": {}})), None)
+                .expect("plain")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_replaced_generated_work_attempt_is_superseded_without_a_successor() {
+        assert!(restart_is_superseded(0, true));
+        assert!(!restart_is_superseded(-1, true));
+        assert!(!restart_is_superseded(0, false));
     }
 
     #[test]
