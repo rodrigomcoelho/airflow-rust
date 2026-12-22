@@ -306,6 +306,7 @@ step "dagproc/pool" sh harness/dagproc/pool.sh
 step "dagproc/next-run" sh harness/dagproc/next-run.sh
 step "dagproc/bundles" sh harness/dagproc/bundles.sh
 step "dagproc/discovery" sh harness/dagproc/discovery.sh
+step "dagproc/discovery-gap" sh harness/dagproc/discovery_gap.sh
 step "dagproc/write" sh harness/dagproc/write.sh
 step "dagproc/daemon" sh harness/dagproc/daemon.sh
 callbacks_ab() {
