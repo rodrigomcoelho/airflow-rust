@@ -117,11 +117,23 @@ done
   echo "backfill_defaults_probe was not parsed with config defaults" >&2
   exit 1
 }
+DEFAULTS_VERSION=$(psql_q "select v.id from dag_version v
+                              join serialized_dag s on s.dag_version_id = v.id
+                             where v.dag_id = 'backfill_defaults_probe'
+                               and s.data->'client_defaults'->'tasks'->>'retries' = '4'
+                               and s.data->'client_defaults'->'tasks'->>'queue' = 'probe_default_queue'
+                             order by v.version_number desc limit 1")
+EXECUTOR_VERSION=$(psql_q "select v.id from dag_version v
+                              join serialized_dag s on s.dag_version_id = v.id
+                             where v.dag_id = 'backfill_executor_probe'
+                               and s.data->'client_defaults'->'tasks'->>'retries' = '4'
+                               and s.data->'client_defaults'->'tasks'->>'queue' = 'probe_default_queue'
+                             order by v.version_number desc limit 1")
 create_existing_run backfill_defaults_probe repro_defaults_run 2026-11-21T00:00:00Z success
-psql_q "update dag_run set bundle_version='defaults-probe'
+psql_q "update dag_run set bundle_version='defaults-probe', created_dag_version_id='$DEFAULTS_VERSION'::uuid
          where dag_id='backfill_defaults_probe' and run_id='repro_defaults_run'" >/dev/null
 create_existing_run backfill_executor_probe repro_executor_run 2026-11-22T00:00:00Z success
-psql_q "update dag_run set bundle_version='executor-probe'
+psql_q "update dag_run set bundle_version='executor-probe', created_dag_version_id='$EXECUTOR_VERSION'::uuid
          where dag_id='backfill_executor_probe' and run_id='repro_executor_run'" >/dev/null
 
 COMPRESSED_TARGET=$(psql_q "select s.id from serialized_dag s

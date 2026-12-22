@@ -1984,6 +1984,23 @@ mod tests {
     }
 
     #[test]
+    fn effective_clear_tasks_feed_relative_priority_weights() {
+        let dag = json!({"tasks": [
+            {"__var": {"task_id": "a", "task_type": "EmptyOperator",
+                       "downstream_task_ids": ["b"], "weight_rule": "downstream"}},
+            {"__var": {"task_id": "b", "task_type": "EmptyOperator"}}
+        ]});
+        let defaults = json!({"tasks": {"priority_weight": 4}});
+        let tasks = effective_clear_tasks(&dag, Some(&defaults)).expect("supported");
+        let by_id: HashMap<&str, &Value> =
+            tasks.iter().map(|(id, task)| (id.as_str(), task)).collect();
+        assert_eq!(
+            crate::dags_write::priority_weight(&tasks["a"], &by_id, "downstream"),
+            8
+        );
+    }
+
+    #[test]
     fn client_defaults_fold_into_effective_clear_tasks() {
         let dag = probe_dag(json!({"task_id": "t", "task_type": "EmptyOperator"}));
         let defaults = json!({"tasks": {"retries": 5, "queue": "probe_queue",
