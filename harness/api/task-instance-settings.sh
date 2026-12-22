@@ -26,7 +26,9 @@ UNSUPPORTED="task_instance_settings_unsupported"
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
   rm -f "$FALLBACK_LOG"
-  (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/task-instance-settings-front.log 2>&1 &)
+  (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" \
+    RUST_ORIGINAL_COMMAND=".venv/bin/python scripts/port-forward.py {port} 127.0.0.1 8080" \
+    sh scripts/run-rust-server.sh > /tmp/task-instance-settings-front.log 2>&1 &)
   for _ in $(seq 1 90); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
     [ "$code" = "200" ] && break
