@@ -62,11 +62,11 @@ start_worker() {
 }
 
 trigger_run() {
-  local dag="$1" run="$2"
+  local dag="$1" run="$2" logical="${3:-2026-11-19T00:00:00Z}"
   local code
   code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $REST" \
     -H 'Content-Type: application/json' \
-    -d "{\"dag_run_id\":\"$run\",\"logical_date\":\"2026-11-19T00:00:00Z\"}" \
+    -d "{\"dag_run_id\":\"$run\",\"logical_date\":\"$logical\"}" \
     "$BASE/api/v2/dags/$dag/dagRuns")
   [ "$code" = "200" ] || [ "$code" = "201" ] || {
     echo "cannot trigger $dag/$run: HTTP $code" >&2
@@ -355,7 +355,7 @@ stop_worker
   RUST_WORKER_CONCURRENCY=2 \
   target/debug/airflow-worker > "$WORK/worker-sslcert.log" 2>&1 &)
 sleep 2
-trigger_run hardening_quick tls_cert
+trigger_run hardening_quick tls_cert 2026-11-19T00:00:01Z
 wait_run_terminal hardening_quick tls_cert 90
 [ "$(run_state hardening_quick tls_cert)" = "success" ] || {
   echo "HTTPS ssl_cert run failed" >&2
