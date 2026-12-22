@@ -1,7 +1,6 @@
 # syntax=docker/dockerfile:1
 # The Rust stack on top of the 3.4.1 image: the Python environment stays for the DAG parser, the
-# worker bridge, the triggerer child and the Celery healthcheck; every long-running service is a
-# Rust binary.
+# worker bridge and the triggerer child; every long-running service is a Rust binary.
 #
 # ADR-001: `docker-compose.yaml` mirrors the reference services, ports, env, volumes and equivalent
 # healthchecks.
@@ -73,8 +72,9 @@ COPY --from=build /build/target/release/airflow-scheduler /usr/local/bin/airflow
 COPY --from=build /build/target/release/airflow-worker /usr/local/bin/airflow-worker
 COPY --from=build /build/target/release/airflow-triggerer /usr/local/bin/airflow-triggerer
 COPY --from=build /build/target/release/airflow-dagproc /usr/local/bin/airflow-dagproc
-# The healthchecks and the init service use the Rust CLI; `/home/airflow/.local/bin` comes first in
-# the image's PATH, so the binary shadows the Python console script.
+# The scheduler/dagproc/triggerer healthchecks and the init service use the Rust CLI;
+# `/home/airflow/.local/bin` comes first in the image's PATH, so the binary shadows the Python
+# console script.
 COPY --from=build /build/target/release/airflow /home/airflow/.local/bin/airflow
 # Both UIs ship in the image: the default Rust UI client under `/opt/airflow/ui-rust` (served at
 # `/static/rust-ui/`) and the 3.4.0 React dist (fallback and `AIRFLOW__RUST_UI__MODE=react`).

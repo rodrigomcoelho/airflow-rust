@@ -38,6 +38,9 @@ airflow-config = { workspace = true }
 airflow-dags = { workspace = true }
 airflow-execution = { workspace = true }
 airflow-api-core = { path = "../airflow-api-core" }
+airflow-ui-i18n = { path = "../airflow-ui-i18n" }
+airflow-daghash = { workspace = true }
+md-5 = { workspace = true }
 airflow-scheduler = { workspace = true }
 airflow-triggerer = { workspace = true }
 airflow-ui = { workspace = true, features = ["server"] }

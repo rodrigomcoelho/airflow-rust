@@ -28,9 +28,8 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 | Triggerer child (`triggerer_child.py`) | One child per assigned trigger | **Yes per deferred trigger** | U trigger class/`run()`/callback; decrypt/event protocol/task-end/`CallbackTrigger` moved to Rust; minimal serde payload shim I |
 | Metadata child (`metadata_child.py`) | One fresh process per request | **Yes** (plugins, providers, config, hooks, connection test, plugin import errors) | U plugin/provider code; DTO/validation/masking/pagination I |
 | Extra-links child (`extra_links_child.py`) | One fresh process per `.../links` request | **Yes** when links are requested | U operator link methods/plugins; TI resolution/DagBag/JSON I |
-| Scheduler executor callback child (`executor_callback_child.py`) | One fresh process per pending executor callback | **Yes per callback** | U callback/DAG-file module; decode/introspection/error framing I |
+| Scheduler executor callback child (`executor_callback_child.py`) | One fresh process per pending executor callback | **Yes per callback** | U callback/DAG-file module; outer envelope/context/timeout moved to Rust (C1); serde kwargs/introspection/error framing I |
 | Init config seed | Native `airflow config list` in `airflow-init` (moved to Rust in F1) | **Yes, one-shot** | moved to Rust |
-| Worker healthcheck | `celery ... inspect ping` every 30 s | **Yes** | I entirely |
 | `airflow` CLI fallback | Any invocation outside the 14 native command shapes | **No** for default compose commands; runs the image Python CLI in the packaged image (P0) | Mixed U/I; see §1.9 |
 | `flower` profile | Optional profile only | No | External monitoring tool |
 
@@ -51,12 +50,12 @@ Counts on current `origin/main`:
 - **CLI**: 14 native command shapes in `crates/airflow-api-server/src/bin/airflow.rs`; one fallback
   edge at lines 428-441, which runs the image Python CLI when the host script is absent (P0, §1.9).
 - **Default deployment proxy hits**: the fallback api-server process always; FAB `/auth/*` pages and
-  assets; `/static/i18n/*`; SimpleAuth-only `/auth/token*` routes under FAB; restricted-reader
+  assets; SimpleAuth-only `/auth/token*` routes under FAB; restricted-reader
   prechecks; query keys outside the native allow-lists on 9 list routes; write/route families that
   are currently gated on `SimpleAuthManager` + `multi_team`; clear/dry-run and other valid shapes
   listed in §2.3; and the valid OpenAPI operations that still have no native method. One-shot Python
-  children (metadata, extra links, dagproc, worker, triggerer, callbacks, seed, healthcheck) are
-  default hits outside `original::proxy`.
+  children (metadata, extra links, dagproc, worker, triggerer, callbacks, seed) are default hits
+  outside `original::proxy`; the worker healthcheck moved to native Rust (C3).
 
 ---
 
@@ -101,6 +100,13 @@ the full api-server fallback.
 assets, dynamic i18n bundles, `auth/token` SimpleAuth routes under FAB, restricted-Dag readable
 filtering, query/body validation, legacy serialized payloads, clear/dry-run/backfill shapes,
 unregistered methods, unknown/unowned paths, and any React-mode page/BFF fallback.
+
+**F4 moved (2026-12-21).** `/static/i18n/languages.json` and `/static/i18n/locales/*` are served
+natively by `crates/airflow-api-server/src/units/ui_i18n.rs`: embedded 3.4.1 bundles, a one-time
+startup snapshot of plugin `ui_translations` through `scripts/metadata_child.py` (`ui_translations`
+mode), Python-exact merged JSON, ETag/304 on locale files and `Cache-Control: no-cache` on the
+language list. `dynamic_translation_path` and its proxy are gone; neither route reaches
+`original::proxy`.
 
 ### 1.2 dag-processor child — `scripts/dagproc_child.py`
 
@@ -399,39 +405,56 @@ timeout (`152`) and relays the response/error (`156-182`). Compose line 104:
 
 ### 1.7 Scheduler executor callback child — `scripts/executor_callback_child.py`
 
-**Spawn and frequency.** `crates/airflow-scheduler/src/deadlines.rs:231-295`
-(`run_executor_callback`) reads `RUST_SCHEDULER_PYTHON` (default `python3.13`, lines `247-248`),
-spawns `python -c <EXECUTOR_CALLBACK_CHILD>` (`249-254`) where the script is embedded at line
-`295`, feeds request JSON on stdin, waits without a timeout (`266`), and writes callback state/
-output to the DB (`277-292`). `process_executor_callbacks()` (`297-330`) queues up to 10 pending
-executor callbacks per call; the scheduler loop invokes both deadline and executor callback
-processing at `crates/airflow-scheduler/src/port.rs:555-556`. Host adapter
-`scripts/run-rust-scheduler.sh` sets `RUST_SCHEDULER_PYTHON`; the packaged compose does not set it,
-so the image default is `python3.13`.
+**Spawn and frequency.** `crates/airflow-scheduler/src/deadlines.rs:234-351`
+(`run_executor_callback`, `wait_child`, `callback_execution_timeout`) reads
+`RUST_SCHEDULER_PYTHON` (default `python3.13`), decodes the stored row with
+`crates/airflow-scheduler/src/callback.rs:65-...` (`decode_row`), spawns
+`python -c <EXECUTOR_CALLBACK_CHILD>` where the script is embedded at line `351`, feeds the
+decoded envelope JSON on stdin, waits up to `[callbacks] callback_execution_timeout` seconds
+(Airflow 3.4.1 default `0` disables the timeout; a positive value kills the child and records
+`failed` with `Callback execution timeout exceeded`), and writes callback state/output to the DB.
+`process_executor_callbacks()` (`354-382`) queues up to 10 pending executor callbacks per call;
+the scheduler loop invokes both deadline and executor callback processing at
+`crates/airflow-scheduler/src/port.rs:555-556`. Host adapter `scripts/run-rust-scheduler.sh` sets
+`RUST_SCHEDULER_PYTHON`; the packaged compose does not set it, so the image default is
+`python3.13`.
 
 **What it does, line-referenced.**
 
-- `scripts/executor_callback_child.py:13-65`: `accepts_context()` signature check (`13-16`), reads
-  request JSON (`20`), imports `import_string`/`BaseSerialization` (`21-22`), deserializes the
-  callback data (`24`), extracts path/kwargs (`25-35`), decodes `serde` kwargs (`29-35`), resolves
-  `unusual_prefix_` callbacks by loading the Dag file (`36-44`), otherwise `import_string(path)`
-  (`46`), calls the callback with/without context and adapts a callable result (`47-59`), formats
-  failures (`60-64`) and prints the JSON result (`68-69`).
+- `crates/airflow-scheduler/src/callback.rs:65-216`: unwraps the row's ExtendedJSON `data` dict
+  envelope, extracts `path`, validates `kwargs_encoding` with the 3.4.1 error
+  (`Callback execution failed: ValueError: Unsupported callback kwargs encoding: <repr>`; missing
+  or falsy means a legacy row), decodes current rows' kwargs envelope into serde-encoded values,
+  removes `context` and frames it as the reference `CallbackDTO.model_dump_json` JSON (ISO-8601
+  datetimes, ISO-8601 timedeltas, tuples/sets as arrays), and builds the child request
+  `{path, args, context, kwargs_encoding, dags_folder, relative_fileloc}` (`26-63`). Legacy rows
+  keep their raw kwargs subtree for the child's `BaseSerialization.deserialize` fallback.
+- `scripts/executor_callback_child.py:20-76`: reads the envelope JSON (`21`), checks the path
+  (`22-24`), inflates current-row kwargs with `airflow.sdk.serde.deserialize` and attaches the
+  framed context (`25-32`), resolves legacy rows with `BaseSerialization.deserialize` only when
+  `kwargs_encoding` is absent (`33-40`), resolves `unusual_prefix_` callbacks by loading the Dag
+  file (`44-51`) or `import_string(path)` (`53`), calls the callback with/without context and
+  adapts a callable result (`54-66`), formats failures (`67-71`) and prints the JSON result (`76`).
 
 **(U) User code.**
 
-- The callback callable body and its imports (`import_string(path)` at `46`, or the user Dag file
-  executed at `41-43`); the callback invocation at `50`/`52` and any callable result at `53-59`.
-- Any user/provider module imported by the callback.
+- The callback callable body and its imports (`import_string(path)` at `53`, or the user Dag file
+  executed at `44-51`); the callback invocation at `56`/`59` and any callable result at `60-66`.
+- Any user/provider module imported by the callback; user kwargs objects are reconstructed by the
+  SDK serde helper.
 
 **(I) Airflow internals.**
 
-- JSON request/result framing (`19-20`, `68-69`), `BaseSerialization.deserialize` ExtendedJSON
-  decoding (`22-24`), serde kwargs decoding (`29-35`), `unusual_prefix_` Dag-file loader logic and
-  path resolution (`36-44`), `accepts_context`/`accepts_keyword_args` signature introspection
-  (`13-16`, `49`, `54-59`), callable-result adaptation (`53-59`), exception message formatting
-  (`60-64`), and the DB request/answer plumbing in `deadlines.rs:231-293` (plus missing wait
-  timeout at `266` and cold import per callback).
+- **Moved in C1:** outer `BaseSerialization.deserialize` ExtendedJSON decoding, path extraction,
+  `kwargs_encoding` validation, `context` framing and envelope plumbing live in
+  `crates/airflow-scheduler/src/callback.rs`; the child wait timeout (`deadlines.rs:234-266`) now
+  honors `[callbacks] callback_execution_timeout` (default `0` disabled) and kills hung children.
+  The child no longer imports `BaseSerialization` on current rows.
+- Remaining: serde kwargs decoding (`airflow.sdk.serde.deserialize`, kept in the child per the
+  user-kwargs boundary) and the legacy-row `BaseSerialization` fallback, `unusual_prefix_`
+  Dag-file loader and path resolution (`44-53`), `accepts_context`/`accepts_keyword_args`
+  signature introspection (`14-17`, `54-66`), callable-result adaptation, exception message
+  formatting (`67-71`), JSON framing, and cold import per callback.
 
 ### 1.8 Init/config seed, worker healthcheck and optional profiles
 
@@ -452,12 +475,14 @@ path is a directory or its missing parent is outside `AIRFLOW_HOME`.
   `airflow db migrate` (`198`) and Rust `airflow users create` with all six arguments (`199-201`),
   then `chown` (`202`). **U:** none. **I:** moved to `airflow-config` (F1); the writer reproduces
   the reference default file byte-for-byte apart from the generated secrets.
-- **Worker healthcheck** — `docker-compose.yaml:159-164`: every 30 s runs the Celery CLI
-  `celery --app airflow.providers.celery.executors.celery_executor.app inspect ping` with
-  `-d "celery@$HOSTNAME"` (and a second provider app fallback, line `160`), a Python Celery/Kombu
-  CLI. **U:** none. **I:** entirely; the Rust worker already answers the pidbox ping
-  (`airflow-worker.rs:28-105`, `harness/worker/pidbox.sh`), so the healthcheck should be a Rust
-  pidbox/health command.
+- **Worker healthcheck (moved by C3)** — `docker-compose.yaml:159-164`: before C3, every 30 s ran
+  the Python Celery/Kombu CLI `celery ... inspect ping -d "celery@$HOSTNAME"` (with a second
+  provider app fallback) to prove the worker answered a pidbox ping. It now runs the native Rust
+  command `airflow-worker --healthcheck` (`crates/airflow-worker/src/pidbox.rs`), which sends a
+  directed pidbox `ping` over the same Redis fanout topic and waits for the matching pong reply;
+  the 30 s interval, 10 s timeout, 5 retries and 30 s start period are unchanged. **U:** none.
+  **I:** moved to Rust; external `celery inspect ping` still works against the Rust worker
+  (`harness/worker/pidbox.sh`).
 - **`flower` profile** — `docker-compose.yaml:214-218`: optional profile-only
   `command: celery flower` (`216`), a Python Celery monitoring process. **U:** none. **I:**
   external monitoring tool; out of the default deployment and not on the critical path.
@@ -598,7 +623,7 @@ is a safety valve and not a production trigger.
 | Extra links | `route_101` `2757-2769` (`2758` combined kill switch + `!extra_links_native()`) | `RUST_API_CHILD` unset (`extra_links.rs:19-21`) | **No proxy in default** (child spawns instead); proxy when child env missing |
 | Metadata routes | `metadata_route` `2979-3041` (`2986` kill switch + `!metadata_native()`, `2996` invalid `limit`/`offset`, `3012`/`3015` non-Simple claims on team plugins) | `RUST_API_METADATA_CHILD` unset, invalid query params, multi-team non-Simple claim fallback | **No proxy in default** (child spawns instead); proxy in dev without env / invalid query |
 | Config | `route_2` `1005-1010`, `route_3` `1012-1027` | Kill switch or `expose_config()` true/non-sensitive-only (`airflow_api_core::config::expose_config`) | No: default expose_config=false answers native 403; expose_config=true proxies |
-| FAB/UI pages | `airflow_ui.rs:243,255,292,296,534,549` | `ui_or_proxy_with`: rust+unsupported or react+no dist; `static_or_proxy`: dynamic i18n always, no dist otherwise; `page_or_proxy_with` final fallback; `ui_api_or_react` react non-GET | **Yes**: FAB `/auth/*` unowned pages/assets via `page_or_proxy_with` final proxy (`534`); `/static/i18n/*` via `292`; React mode opt-in |
+| FAB/UI pages | `airflow_ui.rs:255,296,534,549` | `ui_or_proxy_with`: rust+unsupported or react+no dist; `static_or_proxy`: no dist otherwise (i18n native in F4); `page_or_proxy_with` final fallback; `ui_api_or_react` react non-GET | **Yes**: FAB `/auth/*` unowned pages/assets via `page_or_proxy_with` final proxy (`534`); React mode opt-in |
 | Simple login bodies | `simple_auth.rs:85` | SimpleAuthManager token body is not exactly two strings / wrong content type / malformed form | No: non-default SimpleAuth + malformed body safety net |
 | Dag bundles / dashboard / teams handlers | `system.rs:73,96,120` (`ApiError::Unsupported` query shape), `system.rs:157,254` (not Simple + multi_team), `teams.rs:27` (not Simple + multi_team) | Bundle detail/list query unsupported; legacy dashboard/teams routes called outside Simple+multi_team | Bundle shape safety net; legacy routes default-config proxies only if called |
 | UI `/ui/*` API patterns | `route_60` `1863-1874` (proxy `1871`); patterns `airflow_ui.rs:153-190` | `airflow_ui::api_path` matches one of 36 patterns | **No in default `rust` mode** for normal `/dags` pages and `/ui/api/*` (server fns native); legacy `/ui/<pattern>` and all React-mode BFF calls proxy (React mode is opt-in) |
@@ -639,17 +664,19 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
   `parsing_processes` `dagproc_child.py --pool` workers, 0 new spawns per steady idle loop, though
   user Dag parsing/timetables/callbacks remain Python), metadata child per metadata request, extra-links child per
   links request, worker bridge per task, triggerer child per trigger, executor callback child per
-  callback, init config seed once, worker `celery inspect ping` healthcheck every 30 s.
+  callback, init config seed once. The worker healthcheck is native Rust (`airflow-worker
+  --healthcheck`, C3).
 - **`original::proxy` hits in normal default use:** FAB `/auth/*` pages/assets (`page_or_proxy`
-  final proxy), `/static/i18n/languages.json` and `/static/i18n/locales/*`, restricted-reader
+  final proxy), restricted-reader
   prechecks for non-global FAB roles, list query keys outside allow-lists, dry-run clear bodies,
   `update_mask` writes, FAB-default proxies for the multi-team-gated valid writes above, the
   missing OpenAPI operations above, wrong-method/unknown-path safety net, and the three
   SimpleAuth-only auth routes under FAB if called.
 - **CLI:** default compose commands reach **zero** CLI fallback edges: init uses the direct
   `python3.13 -m airflow config list` seed (a Python process, not the CLI fallback), Rust
-  `airflow db migrate`, Rust `airflow users create` with all flags, and scheduler/dagproc/triggerer
-  healthchecks use native `airflow jobs check`; worker healthcheck calls `celery` directly. Any
+  `airflow db migrate`, Rust `airflow users create` with all flags, scheduler/dagproc/triggerer
+  healthchecks use native `airflow jobs check`, and the worker healthcheck uses native
+  `airflow-worker --healthcheck` (C3). Any
   other admin CLI command in the packaged image runs the image's Python CLI through the fallback
   (P0, §1.9).
 - **React mode opt-out (`AIRFLOW__RUST_UI__MODE=react`)** is non-default and brings back all 36
@@ -662,14 +689,14 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
 
 | Process | (U) must stay Python | (I) porting targets |
 |---|---|---|
-| Fallback api-server (`original.rs`) | Only user plugins/providers/operator links when `RUST_API_CHILD`/`RUST_API_METADATA_CHILD` are unset | FAB HTML/assets, i18n bundles, auth-manager routes, readable filters, validation, legacy shapes, method/route fallbacks, full Python api-server process |
+| Fallback api-server (`original.rs`) | Only user plugins/providers/operator links when `RUST_API_CHILD`/`RUST_API_METADATA_CHILD` are unset | FAB HTML/assets, auth-manager routes, readable filters, validation, legacy shapes, method/route fallbacks, full Python api-server process (i18n bundles moved to Rust in F4) |
 | dagproc child (`dagproc_child.py`) | Importing the user Dag file; constructing Dag/operator objects; plugin timetable methods; user Dag/task callbacks; plugin/operator Python imports | `DagSerialization.to_dict`, stability/xcom-loop guards, warnings/import-error formatting, source read, `bundles()`, `discover()`, built-in `next_run()`/timetable math (moved to Rust in D4; plugin timetables keep the minimal child), fork/manifest protocol, cold imports |
 | Worker bridge (`worker_bridge.py`) + supervisor/task-runner | User Dag import/task objects, operator lifecycle/`execute()`, hooks, user callbacks, user Jinja filters/macros/callables, `next_method` resume | Workload validation/dispatch, supervisor `/run`/heartbeat/`/state`, XCom push/pull & serialization, variable/connection/secret fetch, log path/shipping, retries/defer, template rendering engine, Dag bundle loading/context, lifecycle glue, fresh interpreter/process protocol |
 | Triggerer child (`triggerer_child.py`) | Trigger class import/instantiation, `trigger.run()` and event production, user callback callable | Trigger kwargs decrypt + event protocol/task-end classification/state mapping + `CallbackTrigger` mechanics (moved to Rust in T1/T2); child keeps SDK serde payload inflation/encoding and legacy fallback as minimal shim |
 | Metadata child (`metadata_child.py`) | Installed plugin/provider metadata and code, provider hook metadata, `Connection.test_connection()` hook, custom secrets backend provider hook | Config assembly/masking/DTOs, plugin/provider/import-error validation/filtering/pagination/JSON, connection-test validation/config gate/stored-transient logic, per-request spawn/timeout/cache |
 | Extra-links child (`extra_links_child.py`) | Operator `task.extra_links`/`get_extra_links()` and plugin link visibility code, user Dag/operator import | JSON/error framing, DBDagBag load, TI query/scope/task resolution, team visibility lookup/filter, sort/null/count, per-request spawn |
-| Executor callback child (`executor_callback_child.py`) | Callback callable body/import and Dag-file callback module; user kwargs objects needed by the callback | JSON protocol, ExtendedJSON/serde decode, path/module resolution/`unusual_prefix_` loader, signature introspection, callable-result adaptation, error formatting, DB/process plumbing |
-| Init seed / healthcheck | None | Config seed file generation (`config list`); Celery pidbox healthcheck |
+| Executor callback child (`executor_callback_child.py`) | Callback callable body/import and Dag-file callback module; user kwargs objects needed by the callback | JSON protocol, outer ExtendedJSON decode/context framing/timeout (moved to Rust in C1), serde kwargs/legacy BaseSerialization decode, path/module resolution/`unusual_prefix_` loader, signature introspection, callable-result adaptation, error formatting, DB/process plumbing |
+| Init seed / healthcheck | None | Config seed file generation (`config list`); worker pidbox healthcheck (moved to Rust in C3) |
 | `airflow` CLI fallback | Commands that execute/import user code (`dags test`, `tasks test`, `dags reserialize`, `plugins/providers` listing) | All admin/service commands, argument parsing/help/errors, CLI fallback script wiring (and the packaged-image 127 bug) |
 
 ---
@@ -715,9 +742,9 @@ every changed/priority file goes through cold imports or full scans. Do these fi
 | **W4b** | `feat(worker): thin task-runner child to user Dag/operator execution` — move Dag bundle/version loading, serialized-Dag-to-task context construction and lifecycle invocation glue to Rust; the Python child only imports the user Dag, constructs user task objects, calls operator hooks/`execute()`/callbacks and returns the user result; keep any custom Jinja helper boundary from W3. | `harness/worker/run.sh`, `concurrency.sh`, `local.sh`, `harness/canary/run.sh` (Bash/Python/templated/retry/deferrable), `harness/execution/routes.sh`; A/B Dag bundle/version loading and operator lifecycle across the canary corpus. | High: task-runner SDK protocol, Dag version loading/serialized inputs, operator/provider lifecycle semantics, deferred resume/next_method, user callback timing. |
 | **T1** (moved) | `feat(triggerer): decrypt trigger kwargs in Rust` — **moved to Rust:** `crates/airflow-triggerer/src/port.rs` decrypts legacy plaintext/Fernet-stored kwargs (MultiFernet key list, JSON parse) in `decrypt_kwargs` and sends the plaintext JSON object to the child; `scripts/triggerer_child.py` drops the `airflow.models.trigger` import and `Trigger._decrypt_kwargs` call, keeping only serde/legacy `BaseSerialization` kwargs inflation. Legacy plaintext/serde/Fernet formats and encryption-at-rest behavior (`triggerer/port.rs` assigned/encrypt paths) are preserved. | `harness/triggerer/run.sh`, `harness/execution/trigger.sh`, `harness/execution/version-kwargs.sh`; targeted encrypted/legacy/plaintext kwargs parity tests. | Medium: Fernet key rotation/format, legacy plaintext invalid JSON handling, kwargs serde envelope fidelity. |
 | **T2** (moved) | `feat(triggerer): move trigger event serde/task-end protocol to Rust` — **moved to Rust/minimal payload shim:** `crates/airflow-triggerer/src/event.rs` classifies yielded events by MRO (`BaseTaskEndEvent` task-end state mapping), parses the callback result/error records and builds `CallbackTrigger` commands/messages; `port.rs` owns the child protocol framing, infers `done`/`error` from exit status plus captured stderr, and runs `CallbackTrigger` states natively (`running`/`success`/`failed`). `scripts/triggerer_child.py` keeps only a local `import_string`, SDK serde payload inflation/encoding (plus legacy `BaseSerialization` fallback) and runs user `run()`/callback code; Airflow trigger-model/callback imports are gone. `RUST_TRIGGERER_REFERENCE=1` selects `scripts/triggerer_reference_child.py` for A/B. | `harness/triggerer/run.sh` (deferrable success/try=1), `harness/execution/trigger.sh`, `harness/execution/hitl.sh`, `scripts/deadline_trigger_probe.sh` (CallbackTrigger), `harness/scheduler/deadlines.sh`; A/B event payloads and task-end states; Rust unit tests for MRO classification/state mapping/callback errors. | High: SDK serde envelope for arbitrary event payloads, BaseTaskEndEvent subclasses, callback trigger behavior and deadline resumption; keep reference fallback via env until parity. |
-| **C1** | `feat(callback): decode executor callback payloads in Rust` — move `BaseSerialization.deserialize` (line 24) and serde kwargs decode (`29-35`) out of `executor_callback_child.py`; pass decoded callable path/args/context envelope from Rust; add a wait timeout to the child (`deadlines.rs:266`). | `harness/scheduler/deadlines.sh`, `callbacks.sh`, `task-callbacks.sh`; A/B callback outputs/states and failure messages. | Medium: ExtendedJSON polymorphism/encoded kwargs compatibility, legacy payload shapes, timeout behavior. |
+| **C1** (moved) | `feat(callback): decode executor callback payloads in Rust` — **moved to Rust:** `crates/airflow-scheduler/src/callback.rs` decodes the stored ExtendedJSON row into the `path`/`args`/`context` envelope (context framed as `CallbackDTO.model_dump_json` JSON with ISO-8601 datetimes), validates `kwargs_encoding` with the 3.4.1 error and keeps legacy rows' raw kwargs for the child; `deadlines.rs` adds the `[callbacks] callback_execution_timeout` wait/kill (default `0` disabled). `scripts/executor_callback_child.py` keeps `airflow.sdk.serde.deserialize` for kwargs and `BaseSerialization.deserialize` only on legacy rows, dropping the outer `BaseSerialization` decode. | `harness/scheduler/deadlines.sh`, `callbacks.sh`, `task-callbacks.sh`; A/B callback outputs/states and failure messages. | Medium: ExtendedJSON polymorphism/encoded kwargs compatibility, legacy payload shapes, timeout behavior. |
 | **C2** | `feat(callback): slim executor callback child to user callable invocation` — move path/module resolution, `unusual_prefix_` loader framing, signature introspection/context adaptation, callable-result handling and error formatting (`executor_callback_child.py:13-16,36-64`) to Rust/a minimal contract; child only loads the user module/callable (including user Dag file) and invokes it. | `harness/scheduler/deadlines.sh`, `callbacks.sh`, `task-callbacks.sh`; edge cases for context parameter, callable return factory, `unusual_prefix_`, missing path, exception message. | Medium: Python signature/callable semantics, Dag-file callback loading (user code), error strings. |
-| **C3** | `fix(compose): replace Python worker healthcheck with native Rust check` — replace `celery ... inspect ping` (`docker-compose.yaml:160`) with a native Rust pidbox/health command or worker health endpoint that proves the worker answers ping; keep equivalent health semantics/interval. | `harness/worker/pidbox.sh` (existing pidbox reply proof), `harness/stack/rust.sh` (all healthchecks), canary after compose up. | Low: healthcheck command availability in image, pidbox compatibility with external `celery inspect ping`. |
+| **C3** (moved) | `fix(compose): replace Python worker healthcheck with native Rust check` — **moved to Rust:** `docker-compose.yaml:160` now runs `airflow-worker --healthcheck` (same binary already in the image) instead of `celery ... inspect ping`; `crates/airflow-worker/src/pidbox.rs` builds the same pidbox `ping` envelope, publishes it on the Redis fanout topic, waits up to 1 s for the matching pong from the named node, and always removes its temporary reply list and `_kombu.binding.reply.celery.pidbox` binding (including on timeout). Interval, timeout, retries and start period are unchanged; external `celery inspect ping` compatibility is preserved. | `harness/worker/pidbox.sh` (external `celery inspect ping` proof, native healthcheck success for the matching node, failure for another node, and no leftover reply queue/binding on the no-worker timeout path), `harness/stack/rust.sh` (all 7 healthchecks), canary after compose up. | Low: healthcheck command availability in image, pidbox compatibility with external `celery inspect ping`. |
 
 ### Phase 3 — Remove default Python odds and the fallback api-server from the image
 
@@ -729,7 +756,7 @@ until its blocking conditions in this phase have landed.
 | **F1** (moved) | `fix(compose): seed airflow.cfg with the Rust config writer` — **moved to Rust (2026-12-21):** `airflow-init` (`docker-compose.yaml:197`) runs native `airflow config list >/dev/null`; `airflow_config::seed_default_config()` writes the 3.4.1 default `airflow.cfg` from the generated `default_cfg.txt` template, honoring `AIRFLOW_HOME`/`AIRFLOW_CONFIG` expansion, env→cfg→default precedence for the fernet-key decision, generated sensitive keys, mode `0600`, missing-parent rules and existing-file/`[rust_ui]` preservation; `db migrate`/`users create` stay native. | `harness/stack/rust.sh` fresh volume init; `docs/research/config-precedence` config cases; A/B of generated `airflow.cfg` bytes vs reference (including env overrides, sensitive keys, `[rust_ui]` behavior). | Low/Medium: exact INI formatting/precedence/default file content; volume ownership/chown; init rerun idempotency. |
 | **F2** | `feat(metadata): cache plugin/provider metadata and shape responses in Rust` — make the metadata child a bounded snapshot/provider-hook process rather than a per-request Airflow import: cache plugins/providers/import-errors/hook metadata; move config assembly/masking and plugin/provider DTO validation/filtering/pagination/JSON serialization (`metadata_child.py:97-194`) to Rust; keep provider hooks (`test_connection`, `hook_meta_data`, custom secrets) as the (U) extension boundary, with connection-test route validation/stored-transient logic native (`admin.rs:862-899`). | `harness/api/plugins.sh`, `connection-test.sh`, `teams-system.sh`, UI parity admin pages; A/B latency and process count for repeated `/plugins`, `/providers`, `/ui/connections/hook_meta` and stored connection-test requests; plugin/provider freshness test after install/restart. | Medium/High: snapshot invalidation/freshness, provider-installed config keys, team filtering, plugin validation/error ordering, hook metadata shape; keep fallback env for A/B. |
 | **F3** | `feat(extra-links): resolve TaskInstance and task scope in Rust, run only user link methods in Python` — move TI lookup, coordinate/scope resolution, version lookup, multi-team lookup, sorting and JSON framing (`extra_links_child.py:41-105`) to Rust; child only reconstructs the user operator/task (or uses a minimal task object) and calls `get_extra_links`/reads `extra_links`; remove per-request DBDagBag/full Airflow import where possible. | `harness/api/extra-links.sh`, `list-mapped.sh` (region/loop coordinates), UI task-instance links parity; A/B request latency/process count. | Medium/High: operator reconstruction for looped/mapped/regional tasks and pinned Dag versions, plugin global links/team visibility, custom operator link methods; keep child boundary for user code. |
-| **F4** | `feat(ui): serve i18n languages and locale bundles natively` — implement `/static/i18n/languages.json` and `/static/i18n/locales/*` in Rust (merge plugin locales from the metadata snapshot/embedded 3.4.1 bundles); remove `dynamic_translation_path` proxy (`airflow_ui.rs:146-148,291-292`). | `harness/api/ui.sh`, `harness/ui-parity` English/RTL/locale cases, `harness/api/plugins.sh` plugin locale case; A/B language JSON and locale bundles bytes; assert no `/static/i18n` fallback lines. | Medium: plugin locale merge, exact JSON/bundle parity, cache headers, locale list completeness. |
+| **F4** (moved) | `feat(ui): serve i18n languages and locale bundles natively` — **moved to Rust (2026-12-21):** `units/ui_i18n.rs` serves `/static/i18n/languages.json` and `/static/i18n/locales/*` from the embedded 3.4.1 bundles plus a one-time startup snapshot of plugin `ui_translations` (metadata child `ui_translations` mode) deep-merged with Python `json.dumps` bytes, ETag/304 on locale files and `Cache-Control: no-cache` on the language list; `dynamic_translation_path` and its proxy are removed. | `harness/api/ui.sh`, `harness/ui-parity` English/RTL/locale cases, `harness/api/plugins.sh` plugin locale case; A/B language JSON and locale bundles bytes; assert no `/static/i18n` fallback lines. | Medium: plugin locale merge, exact JSON/bundle parity, cache headers, locale list completeness. |
 | **F5** | `feat(auth): serve FAB login/logout HTML and static assets natively` — replace the login/logout `/auth/*` unowned page and asset proxies (FAB login HTML/assets) with native pages/assets per ADR-106; remove reliance on `page_or_proxy` final proxy for the login flow (`airflow_ui.rs:534`). | `harness/api/auth.sh`, `session.sh`, `token.sh`, `harness/api/ui.sh`, `harness/ui-parity` login routes; A/B login flow bytes/cookies/redirects; fallback log empty for the login tour. | Medium/High: FAB HTML/asset fidelity, cookies/redirects/CSRF/session behavior, third-party assets, login/logout edge cases. |
 | **F5b** | `feat(auth): serve FAB security pages/iframe natively` — replace proxied FAB security pages/assets (`/auth/users/*`, `/auth/roles/*`, ... iframe entries) with a native security surface or native pages per ADR-106; remove the remaining `/auth/*` proxy hits after F5. | `harness/api/permissions.sh`, `simple-auth.sh` ui-roles, `harness/ui-parity` security/RT-32 routes; A/B security page content and deep links; fallback log empty for the security tour. | Medium/High: FAB security page/iframe fidelity, browser assets/deep links, permission rendering, legacy security URLs. |
 | **F6** | `feat(api): native readable-Dag filtering for restricted readers` — port the remaining restricted-reader filters that force `require_unfiltered`/wildcard proxies (`mod.rs:1092-1102,1135,1222,1246,2127,2496,2521,2535`; routes 8, 9, 14, 15, 30, 31, 33, 67, 88, 89, 90, 91) so non-global FAB/per-Dag readers get native filtered answers; remove the precheck proxies. | `harness/api/permissions.sh`, `token.sh` (0 fallback lines), `simple-auth.sh` roles, `teams-browse.sh`/`teams-graphs.sh`/`teams-system.sh`, Viewer probes; A/B row totals/redaction for restricted users. | High: data disclosure if filter misses a join/row; permission semantics per route, `All Import Errors`/`All Audit Logs`, wildcard `~`, 403/404 ordering. |

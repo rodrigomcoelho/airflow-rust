@@ -4,105 +4,11 @@
 //! The bridge runs inside the worker container as a child process, so the task keeps the
 //! container's dags folder, logs volume and network; the Rust process owns the queue and slot.
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-use serde_json::{Value, json};
 use std::time::Duration;
 
 use airflow_worker::bridge::{Bridge, BridgeConfig};
 
 const DEFAULT_QUEUE: &str = "default";
-
-/// `celery inspect ping` — the compose healthcheck (`compose.reference.yaml:174`) — is a pidbox
-/// broadcast on the kombu fanout topic; the reply goes to `<oid>.reply.celery.pidbox`.
-/// Only `ping` is answered: `revoke`/`shutdown`/`active_queues` are not (W4 partial).
-fn spawn_pidbox(url: &str, node: String) {
-    let url = url.to_string();
-    std::thread::spawn(move || {
-        // A lost connection must not silence the healthcheck for the process's lifetime.
-        loop {
-            if let Err(err) = pidbox_loop(&url, &node) {
-                eprintln!("airflow-worker: pidbox reconnecting: {err}");
-                std::thread::sleep(Duration::from_secs(1));
-            }
-        }
-    });
-}
-
-fn pidbox_loop(url: &str, node: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let client = redis::Client::open(url)?;
-    let db = client.get_connection_info().redis_settings().db();
-    let mut subscriber = client.get_connection()?;
-    let mut publisher = client.get_connection()?;
-    let mut pubsub = subscriber.as_pubsub();
-    let topic = format!("/{db}.celery.pidbox");
-    pubsub.psubscribe(&topic)?;
-    println!("airflow-worker: pidbox listening on {topic} as {node}");
-    let mut clock = 0u64;
-    loop {
-        let message = pubsub.get_message()?;
-        let payload: String = message.get_payload()?;
-        clock += 1;
-        if let Err(err) = answer(&mut publisher, &payload, node, clock) {
-            eprintln!("airflow-worker: pidbox message ignored: {err}");
-        }
-    }
-}
-
-fn answer(
-    publisher: &mut redis::Connection,
-    payload: &str,
-    node: &str,
-    clock: u64,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let envelope: Value = serde_json::from_str(payload)?;
-    let body = envelope
-        .get("body")
-        .and_then(Value::as_str)
-        .ok_or("no body")?;
-    let request: Value = serde_json::from_slice(&STANDARD.decode(body)?)?;
-    if request.get("method").and_then(Value::as_str) != Some("ping") {
-        return Ok(());
-    }
-    // `destination` is null for a broadcast and a list for `-d`; only answer when we are named.
-    if let Some(destinations) = request.get("destination").and_then(Value::as_array)
-        && !destinations
-            .iter()
-            .any(|value| value.as_str() == Some(node))
-    {
-        return Ok(());
-    }
-    let reply_to = request.get("reply_to").ok_or("no reply_to")?;
-    let exchange = reply_to
-        .get("exchange")
-        .and_then(Value::as_str)
-        .ok_or("no reply exchange")?;
-    let routing_key = reply_to
-        .get("routing_key")
-        .and_then(Value::as_str)
-        .ok_or("no reply routing key")?;
-    let ticket = request.get("ticket").and_then(Value::as_str).unwrap_or("");
-    let body = STANDARD.encode(serde_json::to_vec(&json!({ node: { "ok": "pong" } }))?);
-    let reply = json!({
-        "body": body,
-        "content-encoding": "utf-8",
-        "content-type": "application/json",
-        "headers": { "ticket": ticket, "clock": clock },
-        "properties": {
-            "delivery_mode": 1,
-            "delivery_info": { "exchange": exchange, "routing_key": routing_key },
-            "priority": 0,
-            "body_encoding": "base64",
-            "delivery_tag": format!("{}-{}", std::process::id(), clock),
-        },
-    });
-    let queue = format!("{routing_key}.{exchange}");
-    let _: i64 = redis::cmd("LPUSH")
-        .arg(&queue)
-        .arg(reply.to_string())
-        .query(publisher)?;
-    Ok(())
-}
 
 /// `redis://user:password@host` with the password masked, for logs: the broker URL is a secret
 /// when it carries credentials and the worker prints it at startup.
@@ -210,12 +116,6 @@ fn handle_frame(bridge: &mut Bridge, raw: &str) {
 fn main() {
     let url = std::env::var("RUST_WORKER_REDIS_URL")
         .unwrap_or_else(|_| "redis://localhost:16379/0".to_string());
-    let queue = std::env::var("RUST_WORKER_QUEUE").unwrap_or_else(|_| DEFAULT_QUEUE.to_string());
-    let concurrency: usize = std::env::var("RUST_WORKER_CONCURRENCY")
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(16);
     let node = std::env::var("RUST_WORKER_NODENAME").unwrap_or_else(|_| {
         format!(
             "celery@{}",
@@ -224,7 +124,25 @@ fn main() {
                 .unwrap_or_else(|_| "localhost".to_string())
         )
     });
-    spawn_pidbox(&url, node);
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        match airflow_worker::pidbox::check(&url, &node, Duration::from_secs(1)) {
+            Ok(()) => {
+                println!("{node}: OK");
+                return;
+            }
+            Err(err) => {
+                eprintln!("airflow-worker: healthcheck failed: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+    let queue = std::env::var("RUST_WORKER_QUEUE").unwrap_or_else(|_| DEFAULT_QUEUE.to_string());
+    let concurrency: usize = std::env::var("RUST_WORKER_CONCURRENCY")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(16);
+    airflow_worker::pidbox::spawn(&url, node);
     println!("airflow-worker: {concurrency} slot(s) on {queue}");
     let bridge_config = BridgeConfig::from_env();
     let mut slots = Vec::with_capacity(concurrency);

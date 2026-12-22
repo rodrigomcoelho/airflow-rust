@@ -6,9 +6,9 @@
 //! loads every bundle over HTTP. This module keeps the fetched, runtime-owned bundles so
 //! [`I18n`](crate::I18n) can resolve them before the embedded ones.
 //!
-//! The routes stay on the Python fallback (`airflow_ui.rs::dynamic_translation_path`), so the
-//! browser fetch in `airflow-ui` gets the merged bundle without the Rust side knowing the merge
-//! algorithm, as the accepted decision requires.
+//! The Rust api-server serves these routes natively from the embedded bundles plus the plugin
+//! translations loaded at startup (`units/ui_i18n.rs`, F4). This module keeps the fetched,
+//! runtime-owned bundles so [`I18n`](crate::I18n) can resolve them before the embedded ones.
 
 use std::collections::HashMap;
 

@@ -35,6 +35,7 @@ mod relative;
 pub mod detect;
 pub mod resolver;
 
+pub use bundles::{embedded_bundle, is_bundled_language};
 pub use detect::{Direction, accepted_language, detect_language, direction, normalize_language};
 pub use duration::{DurationPart, DurationUnit, format_duration};
 pub use number::format_number;
