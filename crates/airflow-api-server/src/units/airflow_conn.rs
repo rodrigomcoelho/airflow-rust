@@ -1044,38 +1044,32 @@ pub async fn handle_write(
             }
         }
         TeamBody::ConnectionPost(input) => {
-            match airflow_conn::connection_exists(&input.connection_id).await {
-                Ok(true) => unique_violation_response(),
-                Ok(false) => {
-                    let description = input.description.flatten();
-                    let host = input.host.flatten();
-                    let login = input.login.flatten();
-                    let schema = input.schema.flatten();
-                    let extra = input.extra.flatten();
-                    let team_name = input.team_name.flatten();
-                    match airflow_conn::insert_connection(
-                        &input.connection_id,
-                        &input.conn_type,
-                        description.as_deref(),
-                        host.as_deref(),
-                        login.as_deref(),
-                        input.password.as_deref(),
-                        schema.as_deref(),
-                        input.port.flatten(),
-                        extra.as_deref(),
-                        team_name.as_deref(),
-                    )
-                    .await
-                    {
-                        Ok(connection) => json(
-                            StatusCode::CREATED,
-                            serde_json::to_string(&connection)
-                                .expect("ConnectionResponse always serialises"),
-                        ),
-                        Err(err) => write_db_error(err),
-                    }
-                }
-                Err(err) => server_error(err),
+            let description = input.description.flatten();
+            let host = input.host.flatten();
+            let login = input.login.flatten();
+            let schema = input.schema.flatten();
+            let extra = input.extra.flatten();
+            let team_name = input.team_name.flatten();
+            match airflow_conn::insert_connection(
+                &input.connection_id,
+                &input.conn_type,
+                description.as_deref(),
+                host.as_deref(),
+                login.as_deref(),
+                input.password.as_deref(),
+                schema.as_deref(),
+                input.port.flatten(),
+                extra.as_deref(),
+                team_name.as_deref(),
+            )
+            .await
+            {
+                Ok(connection) => json(
+                    StatusCode::CREATED,
+                    serde_json::to_string(&connection)
+                        .expect("ConnectionResponse always serialises"),
+                ),
+                Err(err) => write_db_error(err),
             }
         }
         TeamBody::ConnectionPatch(input) => {

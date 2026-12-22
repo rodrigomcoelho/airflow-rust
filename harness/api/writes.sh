@@ -187,18 +187,18 @@ fi
   hit_as "$RESTRICTED" POST /api/v2/pools '{"name":"restricted_pool","slots":1,"include_deferred":false}'
   hit_as "$RESTRICTED" PATCH /api/v2/pools/default_pool '{"pool":"default_pool","slots":1,"include_deferred":false}'
   hit_as "$RESTRICTED" DELETE /api/v2/pools/default_pool
-  hit_as "$RESTRICTED" POST /api/v2/variables '{"key":"restricted_var","value":"restricted secret","description":"restricted desc"}'
+  hit_as "$RESTRICTED" POST /api/v2/variables '{"key":"restricted_var","value":"rsv-secret-one","description":"restricted desc"}'
   hit_as "$RESTRICTED" GET /api/v2/variables/restricted_var
-  hit_as "$RESTRICTED" PATCH /api/v2/variables/restricted_var '{"key":"restricted_var","value":"restricted updated secret","description":"restricted updated"}'
+  hit_as "$RESTRICTED" PATCH /api/v2/variables/restricted_var '{"key":"restricted_var","value":"rsv-secret-two","description":"restricted updated"}'
   hit_as "$RESTRICTED" GET /api/v2/variables/restricted_var
   hit_as "$RESTRICTED" POST /api/v2/connections '{"connection_id":"restricted_conn","conn_type":"http"}'
   hit_as "$RESTRICTED" DELETE /api/v2/connections/restricted_conn
   echo '### restricted bulk writes'
   hit_as "$RESTRICTED" PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"restricted_bulk_pool","slots":1,"include_deferred":false}]}]}'
   hit_as "$RESTRICTED" PATCH /api/v2/connections '{"actions":[{"action":"create","entities":[{"connection_id":"restricted_bulk_conn","conn_type":"http"}]}]}'
-  hit_as "$RESTRICTED" PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"restricted_bulk_var","value":"restricted bulk secret","description":"restricted bulk"}]}]}'
+  hit_as "$RESTRICTED" PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"restricted_bulk_var","value":"rbv-secret-one","description":"restricted bulk"}]}]}'
   hit_as "$RESTRICTED" GET /api/v2/variables/restricted_bulk_var
-  hit_as "$RESTRICTED" PATCH /api/v2/variables '{"actions":[{"action":"update","entities":[{"key":"restricted_bulk_var","value":"restricted bulk updated","description":"restricted bulk2"}]}]}'
+  hit_as "$RESTRICTED" PATCH /api/v2/variables '{"actions":[{"action":"update","entities":[{"key":"restricted_bulk_var","value":"rbv-secret-two","description":"restricted bulk2"}]}]}'
   hit_as "$RESTRICTED" DELETE /api/v2/variables/restricted_bulk_var
   echo '### admin bulk pools'
   hit PATCH /api/v2/pools '{"actions":[{"action":"create","entities":[{"name":"bulk_pool_persist","slots":2,"description":"bulk pool","include_deferred":false}]},{"action":"update","entities":[{"name":"bulk_pool_persist","slots":3,"description":"bulk pool 2","include_deferred":true}],"update_mask":["description","include_deferred"]},{"action":"create","action_on_existence":"overwrite","entities":[{"name":"bulk_pool_persist","slots":4}]}]}'
@@ -213,7 +213,7 @@ fi
   hit GET /api/v2/pools/bulk_pool_dup2
   hit PATCH /api/v2/pools '{"actions":[{"action":"update","action_on_non_existence":"overwrite","entities":[{"name":"missing_bulk_pool","slots":2,"include_deferred":false}]}]}'
   echo '### admin bulk variables'
-  hit PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_persist","value":"bulk secret","description":"bulk var"},{"key":"bulk_var_persist","value":"bulk secret 2","description":"bulk var 2"}]}]}'
+  hit PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_persist","value":"bkv-secret-one","description":"bulk var"},{"key":"bulk_var_persist","value":"bkv-secret-two","description":"bulk var 2"}]}]}'
 
   hit GET /api/v2/variables/bulk_var_persist
   hit PATCH /api/v2/variables '{"actions":[{"action":"create","entities":[{"key":"bulk_var_persist","value":"x"}]}]}'
@@ -231,7 +231,7 @@ fi
   hit GET /api/v2/variables/bulk_var_persist
   hit PATCH /api/v2/variables '{"actions":[{"action":"delete","action_on_non_existence":"skip","entities":["missing_bulk_var"]}]}'
   echo '### admin bulk connections'
-  hit PATCH /api/v2/connections '{"actions":[{"action":"create","entities":[{"connection_id":"bulk_conn_persist","conn_type":"http","description":"bulk conn","host":"bulk.invalid","login":"u","password":"bulk-secret","extra":"{\"path\":\"/bulk\",\"secret\":\"s\"}"}]}]}'
+  hit PATCH /api/v2/connections '{"actions":[{"action":"create","entities":[{"connection_id":"bulk_conn_persist","conn_type":"http","description":"bulk conn","host":"bulk.invalid","login":"u","password":"bconn-secret","extra":"{\"path\":\"/bulk\",\"secret\":\"extra-secret\"}"}]}]}'
   hit GET /api/v2/connections/bulk_conn_persist
   hit PATCH /api/v2/connections '{"actions":[{"action":"update","entities":[{"connection_id":"bulk_conn_persist","conn_type":"http","description":"bulk conn 2","host":"bulk2.invalid","password":"***","extra":"{\"path\":\"/new\",\"secret\":\"***\"}"}]}]}'
   hit GET /api/v2/connections/bulk_conn_persist
@@ -246,9 +246,9 @@ fi
   echo '### audit log'
   psql_q "select coalesce(event,'-') || '|' || coalesce(owner,'-') || '|' || coalesce(owner_display_name,'-') || '|' || coalesce(team_name,'-') || '|' || coalesce(extra,'-') from log where event in ('post_pool','patch_pool','delete_pool','post_variable','patch_variable','delete_variable','post_connection','patch_connection','delete_connection','bulk_pools','bulk_variables','bulk_connections') order by event, owner, owner_display_name, team_name, extra" | tee /tmp/writes-audit.txt
 } >> /tmp/writes-out.txt
-if grep -qE 'bulk-secret|oldsecret|restricted secret|bulk secret|restricted bulk' /tmp/writes-audit.txt; then
+if grep -qE 'bconn-secret|extra-secret|oldsecret|rsv-secret|rbv-secret|bkv-secret' /tmp/writes-audit.txt; then
   echo "a secret value leaked into the audit log:" >&2
-  grep -nE 'bulk-secret|oldsecret|restricted secret|bulk secret|restricted bulk' /tmp/writes-audit.txt >&2
+  grep -nE 'bconn-secret|extra-secret|oldsecret|rsv-secret|rbv-secret|bkv-secret' /tmp/writes-audit.txt >&2
   exit 1
 fi
 if [ "$MODE" = "--rust" ] && [ -s "$FALLBACK_LOG" ]; then
