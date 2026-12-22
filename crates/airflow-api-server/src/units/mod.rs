@@ -253,6 +253,7 @@ async fn simple_team_data(
 /// GET routes whose native answer already applies the caller's teams. Each multi-team unit
 /// appends its own lines; everything else stays on the original.
 const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/api/v2/assets"),
     ("GET", "/api/v2/assets/events"),
     ("GET", "/api/v2/backfills"),
     ("GET", "/api/v2/backfills/{backfill_id}"),
@@ -323,6 +324,10 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     (
         "GET",
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries/{*xcom_key}",
+    ),
+    (
+        "GET",
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/upstreamAssetEvents",
     ),
     ("GET", "/api/v2/dagSources/{dag_id}"),
     ("GET", "/api/v2/dagTags"),
@@ -1105,50 +1110,15 @@ async fn route_7(State(original): State<Original>, req: Request) -> Response {
     .await
 }
 
-/// Proxies the request when the caller lacks the global `DAGs` read: the reference's `readable_*`
-/// filters (and its per-file Dag checks) only exist there, so a native answer would disclose rows
-/// the caller may not see. A global reader gets the native answer unchanged.
-async fn require_all_dags(original: Original, req: Request) -> Result<Request, Response> {
-    require_unfiltered(original, req, None).await
-}
-
-/// Validates the credential before a readable-Dag precheck decides whether to proxy: the
-/// reference refuses missing, expired, revoked or inactive tokens with 401/403 before filtering.
-async fn global_reader(token: Option<String>, extra: Option<&str>) -> Result<bool, Response> {
-    let caller = crate::auth::claims(token).await?;
-    Ok(crate::auth::reads_everything(Some(caller), extra).await)
-}
-
-/// `require_all_dags` plus the `All ...` view a family needs for rows that belong to no Dag.
-async fn require_unfiltered(
-    original: Original,
-    req: Request,
-    extra: Option<&str>,
-) -> Result<Request, Response> {
-    match global_reader(crate::auth::token(&req), extra).await {
-        Ok(true) => Ok(req),
-        Ok(false) => Err(original::proxy(State(original), req).await),
-        Err(response) => Err(response),
-    }
-}
-
 async fn route_8(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") {
+    if sent_to_original("AIRFLOW_DAGS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
-    let req = if simple_auth::multi_team_enabled() {
-        req
-    } else {
-        match require_all_dags(original.clone(), req).await {
-            Ok(req) => req,
-            Err(response) => return response,
-        }
-    };
     airflow_dags::handle("GET /api/v2/dagStats", HashMap::new(), req).await
 }
 
 async fn route_9(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") {
+    if sent_to_original("AIRFLOW_DAGS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     let params = path_params(
@@ -1225,23 +1195,13 @@ async fn route_13(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_14(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") {
+    if sent_to_original("AIRFLOW_DAGS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     let params = path_params(
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
         req.uri().path(),
     );
-    let global = match global_reader(crate::auth::token(&req), None).await {
-        Ok(global) => global,
-        Err(response) => return response,
-    };
-    if params.get("dag_id").map(String::as_str) == Some("~")
-        && !global
-        && !simple_auth::multi_team_enabled()
-    {
-        return original::proxy(State(original), req).await;
-    }
     dags_or_proxy(
         original,
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
@@ -1252,7 +1212,7 @@ async fn route_14(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_15(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") {
+    if sent_to_original("AIRFLOW_DAGS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
@@ -1453,32 +1413,16 @@ async fn route_29(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_30(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_OPS") {
+    if sent_to_original("AIRFLOW_OPS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
-    let req = if simple_auth::multi_team_enabled() {
-        req
-    } else {
-        match require_unfiltered(original.clone(), req, Some("All Import Errors")).await {
-            Ok(req) => req,
-            Err(response) => return response,
-        }
-    };
     airflow_ops::handle("GET /api/v2/importErrors", HashMap::new(), req).await
 }
 
 async fn route_31(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_OPS") {
+    if sent_to_original("AIRFLOW_OPS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
-    let req = if simple_auth::multi_team_enabled() {
-        req
-    } else {
-        match require_unfiltered(original.clone(), req, Some("All Audit Logs")).await {
-            Ok(req) => req,
-            Err(response) => return response,
-        }
-    };
     airflow_ops::handle("GET /api/v2/eventLogs", HashMap::new(), req).await
 }
 
@@ -1490,13 +1434,9 @@ async fn route_32(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_33(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_ASSETS") {
+    if sent_to_original("AIRFLOW_ASSETS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
-    let req = match require_all_dags(original.clone(), req).await {
-        Ok(req) => req,
-        Err(response) => return response,
-    };
     airflow_assets::handle("GET /api/v2/assets", HashMap::new(), req).await
 }
 
@@ -2176,36 +2116,19 @@ async fn route_hitl_patch(State(original): State<Original>, req: Request) -> Res
 }
 
 async fn route_67(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") {
+    if sent_to_original("AIRFLOW_DAGS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     let params = path_params(
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails",
         req.uri().path(),
     );
-    let global = match global_reader(crate::auth::token(&req), None).await {
-        Ok(global) => global,
-        Err(response) => return response,
-    };
-    // `dag_id=~` asks for every Dag's HITL rows; the reference narrows them with the caller's
-    // readable Dag ids (`ReadableTIFilterDep`, `hitl.py:400-470`), so a non-global reader proxies.
-    if !simple_auth::multi_team_enabled()
-        && hitl_wildcard_needs_proxy(params.get("dag_id").map(String::as_str))
-        && !global
-    {
-        return original::proxy(State(original), req).await;
-    }
     airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails",
         params,
         req,
     )
     .await
-}
-
-/// The wildcard HITL list is the one route whose path filter the port cannot apply natively.
-fn hitl_wildcard_needs_proxy(dag_id: Option<&str>) -> bool {
-    dag_id == Some("~")
 }
 
 async fn route_68(State(original): State<Original>, req: Request) -> Response {
@@ -2552,16 +2475,7 @@ async fn route_87(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_88(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_ASSETS") {
-        return original::proxy(State(original), req).await;
-    }
-    let global_dags = match global_reader(crate::auth::token(&req), None).await {
-        Ok(global) => global,
-        Err(response) => return response,
-    };
-    if !global_dags {
-        // A per-Dag reader sees only the created runs of the Dags it can read; that narrowing is
-        // still the reference's.
+    if sent_to_original("AIRFLOW_ASSETS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     airflow_assets::handle(
@@ -2576,31 +2490,18 @@ async fn route_88(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_89(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_ASSETS") {
+    if sent_to_original("AIRFLOW_ASSETS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     let query = req.uri().query().unwrap_or_default().to_string();
-    let supported = ::airflow_assets::upstream_events::asset_events_supported(&query);
-    let global_dags = match global_reader(crate::auth::token(&req), None).await {
-        Ok(global) => global,
-        Err(response) => return response,
-    };
-    let simple_team = simple_auth::multi_team_enabled();
-    if !supported || (!simple_team && !global_dags) {
+    if !::airflow_assets::upstream_events::asset_events_supported(&query) {
         return original::proxy(State(original), req).await;
     }
     airflow_assets::handle("GET /api/v2/assets/events", HashMap::new(), req).await
 }
 
 async fn route_90(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_OPS") {
-        return original::proxy(State(original), req).await;
-    }
-    let global_dags = match global_reader(crate::auth::token(&req), None).await {
-        Ok(global) => global,
-        Err(response) => return response,
-    };
-    if !simple_auth::multi_team_enabled() && !global_dags {
+    if sent_to_original("AIRFLOW_OPS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
     airflow_ops::handle(
@@ -2612,17 +2513,9 @@ async fn route_90(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_91(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_OPS") {
+    if sent_to_original("AIRFLOW_OPS") || !crate::auth::native_auth_manager() {
         return original::proxy(State(original), req).await;
     }
-    let req = if simple_auth::multi_team_enabled() {
-        req
-    } else {
-        match require_unfiltered(original.clone(), req, Some("All Audit Logs")).await {
-            Ok(req) => req,
-            Err(response) => return response,
-        }
-    };
     airflow_ops::handle(
         "GET /api/v2/eventLogs/{event_log_id}",
         path_params("/api/v2/eventLogs/{event_log_id}", req.uri().path()),
@@ -3693,7 +3586,12 @@ mod tests {
     #[test]
     fn team_native_routes_match_only_the_system_reads() {
         for (method, path) in [
+            ("GET", "/api/v2/assets"),
             ("GET", "/api/v2/assets/events"),
+            (
+                "GET",
+                "/api/v2/dags/ui_parity_healthy/dagRuns/seed/upstreamAssetEvents",
+            ),
             ("GET", "/api/v2/dagBundles"),
             ("GET", "/api/v2/dagBundles/ui_parity"),
             ("GET", "/api/v2/dagBundles/ui_parity/files"),
@@ -3709,7 +3607,6 @@ mod tests {
         }
         for (method, path) in [
             ("POST", "/api/v2/jobs"),
-            ("GET", "/api/v2/assets"),
             ("GET", "/api/v2/providers"),
             ("GET", "/api/v2/plugins/importErrors"),
         ] {
@@ -3802,13 +3699,6 @@ mod tests {
         ] {
             assert!(!team_native_route(method, path), "{method} {path}");
         }
-    }
-
-    #[test]
-    fn only_the_hitl_wildcard_needs_the_readable_dag_filter() {
-        assert!(hitl_wildcard_needs_proxy(Some("~")));
-        assert!(!hitl_wildcard_needs_proxy(Some("canary")));
-        assert!(!hitl_wildcard_needs_proxy(None));
     }
 
     async fn ask(app: Router, method: &str, path: &str) -> (u16, String) {

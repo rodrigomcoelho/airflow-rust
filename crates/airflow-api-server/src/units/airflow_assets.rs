@@ -117,14 +117,20 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 r#"{"detail":"Forbidden"}"#.to_string(),
             );
         }
+        let readable = permissions.readable_dags();
         let pool = match airflow_assets::state_store::db().await {
             Ok(pool) => pool,
             Err(err) => {
                 return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
             }
         };
-        return match airflow_assets::upstream_events::upstream_events(pool, dag_id, run_id, None)
-            .await
+        return match airflow_assets::upstream_events::upstream_events(
+            pool,
+            dag_id,
+            run_id,
+            readable.as_ref(),
+        )
+        .await
         {
             Ok(Some(events)) => json(StatusCode::OK, events.to_json()),
             Ok(None) => json(
@@ -166,8 +172,17 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     }
 
     if route.ends_with("/assets") {
+        let permissions = match readable_permissions(crate::auth::caller(&req)).await {
+            Ok(permissions) => permissions,
+            Err(response) => return response,
+        };
+        // `get_assets` declares both `requires_access_asset` and `requires_access_asset_alias`.
+        if !permissions.has("can_read", "Asset Aliases") {
+            return forbidden();
+        }
+        let readable = permissions.readable_dags();
         let body = match airflow_assets::parse_asset_params(query) {
-            Ok(params) => airflow_assets::asset_list(&params)
+            Ok(params) => airflow_assets::asset_list_scoped(&params, readable.as_ref())
                 .await
                 .map(|assets| assets.to_json()),
             Err(err) => return query_error(err),
@@ -276,8 +291,10 @@ fn int_error(field: &str, raw: &str) -> Response {
     )
 }
 
-/// The caller's readable Dags (`ReadableDagsFilterDep`); `None` is the global `DAGs` read.
-async fn readable_dags(caller: Option<Claims>) -> Result<Option<HashSet<String>>, Response> {
+/// The caller's permissions; a missing caller is refused and a lookup failure is 5xx.
+async fn readable_permissions(
+    caller: Option<Claims>,
+) -> Result<airflow_fab::authorize::Permissions, Response> {
     let Some(caller) = caller else {
         return Err(json(
             StatusCode::FORBIDDEN,
@@ -286,8 +303,12 @@ async fn readable_dags(caller: Option<Claims>) -> Result<Option<HashSet<String>>
     };
     airflow_fab::authorize::Permissions::for_claims(&caller)
         .await
-        .map(|permissions| permissions.readable_dags())
         .map_err(|err| json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)))
+}
+
+/// The caller's readable Dags (`ReadableDagsFilterDep`); `None` is the global `DAGs` read.
+async fn readable_dags(caller: Option<Claims>) -> Result<Option<HashSet<String>>, Response> {
+    crate::auth::readable_dags(caller).await
 }
 
 async fn editable_dags(caller: Option<Claims>) -> Result<Option<HashSet<String>>, Response> {

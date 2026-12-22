@@ -34,6 +34,17 @@ fn forbidden() -> Response {
     )
 }
 
+async fn caller_permissions(
+    caller: Option<airflow_auth::Claims>,
+) -> Result<airflow_fab::authorize::Permissions, Response> {
+    let Some(caller) = caller else {
+        return Err(forbidden());
+    };
+    airflow_fab::authorize::Permissions::for_claims(&caller)
+        .await
+        .map_err(|err| json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)))
+}
+
 fn backfill_not_found() -> Response {
     json(
         StatusCode::NOT_FOUND,
@@ -114,6 +125,76 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 serde_json::json!({ "detail": "'event_log_id' must be an integer" }).to_string(),
             );
         };
+        let row_dag_id = match airflow_ops::event_log_row_dag_id(id).await {
+            Ok(row_dag_id) => row_dag_id,
+            Err(err) => {
+                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+            }
+        };
+        match row_dag_id {
+            // A missing row still authorizes through `requires_access_event_log`:
+            // `requires_access_dag` reads `dag_id` from the query when the row has none.
+            None => {
+                let permissions = match caller_permissions(crate::auth::caller(&req)).await {
+                    Ok(permissions) => permissions,
+                    Err(response) => return response,
+                };
+                let query = req.uri().query().unwrap_or_default();
+                let pairs = airflow_dags::query::pairs(query);
+                let raw_dag_id = airflow_dags::query::last(&pairs, "dag_id").unwrap_or_default();
+                let dag_id = (!raw_dag_id.is_empty() && raw_dag_id != "~").then_some(raw_dag_id);
+                let allowed = match dag_id {
+                    None => airflow_fab::authorize::authorize_dag(
+                        &permissions,
+                        "GET",
+                        None,
+                        airflow_fab::authorize::Entity::AuditLog,
+                    ),
+                    Some(dag_id) => {
+                        airflow_fab::authorize::authorize_dag_or_missing(
+                            &permissions,
+                            "GET",
+                            Some(dag_id),
+                            airflow_fab::authorize::Entity::AuditLog,
+                        )
+                        .await
+                    }
+                };
+                if !allowed {
+                    return forbidden();
+                }
+                return json(
+                    StatusCode::NOT_FOUND,
+                    format!(r#"{{"detail":"The Event Log with id: `{id}` not found"}}"#),
+                );
+            }
+            // A row not tied to a Dag is gated on `All Audit Logs`, not the Audit Logs entity.
+            Some(None) => {
+                let permissions = match caller_permissions(crate::auth::caller(&req)).await {
+                    Ok(permissions) => permissions,
+                    Err(response) => return response,
+                };
+                if !permissions.has("can_read", "All Audit Logs") {
+                    return forbidden();
+                }
+            }
+            Some(Some(dag_id)) => {
+                let permissions = match caller_permissions(crate::auth::caller(&req)).await {
+                    Ok(permissions) => permissions,
+                    Err(response) => return response,
+                };
+                if !airflow_fab::authorize::authorize_dag_or_missing(
+                    &permissions,
+                    "GET",
+                    Some(&dag_id),
+                    airflow_fab::authorize::Entity::AuditLog,
+                )
+                .await
+                {
+                    return forbidden();
+                }
+            }
+        }
         let log = match airflow_ops::event_log(id).await {
             Ok(Some(log)) => log,
             Ok(None) => {
@@ -126,37 +207,6 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
             }
         };
-        if crate::units::simple_auth::multi_team_enabled() {
-            let Some(caller) = crate::auth::caller(&req) else {
-                return forbidden();
-            };
-            let permissions = match airflow_fab::authorize::Permissions::for_claims(&caller).await {
-                Ok(permissions) => permissions,
-                Err(err) => {
-                    return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
-                }
-            };
-            let allowed = match log.dag_id.as_deref() {
-                None => permissions.has("can_read", "All Audit Logs"),
-                Some(dag_id) => {
-                    airflow_fab::authorize::authorize_dag(
-                        &permissions,
-                        "GET",
-                        Some(dag_id),
-                        airflow_fab::authorize::Entity::AuditLog,
-                    ) || airflow_fab::authorize::missing_dag_allowed(
-                        &permissions,
-                        "GET",
-                        Some(dag_id),
-                    )
-                    .await
-                    .unwrap_or(false)
-                }
-            };
-            if !allowed {
-                return forbidden();
-            }
-        }
         return json(StatusCode::OK, log.to_json());
     }
 
@@ -314,15 +364,35 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             }
         }
     } else {
-        let Some(caller) = crate::auth::caller(&req) else {
-            return forbidden();
-        };
-        let permissions = match airflow_fab::authorize::Permissions::for_claims(&caller).await {
+        let permissions = match caller_permissions(crate::auth::caller(&req)).await {
             Ok(permissions) => permissions,
-            Err(err) => {
-                return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err));
+            Err(response) => return response,
+        };
+        // `requires_access_event_log("GET")` has no `event_log_id` to read, so it authorizes the
+        // query `dag_id` when present (`~` is the list wildcard) and the list otherwise.
+        let pairs = airflow_dags::query::pairs(query);
+        let raw_dag_id = airflow_dags::query::last(&pairs, "dag_id").unwrap_or_default();
+        let dag_id = (!raw_dag_id.is_empty() && raw_dag_id != "~").then_some(raw_dag_id);
+        let allowed = match dag_id {
+            None => airflow_fab::authorize::authorize_dag(
+                &permissions,
+                "GET",
+                None,
+                airflow_fab::authorize::Entity::AuditLog,
+            ),
+            Some(dag_id) => {
+                airflow_fab::authorize::authorize_dag_or_missing(
+                    &permissions,
+                    "GET",
+                    Some(dag_id),
+                    airflow_fab::authorize::Entity::AuditLog,
+                )
+                .await
             }
         };
+        if !allowed {
+            return forbidden();
+        }
         let readable = permissions.readable_dags();
         let scope = airflow_ops::ReadScope {
             dag_ids: readable.as_ref(),
@@ -337,24 +407,6 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 );
             }
         };
-        if crate::units::simple_auth::multi_team_enabled()
-            && let Some(dag_id) = params.filters.iter().find_map(|filter| match filter {
-                airflow_ops::port::LogFilter::Equal("dag_id", value) => Some(value.as_str()),
-                _ => None,
-            })
-            && dag_id != "~"
-            && !airflow_fab::authorize::authorize_dag(
-                &permissions,
-                "GET",
-                Some(dag_id),
-                airflow_fab::authorize::Entity::AuditLog,
-            )
-            && !airflow_fab::authorize::missing_dag_allowed(&permissions, "GET", Some(dag_id))
-                .await
-                .unwrap_or(false)
-        {
-            return forbidden();
-        }
         airflow_ops::event_logs(&params, scope)
             .await
             .map(|logs| logs.to_json())
