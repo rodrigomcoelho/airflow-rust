@@ -284,6 +284,11 @@ tasks_ab() {
     sh harness/api/tasks.sh --rust > /tmp/suite-tasks-rust.txt &&
     diff -q /tmp/suite-tasks-original.txt /tmp/suite-tasks-rust.txt
 }
+task_instance_settings_ab() {
+  sh harness/api/task-instance-settings.sh original > /tmp/suite-task-instance-settings-original.txt &&
+    sh harness/api/task-instance-settings.sh --rust > /tmp/suite-task-instance-settings-rust.txt &&
+    diff -q /tmp/suite-task-instance-settings-original.txt /tmp/suite-task-instance-settings-rust.txt
+}
 all_native() {
   sh harness/canary/all-native.sh http://localhost:8080 > /tmp/suite-all-native.txt &&
     diff -q harness/canary/expected.txt /tmp/suite-all-native.txt
@@ -395,6 +400,7 @@ step "api/task-instance-dry-run" task_instance_dry_run_ab
 step "api/dag-run-wait" dag_run_wait_ab
 step "api/task-group-patch" task_group_patch_ab
 step "api/tasks" tasks_ab
+step "api/task-instance-settings" task_instance_settings_ab
 step "worker/pidbox" sh harness/worker/pidbox.sh
 step "worker/canary" worker_canary
 step "worker/local" sh harness/worker/local.sh

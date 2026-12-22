@@ -1256,12 +1256,13 @@ async fn route_16(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
-        "POST /api/v2/dags/{dag_id}/dagRuns",
-        path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path()),
-        req,
-    )
-    .await
+    let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
+    if let Some(dag_id) = params.get("dag_id")
+        && ::airflow_dags::dag_has_unsupported_executor_config(dag_id).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle("POST /api/v2/dags/{dag_id}/dagRuns", params, req).await
 }
 
 async fn route_17(State(original): State<Original>, req: Request) -> Response {
@@ -2510,12 +2511,15 @@ async fn route_86(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(
-        "POST /api/v2/assets/{asset_id}/materialize",
-        path_params("/api/v2/assets/{asset_id}/materialize", req.uri().path()),
-        req,
-    )
-    .await
+    let params = path_params("/api/v2/assets/{asset_id}/materialize", req.uri().path());
+    if let Some(asset_id) = params.get("asset_id").and_then(|id| id.parse::<i32>().ok())
+        && let Ok(dags) = ::airflow_dags::dags_write::materializing_dags(asset_id).await
+        && let [dag_id] = dags.as_slice()
+        && ::airflow_dags::dag_has_unsupported_executor_config(dag_id).await
+    {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_dags::handle("POST /api/v2/assets/{asset_id}/materialize", params, req).await
 }
 
 async fn route_87(State(original): State<Original>, req: Request) -> Response {

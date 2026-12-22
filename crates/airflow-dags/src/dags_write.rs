@@ -21,6 +21,8 @@ use crate::api_error::{
     ApiError, as_bool, as_datetime, bool_error, datetime_error, extra_errors, field_error,
     model_error, parse_body, unprocessable,
 };
+use crate::executor_config::UnsupportedExecutorConfig;
+use crate::task_settings::DagTasks;
 
 pub(crate) const PATCH_FIELDS: [&str; 2] = ["is_paused", "scheduling_state"];
 const TRIGGER_FIELDS: [&str; 10] = [
@@ -380,64 +382,62 @@ pub fn python_isoformat(datetime: DateTime<Utc>) -> String {
     }
 }
 
-/// Serialized Dags store datetimes as epoch seconds.
-fn epoch(value: &Value) -> Option<DateTime<Utc>> {
-    use chrono::TimeZone;
-    Utc.timestamp_opt(value.as_f64()? as i64, 0).single()
-}
-
-fn task_string(task: &Value, key: &str, default: &str) -> String {
-    task.get(key)
-        .and_then(Value::as_str)
-        .unwrap_or(default)
-        .to_string()
-}
-
 /// `priority_weight` per `task.priority_strategy`: own weight plus the transitive relatives.
+/// Kept for callers that only have the task map (`clear.rs`); run creation computes all weights
+/// once in [`DagTasks`].
 pub(crate) fn priority_weight(task: &Value, tasks: &HashMap<&str, &Value>, rule: &str) -> i64 {
-    let own = task
-        .get("priority_weight")
-        .and_then(Value::as_i64)
-        .unwrap_or(1);
-    if rule == "absolute" {
-        return own;
+    let rule = match task.get("weight_rule") {
+        Some(Value::Null) => "absolute",
+        _ => rule,
+    };
+    if !matches!(rule, "absolute" | "downstream" | "upstream") {
+        eprintln!(
+            "airflow: task {}: custom priority weight rule {rule} is not supported natively; using downstream",
+            task.get("task_id").and_then(Value::as_str).unwrap_or("")
+        );
     }
-    let mut seen = HashSet::new();
-    let mut stack: Vec<&str> = Vec::new();
-    if rule == "upstream" {
-        for (task_id, other) in tasks {
-            if task_ids(other)
-                .iter()
-                .any(|child| *child == task_string(task, "task_id", ""))
-            {
-                stack.push(task_id);
+    let own = |candidate: &Value| {
+        crate::task_settings::db_safe_priority(i128::from(
+            crate::task_settings::number_field(candidate, "priority_weight").unwrap_or(1),
+        ))
+    };
+    let own_weight = own(task);
+    if rule == "absolute" {
+        return own_weight;
+    }
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (task_id, candidate) in tasks {
+        children.insert(task_id, task_ids(candidate));
+    }
+    let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (task_id, candidate) in tasks {
+        for child in task_ids(candidate) {
+            if tasks.contains_key(child) {
+                parents.entry(child).or_default().push(task_id);
             }
         }
-    } else {
-        stack.extend(task_ids(task));
     }
-    let mut total = 0;
+    let task_id = task.get("task_id").and_then(Value::as_str).unwrap_or("");
+    let adjacency = if rule == "upstream" {
+        &parents
+    } else {
+        &children
+    };
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut total = 0_i128;
+    let mut stack: Vec<&str> = adjacency.get(task_id).cloned().unwrap_or_default();
     while let Some(id) = stack.pop() {
         if !seen.insert(id) {
             continue;
         }
-        let Some(other) = tasks.get(id) else { continue };
-        total += other
-            .get("priority_weight")
-            .and_then(Value::as_i64)
-            .unwrap_or(1);
-        if rule == "upstream" {
-            let target = task_string(other, "task_id", "");
-            for (task_id, candidate) in tasks {
-                if task_ids(candidate).contains(&target.as_str()) {
-                    stack.push(task_id);
-                }
-            }
-        } else {
-            stack.extend(task_ids(other));
-        }
+        let Some(candidate) = tasks.get(id) else {
+            continue;
+        };
+        total += i128::from(own(candidate));
+        stack.extend(adjacency.get(id).cloned().unwrap_or_default());
     }
-    own + total
+    let total = i128::from(own_weight) + total;
+    crate::task_settings::db_safe_priority(total)
 }
 
 fn task_ids(task: &Value) -> Vec<&str> {
@@ -445,21 +445,6 @@ fn task_ids(task: &Value) -> Vec<&str> {
         .and_then(Value::as_array)
         .map(|items| items.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default()
-}
-
-/// Task instances are created in the Dag's task order (`task_dict.values()`), and their ids are
-/// time-ordered uuids (`TI.insert_mapping` default `uuid6.uuid7()`), so the API's default `order
-/// by id` reads back in creation order.
-fn tasks_in_creation_order<'a>(
-    items: &'a [Value],
-    tasks: &'a HashMap<&'a str, &'a Value>,
-) -> Vec<(&'a str, &'a Value)> {
-    items
-        .iter()
-        .filter_map(|item| item.get("__var"))
-        .filter_map(|task| task.get("task_id").and_then(Value::as_str))
-        .filter_map(|task_id| tasks.get(task_id).map(|task| (task_id, *task)))
-        .collect()
 }
 
 /// Monotonic UUIDv7: same layout as RFC 9562, with the 12 free `rand_a` bits as a counter so two
@@ -494,88 +479,137 @@ impl UuidClock {
     }
 }
 
+/// Errors creating task instances while writing a run.
+#[derive(Debug)]
+pub enum CreateTaskInstancesError {
+    Database(sqlx::Error),
+    ExecutorConfig(UnsupportedExecutorConfig),
+}
+
+impl std::fmt::Display for CreateTaskInstancesError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Database(error) => write!(formatter, "{error}"),
+            Self::ExecutorConfig(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for CreateTaskInstancesError {}
+
+impl From<sqlx::Error> for CreateTaskInstancesError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+impl From<UnsupportedExecutorConfig> for CreateTaskInstancesError {
+    fn from(error: UnsupportedExecutorConfig) -> Self {
+        Self::ExecutorConfig(error)
+    }
+}
+
 /// `TI.insert_mapping` (`taskinstance.py:1394-1417`) into `task_instance`, plus `verify_integrity`'s
-/// task filter. Also used by the scheduler when it creates a scheduled run. Mapped tasks are not expanded here: the scheduler expands them once the run starts,
-/// which is also where the upstream-dependent expansion happens.
+/// task filter. `data` is the full `serialized_dag.data` root (`dag` and `client_defaults`).
+/// Also used by the scheduler when it creates a scheduled run. Literal mapped inputs create their
+/// slots here like `_create_tasks(expand_literals=True)`; XCom-driven mapped tasks keep a single
+/// placeholder for the scheduler to expand later.
 pub async fn create_task_instances(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
     dag_version_id: &str,
-    dag: &Value,
+    data: &Value,
     logical_date: Option<DateTime<Utc>>,
     carrier: &Value,
-) -> Result<(), sqlx::Error> {
-    let Some(items) = dag.get("tasks").and_then(Value::as_array) else {
+) -> Result<(), CreateTaskInstancesError> {
+    let tasks = DagTasks::from_data(data);
+    if tasks.tasks().is_empty() {
         return Ok(());
-    };
-    let tasks: HashMap<&str, &Value> = items
-        .iter()
-        .filter_map(|item| item.get("__var"))
-        .filter_map(|task| {
-            task.get("task_id")
-                .and_then(Value::as_str)
-                .map(|id| (id, task))
-        })
-        .collect();
-    let dag_start = dag.get("start_date").and_then(epoch);
-    let dag_end = dag.get("end_date").and_then(epoch);
+    }
     let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
 
     let mut clock = UuidClock::default();
-    for (task_id, task) in tasks_in_creation_order(items, &tasks) {
-        let start = task.get("start_date").and_then(epoch).or(dag_start);
-        let end = task.get("end_date").and_then(epoch).or(dag_end);
+    for (task_id, task) in tasks.tasks() {
+        let Some((start_date, end_date)) = tasks.date_range(task_id) else {
+            continue;
+        };
         if let Some(logical_date) = logical_date
-            && (start.is_some_and(|start| start > logical_date)
-                || end.is_some_and(|end| logical_date > end))
+            && (start_date.is_some_and(|start| start > logical_date)
+                || end_date.is_some_and(|end| logical_date > end))
         {
             continue;
         }
-        let rule = task_string(task, "weight_rule", "downstream");
-        let pool_slots = task
-            .get("pool_slots")
-            .and_then(Value::as_f64)
-            .unwrap_or(1.0);
-        sqlx::query(
-            r#"
-            insert into task_instance (
-                id, task_id, dag_id, run_id, try_number, hostname, unixname, queue, pool,
-                pool_slots, priority_weight, max_tries, executor, executor_config, operator,
-                custom_operator_name, is_stub, region_index, region_id, task_display_name,
-                dag_version_id, context_carrier
-            ) values (
-                $1::uuid, $2, $3, $4, 0, '', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                false, -1, '00000000-0000-0000-0000-000000000000'::uuid, $15, $16::uuid, $17
+        let Some(settings) = tasks.settings(task_id) else {
+            continue;
+        };
+        let settings = settings?;
+        let indexes: Vec<i32> = match crate::task_settings::literal_mapped_count(task) {
+            Some(count) if count > 0 => (0..count).map(|index| index as i32).collect(),
+            _ => vec![-1],
+        };
+        for region_index in indexes {
+            sqlx::query(
+                r#"
+                insert into task_instance (
+                    id, task_id, dag_id, run_id, try_number, hostname, unixname, queue, pool,
+                    pool_slots, priority_weight, max_tries, executor, executor_config, operator,
+                    custom_operator_name, is_stub, region_index, region_id, task_display_name,
+                    dag_version_id, context_carrier
+                ) values (
+                    $1::uuid, $2, $3, $4, 0, '', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                    $15, $16, '00000000-0000-0000-0000-000000000000'::uuid, $17, $18::uuid, $19
+                )
+                "#,
             )
-            "#,
-        )
-        .bind(clock.next().to_string())
-        .bind(task_id)
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(&unixname)
-        .bind(task_string(task, "queue", "default"))
-        .bind(task_string(task, "pool", "default_pool"))
-        .bind(pool_slots as i64)
-        .bind(priority_weight(task, &tasks, &rule))
-        .bind(
-            task.get("retries")
-                .and_then(Value::as_i64)
-                .unwrap_or_default(),
-        )
-        .bind(task.get("executor").and_then(Value::as_str))
-        // Pickle protocol 5 of `{}`; `executor_config` is an empty dict for every task here.
-        .bind(vec![0x80_u8, 0x05, 0x7d, 0x94, 0x2e])
-        .bind(task_string(task, "task_type", ""))
-        .bind(task_string(task, "task_type", ""))
-        .bind(task_string(task, "task_display_name", task_id))
-        .bind(dag_version_id)
-        .bind(json!({ "__var": carrier, "__type": "dict" }))
-        .execute(&mut **tx)
-        .await?;
+            .bind(clock.next().to_string())
+            .bind(&settings.task_id)
+            .bind(dag_id)
+            .bind(run_id)
+            .bind(&unixname)
+            .bind(&settings.queue)
+            .bind(&settings.pool)
+            .bind(settings.pool_slots)
+            .bind(settings.priority_weight)
+            .bind(settings.max_tries)
+            .bind(settings.executor.as_deref())
+            .bind(settings.executor_config.as_deref())
+            .bind(&settings.operator)
+            .bind(settings.custom_operator_name.as_deref())
+            .bind(settings.is_stub)
+            .bind(region_index)
+            .bind(&settings.task_display_name)
+            .bind(dag_version_id)
+            .bind(json!({ "__var": carrier, "__type": "dict" }))
+            .execute(&mut **tx)
+            .await?;
+        }
     }
     Ok(())
+}
+
+/// Whether the latest Dag version has a task whose `executor_config` encoding the native trigger
+/// cannot pickle; the API front door proxies that trigger before any write.
+pub async fn dag_has_unsupported_executor_config(dag_id: &str) -> bool {
+    let Some(pool) = airflow_db::pool().await else {
+        return false;
+    };
+    let data = sqlx::query_scalar::<_, Value>(
+        r#"
+        select s.data
+        from dag_version v
+        join serialized_dag s on s.dag_version_id = v.id
+        where v.dag_id = $1
+        order by v.version_number desc
+        limit 1
+        "#,
+    )
+    .bind(dag_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    data.is_some_and(|data| crate::task_settings::unsupported_executor_config(&data).is_some())
 }
 
 fn internal(err: impl std::fmt::Display) -> ApiError {
@@ -702,7 +736,7 @@ pub async fn create_run(
 
     let latest = sqlx::query(
         r#"
-        select v.id::text as id, v.bundle_version, s.data->'dag' as dag
+        select v.id::text as id, v.bundle_version, s.data as data
         from dag_version v
         left join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1
@@ -720,7 +754,8 @@ pub async fn create_run(
         )));
     };
     let mut dag_version_id: String = latest.get("id");
-    let mut serialized: Value = latest.try_get("dag").unwrap_or(Value::Null);
+    let mut data: Value = latest.try_get("data").unwrap_or(Value::Null);
+    let mut serialized = data.get("dag").cloned().unwrap_or(Value::Null);
 
     if let Some(version) = &body.bundle_version {
         let disabled = serialized
@@ -734,7 +769,7 @@ pub async fn create_run(
         }
         let pinned = sqlx::query(
             r#"
-            select v.id::text as id, s.data->'dag' as dag
+            select v.id::text as id, s.data as data
             from dag_version v
             left join serialized_dag s on s.dag_version_id = v.id
             where v.dag_id = $1 and v.bundle_version = $2
@@ -753,7 +788,8 @@ pub async fn create_run(
             )));
         };
         dag_version_id = pinned.get("id");
-        serialized = pinned.try_get("dag").unwrap_or(Value::Null);
+        data = pinned.try_get("data").unwrap_or(Value::Null);
+        serialized = data.get("dag").cloned().unwrap_or(Value::Null);
     }
 
     if let Some(allowed) = serialized.get("allowed_run_types") {
@@ -879,12 +915,15 @@ pub async fn create_run(
         dag_id,
         &run_id,
         &dag_version_id,
-        &serialized,
+        &data,
         body.logical_date,
         &carrier,
     )
     .await
-    .map_err(internal)?;
+    .map_err(|err| match err {
+        CreateTaskInstancesError::Database(err) => internal(err),
+        CreateTaskInstancesError::ExecutorConfig(err) => ApiError::NotPorted(err.to_string()),
+    })?;
     crate::deadlines::create_for_run(&mut tx, dag_id, run_pk, &dag_version_id)
         .await
         .map_err(internal)?;

@@ -21,6 +21,7 @@ pub mod dag_warnings;
 pub mod dags_write;
 pub mod deadlines;
 pub mod dependencies;
+pub mod executor_config;
 pub mod extra_links;
 pub mod hitl;
 pub mod hitl_params;
@@ -38,6 +39,7 @@ pub mod task_instance_history;
 pub mod task_instance_patch;
 pub mod task_instances;
 pub mod task_scope;
+pub mod task_settings;
 pub mod task_state_store;
 pub mod tasks;
 pub mod xcom_write;
@@ -73,7 +75,9 @@ pub use dag_warnings::{
     DagWarningCollection, WarningError, WarningParams, parse_warning_params, warnings,
     warnings_scoped,
 };
-pub use dags_write::create_task_instances;
+pub use dags_write::{
+    CreateTaskInstancesError, create_task_instances, dag_has_unsupported_executor_config,
+};
 pub use dags_write::{RunKind, TriggeredBy, create_dag_run, patch_dag};
 pub use deadlines::create_for_run as create_run_deadlines;
 pub use extra_links::{

@@ -475,12 +475,15 @@ pub async fn create(body: &CreateBody, user_name: &str) -> Result<String, Backfi
             &body.dag_id,
             &run_id(info),
             &dag.dag_version_id,
-            dag.data.get("dag").ok_or(BackfillError::Unsupported)?,
+            &dag.data,
             Some(logical_date),
             &carrier,
         )
         .await
-        .map_err(internal)?;
+        .map_err(|err| match err {
+            airflow_dags::CreateTaskInstancesError::Database(err) => internal(err),
+            airflow_dags::CreateTaskInstancesError::ExecutorConfig(_) => BackfillError::Unsupported,
+        })?;
         insert_association(&mut tx, backfill_id, Some(run_pk), info, sort_ordinal, None)
             .await
             .map_err(internal)?;
