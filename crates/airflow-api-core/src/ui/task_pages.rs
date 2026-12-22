@@ -68,8 +68,8 @@ pub async fn mapped_instances(
     task_id: &str,
     query: &str,
 ) -> Result<String, ApiError> {
-    let params =
-        airflow_dags::parse_ti_params(query).map_err(|error| ApiError::BadRequest(error.body()))?;
+    let params = airflow_dags::parse_mapped_list_params(query)
+        .map_err(|error| ApiError::BadRequest(error.body()))?;
     let collection =
         airflow_dags::task_instances::mapped_task_instances(dag_id, run_id, task_id, &params)
             .await

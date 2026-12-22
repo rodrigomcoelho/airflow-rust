@@ -21,7 +21,7 @@
 //! `run_after`/`logical_date`/`start_date`/`end_date`/`duration` ranges and `pool`/`queue`/
 //! `executor`); any other query key makes the front door answer with the reference api-server.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -32,10 +32,12 @@ use crate::api_error::ApiError;
 use crate::cursor::{self, CursorValue, EXACT_COUNT_LIMIT, SortColumn, SortKind};
 use crate::dag_list::{
     Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, check_order, clause,
-    parse_datetime, parse_params_query, parse_params_with, render, validation_error,
+    int_list_values, int_param, order_api_error, parse_params_query_lenient, parse_params_with,
+    prefix_clause, push_datetime_ranges, push_float_ranges, render, search_clause, uuid_value,
+    validation_error,
 };
 use crate::dag_versions::DagVersion;
-use crate::query::{datetime_from_date_parsing, float_parsing, int_parsing};
+use crate::query::{self, QueryParamError};
 
 const ORDER_FIELDS: [&str; 13] = [
     "id",
@@ -53,9 +55,7 @@ const ORDER_FIELDS: [&str; 13] = [
     "operator",
 ];
 
-/// The query keys the native task-instance list applies; anything else defers to the reference.
-/// The filter set is `get_task_instances`'s, restricted to the ones the UI sends on hot paths
-/// (`routes/public/task_instances.py:555-680`).
+/// The 3.4.1 query keys the native task-instance list applies.
 pub(crate) const APPLIED_KEYS: &[&str] = &[
     "limit",
     "offset",
@@ -79,16 +79,90 @@ pub(crate) const APPLIED_KEYS: &[&str] = &[
     "end_date_gt",
     "end_date_lte",
     "end_date_lt",
+    "updated_at_gte",
+    "updated_at_gt",
+    "updated_at_lte",
+    "updated_at_lt",
+    "duration_gte",
+    "duration_gt",
+    "duration_lte",
+    "duration_lt",
+    "task_display_name_pattern",
+    "task_display_name_prefix_pattern",
+    "task_group_id",
+    "dag_id_pattern",
+    "dag_id_prefix_pattern",
+    "run_id_pattern",
+    "run_id_prefix_pattern",
+    "pool",
+    "pool_name_pattern",
+    "pool_name_prefix_pattern",
+    "queue",
+    "queue_name_pattern",
+    "queue_name_prefix_pattern",
+    "executor",
+    "version_number",
+    "teams",
+    "try_number",
+    "operator",
+    "operator_name_pattern",
+    "operator_name_prefix_pattern",
+    "rendered_map_index_pattern",
+    "rendered_map_index_prefix_pattern",
+    "region_id",
+    "region_index",
+    "loop_id",
+    "iteration",
+    "cursor",
+];
+
+/// The query keys the 3.4.1 `listMapped` route exposes (no cursor, teams, task/group or id patterns).
+pub(crate) const MAPPED_APPLIED_KEYS: &[&str] = &[
+    "limit",
+    "offset",
+    "order_by",
+    "state",
+    "map_index",
+    "run_after_gte",
+    "run_after_gt",
+    "run_after_lte",
+    "run_after_lt",
+    "logical_date_gte",
+    "logical_date_gt",
+    "logical_date_lte",
+    "logical_date_lt",
+    "start_date_gte",
+    "start_date_gt",
+    "start_date_lte",
+    "start_date_lt",
+    "end_date_gte",
+    "end_date_gt",
+    "end_date_lte",
+    "end_date_lt",
+    "updated_at_gte",
+    "updated_at_gt",
+    "updated_at_lte",
+    "updated_at_lt",
     "duration_gte",
     "duration_gt",
     "duration_lte",
     "duration_lt",
     "pool",
+    "pool_name_pattern",
+    "pool_name_prefix_pattern",
     "queue",
+    "queue_name_pattern",
+    "queue_name_prefix_pattern",
     "executor",
-    "teams",
-    "task_group_id",
-    "cursor",
+    "version_number",
+    "try_number",
+    "operator",
+    "operator_name_pattern",
+    "operator_name_prefix_pattern",
+    "rendered_map_index_pattern",
+    "rendered_map_index_prefix_pattern",
+    "region_id",
+    "region_index",
 ];
 
 #[derive(Debug)]
@@ -97,6 +171,32 @@ pub struct TaskInstanceListParams {
     clauses: Vec<Clause>,
     /// `QueryTaskInstanceTaskGroupFilter`: last value wins, including an empty group id.
     pub task_group_id: Option<String>,
+    pub region_id: Option<Uuid>,
+    pub region_index: Option<i32>,
+    pub loop_id: Option<String>,
+    pub iteration: Option<i32>,
+    order_error: Option<String>,
+    order_values: Vec<String>,
+}
+
+impl TaskInstanceListParams {
+    pub fn check_order(&self) -> Result<(), ListError> {
+        check_order(self.order_error.clone(), &self.order_values)
+    }
+
+    pub fn order_api_error(&self) -> Option<ApiError> {
+        self.check_order().err().map(order_api_error)
+    }
+}
+
+/// Shared filter validation + clause construction for the task-instance list and `listMapped`.
+struct ParsedTi {
+    clauses: Vec<Clause>,
+    task_group_id: Option<String>,
+    region_id: Option<Uuid>,
+    region_index: Option<i32>,
+    loop_id: Option<String>,
+    iteration: Option<i32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -173,61 +273,45 @@ pub fn parse_ti_params(query: &str) -> Result<ListParams, ListError> {
     parse_params_with(query, &ORDER_FIELDS, &[])
 }
 
+fn parse_ti_params_inner(query: &str, mapped: bool) -> Result<TaskInstanceListParams, ListError> {
+    let keys: &[&str] = if mapped {
+        MAPPED_APPLIED_KEYS
+    } else {
+        APPLIED_KEYS
+    };
+    let parsed = parse_params_query_lenient(query, &ORDER_FIELDS, keys)?;
+    let filters = &parsed.params.filters;
+    validate_state(filters)?;
+    let built = validate_and_build_ti_filters(filters, mapped, parsed.validation)?;
+    Ok(TaskInstanceListParams {
+        list: parsed.params,
+        clauses: built.clauses,
+        task_group_id: built.task_group_id,
+        region_id: built.region_id,
+        region_index: built.region_index,
+        loop_id: built.loop_id,
+        iteration: built.iteration,
+        order_error: parsed.order_error,
+        order_values: parsed.order_values,
+    })
+}
+
 /// The task-instance list's filters, converted and validated as the route's FastAPI dependencies
 /// do (`routes/public/task_instances.py:555-680`, `common/parameters/{filter,range,task_instance}.py`).
 pub fn parse_ti_list_params(query: &str) -> Result<TaskInstanceListParams, ListError> {
-    let parsed = parse_params_query(query, &ORDER_FIELDS, APPLIED_KEYS)?;
-    let filters = &parsed.params.filters;
-    validate_state(filters)?;
-    let last = |name: &str| {
-        filters
-            .iter()
-            .rev()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-    };
-    let mut errors = Vec::new();
+    let params = parse_ti_params_inner(query, false)?;
+    params.check_order()?;
+    Ok(params)
+}
 
-    // FastAPI declaration order: the date ranges, the duration range, map_index (a list whose
-    // errors carry the occurrence index), then limit/offset.
-    for name in ["run_after", "logical_date", "start_date", "end_date"] {
-        for suffix in ["gte", "gt", "lte", "lt"] {
-            let key = format!("{name}_{suffix}");
-            let Some(raw) = last(&key) else { continue };
-            if parse_datetime(raw).is_none() {
-                errors.push(datetime_from_date_parsing(&key, raw));
-            }
-        }
-    }
-    for suffix in ["gte", "gt", "lte", "lt"] {
-        let key = format!("duration_{suffix}");
-        let Some(raw) = last(&key) else { continue };
-        if raw.parse::<f64>().is_err() {
-            errors.push(float_parsing(&key, raw));
-        }
-    }
-    for (index, value) in filters
-        .iter()
-        .filter(|(key, _)| key == "map_index")
-        .map(|(_, value)| value.as_str())
-        .enumerate()
-    {
-        if value.parse::<i32>().is_err() {
-            errors.push(int_parsing("map_index", value).at_index(index));
-        }
-    }
-    errors.extend(parsed.validation);
-    if !errors.is_empty() {
-        return Err(validation_error(errors));
-    }
-    check_order(parsed.order_error, &parsed.order_values)?;
-    let clauses = filter_clauses(filters);
-    let task_group_id = last("task_group_id").map(str::to_string);
-    Ok(TaskInstanceListParams {
-        list: parsed.params,
-        clauses,
-        task_group_id,
-    })
+/// The REST handler parses first and resolves `order_by` after its Dag/region/loop body checks.
+pub fn parse_ti_list_params_unchecked(query: &str) -> Result<TaskInstanceListParams, ListError> {
+    parse_ti_params_inner(query, false)
+}
+
+/// `GET …/taskInstances/{task_id}/listMapped`: the same validators without the list-only keys.
+pub fn parse_mapped_list_params(query: &str) -> Result<TaskInstanceListParams, ListError> {
+    parse_ti_params_inner(query, true)
 }
 
 /// `QueryTIStateFilter`'s transform raises an HTTPException detail string inside its dependency,
@@ -248,16 +332,105 @@ fn validate_state(filters: &[(String, String)]) -> Result<(), ListError> {
     Ok(())
 }
 
-fn filter_clauses(filters: &[(String, String)]) -> Vec<Clause> {
-    let last = |name: &str| {
-        filters
-            .iter()
-            .rev()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-    };
-    let mut clauses = Vec::new();
+fn validate_and_build_ti_filters(
+    filters: &[(String, String)],
+    mapped: bool,
+    parsed_validation: Vec<QueryParamError>,
+) -> Result<ParsedTi, ListError> {
+    let last = |name: &str| query::last(filters, name);
+    let mut errors = Vec::new();
 
+    // Range filters in route declaration order. Their clauses are kept in the list's SQL order.
+    let mut range_clauses = Vec::new();
+    push_datetime_ranges(
+        filters,
+        &mut errors,
+        "run_after",
+        "dr.run_after",
+        false,
+        None,
+        &mut range_clauses,
+    );
+    push_datetime_ranges(
+        filters,
+        &mut errors,
+        "logical_date",
+        "dr.logical_date",
+        false,
+        None,
+        &mut range_clauses,
+    );
+    push_datetime_ranges(
+        filters,
+        &mut errors,
+        "start_date",
+        "ti.start_date",
+        true,
+        Some("ti.end_date"),
+        &mut range_clauses,
+    );
+    push_datetime_ranges(
+        filters,
+        &mut errors,
+        "end_date",
+        "ti.end_date",
+        true,
+        None,
+        &mut range_clauses,
+    );
+    push_datetime_ranges(
+        filters,
+        &mut errors,
+        "updated_at",
+        "ti.updated_at",
+        false,
+        None,
+        &mut range_clauses,
+    );
+    push_float_ranges(
+        filters,
+        &mut errors,
+        "duration",
+        "ti.duration",
+        &mut range_clauses,
+    );
+
+    let version_numbers = int_list_values(filters, &mut errors, "version_number");
+    let try_numbers = int_list_values(filters, &mut errors, "try_number");
+    let map_indexes = int_list_values(filters, &mut errors, "map_index");
+    errors.extend(parsed_validation);
+
+    let mut region_id = None;
+    if let Some(raw) = last("region_id") {
+        match uuid_value("region_id", raw) {
+            Ok(id) => region_id = Some(id),
+            Err(error) => errors.push(error),
+        }
+    }
+    let mut region_index = None;
+    if let Some(raw) = last("region_index") {
+        match int_param("region_index", raw, Some(-1)) {
+            Ok(value) => region_index = Some(i32::try_from(value).unwrap_or(i32::MAX)),
+            Err(error) => errors.push(error),
+        }
+    }
+    let loop_id = if mapped {
+        None
+    } else {
+        last("loop_id").map(str::to_string)
+    };
+    let mut iteration = None;
+    if !mapped && let Some(raw) = last("iteration") {
+        match int_param("iteration", raw, Some(1)) {
+            Ok(value) => iteration = Some(i32::try_from(value).unwrap_or(i32::MAX)),
+            Err(error) => errors.push(error),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(validation_error(errors));
+    }
+
+    let mut clauses = Vec::new();
     let states: Vec<&str> = filters
         .iter()
         .filter(|(key, _)| key == "state")
@@ -288,83 +461,21 @@ fn filter_clauses(filters: &[(String, String)]) -> Vec<Clause> {
         clauses.push(clause(sql, binds));
     }
 
-    // `FilterParam(TI.task_id, str)` is one value: FastAPI keeps the last occurrence, and an
-    // empty value is skipped by `FilterParam.to_orm`.
-    if let Some(task_id) = last("task_id").filter(|value| !value.is_empty()) {
+    if !mapped && let Some(task_id) = last("task_id").filter(|value| !value.is_empty()) {
         clauses.push(clause(
             "ti.task_id = ?",
             vec![Bind::Text(task_id.to_string())],
         ));
     }
 
-    let mut map_indexes = Vec::new();
-    for (_, value) in filters.iter().filter(|(key, _)| key == "map_index") {
-        let Ok(index) = value.parse::<i32>() else {
-            continue;
-        };
-        map_indexes.push(index);
-    }
     if !map_indexes.is_empty() {
         clauses.push(clause(
             format!("{} = any(?)", crate::hitl::PUBLIC_MAP_INDEX),
             vec![Bind::Ints(map_indexes)],
         ));
     }
+    clauses.extend(range_clauses);
 
-    // `datetime_range_filter_factory` + `NullableDatetimeRangeFilter`; task-instance dates come
-    // from the run for `run_after`/`logical_date` and from the instance for the rest.
-    for (name, column, nullable, end_date_null) in [
-        ("run_after", "dr.run_after", false, false),
-        ("logical_date", "dr.logical_date", false, false),
-        ("start_date", "ti.start_date", true, true),
-        ("end_date", "ti.end_date", true, false),
-    ] {
-        for (suffix, comparison) in [("gte", ">="), ("gt", ">"), ("lte", "<="), ("lt", "<")] {
-            let key = format!("{name}_{suffix}");
-            let Some(raw) = last(&key) else { continue };
-            let Some(value) = parse_datetime(raw) else {
-                continue;
-            };
-            let open_run = if end_date_null {
-                " and ti.end_date is null"
-            } else {
-                ""
-            };
-            let sql = match (nullable, suffix) {
-                (false, _) => format!("{column} {comparison} ?"),
-                (true, "gte" | "gt") => {
-                    format!("({column} {comparison} ? or ({column} is null{open_run}))")
-                }
-                (true, _) => format!(
-                    "({column} {comparison} ? or ({column} is null and now() {comparison} ?))"
-                ),
-            };
-            let mut binds = vec![Bind::Timestamp(value)];
-            if nullable && matches!(suffix, "lte" | "lt") {
-                binds.push(Bind::Timestamp(value));
-            }
-            clauses.push(clause(sql, binds));
-        }
-    }
-
-    // `RangeFilter` only applies a bound when it is truthy; Python's `0.0` is falsy, so a
-    // `duration_*` bound of zero is dropped exactly like the reference.
-    for (suffix, comparison) in [("gte", ">="), ("gt", ">"), ("lte", "<="), ("lt", "<")] {
-        let key = format!("duration_{suffix}");
-        let Some(raw) = last(&key) else { continue };
-        let Ok(value) = raw.parse::<f64>() else {
-            continue;
-        };
-        if value == 0.0 {
-            continue;
-        }
-        clauses.push(clause(
-            format!("ti.duration {comparison} ?"),
-            vec![Bind::Float(value)],
-        ));
-    }
-
-    // `QueryTI{Pool,Queue,Executor}Filter`: repeated values are `ANY_EQUAL`.
     for (key, column) in [
         ("pool", "ti.pool"),
         ("queue", "ti.queue"),
@@ -383,21 +494,111 @@ fn filter_clauses(filters: &[(String, String)]) -> Vec<Clause> {
         }
     }
 
-    let teams: Vec<String> = filters
-        .iter()
-        .filter(|(key, _)| key == "teams")
-        .map(|(_, value)| value.clone())
-        .collect();
-    if !teams.is_empty() {
-        clauses.push(clause(
-            "ti.dag_id in (select d.dag_id from dag d \
-             join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
-             where bt.team_name = any(?))",
-            vec![Bind::Texts(teams)],
-        ));
+    let task_display_name = "coalesce(ti.task_display_name, ti.task_id)";
+    if !mapped {
+        for (key, column) in [
+            ("task_display_name_pattern", task_display_name),
+            ("task_display_name_prefix_pattern", task_display_name),
+            ("dag_id_pattern", "ti.dag_id"),
+            ("dag_id_prefix_pattern", "ti.dag_id"),
+            ("run_id_pattern", "ti.run_id"),
+            ("run_id_prefix_pattern", "ti.run_id"),
+        ] {
+            if let Some(value) = last(key) {
+                clauses.push(if key.ends_with("_prefix_pattern") {
+                    prefix_clause(column, value, true)
+                } else {
+                    search_clause(column, value, true)
+                });
+            }
+        }
+    }
+    for (key, column) in [
+        ("pool_name_pattern", "ti.pool"),
+        ("pool_name_prefix_pattern", "ti.pool"),
+        ("queue_name_pattern", "ti.queue"),
+        ("queue_name_prefix_pattern", "ti.queue"),
+        ("operator_name_pattern", "ti.custom_operator_name"),
+        ("operator_name_prefix_pattern", "ti.custom_operator_name"),
+        (
+            "rendered_map_index_pattern",
+            crate::hitl::RENDERED_MAP_INDEX,
+        ),
+        (
+            "rendered_map_index_prefix_pattern",
+            crate::hitl::RENDERED_MAP_INDEX,
+        ),
+    ] {
+        if let Some(value) = last(key) {
+            clauses.push(if key.ends_with("_prefix_pattern") {
+                prefix_clause(column, value, true)
+            } else {
+                search_clause(column, value, true)
+            });
+        }
     }
 
-    clauses
+    if !version_numbers.is_empty() {
+        clauses.push(clause(
+            "exists (select 1 from dag_version dv where dv.id = ti.dag_version_id \
+             and dv.version_number = any(?))",
+            vec![Bind::Ints(version_numbers)],
+        ));
+    }
+    if !try_numbers.is_empty() {
+        clauses.push(clause(
+            "ti.try_number = any(?)",
+            vec![Bind::Ints(try_numbers)],
+        ));
+    }
+    let operators: Vec<String> = filters
+        .iter()
+        .filter(|(key, _)| key == "operator")
+        .map(|(_, value)| value.clone())
+        .collect();
+    if !operators.is_empty() {
+        clauses.push(clause("ti.operator = any(?)", vec![Bind::Texts(operators)]));
+    }
+
+    if !mapped {
+        let teams: Vec<String> = filters
+            .iter()
+            .filter(|(key, _)| key == "teams")
+            .map(|(_, value)| value.clone())
+            .collect();
+        if !teams.is_empty() {
+            clauses.push(clause(
+                "ti.dag_id in (select d.dag_id from dag d \
+                 join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name \
+                 where bt.team_name = any(?))",
+                vec![Bind::Texts(teams)],
+            ));
+        }
+    }
+
+    if let Some(id) = region_id {
+        clauses.push(clause(
+            "ti.region_id = ?::uuid",
+            vec![Bind::Text(id.to_string())],
+        ));
+    }
+    if let Some(index) = region_index {
+        clauses.push(clause("ti.region_index = ?", vec![Bind::Int(index)]));
+    }
+
+    let task_group_id = if mapped {
+        None
+    } else {
+        last("task_group_id").map(str::to_string)
+    };
+    Ok(ParsedTi {
+        clauses,
+        task_group_id,
+        region_id,
+        region_index,
+        loop_id,
+        iteration,
+    })
 }
 
 fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
@@ -730,7 +931,7 @@ async fn task_needs_expansion(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
-) -> Result<Option<bool>, sqlx::Error> {
+) -> Result<Option<bool>, ApiError> {
     let version: Option<String> = sqlx::query_scalar(
         "select created_dag_version_id::text from dag_run where dag_id = $1 and run_id = $2",
     )
@@ -750,18 +951,22 @@ async fn task_needs_expansion(
         }
         None => None,
     };
-    let data = match data {
-        Some(data) => Some(data),
-        None => {
-            sqlx::query_scalar(
-                "select data from serialized_dag where dag_id = $1 order by id desc limit 1",
+    let data =
+        match data {
+            Some(data) => Some(data),
+            None => sqlx::query_scalar(
+                "select s.data from dag_version v join serialized_dag s on s.dag_version_id = v.id \
+                 where v.dag_id = $1 order by v.version_number desc limit 1",
             )
             .bind(dag_id)
             .fetch_optional(pool)
-            .await?
-        }
+            .await?,
+        };
+    let Some(data) = data else {
+        return Err(ApiError::NotFound(format!(
+            "The Dag with ID: `{dag_id}` was not found"
+        )));
     };
-    let Some(data) = data else { return Ok(None) };
     let task = data
         .get("dag")
         .and_then(|dag| dag.get("tasks"))
@@ -774,9 +979,8 @@ async fn task_needs_expansion(
             })
         });
     Ok(task.map(|task| {
-        task.get("_needs_expansion")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
+        let flag = |key: &str| task.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+        flag("_needs_expansion") || flag("_is_mapped")
     }))
 }
 
@@ -786,11 +990,16 @@ pub async fn mapped_task_instances(
     dag_id: &str,
     run_id: &str,
     task_id: &str,
-    params: &ListParams,
+    params: &TaskInstanceListParams,
 ) -> Result<TaskInstanceCollection, ApiError> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
+    if params.region_index.is_some() && params.region_id.is_none() {
+        return Err(ApiError::BadRequest(
+            "region_index requires region_id".to_string(),
+        ));
+    }
     let mapped = |count: i64| {
         let total_entries = count;
         TaskInstanceCollection {
@@ -801,22 +1010,40 @@ pub async fn mapped_task_instances(
             previous_cursor: None,
         }
     };
-    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "select count(*) from task_instance ti where ti.dag_id = $1 and ti.run_id = $2 \
-         and ti.task_id = $3 and {} >= 0",
-        crate::hitl::PUBLIC_MAP_INDEX
-    )))
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(task_id)
+    let base_clauses = vec![
+        clause("ti.working_set", Vec::new()),
+        clause("ti.dag_id = ?", vec![Bind::Text(dag_id.to_string())]),
+        clause("ti.run_id = ?", vec![Bind::Text(run_id.to_string())]),
+        clause("ti.task_id = ?", vec![Bind::Text(task_id.to_string())]),
+        clause(
+            format!("{} >= 0", crate::hitl::PUBLIC_MAP_INDEX),
+            Vec::new(),
+        ),
+    ];
+    let mut region_clauses = Vec::new();
+    if let Some(id) = params.region_id {
+        region_clauses.push(clause(
+            "ti.region_id = ?::uuid",
+            vec![Bind::Text(id.to_string())],
+        ));
+    }
+    if let Some(index) = params.region_index {
+        region_clauses.push(clause("ti.region_index = ?", vec![Bind::Int(index)]));
+    }
+    let mut unfiltered_clauses = base_clauses.clone();
+    unfiltered_clauses.extend(region_clauses);
+    let (base_where, base_binds) = render(unfiltered_clauses);
+    let unfiltered_total_count: i64 = bind_all_scalar(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select count(*) from task_instance ti{base_where}"
+        ))),
+        &base_binds,
+    )
     .fetch_one(pool)
     .await
     .map_err(|err| ApiError::Internal(err.to_string()))?;
-    if total == 0 {
-        return match task_needs_expansion(pool, dag_id, run_id, task_id)
-            .await
-            .map_err(|err| ApiError::Internal(err.to_string()))?
-        {
+    if unfiltered_total_count == 0 {
+        return match task_needs_expansion(pool, dag_id, run_id, task_id).await? {
             None => Err(ApiError::NotFound(format!("Task id {task_id} not found"))),
             Some(false) => Err(ApiError::NotFound(format!(
                 "Task id {task_id} is not mapped"
@@ -824,35 +1051,39 @@ pub async fn mapped_task_instances(
             Some(true) => Ok(mapped(0)),
         };
     }
-    let order = mapped_order_clause(params)?;
-    let sql = format!(
-        "{TI_FROM} where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 \
-         and {} >= 0 order by {order} limit $4 offset $5",
-        crate::hitl::PUBLIC_MAP_INDEX,
+    if let Some(error) = params.order_api_error() {
+        return Err(error);
+    }
+    let order = mapped_order_clause(&params.list)?;
+    let mut clauses = base_clauses;
+    clauses.extend(params.clauses.clone());
+    let (where_clause, binds) = render(clauses);
+    let count_sql = format!(
+        "select count(*) from task_instance ti \
+         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id{where_clause}"
     );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(task_id)
-        .bind(params.limit)
-        .bind(params.offset)
+    let total_entries: i64 =
+        bind_all_scalar(sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql)), &binds)
+            .fetch_one(pool)
+            .await?;
+    let sql = format!(
+        "{TI_FROM} {where_clause} order by {order} limit ${} offset ${}",
+        binds.len() + 1,
+        binds.len() + 2
+    );
+    let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
+        .bind(params.list.limit)
+        .bind(params.list.offset)
         .fetch_all(pool)
-        .await
-        .map_err(|err| ApiError::Internal(err.to_string()))?;
+        .await?;
     let mut task_instances = Vec::with_capacity(rows.len());
     for row in &rows {
-        task_instances.push(
-            row_to_ti(pool, row)
-                .await
-                .map_err(|err| ApiError::Internal(err.to_string()))?,
-        );
+        task_instances.push(row_to_ti(pool, row).await?);
     }
-    enrich(pool, &mut task_instances)
-        .await
-        .map_err(|err| ApiError::Internal(err.to_string()))?;
+    enrich(pool, &mut task_instances).await?;
     Ok(TaskInstanceCollection {
         task_instances,
-        total_entries: total,
+        total_entries,
         total_entries_limit: None,
         next_cursor: None,
         previous_cursor: None,
@@ -946,6 +1177,92 @@ pub async fn task_instances(
     task_instances_scoped(pool, dag_id, run_id, params, None).await
 }
 
+/// `loop_iteration_filter` (`services/public/task_coordinates.py:97-130`): rows in the named
+/// loop's own region (own iteration index) and in the regions nested under any of its passes.
+async fn loop_filter_clause(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+    loop_id: &str,
+    iteration: Option<i32>,
+) -> Result<Clause, ApiError> {
+    let rows = sqlx::query(
+        "select id::text as id, node_id, parent_region_id::text as parent_region_id, \
+         parent_region_index from dynamic_region where dag_id = $1 and run_id = $2",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .fetch_all(pool)
+    .await?;
+    let mut regions: HashMap<Uuid, (String, Option<Uuid>, Option<i32>)> = HashMap::new();
+    for row in &rows {
+        let id: String = row.try_get("id")?;
+        let Ok(id) = Uuid::parse_str(&id) else {
+            continue;
+        };
+        let parent: Option<String> = row.try_get("parent_region_id")?;
+        regions.insert(
+            id,
+            (
+                row.try_get("node_id")?,
+                parent.and_then(|value| Uuid::parse_str(&value).ok()),
+                row.try_get("parent_region_index")?,
+            ),
+        );
+    }
+    let mut nested = Vec::new();
+    let mut own_node = Vec::new();
+    for (id, (node_id, _, _)) in &regions {
+        let mut current = *id;
+        let mut index = -1i32;
+        let mut seen = HashSet::new();
+        let mut position = None;
+        while current != Uuid::nil() {
+            if !seen.insert(current) {
+                return Err(ApiError::Internal("Cyclic region ancestry".to_string()));
+            }
+            let Some(region) = regions.get(&current) else {
+                break;
+            };
+            if region.0 == loop_id {
+                position = Some(index);
+                break;
+            }
+            match (region.1, region.2) {
+                (Some(parent), Some(parent_index)) => {
+                    current = parent;
+                    index = parent_index;
+                }
+                _ => break,
+            }
+        }
+        if let Some(position) = position {
+            if iteration.is_some() && node_id == loop_id {
+                own_node.push(id.to_string());
+            } else if iteration.is_none() || Some(position) == iteration {
+                nested.push(id.to_string());
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    let mut binds = Vec::new();
+    if !nested.is_empty() {
+        parts.push("ti.region_id::text = any(?)");
+        binds.push(Bind::Texts(nested));
+    }
+    if let Some(iteration) = iteration
+        && !own_node.is_empty()
+    {
+        parts.push("(ti.region_id::text = any(?) and ti.region_index = ?)");
+        binds.push(Bind::Texts(own_node));
+        binds.push(Bind::Int(iteration));
+    }
+    if parts.is_empty() {
+        return Ok(clause("false", Vec::new()));
+    }
+    Ok(clause(format!("({})", parts.join(" or ")), binds))
+}
+
 pub async fn task_instances_scoped(
     pool: &PgPool,
     dag_id: &str,
@@ -953,11 +1270,32 @@ pub async fn task_instances_scoped(
     params: &TaskInstanceListParams,
     readable_dags: Option<&HashSet<String>>,
 ) -> Result<TaskInstanceCollection, ApiError> {
+    if params.iteration.is_some() && params.loop_id.is_none() {
+        return Err(ApiError::BadRequest(
+            "iteration requires loop_id".to_string(),
+        ));
+    }
+    if params.region_index.is_some() && params.region_id.is_none() {
+        return Err(ApiError::BadRequest(
+            "region_index requires region_id".to_string(),
+        ));
+    }
     let mut clauses = task_instance_scope(dag_id, run_id);
     clauses.extend(params.clauses.clone());
     if let Some(group_id) = &params.task_group_id {
         let task_ids = task_group_filter_ids(pool, dag_id, run_id, group_id).await?;
         clauses.push(clause("ti.task_id = any(?)", vec![Bind::Texts(task_ids)]));
+    }
+    if let Some(loop_id) = &params.loop_id {
+        if dag_id == "~" || run_id == "~" {
+            return Err(ApiError::BadRequest(
+                "loop_id requires a specific Dag run".to_string(),
+            ));
+        }
+        clauses.push(loop_filter_clause(pool, dag_id, run_id, loop_id, params.iteration).await?);
+    }
+    if let Some(error) = params.order_api_error() {
+        return Err(error);
     }
     if let Some(readable) = readable_dags {
         clauses.push(clause(
@@ -1503,16 +1841,41 @@ mod tests {
             ("end_date_gt", "2026-12-01T00:00:00Z"),
             ("end_date_lte", "2026-12-01T00:00:00Z"),
             ("end_date_lt", "2026-12-01T00:00:00Z"),
+            ("updated_at_gte", "2026-12-01T00:00:00Z"),
+            ("updated_at_gt", "2026-12-01T00:00:00Z"),
+            ("updated_at_lte", "2026-12-01T00:00:00Z"),
+            ("updated_at_lt", "2026-12-01T00:00:00Z"),
             ("duration_gte", "1"),
             ("duration_gt", "1"),
             ("duration_lte", "1"),
             ("duration_lt", "1"),
+            ("task_display_name_pattern", "task"),
+            ("task_display_name_prefix_pattern", "task"),
+            ("dag_id_pattern", "canary"),
+            ("dag_id_prefix_pattern", "canary"),
+            ("run_id_pattern", "run"),
+            ("run_id_prefix_pattern", "run"),
             ("pool", "default_pool"),
+            ("pool_name_pattern", "default"),
+            ("pool_name_prefix_pattern", "default"),
             ("queue", "default"),
+            ("queue_name_pattern", "default"),
+            ("queue_name_prefix_pattern", "default"),
             ("executor", "LocalExecutor"),
+            ("version_number", "1"),
             ("teams", "team_a"),
+            ("try_number", "1"),
+            ("operator", "BashOperator"),
+            ("operator_name_pattern", "Bash"),
+            ("operator_name_prefix_pattern", "Bash"),
+            ("rendered_map_index_pattern", "0"),
+            ("rendered_map_index_prefix_pattern", "0"),
+            ("region_id", "00000000-0000-0000-0000-000000000000"),
+            ("region_index", "0"),
         ];
-        assert_eq!(samples.len(), APPLIED_KEYS.len() - 5);
+        // limit/offset/order_by/cursor, task_group_id, loop_id and iteration do not add a clause
+        // through the synchronous filter builder.
+        assert_eq!(samples.len(), APPLIED_KEYS.len() - 7);
         for (key, value) in samples {
             let params = parse_ti_list_params(&format!("{key}={value}")).expect("valid");
             assert_eq!(
@@ -1527,20 +1890,53 @@ mod tests {
         let last_wins = parse_ti_list_params("task_group_id=first&task_group_id=")
             .expect("last empty group is kept");
         assert_eq!(last_wins.task_group_id.as_deref(), Some(""));
+        let coordinates = parse_ti_list_params(
+            "region_id=00000000-0000-0000-0000-000000000000&region_index=2&loop_id=loop&iteration=3",
+        )
+        .expect("valid coordinates");
+        assert_eq!(coordinates.region_index, Some(2));
+        assert_eq!(coordinates.loop_id.as_deref(), Some("loop"));
+        assert_eq!(coordinates.iteration, Some(3));
     }
 
     #[test]
-    fn filters_the_native_list_does_not_apply_are_unsupported() {
-        for key in [
-            "task_display_name_pattern",
-            "try_number",
-            "operator",
-            "version_number",
-            "rendered_map_index_pattern",
-        ] {
-            let err = parse_ti_list_params(&format!("{key}=x")).expect_err("unsupported");
-            assert_eq!(err, ListError::Unsupported(key.to_string()));
-        }
+    fn unknown_keys_are_ignored_and_new_filters_validate_like_pydantic() {
+        let params = parse_ti_list_params("fields=0&unknown=1&limit=2").expect("ignored");
+        assert!(params.clauses.is_empty());
+        assert_eq!(params.list.limit, 2);
+        let mapped = parse_mapped_list_params("task_id=x&cursor=&dag_id_pattern=y&unknown=1")
+            .expect("listMapped ignores keys it does not declare");
+        assert!(mapped.clauses.is_empty());
+        assert_eq!(mapped.list.cursor, None);
+
+        let err = parse_ti_list_params(
+            "version_number=x&try_number=y&map_index=z&limit=-1&offset=-2&region_id=nope&region_index=-2&iteration=0",
+        )
+        .expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        let body: serde_json::Value = serde_json::from_str(&err.body()).unwrap();
+        let detail = body["detail"].as_array().unwrap();
+        let locs: Vec<&serde_json::Value> = detail.iter().map(|error| &error["loc"][1]).collect();
+        assert_eq!(
+            locs,
+            vec![
+                &serde_json::json!("version_number"),
+                &serde_json::json!("try_number"),
+                &serde_json::json!("map_index"),
+                &serde_json::json!("limit"),
+                &serde_json::json!("offset"),
+                &serde_json::json!("region_id"),
+                &serde_json::json!("region_index"),
+                &serde_json::json!("iteration"),
+            ]
+        );
+        assert_eq!(
+            detail[0]["loc"],
+            serde_json::json!(["query", "version_number", 0])
+        );
+        assert_eq!(detail[5]["type"], "uuid_parsing");
+        assert_eq!(detail[6]["ctx"]["ge"], -1);
+        assert_eq!(detail[7]["ctx"]["ge"], 1);
     }
 
     #[test]
@@ -1617,8 +2013,11 @@ mod tests {
         let params = parse_ti_list_params("cursor=a&cursor=b").expect("last wins");
         assert_eq!(params.list.cursor.as_deref(), Some("b"));
         assert_eq!(
-            parse_ti_params("cursor=").expect_err("listMapped has no cursor"),
-            ListError::Unsupported("cursor".to_string())
+            parse_mapped_list_params("cursor=")
+                .expect("listMapped ignores the undeclared cursor")
+                .list
+                .cursor,
+            None
         );
     }
 

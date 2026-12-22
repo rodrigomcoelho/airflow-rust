@@ -1148,16 +1148,6 @@ async fn route_9(State(original): State<Original>, req: Request) -> Response {
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
         req.uri().path(),
     );
-    let global = match global_reader(crate::auth::token(&req), None).await {
-        Ok(global) => global,
-        Err(response) => return response,
-    };
-    if params.get("dag_id").map(String::as_str) == Some("~")
-        && !global
-        && !simple_auth::multi_team_enabled()
-    {
-        return original::proxy(State(original), req).await;
-    }
     dags_or_proxy(
         original,
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
@@ -1259,16 +1249,6 @@ async fn route_15(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
-    let global = match global_reader(crate::auth::token(&req), None).await {
-        Ok(global) => global,
-        Err(response) => return response,
-    };
-    if params.get("dag_id").map(String::as_str) == Some("~")
-        && !global
-        && !simple_auth::multi_team_enabled()
-    {
-        return original::proxy(State(original), req).await;
-    }
     dags_or_proxy(original, "GET /api/v2/dags/{dag_id}/dagRuns", params, req).await
 }
 
