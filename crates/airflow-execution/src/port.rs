@@ -272,13 +272,16 @@ pub async fn run_task_instance(
     }
 
     let previous_state: Option<String> = row.try_get("state")?;
-    let hostname: String = row.try_get("hostname")?;
-    let unixname: String = row.try_get("unixname")?;
+    let hostname: Option<String> = row.try_get("hostname")?;
+    let unixname: Option<String> = row.try_get("unixname")?;
     let pid: Option<i32> = row.try_get("pid")?;
     let resuming = row.try_get::<Option<Value>, _>("next_kwargs")?.is_some();
 
-    let same_client =
-        hostname == payload.hostname && unixname == payload.unixname && pid == Some(payload.pid);
+    // The client identity is nullable in the table, and a successor attempt starts with it
+    // empty (`_PER_ATTEMPT_COLUMNS`), so a queued retry has no hostname yet.
+    let same_client = hostname.as_deref() == Some(payload.hostname.as_str())
+        && unixname.as_deref() == Some(payload.unixname.as_str())
+        && pid == Some(payload.pid);
     if previous_state.as_deref() == Some("restarting") && !same_client {
         return Err(ExecutionError::Conflict(json!({
             "reason": "running_elsewhere",
@@ -957,9 +960,9 @@ pub async fn heartbeat(
             "message": "Task Instance not found in the working set; its attempt has been archived",
         })));
     }
-    let current_hostname: String = row.try_get("hostname")?;
+    let current_hostname: Option<String> = row.try_get("hostname")?;
     let current_pid: Option<i32> = row.try_get("pid")?;
-    if current_hostname != hostname || current_pid != Some(pid) {
+    if current_hostname.as_deref() != Some(hostname) || current_pid != Some(pid) {
         return Err(ExecutionError::Conflict(json!({
             "reason": "running_elsewhere",
             "message": "TI is already running elsewhere",
