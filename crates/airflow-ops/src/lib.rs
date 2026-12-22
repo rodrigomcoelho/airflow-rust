@@ -10,7 +10,7 @@ pub mod port;
 
 pub use backfill_create::{
     BackfillError, CreateBody, create as create_backfill, dry_run as dry_run_backfill,
-    parse_supported as parse_create_backfill,
+    parse_create_body as parse_create_backfill,
 };
 pub use backfills::{
     Backfill, BackfillCollection, BackfillDagRun, BackfillDagRunCollection, BackfillParams,

@@ -264,7 +264,7 @@ pub async fn create(
     user_name: &str,
 ) -> Result<BackfillResponse, ApiError> {
     let bytes = serde_json::to_vec(body).map_err(|error| ApiError::Internal(error.to_string()))?;
-    let create = airflow_ops::parse_create_backfill(&bytes).ok_or_else(unsupported_create)?;
+    let create = airflow_ops::parse_create_backfill(&bytes).map_err(backfill_error)?;
     let json = airflow_ops::create_backfill(&create, user_name)
         .await
         .map_err(backfill_error)?;
@@ -280,36 +280,24 @@ pub async fn create(
 /// `POST /ui/backfills/dry_run`: the same filter without writes.
 pub async fn dry_run(body: &BackfillPostBody) -> Result<DryRunBackfillCollection, ApiError> {
     let bytes = serde_json::to_vec(body).map_err(|error| ApiError::Internal(error.to_string()))?;
-    let create = airflow_ops::parse_create_backfill(&bytes).ok_or_else(unsupported_create)?;
+    let create = airflow_ops::parse_create_backfill(&bytes).map_err(backfill_error)?;
     let json = airflow_ops::dry_run_backfill(&create)
         .await
         .map_err(backfill_error)?;
     serde_json::from_str(&json).map_err(|error| ApiError::Internal(error.to_string()))
 }
 
-fn unsupported_create() -> ApiError {
-    ApiError::Response {
-        status: 501,
-        message: "the native backfill create does not cover this request".to_string(),
-    }
-}
-
 fn backfill_error(error: airflow_ops::BackfillError) -> ApiError {
-    match error {
-        airflow_ops::BackfillError::Unsupported => unsupported_create(),
-        error => {
-            let body: serde_json::Value =
-                serde_json::from_str(&error.body()).unwrap_or(serde_json::Value::Null);
-            let message = match body.get("detail") {
-                Some(serde_json::Value::String(message)) => message.clone(),
-                Some(detail) => detail.to_string(),
-                None => error.body(),
-            };
-            ApiError::Response {
-                status: error.status(),
-                message,
-            }
-        }
+    let body: serde_json::Value =
+        serde_json::from_str(&error.body()).unwrap_or(serde_json::Value::Null);
+    let message = match body.get("detail") {
+        Some(serde_json::Value::String(message)) => message.clone(),
+        Some(detail) => detail.to_string(),
+        None => error.body(),
+    };
+    ApiError::Response {
+        status: error.status(),
+        message,
     }
 }
 

@@ -62,7 +62,7 @@ pub use dag_runs::{
 };
 pub use dag_sources::{Accept, dag_source, negotiate};
 pub use dag_stats::{DagStatsCollection, dag_stats, parse_stats_params};
-pub use dag_version_diff::{DEFAULT_MAX_CHANGES, DiffError, diff, unavailable_native};
+pub use dag_version_diff::{DEFAULT_MAX_CHANGES, DiffError, diff};
 pub use dag_versions::{
     DagVersionCollection, dag_version, dag_versions, dag_versions_scoped, parse_version_params,
 };

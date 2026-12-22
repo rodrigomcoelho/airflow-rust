@@ -11,9 +11,11 @@ MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 BASE="http://localhost:8080"
+FALLBACK_LOG=/tmp/dag-version-diff-fallback.log
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
-  (PORT=18080 sh scripts/run-rust-server.sh > /tmp/dag-version-diff-front.log 2>&1 &)
+  rm -f "$FALLBACK_LOG"
+  (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/dag-version-diff-front.log 2>&1 &)
   for _ in $(seq 1 90); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
     [ "$code" = "200" ] && break
@@ -106,16 +108,18 @@ call() {
   call big-bound '/api/v2/dags/diff_probe/dagVersions/diff?base_version_number=1&target_version_number=2&max_changes=5001'
   call not-a-number '/api/v2/dags/diff_probe/dagVersions/diff?base_version_number=x&target_version_number=2'
 
-  # Stored shapes the engine answers as `unavailable`, plus the proxy paths: the target payload is
+  # Stored shapes the engine answers as `unavailable`, plus the legacy paths: the target payload is
   # edited in place and restored between calls.
   DIFF='/api/v2/dags/diff_probe/dagVersions/diff?base_version_number=1&target_version_number=2'
   TARGET="(select id from dag_version where dag_id = 'diff_probe' and version_number = 2)"
+  TARGET_SERIALIZED=$(psql_q "select id from serialized_dag where dag_version_id = $TARGET")
   psql_q "drop table if exists diff_probe_backup;
           create table diff_probe_backup as select s.* from serialized_dag s
           where s.dag_version_id = $TARGET" >/dev/null
   mutate() { psql_q "update serialized_dag set data = $1 where dag_version_id = $TARGET" >/dev/null; }
   restore_data() {
-    psql_q "update serialized_dag s set data = b.data from diff_probe_backup b where s.id = b.id" >/dev/null
+    psql_q "update serialized_dag s set data = b.data, data_compressed = b.data_compressed
+              from diff_probe_backup b where s.id = b.id" >/dev/null
   }
 
   mutate "jsonb_set(data, '{__version}', '4')"
@@ -133,8 +137,23 @@ call() {
   mutate "jsonb_set(data, '{client_defaults}', '{\"tasks\": {}}')"
   call client-defaults "$DIFF"
   restore_data
+  mutate "jsonb_set(data, '{client_defaults}', '{\"tasks\": {\"owner\": \"client\", \"retries\": 2, \"max_active_tis_per_dag\": 1}}')"
+  call client-defaults-tasks "$DIFF"
+  restore_data
   mutate "jsonb_set(data, '{__version}', '1')"
   call version-1 "$DIFF"
+  restore_data
+  mutate "jsonb_set(data - 'timetable', '{__version}', '1') || '{\"schedule_interval\":\"@daily\",\"timezone\":\"UTC\"}'::jsonb"
+  call version-1-schedule "$DIFF"
+  restore_data
+  COMPRESSED_HEX=$(psql_q "select data::text from serialized_dag where id = '$TARGET_SERIALIZED'" |
+    .venv/bin/python -c 'import sys, zlib; print(zlib.compress(sys.stdin.read().rstrip("\n").encode()).hex())')
+  psql_q "update serialized_dag set data = null, data_compressed = decode('$COMPRESSED_HEX', 'hex')
+           where id = '$TARGET_SERIALIZED'" >/dev/null
+  call compressed "$DIFF"
+  psql_q "update serialized_dag set data_compressed = decode('00', 'hex')
+           where id = '$TARGET_SERIALIZED'" >/dev/null
+  call compressed-invalid "$DIFF"
   restore_data
   psql_q "delete from serialized_dag where dag_version_id = $TARGET" >/dev/null
   call dag-missing "$DIFF"
@@ -173,4 +192,10 @@ call() {
                   '{\"__classname__\": \"airflow.sdk.definitions.callback.AsyncCallback\", \"__version__\": 0,
                     \"__data__\": {\"path\": \"probe.notify\", \"kwargs\": {}, \"queue\": null}}')" >/dev/null
 } > /tmp/dag-version-diff-out.txt
+if [ "$MODE" = "--rust" ] && [ -s "$FALLBACK_LOG" ] &&
+   grep -E '/dagVersions/diff' "$FALLBACK_LOG" >/dev/null; then
+  echo "the DagVersion diff route fell back to the original:" >&2
+  cat "$FALLBACK_LOG" >&2
+  exit 1
+fi
 cat /tmp/dag-version-diff-out.txt

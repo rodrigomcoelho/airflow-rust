@@ -196,15 +196,6 @@ fn diff_query(query: &str) -> Result<DiffQuery, Response> {
     })
 }
 
-/// The two versions when both are simple in-range numbers, for the proxy precheck.
-pub(crate) fn diff_version_pair(query: &str) -> Option<(i32, i32)> {
-    let read = |name: &str| match parse_python_int(query_param(query, name)?) {
-        ParsedInt::Value(value) if (1..=i32::MAX as i128).contains(&value) => Some(value as i32),
-        _ => None,
-    };
-    Some((read("base_version_number")?, read("target_version_number")?))
-}
-
 /// The pydantic answer for a non-integer path value.
 fn path_int_error(name: &str, raw: &str) -> Response {
     json(
@@ -1525,11 +1516,6 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 StatusCode::INTERNAL_SERVER_ERROR,
                 crate::error::body(&detail),
             ),
-            Err(airflow_dags::DiffError::Unsupported) => json(
-                StatusCode::NOT_IMPLEMENTED,
-                r#"{"detail":"the native Dag version diff does not cover this stored payload"}"#
-                    .to_string(),
-            ),
         };
     }
 
@@ -2257,15 +2243,32 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 r#"{"error":"API route not found"}"#.to_string(),
             );
         };
-        let map_index = match params.get("map_index") {
-            None => -1,
-            Some(raw) => match raw.parse::<i32>() {
-                Ok(index) => index,
-                Err(_) => return path_int_error("map_index", raw),
-            },
+        let query = req.uri().query().unwrap_or_default();
+        let parsed = match params.get("map_index") {
+            Some(raw) => airflow_dags::task_scope::parse_mapped(query, raw, &[]),
+            None => airflow_dags::task_scope::parse(
+                query,
+                airflow_dags::task_scope::MapIndex::QueryTwice,
+                &[],
+            ),
         };
-        return match airflow_dags::dependencies::read(dag_id, run_id, task_id, map_index, None)
-            .await
+        let scope = match parsed {
+            Ok(scope) => scope,
+            Err(err) => return scope_error(err),
+        };
+        let map_index = scope.map_index;
+        let resolved = match airflow_dags::resolve_scope(dag_id, run_id, task_id, scope).await {
+            Ok(resolved) => resolved,
+            Err(err) => return scope_error(err),
+        };
+        return match airflow_dags::dependencies::read(
+            dag_id,
+            run_id,
+            task_id,
+            resolved.region_index,
+            Some(resolved.region_id),
+        )
+        .await
         {
             Ok(Some(dependencies)) => json(StatusCode::OK, dependencies.to_json()),
             Ok(None) => json(

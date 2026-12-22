@@ -605,9 +605,10 @@ impl Timetable {
         }
     }
 
-    /// `Dag.iter_dagrun_infos_between`: every run with a logical date in `[earliest, latest]`,
-    /// oldest first (`serialization/definitions/dag.py:505-560`). Partitioned timetables are left
-    /// out until the timetable model carries partitions.
+    /// `Dag.iter_dagrun_infos_between`: every run in `[earliest, latest]`, oldest first
+    /// (`serialization/definitions/dag.py:505-560`). Partitioned timetables iterate the partition
+    /// axis directly (`CronPartitionTimetable.iter_partition_dagrun_infos`), and the classic loop
+    /// keeps the runs produced before a timetable error, as the reference does.
     pub fn run_infos_between(
         &self,
         earliest: DateTime<Utc>,
@@ -615,6 +616,27 @@ impl Timetable {
     ) -> Result<Vec<RunInfo>, TimetableError> {
         if !self.periodic() {
             return Ok(Vec::new());
+        }
+        if let Self::CronPartition {
+            timetable,
+            key_format,
+            ..
+        } = self
+        {
+            let mut current = timetable
+                .schedule
+                .align_to_next(self.localize_partition_datetime(earliest))?;
+            let latest = self.localize_partition_datetime(latest);
+            let mut infos = Vec::new();
+            while current <= latest {
+                infos.push(RunInfo::partition(
+                    current,
+                    current,
+                    timetable.schedule.format_in_timezone(current, key_format),
+                ));
+                current = timetable.schedule.get_next(current)?;
+            }
+            return Ok(infos);
         }
         let restriction = TimeRestriction {
             earliest: Some(earliest),
@@ -624,7 +646,7 @@ impl Timetable {
         let now = Utc::now();
         let mut infos = Vec::new();
         let mut last: Option<RunInfo> = None;
-        while let Some(info) = self.next_run_info(last.as_ref(), now, &restriction)? {
+        while let Ok(Some(info)) = self.next_run_info(last.as_ref(), now, &restriction) {
             infos.push(info.clone());
             last = Some(info);
         }
@@ -1377,7 +1399,7 @@ fn var_object<'a>(
 
 /// `airflow.utils.dates.cron_presets`, plus the aliases croniter itself understands. The
 /// reference stores the expanded expression, but `deserialize` runs the same expansion again.
-fn expand_preset(expression: &str) -> String {
+pub fn expand_preset(expression: &str) -> String {
     match expression.to_ascii_lowercase().as_str() {
         "@hourly" => "0 * * * *".into(),
         "@daily" | "@midnight" => "0 0 * * *".into(),
@@ -1682,6 +1704,38 @@ mod tests {
                 .to_rfc3339(),
             "2026-01-01T00:00:00+00:00"
         );
+    }
+
+    #[test]
+    fn partition_backfills_walk_the_partition_axis() {
+        let timetable = from_serialized(&serde_json::json!({
+            "__type": "airflow.timetables.trigger.CronPartitionTimetable",
+            "__var": {
+                "expression": "0 0 * * *",
+                "timezone": "UTC",
+                "run_immediately": false,
+                "run_offset": 0,
+                "key_format": "%Y-%m-%dT%H:%M:%S",
+            }
+        }))
+        .expect("cron partition");
+        let infos = timetable
+            .run_infos_between(
+                "2026-11-01T00:00:00Z".parse().expect("earliest"),
+                "2026-11-03T00:00:00Z".parse().expect("latest"),
+            )
+            .expect("infos");
+        assert_eq!(infos.len(), 3);
+        assert_eq!(infos[0].logical_date, None);
+        assert_eq!(
+            infos[0].partition_date.unwrap().to_rfc3339(),
+            "2026-11-01T00:00:00+00:00"
+        );
+        assert_eq!(
+            infos[0].partition_key.as_deref(),
+            Some("2026-11-01T00:00:00")
+        );
+        assert_eq!(infos[2].run_after.to_rfc3339(), "2026-11-03T00:00:00+00:00");
     }
 
     #[test]
