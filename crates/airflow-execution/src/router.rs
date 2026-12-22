@@ -1992,7 +1992,7 @@ mod tests {
 
     #[test]
     fn a_backend_deny_is_the_api_servers_generic_500() {
-        let error = ExecutionError::ServerError;
+        let error = ExecutionError::UnhandledError;
         assert_eq!(error.status(), 500);
         assert_eq!(error.body(), r#"{"message":"Internal server error"}"#);
     }

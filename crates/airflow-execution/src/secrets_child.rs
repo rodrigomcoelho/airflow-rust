@@ -28,7 +28,7 @@ use tokio::sync::{Mutex, Semaphore, oneshot};
 const CHILD: &str = include_str!("../../../scripts/secrets_child.py");
 const DEFAULT_TIMEOUT_SECS: u64 = 15;
 const DEFAULT_SPAWN_TIMEOUT_SECS: u64 = 60;
-const DEFAULT_RECYCLE_REQUESTS: u64 = 100;
+const DEFAULT_RECYCLE_REQUESTS: u64 = 10_000;
 const DEFAULT_CONCURRENCY: usize = 32;
 const MAX_CONSECUTIVE_TIMEOUTS: u32 = 3;
 
@@ -99,6 +99,8 @@ struct Child {
 
 struct PoolState {
     active: Option<Arc<Child>>,
+    /// A replacement started at the recycle limit; requests keep using `active` until it is ready.
+    warming: Option<Arc<Child>>,
     draining: Vec<Arc<Child>>,
     consecutive_timeouts: u32,
 }
@@ -177,6 +179,7 @@ impl Pool {
             )),
             state: Mutex::new(PoolState {
                 active: None,
+                warming: None,
                 draining: Vec::new(),
                 consecutive_timeouts: 0,
             }),
@@ -184,10 +187,24 @@ impl Pool {
         })
     }
 
-    /// The active child, started on first use and ready to serve.
+    /// The active child, started on first use and ready to serve. A warmed replacement is swapped
+    /// in here once it is ready; until then requests keep using the old child.
     async fn child(&self) -> Result<Arc<Child>, Failure> {
         let child = {
             let mut state = self.state.lock().await;
+            if let Some(warming) = state.warming.clone() {
+                match warming.ready.has_changed() {
+                    Ok(_) if *warming.ready.borrow() => {
+                        state.warming = None;
+                        if let Some(old) = state.active.replace(Arc::clone(&warming)) {
+                            state.draining.push(old);
+                        }
+                    }
+                    // The replacement died before it was ready; keep the old child and retry later.
+                    Err(_) => state.warming = None,
+                    _ => {}
+                }
+            }
             match &state.active {
                 Some(child) => Arc::clone(child),
                 None => {
@@ -350,17 +367,20 @@ impl Pool {
     async fn succeeded(&self, child: &Arc<Child>) {
         child.served.fetch_add(1, Ordering::Relaxed);
         let mut state = self.state.lock().await;
-        if state
+        if !state
             .active
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, child))
         {
-            state.consecutive_timeouts = 0;
+            return;
         }
-        let recycle = child.served.load(Ordering::Relaxed) >= self.recycle;
-        drop(state);
-        if recycle {
-            self.retire(child).await;
+        state.consecutive_timeouts = 0;
+        if child.served.load(Ordering::Relaxed) >= self.recycle && state.warming.is_none() {
+            // Start the replacement now but keep serving from `child`: swapping happens in
+            // `child()` once the new process has reported ready.
+            if let Ok(warming) = spawn(&self.command) {
+                state.warming = Some(Arc::new(warming));
+            }
         }
     }
 
@@ -373,9 +393,10 @@ impl Pool {
         {
             state.consecutive_timeouts += 1;
             if state.consecutive_timeouts >= MAX_CONSECUTIVE_TIMEOUTS {
-                state.active = None;
                 state.consecutive_timeouts = 0;
                 state.draining.push(Arc::clone(child));
+                // A replacement may already be warming; otherwise the next request starts one.
+                state.active = state.warming.take();
             }
         }
     }
@@ -516,6 +537,7 @@ mod tests {
             permits: Semaphore::new(4),
             state: Mutex::new(PoolState {
                 active: None,
+                warming: None,
                 draining: Vec::new(),
                 consecutive_timeouts: 0,
             }),
@@ -563,6 +585,35 @@ for request in (second, first):
         let b = b.expect("second reply");
         assert_eq!(a.value.as_deref(), Some("a"));
         assert_eq!(b.value.as_deref(), Some("b"));
+    }
+
+    #[tokio::test]
+    async fn recycling_does_not_wait_for_the_replacement() {
+        // The child takes half a second to import; after the recycle limit the old one must keep
+        // answering while the replacement warms up.
+        let script = r#"
+import json, sys, time
+time.sleep(0.5)
+print(json.dumps({"status": "ready"}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    print(json.dumps({"request": request["request"], "status": "ok", "value": "v"}), flush=True)
+"#;
+        let pool = test_pool(script, Duration::from_secs(5), 2);
+        pool.lookup(&Target::Variable("key"), None)
+            .await
+            .expect("the first lookup pays the start");
+        for _ in 0..6 {
+            let started = std::time::Instant::now();
+            pool.lookup(&Target::Variable("key"), None)
+                .await
+                .expect("served");
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(300),
+                "waited {elapsed:?} for a replacement"
+            );
+        }
     }
 
     #[tokio::test]

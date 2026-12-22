@@ -55,7 +55,7 @@ pub enum ExecutionError {
     Unprocessable(String),
     NotPorted(String),
     /// A 500 with the api-server's unhandled-exception body.
-    ServerError,
+    UnhandledError,
     Internal(String),
     Database(sqlx::Error),
 }
@@ -70,7 +70,7 @@ impl ExecutionError {
             ExecutionError::BadRequest(_) | ExecutionError::Refused(_) => 400,
             ExecutionError::Unprocessable(_) | ExecutionError::InvalidPayload(_) => 422,
             ExecutionError::NotPorted(_) => 501,
-            ExecutionError::ServerError => 500,
+            ExecutionError::UnhandledError => 500,
             ExecutionError::Internal(_) => 500,
             ExecutionError::Database(_) => 500,
         }
@@ -84,7 +84,7 @@ impl ExecutionError {
             | ExecutionError::Refused(detail)
             | ExecutionError::InvalidPayload(detail) => json!({ "detail": detail }).to_string(),
             // The api-server's unhandled-exception handler (`{"message": "Internal server error"}`).
-            ExecutionError::ServerError => {
+            ExecutionError::UnhandledError => {
                 json!({ "message": "Internal server error" }).to_string()
             }
             // FastAPI's unhandled-error body names nothing (`starlette`'s 500 handler).

@@ -51,7 +51,7 @@ pub struct Connection {
 /// `AirflowSecretsBackendAccessDenied` and its api-server answers 500 with the generic body; the
 /// deny still stops the search instead of falling through to a less restrictive backend.
 fn denied() -> ExecutionError {
-    ExecutionError::ServerError
+    ExecutionError::UnhandledError
 }
 
 /// `get_variable_keys` (`routes/variables.py:74-116`): ordered keys, prefix-filtered and, in
@@ -114,7 +114,7 @@ pub async fn get_variable(
             });
         }
         Lookup::Denied => return Err(denied()),
-        Lookup::Failed => return Err(ExecutionError::ServerError),
+        Lookup::Failed => return Err(ExecutionError::UnhandledError),
         Lookup::NotFound => {}
     }
     if let Some(value) = environment_variable(key, team) {
@@ -228,7 +228,7 @@ pub async fn connection(
             });
         }
         Lookup::Denied => return Err(denied()),
-        Lookup::Failed => return Err(ExecutionError::ServerError),
+        Lookup::Failed => return Err(ExecutionError::UnhandledError),
         Lookup::NotFound => {}
     }
     if let Some(value) = environment_connection_value(conn_id, team) {
