@@ -361,10 +361,20 @@ fn reset_error(err: sqlx::Error) -> String {
     err.to_string()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ResetOutcome {
+    Done,
+    NonPublicSchema,
+}
+
 /// `airflow db reset --yes`: drop the Airflow core + FAB objects in one transaction under the
 /// migrations advisory lock (`DBLocks.MIGRATIONS`), preserving user objects and existing Celery
 /// result tables, then recreate the fresh 3.4.1 schema and seed unless `skip_init`.
-pub async fn reset(dsn: &str, skip_init: bool) -> Result<(), String> {
+pub async fn reset(
+    dsn: &str,
+    skip_init: bool,
+    on_public_schema: impl FnOnce(),
+) -> Result<ResetOutcome, String> {
     let options = dsn
         .parse::<sqlx::postgres::PgConnectOptions>()
         .map_err(reset_error)?
@@ -372,6 +382,15 @@ pub async fn reset(dsn: &str, skip_init: bool) -> Result<(), String> {
     let mut conn = PgConnection::connect_with(&options)
         .await
         .map_err(reset_error)?;
+    let current_schema: Option<String> = sqlx::query_scalar("select current_schema()")
+        .fetch_one(&mut conn)
+        .await
+        .map_err(reset_error)?;
+    if current_schema.as_deref() != Some("public") {
+        let _ = conn.close().await;
+        return Ok(ResetOutcome::NonPublicSchema);
+    }
+    on_public_schema();
     let result = async {
         sqlx::query("select pg_advisory_lock($1)")
             .bind(MIGRATIONS_LOCK_ID)
@@ -387,7 +406,7 @@ pub async fn reset(dsn: &str, skip_init: bool) -> Result<(), String> {
     }
     .await;
     let _ = conn.close().await;
-    result
+    result.map(|()| ResetOutcome::Done)
 }
 
 async fn apply_reset(conn: &mut PgConnection, skip_init: bool) -> Result<(), String> {

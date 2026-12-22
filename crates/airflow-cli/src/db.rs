@@ -11,6 +11,16 @@ const CORE_MIGRATION_HEAD: &str = "b4f1a7d2c903";
 /// The only external DB manager this port implements for `db reset`.
 const FAB_DB_MANAGER: &str = "airflow.providers.fab.auth_manager.models.db.FABDBManager";
 
+/// `[database] sql_alchemy_schema`: non-empty puts Airflow outside `public`, which stays on the
+/// reference CLI.
+fn sql_alchemy_schema_empty() -> bool {
+    sql_alchemy_schema_is_empty(airflow_config::get("database", "sql_alchemy_schema").as_deref())
+}
+
+fn sql_alchemy_schema_is_empty(value: Option<&str>) -> bool {
+    value.is_none_or(|value| value.trim().is_empty())
+}
+
 /// `[database] external_db_managers`: anything besides FAB needs the Python provider manager.
 fn only_fab_external_managers() -> bool {
     external_managers_supported(airflow_config::get("database", "external_db_managers").as_deref())
@@ -338,20 +348,24 @@ async fn reset(args: &[String]) -> Option<i32> {
             return None;
         }
     }
-    if !yes {
-        return None;
-    }
-    if !only_fab_external_managers() {
+    if !yes || !sql_alchemy_schema_empty() || !only_fab_external_managers() {
         return None;
     }
     let raw = airflow_db::configured_dsn();
     let dsn = parse_dsn(&raw)?;
-    write_stdout(&format!("DB: {}\n", url_repr(&dsn)));
-    if let Err(err) = airflow_db::reset(&airflow_db::database_url(), skip_init).await {
-        eprintln!("airflow: cannot reset the metadata database: {err}");
-        return Some(1);
+    let rendered = format!("DB: {}\n", url_repr(&dsn));
+    match airflow_db::reset(&airflow_db::database_url(), skip_init, || {
+        write_stdout(&rendered)
+    })
+    .await
+    {
+        Ok(airflow_db::ResetOutcome::Done) => Some(0),
+        Ok(airflow_db::ResetOutcome::NonPublicSchema) => None,
+        Err(err) => {
+            eprintln!("airflow: cannot reset the metadata database: {err}");
+            Some(1)
+        }
     }
-    Some(0)
 }
 
 async fn shell(args: &[String]) -> Option<i32> {
@@ -415,6 +429,15 @@ mod tests {
         );
         let dsn = parse_dsn("sqlite:////tmp/airflow.db").unwrap();
         assert_eq!(url_repr(&dsn), "sqlite:////tmp/airflow.db");
+    }
+
+    #[test]
+    fn sql_alchemy_schema_must_be_empty_for_native_reset() {
+        assert!(sql_alchemy_schema_is_empty(None));
+        assert!(sql_alchemy_schema_is_empty(Some("")));
+        assert!(sql_alchemy_schema_is_empty(Some("  ")));
+        assert!(!sql_alchemy_schema_is_empty(Some("alt")));
+        assert!(!sql_alchemy_schema_is_empty(Some(" public ")));
     }
 
     #[test]

@@ -25,6 +25,9 @@ COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose
 DB=airflow_cli_admin
 FRESH_DB=airflow_cli_fresh
 FK_DB=airflow_cli_fk
+DUP_DB=airflow_cli_dup
+SCHEMA_DB=airflow_cli_schema
+PATH_DB=airflow_cli_path
 ORIG_DSN="postgresql+psycopg://airflow:airflow@postgres/$DB"
 RUST_DSN="postgresql+psycopg://airflow:airflow@localhost:15432/$DB"
 FRESH_DSN="postgresql+psycopg://airflow:airflow@postgres/$FRESH_DB"
@@ -42,7 +45,24 @@ create_isolated() {
   drop_isolated "$db"
   psql_admin "create database $db owner airflow" >/dev/null
 }
-trap 'rm -rf "$HOST_TMP"; drop_isolated "$DB"; drop_isolated "$FRESH_DB"; drop_isolated "$FK_DB"' EXIT
+trap 'rm -rf "$HOST_TMP"; drop_isolated "$DB"; drop_isolated "$FRESH_DB"; drop_isolated "$FK_DB"; drop_isolated "$DUP_DB"; drop_isolated "$SCHEMA_DB"; drop_isolated "$PATH_DB"' EXIT
+cli_db_vars() {
+  local db="$1"
+  local assignment="$2"
+  local query="$3"
+  shift 3
+  if [ "$MODE" = "--rust" ]; then
+    local envs=()
+    if [ -n "$assignment" ]; then envs+=("$assignment"); fi
+    env ${envs[@]+"${envs[@]}"} \
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg://airflow:airflow@localhost:15432/$db$query" \
+      RUST_FALLBACK_LOG="$FALLBACK" sh scripts/run-rust-cli.sh "$@"
+  else
+    local args=(-e "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg://airflow:airflow@postgres/$db$query")
+    if [ -n "$assignment" ]; then args+=(-e "$assignment"); fi
+    $COMPOSE exec -T ${args[@]+"${args[@]}"} airflow-apiserver airflow "$@"
+  fi
+}
 cli_db() {
   local db="$1"
   shift
@@ -88,6 +108,29 @@ run_quiet_db() {
   local status=$?
   set -e
   echo "exit=$status"
+}
+run_db_vars() {
+  local name="$1"
+  local db="$2"
+  local assignment="$3"
+  local query="$4"
+  shift 4
+  printf '### %s\n' "$name"
+  set +e
+  cli_db_vars "$db" "$assignment" "$query" "$@" > "$TMP/out" 2> "$TMP/err"
+  local status=$?
+  set -e
+  strip_logs "$TMP/out"
+  strip_logs "$TMP/err"
+  normalize_paths "$TMP/out"
+  normalize_paths "$TMP/err"
+  normalize_dsn "$TMP/out"
+  normalize_dsn "$TMP/err"
+  echo "exit=$status"
+  echo '--- stdout'
+  cat "$TMP/out"
+  echo '--- stderr'
+  cat "$TMP/err"
 }
 run() {
   local name="$1"
@@ -180,8 +223,12 @@ seed_state() {
     select 'seq_log|' || last_value || '|' || is_called from log_template_id_seq;"
 }
 reference_migrate() {
-  $COMPOSE exec -T -e "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg://airflow:airflow@postgres/$1" \
-    airflow-apiserver airflow db migrate >/dev/null 2>&1
+  local db="$1"
+  local assignment="${2:-}"
+  local query="${3:-}"
+  local args=(-e "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg://airflow:airflow@postgres/$db$query")
+  if [ -n "$assignment" ]; then args+=(-e "$assignment"); fi
+  $COMPOSE exec -T ${args[@]+"${args[@]}"} airflow-apiserver airflow db migrate >/dev/null 2>&1
 }
 # `db reset` isolation fixture: user table with rows, user sequence, exact Celery result tables
 # with rows, a moved-prefix table and FAB rows that must be dropped/recreated. `user_fk` is only
@@ -217,6 +264,15 @@ reset_state() {
     select 'user_seq=' || count(*) from pg_sequences
      where schemaname = 'public' and sequencename = 'user_seq'
     order by 1;"
+}
+non_public_state() {
+  psql_db "$1" "
+    select 'public.connection=' || coalesce((select string_agg(id || ':' || marker, ',' order by id)
+      from public.connection), '<none>');
+    select 'public.tables=' || coalesce((select string_agg(tablename, ',' order by tablename)
+      from pg_tables where schemaname = 'public'), '<none>');
+    select 'alt.connection=' || (to_regclass('alt.connection') is not null)::text;
+    select 'alt.tables=' || count(*) from pg_tables where schemaname = 'alt';"
 }
 
 # Isolated metadata databases: the corpus never touches the shared `airflow` database. The fresh
@@ -397,6 +453,21 @@ JSON
   run users-delete-by-username users delete --username alice_probe
   run users-delete-again users delete --username alice_probe
   run users-list-final users list
+  echo '### users delete creator with user backrefs'
+  psql_q "insert into ab_user (id, first_name, last_name, username, password, active, email,
+                               login_count, fail_login_count, created_on, changed_on)
+          values (10, 'Creator', 'User', 'creator_probe', 'x', true, 'creator_probe@example.com',
+                  0, 0, now(), now()),
+                 (11, 'Child', 'One', 'child_one', 'x', true, 'child_one@example.com',
+                  0, 0, now(), now()),
+                 (12, 'Child', 'Two', 'child_two', 'x', true, 'child_two@example.com',
+                  0, 0, now(), now());
+          update ab_user set created_by_fk = 10, changed_by_fk = 10 where id in (11, 12);" >/dev/null
+  run users-delete-creator users delete --username creator_probe
+  echo '### db users creator backrefs'
+  psql_q "select id || '|' || username || '|' || coalesce(created_by_fk::text, '<null>')
+                 || '|' || coalesce(changed_by_fk::text, '<null>')
+            from ab_user where id >= 10 order by id"
   echo '### users non-FAB auth manager'
   run_env users-list-simple-auth \
     "AIRFLOW__CORE__AUTH_MANAGER=airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager" \
@@ -492,6 +563,53 @@ JSON
   run_quiet_db db-reset-user-fk-skip "$FK_DB" db reset --yes --skip-init
   echo '### db reset user fk skip state'
   reset_state "$FK_DB"
+
+  echo '### users delete ambiguous username'
+  create_isolated "$DUP_DB"
+  reference_migrate "$DUP_DB"
+  psql_db "$DUP_DB" "
+    drop index idx_ab_user_username;
+    insert into ab_user (id, first_name, last_name, username, password, active, email,
+                         login_count, fail_login_count, created_on, changed_on)
+    values (101, 'Bob', 'Upper', 'Bob', 'x', true, 'Bob@example.com', 0, 0, now(), now()),
+           (102, 'bob', 'Lower', 'bob', 'x', true, 'bob@example.com', 0, 0, now(), now());
+  " >/dev/null
+  run_db users-delete-ambiguous-bob "$DUP_DB" users delete --username Bob
+  echo '### db users ambiguous state'
+  psql_db "$DUP_DB" "select id || '|' || username || '|' || email from ab_user order by id"
+
+  echo '### db reset non-public schema config'
+  create_isolated "$SCHEMA_DB"
+  psql_db "$SCHEMA_DB" "
+    create schema alt;
+    create table public.connection (id int primary key, marker text);
+    insert into public.connection values (1, 'keep'), (2, 'also_keep');" >/dev/null
+  reference_migrate "$SCHEMA_DB" "AIRFLOW__DATABASE__SQL_ALCHEMY_SCHEMA=alt"
+  run_db_vars db-reset-schema-config "$SCHEMA_DB" \
+    "AIRFLOW__DATABASE__SQL_ALCHEMY_SCHEMA=alt" "" db reset --yes
+  echo '### db reset non-public schema config state'
+  non_public_state "$SCHEMA_DB"
+
+  echo '### db reset non-public schema search_path'
+  create_isolated "$PATH_DB"
+  psql_db "$PATH_DB" "
+    create schema alt;
+    create table public.connection (id int primary key, marker text);
+    insert into public.connection values (1, 'keep'), (2, 'also_keep');" >/dev/null
+  reference_migrate "$PATH_DB" "" "?options=-csearch_path%3Dalt"
+  run_db_vars db-reset-schema-search-path "$PATH_DB" "" \
+    "?options=-csearch_path%3Dalt" db reset --yes
+  echo '### db reset non-public schema search_path state'
+  non_public_state "$PATH_DB"
+
+  if [ "$MODE" = "--rust" ]; then
+    printf '%s\n' 'db reset --yes' 'db reset --yes' > "$TMP/fallback-schema.expected"
+    if ! diff -u "$TMP/fallback-schema.expected" "$FALLBACK"; then
+      echo "non-public schema reset did not fall back as expected" >&2
+      exit 1
+    fi
+    : > "$FALLBACK"
+  fi
 } >> "$TMP/report"
 
 rm -rf "$HOST_TMP"

@@ -180,20 +180,24 @@ async fn delete(args: &[String]) -> Option<i32> {
     }
     let identifier = username.clone().or_else(|| email.clone())?;
     let pool = airflow_db::pool().await?;
-    let row = if let Some(username) = &username {
-        sqlx::query("select id, username from ab_user where lower(username) = lower($1) limit 1")
+    let rows = if let Some(username) = &username {
+        sqlx::query("select id, username from ab_user where lower(username) = lower($1) limit 2")
             .bind(username)
-            .fetch_optional(pool)
+            .fetch_all(pool)
             .await
             .ok()?
     } else {
-        sqlx::query("select id, username from ab_user where email = $1 limit 1")
+        sqlx::query("select id, username from ab_user where email = $1 limit 2")
             .bind(email.as_deref().unwrap_or_default())
-            .fetch_optional(pool)
+            .fetch_all(pool)
             .await
             .ok()?
     };
-    let Some(row) = row else {
+    // The reference's `find_user` uses `one_or_none()`: multiple matches delete nobody.
+    if rows.len() > 1 {
+        return exit_message(&format!("User \"{identifier}\" does not exist"));
+    }
+    let Some(row) = rows.into_iter().next() else {
         return exit_message(&format!("User \"{identifier}\" does not exist"));
     };
     let user_id: i32 = row.try_get("id").ok()?;
@@ -204,6 +208,20 @@ async fn delete(args: &[String]) -> Option<i32> {
         .execute(&mut *tx)
         .await
         .is_err()
+    {
+        return exit_message("Failed to delete user");
+    }
+    // SQLAlchemy's `created`/`changed` backrefs null these FKs on user delete.
+    if sqlx::query(
+        "update ab_user \
+         set created_by_fk = nullif(created_by_fk, $1), \
+             changed_by_fk = nullif(changed_by_fk, $1) \
+         where created_by_fk = $1 or changed_by_fk = $1",
+    )
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await
+    .is_err()
     {
         return exit_message("Failed to delete user");
     }

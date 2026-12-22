@@ -3,25 +3,19 @@
 # compose uses. Arguments are appended by the recorder.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-auth_manager="${AIRFLOW__CORE__AUTH_MANAGER:-}"
-dsn="${AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:-}"
-if [ -n "$dsn" ]; then
-  dsn="$(printf '%s' "$dsn" | sed 's|@localhost:15432/|@postgres/|')"
+env_args=()
+if [ -n "${AIRFLOW__CORE__AUTH_MANAGER:-}" ]; then
+  env_args+=(-e "AIRFLOW__CORE__AUTH_MANAGER=$AIRFLOW__CORE__AUTH_MANAGER")
 fi
-if [ -n "$auth_manager" ] && [ -n "$dsn" ]; then
-  exec docker compose -p airflow-original exec -T \
-    -e "AIRFLOW__CORE__AUTH_MANAGER=$auth_manager" \
-    -e "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=$dsn" \
-    airflow-apiserver airflow "$@"
+if [ -n "${AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:-}" ]; then
+  dsn="$(printf '%s' "$AIRFLOW__DATABASE__SQL_ALCHEMY_CONN" | sed 's|@localhost:15432/|@postgres/|')"
+  env_args+=(-e "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=$dsn")
 fi
-if [ -n "$auth_manager" ]; then
-  exec docker compose -p airflow-original exec -T \
-    -e "AIRFLOW__CORE__AUTH_MANAGER=$auth_manager" \
-    airflow-apiserver airflow "$@"
+if [ -n "${AIRFLOW__DATABASE__SQL_ALCHEMY_SCHEMA:-}" ]; then
+  env_args+=(-e "AIRFLOW__DATABASE__SQL_ALCHEMY_SCHEMA=$AIRFLOW__DATABASE__SQL_ALCHEMY_SCHEMA")
 fi
-if [ -n "$dsn" ]; then
-  exec docker compose -p airflow-original exec -T \
-    -e "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=$dsn" \
-    airflow-apiserver airflow "$@"
+if [ -n "${AIRFLOW__DATABASE__EXTERNAL_DB_MANAGERS:-}" ]; then
+  env_args+=(-e "AIRFLOW__DATABASE__EXTERNAL_DB_MANAGERS=$AIRFLOW__DATABASE__EXTERNAL_DB_MANAGERS")
 fi
-exec docker compose -p airflow-original exec -T airflow-apiserver airflow "$@"
+exec docker compose -p airflow-original exec -T ${env_args[@]+"${env_args[@]}"} \
+  airflow-apiserver airflow "$@"
