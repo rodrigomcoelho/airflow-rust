@@ -124,8 +124,41 @@ psql_q "insert into ab_role (id, name)
 F8_TOKEN=$(curl -sS -X POST -H 'Content-Type: application/json' \
   -d '{"username":"f8_reader","password":"f8pw"}' "$BASE/auth/token" \
   | .venv/bin/python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])')
+# Give the readable Dag and a second Dag matching rows, so the restricted wildcard answers must
+# return the canary rows and never the other Dag's rows.
+psql_q "insert into dag_run (dag_id, run_id, run_type, state, run_after, logical_date, start_date,
+                            end_date, updated_at, conf, bundle_version, partition_key)
+        values
+          ('canary', 'f8_run_1', 'manual', 'failed', '2026-11-19T00:00:00Z',
+           '2026-11-19T00:00:00Z', '2026-11-19T00:00:01Z', '2026-11-19T00:00:02Z',
+           '2026-11-19T00:00:05Z', '{\"team\":\"ops\"}'::jsonb, 'v1', '2026-11-19'),
+          ('example_task_group', 'f8_run_1', 'manual', 'failed', '2026-11-19T00:00:00Z',
+           '2026-11-19T00:00:00Z', '2026-11-19T00:00:01Z', '2026-11-19T00:00:02Z',
+           '2026-11-19T00:00:05Z', '{\"team\":\"ops\"}'::jsonb, 'v1', '2026-11-19')
+        on conflict (dag_id, run_id) do nothing;
+        insert into task_instance (id, task_id, dag_id, run_id, region_index, region_id, try_number,
+                                   max_tries, working_set, pool, pool_slots, queue, priority_weight,
+                                   operator, custom_operator_name, state, start_date, end_date,
+                                   duration, updated_at, task_display_name, executor, dag_version_id)
+        values
+          ('f8000000-0000-4000-8000-000000000001', 'bash', 'canary', 'f8_run_1', -1,
+           '00000000-0000-0000-0000-000000000000', 1, 0, true, 'default_pool', 1, 'default', 1,
+           'BashOperator', 'Bash', 'failed', '2026-11-19T00:00:03Z', '2026-11-19T00:00:04Z',
+           1, '2026-11-19T00:00:05Z', 'Bash', 'LocalExecutor',
+           (select id from dag_version where dag_id='canary' order by version_number desc limit 1)),
+          ('f8000000-0000-4000-8000-000000000002', 'bash', 'example_task_group', 'f8_run_1', -1,
+           '00000000-0000-0000-0000-000000000000', 1, 0, true, 'default_pool', 1, 'default', 1,
+           'BashOperator', 'Bash', 'failed', '2026-11-19T00:00:03Z', '2026-11-19T00:00:04Z',
+           1, '2026-11-19T00:00:05Z', 'Bash', 'LocalExecutor',
+           (select id from dag_version where dag_id='example_task_group' order by version_number desc limit 1))
+        on conflict (id) do nothing;
+        insert into dag_tag (name, dag_id) values
+          ('alpha', 'canary'), ('alpha', 'example_task_group')
+        on conflict do nothing" >/dev/null
 CANARY_RUNS="$(psql_q "select count(*) from dag_run where dag_id='canary'")"
 CANARY_TIS="$(psql_q "select count(*) from task_instance where dag_id='canary' and working_set")"
+[ "$CANARY_RUNS" -ge 1 ] && [ "$CANARY_TIS" -ge 1 ] || {
+  echo "F8 restricted-reader fixture did not seed the canary rows" >&2; exit 1; }
 
 f8_get() {
   local path="$1" want_total="${2:-}"
@@ -149,8 +182,11 @@ if raw.strip().startswith("{"):
     for row in rows:
         assert row.get("dag_id") == "canary", f"leaked row for {row.get('dag_id')}"
     if sys.argv[2]:
-        assert body.get("total_entries") == int(sys.argv[2]), (
-            f"total_entries {body.get('total_entries')} != canary count {sys.argv[2]}")
+        expected = int(sys.argv[2])
+        assert body.get("total_entries") == expected, (
+            f"total_entries {body.get('total_entries')} != canary count {expected}")
+        if expected:
+            assert len(rows) == expected, f"returned {len(rows)} rows, expected {expected}"
 PY
 }
 
