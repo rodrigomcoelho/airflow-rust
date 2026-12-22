@@ -109,11 +109,7 @@ fn resolve_base_url() -> String {
 }
 
 fn build_http_client(timeout: f64) -> Result<Client, String> {
-    static PROVIDER: std::sync::Once = std::sync::Once::new();
-    PROVIDER.call_once(|| {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
+    airflow_config::ensure_rustls_provider();
     let public_certs = config_bool("api", "client_use_public_certs", true);
     let ssl_cert = config_nonempty("api", "ssl_cert");
     let ssl_ca_file = config_nonempty("api", "ssl_ca_file");

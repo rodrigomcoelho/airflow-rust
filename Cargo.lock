@@ -152,6 +152,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "getrandom 0.4.4",
+ "rustls",
  "serde_json",
 ]
 
@@ -512,7 +513,6 @@ dependencies = [
  "libc",
  "redis",
  "reqwest 0.13.5",
- "rustls",
  "serde",
  "serde_json",
  "uuid",
