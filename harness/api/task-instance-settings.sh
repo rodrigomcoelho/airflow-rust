@@ -373,6 +373,7 @@ psql_q "update dag_run set state = 'success', end_date = now()
           where dag_id in ('$PROBE', '$SCHED', '$UNSUPPORTED')
             and state not in ('success', 'failed');
         update dag set is_paused = true where dag_id in ('$PROBE', '$SCHED');" >/dev/null
+$COMPOSE exec -T redis redis-cli FLUSHDB >/dev/null
 
 if [ "$MODE" = "--rust" ]; then
   make_due "$UNSUPPORTED" '2026-11-20 00:00:00+00'

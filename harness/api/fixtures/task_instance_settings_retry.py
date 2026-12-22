@@ -26,7 +26,4 @@ with DAG(
         python_callable=flaky,
         retries=2,
         retry_delay=timedelta(seconds=1),
-        pool="mapped_pool",
-        pool_slots=1,
-        queue="mapped_queue",
     ).expand(op_args=[[]])
