@@ -48,6 +48,20 @@ const POLL_INTERVAL: f64 = 1.0;
 /// Periodic unchanged-file reparse chunk per slot; keeps a full-world pass from blocking changed or
 /// priority files while still honouring `min_file_process_interval`.
 const PERIODIC_CHUNK_PER_SLOT: usize = 4;
+/// Retry/bundle-list failure logs are throttled while the same error repeats every pass.
+const SCAN_ERROR_LOG_INTERVAL: f64 = 60.0;
+/// The configured default heuristic does not need the Python discovery child.
+const DEFAULT_MIGHT_CONTAIN_DAG_CALLABLES: [&str; 2] = [
+    "airflow.utils.file.might_contain_dag_via_default_heuristic",
+    "airflow.sdk._shared.module_loading.dag_file.might_contain_dag_via_default_heuristic",
+];
+
+fn custom_might_contain_dag(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        let value = value.trim();
+        !value.is_empty() && !DEFAULT_MIGHT_CONTAIN_DAG_CALLABLES.contains(&value)
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -66,6 +80,9 @@ pub struct Config {
     pub incremental: bool,
     pub dag_discovery_safe_mode: bool,
     pub ignore_syntax: IgnoreSyntax,
+    /// `[core] might_contain_dag_callable` is not the default heuristic: candidate discovery
+    /// stays in the Python `--discover` child (user code), while Rust keeps stat/hash reparse.
+    pub custom_might_contain_dag: bool,
     pub stale_dag_threshold: f64,
     pub parsing_cleanup_interval: f64,
     /// Host-harness adapter (`RUST_DAGPROC_BUNDLE_ROOT_MAP`, JSON `{container: host}`): maps
@@ -128,6 +145,9 @@ impl Config {
                 &airflow_config::get("core", "dag_ignore_file_syntax").unwrap_or_default(),
             )
             .unwrap_or(IgnoreSyntax::Glob),
+            custom_might_contain_dag: custom_might_contain_dag(
+                airflow_config::get("core", "might_contain_dag_callable").as_deref(),
+            ),
             stale_dag_threshold: number("dag_processor", "stale_dag_threshold", 50.0),
             parsing_cleanup_interval: number("scheduler", "parsing_cleanup_interval", 60.0),
             bundle_root_map: {
@@ -586,7 +606,7 @@ struct ShardPlan {
 #[derive(Debug, Clone, Copy)]
 struct FileSnapshot {
     stamp: FileStamp,
-    hash: [u8; 16],
+    hash: Option<[u8; 16]>,
 }
 
 #[derive(Debug)]
@@ -594,6 +614,12 @@ struct ParsedState {
     snapshot: Option<FileSnapshot>,
     parsed_at: Instant,
     finished_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug)]
+struct ScanFailure {
+    message: String,
+    last_logged: Instant,
 }
 
 struct PassOutcome {
@@ -605,33 +631,45 @@ fn md5_bytes(bytes: &[u8]) -> [u8; 16] {
     Md5::digest(bytes).into()
 }
 
-fn snapshot_file(path: &Path) -> std::io::Result<Option<FileSnapshot>> {
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    if !metadata.is_file() {
-        return Ok(None);
+fn stat_candidates(
+    local_root: &Path,
+    relatives: Vec<String>,
+) -> Result<Vec<DiscoveredFile>, String> {
+    let mut files = Vec::with_capacity(relatives.len());
+    for relative in relatives {
+        let path = local_root.join(&relative);
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(format!("{}: {err}", path.display())),
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        files.push(DiscoveredFile {
+            path,
+            relative,
+            stamp: FileStamp::from_metadata(&metadata),
+        });
     }
-    let stamp = FileStamp::from_metadata(&metadata);
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    Ok(Some(FileSnapshot {
-        stamp,
-        hash: md5_bytes(&bytes),
-    }))
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(files)
 }
 
-fn current_hash(path: &Path) -> std::io::Result<Option<[u8; 16]>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(md5_bytes(&bytes))),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
+/// Snapshot the file before parsing. Read errors affect only this file: its hash is left absent
+/// and the child still parses it (recording the import error), instead of aborting the pass.
+fn snapshot_file(path: &Path) -> Option<FileSnapshot> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
     }
+    let stamp = FileStamp::from_metadata(&metadata);
+    let hash = std::fs::read(path).ok().map(|bytes| md5_bytes(&bytes));
+    Some(FileSnapshot { stamp, hash })
+}
+
+fn current_hash(path: &Path) -> Option<[u8; 16]> {
+    std::fs::read(path).ok().map(|bytes| md5_bytes(&bytes))
 }
 
 pub struct DagProcessor {
@@ -644,6 +682,7 @@ pub struct DagProcessor {
     inventories: HashMap<String, Discovery>,
     inventory_roots: HashMap<String, String>,
     live_files: HashMap<String, Vec<String>>,
+    scan_errors: HashMap<String, ScanFailure>,
     specs: Option<Vec<BundleSpec>>,
     specs_checked: Option<Instant>,
     last_cleanup: Option<Instant>,
@@ -721,6 +760,7 @@ impl DagProcessor {
             inventories: HashMap::new(),
             inventory_roots: HashMap::new(),
             live_files: HashMap::new(),
+            scan_errors: HashMap::new(),
             specs: None,
             specs_checked: None,
             last_cleanup: None,
@@ -849,25 +889,18 @@ impl DagProcessor {
             return self.pass_legacy(&specs, &priority_keys, actions).await;
         }
 
-        let mut scanned: HashMap<String, Vec<DiscoveredFile>> = HashMap::new();
-        let options = DiscoveryOptions {
-            safe_mode: self.config.dag_discovery_safe_mode,
-            ignore_syntax: self.config.ignore_syntax,
-        };
+        let mut scanned: HashMap<String, Result<Vec<DiscoveredFile>, String>> = HashMap::new();
         for spec in &specs {
-            let local_root = self.config.local_root(&spec.path);
-            let root_text = local_root.to_string_lossy().to_string();
-            if self.inventory_roots.get(&spec.name).map(String::as_str) != Some(root_text.as_str())
-            {
-                self.inventories.insert(spec.name.clone(), Discovery::new());
-                self.inventory_roots.insert(spec.name.clone(), root_text);
+            let outcome = self.scan_bundle(spec).await;
+            match &outcome {
+                Ok(_) => {
+                    if self.scan_errors.remove(&spec.name).is_some() {
+                        println!("airflow-dagproc: bundle {} scan recovered", spec.name);
+                    }
+                }
+                Err(message) => self.note_scan_error(&spec.name, message),
             }
-            let discovery = self
-                .inventories
-                .get_mut(&spec.name)
-                .expect("discovery initialized");
-            let files = discovery.scan(&local_root, options)?;
-            scanned.insert(spec.name.clone(), files);
+            scanned.insert(spec.name.clone(), outcome);
         }
 
         let mut urgent: Vec<(String, String, String)> = Vec::new();
@@ -876,7 +909,17 @@ impl DagProcessor {
         let now = SystemTime::now();
         for spec in &specs {
             let local_root = self.config.local_root(&spec.path);
-            let files = scanned.get(&spec.name).map(Vec::as_slice).unwrap_or(&[]);
+            let files = match scanned.get(&spec.name) {
+                Some(Ok(files)) => files.as_slice(),
+                Some(Err(_)) | None => {
+                    // Keep the previous live list and parsed state while this bundle cannot be
+                    // listed; write_next_runs also sees that previous list. Retry next pass.
+                    if let Some(previous) = self.live_files.get(&spec.name) {
+                        live.insert(spec.name.clone(), previous.clone());
+                    }
+                    continue;
+                }
+            };
             let names: Vec<String> = files.iter().map(|file| file.relative.clone()).collect();
             let inventory_changed = self
                 .live_files
@@ -902,13 +945,12 @@ impl DagProcessor {
                         Some(snapshot) => {
                             if snapshot.stamp != file.stamp {
                                 true
-                            } else if file.stamp.is_ambiguous(now) {
+                            } else if snapshot.hash.is_some() && file.stamp.is_ambiguous(now) {
                                 let path = local_root.join(&file.relative);
-                                current_hash(&path)
-                                    .map_err(|err| {
-                                        Error::Child(format!("{}: {err}", path.display()))
-                                    })?
-                                    .is_some_and(|hash| hash != snapshot.hash)
+                                match (snapshot.hash, current_hash(&path)) {
+                                    (Some(recorded), Some(current)) => recorded != current,
+                                    _ => false,
+                                }
                             } else {
                                 false
                             }
@@ -974,7 +1016,22 @@ impl DagProcessor {
         let mut due: Vec<(String, String, String)> = Vec::new();
         let mut live: HashMap<String, Vec<String>> = HashMap::new();
         for spec in specs {
-            let files: Vec<String> = self.discover(&spec.path).await?;
+            let files = match self.discover(&spec.path).await {
+                Ok(files) => {
+                    if self.scan_errors.remove(&spec.name).is_some() {
+                        println!("airflow-dagproc: bundle {} scan recovered", spec.name);
+                    }
+                    self.live_files.insert(spec.name.clone(), files.clone());
+                    files
+                }
+                Err(err) => {
+                    self.note_scan_error(&spec.name, &err.to_string());
+                    if let Some(previous) = self.live_files.get(&spec.name) {
+                        live.insert(spec.name.clone(), previous.clone());
+                    }
+                    continue;
+                }
+            };
             live.insert(spec.name.clone(), files.clone());
             for relative in files {
                 let key = (spec.name.clone(), relative.clone());
@@ -1012,6 +1069,58 @@ impl DagProcessor {
             actions,
             periodic_pending: false,
         })
+    }
+
+    async fn scan_bundle(&mut self, spec: &BundleSpec) -> Result<Vec<DiscoveredFile>, String> {
+        let local_root = self.config.local_root(&spec.path);
+        if self.config.custom_might_contain_dag {
+            let relatives = self
+                .discover(&spec.path)
+                .await
+                .map_err(|err| err.to_string())?;
+            return stat_candidates(&local_root, relatives);
+        }
+        let root_text = local_root.to_string_lossy().to_string();
+        if self.inventory_roots.get(&spec.name).map(String::as_str) != Some(root_text.as_str()) {
+            self.inventories.insert(spec.name.clone(), Discovery::new());
+            self.inventory_roots.insert(spec.name.clone(), root_text);
+        }
+        let options = DiscoveryOptions {
+            safe_mode: self.config.dag_discovery_safe_mode,
+            ignore_syntax: self.config.ignore_syntax,
+        };
+        let discovery = self
+            .inventories
+            .get_mut(&spec.name)
+            .expect("discovery initialized");
+        discovery
+            .scan(&local_root, options)
+            .map_err(|err| err.to_string())
+    }
+
+    fn note_scan_error(&mut self, bundle: &str, message: &str) {
+        let now = Instant::now();
+        if let Some(previous) = self.scan_errors.get_mut(bundle) {
+            if previous.message == message {
+                if now.duration_since(previous.last_logged).as_secs_f64() >= SCAN_ERROR_LOG_INTERVAL
+                {
+                    println!("airflow-dagproc: bundle {bundle} scan failed: {message}");
+                    previous.last_logged = now;
+                }
+                return;
+            }
+            previous.message = message.to_string();
+            previous.last_logged = now;
+        } else {
+            self.scan_errors.insert(
+                bundle.to_string(),
+                ScanFailure {
+                    message: message.to_string(),
+                    last_logged: now,
+                },
+            );
+        }
+        println!("airflow-dagproc: bundle {bundle} scan failed: {message}");
     }
 
     async fn current_specs(&mut self) -> Result<(Vec<BundleSpec>, bool), Error> {
@@ -1074,9 +1183,10 @@ impl DagProcessor {
         if self.config.incremental {
             for (bundle_name, bundle_path, relative) in files {
                 let path = self.config.local_root(bundle_path).join(relative);
-                let snapshot = snapshot_file(&path)
-                    .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
-                snapshots.insert((bundle_name.clone(), relative.clone()), snapshot);
+                snapshots.insert(
+                    (bundle_name.clone(), relative.clone()),
+                    snapshot_file(&path),
+                );
             }
         }
         let parsed = self.parse_files(files, mode).await?;
@@ -1667,6 +1777,7 @@ done
             incremental: true,
             dag_discovery_safe_mode: true,
             ignore_syntax: IgnoreSyntax::Glob,
+            custom_might_contain_dag: false,
             stale_dag_threshold: 50.0,
             parsing_cleanup_interval: 60.0,
             bundle_root_map: Vec::new(),
@@ -1710,6 +1821,78 @@ done
             PathBuf::from("/host/opt/airflow/dags-other/a.py")
         );
         assert_eq!(config.local_root("/tmp/x.py"), PathBuf::from("/tmp/x.py"));
+    }
+
+    #[test]
+    fn only_non_default_might_contain_dag_callables_use_python_discovery() {
+        assert!(!custom_might_contain_dag(None));
+        assert!(!custom_might_contain_dag(Some("")));
+        assert!(!custom_might_contain_dag(Some(
+            "airflow.utils.file.might_contain_dag_via_default_heuristic"
+        )));
+        assert!(!custom_might_contain_dag(Some(
+            "airflow.sdk._shared.module_loading.dag_file.might_contain_dag_via_default_heuristic"
+        )));
+        assert!(custom_might_contain_dag(Some(
+            "my_plugins.discovery.only_wrapper_dags"
+        )));
+    }
+
+    #[test]
+    fn custom_discovery_candidates_get_rust_stat_metadata() {
+        let root = scratch("custom-candidates");
+        std::fs::write(root.join("one.py"), "print('x')\n").expect("write");
+        std::fs::write(root.join("two.py"), "print('y')\n").expect("write");
+        let files = stat_candidates(
+            &root,
+            vec![
+                "one.py".to_string(),
+                "missing.py".to_string(),
+                "two.py".to_string(),
+            ],
+        )
+        .expect("stat candidates");
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.relative.as_str())
+                .collect::<Vec<_>>(),
+            vec!["one.py", "two.py"]
+        );
+        assert!(files.iter().all(|file| file.stamp.size > 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_unreadable_file_snapshot_keeps_the_stamp_without_a_hash() {
+        if current_uid() == 0 {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = scratch("snapshot-unreadable");
+        let path = root.join("locked.py");
+        std::fs::write(&path, "from airflow import DAG\n").expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let snapshot = snapshot_file(&path).expect("snapshot still has the stat");
+        assert!(snapshot.hash.is_none());
+        assert_eq!(snapshot.stamp.size, 24);
+        assert!(current_hash(&path).is_none());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("restore");
+        let readable = snapshot_file(&path).expect("snapshot after restore");
+        assert!(readable.hash.is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn current_uid() -> u32 {
+        let output = std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .expect("id -u");
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0)
     }
 
     #[test]

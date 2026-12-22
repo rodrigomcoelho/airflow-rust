@@ -127,10 +127,11 @@ $COMPOSE stop airflow-dag-processor >/dev/null
 ROOTS="$WORK/roots"
 ROOTS_MAP="$(sh harness/lib/dagproc-roots.sh "$ROOTS")"
 RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOTS_MAP" \
-RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
+RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $PWD/harness/dagproc/fixtures:/probe:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /probe/mode_probe_child.py" \
 RUST_DAGPROC_WORKDIR="$WORK" \
 RUST_DAGPROC_CHILD_WORK=/work \
 RUST_DAGPROC_INCREMENTAL=1 \
+AIRFLOW__SCHEDULER__PARSING_CLEANUP_INTERVAL=1 \
 AIRFLOW__CORE__MIN_SERIALIZED_DAG_UPDATE_INTERVAL=0 \
 AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL=2 \
 AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL=3600 \
@@ -228,4 +229,116 @@ marker="$(psql_q "select now()")"
 psql_q "insert into dag_priority_parsing_request (id, bundle_name, relative_fileloc)
         values (md5('dags-folder|incremental_probe.py'), 'dags-folder', 'incremental_probe.py')" >/dev/null
 measure "select (last_parsed_time > '$marker')::text from dag where dag_id = 'incremental_probe'" true "priority-poll-fallback" 10
+
+# Per-bundle scan failure isolation: a symlink loop in one bundle must not stop other bundles
+# from picking up edits, must not stale its own Dags, must not flood the log, and must recover.
+BAD_BUNDLE="$WORK/roots/trees/example_dags"
+[ -d "$BAD_BUNDLE" ] || { echo "missing mirrored example_dags root" >&2; exit 1; }
+stale_before="$(psql_q "select count(*) from dag where bundle_name = 'example_dags' and is_stale")"
+live_before="$(psql_q "select count(*) from dag where bundle_name = 'example_dags' and not is_stale")"
+ln -s . "$BAD_BUNDLE/__loop__"
+for _ in $(seq 1 60); do
+  grep -q "bundle example_dags scan failed" /tmp/dagproc-incremental.log 2>/dev/null && break
+  sleep 0.2
+done
+grep -q "bundle example_dags scan failed" /tmp/dagproc-incremental.log || {
+  echo "failed bundle was not reported" >&2
+  tail -30 /tmp/dagproc-incremental.log >&2
+  exit 1
+}
+failed_logs_before="$(grep -c "bundle example_dags scan failed" /tmp/dagproc-incremental.log || true)"
+# Priority requests and the periodic stale cleanup still work for the failed bundle without
+# staling its Dags or crashing the loop.
+failed_rel="$(psql_q "select relative_fileloc from dag where bundle_name = 'example_dags' and not is_stale and relative_fileloc is not null order by relative_fileloc limit 1")"
+[ -n "$failed_rel" ] || { echo "no failed-bundle file for priority request" >&2; exit 1; }
+marker="$(psql_q "select now()")"
+psql_q "insert into dag_priority_parsing_request (id, bundle_name, relative_fileloc)
+        values (md5('example_dags|$failed_rel'), 'example_dags', '$failed_rel')" >/dev/null
+measure "select (last_parsed_time > '$marker')::text from dag where bundle_name = 'example_dags' and relative_fileloc = '$failed_rel' limit 1" true "priority-in-failed-bundle" 15
+sleep 2
+[ "$(psql_q "select count(*) from dag where bundle_name = 'example_dags' and is_stale")" = "$stale_before" ] || {
+  echo "failed bundle staled a Dag" >&2
+  exit 1
+}
+[ "$(psql_q "select count(*) from dag where bundle_name = 'example_dags' and not is_stale")" = "$live_before" ] || {
+  echo "failed bundle lost Dags" >&2
+  exit 1
+}
+[ "$(grep -c "bundle example_dags scan failed" /tmp/dagproc-incremental.log || true)" = "$failed_logs_before" ] || {
+  echo "failed bundle flooded the log" >&2
+  exit 1
+}
+previous="$(probe_hash)"
+write_probe "after bundle failure"
+measure "select (coalesce((select dag_hash from serialized_dag where dag_id = 'incremental_probe'), '') <> '$previous')::text" true "edit-while-other-bundle-failed"
+rm -f "$BAD_BUNDLE/__loop__"
+for _ in $(seq 1 60); do
+  grep -q "bundle example_dags scan recovered" /tmp/dagproc-incremental.log 2>/dev/null && break
+  sleep 0.2
+done
+grep -q "bundle example_dags scan recovered" /tmp/dagproc-incremental.log || {
+  echo "failed bundle did not recover" >&2
+  tail -30 /tmp/dagproc-incremental.log >&2
+  exit 1
+}
+[ "$(psql_q "select count(*) from dag where bundle_name = 'example_dags' and is_stale")" = "$stale_before" ] || {
+  echo "recovered bundle staled a Dag" >&2
+  exit 1
+}
+echo "bundle-failure: edit served while example_dags failed, no stale, log throttled, recovered"
+
+# Default discovery stays in Rust: no `discover` child request.
+if grep -qx discover "$WORK/modes.log" 2>/dev/null; then
+  echo "default config spawned Python discovery" >&2
+  exit 1
+fi
+grep -qx parse "$WORK/modes.log" || {
+  echo "child request log is missing parse modes" >&2
+  exit 1
+}
+
+# A non-default `[core] might_contain_dag_callable` takes the candidate decision from the Python
+# child (`--discover`), while Rust still handles stat/hash change detection and parsing.
+kill "$NATIVE_PID" 2>/dev/null || true
+wait "$NATIVE_PID" 2>/dev/null || true
+NATIVE_PID=""
+: > "$WORK/modes.log"
+rm -f /tmp/dagproc-incremental-custom.log
+AIRFLOW__CORE__MIGHT_CONTAIN_DAG_CALLABLE=custom_might_contain.reject_canary \
+RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOTS_MAP" \
+RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -e AIRFLOW__CORE__MIGHT_CONTAIN_DAG_CALLABLE=custom_might_contain.reject_canary -v $PWD/scripts:/scripts:ro -v $PWD/harness/dagproc/fixtures:/probe:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /probe/mode_probe_child.py" \
+RUST_DAGPROC_WORKDIR="$WORK" \
+RUST_DAGPROC_CHILD_WORK=/work \
+RUST_DAGPROC_INCREMENTAL=1 \
+AIRFLOW__CORE__MIN_SERIALIZED_DAG_UPDATE_INTERVAL=0 \
+AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL=2 \
+AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL=3600 \
+  target/debug/airflow-dagproc > /tmp/dagproc-incremental-custom.log 2>&1 &
+NATIVE_PID=$!
+for _ in $(seq 1 600); do
+  if grep -q "file(s) parsed in" /tmp/dagproc-incremental-custom.log 2>/dev/null; then break; fi
+  kill -0 "$NATIVE_PID" 2>/dev/null || { tail -30 /tmp/dagproc-incremental-custom.log >&2; exit 1; }
+  grep -q "bundle .* scan failed" /tmp/dagproc-incremental-custom.log 2>/dev/null && {
+    tail -30 /tmp/dagproc-incremental-custom.log >&2
+    exit 1
+  }
+  sleep 0.5
+done
+grep -q "file(s) parsed in" /tmp/dagproc-incremental-custom.log || {
+  echo "custom-callable discovery did not finish the first pass" >&2
+  tail -30 /tmp/dagproc-incremental-custom.log >&2
+  exit 1
+}
+grep -qx discover "$WORK/modes.log" || {
+  echo "custom might_contain_dag_callable did not use the Python discover child" >&2
+  exit 1
+}
+[ "$(psql_q "select is_stale::text from dag where dag_id = 'canary'")" = "true" ] || {
+  echo "custom callable candidate decision did not exclude canary" >&2
+  exit 1
+}
+previous="$(probe_hash)"
+write_probe "after custom callable discovery"
+measure "select (coalesce((select dag_hash from serialized_dag where dag_id = 'incremental_probe'), '') <> '$previous')::text" true "edit-with-custom-callable" 10
+echo "custom-callable: rejected canary via Python discover, Rust stat/hash edit pickup intact"
 echo "incremental: edit/add/delete/priority picked up without full rescan"

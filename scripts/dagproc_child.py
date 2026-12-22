@@ -1361,11 +1361,18 @@ def discover(root: str) -> list[str]:
     from airflow.sdk.importers.python_importer import might_contain_dag
 
     safe_mode = conf.getboolean("core", "dag_discovery_safe_mode", fallback=True)
-    return [
-        str(definition.path.relative_to(root))
-        for definition in find_file_dag_definitions(Path(root), [".py", ".pyc"])
-        if might_contain_dag(definition, safe_mode=safe_mode, conf=conf)
-    ]
+    files = []
+    for definition in find_file_dag_definitions(Path(root), [".py", ".pyc"]):
+        try:
+            if not might_contain_dag(definition, safe_mode=safe_mode, conf=conf):
+                continue
+        except Exception:
+            # `PythonDagImporter.list_dag_definitions` yields a `DagImportError` for an
+            # unreadable file; keep it listed so the parse child records that file's error while
+            # the rest of the bundle proceeds.
+            pass
+        files.append(str(definition.path.relative_to(root)))
+    return files
 
 
 def write_json(path: str, payload: dict) -> None:

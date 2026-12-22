@@ -521,7 +521,10 @@ fn sniff(path: &Path, safe_mode: bool) -> Result<Option<bool>, BundleError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(BundleError::Walk(format!("{}: {err}", path.display()))),
+        // An unreadable file is still a candidate: the Python importer reports it as a
+        // `DagImportError` and the manager keeps the file in the bundle, letting the parse child
+        // record the import error for that file alone.
+        Err(_) => return Ok(Some(true)),
     };
     let lower = bytes.to_ascii_lowercase();
     Ok(Some(
@@ -556,6 +559,7 @@ pub fn discover_with(root: &Path, options: DiscoveryOptions) -> Result<Vec<PathB
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     struct TempTree(PathBuf);
 
@@ -753,6 +757,60 @@ mod tests {
             ..recent
         };
         assert!(!old.is_ambiguous(now));
+    }
+
+    #[test]
+    fn an_unreadable_file_stays_listed_for_the_parse_child() {
+        if current_uid() == 0 {
+            return;
+        }
+        let tree = TempTree::new("unreadable-file");
+        let file = tree.write("locked.py", "from airflow import DAG\n");
+        tree.write("ok.py", "from airflow import DAG\n");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let safe = discover(&tree.0, true).expect("unreadable file is kept");
+        assert_eq!(relative(&tree.0, safe), vec!["locked.py", "ok.py"]);
+        let unsafe_mode = discover(&tree.0, false).expect("safe mode off keeps it too");
+        assert_eq!(relative(&tree.0, unsafe_mode), vec!["locked.py", "ok.py"]);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("restore");
+    }
+
+    #[test]
+    fn an_unreadable_subdirectory_is_a_scan_error() {
+        if current_uid() == 0 {
+            return;
+        }
+        let tree = TempTree::new("unreadable-dir");
+        tree.write("ok.py", "from airflow import DAG\n");
+        tree.write("locked/hidden.py", "from airflow import DAG\n");
+        let locked = tree.0.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let result = Discovery::new().scan(&tree.0, DiscoveryOptions::default());
+        assert!(matches!(result, Err(BundleError::Walk(_))), "{result:?}");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("restore");
+    }
+
+    #[test]
+    fn a_symlink_loop_is_a_scan_error() {
+        let tree = TempTree::new("symlink-loop");
+        tree.write("ok.py", "from airflow import DAG\n");
+        std::os::unix::fs::symlink(&tree.0, tree.0.join("loop")).expect("symlink");
+        let result = Discovery::new().scan(&tree.0, DiscoveryOptions::default());
+        assert!(
+            matches!(&result, Err(BundleError::Walk(message)) if message.contains("recursive loop")),
+            "{result:?}"
+        );
+    }
+
+    fn current_uid() -> u32 {
+        let output = std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .expect("id -u");
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0)
     }
 
     #[test]
