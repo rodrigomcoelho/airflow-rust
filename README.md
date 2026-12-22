@@ -289,7 +289,7 @@ packaged stack implements the commands above.
 - **Variables/connections fail to save** — `FERNET_KEY` is empty or invalid in `.env`.
 - **First `up` is slow** — the image is large; the first pull depends on your network. A local build
   also compiles the Rust binaries in release.
-- **Permissions denied on `dags/`/`logs/` (Linux)** — set `AIRFLOW_UID` in `.env` to `id -u`.
+- **Permission denied on `dags/`/`logs/` (Linux)** — set `AIRFLOW_UID` in `.env` to `id -u`.
 - **Task stays queued** — tasks are routed to their own `queue` (as in Airflow), so a worker must
   listen to that queue. Start one with `airflow celery worker -q my_queue` (comma-separated for
   several, e.g. `-q default,my_queue`) or use `airflow-worker -q my_queue`; with no flag the worker
