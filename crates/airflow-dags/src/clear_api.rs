@@ -1480,7 +1480,7 @@ async fn insert_successor(
                old.pool, old.pool_slots, old.queue, old.priority_weight, old.operator,
                old.custom_operator_name, old.is_stub, null, null, null, null, null, old.executor,
                old.executor_config, $2, old.rendered_map_index, old.context_carrier, null, null,
-               old.trigger_timeout, null, null, old.task_display_name, old.dag_version_id, null,
+               old.trigger_timeout, null, 'null'::jsonb, old.task_display_name, old.dag_version_id, null,
                null, null
         from task_instance old
         where old.id = $3::uuid
@@ -2098,8 +2098,9 @@ async fn clear_selected_tis(
                 update task_instance
                    set state = null, max_tries = $2, external_executor_id = null,
                        retry_reason = null, retry_delay_override = null, retry_at = null,
-                       next_method = null, next_kwargs = null, dag_version_id = $3::uuid,
-                       updated_at = $4
+                       next_method = null,
+                       next_kwargs = case when next_kwargs is not null then 'null'::jsonb else next_kwargs end,
+                       dag_version_id = $3::uuid, updated_at = $4
                  where id = $1::uuid
                 "#,
             )
