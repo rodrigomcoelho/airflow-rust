@@ -14,4 +14,6 @@
 
 pub mod port;
 
-pub use port::{RunInfo, TimeRestriction, Timetable, TimetableError, from_serialized};
+pub use port::{
+    RunInfo, TimeRestriction, Timetable, TimetableError, expand_preset, from_serialized,
+};

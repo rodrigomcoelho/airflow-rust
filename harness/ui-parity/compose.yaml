@@ -45,6 +45,7 @@ x-airflow: &airflow
     RUST_LOG_DISPLAY_FOLDER: /opt/airflow/logs
     RUST_API_CHILD: python3.13 /opt/airflow/scripts/extra_links_child.py
     RUST_API_METADATA_CHILD: python3.13 /opt/airflow/scripts/metadata_child.py
+    RUST_API_BACKFILL_CHILD: python3.13 /opt/airflow/scripts/backfill_timetable_child.py
   volumes:
     - ui-parity-config:/opt/airflow/config
     - ./fixtures/dags:/opt/airflow/dags:ro

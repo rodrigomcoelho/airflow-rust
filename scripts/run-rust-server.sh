@@ -37,6 +37,10 @@ export RUST_LOG_DISPLAY_FOLDER="${RUST_LOG_DISPLAY_FOLDER:-/opt/airflow/logs}"
 # to rust. Callers can still set AIRFLOW__RUST_UI__MODE=rust to exercise the Rust UI.
 export AIRFLOW__RUST_UI__MODE="${AIRFLOW__RUST_UI__MODE:-react}"
 export RUST_API_CHILD="${RUST_API_CHILD:-$PWD/.venv/bin/python $PWD/scripts/extra_links_child.py}"
+if [ -z "${RUST_API_BACKFILL_CHILD:-}" ]; then
+  backfill_b64=$(base64 < scripts/backfill_timetable_child.py | tr -d '\n')
+  export RUST_API_BACKFILL_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml exec -T airflow-apiserver python3 -c \"import base64;exec(base64.b64decode('$backfill_b64'))\""
+fi
 if [ -z "${RUST_API_METADATA_CHILD:-}" ]; then
   metadata_script=scripts/metadata_child.py
   case "${RUST_API_METADATA_REFERENCE:-}" in

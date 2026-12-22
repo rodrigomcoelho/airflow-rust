@@ -4,10 +4,8 @@
 //! Source: `serialization/dag_version_diff.py` (the engine) and `models/dag_version.py:266-411`
 //! (the version lookup, the deadline-alert resolution and the provenance mapping). The redacted
 //! path, the `max_changes` bound and the change records follow diff schema v1.
-//!
-//! Shapes this port leaves to the proxy, named in `docs/DECISIONS.md`: serializer `__version` 1
-//! (its conversion builds timetables) and `client_defaults` (the legacy v3 fold).
-//! Deadline references stored as alert UUIDs are resolved through `deadline_alert`.
+//! Compressed rows, serializer `__version` 1 and `client_defaults` are canonicalized natively;
+//! deadline references stored as alert UUIDs are resolved through `deadline_alert`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -25,8 +23,6 @@ const MAX_ALLOWED_CHANGES: i64 = 5000;
 pub enum DiffError {
     NotFound(String),
     BadRequest(String),
-    /// A stored shape outside the native engine: the route proxies it to the original API.
-    Unsupported,
     Internal(String),
 }
 
@@ -97,8 +93,10 @@ struct StoredVersion {
     bundle_name: Option<String>,
     bundle_version: Option<String>,
     version_data: Option<Value>,
-    /// `None` when the version has no serialized row; `Err` when only the compressed column has it.
-    data: Result<Option<Value>, ()>,
+    /// Decoded serialized payload; `None` when the row is absent or stores JSON null.
+    data: Option<Value>,
+    /// The compressed column or stored string could not be decoded (`serialized_dag_decode_failed`).
+    decode_failed: bool,
     /// The `deadline_alert` rows of this version's serialized payload.
     alerts: Vec<StoredAlert>,
     serialized_id: Option<String>,
@@ -141,11 +139,17 @@ pub async fn diff(
         .iter()
         .find(|version| version.version_number == target_version_number)
         .ok_or_else(|| missing_version(dag_id, target_version_number))?;
-    if base.data.is_err() || target.data.is_err() {
-        return Err(DiffError::Unsupported);
+    if base.decode_failed || target.decode_failed {
+        return Ok(unavailable_body(
+            base.data.as_ref(),
+            target.data.as_ref(),
+            base_version_number,
+            target_version_number,
+            "serialized_dag_decode_failed",
+        ));
     }
-    let base_raw = base.data.as_ref().ok().and_then(|data| data.as_ref());
-    let target_raw = target.data.as_ref().ok().and_then(|data| data.as_ref());
+    let base_raw = base.data.as_ref();
+    let target_raw = target.data.as_ref();
     let base_resolved = resolve_deadlines(base_raw, &base.alerts);
     let target_resolved = resolve_deadlines(target_raw, &target.alerts);
     if base_resolved.is_err() || target_resolved.is_err() {
@@ -175,7 +179,6 @@ pub async fn diff(
         Ok(response) => {
             serde_json::to_string(&response).map_err(|err| DiffError::Internal(err.to_string()))
         }
-        Err(CanonError::Unsupported) => Err(DiffError::Unsupported),
         Err(CanonError::Invalid) => Ok(unavailable_body(
             base_data,
             target_data,
@@ -184,32 +187,6 @@ pub async fn diff(
             "serialized_dag_canonicalization_failed",
         )),
     }
-}
-
-/// Whether the stored shapes of these two versions are ones the native engine does not fold.
-/// The route uses this to send the request to the original API before answering.
-pub async fn unavailable_native(
-    dag_id: &str,
-    base_version_number: i32,
-    target_version_number: i32,
-) -> bool {
-    let Some(pool) = airflow_db::pool().await else {
-        return false;
-    };
-    let Ok(stored) =
-        load_versions(pool, dag_id, &[base_version_number, target_version_number]).await
-    else {
-        return false;
-    };
-    stored.iter().any(|version| {
-        matches!(version.data, Err(()))
-            || version
-                .data
-                .as_ref()
-                .ok()
-                .and_then(|data| data.as_ref())
-                .is_some_and(unsupported_shape)
-    })
 }
 
 fn missing_version(dag_id: &str, version_number: i32) -> DiffError {
@@ -228,7 +205,7 @@ async fn load_versions(
         select v.version_number, v.bundle_name, v.bundle_version, v.version_data,
                s.id::text as serialized_id,
                s.id is not null as has_serialized,
-               s.data as data, s.data_compressed is not null as compressed
+               s.data as data, s.data_compressed as data_compressed
         from dag_version v
         left join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1 and v.version_number = any($2)
@@ -241,17 +218,19 @@ async fn load_versions(
     let mut versions = Vec::with_capacity(rows.len());
     for row in &rows {
         let has_serialized: bool = row.try_get("has_serialized")?;
-        let data: Option<sqlx::types::Json<Value>> = row.try_get("data")?;
-        let compressed: bool = row.try_get("compressed")?;
+        // Airflow stores JSON null (not SQL NULL) in `data` for a compressed row.
+        let data: Option<sqlx::types::Json<Value>> = row
+            .try_get::<Option<sqlx::types::Json<Value>>, _>("data")?
+            .filter(|data| !data.0.is_null());
+        let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
         let version_data: Option<sqlx::types::Json<Value>> = row.try_get("version_data")?;
-        let data = if !has_serialized {
-            Ok(None)
-        } else if let Some(data) = data {
-            Ok(Some(data.0))
-        } else if compressed {
-            Err(())
+        let (data, decode_failed) = if has_serialized {
+            match decode_serialized_data(data.map(|data| data.0), compressed) {
+                Ok(data) => (data, false),
+                Err(()) => (None, true),
+            }
         } else {
-            Ok(None)
+            (None, false)
         };
         versions.push(StoredVersion {
             version_number: row.try_get("version_number")?,
@@ -259,6 +238,7 @@ async fn load_versions(
             bundle_version: row.try_get("bundle_version")?,
             version_data: version_data.map(|data| data.0),
             data,
+            decode_failed,
             alerts: Vec::new(),
             serialized_id: row.try_get("serialized_id")?,
         });
@@ -307,6 +287,25 @@ async fn load_versions(
     Ok(versions)
 }
 
+/// `SerializedDagModel.data` plus `_get_serialized_diff_data`: the compressed column wins when
+/// non-empty, and a string payload is JSON-decoded; both failures mean `serialized_dag_decode_failed`.
+fn decode_serialized_data(
+    raw: Option<Value>,
+    compressed: Option<Vec<u8>>,
+) -> Result<Option<Value>, ()> {
+    let value = if let Some(bytes) = compressed.filter(|bytes| !bytes.is_empty()) {
+        airflow_db::decode_compressed_payload(&bytes).map_err(|_| ())?
+    } else {
+        raw.unwrap_or(Value::Null)
+    };
+    let value = match value {
+        Value::Null => return Ok(None),
+        Value::String(text) => serde_json::from_str::<Value>(&text).map_err(|_| ())?,
+        other => other,
+    };
+    Ok((!value.is_null()).then_some(value))
+}
+
 /// `_get_serialized_diff_data`: the stored deadline UUIDs are replaced by their alert definitions.
 fn resolve_deadlines(data: Option<&Value>, alerts: &[StoredAlert]) -> Result<Option<Value>, ()> {
     let Some(data) = data else {
@@ -340,19 +339,6 @@ fn resolve_deadlines(data: Option<&Value>, alerts: &[StoredAlert]) -> Result<Opt
         *deadline = Value::Array(resolved);
     }
     Ok(Some(data))
-}
-
-fn unsupported_shape(data: &Value) -> bool {
-    if data.get("__version").and_then(Value::as_i64) == Some(1) {
-        return true;
-    }
-    if data
-        .get("client_defaults")
-        .is_some_and(|defaults| !defaults.is_null())
-    {
-        return true;
-    }
-    false
 }
 
 fn unavailable_body(
@@ -522,8 +508,6 @@ fn truthy(value: &Value) -> bool {
 
 #[derive(Debug, PartialEq)]
 enum CanonError {
-    /// A shape this port delegates to the proxy.
-    Unsupported,
     /// A payload the reference also refuses: `serialized_dag_canonicalization_failed`.
     Invalid,
 }
@@ -533,18 +517,24 @@ enum CanonError {
 // ---------------------------------------------------------------------------------------------
 
 fn canonicalize_payload(data: &Value) -> Result<Map<String, Value>, CanonError> {
-    let Value::Object(payload) = data else {
+    let Value::Object(original) = data else {
         return Err(CanonError::Invalid);
     };
-    let version = payload
+    let version = original
         .get("__version")
         .and_then(Value::as_i64)
         .ok_or(CanonError::Invalid)?;
+    let mut payload = data.clone();
     if version == 1 {
-        return Err(CanonError::Unsupported);
+        convert_v1_to_v2(&mut payload)?;
+        bump_v2_to_v3(&mut payload)?;
+    } else if version == 2 {
+        bump_v2_to_v3(&mut payload)?;
     }
-    let mut payload = payload.clone();
-    let Some(Value::Object(mut dag)) = payload.remove("dag") else {
+    let Value::Object(mut root) = payload else {
+        return Err(CanonError::Invalid);
+    };
+    let Some(Value::Object(mut dag)) = root.remove("dag") else {
         return Err(CanonError::Invalid);
     };
 
@@ -573,19 +563,379 @@ fn canonicalize_payload(data: &Value) -> Result<Map<String, Value>, CanonError> 
         dag.insert("allowed_run_types".into(), Value::Null);
     }
 
-    if payload
-        .get("client_defaults")
-        .is_some_and(|defaults| !defaults.is_null())
-    {
-        return Err(CanonError::Unsupported);
+    let client_defaults = match root.remove("client_defaults") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(defaults)) => defaults,
+        Some(_) => return Err(CanonError::Invalid),
+    };
+    if client_defaults.keys().any(|key| key != "tasks") {
+        return Err(CanonError::Invalid);
     }
-    payload.remove("client_defaults");
-    apply_task_defaults(&mut dag)?;
-    payload.insert("dag".into(), Value::Object(dag));
-    payload.remove("__version");
-    match canonicalize_value(&Value::Object(payload), &[])? {
+    let client_task_defaults = match client_defaults.get("tasks") {
+        None => Map::new(),
+        Some(Value::Object(defaults)) => defaults.clone(),
+        Some(_) => return Err(CanonError::Invalid),
+    };
+    apply_task_defaults(&mut dag, &client_task_defaults)?;
+    root.insert("dag".into(), Value::Object(dag));
+    root.remove("__version");
+    match canonicalize_value(&Value::Object(root), &[])? {
         Value::Object(payload) => Ok(payload),
         _ => Err(CanonError::Invalid),
+    }
+}
+
+const V1_TASKS_REMOVE: [&str; 4] = [
+    "_log_config_logger_name",
+    "deps",
+    "sla",
+    "_operator_extra_links",
+];
+
+/// `DagSerialization.conversion_v1_to_v2` (`serialized_objects.py:1994-2123`) without hydrating
+/// timetables: the stored v1 payload is normalized into the v2/v3 shape the diff canonicalizes.
+fn convert_v1_to_v2(payload: &mut Value) -> Result<(), CanonError> {
+    let Value::Object(root) = payload else {
+        return Err(CanonError::Invalid);
+    };
+    let Some(Value::Object(dag)) = root.get_mut("dag") else {
+        return Err(CanonError::Invalid);
+    };
+    for (old, new) in [
+        ("_dag_id", "dag_id"),
+        ("_task_group", "task_group"),
+        ("_access_control", "access_control"),
+    ] {
+        if let Some(value) = dag.remove(old) {
+            dag.insert(new.into(), value);
+        }
+    }
+    if dag.get("default_args").is_some_and(truthy) {
+        let Some(Value::Object(default_args)) = dag.get_mut("default_args") else {
+            return Err(CanonError::Invalid);
+        };
+        let Some(Value::Object(var)) = default_args.get_mut("__var") else {
+            return Err(CanonError::Invalid);
+        };
+        for field in V1_TASKS_REMOVE {
+            var.remove(field);
+        }
+    }
+    if dag.get("timetable").is_some_and(truthy) {
+        let timetable = dag.get("timetable").cloned().unwrap_or(Value::Null);
+        let kind = timetable
+            .get("__type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if kind == "airflow.timetables.simple.DatasetTriggeredTimetable"
+            || kind == "airflow.timetables.datasets.DatasetOrTimeSchedule"
+        {
+            dag.insert(
+                "timetable".into(),
+                replace_dataset_with_asset(&timetable, None)?,
+            );
+        }
+    } else {
+        let schedule = dag.remove("schedule_interval").unwrap_or(Value::Null);
+        let timezone = compat_timezone(dag)?;
+        dag.insert("timetable".into(), compat_timetable(&schedule, &timezone)?);
+    }
+    if let Some(dependencies) = dag.get_mut("dag_dependencies") {
+        let Value::Array(dependencies) = dependencies else {
+            return Err(CanonError::Invalid);
+        };
+        for dependency in dependencies {
+            let Value::Object(dependency) = dependency else {
+                return Err(CanonError::Invalid);
+            };
+            let original_type = dependency
+                .get("dependency_type")
+                .cloned()
+                .unwrap_or(Value::Null);
+            if let Some(kind) = original_type.as_str()
+                && matches!(kind, "dataset" | "dataset-alias")
+            {
+                dependency.insert(
+                    "dependency_type".into(),
+                    Value::String(replace_dataset_in_str(kind)),
+                );
+            }
+            if !dependency.get("label").is_some_and(truthy) {
+                let Some(id) = dependency.get("dependency_id").cloned() else {
+                    return Err(CanonError::Invalid);
+                };
+                dependency.insert("label".into(), id);
+            }
+            for field in ["target", "source"] {
+                let Some(value) = dependency.get(field).and_then(Value::as_str) else {
+                    return Err(CanonError::Invalid);
+                };
+                let replaced = if original_type.as_str() == Some(value)
+                    && matches!(value, "dataset" | "dataset-alias")
+                {
+                    replace_dataset_in_str(value)
+                } else if value.starts_with("dataset:") {
+                    value.replace("dataset:", "asset:")
+                } else if value.starts_with("dataset-alias:") {
+                    value.replace("dataset-alias:", "asset-alias:")
+                } else {
+                    value.to_string()
+                };
+                dependency.insert(field.into(), Value::String(replaced));
+            }
+        }
+    }
+    let Some(Value::Array(tasks)) = dag.get_mut("tasks") else {
+        return Err(CanonError::Invalid);
+    };
+    let defaults: HashMap<String, Value> = operator_defaults().into_iter().collect();
+    for task in tasks {
+        let Value::Object(task) = task else {
+            return Err(CanonError::Invalid);
+        };
+        let Some(Value::Object(var)) = task.get_mut("__var") else {
+            return Err(CanonError::Invalid);
+        };
+        if var
+            .get("deps")
+            .and_then(Value::as_array)
+            .is_some_and(|deps| {
+                deps.iter().any(|dep| {
+                    dep.as_str()
+                        == Some("airflow.ti_deps.deps.ready_to_reschedule.ReadyToRescheduleDep")
+                })
+            })
+        {
+            var.insert("_is_sensor".into(), Value::Bool(true));
+        }
+        for field in V1_TASKS_REMOVE {
+            var.remove(field);
+        }
+        for (old, new) in [
+            ("_task_type", "task_type"),
+            ("task_display_name", "_task_display_name"),
+        ] {
+            if let Some(value) = var.remove(old) {
+                var.insert(new.into(), value);
+            }
+        }
+        for field in ["inlets", "outlets"] {
+            let Some(value) = var.get_mut(field) else {
+                continue;
+            };
+            let Value::Array(items) = value else {
+                return Err(CanonError::Invalid);
+            };
+            for item in items.iter_mut() {
+                let Value::Object(item) = item else {
+                    return Err(CanonError::Invalid);
+                };
+                let original = item
+                    .get("__type")
+                    .and_then(Value::as_str)
+                    .ok_or(CanonError::Invalid)?
+                    .to_string();
+                item.insert(
+                    "__type".into(),
+                    Value::String(replace_dataset_in_str(&original)),
+                );
+                let Some(Value::Object(var)) = item.get_mut("__var") else {
+                    return Err(CanonError::Invalid);
+                };
+                if original == "dataset" {
+                    let uri = var.get("uri").cloned().ok_or(CanonError::Invalid)?;
+                    var.insert("name".into(), uri);
+                }
+                var.insert("group".into(), Value::String("asset".into()));
+            }
+        }
+        let keys: Vec<String> = var.keys().cloned().collect();
+        for key in keys {
+            if let Some(default) = defaults.get(&key)
+                && var
+                    .get(&key)
+                    .is_some_and(|value| python_json_equal(value, default))
+            {
+                var.remove(&key);
+            }
+        }
+    }
+    let Some(Value::Object(task_group)) = dag.get_mut("task_group") else {
+        return Err(CanonError::Invalid);
+    };
+    task_group.insert("group_display_name".into(), Value::String(String::new()));
+    Ok(())
+}
+
+fn bump_v2_to_v3(payload: &mut Value) -> Result<(), CanonError> {
+    let Some(root) = payload.as_object_mut() else {
+        return Err(CanonError::Invalid);
+    };
+    root.insert("__version".into(), json!(3));
+    Ok(())
+}
+
+fn replace_dataset_in_str(text: &str) -> String {
+    text.replace("Dataset", "Asset").replace("dataset", "asset")
+}
+
+fn replace_dataset_with_asset(
+    value: &Value,
+    parent_key: Option<&str>,
+) -> Result<Value, CanonError> {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (key, item) in map {
+                let new_key = replace_dataset_in_str(key);
+                if new_key == "uri" {
+                    out.insert(new_key, item.clone());
+                    continue;
+                }
+                let new_value = match item {
+                    Value::String(text) => Value::String(replace_dataset_in_str(text)),
+                    other => replace_dataset_with_asset(other, Some(&new_key))?,
+                };
+                out.insert(new_key, new_value);
+            }
+            if parent_key == Some("objects") {
+                out.insert("name".into(), Value::Null);
+                out.insert("group".into(), Value::Null);
+            }
+            Ok(Value::Object(out))
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(|item| replace_dataset_with_asset(item, parent_key))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        other => Ok(other.clone()),
+    }
+}
+
+fn config_bool(section: &str, key: &str) -> bool {
+    airflow_config::get(section, key)
+        .and_then(|value| airflow_config::parse_bool(&value))
+        .unwrap_or(false)
+}
+
+fn compat_timezone(dag: &Map<String, Value>) -> Result<Value, CanonError> {
+    let configured =
+        || airflow_config::get("core", "default_timezone").unwrap_or_else(|| "utc".into());
+    match dag.get("timezone").filter(|value| truthy(value)) {
+        None => Ok(Value::String(encode_timezone_name(&configured())?)),
+        Some(Value::String(text)) => Ok(Value::String(encode_timezone_name(text)?)),
+        Some(Value::Number(number)) => Ok(Value::Number(number.clone())),
+        Some(_) => Err(CanonError::Invalid),
+    }
+}
+
+fn encode_timezone_name(text: &str) -> Result<String, CanonError> {
+    if text.eq_ignore_ascii_case("utc") || text.eq_ignore_ascii_case("etc/utc") {
+        return Ok("UTC".into());
+    }
+    // `parse_timezone` rejects unknown names; known IANA names encode back unchanged.
+    if text.parse::<chrono_tz::Tz>().is_err() {
+        return Err(CanonError::Invalid);
+    }
+    Ok(text.to_string())
+}
+
+fn compat_timetable(schedule: &Value, timezone: &Value) -> Result<Value, CanonError> {
+    let data_intervals = config_bool("scheduler", "create_cron_data_intervals");
+    match schedule {
+        Value::Null => Ok(json!({
+            "__type": "airflow.timetables.simple.NullTimetable",
+            "__var": {},
+        })),
+        Value::String(text) if text == "@once" => Ok(json!({
+            "__type": "airflow.timetables.simple.OnceTimetable",
+            "__var": {},
+        })),
+        Value::String(text) if text == "@continuous" => Ok(json!({
+            "__type": "airflow.timetables.simple.ContinuousTimetable",
+            "__var": {},
+        })),
+        Value::String(text) => {
+            let expression = airflow_timetable::expand_preset(text);
+            Ok(if data_intervals {
+                json!({
+                    "__type": "airflow.timetables.interval.CronDataIntervalTimetable",
+                    "__var": {"expression": expression, "timezone": timezone},
+                })
+            } else {
+                json!({
+                    "__type": "airflow.timetables.trigger.CronTriggerTimetable",
+                    "__var": {
+                        "expression": expression,
+                        "timezone": timezone,
+                        "interval": 0.0,
+                        "run_immediately": false,
+                    },
+                })
+            })
+        }
+        Value::Object(map) => {
+            let kind = map.get("__type").and_then(Value::as_str);
+            let delta = match kind {
+                Some("timedelta") => {
+                    let seconds = map
+                        .get("__var")
+                        .and_then(Value::as_f64)
+                        .ok_or(CanonError::Invalid)?;
+                    json!(seconds)
+                }
+                Some("relativedelta") => match map.get("__var") {
+                    Some(var @ Value::Object(_)) => var.clone(),
+                    _ => return Err(CanonError::Invalid),
+                },
+                _ => return Err(CanonError::Invalid),
+            };
+            Ok(if data_intervals {
+                json!({
+                    "__type": "airflow.timetables.interval.DeltaDataIntervalTimetable",
+                    "__var": {"delta": delta},
+                })
+            } else {
+                json!({
+                    "__type": "airflow.timetables.trigger.DeltaTriggerTimetable",
+                    "__var": {"delta": delta, "interval": 0.0},
+                })
+            })
+        }
+        _ => Err(CanonError::Invalid),
+    }
+}
+
+fn python_json_equal(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(_), _) | (_, Value::Bool(_)) => {
+            let number = |value: &Value| match value {
+                Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
+                Value::Number(number) => number.as_f64(),
+                _ => None,
+            };
+            number(left).is_some_and(|left| number(right) == Some(left))
+        }
+        (Value::Number(a), Value::Number(b)) => {
+            a.as_f64().is_some_and(|a| b.as_f64() == Some(a)) || a == b
+        }
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(left, right)| python_json_equal(left, right))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(key, value)| {
+                    b.get(key)
+                        .is_some_and(|other| python_json_equal(value, other))
+                })
+        }
+        _ => false,
     }
 }
 
@@ -665,6 +1015,7 @@ fn is_encoded_partial_value(value: &Value) -> bool {
 
 fn operator_defaults() -> Vec<(String, Value)> {
     [
+        ("_is_mapped", json!(false)),
         ("_is_sensor", json!(false)),
         ("allow_nested_operators", json!(true)),
         ("depends_on_past", json!(false)),
@@ -712,7 +1063,10 @@ fn operator_defaults() -> Vec<(String, Value)> {
     .collect()
 }
 
-fn apply_task_defaults(dag: &mut Map<String, Value>) -> Result<(), CanonError> {
+fn apply_task_defaults(
+    dag: &mut Map<String, Value>,
+    client_task_defaults: &Map<String, Value>,
+) -> Result<(), CanonError> {
     let dag_dates: Vec<(String, Value)> = ["start_date", "end_date"]
         .into_iter()
         .map(|field| {
@@ -737,7 +1091,13 @@ fn apply_task_defaults(dag: &mut Map<String, Value>) -> Result<(), CanonError> {
             return Err(CanonError::Invalid);
         };
         let is_mapped = stored.get("_is_mapped").is_some_and(truthy);
-        let mut upgraded = upgrade_operator(stored);
+        // `_apply_defaults_to_encoded_op` merges the client task defaults first; the stored
+        // values win. `_upgrade_encoded_operator` then renames legacy fields.
+        let mut merged = client_task_defaults.clone();
+        for (key, value) in stored {
+            merged.insert(key.clone(), value.clone());
+        }
+        let mut upgraded = upgrade_operator(&merged);
         upgraded.insert("_is_mapped".into(), Value::Bool(is_mapped));
         let template_fields = match upgraded.get("template_fields") {
             None => Vec::new(),
@@ -750,29 +1110,37 @@ fn apply_task_defaults(dag: &mut Map<String, Value>) -> Result<(), CanonError> {
         };
 
         let mut task_data = Map::new();
-        for (key, value) in operator_defaults() {
-            if !is_mapped || !partial_task_field(&key) {
-                task_data.insert(key, value);
-            }
-        }
-        for (key, value) in upgraded.iter() {
-            task_data.insert(key.clone(), value.clone());
-        }
         if is_mapped {
-            // `_build_mapped_task_data`/`_build_effective_partial_kwargs`
-            // (`serialization/dag_version_diff.py:731-780`): stored partial values win, outer
-            // partial fields move in, then the schema defaults fill the rest.
-            let mut partial = Map::new();
-            if let Some(stored_partial) = task_data.get("partial_kwargs").and_then(Value::as_object)
-            {
-                for (field, value) in stored_partial {
-                    let value = if is_encoded_partial_value(value) {
-                        value.clone()
-                    } else {
-                        encode_partial_field_value(field, value)
-                    };
-                    partial.insert(field.clone(), value);
+            for (key, value) in operator_defaults() {
+                if !partial_task_field(&key) {
+                    task_data.insert(key, value);
                 }
+            }
+            for (key, value) in upgraded.iter() {
+                task_data.insert(key.clone(), value.clone());
+            }
+            // `_build_mapped_task_data`/`_build_effective_partial_kwargs`
+            // (`serialization/dag_version_diff.py:731-780`): client defaults, stored partial
+            // values and outer partial fields, then the schema defaults fill the rest.
+            let has_partial_kwargs = task_data.contains_key("partial_kwargs");
+            let stored_partial = match task_data.get("partial_kwargs") {
+                None => Map::new(),
+                Some(Value::Object(partial)) => partial.clone(),
+                Some(_) => return Err(CanonError::Invalid),
+            };
+            let mut partial = Map::new();
+            if has_partial_kwargs {
+                for (field, value) in client_task_defaults {
+                    partial.insert(field.clone(), encode_partial_field_value(field, value));
+                }
+            }
+            for (field, value) in stored_partial {
+                let value = if is_encoded_partial_value(&value) {
+                    value
+                } else {
+                    encode_partial_field_value(&field, &value)
+                };
+                partial.insert(field, value);
             }
             for field in PARTIAL_TASK_FIELDS {
                 let Some(value) = task_data.remove(field) else {
@@ -793,26 +1161,33 @@ fn apply_task_defaults(dag: &mut Map<String, Value>) -> Result<(), CanonError> {
             }
             normalize_retry_backoff(&mut partial);
             task_data.insert("partial_kwargs".into(), Value::Object(partial));
-        }
-        if !(template_fields
-            .iter()
-            .any(|field| field == "retry_exponential_backoff")
-            && upgraded.contains_key("retry_exponential_backoff"))
-        {
-            normalize_retry_backoff(&mut task_data);
-        }
-        for field in ["retry_delay", "execution_timeout", "max_retry_delay"] {
-            let Some(value) = task_data.get(field).cloned() else {
-                continue;
-            };
-            let encoded = if template_fields.iter().any(|item| item == field)
-                && upgraded.contains_key(field)
+        } else {
+            for (key, value) in operator_defaults() {
+                task_data.insert(key, value);
+            }
+            for (key, value) in upgraded.iter() {
+                task_data.insert(key.clone(), value.clone());
+            }
+            if !(template_fields
+                .iter()
+                .any(|field| field == "retry_exponential_backoff")
+                && upgraded.contains_key("retry_exponential_backoff"))
             {
-                encode_json_value(&value)
-            } else {
-                encode_partial_field_value(field, &value)
-            };
-            task_data.insert(field.to_string(), encoded);
+                normalize_retry_backoff(&mut task_data);
+            }
+            for field in ["retry_delay", "execution_timeout", "max_retry_delay"] {
+                let Some(value) = task_data.get(field).cloned() else {
+                    continue;
+                };
+                let encoded = if template_fields.iter().any(|item| item == field)
+                    && upgraded.contains_key(field)
+                {
+                    encode_json_value(&value)
+                } else {
+                    encode_partial_field_value(field, &value)
+                };
+                task_data.insert(field.to_string(), encoded);
+            }
         }
         for (field, dag_date) in &dag_dates {
             let encoded = match task_data.get(field) {
@@ -1936,6 +2311,151 @@ mod tests {
         assert_eq!(collector.changes.len(), 1);
         assert_eq!(collector.changes[0].occurrence_count, 2);
         assert!(collector.changes[0].before_value.is_none());
+    }
+
+    fn sample_payload() -> Value {
+        json!({
+            "__version": 3,
+            "dag": {
+                "dag_id": "d",
+                "timezone": "UTC",
+                "start_date": 1767225600.0,
+                "end_date": null,
+                "timetable": {
+                    "__type": "airflow.timetables.trigger.CronTriggerTimetable",
+                    "__var": {
+                        "expression": "0 1 * * *",
+                        "timezone": "UTC",
+                        "interval": 0.0,
+                        "run_immediately": false
+                    }
+                },
+                "tasks": [
+                    {
+                        "__type": "operator",
+                        "__var": {
+                            "task_id": "a",
+                            "task_type": "BashOperator",
+                            "template_fields": ["bash_command"],
+                            "bash_command": "echo",
+                            "owner": "airflow",
+                            "downstream_task_ids": ["m"]
+                        }
+                    },
+                    {
+                        "__type": "operator",
+                        "__var": {
+                            "task_id": "m",
+                            "task_type": "BashOperator",
+                            "_is_mapped": true,
+                            "template_fields": ["bash_command"],
+                            "partial_kwargs": {
+                                "bash_command": "echo",
+                                "retries": 0,
+                                "retry_delay": 300.0,
+                                "owner": "airflow"
+                            },
+                            "downstream_task_ids": []
+                        }
+                    }
+                ],
+                "task_group": {
+                    "_group_id": null,
+                    "prefix_group_id": true,
+                    "children": {},
+                    "group_display_name": "",
+                    "upstream_group_ids": [],
+                    "downstream_group_ids": [],
+                    "upstream_task_ids": [],
+                    "downstream_task_ids": []
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn v1_payloads_convert_dataset_fields_and_schema_defaults() {
+        let mut payload = sample_payload();
+        payload["__version"] = json!(1);
+        let dag = payload["dag"].as_object_mut().expect("dag");
+        let dag_id = dag.remove("dag_id").expect("dag_id");
+        dag.insert("_dag_id".into(), dag_id);
+        dag["tasks"][0]["__var"]["deps"] = json!([]);
+        dag["tasks"][0]["__var"]["task_display_name"] = json!("A");
+        dag["tasks"][0]["__var"]["inlets"] = json!([{
+            "__type": "dataset",
+            "__var": {"uri": "s3://x"}
+        }]);
+        let canonical = canonicalize_payload(&payload).expect("v1 canonicalizes");
+        assert!(canonical.get("__version").is_none());
+        assert_eq!(canonical["dag"]["dag_id"], json!("d"));
+        assert_eq!(canonical["dag"]["access_control"], Value::Null);
+        let task = &canonical["dag"]["tasks"]["a"]["__var"];
+        assert_eq!(task["_task_display_name"], json!("A"));
+        assert_eq!(
+            task["inlets"],
+            json!([{"__type": "asset", "__var": {"uri": "s3://x", "name": "s3://x", "group": "asset"}}])
+        );
+        assert_eq!(
+            task["retry_delay"],
+            json!({"__type": "timedelta", "__var": 300.0})
+        );
+        assert_eq!(task["start_date"]["__type"], json!("datetime"));
+        assert_eq!(
+            canonical["dag"]["tasks"]["m"]["__var"]["_is_mapped"],
+            json!(true)
+        );
+    }
+
+    #[test]
+    fn v1_schedule_interval_builds_the_compat_timetable() {
+        let mut payload = sample_payload();
+        payload["__version"] = json!(1);
+        let dag = payload["dag"].as_object_mut().expect("dag");
+        dag.remove("timetable");
+        dag.insert("schedule_interval".into(), json!("@daily"));
+        dag.insert("timezone".into(), json!("UTC"));
+        let canonical = canonicalize_payload(&payload).expect("v1 timetable canonicalizes");
+        assert_eq!(
+            canonical["dag"]["timetable"],
+            json!({
+                "__type": "airflow.timetables.trigger.CronTriggerTimetable",
+                "__var": {
+                    "expression": "0 0 * * *",
+                    "timezone": "UTC",
+                    "interval": 0.0,
+                    "run_immediately": false
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn client_defaults_fold_into_outer_and_partial_task_fields() {
+        let mut payload = sample_payload();
+        payload["client_defaults"] = json!({
+            "tasks": {
+                "owner": "client",
+                "retries": 2,
+                "pool": "p",
+                "max_active_tis_per_dag": 1
+            }
+        });
+        let canonical = canonicalize_payload(&payload).expect("client defaults fold");
+        let unmapped = &canonical["dag"]["tasks"]["a"]["__var"];
+        assert_eq!(unmapped["owner"], json!("airflow"));
+        assert_eq!(unmapped["retries"], json!(2));
+        assert_eq!(unmapped["pool"], json!("p"));
+        assert_eq!(unmapped["max_active_tis_per_dag"], json!(1));
+        let mapped = &canonical["dag"]["tasks"]["m"]["__var"];
+        assert_eq!(mapped["_is_mapped"], json!(true));
+        let partial = mapped["partial_kwargs"]
+            .as_object()
+            .expect("partial kwargs");
+        assert_eq!(partial["retries"], json!(0));
+        assert_eq!(partial["pool"], json!("p"));
+        assert_eq!(partial["max_active_tis_per_dag"], json!(1));
+        assert_eq!(partial["owner"], json!("airflow"));
     }
 
     #[test]

@@ -85,6 +85,7 @@ COPY scripts/dagproc_child.py /opt/airflow/scripts/dagproc_child.py
 COPY scripts/extra_links_child.py /opt/airflow/scripts/extra_links_child.py
 COPY scripts/metadata_child.py /opt/airflow/scripts/metadata_child.py
 COPY scripts/metadata_reference_child.py /opt/airflow/scripts/metadata_reference_child.py
+COPY scripts/backfill_timetable_child.py /opt/airflow/scripts/backfill_timetable_child.py
 RUN set -eux; \
     dist="$(python3.13 -c 'import airflow, os; print(os.path.join(os.path.dirname(airflow.__file__), "ui", "dist"))')"; \
     ln -sfn "$dist" /opt/airflow/ui-dist; \

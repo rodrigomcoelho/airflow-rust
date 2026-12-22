@@ -764,13 +764,17 @@ impl Scheduler {
             let interval_start: Option<DateTime<Utc>> = row.get("next_dagrun_data_interval_start");
             let interval_end: Option<DateTime<Utc>> = row.get("next_dagrun_data_interval_end");
 
-            let serialized = sqlx::query_scalar::<_, Value>(
-                "select data->'dag' from serialized_dag where dag_id = $1",
-            )
-            .bind(&dag_id)
-            .fetch_optional(self.pool)
-            .await?;
-            let Some(serialized) = serialized else {
+            let serialized_row =
+                sqlx::query("select data->'dag' as dag from serialized_dag where dag_id = $1")
+                    .bind(&dag_id)
+                    .fetch_optional(self.pool)
+                    .await?;
+            let serialized: Option<Value> = match serialized_row {
+                Some(row) => row.try_get::<Option<Value>, _>("dag")?,
+                None => None,
+            };
+            let Some(serialized) = serialized.filter(|value| !value.is_null()) else {
+                println!("airflow-scheduler: skipping {dag_id}: serialized DAG data is missing");
                 continue;
             };
             let timetable = match airflow_timetable::from_serialized(&serialized["timetable"]) {
@@ -1478,12 +1482,17 @@ impl Scheduler {
 
     /// `_get_ready_tis`: the readiness crate decides, and the trigger-rule write lands here.
     async fn schedule_ready(&self, dag_id: &str, run_id: &str) -> Result<usize, SchedulerError> {
-        let serialized: Option<Value> =
-            sqlx::query_scalar("select data->'dag' from serialized_dag where dag_id = $1 limit 1")
+        let row =
+            sqlx::query("select data->'dag' as dag from serialized_dag where dag_id = $1 limit 1")
                 .bind(dag_id)
                 .fetch_optional(self.pool)
                 .await?;
-        let Some(serialized) = serialized else {
+        let serialized: Option<Value> = match row {
+            Some(row) => row.try_get::<Option<Value>, _>("dag")?,
+            None => None,
+        };
+        let Some(serialized) = serialized.filter(|value| !value.is_null()) else {
+            // `create_scheduled_runs` logs the missing serialized data once per pass.
             return Ok(0);
         };
         let facts = facts(&serialized);
@@ -1748,7 +1757,12 @@ impl Scheduler {
 
         let mut frames = Vec::new();
         let mut labels = Vec::new();
+        let mut queues = Vec::new();
         let mut dag_active: HashMap<String, i64> = HashMap::new();
+        let default_queue = airflow_config::get("operators", "default_queue")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "default".to_string());
         for row in &candidates {
             let dag_id: String = row.get("dag_id");
             let active = dag_active
@@ -1795,6 +1809,11 @@ impl Scheduler {
             let carrier = carrier
                 .and_then(|value| value.get("__var").cloned())
                 .unwrap_or(Value::Null);
+            let queue: String = row
+                .try_get::<Option<String>, _>("queue")?
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| default_queue.clone());
             let ti = TiRef {
                 id: row.get("id"),
                 task_id: task_id.clone(),
@@ -1805,7 +1824,7 @@ impl Scheduler {
                 map_index: row.get::<i32, _>("region_index") as i64,
                 hostname: Some(String::new()),
                 context_carrier: Some(carrier),
-                queue: row.get("queue"),
+                queue: queue.clone(),
                 pool_slots: row.get::<Option<i32>, _>("pool_slots").unwrap_or(1) as i64,
                 priority_weight: row.get::<Option<i32>, _>("priority_weight").unwrap_or(1) as i64,
             };
@@ -1828,11 +1847,12 @@ impl Scheduler {
             };
             frames.push(frame(&workload, &external_id));
             labels.push(format!("{dag_id}.{task_id} try={try_number}"));
+            queues.push(queue);
         }
         tx.commit().await?;
 
-        for (value, label) in frames.iter().zip(labels) {
-            publish(&self.config.redis_url, "default", value)
+        for ((value, label), queue) in frames.iter().zip(labels).zip(queues) {
+            publish(&self.config.redis_url, &queue, value)
                 .await
                 .map_err(SchedulerError::Publish)?;
             println!("airflow-scheduler: queued {label}");
