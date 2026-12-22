@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Row};
 
+use crate::duration::iso_duration_seconds;
 use crate::router::HEAD_VERSION;
 
 /// `TIEnterRunningPayload` (`datamodels/taskinstance.py:262-275`), `extra="forbid"`.
@@ -498,6 +499,37 @@ fn encode_deferred_trigger_kwargs(
     }
 }
 
+/// A `timedelta | None` body field. Pydantic rejects an invalid duration with a 422 before the
+/// route runs; storing NULL instead would silently drop the deadline.
+fn duration_field(body: &Value, field: &str) -> Result<Option<f64>, ExecutionError> {
+    match body.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => iso_duration_seconds(value)
+            .map(Some)
+            .ok_or_else(|| invalid_duration(field, value)),
+    }
+}
+
+fn invalid_duration(field: &str, value: &Value) -> ExecutionError {
+    let detail = if value.is_string() {
+        json!([{
+            "type": "time_delta_parsing",
+            "loc": ["body", field],
+            "msg": "Input should be a valid timedelta, invalid digit in duration",
+            "input": value,
+            "ctx": {"error": "invalid digit in duration"},
+        }])
+    } else {
+        json!([{
+            "type": "time_delta_type",
+            "loc": ["body", field],
+            "msg": "Input should be a valid timedelta",
+            "input": value,
+        }])
+    };
+    ExecutionError::InvalidPayload(detail)
+}
+
 /// `PATCH /execution/task-instances/{id}/state` for the canary's four transitions.
 ///
 /// Sources: `execution_api/routes/task_instances.py:895-1000` (terminal/retry/deferred), the
@@ -631,7 +663,7 @@ pub async fn update_state(
                 .get("next_kwargs")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let timeout = body.get("timeout").and_then(iso_duration_seconds);
+            let timeout = duration_field(body, "timeout")?;
             sqlx::query(
                 r#"
                 update task_instance
@@ -723,16 +755,13 @@ pub async fn update_state(
             .bind(queue)
             .fetch_one(&mut *tx)
             .await?;
-            let timeout_secs = body
-                .get("trigger_timeout")
-                .and_then(Value::as_f64)
-                .map(|seconds| seconds as i64);
+            let timeout_secs = duration_field(body, "trigger_timeout")?;
             sqlx::query(
                 r#"
                 update task_instance
                    set state = 'deferred', trigger_id = $2, next_method = $3,
                        next_kwargs = $4,
-                       trigger_timeout = case when $5::bigint is null then null
+                       trigger_timeout = case when $5::double precision is null then null
                                               else now() + make_interval(secs => $5) end
                  where id = $1
                 "#,
@@ -838,36 +867,6 @@ async fn successor(
     .execute(&mut **tx)
     .await?;
     Ok(())
-}
-
-/// `TIAwaitingInputStatePayload.timeout`: Pydantic writes a `timedelta` as ISO 8601 (`PT5S`); a
-/// numeric JSON value is accepted as seconds too.
-fn iso_duration_seconds(value: &Value) -> Option<f64> {
-    if let Some(seconds) = value.as_f64() {
-        return Some(seconds);
-    }
-    let rest = value.as_str()?.strip_prefix("PT")?;
-    let mut total = 0.0;
-    let mut number = String::new();
-    for c in rest.chars() {
-        match c {
-            'H' => {
-                total += number.parse::<f64>().ok()? * 3600.0;
-                number.clear();
-            }
-            'M' => {
-                total += number.parse::<f64>().ok()? * 60.0;
-                number.clear();
-            }
-            'S' => {
-                total += number.parse::<f64>().ok()?;
-                number.clear();
-            }
-            c if c.is_ascii_digit() || c == '.' => number.push(c),
-            _ => return None,
-        }
-    }
-    if number.is_empty() { Some(total) } else { None }
 }
 
 /// `PUT /execution/task-instances/{id}/heartbeat`.

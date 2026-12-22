@@ -5,6 +5,7 @@
 pub mod asset_events;
 pub mod asset_lookup;
 pub mod asset_state_store;
+mod duration;
 pub mod hitl;
 pub mod port;
 pub mod router;
