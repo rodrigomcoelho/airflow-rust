@@ -4,9 +4,11 @@
 //! The bridge runs inside the worker container as a child process, so the task keeps the
 //! container's dags folder, logs volume and network; the Rust process owns the queue and slot.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use airflow_worker::bridge::{Bridge, BridgeConfig};
+use airflow_worker::supervisor::WorkerRuntime;
 
 const DEFAULT_QUEUE: &str = "default";
 
@@ -38,7 +40,7 @@ fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
 
 /// One consumer slot: `worker_prefetch_multiplier=1` means one in-flight task per slot, so the
 /// slot blocks in `BRPOP` between tasks (ADR-046) and keeps one warm bridge across that lifetime.
-fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig) {
+fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig, runtime: Arc<WorkerRuntime>) {
     println!(
         "airflow-worker: slot {slot} consuming {queue} from {}",
         redact(url)
@@ -67,13 +69,13 @@ fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig) {
             let Some((_, raw)) = popped else {
                 continue;
             };
-            handle_frame(&mut bridge, &raw);
+            handle_frame(&mut bridge, &runtime, &raw);
         }
         std::thread::sleep(Duration::from_secs(1));
     }
 }
 
-fn handle_frame(bridge: &mut Bridge, raw: &str) {
+fn handle_frame(bridge: &mut Bridge, runtime: &WorkerRuntime, raw: &str) {
     let slot = bridge.slot();
     let envelope: serde_json::Value = match serde_json::from_str(raw) {
         Ok(envelope) => envelope,
@@ -94,14 +96,35 @@ fn handle_frame(bridge: &mut Bridge, raw: &str) {
         "airflow-worker: slot {slot} running {}.{} try={}",
         ti.dag_id, ti.task_id, ti.try_number
     );
-    let payload = match serde_json::to_string(&workload) {
-        Ok(payload) => payload,
-        Err(err) => {
-            eprintln!("airflow-worker: cannot serialise the workload: {err}");
-            return;
-        }
+    let outcome = if runtime.legacy_bridge_required() {
+        let payload = match serde_json::to_string(&workload) {
+            Ok(payload) => payload,
+            Err(err) => {
+                eprintln!("airflow-worker: cannot serialise the workload: {err}");
+                return;
+            }
+        };
+        bridge.run(&payload)
+    } else {
+        let payload = match airflow_worker::port::decode_payload(&envelope) {
+            Ok(payload) => payload,
+            Err(err) => {
+                eprintln!("airflow-worker: cannot read the workload payload: {err}");
+                return;
+            }
+        };
+        let value: serde_json::Value = match serde_json::from_str(&payload) {
+            Ok(value) => value,
+            Err(err) => {
+                eprintln!("airflow-worker: cannot parse the workload payload: {err}");
+                return;
+            }
+        };
+        runtime
+            .run_task(&value)
+            .map_err(airflow_worker::bridge::BridgeError::Workload)
     };
-    match bridge.run(&payload) {
+    match outcome {
         Ok(exit_code) => println!(
             "airflow-worker: slot {slot} {}.{} exited exit_code={exit_code}",
             ti.dag_id, ti.task_id
@@ -145,13 +168,15 @@ fn main() {
     airflow_worker::pidbox::spawn(&url, node);
     println!("airflow-worker: {concurrency} slot(s) on {queue}");
     let bridge_config = BridgeConfig::from_env();
+    let runtime = Arc::new(WorkerRuntime::new(concurrency));
     let mut slots = Vec::with_capacity(concurrency);
     for slot in 0..concurrency {
         let url = url.clone();
         let queue = queue.clone();
         let config = bridge_config.clone();
+        let runtime = Arc::clone(&runtime);
         slots.push(std::thread::spawn(move || {
-            consume(&url, &queue, slot, config)
+            consume(&url, &queue, slot, config, runtime)
         }));
     }
     for slot in slots {
