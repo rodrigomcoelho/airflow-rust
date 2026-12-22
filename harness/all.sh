@@ -129,6 +129,11 @@ cli_admin_ab() {
     sh harness/cli/admin.sh --rust > /tmp/suite-cli-admin-rust.txt &&
     diff -q /tmp/suite-cli-admin-original.txt /tmp/suite-cli-admin-rust.txt
 }
+cli_db_shell_ab() {
+  sh harness/cli/db-shell.sh original > /tmp/suite-cli-db-shell-original.txt &&
+    sh harness/cli/db-shell.sh --rust > /tmp/suite-cli-db-shell-rust.txt &&
+    diff -q /tmp/suite-cli-db-shell-original.txt /tmp/suite-cli-db-shell-rust.txt
+}
 auth_ab() {
   sh harness/api/auth.sh original > /tmp/suite-auth-original.txt &&
     sh harness/api/auth.sh --rust > /tmp/suite-auth-rust.txt &&
@@ -296,6 +301,7 @@ step "dagproc/pool" sh harness/dagproc/pool.sh
 step "dagproc/next-run" sh harness/dagproc/next-run.sh
 step "dagproc/bundles" sh harness/dagproc/bundles.sh
 step "dagproc/discovery" sh harness/dagproc/discovery.sh
+step "dagproc/discovery-gap" sh harness/dagproc/discovery_gap.sh
 step "dagproc/write" sh harness/dagproc/write.sh
 step "dagproc/daemon" sh harness/dagproc/daemon.sh
 callbacks_ab() {
@@ -381,6 +387,7 @@ step "api/session" session_ab
 step "api/users" users_ab
 step "cli/fallback" cli_fallback_ab
 step "cli/admin" cli_admin_ab
+step "cli/db-shell" cli_db_shell_ab
 step "api/auth" auth_ab
 step "api/token" bash harness/api/token.sh
 step "api/writes" writes_ab

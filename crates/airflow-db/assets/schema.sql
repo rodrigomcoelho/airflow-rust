@@ -616,38 +616,6 @@ CREATE TABLE public.callback (
 
 
 --
--- Name: celery_taskmeta; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.celery_taskmeta (
-    id integer NOT NULL,
-    task_id character varying(155),
-    status character varying(50),
-    result bytea,
-    date_done timestamp without time zone,
-    traceback text,
-    name character varying(155),
-    args bytea,
-    kwargs bytea,
-    worker character varying(155),
-    retries integer,
-    queue character varying(155)
-);
-
-
---
--- Name: celery_tasksetmeta; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.celery_tasksetmeta (
-    id integer NOT NULL,
-    taskset_id character varying(155),
-    result bytea,
-    date_done timestamp without time zone
-);
-
-
---
 -- Name: connection; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1402,18 +1370,6 @@ ALTER SEQUENCE public.slot_pool_id_seq OWNED BY public.slot_pool.id;
 
 
 --
--- Name: task_id_sequence; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.task_id_sequence
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
 -- Name: task_inlet_asset_reference; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1576,18 +1532,6 @@ CREATE SEQUENCE public.task_state_store_id_seq
 --
 
 ALTER SEQUENCE public.task_state_store_id_seq OWNED BY public.task_state_store.id;
-
-
---
--- Name: taskset_id_sequence; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.taskset_id_sequence
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
 
 
 --
@@ -2153,38 +2097,6 @@ ALTER TABLE ONLY public.backfill
 
 ALTER TABLE ONLY public.callback
     ADD CONSTRAINT callback_pkey PRIMARY KEY (id);
-
-
---
--- Name: celery_taskmeta celery_taskmeta_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.celery_taskmeta
-    ADD CONSTRAINT celery_taskmeta_pkey PRIMARY KEY (id);
-
-
---
--- Name: celery_taskmeta celery_taskmeta_task_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.celery_taskmeta
-    ADD CONSTRAINT celery_taskmeta_task_id_key UNIQUE (task_id);
-
-
---
--- Name: celery_tasksetmeta celery_tasksetmeta_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.celery_tasksetmeta
-    ADD CONSTRAINT celery_tasksetmeta_pkey PRIMARY KEY (id);
-
-
---
--- Name: celery_tasksetmeta celery_tasksetmeta_taskset_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.celery_tasksetmeta
-    ADD CONSTRAINT celery_tasksetmeta_taskset_id_key UNIQUE (taskset_id);
 
 
 --
@@ -3203,20 +3115,6 @@ CREATE INDEX idx_xcom_key ON public.xcom_v1 USING btree (key);
 --
 
 CREATE INDEX idx_xcom_task_instance ON public.xcom_v1 USING btree (dag_id, task_id, run_id, map_index);
-
-
---
--- Name: ix_celery_taskmeta_date_done; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ix_celery_taskmeta_date_done ON public.celery_taskmeta USING btree (date_done);
-
-
---
--- Name: ix_celery_tasksetmeta_date_done; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ix_celery_tasksetmeta_date_done ON public.celery_tasksetmeta USING btree (date_done);
 
 
 --

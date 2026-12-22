@@ -69,8 +69,7 @@ $RUST exec -T airflow-apiserver cat "$CLI_LOG" > /tmp/cli-packaged-fallback.log
 printf '%s\n' \
   'providers list' \
   'plugins list' \
-  'users create --username x' \
-  'jobs check --local' | diff -u - /tmp/cli-packaged-fallback.log
+  'users create --username x' | diff -u - /tmp/cli-packaged-fallback.log
 
 for _ in $(seq 1 120); do
   [ "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \

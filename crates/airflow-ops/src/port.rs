@@ -1176,6 +1176,22 @@ pub async fn event_log(id: i32) -> Result<Option<EventLog>, String> {
         .map_err(|err| err.to_string())
 }
 
+/// Whether an `event_logs/{id}` row exists and its `dag_id` (`None` when absent), without the
+/// `dttm IS NOT NULL` handler filter: the reference dependency authorizes against the raw row.
+pub async fn event_log_row_dag_id(id: i32) -> Result<Option<Option<String>>, String> {
+    let pool = pool().await?;
+    let row = sqlx::query("select dag_id from log where id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    row.map(|row| {
+        row.try_get::<Option<String>, _>("dag_id")
+            .map_err(|err| err.to_string())
+    })
+    .transpose()
+}
+
 /// `GET /importErrors/{import_error_id}`.
 pub async fn import_error(id: i32) -> Result<Option<ImportError>, String> {
     let pool = pool().await?;

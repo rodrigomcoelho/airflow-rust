@@ -1,10 +1,14 @@
 //! Native implementations of the Airflow admin CLI families (`pools`, `variables`,
-//! `connections`), matching Apache Airflow 3.4.1 stdout, stderr and exit codes.
+//! `connections`, `db`, `jobs`, `users`), matching Apache Airflow 3.4.1 stdout, stderr and exit
+//! codes.
 
 pub mod json;
 
 mod connections;
+mod db;
+mod jobs;
 mod pools;
+mod users;
 mod variables;
 
 use std::io::Write;
@@ -21,6 +25,9 @@ pub async fn dispatch(args: &[String]) -> Option<i32> {
         Some("pools") => pools::dispatch(&args[1..]).await,
         Some("variables") => variables::dispatch(&args[1..]).await,
         Some("connections") => connections::dispatch(&args[1..]).await,
+        Some("db") => db::dispatch(&args[1..]).await,
+        Some("jobs") => jobs::dispatch(&args[1..]).await,
+        Some("users") => users::dispatch(&args[1..]).await,
         _ => None,
     }
 }

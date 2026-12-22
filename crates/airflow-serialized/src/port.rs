@@ -64,11 +64,13 @@ async fn update_code(
     dag_id: &str,
     fileloc: &str,
     source_code: &str,
+    language: &str,
 ) -> Result<(), WriteError> {
     sqlx::query(
         r#"
         update dag_code
-           set source_code = $3, source_code_hash = $4, fileloc = $2, last_updated = now()
+           set source_code = $3, source_code_hash = $4, fileloc = $2, language = $5,
+               last_updated = now()
          where dag_version_id = (
              select dag_version_id from dag_code
               where dag_id = $1
@@ -81,6 +83,7 @@ async fn update_code(
     .bind(fileloc)
     .bind(source_code)
     .bind(source_hash(source_code))
+    .bind(language)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -94,6 +97,7 @@ pub struct DagWrite<'a> {
     pub data: &'a Value,
     pub fileloc: &'a str,
     pub source_code: &'a str,
+    pub language: &'a str,
     /// `[core] min_serialized_dag_update_interval`, applied in the reference inside `write_dag`.
     pub min_update_interval: Option<f64>,
 }
@@ -340,6 +344,7 @@ pub async fn write_dag(
         data: original_data,
         fileloc,
         source_code,
+        language,
         min_update_interval,
     } = *write;
 
@@ -409,7 +414,7 @@ pub async fn write_dag(
                 .bind(bundle_version)
                 .execute(&mut **tx)
                 .await?;
-                update_code(tx, dag_id, fileloc, source_code).await?;
+                update_code(tx, dag_id, fileloc, source_code, language).await?;
             }
             return Ok(Outcome::Updated);
         }
@@ -459,7 +464,7 @@ pub async fn write_dag(
             .bind(bundle_version)
             .execute(&mut **tx)
             .await?;
-            update_code(tx, dag_id, fileloc, source_code).await?;
+            update_code(tx, dag_id, fileloc, source_code, language).await?;
             return Ok(Outcome::Updated);
         }
     }
@@ -550,7 +555,7 @@ pub async fn write_dag(
         r#"
         insert into dag_code (id, dag_id, fileloc, created_at, last_updated, source_code,
                               source_code_hash, language, dag_version_id)
-        values ($1::uuid, $2, $3, now(), now(), $4, $5, 'python', $6::uuid)
+        values ($1::uuid, $2, $3, now(), now(), $4, $5, $6, $7::uuid)
         "#,
     )
     .bind(uuid::Uuid::now_v7().to_string())
@@ -558,6 +563,7 @@ pub async fn write_dag(
     .bind(fileloc)
     .bind(source_code)
     .bind(source_hash(source_code))
+    .bind(language)
     .bind(&version_id)
     .execute(&mut **tx)
     .await?;

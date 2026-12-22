@@ -4,6 +4,7 @@ mod auth;
 mod base_path;
 mod error;
 mod original;
+mod proxy;
 mod units;
 
 use std::net::SocketAddr;
@@ -40,10 +41,13 @@ async fn main() {
     let listener = listener.tap_io(|tcp| {
         let _ = tcp.set_nodelay(true);
     });
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .expect("serving");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .expect("serving");
     original.stop();
 }
 

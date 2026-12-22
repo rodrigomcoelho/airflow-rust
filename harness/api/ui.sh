@@ -55,6 +55,14 @@ fetch_304() {
   printf '%s|etag=%s|%s\n' "$label" "$([ -n "$etag" ] && echo yes || echo no)" "$status"
 }
 
+fetch_header() {
+  local label="$1" path="$2" name="$3"
+  local value
+  value=$(curl -sS -D - -o /dev/null "$BASE$path" | tr -d '\r' |
+    awk -F': ' -v wanted="$name" 'tolower($1) == wanted { print $2 }')
+  printf '%s|%s\n' "$label" "$value"
+}
+
 {
   fetch shell /ui/
   fetch shell-without-slash /ui
@@ -75,9 +83,29 @@ fetch_304() {
   fetch locale-missing /static/i18n/locales/en/nope.json
   fetch locale-unknown /static/i18n/locales/xx/common.json
   fetch_304 locale-conditional /static/i18n/locales/ar/common.json
+  fetch auth-static-icon /auth/static/pin_32.png
+  fetch auth-static-css /auth/static/appbuilder/css/bootstrap.min.css
+  fetch auth-static-main-css /auth/static/dist/main.a6150ce6ec0f36ec794e.css
+  fetch auth-static-main-js /auth/static/dist/main.a6150ce6ec0f36ec794e.js
+  fetch auth-static-manifest /auth/static/dist/manifest.json
+  fetch auth-static-font /auth/static/appbuilder/css/webfonts/fa-solid-900.woff2
+  fetch auth-static-missing /auth/static/nope
+  fetch auth-static-traversal /auth/static/../apache/airflow/config
+  fetch_304 auth-static-conditional /auth/static/pin_32.png
+  fetch_header auth-static-type /auth/static/pin_32.png content-type
+  fetch_header auth-static-disposition /auth/static/pin_32.png content-disposition
+  fetch_header auth-static-cache /auth/static/pin_32.png cache-control
+  fetch_header auth-static-etag /auth/static/pin_32.png etag
+  fetch_header auth-static-css-vary /auth/static/appbuilder/css/bootstrap.min.css vary
+  fetch_header auth-static-icon-vary /auth/static/pin_32.png vary
 } > /tmp/ui-out.txt
 if [ "$MODE" = "--rust" ] && grep -Eq '^GET /static/i18n' "$FALLBACK_LOG"; then
   echo "i18n routes fell back to the original:" >&2
+  cat "$FALLBACK_LOG" >&2
+  exit 1
+fi
+if [ "$MODE" = "--rust" ] && grep -Eq '^GET /auth/static' "$FALLBACK_LOG"; then
+  echo "FAB static routes fell back to the original:" >&2
   cat "$FALLBACK_LOG" >&2
   exit 1
 fi

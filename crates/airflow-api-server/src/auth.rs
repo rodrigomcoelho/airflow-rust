@@ -4,6 +4,8 @@
 //! `[api_auth] jwt_secret`. Signature and claim validation live in `airflow-auth`; this module
 //! extracts the credential and rejects a `jti` recorded by a logout.
 
+use std::collections::HashSet;
+
 use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -97,8 +99,9 @@ pub async fn claims(token: Option<String>) -> Result<airflow_auth::Claims, Respo
     Ok(claims)
 }
 
-/// `POST /api/v2/auth/logout` and `/auth/logout`: persist the `jti` of every valid credential so
-/// the token stops working everywhere before its `exp` (`auth/tokens.py:355-376`).
+/// `GET /api/v2/auth/logout`: persist the `jti` of every valid credential so the token stops
+/// working everywhere before its `exp` (`auth/tokens.py:355-376`). The mounted FAB
+/// `/auth/logout` only clears `_token` and the Flask session, matching 3.4.1.
 pub async fn revoke_tokens(tokens: Vec<String>) {
     for token in tokens {
         let Ok(claims) = airflow_auth::verify(&token) else {
@@ -238,20 +241,46 @@ pub fn user_id(req: &Request) -> Option<String> {
     caller(req)?.sub
 }
 
-/// Whether the caller's answer is the reference's unfiltered one: the global `DAGs` read empties the
-/// `readable_*` filters, and `extra` names the view some of those filters additionally require for
-/// rows that belong to no Dag (`All Import Errors`, `All Audit Logs`).
-pub async fn reads_everything(caller: Option<Claims>, extra: Option<&str>) -> bool {
-    let Some(caller) = caller else {
-        return false;
-    };
-    airflow_fab::authorize::Permissions::for_claims(&caller)
-        .await
-        .map(|permissions| {
-            permissions.has("can_read", "DAGs")
-                && extra.is_none_or(|resource| permissions.has("can_read", resource))
+/// Whether the deployment's auth manager is one whose permissions are ported natively: Simple
+/// and FAB. Any other manager keeps the proxy because its authorization model is unknown.
+pub fn native_auth_manager() -> bool {
+    simple::enabled() || is_fab(airflow_config::get("core", "auth_manager").as_deref())
+}
+
+fn is_fab(manager: Option<&str>) -> bool {
+    manager.is_some_and(|value| {
+        value.trim() == "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager"
+    })
+}
+
+fn readable_scope(
+    result: Result<airflow_fab::authorize::Permissions, String>,
+) -> Result<Option<HashSet<String>>, Response> {
+    result
+        .map(|permissions| permissions.readable_dags())
+        .map_err(|err| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CONTENT_TYPE, "application/json")],
+                crate::error::body(&err),
+            )
+                .into_response()
         })
-        .unwrap_or(false)
+}
+
+/// The caller's readable Dag ids (`ReadableDagsFilterDep`): `None` is the global `DAGs` read,
+/// while `Some(empty)` matches no Dag. A missing caller is refused and a permission lookup error
+/// answers 5xx, never the unfiltered view.
+pub async fn readable_dags(caller: Option<Claims>) -> Result<Option<HashSet<String>>, Response> {
+    let Some(caller) = caller else {
+        return Err((
+            StatusCode::FORBIDDEN,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"detail":"Forbidden"}"#,
+        )
+            .into_response());
+    };
+    readable_scope(airflow_fab::authorize::Permissions::for_claims(&caller).await)
 }
 
 #[cfg(test)]
@@ -415,16 +444,40 @@ mod tests {
         assert_eq!(tokens(&request), ["1", "2", "3", "4", "5"]);
     }
 
+    #[test]
+    fn auth_manager_is_native_only_for_simple_and_fab() {
+        assert!(is_fab(Some(
+            "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager"
+        )));
+        assert!(is_fab(Some(
+            " airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager "
+        )));
+        assert!(!is_fab(Some(
+            "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager"
+        )));
+        assert!(!is_fab(Some("example.CustomAuthManager")));
+        assert!(!is_fab(None));
+    }
+
     #[tokio::test]
-    async fn unreadable_dag_scope_fails_closed() {
-        assert!(!reads_everything(None, None).await);
-        assert!(!reads_everything(None, Some("All Audit Logs")).await);
-        let caller: Claims = serde_json::from_value(serde_json::json!({
-            "sub": "not-a-user-id", "exp": 0, "iat": 0
-        }))
-        .expect("claims");
-        assert!(!reads_everything(Some(caller.clone()), None).await);
-        assert!(!reads_everything(Some(caller), Some("All Import Errors")).await);
+    async fn empty_readable_scope_stays_some_empty_and_permission_error_is_5xx() {
+        use airflow_fab::authorize::Permissions;
+
+        let empty = readable_scope(Ok(Permissions::default())).expect("ok");
+        assert_eq!(empty, Some(HashSet::new()));
+        let global =
+            readable_scope(Ok(Permissions::from_iter([("can_read", "DAGs")]))).expect("ok");
+        assert_eq!(global, None);
+
+        let response = readable_scope(Err("database unavailable".to_string()))
+            .expect_err("permission error must deny");
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("Internal Server Error"), "{body}");
+        assert!(!body.contains("dag_id"), "{body}");
     }
 }
 

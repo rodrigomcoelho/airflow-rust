@@ -88,6 +88,21 @@ impl Original {
             .env("PORT", port.to_string())
             .env_remove(FALLBACK_LOG)
             .stdin(Stdio::null());
+        if crate::proxy::proxy_headers() {
+            // The child only talks to the front door over loopback. When uvicorn's
+            // `--proxy-headers` is active the front door has already decided which forwarded
+            // headers are trusted and hands the child a single effective value; keeping the
+            // child's own trust list away from loopback would otherwise ignore it (or, with
+            // Flask ProxyFix, trust raw client headers because the peer is now 127.0.0.1).
+            child.env(
+                "FORWARDED_ALLOW_IPS",
+                if crate::proxy::enable_proxy_fix() {
+                    "__rust_front_door__"
+                } else {
+                    "*"
+                },
+            );
+        }
         if let Some(dir) = dir {
             child.current_dir(dir);
         }
@@ -223,8 +238,7 @@ fn relative_location(location: &str, base: &str) -> Option<String> {
 fn forwardable(name: &axum::http::HeaderName) -> bool {
     !matches!(
         *name,
-        header::HOST
-            | header::CONTENT_LENGTH
+        header::CONTENT_LENGTH
             | header::TRANSFER_ENCODING
             | header::CONNECTION
             | header::TE
@@ -237,6 +251,7 @@ fn forwardable(name: &axum::http::HeaderName) -> bool {
 
 /// Sends the request to the original and passes its answer through. Each call is one fallback.
 pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
+    let child_forwarded = crate::proxy::forward_to_child().then(|| crate::proxy::effective(&req));
     let (parts, body) = req.into_parts();
     let target = parts
         .uri
@@ -271,9 +286,20 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
     for (name, value) in &parts.headers {
         // The body was read and reframed by `body(...)`, so the client's framing headers are stale;
         // forwarding them with reqwest's own Content-Length is a request-smuggling shape.
+        if child_forwarded.is_some()
+            && matches!(name.as_str(), "x-forwarded-for" | "x-forwarded-proto")
+        {
+            continue;
+        }
         if forwardable(name) {
             request = request.header(name, value);
         }
+    }
+    if let Some(effective) = &child_forwarded {
+        if let Some(value) = crate::proxy::child_forwarded_for(effective) {
+            request = request.header("x-forwarded-for", value);
+        }
+        request = request.header("x-forwarded-proto", effective.scheme.as_str());
     }
     match request.send().await {
         Ok(answer) => {
@@ -339,8 +365,37 @@ mod tests {
         assert!(forwardable(&header::CONTENT_TYPE));
         assert!(!forwardable(&header::CONTENT_LENGTH));
         assert!(!forwardable(&header::TRANSFER_ENCODING));
-        assert!(!forwardable(&header::HOST));
+        assert!(forwardable(&header::HOST));
         assert!(!forwardable(&header::CONNECTION));
+    }
+
+    #[tokio::test]
+    async fn proxied_requests_keep_the_public_host_header() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let echo = axum::Router::new().fallback(|headers: axum::http::HeaderMap| async move {
+            headers
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("missing")
+                .to_string()
+        });
+        tokio::spawn(async move { axum::serve(listener, echo).await });
+
+        let original = Original::for_base(format!("http://127.0.0.1:{port}"));
+        let request = Request::builder()
+            .uri("/auth/login/")
+            .header(header::HOST, "proxy.example:8443")
+            .body(Body::empty())
+            .expect("request");
+        let response = proxy(State(original), request).await;
+
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .expect("body");
+        assert_eq!(&body[..], b"proxy.example:8443");
     }
 
     #[test]

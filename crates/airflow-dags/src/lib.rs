@@ -4,6 +4,7 @@ pub mod api_error;
 pub mod bulk;
 pub mod calendar_planned;
 pub mod clear;
+mod clear_api;
 mod cursor;
 pub mod dag_delete;
 pub mod dag_details;
@@ -31,6 +32,7 @@ pub mod port;
 pub mod query;
 mod served_logs;
 pub mod stringify;
+mod task_carrier;
 pub mod task_coordinates;
 pub mod task_instance_history;
 pub mod task_instance_patch;
@@ -44,9 +46,10 @@ pub mod xcoms;
 pub use api_error::ApiError;
 pub use calendar_planned::{MAX_PLANNED_RUNS, PlannedGranularity, planned_runs};
 pub use clear::{
-    BulkClear, bulk_clear, bulk_clear_entities, bulk_clear_supported, clear_partitions,
-    clear_partitions_supported, clear_run, clear_run_supported, clear_task_instances,
-    parse_bulk_clear,
+    BulkClear, bulk_clear, bulk_clear_body_parse_failed, bulk_clear_entities,
+    bulk_clear_needs_proxy, clear_partitions, clear_partitions_needs_proxy, clear_run,
+    clear_run_needs_proxy, clear_task_instances, clear_task_instances_needs_proxy,
+    parse_bulk_clear, validate_bulk_clear,
 };
 pub use dag_delete::{DeleteDagError, delete_dag};
 pub use dag_details::{dag_details, details, has_serialized_dag};
@@ -77,8 +80,8 @@ pub use extra_links::{
     extra_links, native as extra_links_native, parse_query as parse_extra_links_query,
 };
 pub use metadata::{
-    fetch as fetch_metadata, fetch_plugins as fetch_plugins_metadata, native as metadata_native,
-    ui_translations,
+    fab_login_config, fetch as fetch_metadata, fetch_plugins as fetch_plugins_metadata,
+    native as metadata_native, ui_translations,
 };
 pub use port::{
     DagBundle, TAG_APPLIED_KEYS, TagCollection, TagParams, bundle_collection, bundles, dag_tags,
