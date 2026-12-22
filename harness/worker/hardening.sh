@@ -401,7 +401,7 @@ check_fallback "[sdk] coordinators" "$WORK/fb-coordinators.log" AIRFLOW__SDK__CO
 check_fallback "[sdk] queue_to_coordinator" "$WORK/fb-queue.log" AIRFLOW__SDK__QUEUE_TO_COORDINATOR='{"q":"x"}'
 check_fallback "[core] execute_tasks_new_python_interpreter" "$WORK/fb-exec.log" AIRFLOW__CORE__EXECUTE_TASKS_NEW_PYTHON_INTERPRETER=true
 check_fallback "[traces] otel_on" "$WORK/fb-otel.log" AIRFLOW__TRACES__OTEL_ON=true
-check_fallback "[logging] remote_logging" "$WORK/fb-remote.log" AIRFLOW__LOGGING__REMOTE_LOGGING=true
+check_fallback "[logging] remote_logging (provider Python upload)" "$WORK/fb-remote.log" AIRFLOW__LOGGING__REMOTE_LOGGING=true
 check_fallback "[logging] logging_config_class" "$WORK/fb-logcfg.log" AIRFLOW__LOGGING__LOGGING_CONFIG_CLASS="custom.logging.Config"
 stop_worker
 echo "PASS legacy fallbacks"
