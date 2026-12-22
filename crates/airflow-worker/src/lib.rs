@@ -10,6 +10,7 @@ pub mod msgpack;
 pub mod pidbox;
 pub mod port;
 pub mod protocol;
+pub mod queues;
 pub mod supervisor;
 pub mod sys;
 pub mod zygote;

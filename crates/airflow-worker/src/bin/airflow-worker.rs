@@ -9,9 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
 
 use airflow_worker::bridge::{Bridge, BridgeConfig};
+use airflow_worker::queues::{queues_from_args, resolve_queues};
 use airflow_worker::supervisor::WorkerRuntime;
-
-const DEFAULT_QUEUE: &str = "default";
 
 /// `redis://user:password@host` with the password masked, for logs: the broker URL is a secret
 /// when it carries credentials and the worker prints it at startup.
@@ -41,11 +40,21 @@ fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
 
 /// One consumer slot: `worker_prefetch_multiplier=1` means one in-flight task per slot, so the
 /// slot blocks in `BRPOP` between tasks (ADR-046) and keeps one warm bridge across that lifetime.
-fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig, runtime: Arc<WorkerRuntime>) {
+fn consume(
+    url: &str,
+    queues: &[String],
+    slot: usize,
+    config: BridgeConfig,
+    runtime: Arc<WorkerRuntime>,
+) {
     println!(
-        "airflow-worker: slot {slot} consuming {queue} from {}",
+        "airflow-worker: slot {slot} consuming {} from {}",
+        queues.join(","),
         redact(url)
     );
+    // Kombu's Redis transport is round-robin: the queue just served goes to the end of the order,
+    // so a busy queue cannot starve the others. Each slot keeps its own order.
+    let mut order = queues.to_vec();
     let mut bridge = Bridge::new(slot, config);
     // A broker restart must not kill the slot (and, with every slot dead, the process): reconnect
     // and keep consuming instead of panicking out of the thread.
@@ -65,20 +74,24 @@ fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig, runtime: A
             if runtime.is_shutting_down() {
                 return;
             }
-            let popped: Option<(String, String)> =
-                match redis::cmd("BRPOP").arg(queue).arg(1).query(&mut connection) {
-                    Ok(popped) => popped,
-                    Err(err) => {
-                        eprintln!("airflow-worker: slot {slot} lost the broker: {err}");
-                        break;
-                    }
-                };
-            let Some((_, raw)) = popped else {
+            let mut command = redis::cmd("BRPOP");
+            for queue in &order {
+                command.arg(queue);
+            }
+            let popped: Option<(String, String)> = match command.arg(1).query(&mut connection) {
+                Ok(popped) => popped,
+                Err(err) => {
+                    eprintln!("airflow-worker: slot {slot} lost the broker: {err}");
+                    break;
+                }
+            };
+            let Some((queue, raw)) = popped else {
                 continue;
             };
+            rotate_to_end(&mut order, &queue);
             if runtime.is_shutting_down() {
                 let _ = redis::cmd("RPUSH")
-                    .arg(queue)
+                    .arg(&queue)
                     .arg(&raw)
                     .query::<i64>(&mut connection);
                 return;
@@ -89,6 +102,15 @@ fn consume(url: &str, queue: &str, slot: usize, config: BridgeConfig, runtime: A
             }
         }
         std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Kombu's Redis transport serves queues round-robin: the queue just popped goes to the end of
+/// this slot's order, so a busy first queue cannot starve the others.
+fn rotate_to_end(order: &mut Vec<String>, popped: &str) {
+    if let Some(index) = order.iter().position(|queue| queue == popped) {
+        let queue = order.remove(index);
+        order.push(queue);
     }
 }
 
@@ -176,7 +198,19 @@ fn main() {
             }
         }
     }
-    let queue = std::env::var("RUST_WORKER_QUEUE").unwrap_or_else(|_| DEFAULT_QUEUE.to_string());
+    let queues = match queues_from_args(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        Ok(queues) => queues,
+        Err(err) => {
+            eprintln!("airflow-worker: {err}");
+            std::process::exit(2);
+        }
+    };
+    let configured_default = airflow_config::get("operators", "default_queue");
+    let queues = resolve_queues(
+        std::env::var("RUST_WORKER_QUEUE").ok().as_deref(),
+        queues.as_deref(),
+        configured_default.as_deref(),
+    );
     let concurrency: usize = std::env::var("RUST_WORKER_CONCURRENCY")
         .ok()
         .and_then(|value| value.trim().parse().ok())
@@ -190,7 +224,10 @@ fn main() {
         }
     };
     airflow_worker::pidbox::spawn(&url, node);
-    println!("airflow-worker: {concurrency} slot(s) on {queue}");
+    println!(
+        "airflow-worker: {concurrency} slot(s) on {}",
+        queues.join(",")
+    );
     let bridge_config = BridgeConfig::from_env();
     let runtime = match WorkerRuntime::new(concurrency) {
         Ok(runtime) => Arc::new(runtime),
@@ -226,11 +263,11 @@ fn main() {
     let mut slots = Vec::with_capacity(concurrency);
     for slot in 0..concurrency {
         let url = url.clone();
-        let queue = queue.clone();
+        let queues = queues.clone();
         let config = bridge_config.clone();
         let runtime = Arc::clone(&runtime);
         slots.push(std::thread::spawn(move || {
-            consume(&url, &queue, slot, config, runtime)
+            consume(&url, &queues, slot, config, runtime)
         }));
     }
     for slot in slots {
@@ -247,7 +284,19 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{connection, redact};
+    use super::{connection, redact, rotate_to_end};
+
+    /// The queue just served goes to the end so a busy queue cannot starve the others.
+    #[test]
+    fn the_queue_just_served_goes_to_the_end() {
+        let mut order = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        rotate_to_end(&mut order, "a");
+        assert_eq!(order, ["b", "c", "a"]);
+        rotate_to_end(&mut order, "b");
+        assert_eq!(order, ["c", "a", "b"]);
+        rotate_to_end(&mut order, "b");
+        assert_eq!(order, ["c", "a", "b"]);
+    }
 
     /// The broker URL is a secret when it carries a password; the startup line must not print it.
     #[test]
