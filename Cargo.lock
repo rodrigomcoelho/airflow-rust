@@ -129,7 +129,9 @@ dependencies = [
 name = "airflow-config"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
+ "getrandom 0.4.4",
  "serde_json",
 ]
 
@@ -487,6 +489,7 @@ dependencies = [
  "redis",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
