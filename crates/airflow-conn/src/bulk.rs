@@ -236,11 +236,17 @@ impl BulkDb {
         };
         let stored: Option<String> = row.try_get("password").map_err(db_error)?;
         let encrypted: bool = row.try_get("is_encrypted").map_err(db_error)?;
-        Ok(match (stored, encrypted) {
-            (Some(value), true) => port::decrypt_to_string(&value),
-            (value, false) => value,
-            (None, true) => None,
-        })
+        match (stored, encrypted) {
+            (Some(value), true) => port::decrypt_to_string(&value)
+                .map(Some)
+                .ok_or_else(|| {
+                    BulkFailure::Database(
+                        "Can't decrypt encrypted password, FERNET_KEY configuration is missing or invalid".to_string(),
+                    )
+                }),
+            (value, false) => Ok(value),
+            (None, true) => Ok(None),
+        }
     }
 
     async fn stored_extra_plain(&mut self, name: &str) -> Result<Option<String>, BulkFailure> {
@@ -255,11 +261,16 @@ impl BulkDb {
         };
         let stored: Option<String> = row.try_get("extra").map_err(db_error)?;
         let encrypted: bool = row.try_get("is_extra_encrypted").map_err(db_error)?;
-        Ok(match (stored, encrypted) {
-            (Some(value), true) => port::decrypt_to_string(&value),
-            (value, false) => value,
-            (None, true) => None,
-        })
+        match (stored, encrypted) {
+            (Some(value), true) => port::decrypt_to_string(&value).map(Some).ok_or_else(|| {
+                BulkFailure::Database(
+                    "Can't decrypt encrypted extra, FERNET_KEY configuration is missing or invalid"
+                        .to_string(),
+                )
+            }),
+            (value, false) => Ok(value),
+            (None, true) => Ok(None),
+        }
     }
 
     async fn insert_connection(&mut self, body: &ConnectionBulkBody) -> Result<(), BulkFailure> {
@@ -363,16 +374,20 @@ impl BulkDb {
     async fn update_connection(&mut self, body: &ConnectionBulkBody) -> Result<(), BulkFailure> {
         let name = body.connection_id.as_str();
         let password = match &body.password {
-            Some(Some(value)) if !value.is_empty() => {
-                let merged = if value == MASK {
-                    self.stored_password_plain(name).await?.unwrap_or_default()
-                } else {
-                    value.clone()
-                };
-                if merged.is_empty() {
+            Some(Some(value)) => {
+                // The reference reads `orm_conn.password` for any non-null body password.
+                let old = self.stored_password_plain(name).await?;
+                if value.is_empty() {
                     None
+                } else if value == MASK {
+                    let merged = old.unwrap_or_default();
+                    if merged.is_empty() {
+                        None
+                    } else {
+                        Some(port::encrypt_stored(&merged).map_err(enc_error)?)
+                    }
                 } else {
-                    Some(port::encrypt_stored(&merged).map_err(enc_error)?)
+                    Some(port::encrypt_stored(value).map_err(enc_error)?)
                 }
             }
             _ => None,

@@ -683,7 +683,14 @@ pub struct ConnectionBulkBody {
     pub team_name: Option<Option<String>>,
 }
 
-/// The stored, decrypted password of a connection (`FernetFieldsMixin.get_password`).
+fn decrypt_required(value: &str) -> Result<String, String> {
+    decrypt_to_string(value).ok_or_else(|| {
+        "Can't decrypt encrypted value, FERNET_KEY configuration is missing or invalid".to_string()
+    })
+}
+
+/// The stored, decrypted password of a connection (`FernetFieldsMixin.get_password`). An encrypted
+/// value whose key is missing or invalid fails like the reference getter instead of becoming NULL.
 async fn stored_password_plain(name: &str, pool: &PgPool) -> Result<Option<String>, String> {
     let row = sqlx::query("select password, is_encrypted from connection where conn_id = $1")
         .bind(name)
@@ -696,7 +703,7 @@ async fn stored_password_plain(name: &str, pool: &PgPool) -> Result<Option<Strin
     let stored: Option<String> = row.try_get("password").map_err(database_error)?;
     let encrypted: bool = row.try_get("is_encrypted").map_err(database_error)?;
     Ok(match (stored, encrypted) {
-        (Some(value), true) => decrypt_to_string(&value),
+        (Some(value), true) => Some(decrypt_required(&value)?),
         (value, false) => value,
         (None, true) => None,
     })
@@ -1151,13 +1158,25 @@ pub async fn update_connection_masked(
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    let (stored_password, is_encrypted) = match password
-        .filter(|value| !value.is_empty())
-        .filter(|value| *value != MASK)
-    {
+    let (stored_password, is_encrypted) = match password {
         Some(value) => {
-            let (token, encrypted) = encrypt_stored(value)?;
-            (token, Some(encrypted))
+            // `update_orm_from_pydantic` reads `orm_conn.password` for any non-null body
+            // password (including `***` and `""`), so an unreadable encrypted row fails.
+            let old = stored_password_plain(name, pool).await?;
+            if value.is_empty() {
+                (None, None)
+            } else if value == MASK {
+                match old.filter(|old| !old.is_empty()) {
+                    Some(old) => {
+                        let (token, encrypted) = encrypt_stored(&old)?;
+                        (token, Some(encrypted))
+                    }
+                    None => (None, None),
+                }
+            } else {
+                let (token, encrypted) = encrypt_stored(value)?;
+                (token, Some(encrypted))
+            }
         }
         None => (None, None),
     };
@@ -1234,7 +1253,7 @@ async fn stored_extra_plain(name: &str, pool: &PgPool) -> Result<Option<String>,
     let stored: Option<String> = row.try_get("extra").map_err(database_error)?;
     let encrypted: bool = row.try_get("is_extra_encrypted").map_err(database_error)?;
     Ok(match (stored, encrypted) {
-        (Some(value), true) => decrypt_to_string(&value),
+        (Some(value), true) => Some(decrypt_required(&value)?),
         (value, false) => value,
         (None, true) => None,
     })
