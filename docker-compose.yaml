@@ -103,6 +103,7 @@ services:
       <<: *rust-common-env
       RUST_API_CHILD: python3.13 /opt/airflow/scripts/extra_links_child.py
       RUST_API_METADATA_CHILD: python3.13 /opt/airflow/scripts/metadata_child.py
+      RUST_API_BACKFILL_CHILD: python3.13 /opt/airflow/scripts/backfill_timetable_child.py
     ports:
       - "8080:8080"
     healthcheck:

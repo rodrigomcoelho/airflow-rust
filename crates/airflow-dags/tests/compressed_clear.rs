@@ -157,7 +157,7 @@ async fn unreadable_serialized_dag_proxies_and_errors_without_touching_tis() {
     assert_eq!(run_state.as_deref(), Some("success"));
 
     // Valid compressed rows decode for the version diff through the same decoder; unreadable
-    // ones still take the proxy path.
+    // ones answer the native `serialized_dag_decode_failed` unavailable body.
     sqlx::query("truncate dag cascade")
         .execute(&pool)
         .await
@@ -201,7 +201,10 @@ async fn unreadable_serialized_dag_proxies_and_errors_without_touching_tis() {
         .await
         .expect("serialized");
     }
-    assert!(!airflow_dags::unavailable_native("diff_bad", 1, 2).await);
+    let body = airflow_dags::diff("diff_bad", 1, 2, airflow_dags::DEFAULT_MAX_CHANGES, false)
+        .await
+        .expect("diff");
+    assert!(body.contains("\"mode\":\"observed_state\""), "{body}");
     sqlx::query(
         "update serialized_dag set data_compressed = 'not zlib'::bytea \
           where id = '00000000-0000-4000-8000-000000000302'::uuid",
@@ -209,8 +212,11 @@ async fn unreadable_serialized_dag_proxies_and_errors_without_touching_tis() {
     .execute(&pool)
     .await
     .expect("corrupt");
-    assert!(airflow_dags::unavailable_native("diff_bad", 1, 2).await);
+    let body = airflow_dags::diff("diff_bad", 1, 2, airflow_dags::DEFAULT_MAX_CHANGES, false)
+        .await
+        .expect("diff");
+    assert!(body.contains("serialized_dag_decode_failed"), "{body}");
     println!(
-        "clear_api: corrupt compressed row proxied and errored without TI damage; diff decoder shared"
+        "clear_api: corrupt compressed row answered natively without TI damage; diff decoder shared"
     );
 }
