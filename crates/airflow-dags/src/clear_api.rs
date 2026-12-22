@@ -1008,6 +1008,10 @@ impl LatestDag {
     fn tasks(&self) -> DagTasks {
         DagTasks::from_dag(self.dag.clone(), self.client_defaults.as_ref())
     }
+
+    fn missing(&self) -> bool {
+        self.dag.is_null()
+    }
 }
 
 async fn query_run(
@@ -1112,18 +1116,17 @@ async fn dag_for_version(
     .bind(version_id)
     .fetch_optional(&mut *executor)
     .await?;
-    Ok(row.and_then(|row| {
-        row.try_get::<Option<Value>, _>("dag")
+    Ok(row.map(|row| LatestDag {
+        dag: row
+            .try_get::<Option<Value>, _>("dag")
             .ok()
             .flatten()
-            .map(|dag| LatestDag {
-                dag,
-                client_defaults: row
-                    .try_get::<Option<Value>, _>("client_defaults")
-                    .ok()
-                    .flatten()
-                    .filter(|value| !value.is_null()),
-            })
+            .unwrap_or(Value::Null),
+        client_defaults: row
+            .try_get::<Option<Value>, _>("client_defaults")
+            .ok()
+            .flatten()
+            .filter(|value| !value.is_null()),
     }))
 }
 
@@ -1162,6 +1165,32 @@ fn missing_run_dag(dag_id: &str) -> ApiError {
     ApiError::NotFound(format!("Dag with id {dag_id} was not found"))
 }
 
+fn missing_dag_data(dag_id: &str) -> ApiError {
+    ApiError::Internal(format!("Serialized Dag data for '{dag_id}' is unavailable"))
+}
+
+async fn dag_data_missing(
+    executor: &mut sqlx::PgConnection,
+    dag_id: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(latest_serialized(&mut *executor, dag_id)
+        .await?
+        .is_some_and(|dag| dag.missing()))
+}
+
+async fn run_dag_data_missing(
+    executor: &mut sqlx::PgConnection,
+    dag_id: &str,
+    run_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let Some(run) = query_run(&mut *executor, dag_id, run_id, false).await? else {
+        return Ok(false);
+    };
+    Ok(run_dag(&mut *executor, &run)
+        .await?
+        .is_some_and(|(_, dag)| dag.missing()))
+}
+
 async fn get_run_and_dag(
     executor: &mut sqlx::PgConnection,
     dag_id: &str,
@@ -1177,6 +1206,9 @@ async fn get_run_and_dag(
     let Some((version, dag)) = run_dag(&mut *executor, &run).await.map_err(internal)? else {
         return Err(missing_run_dag(dag_id));
     };
+    if dag.missing() {
+        return Err(missing_dag_data(dag_id));
+    }
     Ok((run, version, dag))
 }
 
@@ -1193,10 +1225,14 @@ async fn latest_dag_required(
     executor: &mut sqlx::PgConnection,
     dag_id: &str,
 ) -> Result<LatestDag, ApiError> {
-    latest_serialized(executor, dag_id)
+    let latest = latest_serialized(executor, dag_id)
         .await
         .map_err(internal)?
-        .ok_or_else(|| ApiError::NotFound(format!("The Dag with ID: `{dag_id}` was not found")))
+        .ok_or_else(|| ApiError::NotFound(format!("The Dag with ID: `{dag_id}` was not found")))?;
+    if latest.missing() {
+        return Err(missing_dag_data(dag_id));
+    }
+    Ok(latest)
 }
 
 // ---------------------------------------------------------------------------
@@ -2277,6 +2313,9 @@ async fn clear_run_real_tx(
     user_id: Option<&str>,
 ) -> Result<String, ApiError> {
     let (mut run, _, _) = get_run_and_dag(tx, dag_id, run_id, true).await?;
+    if dag_data_missing(tx, dag_id).await.map_err(internal)? {
+        return Err(missing_dag_data(dag_id));
+    }
     let run_on_latest = resolve_run_on_latest_version(tx, dag_id, body.run_on_latest_version)
         .await
         .map_err(internal)?;
@@ -2287,6 +2326,9 @@ async fn clear_run_real_tx(
                 "Latest DAG version for '{dag_id}' not found"
             )));
         };
+        if latest.missing() {
+            return Err(missing_dag_data(dag_id));
+        }
         let new_ids = get_new_task_ids(tx, &run, &latest)
             .await
             .map_err(internal)?;
@@ -2722,6 +2764,12 @@ pub async fn clear_partitions(dag_id: &str, bytes: &[u8]) -> Result<String, ApiE
                     if selected.is_empty() {
                         continue;
                     }
+                    if run_dag_data_missing(&mut tx, dag_id, run_id)
+                        .await
+                        .map_err(internal)?
+                    {
+                        return Err(missing_dag_data(dag_id));
+                    }
                     let Some(mut run) = query_run(&mut tx, dag_id, run_id, true)
                         .await
                         .map_err(internal)?
@@ -2818,6 +2866,9 @@ async fn latest_timetable_supported(
     let Some(latest) = latest_serialized(&mut *executor, dag_id).await? else {
         return Ok(None);
     };
+    if latest.missing() {
+        return Ok(Some(false));
+    }
     let supported = latest
         .dag
         .get("timetable")
@@ -2915,6 +2966,16 @@ async fn run_clear_needs_proxy_shapes(
         return Ok(false);
     };
     let latest = latest_serialized(&mut *executor, dag_id).await?;
+    if latest.as_ref().is_some_and(LatestDag::missing) {
+        return Ok(true);
+    }
+    if let Some(version) = resolved_run_version(&mut *executor, &run).await?
+        && dag_for_version(&mut *executor, &version)
+            .await?
+            .is_some_and(|dag| dag.missing())
+    {
+        return Ok(true);
+    }
     let latest_version = latest_dag_version(&mut *executor, dag_id)
         .await?
         .map(|(id, _)| id);
@@ -3006,6 +3067,15 @@ pub async fn clear_run_needs_proxy(
         return Ok(false);
     };
     let mut conn = pool().await?.acquire().await.map_err(internal)?;
+    if dag_data_missing(&mut conn, dag_id)
+        .await
+        .map_err(internal)?
+        || run_dag_data_missing(&mut conn, dag_id, run_id)
+            .await
+            .map_err(internal)?
+    {
+        return Ok(true);
+    }
     if dag_has_loop(&mut conn, dag_id).await.map_err(internal)?
         || run_version_has_loop(&mut conn, dag_id, run_id)
             .await
@@ -3043,6 +3113,12 @@ pub async fn bulk_clear_needs_proxy(url_dag_id: &str, bytes: &[u8]) -> Result<bo
     if body.dag_runs.is_empty() {
         if url_dag_id == "~" {
             return Ok(false);
+        }
+        if dag_data_missing(&mut conn, url_dag_id)
+            .await
+            .map_err(internal)?
+        {
+            return Ok(true);
         }
         if dag_has_loop(&mut conn, url_dag_id)
             .await
@@ -3095,6 +3171,15 @@ pub async fn bulk_clear_needs_proxy(url_dag_id: &str, bytes: &[u8]) -> Result<bo
         return Ok(false);
     };
     for (dag_id, run_id) in entries {
+        if dag_data_missing(&mut conn, &dag_id)
+            .await
+            .map_err(internal)?
+            || run_dag_data_missing(&mut conn, &dag_id, &run_id)
+                .await
+                .map_err(internal)?
+        {
+            return Ok(true);
+        }
         if dag_has_loop(&mut conn, &dag_id).await.map_err(internal)?
             || run_version_has_loop(&mut conn, &dag_id, &run_id)
                 .await
@@ -3134,6 +3219,18 @@ pub async fn clear_partitions_needs_proxy(dag_id: &str, bytes: &[u8]) -> Result<
         return Ok(false);
     };
     let mut conn = pool().await?.acquire().await.map_err(internal)?;
+    if dag_data_missing(&mut conn, dag_id)
+        .await
+        .map_err(internal)?
+        || match body.run_id.as_deref() {
+            Some(run_id) => run_dag_data_missing(&mut conn, dag_id, run_id)
+                .await
+                .map_err(internal)?,
+            None => false,
+        }
+    {
+        return Ok(true);
+    }
     if body.run_id.is_none()
         && body.partition_key.is_none()
         && (body.partition_date_start.is_some() || body.partition_date_end.is_some())
@@ -3179,6 +3276,24 @@ pub async fn clear_partitions_needs_proxy(dag_id: &str, bytes: &[u8]) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_null_serialized_dag_is_missing() {
+        assert!(
+            LatestDag {
+                dag: Value::Null,
+                client_defaults: None
+            }
+            .missing()
+        );
+        assert!(
+            !LatestDag {
+                dag: json!({}),
+                client_defaults: None
+            }
+            .missing()
+        );
+    }
 
     #[test]
     fn clear_run_body_validation_matches_the_model() {

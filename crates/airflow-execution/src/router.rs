@@ -17,7 +17,7 @@ use crate::{
 };
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -189,6 +189,8 @@ pub fn router(pool: &'static sqlx::PgPool, refresh: Option<Refresh>) -> Router {
             crate::token_refresh::reissue,
         ))
         .layer(middleware::from_fn(api_version_middleware))
+        // XCom payloads can be large (the Task SDK accepts up to the 4-byte frame limit).
+        .layer(DefaultBodyLimit::disable())
         .with_state(app)
 }
 
