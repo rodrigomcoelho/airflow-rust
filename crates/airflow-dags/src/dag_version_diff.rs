@@ -97,7 +97,8 @@ struct StoredVersion {
     bundle_name: Option<String>,
     bundle_version: Option<String>,
     version_data: Option<Value>,
-    /// `None` when the version has no serialized row; `Err` when only the compressed column has it.
+    /// `None` when the version has no serialized row; `Err` when a compressed payload cannot be
+    /// decoded (corrupt, NUL-bearing or over the size cap).
     data: Result<Option<Value>, ()>,
     /// The `deadline_alert` rows of this version's serialized payload.
     alerts: Vec<StoredAlert>,
@@ -228,7 +229,7 @@ async fn load_versions(
         select v.version_number, v.bundle_name, v.bundle_version, v.version_data,
                s.id::text as serialized_id,
                s.id is not null as has_serialized,
-               s.data as data, s.data_compressed is not null as compressed
+               s.data as data, s.data_compressed as data_compressed
         from dag_version v
         left join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1 and v.version_number = any($2)
@@ -241,15 +242,20 @@ async fn load_versions(
     let mut versions = Vec::with_capacity(rows.len());
     for row in &rows {
         let has_serialized: bool = row.try_get("has_serialized")?;
-        let data: Option<sqlx::types::Json<Value>> = row.try_get("data")?;
-        let compressed: bool = row.try_get("compressed")?;
+        // Airflow stores JSON null (not SQL NULL) in `data` for a compressed row.
+        let data: Option<sqlx::types::Json<Value>> = row
+            .try_get::<Option<sqlx::types::Json<Value>>, _>("data")?
+            .filter(|data| !data.0.is_null());
+        let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
         let version_data: Option<sqlx::types::Json<Value>> = row.try_get("version_data")?;
         let data = if !has_serialized {
             Ok(None)
         } else if let Some(data) = data {
             Ok(Some(data.0))
-        } else if compressed {
-            Err(())
+        } else if let Some(blob) = compressed {
+            airflow_db::decode_compressed_payload(&blob)
+                .map(Some)
+                .map_err(|_| ())
         } else {
             Ok(None)
         };
