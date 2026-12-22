@@ -244,13 +244,36 @@ pub fn user_id(req: &Request) -> Option<String> {
 /// Whether the deployment's auth manager is one whose permissions are ported natively: Simple
 /// and FAB. Any other manager keeps the proxy because its authorization model is unknown.
 pub fn native_auth_manager() -> bool {
-    simple::enabled() || is_fab(airflow_config::get("core", "auth_manager").as_deref())
+    #[cfg(test)]
+    if let Some(value) = TEST_NATIVE_AUTH_MANAGER.with(std::cell::Cell::get) {
+        return value;
+    }
+    native_auth_manager_name(airflow_config::get("core", "auth_manager").as_deref())
+}
+
+fn native_auth_manager_name(manager: Option<&str>) -> bool {
+    manager.is_some_and(|value| {
+        value.trim()
+            == "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager"
+            || is_fab(Some(value))
+    })
 }
 
 fn is_fab(manager: Option<&str>) -> bool {
     manager.is_some_and(|value| {
         value.trim() == "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager"
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_NATIVE_AUTH_MANAGER: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_native_auth_manager_for_test(value: Option<bool>) {
+    TEST_NATIVE_AUTH_MANAGER.with(|slot| slot.set(value));
 }
 
 fn readable_scope(
@@ -457,6 +480,14 @@ mod tests {
         )));
         assert!(!is_fab(Some("example.CustomAuthManager")));
         assert!(!is_fab(None));
+        assert!(native_auth_manager_name(Some(
+            "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager"
+        )));
+        assert!(native_auth_manager_name(Some(
+            "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager"
+        )));
+        assert!(!native_auth_manager_name(Some("example.CustomAuthManager")));
+        assert!(!native_auth_manager_name(None));
     }
 
     #[tokio::test]
