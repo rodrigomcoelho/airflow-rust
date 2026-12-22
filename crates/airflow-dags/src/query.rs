@@ -149,13 +149,93 @@ pub fn bool_value(raw: &str) -> Option<bool> {
     }
 }
 
-pub fn datetime_from_date_parsing(field: &str, input: &str) -> QueryParamError {
-    let too_short = input.len() < 10;
-    let reason = if too_short {
-        "input is too short"
-    } else {
-        "invalid character in year"
+/// Python integers are unbounded and pydantic accepts surrounding whitespace, a leading `+/-`
+/// and single underscores between digits; values outside `i64` are clamped.
+pub fn parse_integer(field: &str, value: &str) -> Result<i64, QueryParamError> {
+    let trimmed = value.trim();
+    let (sign, digits_text) = match trimmed.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", trimmed.strip_prefix('+').unwrap_or(trimmed)),
     };
+    if digits_text.is_empty() {
+        return Err(int_parsing(field, value));
+    }
+    let mut digits = String::with_capacity(digits_text.len());
+    let mut previous_digit = false;
+    for character in digits_text.chars() {
+        if character == '_' {
+            if !previous_digit {
+                return Err(int_parsing(field, value));
+            }
+            previous_digit = false;
+        } else if character.is_ascii_digit() {
+            digits.push(character);
+            previous_digit = true;
+        } else {
+            return Err(int_parsing(field, value));
+        }
+    }
+    if !previous_digit || digits.is_empty() {
+        return Err(int_parsing(field, value));
+    }
+    let cleaned = format!("{sign}{digits}");
+    match cleaned.parse::<i128>() {
+        Ok(parsed) => Ok(parsed.clamp(i64::MIN as i128, i64::MAX as i128) as i64),
+        Err(_) => Ok(if cleaned.starts_with('-') {
+            i64::MIN
+        } else {
+            i64::MAX
+        }),
+    }
+}
+
+/// `NonNegativeInt`: `int_parsing` or `greater_than_equal` with the pydantic context.
+pub fn parse_non_negative(field: &str, value: &str) -> Result<i64, QueryParamError> {
+    let parsed = parse_integer(field, value)?;
+    if parsed < 0 {
+        return Err(greater_than_equal(field, value, 0));
+    }
+    Ok(parsed)
+}
+
+fn datetime_error_reason(input: &str) -> &'static str {
+    if input.len() < 10 {
+        return "input is too short";
+    }
+    let bytes = input.as_bytes();
+    if !bytes[..4].iter().all(u8::is_ascii_digit) || bytes[4] != b'-' {
+        return "invalid character in year";
+    }
+    let month = std::str::from_utf8(&bytes[5..7])
+        .ok()
+        .and_then(|text| text.parse::<u32>().ok());
+    let Some(month) = month else {
+        return "invalid character in year";
+    };
+    if !(1..=12).contains(&month) {
+        return "month value is outside expected range of 1-12";
+    }
+    if bytes[7] != b'-' {
+        return "invalid character in year";
+    }
+    let day = std::str::from_utf8(&bytes[8..10])
+        .ok()
+        .and_then(|text| text.parse::<u32>().ok());
+    let Some(day) = day else {
+        return "invalid character in year";
+    };
+    let year = std::str::from_utf8(&bytes[..4])
+        .ok()
+        .and_then(|text| text.parse::<i32>().ok())
+        .unwrap_or_default();
+    if chrono::NaiveDate::from_ymd_opt(year, month, day).is_none() {
+        return "day value is outside expected range";
+    }
+    "unexpected extra characters at the end of the input"
+}
+
+pub fn datetime_from_date_parsing(field: &str, input: &str) -> QueryParamError {
+    let reason = datetime_error_reason(input);
     QueryParamError::new(
         field,
         input,
@@ -163,6 +243,27 @@ pub fn datetime_from_date_parsing(field: &str, input: &str) -> QueryParamError {
         "datetime_from_date_parsing",
     )
     .with_ctx(json!({ "error": reason }))
+}
+
+/// The pydantic `date` query-param errors: malformed input vs a datetime with a time part.
+pub fn date_from_datetime_parsing(field: &str, input: &str) -> QueryParamError {
+    let reason = datetime_error_reason(input);
+    QueryParamError::new(
+        field,
+        input,
+        format!("Input should be a valid date or datetime, {reason}"),
+        "date_from_datetime_parsing",
+    )
+    .with_ctx(json!({ "error": reason }))
+}
+
+pub fn date_from_datetime_inexact(field: &str, input: &str) -> QueryParamError {
+    QueryParamError::new(
+        field,
+        input,
+        "Datetimes provided to dates should have zero time - e.g. be exact dates",
+        "date_from_datetime_inexact",
+    )
 }
 
 /// Parses a raw query string into `(key, value)` pairs, decoded in URL order.

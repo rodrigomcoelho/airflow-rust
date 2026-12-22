@@ -4,8 +4,9 @@
 
 pub mod authorize;
 pub mod port;
+pub mod session;
 
 pub use port::{
     CreateUserOutcome, accept, authenticate, create_user, csrf_token, hash_password, profile,
-    token_generation, username, verify_csrf, verify_password,
+    secret_key, token_generation, username, verify_csrf, verify_password,
 };

@@ -131,6 +131,21 @@ pub async fn connection_test_hook(request: Value) -> Result<Value, String> {
     run_child(&request).await
 }
 
+/// Configured FAB login/session/CSRF settings from the startup snapshot (F5).
+///
+/// The child evaluates the same `webserver_config.py` + AppBuilder defaults as 3.4.1 and returns
+/// `supported = false` for AUTH_LDAP/AUTH_OAUTH/AUTH_REMOTE_USER or a custom security manager, so
+/// those deployments stay on the original FAB views.
+pub async fn fab_login_config() -> Result<serde_json::Value, String> {
+    if reference() {
+        return Err("fab login uses the startup snapshot".to_string());
+    }
+    let snap = snapshot().await?;
+    snap.get("fab_login")
+        .cloned()
+        .ok_or_else(|| "metadata snapshot is missing fab_login".to_string())
+}
+
 /// Plugin-contributed UI translations (`language -> namespace -> keys`), read from the startup
 /// snapshot (F2) or the reference child in A/B mode; consumed once at startup by `units::ui_i18n`.
 pub async fn ui_translations() -> Result<serde_json::Map<String, serde_json::Value>, String> {
@@ -146,6 +161,24 @@ pub async fn ui_translations() -> Result<serde_json::Map<String, serde_json::Val
     match value {
         Value::Object(map) => Ok(map),
         _ => Err("metadata child: ui_translations is not an object".to_string()),
+    }
+}
+
+/// Plugin extra-link registry (`global`/`operator` link metadata), read from the startup snapshot
+/// (F2) or the reference child in A/B mode; consumed by the native extra-links route.
+pub async fn extra_link_plugins() -> Result<Value, String> {
+    let value = if reference() {
+        run_child(&json!({"mode": "extra_link_plugins"})).await?
+    } else {
+        let snap = snapshot().await?;
+        snap.get("extra_link_plugins")
+            .cloned()
+            .ok_or_else(|| "metadata snapshot is missing extra_link_plugins".to_string())?
+    };
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err("metadata child: extra_link_plugins is not an object".to_string())
     }
 }
 

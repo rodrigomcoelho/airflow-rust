@@ -5,13 +5,11 @@
 //! `models/dagrun.py:550-565` (`dag_versions`: distinct versions of the run's task instances,
 //! sorted by id) and `models/dagrun.py:581-601` (`duration` = epoch difference).
 //!
-//! The list applies `state`, `run_type`, the `run_after`/`logical_date`/`start_date`/`end_date`
-//! ranges and pagination; any other query key makes the front door answer with the reference
-//! api-server.
+//! The list applies every 3.4.1 query filter, ordering, cursor and pagination natively.
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
@@ -19,10 +17,11 @@ use crate::api_error::ApiError;
 use crate::cursor::{self, CursorValue, EXACT_COUNT_LIMIT, SortColumn, SortKind};
 use crate::dag_list::{
     Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, check_order, clause,
-    parse_datetime, parse_params_query, render, validation_error,
+    escape_like, int_list_values, parse_params_query_lenient, prefix_clause, push_datetime_ranges,
+    push_float_ranges, render, search_clause, validation_error,
 };
 use crate::dag_versions::DagVersion;
-use crate::query::{QueryParamError, datetime_from_date_parsing};
+use crate::query::{self, QueryParamError};
 
 const ORDER_FIELDS: [&str; 13] = [
     "dag_run_id",
@@ -52,7 +51,7 @@ const RUN_TYPES: [&str; 6] = [
     "asset_materialization",
 ];
 
-/// The query keys the native list applies; anything else makes the front door use the reference.
+/// The 3.4.1 query keys the native list applies.
 pub(crate) const APPLIED_KEYS: &[&str] = &[
     "limit",
     "offset",
@@ -75,7 +74,31 @@ pub(crate) const APPLIED_KEYS: &[&str] = &[
     "end_date_gt",
     "end_date_lte",
     "end_date_lt",
+    "duration_gte",
+    "duration_gt",
+    "duration_lte",
+    "duration_lt",
+    "updated_at_gte",
+    "updated_at_gt",
+    "updated_at_lte",
+    "updated_at_lt",
+    "conf_contains",
+    "dag_version",
+    "bundle_version",
     "teams",
+    "tags",
+    "tags_match_mode",
+    "run_id_pattern",
+    "run_id_prefix_pattern",
+    "triggering_user_name_pattern",
+    "triggering_user_name_prefix_pattern",
+    "dag_id_pattern",
+    "dag_id_prefix_pattern",
+    "partition_key_pattern",
+    "partition_key_prefix_pattern",
+    "consuming_asset_pattern",
+    "partition_date_gte",
+    "partition_date_lte",
     "cursor",
 ];
 
@@ -131,23 +154,79 @@ impl DagRun {
 pub struct DagRunListParams {
     pub list: ListParams,
     clauses: Vec<Clause>,
+    pub partition_date_gte: Option<NaiveDate>,
+    pub partition_date_lte: Option<NaiveDate>,
+    order_error: Option<String>,
+    order_values: Vec<String>,
+}
+
+impl DagRunListParams {
+    /// `SortParam` resolves after the route's body checks and filter validation.
+    pub fn check_order(&self) -> Result<(), ListError> {
+        check_order(self.order_error.clone(), &self.order_values)
+    }
+
+    pub fn order_api_error(&self) -> Option<ApiError> {
+        match self.check_order() {
+            Ok(()) => None,
+            Err(ListError::Disallowed(name)) => Some(ApiError::BadRequest(format!(
+                "Ordering with '{name}' is disallowed or the attribute does not exist on the model"
+            ))),
+            Err(ListError::TooMany(values)) => Some(ApiError::BadRequest(
+                crate::dag_list::ordering_too_many_detail(&values),
+            )),
+            Err(error) => Some(ApiError::BadRequest(error.body())),
+        }
+    }
 }
 
 pub fn parse_run_params(query: &str) -> Result<DagRunListParams, ListError> {
-    let parsed = parse_params_query(query, &ORDER_FIELDS, APPLIED_KEYS)?;
+    let params = parse_run_params_unchecked(query)?;
+    params.check_order()?;
+    Ok(params)
+}
+
+/// The REST handler parses first and resolves `order_by` after its Dag/partition checks.
+pub fn parse_run_params_unchecked(query: &str) -> Result<DagRunListParams, ListError> {
+    let parsed = parse_params_query_lenient(query, &ORDER_FIELDS, APPLIED_KEYS)?;
     validate_transforms(&parsed.params.filters)?;
     let mut filter_errors = Vec::new();
-    let clauses = filter_clauses(&parsed.params.filters, &mut filter_errors);
+    let (clauses, partition_date_gte, partition_date_lte) =
+        filter_clauses(&parsed.params.filters, &mut filter_errors);
     let mut validation = parsed.validation;
     validation.extend(filter_errors);
     if !validation.is_empty() {
         return Err(validation_error(validation));
     }
-    check_order(parsed.order_error, &parsed.order_values)?;
     Ok(DagRunListParams {
         list: parsed.params,
         clauses,
+        partition_date_gte,
+        partition_date_lte,
+        order_error: parsed.order_error,
+        order_values: parsed.order_values,
     })
+}
+
+/// `datetime.date | None` query parameter parsing.
+fn parse_date_filter(field: &'static str, raw: &str) -> Result<NaiveDate, QueryParamError> {
+    if let Ok(date) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        return Ok(date);
+    }
+    let datetime = if let Ok(parsed) = DateTime::parse_from_rfc3339(raw) {
+        Some(parsed.naive_local())
+    } else {
+        ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"]
+            .iter()
+            .find_map(|format| chrono::NaiveDateTime::parse_from_str(raw, format).ok())
+    };
+    if let Some(datetime) = datetime {
+        if datetime.time() != chrono::NaiveTime::MIN {
+            return Err(query::date_from_datetime_inexact(field, raw));
+        }
+        return Ok(datetime.date());
+    }
+    Err(query::date_from_datetime_parsing(field, raw))
 }
 
 /// The enum transforms raise an HTTPException inside their dependency callable, before pydantic
@@ -181,14 +260,11 @@ fn validate_transforms(filters: &[(String, String)]) -> Result<(), ListError> {
 }
 
 /// The filter values, converted and validated exactly as the route's FastAPI dependencies do.
-fn filter_clauses(filters: &[(String, String)], errors: &mut Vec<QueryParamError>) -> Vec<Clause> {
-    let last = |name: &str| {
-        filters
-            .iter()
-            .rev()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-    };
+fn filter_clauses(
+    filters: &[(String, String)],
+    errors: &mut Vec<QueryParamError>,
+) -> (Vec<Clause>, Option<NaiveDate>, Option<NaiveDate>) {
+    let last = |name: &str| query::last(filters, name);
     let mut clauses = Vec::new();
 
     let states: Vec<&str> = filters
@@ -250,39 +326,80 @@ fn filter_clauses(filters: &[(String, String)], errors: &mut Vec<QueryParamError
     // `datetime_range_filter_factory` + `NullableDatetimeRangeFilter`
     // (`parameters/range.py:75-96,140-200`); `start_date` also admits a null row whose run is
     // still open (`dr.end_date is null`).
-    for (name, column, nullable, end_date_null) in [
-        ("run_after", "dr.run_after", false, false),
-        ("logical_date", "dr.logical_date", false, false),
-        ("start_date", "dr.start_date", true, true),
-        ("end_date", "dr.end_date", true, false),
-    ] {
-        for (suffix, comparison) in [("gte", ">="), ("gt", ">"), ("lte", "<="), ("lt", "<")] {
-            let key = format!("{name}_{suffix}");
-            let Some(raw) = last(&key) else { continue };
-            let Some(value) = parse_datetime(raw) else {
-                errors.push(datetime_from_date_parsing(&key, raw));
-                continue;
-            };
-            let open_run = if end_date_null {
-                " and dr.end_date is null"
-            } else {
-                ""
-            };
-            let sql = match (nullable, suffix) {
-                (false, _) => format!("{column} {comparison} ?"),
-                (true, "gte" | "gt") => {
-                    format!("({column} {comparison} ? or ({column} is null{open_run}))")
-                }
-                (true, _) => format!(
-                    "({column} {comparison} ? or ({column} is null and now() {comparison} ?))"
-                ),
-            };
-            let mut binds = vec![Bind::Timestamp(value)];
-            if nullable && matches!(suffix, "lte" | "lt") {
-                binds.push(Bind::Timestamp(value));
-            }
-            clauses.push(clause(sql, binds));
-        }
+    push_datetime_ranges(
+        filters,
+        errors,
+        "run_after",
+        "dr.run_after",
+        false,
+        None,
+        &mut clauses,
+    );
+    push_datetime_ranges(
+        filters,
+        errors,
+        "logical_date",
+        "dr.logical_date",
+        false,
+        None,
+        &mut clauses,
+    );
+    push_datetime_ranges(
+        filters,
+        errors,
+        "start_date",
+        "dr.start_date",
+        true,
+        Some("dr.end_date"),
+        &mut clauses,
+    );
+    push_datetime_ranges(
+        filters,
+        errors,
+        "end_date",
+        "dr.end_date",
+        true,
+        None,
+        &mut clauses,
+    );
+    push_float_ranges(
+        filters,
+        errors,
+        "duration",
+        "extract(epoch from dr.end_date - dr.start_date)",
+        &mut clauses,
+    );
+    push_datetime_ranges(
+        filters,
+        errors,
+        "updated_at",
+        "dr.updated_at",
+        false,
+        None,
+        &mut clauses,
+    );
+
+    if let Some(conf) = last("conf_contains").filter(|value| !value.is_empty()) {
+        clauses.push(clause(
+            "cast(dr.conf as text) like ?",
+            vec![Bind::Text(format!("%{conf}%"))],
+        ));
+    }
+
+    let versions = int_list_values(filters, errors, "dag_version");
+    if !versions.is_empty() {
+        clauses.push(clause(
+            "exists (select 1 from dag_version dv where dv.id = dr.created_dag_version_id \
+             and dv.version_number = any(?))",
+            vec![Bind::Ints(versions)],
+        ));
+    }
+
+    if let Some(bundle) = last("bundle_version").filter(|value| !value.is_empty()) {
+        clauses.push(clause(
+            "dr.bundle_version = ?",
+            vec![Bind::Text(bundle.to_string())],
+        ));
     }
 
     let teams: Vec<String> = filters
@@ -299,7 +416,97 @@ fn filter_clauses(filters: &[(String, String)], errors: &mut Vec<QueryParamError
         ));
     }
 
-    clauses
+    let tags_match_mode = last("tags_match_mode");
+    if let Some(mode) = tags_match_mode
+        && !matches!(mode, "any" | "all")
+    {
+        errors.push(
+            QueryParamError::new(
+                "tags_match_mode",
+                mode,
+                "Input should be 'any' or 'all'",
+                "literal_error",
+            )
+            .with_ctx(serde_json::json!({ "expected": "'any' or 'all'" })),
+        );
+    }
+    let tags: Vec<String> = filters
+        .iter()
+        .filter(|(key, _)| key == "tags")
+        .map(|(_, value)| value.clone())
+        .collect();
+    if !tags.is_empty() {
+        if tags_match_mode == Some("all") {
+            for tag in tags {
+                clauses.push(clause(
+                    "exists (select 1 from dag_tag t where t.dag_id = dr.dag_id and t.name = ?)",
+                    vec![Bind::Text(tag)],
+                ));
+            }
+        } else {
+            clauses.push(clause(
+                "dr.dag_id in (select t.dag_id from dag_tag t where t.name = any(?))",
+                vec![Bind::Texts(tags)],
+            ));
+        }
+    }
+
+    for (key, column, pipe_as_or) in [
+        ("run_id_pattern", "dr.run_id", true),
+        ("run_id_prefix_pattern", "dr.run_id", true),
+        (
+            "triggering_user_name_pattern",
+            "dr.triggering_user_name",
+            true,
+        ),
+        (
+            "triggering_user_name_prefix_pattern",
+            "dr.triggering_user_name",
+            true,
+        ),
+        ("dag_id_pattern", "dr.dag_id", true),
+        ("dag_id_prefix_pattern", "dr.dag_id", true),
+        ("partition_key_pattern", "dr.partition_key", false),
+        ("partition_key_prefix_pattern", "dr.partition_key", false),
+    ] {
+        if let Some(value) = last(key) {
+            let clause = if key.ends_with("_prefix_pattern") {
+                prefix_clause(column, value, pipe_as_or)
+            } else {
+                search_clause(column, value, pipe_as_or)
+            };
+            clauses.push(clause);
+        }
+    }
+
+    if let Some(pattern) = last("consuming_asset_pattern").filter(|value| !value.is_empty()) {
+        let pattern = format!("%{}%", escape_like(pattern));
+        clauses.push(clause(
+            "exists (select 1 from dagrun_asset_event dae \
+             join asset_event ae on ae.id = dae.event_id \
+             join asset a on a.id = ae.asset_id \
+             where dae.dag_run_id = dr.id \
+               and (a.name ilike ? escape '\\' or a.uri ilike ? escape '\\'))",
+            vec![Bind::Text(pattern.clone()), Bind::Text(pattern)],
+        ));
+    }
+
+    let mut partition_date_gte = None;
+    if let Some(raw) = last("partition_date_gte") {
+        match parse_date_filter("partition_date_gte", raw) {
+            Ok(date) => partition_date_gte = Some(date),
+            Err(error) => errors.push(error),
+        }
+    }
+    let mut partition_date_lte = None;
+    if let Some(raw) = last("partition_date_lte") {
+        match parse_date_filter("partition_date_lte", raw) {
+            Ok(date) => partition_date_lte = Some(date),
+            Err(error) => errors.push(error),
+        }
+    }
+
+    (clauses, partition_date_gte, partition_date_lte)
 }
 
 /// The `SortParam` resolution for the dag-run list: `dag_run_id` aliases `run_id`, `duration`
@@ -565,8 +772,63 @@ pub async fn runs_scoped(
     params: &DagRunListParams,
     readable_dags: Option<&HashSet<String>>,
 ) -> Result<DagRunCollection, ApiError> {
+    let mut partition_clauses = Vec::new();
+    if params.partition_date_gte.is_some() || params.partition_date_lte.is_some() {
+        if dag_id == "~" {
+            return Err(ApiError::BadRequest(
+                "partition_date_gte and partition_date_lte require a specific dag_id.".to_string(),
+            ));
+        }
+        let dag = crate::task_instance_patch::latest_dag(pool, dag_id)
+            .await?
+            .ok_or_else(|| {
+                ApiError::NotFound(format!("The Dag with ID: `{dag_id}` was not found"))
+            })?;
+        let timetable = dag
+            .get("timetable")
+            .and_then(|value| airflow_timetable::from_serialized(value).ok())
+            .ok_or_else(|| {
+                ApiError::NotPorted(
+                    "the partition date window needs the native timetable".to_string(),
+                )
+            })?;
+        if !timetable.partitioned() {
+            return Err(ApiError::BadRequest(format!(
+                "Dag with dag_id: '{dag_id}' is not partitioned; partition_date_gte and partition_date_lte are not supported."
+            )));
+        }
+        if let Some(date) = params.partition_date_gte {
+            let lower = timetable.localize_partition_datetime(
+                date.and_hms_opt(0, 0, 0)
+                    .expect("midnight exists")
+                    .and_utc(),
+            );
+            partition_clauses.push(clause(
+                "dr.partition_date >= ?",
+                vec![Bind::Timestamp(lower)],
+            ));
+        }
+        if let Some(date) = params.partition_date_lte {
+            let next = date
+                .succ_opt()
+                .ok_or_else(|| ApiError::BadRequest("partition_date_lte is out of range".into()))?;
+            let upper = timetable.localize_partition_datetime(
+                next.and_hms_opt(0, 0, 0)
+                    .expect("midnight exists")
+                    .and_utc(),
+            );
+            partition_clauses.push(clause(
+                "dr.partition_date < ?",
+                vec![Bind::Timestamp(upper)],
+            ));
+        }
+    }
+    if let Some(error) = params.order_api_error() {
+        return Err(error);
+    }
     let filter = dag_filter(dag_id);
     let mut clauses = params.clauses.clone();
+    clauses.extend(partition_clauses);
     if let Some(dag_id) = filter {
         clauses.push(clause(
             "dr.dag_id = ?",
@@ -1134,9 +1396,32 @@ mod tests {
             ("end_date_gt", "2026-12-01T00:00:00Z"),
             ("end_date_lte", "2026-12-01T00:00:00Z"),
             ("end_date_lt", "2026-12-01T00:00:00Z"),
+            ("duration_gte", "1"),
+            ("duration_gt", "1"),
+            ("duration_lte", "1"),
+            ("duration_lt", "1"),
+            ("updated_at_gte", "2026-12-01T00:00:00Z"),
+            ("updated_at_gt", "2026-12-01T00:00:00Z"),
+            ("updated_at_lte", "2026-12-01T00:00:00Z"),
+            ("updated_at_lt", "2026-12-01T00:00:00Z"),
+            ("conf_contains", "a"),
+            ("dag_version", "1"),
+            ("bundle_version", "v1"),
             ("teams", "team_a"),
+            ("tags", "canary"),
+            ("run_id_pattern", "r"),
+            ("run_id_prefix_pattern", "r"),
+            ("triggering_user_name_pattern", "u"),
+            ("triggering_user_name_prefix_pattern", "u"),
+            ("dag_id_pattern", "c"),
+            ("dag_id_prefix_pattern", "c"),
+            ("partition_key_pattern", "p"),
+            ("partition_key_prefix_pattern", "p"),
+            ("consuming_asset_pattern", "a"),
         ];
-        assert_eq!(samples.len(), APPLIED_KEYS.len() - 4);
+        // limit/offset/order_by/cursor, tags_match_mode (a mode) and partition_date_* (stored
+        // for the timetable window) are the declared keys that do not add a clause on their own.
+        assert_eq!(samples.len(), APPLIED_KEYS.len() - 7);
         for (key, value) in samples {
             let params = parse_run_params(&format!("{key}={value}")).expect("valid");
             assert_eq!(
@@ -1145,14 +1430,59 @@ mod tests {
                 "{key} was declared but not applied"
             );
         }
+        let dates = parse_run_params("partition_date_gte=2026-12-01&partition_date_lte=2026-12-02")
+            .expect("valid");
+        assert_eq!(
+            dates.partition_date_gte,
+            Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap())
+        );
+        assert_eq!(
+            dates.partition_date_lte,
+            Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap())
+        );
     }
 
     #[test]
-    fn filters_the_native_list_does_not_apply_are_unsupported() {
-        for key in ["duration_gte", "updated_at_gte", "dag_version", "tags"] {
-            let err = parse_run_params(&format!("{key}=1")).expect_err("unsupported");
-            assert_eq!(err, ListError::Unsupported(key.to_string()));
-        }
+    fn unknown_keys_are_ignored_and_new_filters_validate_like_pydantic() {
+        let params = parse_run_params("fields=0&unknown=1&limit=2").expect("ignored");
+        assert!(params.clauses.is_empty());
+        assert_eq!(params.list.limit, 2);
+
+        let err = parse_run_params("dag_version=x&tags_match_mode=nope&partition_date_gte=bad")
+            .expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        let body: serde_json::Value = serde_json::from_str(&err.body()).unwrap();
+        let detail = body["detail"].as_array().unwrap();
+        assert_eq!(
+            detail[0]["loc"],
+            serde_json::json!(["query", "dag_version", 0])
+        );
+        assert_eq!(
+            detail[1]["loc"],
+            serde_json::json!(["query", "tags_match_mode"])
+        );
+        assert_eq!(detail[1]["type"], "literal_error");
+        assert_eq!(
+            detail[2]["loc"],
+            serde_json::json!(["query", "partition_date_gte"])
+        );
+        assert_eq!(detail[2]["type"], "date_from_datetime_parsing");
+
+        let err = parse_run_params("partition_date_gte=2026-12-01T12:00:00").unwrap_err();
+        assert_eq!(err.status(), 422);
+        assert!(err.body().contains("date_from_datetime_inexact"));
+    }
+
+    #[test]
+    fn literal_patterns_keep_the_pipe_as_part_of_the_term() {
+        let params = parse_run_params("partition_key_pattern=a|b&partition_key_prefix_pattern=x|y")
+            .expect("valid");
+        assert_eq!(params.clauses[0].sql, "dr.partition_key ilike ?");
+        assert_eq!(params.clauses[0].binds, vec![Bind::Text("%a|b%".into())]);
+        assert_eq!(
+            params.clauses[1].sql,
+            "dr.partition_key >= ? and dr.partition_key < ? and substr(dr.partition_key, 1, ?) = ?"
+        );
     }
 
     #[test]

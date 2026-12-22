@@ -266,103 +266,14 @@ fn push(filters: &mut Vec<Clause>, sql: impl Into<String>, binds: Vec<Bind>) {
     filters.push(new_clause(sql, binds));
 }
 
-/// Python's `str.isalnum()` on one char (letters and digits, no underscore).
-fn alnum(c: char) -> bool {
-    c.is_alphanumeric()
-}
-
-fn strip_trailing_non_alnum(term: &str) -> &str {
-    term.trim_end_matches(|c: char| !alnum(c))
-}
-
-/// `_PrefixPatternParam._prefix_range_upper` (`common/parameters/search.py:50-70`).
-fn prefix_upper(term: &str) -> Option<String> {
-    let mut term = term;
-    loop {
-        let stripped = strip_trailing_non_alnum(term);
-        let mut chars = stripped.chars();
-        let last = chars.next_back()?;
-        let bumped = char::from_u32(u32::from(last) + 1)?;
-        if alnum(bumped) {
-            return Some(format!("{}{bumped}", chars.as_str()));
-        }
-        term = chars.as_str();
-    }
-}
-
-/// One prefix term: `column >= lower and column < upper and substr(column, 1, len) = lower`.
-fn prefix_clause(column: &str, term: &str) -> Clause {
-    let lower = strip_trailing_non_alnum(term);
-    if lower.is_empty() {
-        return Clause {
-            sql: format!("{column} is not null"),
-            binds: Vec::new(),
-        };
-    }
-    let mut binds = vec![Bind::Text(lower.to_string())];
-    let mut sql = format!("{column} >= ?");
-    if let Some(upper) = prefix_upper(term) {
-        sql.push_str(&format!(" and {column} < ?"));
-        binds.push(Bind::Text(upper));
-    }
-    sql.push_str(&format!(" and substr({column}, 1, ?) = ?"));
-    binds.push(Bind::Int(lower.chars().count() as i32));
-    binds.push(Bind::Text(lower.to_string()));
-    Clause { sql, binds }
-}
-
-/// `_PrefixSearchParam.to_orm` (`search.py:106-140`): `|` is OR, a bare `~` matches every non-null.
+/// `_PrefixSearchParam.to_orm`: `|` is OR, a bare `~` matches every non-null.
 fn prefix_search(column: &str, value: &str) -> Clause {
-    let value = if value == "~" { "" } else { value };
-    if value.contains('|') {
-        let terms: Vec<&str> = value
-            .split('|')
-            .map(str::trim)
-            .filter(|term| !term.is_empty())
-            .collect();
-        if !terms.is_empty() {
-            let mut sql = Vec::with_capacity(terms.len());
-            let mut binds = Vec::new();
-            for term in terms {
-                let clause = prefix_clause(column, term);
-                sql.push(clause.sql);
-                binds.extend(clause.binds);
-            }
-            return Clause {
-                sql: format!("({})", sql.join(" or ")),
-                binds,
-            };
-        }
-    }
-    prefix_clause(column, value)
+    crate::dag_list::prefix_clause(column, value, true)
 }
 
-/// `_SearchParam.to_orm` (`search.py:59-104`): `ILIKE '%term%'`, `|` is OR, `~` matches all.
+/// `_SearchParam.to_orm`: `ILIKE '%term%'`, `|` is OR, `~` matches all.
 fn search(column: &str, value: &str) -> Clause {
-    let value = if value == "~" { "%" } else { value };
-    if value.contains('|') {
-        let terms: Vec<&str> = value
-            .split('|')
-            .map(str::trim)
-            .filter(|term| !term.is_empty())
-            .collect();
-        if !terms.is_empty() {
-            let mut clauses = Vec::with_capacity(terms.len());
-            let mut binds = Vec::with_capacity(terms.len());
-            for term in terms {
-                clauses.push(format!("{column} ilike ?"));
-                binds.push(Bind::Text(format!("%{term}%")));
-            }
-            return Clause {
-                sql: format!("({})", clauses.join(" or ")),
-                binds,
-            };
-        }
-    }
-    Clause {
-        sql: format!("{column} ilike ?"),
-        binds: vec![Bind::Text(format!("%{value}%"))],
-    }
+    crate::dag_list::search_clause(column, value, true)
 }
 
 fn bool_value(value: &str) -> Option<bool> {
@@ -1041,10 +952,13 @@ mod tests {
 
     #[test]
     fn prefix_upper_bumps_or_drops() {
-        assert_eq!(prefix_upper("abc"), Some("abd".to_string()));
-        assert_eq!(prefix_upper("ab_"), Some("ac".to_string()));
-        assert_eq!(prefix_upper("z"), None);
-        assert_eq!(prefix_upper("_"), None);
+        assert_eq!(
+            crate::dag_list::prefix_upper("abc"),
+            Some("abd".to_string())
+        );
+        assert_eq!(crate::dag_list::prefix_upper("ab_"), Some("ac".to_string()));
+        assert_eq!(crate::dag_list::prefix_upper("z"), None);
+        assert_eq!(crate::dag_list::prefix_upper("_"), None);
     }
 
     #[test]

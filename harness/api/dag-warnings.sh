@@ -46,5 +46,13 @@ hit() {
   hit '/api/v2/dagWarnings?limit=1&order_by=-dag_id'
   hit '/api/v2/dagWarnings?order_by=nope'
   hit '/api/v2/dagWarnings?limit=-1'
+  hit '/api/v2/dagWarnings?dag_id=&unknown_key=ignored'
+  hit '/api/v2/dagWarnings?warning_type=yaml%3Adeprecated_field'
+  hit '/api/v2/dagWarnings?warning_type=Yaml%3Ax'
+  hit '/api/v2/dagWarnings?warning_type=a%3A'$(python3 -c "print('b'*60)")
+  hit '/api/v2/dagWarnings?warning_type=nope&limit=-1&offset=x'
+  hit '/api/v2/dagWarnings?order_by=nope&limit=-1'
+  hit '/api/v2/dagWarnings?order_by=-message&limit=2'
+  hit '/api/v2/dagWarnings?limit=-1&limit=1&offset=%2B0'
 } > /tmp/warnings-out.txt
 cat /tmp/warnings-out.txt

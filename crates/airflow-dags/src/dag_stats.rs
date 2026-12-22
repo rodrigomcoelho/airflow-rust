@@ -3,12 +3,13 @@
 //! Source: `core_api/routes/public/dag_stats.py:60-95` and the `DagStats*` datamodels. The
 //! response lists one entry per Dag that has Dag runs, each with one counter per `DagRunState` in
 //! the enum's order (`queued`, `running`, `success`, `failed`), zero when absent. `dag_ids` is the
-//! route's only filter; any other query key defers to the reference api-server.
+//! route's only filter; FastAPI ignores any other query key.
 
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
-use crate::dag_list::{ListError, percent_decode};
+use crate::dag_list::ListError;
+use crate::query;
 
 /// `DagRunState` order in `utils/state.py`; the API emits every state, including zeros.
 const STATES: [&str; 4] = ["queued", "running", "success", "failed"];
@@ -39,17 +40,13 @@ impl DagStatsCollection {
 }
 
 /// The `dag_ids` filter (`routes/public/dag_stats.py:62-69`): repeated values are the `IN` list.
-/// `dagStats` has no pagination or ordering parameters, so any other key defers to the reference.
+/// `dagStats` has no pagination or ordering parameters, so FastAPI ignores every other key.
 pub fn parse_stats_params(query: &str) -> Result<Option<Vec<String>>, ListError> {
-    let mut ids = Vec::new();
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = percent_decode(raw_key);
-        if key != "dag_ids" {
-            return Err(ListError::Unsupported(key));
-        }
-        ids.push(percent_decode(raw_value));
-    }
+    let ids: Vec<String> = query::pairs(query)
+        .into_iter()
+        .filter(|(key, _)| key == "dag_ids")
+        .map(|(_, value)| value)
+        .collect();
     Ok((!ids.is_empty()).then_some(ids))
 }
 
@@ -148,9 +145,10 @@ mod tests {
             Some(vec!["echo_diario".to_string(), "canary".to_string()])
         );
         assert_eq!(
-            parse_stats_params("limit=1").expect_err("unsupported"),
-            ListError::Unsupported("limit".to_string())
+            parse_stats_params("limit=1&dag_ids=").expect("unknown keys are ignored"),
+            Some(vec![String::new()])
         );
+        assert_eq!(parse_stats_params("limit=1").expect("unknown key"), None);
     }
 
     #[test]
