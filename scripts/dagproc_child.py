@@ -1166,6 +1166,15 @@ def dag_ir(dag) -> dict:
 
 def parse(file: str, bundle_path: str, bundle_name: str, serializer: str = "python") -> dict:
     """Parse one file. Runs in the forked child, after Airflow is already imported."""
+    # Docker Desktop bind mounts can briefly report a file replaced by an atomic rename as
+    # present but fail to open it; retry before the Bag records a spurious read error.
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            with open(file, "rb"):
+                break
+        except OSError:
+            time.sleep(0.02)
     from airflow.configuration import conf
     from airflow.dag_processing.dagbag import BundleDagBag
     from airflow.models.dag import DagModel  # noqa: F401  (registers the DagModel mapper)
@@ -1197,10 +1206,17 @@ def parse(file: str, bundle_path: str, bundle_name: str, serializer: str = "pyth
     for dag in bag.dags.values():
         try:
             check_xcom_backend_supports_loops(dag)
+            source = bag.dag_source_codes.get(dag.dag_id)
+            entry = {
+                "dag_id": dag.dag_id,
+                "source_code": source.source_code if source is not None else None,
+                "language": source.language if source is not None else None,
+            }
             if serializer == "rust":
-                dags.append({"dag_id": dag.dag_id, "ir": dag_ir(dag)})
+                entry["ir"] = dag_ir(dag)
             else:
-                dags.append({"dag_id": dag.dag_id, "data": dag_serialization.to_dict(dag)})
+                entry["data"] = dag_serialization.to_dict(dag)
+            dags.append(entry)
         except Exception:
             depth = conf.getint("core", "dagbag_import_error_traceback_depth", fallback=None)
             import_errors[dag.relative_fileloc or dag.fileloc] = traceback.format_exc(limit=-depth)
@@ -1214,6 +1230,7 @@ def parse(file: str, bundle_path: str, bundle_name: str, serializer: str = "pyth
         "relative": str(Path(file).relative_to(bundle_path)),
         "bundle_name": bundle_name,
         "source_code": source_code,
+        "parsed_definitions": list(bag.parsed_definitions),
         "dags": dags,
         "import_errors": import_errors,
         "warnings": [
@@ -1325,6 +1342,28 @@ def next_run(data: dict, reference_run: dict | None, restriction: dict | None = 
     }
 
 
+def _has_custom_importers(name: str) -> bool:
+    """Whether `DagImporterRegistry.from_config(name)` can differ from the built-in importers."""
+    from airflow.configuration import conf
+
+    try:
+        if conf.getjson("dag_processor", "dag_importer_configs", fallback=None):
+            return True
+        if conf.getjson("sdk", "coordinators", fallback={}):
+            return True
+        bundle_config_list = conf.getjson(
+            "dag_processor", "dag_bundle_config_list", fallback=None
+        )
+    except Exception:
+        # An unreadable importer configuration fails listing per bundle, not spec discovery.
+        return True
+    if isinstance(bundle_config_list, list):
+        for item in bundle_config_list:
+            if isinstance(item, dict) and item.get("name") == name and item.get("importers"):
+                return True
+    return False
+
+
 def bundles() -> list[dict]:
     """The bundle specs the manager must persist, including the example bundles Airflow injects.
 
@@ -1344,9 +1383,44 @@ def bundles() -> list[dict]:
                 "classpath": f"{bundle_class.__module__}.{bundle_class.__qualname__}",
                 "kwargs": dict(config.kwargs),
                 "path": str(manager.get_bundle(name).path),
+                "custom_importers": _has_custom_importers(name),
             }
         )
     return specs
+
+
+def list_bundle_definitions(bundle_name: str, root: str, safe_mode: bool = True) -> list[dict]:
+    """List one bundle the way `DagFileProcessorManager._find_files_in_bundle` does.
+
+    Runs in a fork child because `DagImporterRegistry.from_config` imports user importers. Returns
+    the parse units (the enclosing file, as relative path) with their definition locations.
+    """
+    from collections import defaultdict
+
+    from airflow.dag_processing.bundles.local import LocalDagBundle
+    from airflow.sdk.importers import DagImportError, get_importer_registry
+    from airflow.utils.file import find_enclosing_file
+
+    bundle_path = Path(root)
+    bundle = LocalDagBundle(name=bundle_name, path=root)
+    registry = get_importer_registry(bundle_name)
+    definition_locs: defaultdict[str, set[str]] = defaultdict(set)
+    for _importer, item in registry.list_dag_definitions(bundle, safe_mode=safe_mode):
+        if isinstance(item, DagImportError):
+            rel_fileloc = os.path.relpath(bundle_path / item.source_reference, bundle_path)
+        else:
+            rel_fileloc = item.get_relative_loc(bundle_path)
+        loc = Path(os.path.normpath(bundle_path / rel_fileloc))
+        if not loc.is_relative_to(bundle_path):
+            continue
+        path = find_enclosing_file(loc)
+        if path is None or not path.is_relative_to(bundle_path):
+            continue
+        definition_locs[str(path.relative_to(bundle_path))].add(rel_fileloc)
+    return [
+        {"file": relative, "definitions": sorted(locs)}
+        for relative, locs in sorted(definition_locs.items())
+    ]
 
 
 def discover(root: str) -> list[str]:
@@ -1645,9 +1719,32 @@ def run_pool() -> int:
                 if mode == "bundles":
                     response = {"ok": True, "result": _fork_result(bundles)}
                 elif mode == "discover":
+                    if "bundle_name" in request:
+                        response = {
+                            "ok": True,
+                            "result": _fork_result(
+                                lambda: list_bundle_definitions(
+                                    request["bundle_name"],
+                                    request["root"],
+                                    bool(request.get("safe_mode", True)),
+                                )
+                            ),
+                        }
+                    else:
+                        response = {
+                            "ok": True,
+                            "result": _fork_result(lambda: discover(request["root"])),
+                        }
+                elif mode == "list_definitions":
                     response = {
                         "ok": True,
-                        "result": _fork_result(lambda: discover(request["root"])),
+                        "result": _fork_result(
+                            lambda: list_bundle_definitions(
+                                request["bundle_name"],
+                                request["root"],
+                                bool(request.get("safe_mode", True)),
+                            )
+                        ),
                     }
                 elif mode in ("parse", "priority"):
                     response = {

@@ -2,16 +2,19 @@
 //!
 //! Sources: `dag_processing/bundles/manager.py:346-453` (`sync_bundles_to_db`),
 //! `task-sdk/.../importers/base.py:327-378` (`find_file_dag_definitions`: suffix, `.pyc` pairing,
-//! `__pycache__`), `task-sdk/.../module_loading/file_discovery.py` (`.airflowignore` glob/regexp
-//! rules) and `shared/module_loading/.../dag_file.py:75-101` (content sniff).
+//! `__pycache__`), `task-sdk/.../importers/zip_importer.py:129-257` (archive member rules, safe
+//! mode sniff and `.pyc` pairing), `task-sdk/.../module_loading/file_discovery.py`
+//! (`.airflowignore` glob/regexp rules) and `shared/module_loading/.../dag_file.py:75-101`
+//! (content sniff).
 //!
 //! ADR-011 keeps v1 on `LocalDagBundle`; a spec with another classpath is refused instead of
 //! silently treated as a local folder.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, Metadata};
+use std::fs::{self, File, Metadata};
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fancy_regex::Regex;
@@ -19,6 +22,11 @@ use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::Deserialize;
 use sqlx::PgPool;
+use zip::ZipArchive;
+
+/// Safe-mode sniff reads at most this much of an archive member, so a huge compressed member
+/// cannot make discovery allocate unbounded memory.
+const MAX_ZIP_SNIFF_BYTES: u64 = 4 * 1024 * 1024;
 
 const LOCAL_BUNDLE: &str = "airflow.dag_processing.bundles.local.LocalDagBundle";
 
@@ -30,6 +38,10 @@ pub struct BundleSpec {
     pub kwargs: serde_json::Value,
     /// Resolved on-disk root (`LocalDagBundle.path`).
     pub path: String,
+    /// A non-default importer configuration applies to this bundle: Python lists its definitions
+    /// through `DagImporterRegistry` while Rust keeps stat/hash change detection.
+    #[serde(default)]
+    pub custom_importers: bool,
 }
 
 #[derive(Debug)]
@@ -203,6 +215,9 @@ pub struct DiscoveredFile {
     pub path: PathBuf,
     pub relative: String,
     pub stamp: FileStamp,
+    /// Definition locations inside this parse unit (`archive.zip/member.py` for a ZIP archive);
+    /// `relative` itself is always observed too.
+    pub definitions: Vec<String>,
 }
 
 /// Cached discovery for one bundle: directory entries are still walked on every call, while the
@@ -212,10 +227,17 @@ pub struct Discovery {
     candidates: HashMap<PathBuf, CachedCandidate>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct CachedCandidate {
     stamp: FileStamp,
     sniff: bool,
+    definitions: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct ZipListing {
+    listed: bool,
+    definitions: Vec<String>,
 }
 
 #[derive(Default)]
@@ -317,14 +339,15 @@ impl Discovery {
         options: DiscoveryOptions,
     ) -> Result<Vec<DiscoveredFile>, BundleError> {
         let mut next = HashMap::new();
-        let mut live: Vec<(PathBuf, FileStamp)> = Vec::new();
+        let mut live: Vec<(PathBuf, FileStamp, Vec<String>)> = Vec::new();
         match fs::metadata(root) {
             Ok(metadata) if metadata.is_file() => {
                 if is_candidate(root)
-                    && let Some((stamp, sniff)) = self.consider(root, options, &mut next)?
+                    && let Some((stamp, sniff, definitions)) =
+                        self.consider(root, root, options, &mut next)?
                     && sniff
                 {
-                    live.push((root.to_path_buf(), stamp));
+                    live.push((root.to_path_buf(), stamp, definitions));
                 }
             }
             Ok(metadata) if metadata.is_dir() => {
@@ -352,10 +375,10 @@ impl Discovery {
         // A .pyc is discovered only when no matching .py survived the same walk.
         let sources: HashSet<(PathBuf, String)> = live
             .iter()
-            .filter(|(path, _)| suffix(path).as_deref() == Some("py"))
-            .map(|(path, _)| (parent(path), stem(path)))
+            .filter(|(path, _, _)| suffix(path).as_deref() == Some("py"))
+            .map(|(path, _, _)| (parent(path), stem(path)))
             .collect();
-        live.retain(|(path, _)| {
+        live.retain(|(path, _, _)| {
             if suffix(path).as_deref() != Some("pyc") {
                 return true;
             }
@@ -364,7 +387,7 @@ impl Discovery {
         live.sort_by(|left, right| left.0.cmp(&right.0));
         Ok(live
             .into_iter()
-            .map(|(path, stamp)| {
+            .map(|(path, stamp, definitions)| {
                 let relative = path
                     .strip_prefix(root)
                     .unwrap_or(&path)
@@ -378,6 +401,7 @@ impl Discovery {
                         relative
                     },
                     stamp,
+                    definitions,
                 }
             })
             .collect())
@@ -391,7 +415,7 @@ impl Discovery {
         options: DiscoveryOptions,
         rules: &mut IgnoreStack,
         next: &mut HashMap<PathBuf, CachedCandidate>,
-        live: &mut Vec<(PathBuf, FileStamp)>,
+        live: &mut Vec<(PathBuf, FileStamp, Vec<String>)>,
         seen_dirs: &mut HashSet<PathBuf>,
     ) -> Result<(), BundleError> {
         let (globs, regexps) = rules.push(directory, options.ignore_syntax)?;
@@ -443,10 +467,10 @@ impl Discovery {
             {
                 continue;
             }
-            if let Some((stamp, sniff)) = self.consider(&path, options, next)?
+            if let Some((stamp, sniff, definitions)) = self.consider(&path, root, options, next)?
                 && sniff
             {
-                live.push((path, stamp));
+                live.push((path, stamp, definitions));
             }
         }
         rules.pop(globs, regexps);
@@ -456,9 +480,10 @@ impl Discovery {
     fn consider(
         &mut self,
         path: &Path,
+        root: &Path,
         options: DiscoveryOptions,
         next: &mut HashMap<PathBuf, CachedCandidate>,
-    ) -> Result<Option<(FileStamp, bool)>, BundleError> {
+    ) -> Result<Option<(FileStamp, bool, Vec<String>)>, BundleError> {
         let metadata = match fs::metadata(path) {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -468,22 +493,35 @@ impl Discovery {
             return Ok(None);
         }
         let stamp = FileStamp::from_metadata(&metadata);
-        let sniff = match self
+        let (sniff, definitions) = match self
             .candidates
             .get(path)
             .filter(|entry| entry.stamp == stamp && !stamp.is_ambiguous(SystemTime::now()))
         {
-            Some(entry) => Some(entry.sniff),
+            Some(entry) => (entry.sniff, entry.definitions.clone()),
+            None if suffix(path).as_deref() == Some("zip") => {
+                let archive_relative = path
+                    .strip_prefix(root)
+                    .unwrap_or(Path::new(""))
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let listing = zip_listing(path, &archive_relative, options.safe_mode);
+                (listing.listed, listing.definitions)
+            }
             None => match sniff(path, options.safe_mode)? {
-                Some(value) => Some(value),
+                Some(value) => (value, Vec::new()),
                 None => return Ok(None),
             },
         };
-        let Some(sniff) = sniff else {
-            return Ok(None);
-        };
-        next.insert(path.to_path_buf(), CachedCandidate { stamp, sniff });
-        Ok(Some((stamp, sniff)))
+        next.insert(
+            path.to_path_buf(),
+            CachedCandidate {
+                stamp,
+                sniff,
+                definitions: definitions.clone(),
+            },
+        );
+        Ok(Some((stamp, sniff, definitions)))
     }
 }
 
@@ -494,7 +532,135 @@ fn is_candidate(path: &Path) -> bool {
     {
         return false;
     }
-    matches!(suffix(path).as_deref(), Some("py" | "pyc"))
+    matches!(suffix(path).as_deref(), Some("py" | "pyc" | "zip"))
+}
+
+/// `ZipImporter.list_dag_definitions` + `_iter_supported_members` (`zip_importer.py:180-257`):
+/// members are filtered by traversal/`__MACOSX`/`__pycache__`, paired `.pyc`/`.py` and sniffed in
+/// safe mode (one member read error keeps the archive listed, like a `DagImportError`). Archive
+/// open/read failures keep the archive as a candidate; the Python parse child records the error.
+fn zip_listing(path: &Path, archive_relative: &str, safe_mode: bool) -> ZipListing {
+    let Ok(file) = File::open(path) else {
+        return ZipListing {
+            listed: true,
+            ..ZipListing::default()
+        };
+    };
+    let Ok(mut archive) = ZipArchive::new(file) else {
+        return ZipListing {
+            listed: true,
+            ..ZipListing::default()
+        };
+    };
+    let mut names = Vec::with_capacity(archive.len());
+    for index in 0..archive.len() {
+        let Ok(entry) = archive.by_index_raw(index) else {
+            return ZipListing {
+                listed: true,
+                ..ZipListing::default()
+            };
+        };
+        let name = entry
+            .name()
+            .map(|name| name.to_string())
+            .unwrap_or_else(|_| String::from_utf8_lossy(entry.name_raw()).to_string());
+        names.push(name);
+    }
+    let mut candidates: Vec<(usize, String, String)> = Vec::new();
+    for (index, name) in names.into_iter().enumerate() {
+        let Some(extension) = zip_member_extension(&name) else {
+            continue;
+        };
+        if !matches!(extension.as_str(), ".py" | ".pyc") {
+            continue;
+        }
+        if name.ends_with('/')
+            || name.starts_with("__MACOSX/")
+            || name.is_empty()
+            || Path::new(&name).is_absolute()
+            || Path::new(&name)
+                .components()
+                .any(|component| matches!(component, Component::ParentDir))
+            || Path::new(&name)
+                .components()
+                .any(|component| component.as_os_str() == "__pycache__")
+        {
+            continue;
+        }
+        candidates.push((index, name, extension));
+    }
+    let source_stems: HashSet<String> = candidates
+        .iter()
+        .filter(|(_, _, extension)| extension == ".py")
+        .map(|(_, name, _)| zip_stem(name))
+        .collect();
+    let mut listing = ZipListing::default();
+    for (index, name, extension) in candidates {
+        if extension == ".pyc" && source_stems.contains(&zip_stem(&name)) {
+            continue;
+        }
+        let loc = if archive_relative.is_empty() {
+            normalize_member_path(&name)
+        } else {
+            normalize_member_path(&format!("{archive_relative}/{name}"))
+        };
+        if !safe_mode {
+            listing.listed = true;
+            listing.definitions.push(loc);
+            continue;
+        }
+        let Ok(member) = archive.by_index(index) else {
+            listing.listed = true;
+            listing.definitions.push(loc);
+            continue;
+        };
+        if member.encrypted() {
+            listing.listed = true;
+            listing.definitions.push(loc);
+            continue;
+        }
+        // shortcut: the safe-mode sniff reads at most MAX_ZIP_SNIFF_BYTES per member; a marker
+        // after that prefix is missed, upgrade if huge Dag files need full-member sniffing.
+        let mut bytes = Vec::new();
+        if member
+            .take(MAX_ZIP_SNIFF_BYTES)
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            listing.listed = true;
+            listing.definitions.push(loc);
+            continue;
+        }
+        if might_contain_dag_bytes(&bytes) {
+            listing.listed = true;
+            listing.definitions.push(loc);
+        }
+    }
+    listing
+}
+
+fn zip_member_extension(name: &str) -> Option<String> {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    let dot = base.rfind('.')?;
+    if dot == 0 {
+        return None;
+    }
+    Some(base[dot..].to_ascii_lowercase())
+}
+
+fn zip_stem(name: &str) -> String {
+    let base_start = name.rfind('/').map(|index| index + 1).unwrap_or(0);
+    match name[base_start..].rfind('.') {
+        Some(dot) if dot > 0 => name[..base_start + dot].to_string(),
+        _ => name.to_string(),
+    }
+}
+
+fn normalize_member_path(path: &str) -> String {
+    path.split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn suffix(path: &Path) -> Option<String> {
@@ -512,6 +678,13 @@ fn stem(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+fn might_contain_dag_bytes(bytes: &[u8]) -> bool {
+    let lower = bytes.to_ascii_lowercase();
+    lower.windows(7).any(|window| window == b"airflow")
+        && (lower.windows(3).any(|window| window == b"dag")
+            || lower.windows(5).any(|window| window == b"asset"))
+}
+
 /// `might_contain_dag_via_default_heuristic` (`dag_file.py:75-101`): lowercased bytes must contain
 /// `airflow` and one of `dag`/`asset`; safe mode off always keeps the file.
 fn sniff(path: &Path, safe_mode: bool) -> Result<Option<bool>, BundleError> {
@@ -526,12 +699,7 @@ fn sniff(path: &Path, safe_mode: bool) -> Result<Option<bool>, BundleError> {
         // record the import error for that file alone.
         Err(_) => return Ok(Some(true)),
     };
-    let lower = bytes.to_ascii_lowercase();
-    Ok(Some(
-        lower.windows(7).any(|window| window == b"airflow")
-            && (lower.windows(3).any(|window| window == b"dag")
-                || lower.windows(5).any(|window| window == b"asset")),
-    ))
+    Ok(Some(might_contain_dag_bytes(&bytes)))
 }
 
 /// `find_file_dag_definitions` + `PythonDagImporter.might_contain_dag` for one bundle root, with
@@ -835,5 +1003,114 @@ mod tests {
             validate(&specs),
             Err(BundleError::Classpath(name)) if name == "git"
         ));
+    }
+
+    fn write_zip(path: &Path, members: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let file = fs::File::create(path).expect("zip file");
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, contents) in members {
+            writer.start_file(*name, options).expect("member");
+            writer.write_all(contents).expect("member contents");
+        }
+        writer.finish().expect("finish zip");
+    }
+
+    #[test]
+    fn zip_members_follow_the_reference_filters_and_safe_mode() {
+        let tree = TempTree::new("zip-members");
+        let dag = b"from airflow import DAG\n";
+        write_zip(
+            &tree.0.join("dags.zip"),
+            &[
+                ("good.py", &dag[..]),
+                ("helper.py", b"print('no markers')\n"),
+                ("__pycache__/cached.py", &dag[..]),
+                ("__MACOSX/._good.py", &dag[..]),
+                ("sub/same.py", &dag[..]),
+                ("sub/same.pyc", b"airflow dag bytecode"),
+                ("sourceless.pyc", b"airflow dag bytecode"),
+                ("sub/", b""),
+            ],
+        );
+        let mut discovery = Discovery::new();
+        let listed = discovery
+            .scan(&tree.0, DiscoveryOptions::default())
+            .expect("scan");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].relative, "dags.zip");
+        assert_eq!(
+            listed[0].definitions,
+            vec![
+                "dags.zip/good.py",
+                "dags.zip/sub/same.py",
+                "dags.zip/sourceless.pyc"
+            ]
+        );
+        let unsafe_mode = discovery
+            .scan(
+                &tree.0,
+                DiscoveryOptions {
+                    safe_mode: false,
+                    ignore_syntax: IgnoreSyntax::Glob,
+                },
+            )
+            .expect("unsafe scan");
+        assert_eq!(
+            unsafe_mode[0].definitions,
+            vec![
+                "dags.zip/good.py",
+                "dags.zip/helper.py",
+                "dags.zip/sub/same.py",
+                "dags.zip/sourceless.pyc"
+            ]
+        );
+    }
+
+    #[test]
+    fn zip_archive_obeys_airflowignore_and_a_corrupt_archive_stays_listed() {
+        let tree = TempTree::new("zip-ignore");
+        let dag = b"from airflow import DAG\n";
+        write_zip(&tree.0.join("keep.zip"), &[("good.py", &dag[..])]);
+        write_zip(&tree.0.join("skip.zip"), &[("good.py", &dag[..])]);
+        fs::write(tree.0.join(".airflowignore"), "skip.zip\n").expect("ignore");
+        fs::write(tree.0.join("broken.zip"), b"not a zip").expect("broken");
+        let listed = Discovery::new()
+            .scan(&tree.0, DiscoveryOptions::default())
+            .expect("scan");
+        let relatives: Vec<&str> = listed.iter().map(|f| f.relative.as_str()).collect();
+        assert_eq!(relatives, vec!["broken.zip", "keep.zip"]);
+        assert!(listed[0].definitions.is_empty());
+    }
+
+    #[test]
+    fn zip_discovery_cache_notices_archive_changes() {
+        let tree = TempTree::new("zip-change");
+        let path = tree.0.join("dags.zip");
+        write_zip(&path, &[("one.py", b"from airflow import DAG\n")]);
+        let mut discovery = Discovery::new();
+        let first = discovery
+            .scan(&tree.0, DiscoveryOptions::default())
+            .expect("first");
+        assert_eq!(first[0].definitions, vec!["dags.zip/one.py"]);
+        let stamp = first[0].stamp;
+
+        write_zip(
+            &path,
+            &[
+                ("one.py", b"from airflow import DAG\n"),
+                ("two.py", b"from airflow import DAG\n"),
+            ],
+        );
+        let second = discovery
+            .scan(&tree.0, DiscoveryOptions::default())
+            .expect("second");
+        assert_ne!(second[0].stamp, stamp);
+        assert_eq!(
+            second[0].definitions,
+            vec!["dags.zip/one.py", "dags.zip/two.py"]
+        );
     }
 }
