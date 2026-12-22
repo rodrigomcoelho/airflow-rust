@@ -3,7 +3,9 @@
 # The binary itself only reads real Airflow variables; this script is the harness adapter.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ -f .env ]; then set -a; . ./.env; set +a; fi
 export AIRFLOW_HOME="${AIRFLOW_HOME:-/opt/airflow}"
 export AIRFLOW_CONFIG="${AIRFLOW_CONFIG:-$PWD/config/airflow.cfg}"
 export AIRFLOW__CORE__EXECUTOR="${AIRFLOW__CORE__EXECUTOR:-CeleryExecutor}"
+export AIRFLOW__CORE__FERNET_KEY="${AIRFLOW__CORE__FERNET_KEY:-${FERNET_KEY:-}}"
 exec target/debug/airflow "$@"
