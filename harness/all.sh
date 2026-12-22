@@ -358,6 +358,7 @@ step "execution/assets" sh harness/execution/assets.sh
 step "execution/asset-events" sh harness/execution/asset-events.sh
 step "execution/dag-runs" sh harness/execution/dag-runs.sh
 step "execution/reschedules" sh harness/execution/reschedules.sh
+step "execution/supervisor-states" sh harness/execution/supervisor-states.sh
 step "execution/hitl" hitl_ab
 step "api/hitl-details" hitl_details_ab
 step "api/task-state-store" task_state_store_ab
@@ -408,6 +409,8 @@ step "worker/canary" worker_canary
 step "worker/local" sh harness/worker/local.sh
 step "worker/concurrency" sh harness/worker/concurrency.sh
 step "worker/bridge" sh harness/worker/bridge.sh
+step "worker/secrets" sh harness/worker/secrets.sh
+step "worker/hardening" sh harness/worker/hardening.sh
 step "worker/queues" sh harness/worker/queues.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary

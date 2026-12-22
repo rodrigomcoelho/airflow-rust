@@ -320,6 +320,7 @@ async fn fetch(
         let temporary = err.to_string().contains("Temporary failure");
         return Err(name_resolution(hostname, port, &path, temporary));
     }
+    airflow_config::ensure_rustls_provider();
     let mut builder = reqwest::Client::builder().no_proxy();
     if let Some(seconds) = timeout {
         builder = builder

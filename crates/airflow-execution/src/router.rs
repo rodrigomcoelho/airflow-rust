@@ -17,7 +17,7 @@ use crate::{
 };
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -185,6 +185,8 @@ pub fn router(pool: &'static sqlx::PgPool, refresh: Option<Refresh>) -> Router {
         .route("/execution/connections/{*id}", get(get_connection))
         .with_state(std::sync::Arc::new(App { pool, refresh }))
         .layer(middleware::from_fn(api_version_middleware))
+        // XCom payloads can be large (the Task SDK accepts up to the 4-byte frame limit).
+        .layer(DefaultBodyLimit::disable())
 }
 
 /// `VersionPickingMiddleware` (`cadwyn/middleware.py` + `execution_api/versions/__init__.py`):
