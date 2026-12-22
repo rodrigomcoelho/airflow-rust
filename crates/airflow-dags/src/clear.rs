@@ -1018,6 +1018,71 @@ pub struct BackfillReprocess {
     run_version_id: Option<String>,
 }
 
+fn executor_config_is_empty(value: &Value) -> bool {
+    let decoded = match value.as_object() {
+        Some(map) if map.contains_key("__type") && map.contains_key("__var") => {
+            map.get("__var").unwrap_or(value)
+        }
+        _ => value,
+    };
+    matches!(decoded, Value::Object(map) if map.is_empty())
+}
+
+/// Shapes `clear_selected` (`next_attempt`/`weight_into`) would write differently from
+/// `TaskInstance.refresh_from_task`: non-empty executor_config, is_stub, differing
+/// `_operator_name`, non-built-in/null weight_rule, or non-integer retries.
+fn clear_task_shape_supported(task: &Value) -> bool {
+    match task.get("executor_config") {
+        None => {}
+        Some(value) if executor_config_is_empty(value) => {}
+        Some(_) => return false,
+    }
+    match task.get("is_stub") {
+        None | Some(Value::Bool(false)) => {}
+        Some(_) => return false,
+    }
+    let task_type = task.get("task_type").and_then(Value::as_str).unwrap_or("");
+    match task.get("_operator_name") {
+        None => {}
+        Some(Value::String(name)) if name == task_type => {}
+        Some(_) => return false,
+    }
+    match task.get("weight_rule") {
+        None => {}
+        Some(Value::String(rule))
+            if matches!(rule.as_str(), "absolute" | "downstream" | "upstream") => {}
+        Some(_) => return false,
+    }
+    match task.get("retries") {
+        None => {}
+        Some(Value::Number(number)) if number.as_i64().is_some() => {}
+        Some(_) => return false,
+    }
+    true
+}
+
+fn effective_clear_tasks(
+    dag: &Value,
+    client_defaults: Option<&Value>,
+) -> Option<HashMap<String, Value>> {
+    let items = dag.get("tasks").and_then(Value::as_array)?;
+    let mut tasks = HashMap::with_capacity(items.len());
+    for item in items {
+        let Some(serialized) = item.get("__var") else {
+            continue;
+        };
+        let effective = crate::tasks::effective_task(serialized, client_defaults);
+        let Some(task_id) = effective.get("task_id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !clear_task_shape_supported(&effective) {
+            return None;
+        }
+        tasks.insert(task_id.to_string(), effective);
+    }
+    Some(tasks)
+}
+
 fn task_uses_regions(task: &Value) -> bool {
     task.get("_is_mapped").and_then(Value::as_bool) == Some(true)
         || task.get("_needs_expansion").and_then(Value::as_bool) == Some(true)
@@ -1086,17 +1151,21 @@ pub async fn prepare_backfill_reprocess(
     if shared_version.as_deref() != Some(reference_version.as_str()) {
         return Ok(None);
     }
-    let serialized: Option<Value> = sqlx::query_scalar(
-        "select data->'dag' from serialized_dag where dag_version_id = $1::uuid and data_compressed is null",
+    let data: Option<Value> = sqlx::query_scalar(
+        "select data from serialized_dag where dag_version_id = $1::uuid and data_compressed is null",
     )
     .bind(&reference_version)
     .fetch_optional(&mut **tx)
-    .await
-    ?;
-    let Some(serialized) = serialized.filter(Value::is_object) else {
+    .await?;
+    let Some(data) = data.filter(Value::is_object) else {
         return Ok(None);
     };
-    let tasks = serialized_tasks(&serialized);
+    let Some(dag) = data.get("dag").filter(|dag| dag.is_object()) else {
+        return Ok(None);
+    };
+    let Some(tasks) = effective_clear_tasks(dag, data.get("client_defaults")) else {
+        return Ok(None);
+    };
     let rows = sqlx::query(
         "select id::text as id, task_id from task_instance
           where dag_id = $1 and run_id = $2 and working_set order by id",
@@ -1864,6 +1933,79 @@ mod tests {
             markers[0],
             TaskMarker::Mapped("b".to_string(), 4_294_967_296)
         );
+    }
+
+    fn probe_dag(task: Value) -> Value {
+        json!({"tasks": [{"__type": "operator", "__var": task}]})
+    }
+
+    #[test]
+    fn unsupported_clear_task_shapes_return_none() {
+        let base = json!({"task_id": "t", "task_type": "EmptyOperator"});
+        assert!(effective_clear_tasks(&probe_dag(base.clone()), None).is_some());
+        for (name, task) in [
+            (
+                "executor_config",
+                json!({"task_id": "t", "task_type": "EmptyOperator",
+                       "executor_config": {"__type": "dict", "__var": {"pod_override": {}}}}),
+            ),
+            (
+                "is_stub",
+                json!({"task_id": "t", "task_type": "EmptyOperator", "is_stub": true}),
+            ),
+            (
+                "operator_name",
+                json!({"task_id": "t", "task_type": "EmptyOperator", "_operator_name": "custom"}),
+            ),
+            (
+                "custom_weight_rule",
+                json!({"task_id": "t", "task_type": "EmptyOperator",
+                       "weight_rule": "example.plugins.CustomWeight"}),
+            ),
+            (
+                "null_weight_rule",
+                json!({"task_id": "t", "task_type": "EmptyOperator", "weight_rule": null}),
+            ),
+            (
+                "float_retries",
+                json!({"task_id": "t", "task_type": "EmptyOperator", "retries": 1.5}),
+            ),
+        ] {
+            assert!(
+                effective_clear_tasks(&probe_dag(task), None).is_none(),
+                "{name} should stay on the proxy"
+            );
+        }
+        let empty_executor = json!({
+            "tasks": [{"__var": {"task_id": "t", "task_type": "EmptyOperator",
+                                 "executor_config": {"__type": "dict", "__var": {}}}}]
+        });
+        assert!(effective_clear_tasks(&empty_executor, None).is_some());
+    }
+
+    #[test]
+    fn client_defaults_fold_into_effective_clear_tasks() {
+        let dag = probe_dag(json!({"task_id": "t", "task_type": "EmptyOperator"}));
+        let defaults = json!({"tasks": {"retries": 5, "queue": "probe_queue",
+                                       "weight_rule": "absolute"}});
+        let tasks = effective_clear_tasks(&dag, Some(&defaults)).expect("supported");
+        assert_eq!(tasks["t"]["retries"], json!(5));
+        assert_eq!(tasks["t"]["queue"], json!("probe_queue"));
+        assert_eq!(tasks["t"]["weight_rule"], json!("absolute"));
+
+        for (name, defaults) in [
+            (
+                "executor_config",
+                json!({"tasks": {"executor_config": {"pod_override": {}}}}),
+            ),
+            ("float_retries", json!({"tasks": {"retries": 2.5}})),
+            ("null_weight_rule", json!({"tasks": {"weight_rule": null}})),
+        ] {
+            assert!(
+                effective_clear_tasks(&dag, Some(&defaults)).is_none(),
+                "client_defaults {name} should stay on the proxy"
+            );
+        }
     }
 }
 

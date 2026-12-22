@@ -37,7 +37,8 @@ EOF
 fi
 cleanup() {
   kill_own target/debug/run-original-stack
-  rm -f dags/backfill_partition_probe.py dags/backfill_reprocess_probe.py dags/backfill_asset_custom_probe.py
+  rm -f dags/backfill_partition_probe.py dags/backfill_reprocess_probe.py dags/backfill_asset_custom_probe.py \
+        dags/backfill_defaults_probe.py dags/backfill_executor_probe.py
   psql_q "drop trigger if exists backfill_race_probe on dag_run;
           drop function if exists backfill_race_probe()" >/dev/null 2>&1 || true
   $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
@@ -47,16 +48,20 @@ trap cleanup EXIT
 cp harness/api/fixtures/backfill_partition_probe.py dags/backfill_partition_probe.py
 cp harness/api/fixtures/backfill_reprocess_probe_v1.py dags/backfill_reprocess_probe.py
 cp harness/api/fixtures/backfill_asset_custom_probe.py dags/backfill_asset_custom_probe.py
+cp harness/api/fixtures/backfill_defaults_probe.py dags/backfill_defaults_probe.py
+cp harness/api/fixtures/backfill_executor_probe.py dags/backfill_executor_probe.py
 sh scripts/db-reset.sh >/dev/null
 $COMPOSE stop airflow-scheduler >/dev/null
 for _ in $(seq 1 60); do
   $COMPOSE exec -T airflow-dag-processor airflow dags reserialize >/dev/null 2>&1 || true
   [ "$(psql_q "select count(*) from dag where dag_id in
-        ('backfill_partition_probe','backfill_reprocess_probe','backfill_asset_custom_probe','backfill_asset_and_custom_probe')")" = "4" ] && break
+        ('backfill_partition_probe','backfill_reprocess_probe','backfill_asset_custom_probe','backfill_asset_and_custom_probe',
+         'backfill_defaults_probe','backfill_executor_probe')")" = "6" ] && break
   sleep 5
 done
 [ "$(psql_q "select count(*) from dag where dag_id in
-      ('backfill_partition_probe','backfill_reprocess_probe','backfill_asset_custom_probe','backfill_asset_and_custom_probe')")" = "4" ] || {
+      ('backfill_partition_probe','backfill_reprocess_probe','backfill_asset_custom_probe','backfill_asset_and_custom_probe',
+       'backfill_defaults_probe','backfill_executor_probe')")" = "6" ] || {
   echo "backfill fixtures were not parsed" >&2
   exit 1
 }
@@ -90,6 +95,34 @@ done
 create_existing_run backfill_reprocess_probe repro_mapped_run 2026-11-19T00:00:00Z success
 psql_q "update dag_run set bundle_version='probe-v2'
          where dag_id='backfill_reprocess_probe' and run_id='repro_mapped_run'" >/dev/null
+
+# Parse the defaults probe with non-default config so its client_defaults carries retries/queue.
+for _ in $(seq 1 20); do
+  $COMPOSE exec -T -e AIRFLOW__CORE__DEFAULT_TASK_RETRIES=4 \
+    -e AIRFLOW__OPERATORS__DEFAULT_QUEUE=probe_default_queue \
+    airflow-dag-processor airflow dags reserialize -B dags-folder >/dev/null 2>&1 || true
+  defaults=$(psql_q "select coalesce(s.data->'client_defaults'->'tasks'->>'retries', '') || '|' ||
+                            coalesce(s.data->'client_defaults'->'tasks'->>'queue', '')
+                     from dag_version v join serialized_dag s on s.dag_version_id = v.id
+                     where v.dag_id = 'backfill_defaults_probe'
+                     order by v.version_number desc limit 1")
+  [ "$defaults" = "4|probe_default_queue" ] && break
+  sleep 2
+done
+[ "$(psql_q "select coalesce(s.data->'client_defaults'->'tasks'->>'retries', '') || '|' ||
+                    coalesce(s.data->'client_defaults'->'tasks'->>'queue', '')
+             from dag_version v join serialized_dag s on s.dag_version_id = v.id
+             where v.dag_id = 'backfill_defaults_probe'
+             order by v.version_number desc limit 1")" = "4|probe_default_queue" ] || {
+  echo "backfill_defaults_probe was not parsed with config defaults" >&2
+  exit 1
+}
+create_existing_run backfill_defaults_probe repro_defaults_run 2026-11-21T00:00:00Z success
+psql_q "update dag_run set bundle_version='defaults-probe'
+         where dag_id='backfill_defaults_probe' and run_id='repro_defaults_run'" >/dev/null
+create_existing_run backfill_executor_probe repro_executor_run 2026-11-22T00:00:00Z success
+psql_q "update dag_run set bundle_version='executor-probe'
+         where dag_id='backfill_executor_probe' and run_id='repro_executor_run'" >/dev/null
 
 COMPRESSED_TARGET=$(psql_q "select s.id from serialized_dag s
                                join dag_version v on v.id = s.dag_version_id
@@ -173,8 +206,14 @@ create trigger backfill_race_probe before insert on dag_run
           drop function backfill_race_probe()" >/dev/null
   psql_q "update backfill set completed_at=now(), updated_at=now()
            where dag_id='backfill_reprocess_probe' and completed_at is null" >/dev/null
+  call reprocess-mapped-dry-run POST /api/v2/backfills/dry_run \
+    '{"dag_id":"backfill_reprocess_probe","from_date":"2026-11-19T00:00:00Z","to_date":"2026-11-19T00:00:00Z","reprocess_behavior":"completed","run_on_latest_version":false}'
   call reprocess-mapped POST /api/v2/backfills \
     '{"dag_id":"backfill_reprocess_probe","from_date":"2026-11-19T00:00:00Z","to_date":"2026-11-19T00:00:00Z","reprocess_behavior":"completed","run_on_latest_version":false}'
+  call reprocess-defaults POST /api/v2/backfills \
+    '{"dag_id":"backfill_defaults_probe","from_date":"2026-11-21T00:00:00Z","to_date":"2026-11-21T00:00:00Z","reprocess_behavior":"completed","run_on_latest_version":false}'
+  call reprocess-executor POST /api/v2/backfills \
+    '{"dag_id":"backfill_executor_probe","from_date":"2026-11-22T00:00:00Z","to_date":"2026-11-22T00:00:00Z","reprocess_behavior":"completed","run_on_latest_version":false}'
   call malformed-extra POST /api/v2/backfills \
     '{"dag_id":"example_branch_datetime_operator_2","from_date":"2026-11-01T00:00:00Z","to_date":"2026-11-02T00:00:00Z","extra":1}'
   call malformed-reprocess POST /api/v2/backfills \
@@ -333,6 +372,42 @@ create trigger backfill_race_probe before insert on dag_run
           left join dag_version v on v.id = ti.dag_version_id
           where ti.dag_id = 'backfill_reprocess_probe' and ti.run_id = 'repro_probe_run'
           order by ti.task_id, ti.run_id, ti.try_number, ti.working_set nulls last"
+  printf '### reprocess-defaults-tasks\n'
+  psql_q "select ti.task_id || '|' || ti.region_index || '|' ||
+                 coalesce(ti.state, 'null') || '|' || ti.try_number || '|' || ti.max_tries || '|' ||
+                 coalesce(ti.priority_weight::text, 'null') || '|' || ti.pool || '|' || ti.queue || '|' ||
+                 coalesce(ti.operator, 'null') || '|' || coalesce(ti.working_set::text, 'null') || '|' ||
+                 coalesce(v.version_number::text, '0')
+          from task_instance ti
+          left join dag_version v on v.id = ti.dag_version_id
+          where ti.dag_id = 'backfill_defaults_probe' and ti.run_id = 'repro_defaults_run'
+            and ti.working_set
+          order by ti.task_id"
+  printf '### reprocess-executor-tasks\n'
+  psql_q "select ti.task_id || '|' || ti.region_index || '|' ||
+                 coalesce(ti.state, 'null') || '|' || ti.try_number || '|' || ti.max_tries || '|' ||
+                 coalesce(ti.priority_weight::text, 'null') || '|' || ti.pool || '|' || ti.queue || '|' ||
+                 coalesce(ti.operator, 'null') || '|' || coalesce(ti.working_set::text, 'null') || '|' ||
+                 coalesce(v.version_number::text, '0')
+          from task_instance ti
+          left join dag_version v on v.id = ti.dag_version_id
+          where ti.dag_id = 'backfill_executor_probe' and ti.run_id = 'repro_executor_run'
+            and ti.working_set
+          order by ti.task_id"
+  printf '### reprocess-executor-config\n'
+  psql_q "select ti.task_id || '|' || encode(ti.executor_config, 'hex')
+          from task_instance ti
+          where ti.dag_id = 'backfill_executor_probe' and ti.run_id = 'repro_executor_run'
+            and ti.working_set
+          order by ti.task_id" | .venv/bin/python -c '
+import dill, sys
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    task_id, encoded = line.rstrip("\n").split("|", 1)
+    value = dill.loads(bytes.fromhex(encoded)) if encoded else None
+    print(f"{task_id}|{value!r}")
+'
   printf '### reprocess-race\n'
   psql_q "select coalesce(d.run_id, '-') || '|' || coalesce(r.exception_reason, '-') || '|' ||
                  r.logical_date || '|' || r.sort_ordinal
@@ -389,8 +464,13 @@ create trigger backfill_race_probe before insert on dag_run
 } > /tmp/backfills-create-out.txt
 if [ "$MODE" = "--rust" ] && [ -s "$FALLBACK_LOG" ]; then
   fallback_count=$(grep -c '/api/v2/backfills' "$FALLBACK_LOG" || true)
-  if [ "$fallback_count" != "2" ]; then
-    echo "expected exactly the two unsupported reprocess requests to proxy, got $fallback_count:" >&2
+  if [ "$fallback_count" != "3" ]; then
+    echo "expected exactly the three unsupported reprocess requests to proxy, got $fallback_count:" >&2
+    cat "$FALLBACK_LOG" >&2
+    exit 1
+  fi
+  if grep -q '/api/v2/backfills/dry_run' "$FALLBACK_LOG"; then
+    echo "dry-run reprocess proxied instead of answering natively:" >&2
     cat "$FALLBACK_LOG" >&2
     exit 1
   fi

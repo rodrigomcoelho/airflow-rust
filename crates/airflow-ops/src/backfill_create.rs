@@ -1588,7 +1588,10 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
                         .map_err(internal)?;
                         match prep {
                             Some(prep) => NonPartitionedAction::Clear { existing, prep },
-                            None => return Err(BackfillError::Unsupported),
+                            None => {
+                                tx.rollback().await.map_err(internal)?;
+                                return Err(BackfillError::Unsupported);
+                            }
                         }
                     }
                 }
@@ -1904,7 +1907,6 @@ async fn dry_run_inner(body: &CreateBody) -> Result<String, BackfillError> {
     serialized_allowed_run_types(&dag, &body.dag_id)?;
     validate(&dag, body)?;
     compute_infos(&mut plan, body)?;
-    let run_on_latest = resolve_run_on_latest_version(body, &dag);
     let mut tx = pool.begin().await.map_err(internal)?;
     let mut rows = Vec::new();
     for info in &plan.infos {
@@ -1916,23 +1918,10 @@ async fn dry_run_inner(body: &CreateBody) -> Result<String, BackfillError> {
         )
         .await
         .map_err(internal)?;
-        if let Some(existing) = existing {
-            if no_create_reason(existing.state.as_deref(), body.reprocess_behavior).is_some() {
-                continue;
-            }
-            if !plan.partitioned {
-                let prep = airflow_dags::prepare_backfill_reprocess(
-                    &mut tx,
-                    &body.dag_id,
-                    &existing.run_id,
-                    run_on_latest,
-                )
-                .await
-                .map_err(internal)?;
-                if prep.is_none() {
-                    return Err(BackfillError::Unsupported);
-                }
-            }
+        if let Some(existing) = existing
+            && no_create_reason(existing.state.as_deref(), body.reprocess_behavior).is_some()
+        {
+            continue;
         }
         rows.push(DryRunRow {
             logical_date: info.logical_date.map(|date| python_iso_z(&date)),
