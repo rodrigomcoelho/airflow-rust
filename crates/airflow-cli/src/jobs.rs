@@ -2,6 +2,9 @@
 
 use std::process::Command;
 
+use sqlx::Row;
+use sqlx::types::chrono::{DateTime, Utc};
+
 use crate::exit_message;
 
 pub async fn dispatch(args: &[String]) -> Option<i32> {
@@ -151,7 +154,7 @@ async fn check(args: &[String]) -> Option<i32> {
         }
     }
     let job_type = job_type.unwrap_or_default();
-    let count = match airflow_ops::alive_job_count(&job_type, hostname.as_deref(), limit).await {
+    let count = match alive_job_count(&job_type, hostname.as_deref(), limit).await {
         Ok(count) => count,
         Err(_) => return None,
     };
@@ -169,6 +172,71 @@ async fn check(args: &[String]) -> Option<i32> {
             Some(0)
         }
     }
+}
+
+/// `airflow jobs check`: running rows of `job_type` whose heartbeat is inside the type's threshold.
+async fn alive_job_count(
+    job_type: &str,
+    hostname: Option<&str>,
+    limit: i64,
+) -> Result<i64, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let mut sql = String::from("select latest_heartbeat from job where state = 'running'");
+    if !job_type.is_empty() {
+        sql.push_str(" and job_type = $1");
+    }
+    if hostname.is_some() {
+        sql.push_str(if job_type.is_empty() {
+            " and hostname = $1"
+        } else {
+            " and hostname = $2"
+        });
+    }
+    sql.push_str(" order by latest_heartbeat desc");
+    if limit > 0 {
+        sql.push_str(if job_type.is_empty() && hostname.is_none() {
+            " limit $1"
+        } else if job_type.is_empty() || hostname.is_none() {
+            " limit $2"
+        } else {
+            " limit $3"
+        });
+    }
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    if !job_type.is_empty() {
+        query = query.bind(job_type);
+    }
+    if let Some(hostname) = hostname {
+        query = query.bind(hostname);
+    }
+    if limit > 0 {
+        query = query.bind(limit);
+    }
+    let rows = query.fetch_all(pool).await.map_err(|err| err.to_string())?;
+    let threshold = match job_type {
+        "SchedulerJob" => threshold("scheduler", "scheduler_health_check_threshold"),
+        "TriggererJob" => threshold("triggerer", "triggerer_health_check_threshold"),
+        "DagProcessorJob" => threshold("dag_processor", "health_check_threshold"),
+        _ => 30.0,
+    };
+    let cutoff_micros = Utc::now().timestamp_micros() - (threshold * 1_000_000.0) as i64;
+    Ok(rows
+        .iter()
+        .filter(|row| {
+            row.try_get::<Option<DateTime<Utc>>, _>("latest_heartbeat")
+                .ok()
+                .flatten()
+                .is_some_and(|heartbeat| heartbeat.timestamp_micros() > cutoff_micros)
+        })
+        .count() as i64)
+}
+
+fn threshold(section: &str, key: &str) -> f64 {
+    airflow_config::get(section, key)
+        .and_then(|value| value.parse::<f64>().ok())
+        .unwrap_or(30.0)
 }
 
 #[cfg(test)]

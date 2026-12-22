@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use chrono::Utc;
+use sqlx::types::chrono::Utc;
 
 use crate::{exit_message, write_stdout};
 

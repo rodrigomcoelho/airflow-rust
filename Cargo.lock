@@ -128,8 +128,6 @@ dependencies = [
  "airflow-conn",
  "airflow-db",
  "airflow-fernet",
- "airflow-ops",
- "chrono",
  "serde",
  "serde_json",
  "sqlx",

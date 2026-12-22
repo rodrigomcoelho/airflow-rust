@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Native Airflow admin CLI commands"
+description = "Native Airflow admin CLI commands for pools, variables and connections"
 
 [lib]
 name = "airflow_cli"
@@ -18,8 +18,6 @@ airflow-config = { workspace = true }
 airflow-conn = { workspace = true }
 airflow-db = { workspace = true }
 airflow-fernet = { workspace = true }
-airflow-ops = { workspace = true }
-chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
