@@ -764,13 +764,17 @@ impl Scheduler {
             let interval_start: Option<DateTime<Utc>> = row.get("next_dagrun_data_interval_start");
             let interval_end: Option<DateTime<Utc>> = row.get("next_dagrun_data_interval_end");
 
-            let serialized = sqlx::query_scalar::<_, Value>(
-                "select data->'dag' from serialized_dag where dag_id = $1",
-            )
-            .bind(&dag_id)
-            .fetch_optional(self.pool)
-            .await?;
-            let Some(serialized) = serialized else {
+            let serialized_row =
+                sqlx::query("select data->'dag' as dag from serialized_dag where dag_id = $1")
+                    .bind(&dag_id)
+                    .fetch_optional(self.pool)
+                    .await?;
+            let serialized: Option<Value> = match serialized_row {
+                Some(row) => row.try_get::<Option<Value>, _>("dag")?,
+                None => None,
+            };
+            let Some(serialized) = serialized.filter(|value| !value.is_null()) else {
+                println!("airflow-scheduler: skipping {dag_id}: serialized DAG data is missing");
                 continue;
             };
             let timetable = match airflow_timetable::from_serialized(&serialized["timetable"]) {
@@ -1478,12 +1482,17 @@ impl Scheduler {
 
     /// `_get_ready_tis`: the readiness crate decides, and the trigger-rule write lands here.
     async fn schedule_ready(&self, dag_id: &str, run_id: &str) -> Result<usize, SchedulerError> {
-        let serialized: Option<Value> =
-            sqlx::query_scalar("select data->'dag' from serialized_dag where dag_id = $1 limit 1")
+        let row =
+            sqlx::query("select data->'dag' as dag from serialized_dag where dag_id = $1 limit 1")
                 .bind(dag_id)
                 .fetch_optional(self.pool)
                 .await?;
-        let Some(serialized) = serialized else {
+        let serialized: Option<Value> = match row {
+            Some(row) => row.try_get::<Option<Value>, _>("dag")?,
+            None => None,
+        };
+        let Some(serialized) = serialized.filter(|value| !value.is_null()) else {
+            // `create_scheduled_runs` logs the missing serialized data once per pass.
             return Ok(0);
         };
         let facts = facts(&serialized);

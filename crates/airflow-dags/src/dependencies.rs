@@ -7,8 +7,6 @@
 //! the public task scope natively (regions and mapped coordinates included) and calls this
 //! module with the resolved region/index.
 
-use std::io::Read;
-
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
@@ -78,12 +76,7 @@ fn decode_serialized_row(
     compressed: Option<Vec<u8>>,
 ) -> Result<Option<Value>, String> {
     let value = if let Some(bytes) = compressed.filter(|bytes| !bytes.is_empty()) {
-        let mut decoder = flate2::read::ZlibDecoder::new(bytes.as_slice());
-        let mut json = Vec::new();
-        decoder
-            .read_to_end(&mut json)
-            .map_err(|err| err.to_string())?;
-        serde_json::from_slice::<Value>(&json).map_err(|err| err.to_string())?
+        airflow_db::decode_compressed_payload(&bytes)?
     } else {
         match data {
             Some(sqlx::types::Json(value)) => value,

@@ -8,7 +8,6 @@
 //! deadline references stored as alert UUIDs are resolved through `deadline_alert`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Read;
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -219,7 +218,10 @@ async fn load_versions(
     let mut versions = Vec::with_capacity(rows.len());
     for row in &rows {
         let has_serialized: bool = row.try_get("has_serialized")?;
-        let data: Option<sqlx::types::Json<Value>> = row.try_get("data")?;
+        // Airflow stores JSON null (not SQL NULL) in `data` for a compressed row.
+        let data: Option<sqlx::types::Json<Value>> = row
+            .try_get::<Option<sqlx::types::Json<Value>>, _>("data")?
+            .filter(|data| !data.0.is_null());
         let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
         let version_data: Option<sqlx::types::Json<Value>> = row.try_get("version_data")?;
         let (data, decode_failed) = if has_serialized {
@@ -292,10 +294,7 @@ fn decode_serialized_data(
     compressed: Option<Vec<u8>>,
 ) -> Result<Option<Value>, ()> {
     let value = if let Some(bytes) = compressed.filter(|bytes| !bytes.is_empty()) {
-        let mut decoder = flate2::read::ZlibDecoder::new(bytes.as_slice());
-        let mut json = Vec::new();
-        decoder.read_to_end(&mut json).map_err(|_| ())?;
-        serde_json::from_slice::<Value>(&json).map_err(|_| ())?
+        airflow_db::decode_compressed_payload(&bytes).map_err(|_| ())?
     } else {
         raw.unwrap_or(Value::Null)
     };

@@ -1714,7 +1714,7 @@ coletor com a mesclagem da visão redigida. `models/dag_version.py:266-411` dá 
 `/provenance` e o `values_status` vem do `Entity::Code` do FAB.
 O port Rust cobre também `__version` 1 (conversão dataset→asset, `schedule_interval`/timezone em
 timetables compatíveis), a subida 2→3, `client_defaults`/tasks mapeadas (fold do `partial_kwargs`)
-e rows comprimidas ou guardadas como string; o precheck `unavailable_native` saiu e payloads
+e rows comprimidas (pelo decodificador compartilhado `airflow_db::decode_compressed_payload`) ou guardadas como string; o precheck `unavailable_native` saiu e payloads
 inválidos respondem nativamente `serialized_dag_decode_failed`/`canonicalization_failed`. O
 `EmailRequest` fica fora, como no ADR-092.
 Consequences: `harness/api/dag-version-diff.sh` cria duas versões reais da `diff_probe` (com um

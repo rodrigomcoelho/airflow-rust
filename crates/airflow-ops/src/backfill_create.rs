@@ -6,7 +6,6 @@
 //! scheduled natively; a custom/plugin timetable runs only its user methods in the bounded
 //! `scripts/backfill_timetable_child.py` child.
 
-use std::io::Read;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -510,12 +509,7 @@ fn decode_serialized_data(
     compressed: Option<Vec<u8>>,
 ) -> Result<Value, String> {
     let value = if let Some(bytes) = compressed.filter(|bytes| !bytes.is_empty()) {
-        let mut decoder = flate2::read::ZlibDecoder::new(bytes.as_slice());
-        let mut json = Vec::new();
-        decoder
-            .read_to_end(&mut json)
-            .map_err(|err| err.to_string())?;
-        serde_json::from_slice::<Value>(&json).map_err(|err| err.to_string())?
+        airflow_db::decode_compressed_payload(&bytes)?
     } else {
         match raw {
             Some(sqlx::types::Json(value)) => value,
