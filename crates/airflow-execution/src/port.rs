@@ -271,13 +271,16 @@ pub async fn run_task_instance(
     }
 
     let previous_state: Option<String> = row.try_get("state")?;
-    let hostname: String = row.try_get("hostname")?;
-    let unixname: String = row.try_get("unixname")?;
+    let hostname: Option<String> = row.try_get("hostname")?;
+    let unixname: Option<String> = row.try_get("unixname")?;
     let pid: Option<i32> = row.try_get("pid")?;
     let resuming = row.try_get::<Option<Value>, _>("next_kwargs")?.is_some();
 
-    let same_client =
-        hostname == payload.hostname && unixname == payload.unixname && pid == Some(payload.pid);
+    // The client identity is nullable in the table, and a successor attempt starts with it
+    // empty (`_PER_ATTEMPT_COLUMNS`), so a queued retry has no hostname yet.
+    let same_client = hostname.as_deref() == Some(payload.hostname.as_str())
+        && unixname.as_deref() == Some(payload.unixname.as_str())
+        && pid == Some(payload.pid);
     if previous_state.as_deref() == Some("restarting") && !same_client {
         return Err(ExecutionError::Conflict(json!({
             "reason": "running_elsewhere",
@@ -651,26 +654,55 @@ pub async fn update_state(
                 .get("next_method")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ExecutionError::BadRequest("next_method is required".to_string()))?;
-            let next_kwargs = body
+            let mut next_kwargs = body
                 .get("next_kwargs")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            sqlx::query(
-                r#"
-                update task_instance
-                   set state = 'awaiting_input', trigger_id = null,
-                       next_method = $2, next_kwargs = $3,
-                       trigger_timeout = case when $4::double precision is null then null
-                                              else now() + make_interval(secs => $4) end
-                 where id = $1
-                "#,
-            )
-            .bind(ti_id)
-            .bind(next_method)
-            .bind(&next_kwargs)
-            .bind(deferred_timeout)
-            .execute(&mut *tx)
-            .await?;
+            // Fixed lock order (`routes/task_instances.py:1012-1042`): the task instance row is
+            // locked above, then the HITL detail. A response that landed before this park resumes
+            // the task straight to `scheduled`; parking it would strand it with no trigger/sweep.
+            let response = crate::hitl::lock_response(&mut tx, ti_id)
+                .await?
+                .filter(|response| response.responded_at.is_some());
+            if let Some(response) = response {
+                let event = crate::hitl::resume_event(&response);
+                match &mut next_kwargs {
+                    Value::Object(kwargs) => {
+                        kwargs.insert("event".to_string(), event);
+                    }
+                    _ => next_kwargs = json!({ "event": event }),
+                }
+                sqlx::query(
+                    r#"
+                    update task_instance
+                       set state = 'scheduled', trigger_id = null, next_method = $2,
+                           next_kwargs = $3, scheduled_dttm = now()
+                     where id = $1
+                    "#,
+                )
+                .bind(ti_id)
+                .bind(next_method)
+                .bind(&next_kwargs)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                sqlx::query(
+                    r#"
+                    update task_instance
+                       set state = 'awaiting_input', trigger_id = null,
+                           next_method = $2, next_kwargs = $3,
+                           trigger_timeout = case when $4::double precision is null then null
+                                                  else now() + make_interval(secs => $4) end
+                     where id = $1
+                    "#,
+                )
+                .bind(ti_id)
+                .bind(next_method)
+                .bind(&next_kwargs)
+                .bind(deferred_timeout)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
         "up_for_reschedule" => {
             // `TIRescheduleStatePayload` (`datamodels/taskinstance.py:191-205`): one
@@ -830,6 +862,8 @@ async fn successor(
     .execute(&mut **tx)
     .await?;
     let new_id = uuid::Uuid::now_v7().to_string();
+    // Every column the reference keeps is copied; `_PER_ATTEMPT_COLUMNS`
+    // (`models/taskinstance.py:149-160`) start empty and are the only ones nulled.
     sqlx::query(
         r#"
         insert into task_instance (
@@ -842,7 +876,7 @@ async fn successor(
             trigger_timeout, next_method, next_kwargs, rendered_map_index, updated_at
         )
         select $1::uuid, ti.task_id, ti.dag_id, ti.run_id, ti.region_index, ti.region_id,
-               'up_for_retry', $2, ti.max_tries, true, null, ti.hostname, ti.unixname, ti.pool,
+               'up_for_retry', $2, ti.max_tries, true, null, null, null, ti.pool,
                ti.pool_slots, ti.queue, ti.priority_weight, ti.operator, ti.custom_operator_name,
                ti.is_stub, ti.executor, ti.executor_config, null, null, null, null, null, null,
                null, null, ti.dag_version_id, ti.context_carrier, ti.task_display_name,
@@ -851,12 +885,25 @@ async fn successor(
                     then coalesce(ti.end_date, now()) + make_interval(secs => ti.retry_delay_override)
                     else null end,
                ti.retry_delay_override, null, null, ti.trigger_timeout,
-               ti.next_method, ti.next_kwargs, ti.rendered_map_index, now()
+               ti.next_method, ti.next_kwargs, ti.rendered_map_index, ti.updated_at
         from task_instance ti where ti.id = $3
         "#,
     )
     .bind(&new_id)
     .bind(old_try + 1)
+    .bind(old_id)
+    .execute(&mut **tx)
+    .await?;
+    // `prepare_db_for_next_try` carries `TaskInstanceNote` over to the successor
+    // (`models/taskinstance.py:1806-1812`), timestamps included.
+    sqlx::query(
+        r#"
+        insert into task_instance_note (ti_id, user_id, content, created_at, updated_at)
+        select $1::uuid, user_id, content, created_at, updated_at
+        from task_instance_note where ti_id = $2
+        "#,
+    )
+    .bind(&new_id)
     .bind(old_id)
     .execute(&mut **tx)
     .await?;
@@ -1146,9 +1193,9 @@ pub async fn heartbeat(
             "message": "Task Instance not found in the working set; its attempt has been archived",
         })));
     }
-    let current_hostname: String = row.try_get("hostname")?;
+    let current_hostname: Option<String> = row.try_get("hostname")?;
     let current_pid: Option<i32> = row.try_get("pid")?;
-    if current_hostname != hostname || current_pid != Some(pid) {
+    if current_hostname.as_deref() != Some(hostname) || current_pid != Some(pid) {
         return Err(ExecutionError::Conflict(json!({
             "reason": "running_elsewhere",
             "message": "TI is already running elsewhere",
@@ -1554,8 +1601,23 @@ mod tests {
         assert_eq!(seconds(json!("PT1M30S")), Some(90.0));
         assert_eq!(seconds(json!("P1DT2H3M4.5S")), Some(93784.5));
         assert_eq!(seconds(json!("-PT5S")), Some(-5.0));
-        assert!(parse_timedelta(&json!("bogus")).is_err());
-        assert!(parse_timedelta(&json!("PT5")).is_err());
+        assert_eq!(seconds(json!("P1D")), Some(86400.0));
+        assert_eq!(seconds(json!("P1DT")), Some(86400.0));
+        assert_eq!(seconds(json!("+PT5S")), Some(5.0));
+        assert_eq!(seconds(json!("-P1DT1H")), Some(-90000.0));
+        assert_eq!(seconds(json!("PT0.000001S")), Some(0.000001));
+        // Python's timedelta units: a year is 365 days, a month 30, a week 7.
+        assert_eq!(seconds(json!("P1Y2M3W4DT5H6M7S")), Some(38898367.0));
+        assert_eq!(seconds(json!("P1M")), Some(2592000.0));
+        assert_eq!(seconds(json!("P0.5Y")), Some(15768000.0));
+        // speedate sums repeated or out-of-order units instead of rejecting them.
+        assert_eq!(seconds(json!("PT1S2S")), Some(3.0));
+        for value in [
+            "", "P", "PT", "P1D2H", "PT-5S", "--PT5S", "P-1D", "pt5s", "P1H", "PT1e3S", " PT5S",
+            "PT5S ", "bogus", "PT5",
+        ] {
+            assert!(parse_timedelta(&json!(value)).is_err(), "{value}");
+        }
         assert!(parse_timedelta(&json!([1])).is_err());
         let error = validate_timedelta_body(
             &json!({"state": "deferred", "trigger_timeout": "bogus"}),

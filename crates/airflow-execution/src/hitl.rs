@@ -126,6 +126,77 @@ pub async fn get(pool: &PgPool, ti_id: &str) -> Result<Value, ExecutionError> {
     Ok(response_json(&row)?)
 }
 
+/// The locked response columns the `awaiting_input` park reads (`routes/task_instances.py:1012-1042`).
+pub(crate) struct LockedResponse {
+    pub(crate) responded_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) chosen_options: Option<Value>,
+    pub(crate) params_input: Option<Value>,
+    pub(crate) responded_by: Option<Value>,
+}
+
+/// Locks the detail row after the task instance, the reference's fixed order. `of=hitl_detail`
+/// is required: the model eager-joins the task instance, and Postgres rejects `FOR UPDATE` on the
+/// nullable side of an outer join.
+pub(crate) async fn lock_response(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ti_id: uuid::Uuid,
+) -> Result<Option<LockedResponse>, sqlx::Error> {
+    let Some(row) = sqlx::query(
+        r#"
+        select responded_at, chosen_options, params_input, responded_by
+          from hitl_detail
+         where ti_id = $1
+           for update of hitl_detail
+        "#,
+    )
+    .bind(ti_id)
+    .fetch_optional(&mut **transaction)
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(LockedResponse {
+        responded_at: row.try_get("responded_at")?,
+        chosen_options: row.try_get("chosen_options")?,
+        params_input: row.try_get("params_input")?,
+        responded_by: row.try_get("responded_by")?,
+    }))
+}
+
+/// `HITLDetail.as_resume_event_payload` (`models/hitl.py:181-199`) in the SDK serde form the
+/// scheduler's HITL sweep already stores.
+pub(crate) fn resume_event(response: &LockedResponse) -> Value {
+    let defaulted = |value: Option<Value>, default: Value| match value {
+        Some(Value::Null) | None => default,
+        Some(value) => value,
+    };
+    json!({
+        "chosen_options": defaulted(response.chosen_options.clone(), json!([])),
+        "params_input": defaulted(response.params_input.clone(), json!({})),
+        "responded_at": serde_datetime(response.responded_at.unwrap_or_else(chrono::Utc::now)),
+        "responded_by_user": response.responded_by,
+        "timedout": false,
+    })
+}
+
+/// The SDK serde form of an aware UTC datetime (`serde/serializers/datetime.py:51-60`), as in
+/// `airflow-scheduler`'s HITL sweep, so the worker's `deserialize` reads a `datetime` back.
+fn serde_datetime(at: chrono::DateTime<chrono::Utc>) -> Value {
+    let timestamp = at.timestamp() as f64 + f64::from(at.timestamp_subsec_micros()) / 1_000_000.0;
+    json!({
+        "__classname__": "datetime.datetime",
+        "__version__": 2,
+        "__data__": {
+            "timestamp": timestamp,
+            "tz": {
+                "__classname__": "builtins.tuple",
+                "__version__": 1,
+                "__data__": ["UTC", "pendulum.tz.timezone.FixedTimezone", 1, true],
+            },
+        },
+    })
+}
+
 /// `update_hitl_detail` (`routes/hitl.py:123-160`): one response per detail; a second is a 409.
 pub async fn respond(
     pool: &PgPool,
