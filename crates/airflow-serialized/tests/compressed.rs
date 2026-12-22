@@ -101,6 +101,10 @@ async fn insert_serialized(
     created_at: DateTime<Utc>,
     last_updated: DateTime<Utc>,
 ) {
+    // Airflow writes JSON null (not SQL NULL) in `data` for a compressed row.
+    let data = data
+        .cloned()
+        .or_else(|| compressed.as_ref().map(|_| Value::Null));
     sqlx::query(
         r#"
         insert into serialized_dag (id, dag_id, data, data_compressed, created_at, last_updated,
@@ -413,7 +417,7 @@ async fn write_dag_rewrites_compressed_rows_in_place() {
 
     // Hash equal, bundle version moved: keep one version, rewrite the compressed row too.
     sqlx::query(
-        "update serialized_dag set data = null, data_compressed = $2, \
+        "update serialized_dag set data = 'null'::jsonb, data_compressed = $2, \
                 created_at = $3, last_updated = $4 where id = $1::uuid",
     )
     .bind(serialized_id)

@@ -60,7 +60,7 @@ async fn unreadable_serialized_dag_proxies_and_errors_without_touching_tis() {
         r#"
         insert into serialized_dag (id, dag_id, data, data_compressed, created_at, last_updated,
                                     dag_hash, dag_version_id)
-        values ('00000000-0000-4000-8000-000000000002'::uuid, 'clear_bad', null,
+        values ('00000000-0000-4000-8000-000000000002'::uuid, 'clear_bad', 'null'::jsonb,
                 'not zlib'::bytea, now(), now(), '0123456789abcdef0123456789abcdef',
                 '00000000-0000-4000-8000-000000000001'::uuid)
         "#,
@@ -191,7 +191,7 @@ async fn unreadable_serialized_dag_proxies_and_errors_without_touching_tis() {
         sqlx::query(
             "insert into serialized_dag (id, dag_id, data, data_compressed, created_at, \
                                          last_updated, dag_hash, dag_version_id) \
-             values ($1::uuid, 'diff_bad', null, $2, now(), now(), $3, $4::uuid)",
+             values ($1::uuid, 'diff_bad', 'null'::jsonb, $2, now(), now(), $3, $4::uuid)",
         )
         .bind(&serialized_id)
         .bind(compressed)

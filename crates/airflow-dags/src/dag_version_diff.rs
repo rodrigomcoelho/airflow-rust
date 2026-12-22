@@ -242,7 +242,10 @@ async fn load_versions(
     let mut versions = Vec::with_capacity(rows.len());
     for row in &rows {
         let has_serialized: bool = row.try_get("has_serialized")?;
-        let data: Option<sqlx::types::Json<Value>> = row.try_get("data")?;
+        // Airflow stores JSON null (not SQL NULL) in `data` for a compressed row.
+        let data: Option<sqlx::types::Json<Value>> = row
+            .try_get::<Option<sqlx::types::Json<Value>>, _>("data")?
+            .filter(|data| !data.0.is_null());
         let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
         let version_data: Option<sqlx::types::Json<Value>> = row.try_get("version_data")?;
         let data = if !has_serialized {

@@ -51,7 +51,7 @@ async fn scheduler_skips_unreadable_serialized_dag() {
         r#"
         insert into serialized_dag (id, dag_id, data, data_compressed, created_at, last_updated,
                                     dag_hash, dag_version_id)
-        values ('00000000-0000-4000-8000-000000000012'::uuid, 'sched_bad', null,
+        values ('00000000-0000-4000-8000-000000000012'::uuid, 'sched_bad', 'null'::jsonb,
                 'not zlib'::bytea, now(), now(), '0123456789abcdef0123456789abcdef',
                 '00000000-0000-4000-8000-000000000011'::uuid)
         "#,
