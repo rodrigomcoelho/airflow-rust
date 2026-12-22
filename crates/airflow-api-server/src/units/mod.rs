@@ -1358,10 +1358,34 @@ async fn route_24(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
+    let params = path_params("/api/v2/dags/{dag_id}/clearTaskInstances", req.uri().path());
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                r#"{"detail":"body too large"}"#,
+            )
+                .into_response();
+        }
+    };
+    if let Some(dag_id) = params.get("dag_id") {
+        match checked_proxy_needed(
+            ::airflow_dags::clear_task_instances_needs_proxy(dag_id, &bytes).await,
+        )
+        .await
+        {
+            Ok(true) => return original::proxy(State(original), rebuild(&parts, bytes)).await,
+            Ok(false) => {}
+            Err(response) => return response,
+        }
+    }
     airflow_dags::handle(
         "POST /api/v2/dags/{dag_id}/clearTaskInstances",
-        path_params("/api/v2/dags/{dag_id}/clearTaskInstances", req.uri().path()),
-        req,
+        params,
+        rebuild(&parts, bytes),
     )
     .await
 }
@@ -2590,14 +2614,16 @@ async fn route_92(State(original): State<Original>, req: Request) -> Response {
                 .into_response();
         }
     };
-    let native = match (params.get("dag_id"), params.get("dag_run_id")) {
-        (Some(dag_id), Some(run_id)) => {
-            ::airflow_dags::clear_run_supported(dag_id, run_id, &bytes).await
+    if let (Some(dag_id), Some(run_id)) = (params.get("dag_id"), params.get("dag_run_id")) {
+        match checked_proxy_needed(
+            ::airflow_dags::clear_run_needs_proxy(dag_id, run_id, &bytes).await,
+        )
+        .await
+        {
+            Ok(true) => return original::proxy(State(original), rebuild(&parts, bytes)).await,
+            Ok(false) => {}
+            Err(response) => return response,
         }
-        _ => false,
-    };
-    if !native {
-        return original::proxy(State(original), rebuild(&parts, bytes)).await;
     }
     airflow_dags::handle(
         "POST /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/clear",
@@ -2624,12 +2650,16 @@ async fn route_93(State(original): State<Original>, req: Request) -> Response {
                 .into_response();
         }
     };
-    let native = match params.get("dag_id") {
-        Some(dag_id) => ::airflow_dags::bulk_clear_supported(dag_id, &bytes).await,
-        None => false,
-    };
-    if !native {
-        return original::proxy(State(original), rebuild(&parts, bytes)).await;
+    if let Some(dag_id) = params.get("dag_id") {
+        match checked_proxy_needed(::airflow_dags::bulk_clear_needs_proxy(dag_id, &bytes).await)
+            .await
+        {
+            Ok(true) => {
+                return original::proxy(State(original), rebuild(&parts, bytes)).await;
+            }
+            Ok(false) => {}
+            Err(response) => return response,
+        }
     }
     airflow_dags::handle(
         "POST /api/v2/dags/{dag_id}/clearDagRuns",
@@ -2716,8 +2746,18 @@ async fn route_99(State(original): State<Original>, req: Request) -> Response {
                 .into_response();
         }
     };
-    if !::airflow_dags::clear_partitions_supported(&bytes) {
-        return original::proxy(State(original), rebuild(&parts, bytes)).await;
+    if let Some(dag_id) = params.get("dag_id") {
+        match checked_proxy_needed(
+            ::airflow_dags::clear_partitions_needs_proxy(dag_id, &bytes).await,
+        )
+        .await
+        {
+            Ok(true) => {
+                return original::proxy(State(original), rebuild(&parts, bytes)).await;
+            }
+            Ok(false) => {}
+            Err(response) => return response,
+        }
     }
     airflow_dags::handle(
         "POST /api/v2/dags/{dag_id}/clearPartitions",
@@ -2789,6 +2829,26 @@ fn backfill_error_response(err: ::airflow_ops::BackfillError) -> Response {
             .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
         err.body(),
     )
+}
+
+fn proxy_check_error(err: ::airflow_dags::ApiError) -> Response {
+    if let ::airflow_dags::ApiError::Internal(message) = &err {
+        return json_response(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            crate::error::body(message),
+        );
+    }
+    json_response(
+        axum::http::StatusCode::from_u16(err.status())
+            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+        err.body(),
+    )
+}
+
+async fn checked_proxy_needed(
+    result: Result<bool, ::airflow_dags::ApiError>,
+) -> Result<bool, Response> {
+    result.map_err(proxy_check_error)
 }
 
 /// `POST /api/v2/backfills`: the native create, including reprocessing and the supported body
@@ -4100,5 +4160,16 @@ mod tests {
             &axum::http::Method::GET,
             "/ui/api/health"
         ));
+    }
+
+    #[tokio::test]
+    async fn failed_loop_check_answers_5xx_instead_of_running_native() {
+        let err = ::airflow_dags::ApiError::Internal("loop check failed".to_string());
+        let response = checked_proxy_needed(Err(err))
+            .await
+            .expect_err("an error must fail closed");
+        assert_eq!(response.status(), 500);
+        assert!(!checked_proxy_needed(Ok(false)).await.expect("native"));
+        assert!(checked_proxy_needed(Ok(true)).await.expect("proxy"));
     }
 }

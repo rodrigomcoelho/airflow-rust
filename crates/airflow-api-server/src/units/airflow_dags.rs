@@ -1911,6 +1911,23 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 );
             }
         };
+        // FastAPI runs `action_logging()` even when the body fails validation; the body is
+        // validated twice (dependency + endpoint), so the 422 error list is doubled. An unreadable
+        // JSON body fails before dependencies, so it is returned without an audit row.
+        if let Err(err) = airflow_dags::validate_bulk_clear(&body) {
+            if !airflow_dags::bulk_clear_body_parse_failed(&err) {
+                crate::action_log::record_parts(
+                    "clear_dag_runs",
+                    "POST",
+                    &query,
+                    &params,
+                    &body,
+                    caller.as_ref().and_then(|caller| caller.sub.as_deref()),
+                )
+                .await;
+            }
+            return api_error(err);
+        }
         // `requires_access_dag_run_clear_bulk` runs before the handler's 400s (`security.py:1141`).
         let Some(caller) = caller else {
             return json(
@@ -1981,16 +1998,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
             user_id.as_deref(),
         )
         .await;
-        let note = serde_json::from_slice::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|body| {
-                body.get("note")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            });
-        return match airflow_dags::clear_run(dag_id, run_id, note.as_deref(), user_id.as_deref())
-            .await
-        {
+        return match airflow_dags::clear_run(dag_id, run_id, &body, user_id.as_deref()).await {
             Ok(run) => json(StatusCode::OK, run),
             Err(err) => api_error(err),
         };

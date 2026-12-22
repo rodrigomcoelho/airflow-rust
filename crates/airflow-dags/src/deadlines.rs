@@ -242,6 +242,60 @@ fn callback_row(callback: &Value, dag_id: &str) -> Option<(&'static str, &'stati
     None
 }
 
+/// `_recalculate_dagrun_queued_at_deadlines`: after a clear moves `queued_at`, recompute every
+/// unmet deadline whose alert references `DagRunQueuedAtDeadline`. Decode/interval failures leave
+/// the row unchanged, matching the reference's per-row try/except.
+pub async fn recalculate_queued_at_deadlines(
+    tx: &mut Transaction<'_, Postgres>,
+    dagrun_pk: i32,
+    dag_id: &str,
+    queued_at: DateTime<Utc>,
+    logical_date: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let rows = sqlx::query(
+        r#"
+        select d.id::text as id, da.reference::text as reference, da.interval::text as interval
+          from deadline d
+          join deadline_alert da on da.id = d.deadline_alert_id
+         where d.dagrun_id = $1
+           and not d.missed
+           and da.reference->>'reference_type' = 'DagRunQueuedAtDeadline'
+        "#,
+    )
+    .bind(dagrun_pk)
+    .fetch_all(&mut **tx)
+    .await?;
+    for row in rows {
+        let id: String = row.try_get("id")?;
+        let reference = parse_json(row.try_get("reference")?);
+        let interval = parse_json(row.try_get("interval")?);
+        if reference.get("__class_path").is_some() {
+            continue;
+        }
+        let Some(seconds) = interval_seconds(tx, &interval).await? else {
+            continue;
+        };
+        let Some(base) = evaluate(tx, dag_id, &reference, queued_at, logical_date).await? else {
+            continue;
+        };
+        let Some(new_deadline_time) =
+            base.checked_add_signed(Duration::milliseconds((seconds * 1000.0) as i64))
+        else {
+            continue;
+        };
+        sqlx::query(
+            "update deadline set deadline_time = $2, last_updated_at = $3 where id = $1::uuid",
+        )
+        .bind(&id)
+        .bind(new_deadline_time)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Create the `Deadline`/`Callback` rows of one new run, best-effort per alert like the reference.
 pub async fn create_for_run(
     tx: &mut Transaction<'_, Postgres>,

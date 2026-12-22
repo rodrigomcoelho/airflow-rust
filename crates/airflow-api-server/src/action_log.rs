@@ -141,7 +141,7 @@ fn is_dry_run(event: &str, body: &Option<Map<String, Value>>) -> bool {
     }
     body.as_ref()
         .and_then(|map| map.get("dry_run"))
-        .map(|value| value != &Value::Bool(false))
+        .map(python_truthy)
         .unwrap_or(true)
 }
 

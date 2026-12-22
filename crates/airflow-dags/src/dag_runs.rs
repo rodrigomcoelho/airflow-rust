@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::api_error::ApiError;
 use crate::cursor::{self, CursorValue, EXACT_COUNT_LIMIT, SortColumn, SortKind};
@@ -937,6 +937,24 @@ pub async fn runs_scoped(
 }
 
 pub async fn run(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<Option<DagRun>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    fetch_run(&mut conn, dag_id, run_id).await
+}
+
+/// One run read inside an open transaction (sees uncommitted clear/note writes).
+pub(crate) async fn run_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+) -> Result<Option<DagRun>, sqlx::Error> {
+    fetch_run(tx, dag_id, run_id).await
+}
+
+async fn fetch_run(
+    conn: &mut sqlx::PgConnection,
+    dag_id: &str,
+    run_id: &str,
+) -> Result<Option<DagRun>, sqlx::Error> {
     let row = sqlx::query(
         r#"
         select dr.run_id, dr.dag_id, dr.logical_date, dr.queued_at, dr.start_date, dr.end_date,
@@ -955,13 +973,49 @@ pub async fn run(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<Option<Dag
     )
     .bind(dag_id)
     .bind(run_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
 
     let Some(row) = row else { return Ok(None) };
     let mut dag_run = run_from_row(&row)?;
-    dag_run.dag_versions = versions_for(pool, dag_id, run_id).await?;
+    dag_run.dag_versions = versions_for_conn(conn, dag_id, run_id).await?;
     Ok(Some(dag_run))
+}
+
+async fn versions_for_conn(
+    conn: &mut sqlx::PgConnection,
+    dag_id: &str,
+    run_id: &str,
+) -> Result<Vec<DagVersion>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"
+        select distinct v.id::text as id, v.version_number, v.dag_id, v.bundle_name, v.bundle_version,
+               v.created_at, coalesce(d.dag_display_name, d.dag_id) as dag_display_name
+        from task_instance ti
+        join dag_version v on v.id = ti.dag_version_id
+        join dag d on d.dag_id = v.dag_id
+        where ti.dag_id = $1 and ti.run_id = $2
+        order by 1
+        "#,
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut versions = Vec::with_capacity(rows.len());
+    for row in &rows {
+        versions.push(DagVersion {
+            id: row.try_get("id")?,
+            version_number: row.try_get("version_number")?,
+            dag_id: row.try_get("dag_id")?,
+            bundle_name: row.try_get("bundle_name")?,
+            bundle_version: row.try_get("bundle_version")?,
+            created_at: isoformat_z(row.try_get("created_at")?),
+            dag_display_name: row.try_get("dag_display_name")?,
+            bundle_url: None,
+        });
+    }
+    Ok(versions)
 }
 
 pub async fn dag_runs(
