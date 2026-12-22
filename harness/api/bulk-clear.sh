@@ -40,9 +40,9 @@ create() {
 create bulk_1 2026-11-19T00:00:00Z canary
 create bulk_2 2026-11-20T00:00:00Z canary
 create bulk_3 2026-11-21T00:00:00Z canary
-create part_1 2026-11-19T00:00:00Z canary
-create part_2 2026-11-20T00:00:00Z canary
-create part_3 2026-11-21T00:00:00Z canary
+create part_1 2026-12-01T00:00:00Z canary
+create part_2 2026-12-02T00:00:00Z canary
+create part_3 2026-12-03T00:00:00Z canary
 psql_q "update dag set is_paused=false where dag_id='example_task_state_store_mapped'" >/dev/null
 create mapped_bulk 2026-11-19T00:00:00Z example_task_state_store_mapped
 for _ in $(seq 1 120); do
@@ -76,9 +76,9 @@ psql_q "update task_instance set state='success', try_number=1, retry_reason=nul
                pid=123, hostname='worker-host', unixname='default'
          where run_id like 'part\_%' and working_set" >/dev/null
 psql_q "delete from task_instance where run_id like 'part\_%' and working_set is not true" >/dev/null
-psql_q "update dag_run set partition_key='p1', partition_date='2026-11-19T00:00:00Z' where run_id='part_1'" >/dev/null
-psql_q "update dag_run set partition_key='p1', partition_date='2026-11-20T00:00:00Z' where run_id='part_2'" >/dev/null
-psql_q "update dag_run set partition_key='p3', partition_date='2026-11-21T00:00:00Z' where run_id='part_3'" >/dev/null
+psql_q "update dag_run set partition_key='p1', partition_date='2026-12-01T00:00:00Z' where run_id='part_1'" >/dev/null
+psql_q "update dag_run set partition_key='p1', partition_date='2026-12-02T00:00:00Z' where run_id='part_2'" >/dev/null
+psql_q "update dag_run set partition_key='p3', partition_date='2026-12-03T00:00:00Z' where run_id='part_3'" >/dev/null
 # Deterministic mapped-run rows.
 psql_q "update dag_run set state='success', run_after='2026-11-19T00:00:00.000001Z',
                start_date='2026-11-19T00:00:00Z', end_date='2026-11-19T00:00:03Z'
@@ -164,16 +164,17 @@ PY
     '{"dag_runs":[{"dag_run_id":"bulk_2","state":"success","note":"ignored item note"}],"dry_run":true}'
   call note-too-long canary \
     "{\"dag_runs\":[{\"dag_run_id\":\"bulk_2\"}],\"dry_run\":false,\"note\":\"$(printf 'a%.0s' $(seq 1 1001))\"}"
+  call malformed canary '{'
   call part-key-dry canary '{"partition_key":"p1"}'
   call part-window-dry canary \
-    '{"partition_date_start":"2026-11-20T00:00:00Z","partition_date_end":"2026-11-20T00:00:00Z"}'
+    '{"partition_date_start":"2026-12-02T00:00:00Z","partition_date_end":"2026-12-02T00:00:00Z"}'
   call part-date-order canary \
-    '{"partition_date_start":"2026-11-21T00:00:00Z","partition_date_end":"2026-11-20T00:00:00Z","dry_run":false}'
+    '{"partition_date_start":"2026-12-03T00:00:00Z","partition_date_end":"2026-12-02T00:00:00Z","dry_run":false}'
   call part-wildcard '~' '{"partition_key":"p1","dry_run":false}'
   call part-missing-dag nope '{"partition_key":"p1","dry_run":false}'
   call part-key-real canary '{"partition_key":"p1","dry_run":false,"note":"bulk-key"}'
   call part-window-real canary \
-    '{"partition_date_start":"2026-11-21T00:00:00Z","partition_date_end":"2026-11-21T00:00:00Z","dry_run":false}'
+    '{"partition_date_start":"2026-12-03T00:00:00Z","partition_date_end":"2026-12-03T00:00:00Z","dry_run":false}'
   call mapped-dry example_task_state_store_mapped \
     '{"dag_runs":[{"dag_run_id":"mapped_bulk"}],"dry_run":true}'
   call mapped-real example_task_state_store_mapped \

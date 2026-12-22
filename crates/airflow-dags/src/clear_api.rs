@@ -679,8 +679,24 @@ fn resolve_bulk_entries(
     Ok(entries)
 }
 
+/// `BulkDAGRunClearBody` is validated twice by FastAPI: once for the
+/// `requires_access_dag_run_clear_bulk` dependency body and once for the endpoint body. The
+/// collected `RequestValidationError` errors are therefore rounded twice.
+fn duplicate_bulk_validation(err: ApiError) -> ApiError {
+    match err {
+        ApiError::Unprocessable(Value::Array(errors)) => {
+            let mut doubled = errors.clone();
+            doubled.extend(errors);
+            ApiError::Unprocessable(Value::Array(doubled))
+        }
+        other => other,
+    }
+}
+
 pub fn validate_bulk_clear(bytes: &[u8]) -> Result<(), ApiError> {
-    parse_bulk_body(bytes).map(|_| ())
+    parse_bulk_body(bytes)
+        .map(|_| ())
+        .map_err(duplicate_bulk_validation)
 }
 
 pub fn parse_bulk_clear(url_dag_id: &str, bytes: &[u8]) -> Result<BulkClear, ApiError> {
@@ -2378,7 +2394,7 @@ pub async fn bulk_clear(
     bytes: &[u8],
     user_id: Option<&str>,
 ) -> Result<String, ApiError> {
-    let body = parse_bulk_body(bytes)?;
+    let body = parse_bulk_body(bytes).map_err(duplicate_bulk_validation)?;
     let pool = pool().await?;
     if body.dry_run {
         let mut conn = pool.acquire().await.map_err(internal)?;
