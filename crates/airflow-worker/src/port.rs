@@ -33,8 +33,8 @@ impl std::fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-/// Envelope → workload: `body` (base64 of `[[workload_json], {}, {embed}]`) → `args[0]` → JSON.
-pub fn decode_envelope(envelope: &Value) -> Result<airflow_executor::Workload, DecodeError> {
+/// Envelope → workload JSON string: `body` (base64 of `[[workload_json], {}, {embed}]`) → `args[0]`.
+pub fn decode_payload(envelope: &Value) -> Result<String, DecodeError> {
     let body = envelope
         .get("body")
         .and_then(Value::as_str)
@@ -53,11 +53,16 @@ pub fn decode_envelope(envelope: &Value) -> Result<airflow_executor::Workload, D
     let args = parts[0]
         .as_array()
         .ok_or(DecodeError::Args("args is not a list".to_string()))?;
-    let payload = args
-        .first()
+    args.first()
         .and_then(Value::as_str)
-        .ok_or(DecodeError::Args("args[0] is not a string".to_string()))?;
-    serde_json::from_str(payload).map_err(|err| DecodeError::Args(err.to_string()))
+        .map(str::to_string)
+        .ok_or(DecodeError::Args("args[0] is not a string".to_string()))
+}
+
+/// Envelope → workload: `decode_payload` then the `ExecuteTask` DTO.
+pub fn decode_envelope(envelope: &Value) -> Result<airflow_executor::Workload, DecodeError> {
+    let payload = decode_payload(envelope)?;
+    serde_json::from_str(&payload).map_err(|err| DecodeError::Args(err.to_string()))
 }
 
 #[cfg(test)]

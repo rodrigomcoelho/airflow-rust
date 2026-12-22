@@ -71,6 +71,13 @@ fn validation(errors: Vec<Value>) -> BackfillError {
     BackfillError::Validation(Value::Array(errors))
 }
 
+fn create_task_instances_error(error: airflow_dags::CreateTaskInstancesError) -> BackfillError {
+    match error {
+        airflow_dags::CreateTaskInstancesError::Database(error) => internal(error),
+        airflow_dags::CreateTaskInstancesError::ExecutorConfig(_) => BackfillError::Unsupported,
+    }
+}
+
 fn internal(error: sqlx::Error) -> BackfillError {
     if error
         .as_database_error()
@@ -1628,7 +1635,6 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
         dag.bundle_version.clone()
     };
     let run_conf = body.dag_run_conf.clone().unwrap_or_else(|| json!({}));
-    let dag_body = dag.data.get("dag").cloned().unwrap_or(Value::Null);
     let mut run_ids = plan.run_ids.clone();
     if plan.partitioned && matches!(plan.source, TimetableSource::Builtin(_)) {
         run_ids = plan.infos.iter().map(partition_run_id).collect();
@@ -1696,17 +1702,18 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
                 &body.dag_id,
                 &run_id,
                 &dag.dag_version_id,
-                &dag_body,
+                &dag.data,
                 None,
                 &carrier(),
             )
             .await
-            .map_err(internal)?;
+            .map_err(create_task_instances_error)?;
             insert_association(&mut tx, backfill_id, Some(run_pk), info, sort_ordinal, None)
                 .await
                 .map_err(internal)?;
             continue;
         }
+
         let logical_date = info.logical_date.ok_or_else(|| {
             BackfillError::Internal(
                 "Expected all Dag run infos to have logical date and no partition key.".into(),
@@ -1793,11 +1800,17 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
                         &body.dag_id,
                         &run_id,
                         &dag.dag_version_id,
-                        &dag_body,
+                        &dag.data,
                         None,
                         &new_carrier,
                     )
-                    .await?;
+                    .await
+                    .map_err(|err| match err {
+                        airflow_dags::CreateTaskInstancesError::Database(err) => err,
+                        airflow_dags::CreateTaskInstancesError::ExecutorConfig(err) => {
+                            sqlx::Error::Protocol(err.to_string())
+                        }
+                    })?;
                     Ok(run_pk)
                 }
                 .await;

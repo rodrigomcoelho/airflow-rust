@@ -17,7 +17,7 @@ use crate::{
 };
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -53,9 +53,9 @@ enum ApiVersionResolution {
     Invalid { header: String, body: String },
 }
 
-struct App {
-    pool: &'static sqlx::PgPool,
-    refresh: Option<Refresh>,
+pub(crate) struct App {
+    pub(crate) pool: &'static sqlx::PgPool,
+    pub(crate) refresh: Option<Refresh>,
 }
 
 fn config_value(section: &str, key: &str) -> Option<String> {
@@ -79,6 +79,7 @@ pub fn refresh_from_config() -> Option<Refresh> {
 /// The caller supplies the shared database pool and token-refresh configuration. The router has
 /// no custom fallback; the front door merges it with its own fallback.
 pub fn router(pool: &'static sqlx::PgPool, refresh: Option<Refresh>) -> Router {
+    let app = std::sync::Arc::new(App { pool, refresh });
     Router::new()
         .route("/execution/health", get(health))
         .route("/execution/health/ping", get(ping))
@@ -183,8 +184,14 @@ pub fn router(pool: &'static sqlx::PgPool, refresh: Option<Refresh>) -> Router {
             get(get_variable).put(put_variable).delete(delete_variable),
         )
         .route("/execution/connections/{*id}", get(get_connection))
-        .with_state(std::sync::Arc::new(App { pool, refresh }))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            crate::token_refresh::reissue,
+        ))
         .layer(middleware::from_fn(api_version_middleware))
+        // XCom payloads can be large (the Task SDK accepts up to the 4-byte frame limit).
+        .layer(DefaultBodyLimit::disable())
+        .with_state(app)
 }
 
 /// `VersionPickingMiddleware` (`cadwyn/middleware.py` + `execution_api/versions/__init__.py`):

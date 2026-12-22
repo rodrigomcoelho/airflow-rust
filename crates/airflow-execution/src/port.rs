@@ -136,6 +136,19 @@ pub(crate) fn enum_value(raw: &str) -> String {
     }
 }
 
+/// Python truthiness for the JSONB `next_kwargs` value (`if ti.next_kwargs` in the 3.4.1
+/// Execution API): SQL NULL and JSON null / `{}` are not resuming; a populated value is.
+fn python_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
 pub(crate) fn dag_run_json(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
     let run_type: String = row.try_get("run_type")?;
     let state: Option<String> = row.try_get("run_state")?;
@@ -278,13 +291,17 @@ pub async fn run_task_instance(
     }
 
     let previous_state: Option<String> = row.try_get("state")?;
-    let hostname: String = row.try_get("hostname")?;
-    let unixname: String = row.try_get("unixname")?;
+    let hostname: Option<String> = row.try_get("hostname")?;
+    let unixname: Option<String> = row.try_get("unixname")?;
     let pid: Option<i32> = row.try_get("pid")?;
-    let resuming = row.try_get::<Option<Value>, _>("next_kwargs")?.is_some();
+    let next_kwargs: Option<Value> = row.try_get("next_kwargs")?;
+    let resuming = next_kwargs.as_ref().is_some_and(python_truthy);
 
-    let same_client =
-        hostname == payload.hostname && unixname == payload.unixname && pid == Some(payload.pid);
+    // The client identity is nullable in the table, and a successor attempt starts with it
+    // empty (`_PER_ATTEMPT_COLUMNS`), so a queued retry has no hostname yet.
+    let same_client = hostname.as_deref() == Some(payload.hostname.as_str())
+        && unixname.as_deref() == Some(payload.unixname.as_str())
+        && pid == Some(payload.pid);
     if previous_state.as_deref() == Some("restarting") && !same_client {
         return Err(ExecutionError::Conflict(json!({
             "reason": "running_elsewhere",
@@ -300,12 +317,12 @@ pub async fn run_task_instance(
         })));
     }
 
-    let start_date = if resuming { None } else { payload.start_date };
     sqlx::query(
         r#"
         update task_instance
            set state = 'running', hostname = $2, unixname = $3, pid = $4,
-               start_date = $5, end_date = null, last_heartbeat_at = now(),
+               start_date = case when $5 then start_date else $6::timestamptz end,
+               end_date = null, last_heartbeat_at = now(),
                retry_delay_override = null, retry_at = null, retry_reason = null
          where id = $1
         "#,
@@ -314,7 +331,8 @@ pub async fn run_task_instance(
     .bind(&payload.hostname)
     .bind(&payload.unixname)
     .bind(payload.pid)
-    .bind(start_date)
+    .bind(resuming)
+    .bind(payload.start_date)
     .execute(&mut *tx)
     .await?;
 
@@ -532,11 +550,29 @@ pub async fn update_state(
         "deferred" => Some(validate_deferred_trigger_kwargs(body, api_version)?),
         _ => None,
     };
+    let deferred_timeout = match state {
+        "deferred" => validate_timedelta_body(body, "deferred", "trigger_timeout")?,
+        "awaiting_input" => validate_timedelta_body(body, "awaiting_input", "timeout")?,
+        _ => None,
+    };
     let ti_id = uuid::Uuid::parse_str(id).map_err(|_| {
         ExecutionError::NotFound(
             json!({ "reason": "not_found", "message": "Task Instance not found" }),
         )
     })?;
+
+    let terminal_end_date = if matches!(
+        state,
+        "failed" | "skipped" | "removed" | "upstream_failed" | "server_terminated"
+    ) {
+        validate_terminal_payload(body)?
+    } else {
+        None
+    };
+
+    if state == "server_terminated" {
+        return acknowledge_server_terminated(pool, ti_id, body).await;
+    }
 
     let mut tx = pool.begin().await?;
     let row = sqlx::query(
@@ -583,9 +619,10 @@ pub async fn update_state(
         })));
     }
 
-    let end_date = body
-        .get("end_date")
-        .and_then(|value| serde_json::from_value::<DateTime<Utc>>(value.clone()).ok());
+    let end_date = terminal_end_date.or_else(|| {
+        body.get("end_date")
+            .and_then(|value| serde_json::from_value::<DateTime<Utc>>(value.clone()).ok())
+    });
     let rendered_map_index = body.get("rendered_map_index").and_then(Value::as_str);
     let retry_reason = body
         .get("retry_reason")
@@ -594,12 +631,13 @@ pub async fn update_state(
     let hostname: Option<String> = row.try_get("hostname")?;
 
     match state {
-        "success" | "failed" | "up_for_retry" => {
+        "success" | "failed" | "up_for_retry" | "skipped" | "removed" | "upstream_failed" => {
             let Some(end_date) = end_date else {
                 return Err(ExecutionError::BadRequest(
                     "end_date is required".to_string(),
                 ));
             };
+            let has_rendered = body.get("rendered_map_index").is_some();
             sqlx::query(
                 r#"
                 update task_instance
@@ -607,10 +645,13 @@ pub async fn update_state(
                        duration = case when start_date is not null
                                        then extract(epoch from ($3::timestamptz - start_date))
                                        else duration end,
-                       retry_delay_override = coalesce($4, retry_delay_override),
-                       retry_reason = coalesce($5, retry_reason),
-                       next_method = null, next_kwargs = null,
-                       rendered_map_index = coalesce($6, rendered_map_index)
+                       retry_delay_override = case when $2 = 'up_for_retry' then $4
+                                                   else retry_delay_override end,
+                       retry_reason = case when $2 = 'up_for_retry' then $5
+                                           when $2 = 'failed' then coalesce($5, retry_reason)
+                                           else retry_reason end,
+                       next_method = null, next_kwargs = 'null'::jsonb,
+                       rendered_map_index = case when $7 then $6 else rendered_map_index end
                  where id = $1
                 "#,
             )
@@ -620,6 +661,7 @@ pub async fn update_state(
             .bind(body.get("retry_delay_seconds").and_then(Value::as_f64))
             .bind(&retry_reason)
             .bind(rendered_map_index)
+            .bind(has_rendered)
             .execute(&mut *tx)
             .await?;
 
@@ -634,27 +676,55 @@ pub async fn update_state(
                 .get("next_method")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ExecutionError::BadRequest("next_method is required".to_string()))?;
-            let next_kwargs = body
+            let mut next_kwargs = body
                 .get("next_kwargs")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let timeout = body.get("timeout").and_then(iso_duration_seconds);
-            sqlx::query(
-                r#"
-                update task_instance
-                   set state = 'awaiting_input', trigger_id = null,
-                       next_method = $2, next_kwargs = $3,
-                       trigger_timeout = case when $4::double precision is null then null
-                                              else now() + make_interval(secs => $4) end
-                 where id = $1
-                "#,
-            )
-            .bind(ti_id)
-            .bind(next_method)
-            .bind(&next_kwargs)
-            .bind(timeout)
-            .execute(&mut *tx)
-            .await?;
+            // Fixed lock order (`routes/task_instances.py:1012-1042`): the task instance row is
+            // locked above, then the HITL detail. A response that landed before this park resumes
+            // the task straight to `scheduled`; parking it would strand it with no trigger/sweep.
+            let response = crate::hitl::lock_response(&mut tx, ti_id)
+                .await?
+                .filter(|response| response.responded_at.is_some());
+            if let Some(response) = response {
+                let event = crate::hitl::resume_event(&response);
+                match &mut next_kwargs {
+                    Value::Object(kwargs) => {
+                        kwargs.insert("event".to_string(), event);
+                    }
+                    _ => next_kwargs = json!({ "event": event }),
+                }
+                sqlx::query(
+                    r#"
+                    update task_instance
+                       set state = 'scheduled', trigger_id = null, next_method = $2,
+                           next_kwargs = $3, scheduled_dttm = now()
+                     where id = $1
+                    "#,
+                )
+                .bind(ti_id)
+                .bind(next_method)
+                .bind(&next_kwargs)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                sqlx::query(
+                    r#"
+                    update task_instance
+                       set state = 'awaiting_input', trigger_id = null,
+                           next_method = $2, next_kwargs = $3,
+                           trigger_timeout = case when $4::double precision is null then null
+                                                  else now() + make_interval(secs => $4) end
+                     where id = $1
+                    "#,
+                )
+                .bind(ti_id)
+                .bind(next_method)
+                .bind(&next_kwargs)
+                .bind(deferred_timeout)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
         "up_for_reschedule" => {
             // `TIRescheduleStatePayload` (`datamodels/taskinstance.py:191-205`): one
@@ -688,7 +758,7 @@ pub async fn update_state(
                        duration = case when start_date is not null
                                        then extract(epoch from ($2::timestamptz - start_date))
                                        else duration end,
-                       next_method = null, next_kwargs = null
+                       next_method = null, next_kwargs = 'null'::jsonb
                  where id = $1
                 "#,
             )
@@ -730,16 +800,12 @@ pub async fn update_state(
             .bind(queue)
             .fetch_one(&mut *tx)
             .await?;
-            let timeout_secs = body
-                .get("trigger_timeout")
-                .and_then(Value::as_f64)
-                .map(|seconds| seconds as i64);
             sqlx::query(
                 r#"
                 update task_instance
                    set state = 'deferred', trigger_id = $2, next_method = $3,
                        next_kwargs = $4,
-                       trigger_timeout = case when $5::bigint is null then null
+                       trigger_timeout = case when $5::double precision is null then null
                                               else now() + make_interval(secs => $5) end
                  where id = $1
                 "#,
@@ -747,8 +813,12 @@ pub async fn update_state(
             .bind(ti_id)
             .bind(trigger_id)
             .bind(body.get("next_method").and_then(Value::as_str))
-            .bind(body.get("next_kwargs").cloned())
-            .bind(timeout_secs)
+            .bind(
+                body.get("next_kwargs")
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
+            )
+            .bind(deferred_timeout)
             .execute(&mut *tx)
             .await?;
         }
@@ -814,6 +884,8 @@ async fn successor(
     .execute(&mut **tx)
     .await?;
     let new_id = uuid::Uuid::now_v7().to_string();
+    // Every column the reference keeps is copied; `_PER_ATTEMPT_COLUMNS`
+    // (`models/taskinstance.py:149-160`) start empty and are the only ones nulled.
     sqlx::query(
         r#"
         insert into task_instance (
@@ -826,7 +898,7 @@ async fn successor(
             trigger_timeout, next_method, next_kwargs, rendered_map_index, updated_at
         )
         select $1::uuid, ti.task_id, ti.dag_id, ti.run_id, ti.region_index, ti.region_id,
-               'up_for_retry', $2, ti.max_tries, true, null, ti.hostname, ti.unixname, ti.pool,
+               'up_for_retry', $2, ti.max_tries, true, null, null, null, ti.pool,
                ti.pool_slots, ti.queue, ti.priority_weight, ti.operator, ti.custom_operator_name,
                ti.is_stub, ti.executor, ti.executor_config, null, null, null, null, null, null,
                null, null, ti.dag_version_id, ti.context_carrier, ti.task_display_name,
@@ -835,7 +907,7 @@ async fn successor(
                     then coalesce(ti.end_date, now()) + make_interval(secs => ti.retry_delay_override)
                     else null end,
                ti.retry_delay_override, null, null, ti.trigger_timeout,
-               ti.next_method, ti.next_kwargs, ti.rendered_map_index, now()
+               ti.next_method, ti.next_kwargs, ti.rendered_map_index, ti.updated_at
         from task_instance ti where ti.id = $3
         "#,
     )
@@ -844,37 +916,259 @@ async fn successor(
     .bind(old_id)
     .execute(&mut **tx)
     .await?;
+    // `prepare_db_for_next_try` carries `TaskInstanceNote` over to the successor
+    // (`models/taskinstance.py:1806-1812`), timestamps included.
+    sqlx::query(
+        r#"
+        insert into task_instance_note (ti_id, user_id, content, created_at, updated_at)
+        select $1::uuid, user_id, content, created_at, updated_at
+        from task_instance_note where ti_id = $2
+        "#,
+    )
+    .bind(&new_id)
+    .bind(old_id)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
-/// `TIAwaitingInputStatePayload.timeout`: Pydantic writes a `timedelta` as ISO 8601 (`PT5S`); a
-/// numeric JSON value is accepted as seconds too.
-fn iso_duration_seconds(value: &Value) -> Option<f64> {
-    if let Some(seconds) = value.as_f64() {
-        return Some(seconds);
+#[derive(Debug)]
+struct TimedeltaError {
+    kind: &'static str,
+    message: Option<&'static str>,
+}
+
+fn parse_timedelta(value: &Value) -> Result<Option<f64>, TimedeltaError> {
+    match value {
+        Value::Null => Ok(None),
+        Value::Bool(value) => Ok(Some(if *value { 1.0 } else { 0.0 })),
+        Value::Number(number) => number.as_f64().map(Some).ok_or(TimedeltaError {
+            kind: "time_delta_type",
+            message: None,
+        }),
+        Value::String(text) => parse_timedelta_string(text).map(Some),
+        _ => Err(TimedeltaError {
+            kind: "time_delta_type",
+            message: None,
+        }),
     }
-    let rest = value.as_str()?.strip_prefix("PT")?;
+}
+
+fn parse_timedelta_string(text: &str) -> Result<f64, TimedeltaError> {
+    let invalid = |message| TimedeltaError {
+        kind: "time_delta_parsing",
+        message: Some(message),
+    };
+    if text.is_empty() || text == "PT" || text == "P" {
+        return Err(invalid("input is too short"));
+    }
+    let (sign, rest) = match text.as_bytes()[0] {
+        b'-' => (-1.0, &text[1..]),
+        b'+' => (1.0, &text[1..]),
+        _ => (1.0, text),
+    };
+    let Some(mut chars) = rest.strip_prefix('P') else {
+        let first = rest.chars().next().unwrap_or_default();
+        if first.is_ascii_digit() {
+            return Err(invalid(
+                "\"day\" identifier in duration not correctly formatted",
+            ));
+        }
+        return Err(invalid("invalid character in hour"));
+    };
     let mut total = 0.0;
-    let mut number = String::new();
-    for c in rest.chars() {
-        match c {
-            'H' => {
-                total += number.parse::<f64>().ok()? * 3600.0;
-                number.clear();
+    let mut any = false;
+    let mut in_time = false;
+    while !chars.is_empty() {
+        if let Some(after) = chars.strip_prefix('T') {
+            if in_time {
+                return Err(invalid("quantity invalid in time part of duration"));
             }
-            'M' => {
-                total += number.parse::<f64>().ok()? * 60.0;
-                number.clear();
+            in_time = true;
+            chars = after;
+            continue;
+        }
+        let number_len = chars
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit() || *byte == b'.')
+            .count();
+        if number_len == 0 {
+            return Err(invalid("invalid digit in duration"));
+        }
+        let (number_text, after_number) = chars.split_at(number_len);
+        let Ok(number) = number_text.parse::<f64>() else {
+            return Err(invalid("invalid digit in duration"));
+        };
+        let unit = after_number.chars().next().ok_or_else(|| {
+            invalid(if in_time {
+                "quantity invalid in time part of duration"
+            } else {
+                "quantity invalid in date part of duration"
+            })
+        })?;
+        let multiplier = match (in_time, unit) {
+            (false, 'Y') => 365.0 * 86400.0,
+            (false, 'M') => 30.0 * 86400.0,
+            (false, 'W') => 7.0 * 86400.0,
+            (false, 'D') => 86400.0,
+            (true, 'H') => 3600.0,
+            (true, 'M') => 60.0,
+            (true, 'S') => 1.0,
+            (true, _) => return Err(invalid("quantity invalid in time part of duration")),
+            (false, _) => return Err(invalid("quantity invalid in date part of duration")),
+        };
+        total += number * multiplier;
+        any = true;
+        chars = &after_number[unit.len_utf8()..];
+    }
+    if !any {
+        return Err(invalid("input is too short"));
+    }
+    Ok(sign * total)
+}
+
+fn validate_timedelta_body(
+    body: &Value,
+    payload: &str,
+    field: &str,
+) -> Result<Option<f64>, ExecutionError> {
+    let Some(value) = body.get(field) else {
+        return Ok(None);
+    };
+    match parse_timedelta(value) {
+        Ok(seconds) => Ok(seconds),
+        Err(error) => {
+            let message = match error.message {
+                Some(detail) => format!("Input should be a valid timedelta, {detail}"),
+                None => "Input should be a valid timedelta".to_string(),
+            };
+            let mut entry = Map::new();
+            entry.insert("type".to_string(), json!(error.kind));
+            entry.insert("loc".to_string(), json!(["body", payload, field]));
+            entry.insert("msg".to_string(), json!(message));
+            entry.insert("input".to_string(), value.clone());
+            if let Some(detail) = error.message {
+                entry.insert("ctx".to_string(), json!({"error": detail}));
             }
-            'S' => {
-                total += number.parse::<f64>().ok()?;
-                number.clear();
-            }
-            c if c.is_ascii_digit() || c == '.' => number.push(c),
-            _ => return None,
+            Err(ExecutionError::InvalidPayload(json!([Value::Object(
+                entry
+            )])))
         }
     }
-    if number.is_empty() { Some(total) } else { None }
+}
+
+fn validate_terminal_payload(body: &Value) -> Result<Option<DateTime<Utc>>, ExecutionError> {
+    const FIELDS: [&str; 7] = [
+        "state",
+        "end_date",
+        "rendered_map_index",
+        "retry_reason",
+        "hostname",
+        "pid",
+        "loop_decision",
+    ];
+    if let Value::Object(map) = body {
+        for key in map.keys() {
+            if !FIELDS.contains(&key.as_str()) {
+                return Err(ExecutionError::InvalidPayload(json!([{
+                    "type": "extra_forbidden",
+                    "loc": ["body", "_terminal_", key],
+                    "msg": "Extra inputs are not permitted",
+                    "input": map.get(key).cloned().unwrap_or(Value::Null),
+                }])));
+            }
+        }
+    }
+    let Some(value) = body.get("end_date") else {
+        return Err(ExecutionError::InvalidPayload(json!([{
+            "type": "missing",
+            "loc": ["body", "_terminal_", "end_date"],
+            "msg": "Field required",
+            "input": body,
+        }])));
+    };
+    let parsed: Option<DateTime<Utc>> = serde_json::from_value(value.clone()).ok();
+    let Some(parsed) = parsed else {
+        let text = value.as_str().unwrap_or_default();
+        let error = if text.chars().count() < 10 {
+            "input is too short"
+        } else {
+            "invalid datetime"
+        };
+        return Err(ExecutionError::InvalidPayload(json!([{
+            "type": "datetime_from_date_parsing",
+            "loc": ["body", "_terminal_", "end_date"],
+            "msg": format!("Input should be a valid datetime or date, {error}"),
+            "input": value,
+            "ctx": {"error": error},
+        }])));
+    };
+    Ok(Some(parsed))
+}
+
+/// The `/state` payload must name the running task exactly. A missing payload hostname or pid is
+/// a mismatch even when the row is NULL, as `task_instances.py` compares in 3.4.1.
+fn running_elsewhere(
+    row_hostname: Option<&str>,
+    row_pid: Option<i32>,
+    body_hostname: Option<&str>,
+    body_pid: Option<i32>,
+) -> bool {
+    body_hostname.is_none()
+        || body_pid.is_none()
+        || body_hostname != row_hostname
+        || body_pid != row_pid
+}
+
+async fn acknowledge_server_terminated(
+    pool: &PgPool,
+    ti_id: uuid::Uuid,
+    body: &Value,
+) -> Result<StateOutcome, ExecutionError> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "select state, working_set, hostname, pid from task_instance where id = $1 for update of task_instance",
+    )
+    .bind(ti_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Err(ExecutionError::NotFound(json!({"reason": "not_found"})));
+    };
+    let working_set: Option<bool> = row.try_get("working_set")?;
+    if working_set.is_none() {
+        tx.commit().await?;
+        return Ok(StateOutcome { duplicate: false });
+    }
+    let hostname: Option<String> = row.try_get("hostname")?;
+    let pid: Option<i32> = row.try_get("pid")?;
+    let body_hostname = body.get("hostname").and_then(Value::as_str);
+    let body_pid = body
+        .get("pid")
+        .and_then(Value::as_i64)
+        .and_then(|value| i32::try_from(value).ok());
+    if running_elsewhere(hostname.as_deref(), pid, body_hostname, body_pid) {
+        return Err(ExecutionError::Conflict(
+            json!({"reason": "running_elsewhere"}),
+        ));
+    }
+    let state: Option<String> = row.try_get("state")?;
+    if state.as_deref() == Some("restarting") {
+        // shortcut: restarting-attempt successor archival is not ported in this PR; the
+        // supervisor's normal terminal paths are covered. Upgrade when restart tracking is ported.
+        return Err(ExecutionError::NotPorted(
+            "restarting task termination acknowledgement is not ported".to_string(),
+        ));
+    }
+    let terminal = matches!(
+        state.as_deref(),
+        Some("success" | "failed" | "skipped" | "removed" | "upstream_failed")
+    );
+    if !terminal {
+        return Err(ExecutionError::Conflict(json!({"reason": "invalid_state"})));
+    }
+    tx.commit().await?;
+    Ok(StateOutcome { duplicate: false })
 }
 
 /// `PUT /execution/task-instances/{id}/heartbeat`.
@@ -921,9 +1215,9 @@ pub async fn heartbeat(
             "message": "Task Instance not found in the working set; its attempt has been archived",
         })));
     }
-    let current_hostname: String = row.try_get("hostname")?;
+    let current_hostname: Option<String> = row.try_get("hostname")?;
     let current_pid: Option<i32> = row.try_get("pid")?;
-    if current_hostname != hostname || current_pid != Some(pid) {
+    if current_hostname.as_deref() != Some(hostname) || current_pid != Some(pid) {
         return Err(ExecutionError::Conflict(json!({
             "reason": "running_elsewhere",
             "message": "TI is already running elsewhere",
@@ -1311,12 +1605,70 @@ mod tests {
     }
 
     #[test]
+    fn next_kwargs_truthiness_matches_python() {
+        let resuming = |value: Option<Value>| value.as_ref().is_some_and(python_truthy);
+        assert!(!resuming(None));
+        assert!(!resuming(Some(json!(null))));
+        assert!(!resuming(Some(json!({}))));
+        assert!(!resuming(Some(json!([]))));
+        assert!(!resuming(Some(json!(""))));
+        assert!(!resuming(Some(json!(0))));
+        assert!(!resuming(Some(json!(false))));
+        assert!(resuming(Some(json!({"event": "x"}))));
+        assert!(resuming(Some(json!([1]))));
+        assert!(resuming(Some(json!("x"))));
+        assert!(resuming(Some(json!(1))));
+        assert!(resuming(Some(json!(true))));
+    }
+
+    #[test]
     fn malformed_fernet_key_fails_before_storing() {
         let value = validated(Some(json!({"key": "value"})), HEAD_VERSION);
         let err =
             encode_deferred_trigger_kwargs(&value, Some("not-a-fernet-key")).expect_err("rejects");
         assert_eq!(err.status(), 500);
         assert_eq!(err.body(), r#"{"detail":"Internal Server Error"}"#);
+    }
+
+    #[test]
+    fn timedelta_payloads_match_pydantic_acceptance() {
+        let seconds = |value: Value| parse_timedelta(&value).expect("valid");
+        assert_eq!(seconds(json!(null)), None);
+        assert_eq!(seconds(json!(5)), Some(5.0));
+        assert_eq!(seconds(json!(true)), Some(1.0));
+        assert_eq!(seconds(json!("PT5S")), Some(5.0));
+        assert_eq!(seconds(json!("PT1M30S")), Some(90.0));
+        assert_eq!(seconds(json!("P1DT2H3M4.5S")), Some(93784.5));
+        assert_eq!(seconds(json!("-PT5S")), Some(-5.0));
+        assert_eq!(seconds(json!("P1D")), Some(86400.0));
+        assert_eq!(seconds(json!("P1DT")), Some(86400.0));
+        assert_eq!(seconds(json!("+PT5S")), Some(5.0));
+        assert_eq!(seconds(json!("-P1DT1H")), Some(-90000.0));
+        assert_eq!(seconds(json!("PT0.000001S")), Some(0.000001));
+        // Python's timedelta units: a year is 365 days, a month 30, a week 7.
+        assert_eq!(seconds(json!("P1Y2M3W4DT5H6M7S")), Some(38898367.0));
+        assert_eq!(seconds(json!("P1M")), Some(2592000.0));
+        assert_eq!(seconds(json!("P0.5Y")), Some(15768000.0));
+        // speedate sums repeated or out-of-order units instead of rejecting them.
+        assert_eq!(seconds(json!("PT1S2S")), Some(3.0));
+        for value in [
+            "", "P", "PT", "P1D2H", "PT-5S", "--PT5S", "P-1D", "pt5s", "P1H", "PT1e3S", " PT5S",
+            "PT5S ", "bogus", "PT5",
+        ] {
+            assert!(parse_timedelta(&json!(value)).is_err(), "{value}");
+        }
+        assert!(parse_timedelta(&json!([1])).is_err());
+        let error = validate_timedelta_body(
+            &json!({"state": "deferred", "trigger_timeout": "bogus"}),
+            "deferred",
+            "trigger_timeout",
+        )
+        .expect_err("invalid timeout");
+        assert_eq!(error.status(), 422);
+        assert_eq!(
+            error.body(),
+            r#"{"detail":[{"type":"time_delta_parsing","loc":["body","deferred","trigger_timeout"],"msg":"Input should be a valid timedelta, invalid character in hour","input":"bogus","ctx":{"error":"invalid character in hour"}}]}"#
+        );
     }
 
     #[test]
@@ -1378,6 +1730,16 @@ mod tests {
         assert_eq!(error.body(), r#"{"detail":"Reserved loop XCom key"}"#);
         reject_reserved_xcom_key("_airflow_loop").unwrap();
         reject_reserved_xcom_key("plain").unwrap();
+    }
+
+    #[test]
+    fn a_null_hostname_never_matches_the_running_task() {
+        // A NULL row hostname (retry successors start with NULL) must not equal a payload name,
+        // and a payload without hostname is a mismatch even when the row is NULL too.
+        assert!(running_elsewhere(None, Some(1), Some("h"), Some(1)));
+        assert!(running_elsewhere(None, Some(1), None, Some(1)));
+        assert!(running_elsewhere(Some("h"), Some(1), None, Some(1)));
+        assert!(!running_elsewhere(Some("h"), Some(1), Some("h"), Some(1)));
     }
 
     #[test]
