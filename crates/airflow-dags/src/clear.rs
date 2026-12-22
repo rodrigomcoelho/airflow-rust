@@ -306,7 +306,7 @@ fn parse_clear(bytes: &[u8]) -> Result<ClearBody, ApiError> {
     })
 }
 
-fn serialized_tasks(dag: &Value) -> HashMap<String, Value> {
+fn serialized_tasks(dag: &Value, client_defaults: Option<&Value>) -> HashMap<String, Value> {
     dag.get("tasks")
         .and_then(Value::as_array)
         .map(|items| {
@@ -314,9 +314,9 @@ fn serialized_tasks(dag: &Value) -> HashMap<String, Value> {
                 .iter()
                 .filter_map(|item| item.get("__var"))
                 .filter_map(|task| {
-                    task.get("task_id")
-                        .and_then(Value::as_str)
-                        .map(|id| (id.to_string(), task.clone()))
+                    let task = crate::tasks::effective_task(task, client_defaults);
+                    let id = task.get("task_id").and_then(Value::as_str)?.to_string();
+                    Some((id, task))
                 })
                 .collect()
         })
@@ -477,21 +477,39 @@ async fn task_version(
 }
 
 /// Archive `old` and create the successor `prepare_db_for_next_try` returns.
-/// Archive `old` and create the successor `prepare_db_for_next_try` returns.
+#[allow(clippy::too_many_arguments)]
 async fn next_attempt(
     tx: &mut Transaction<'_, Postgres>,
     old_id: &str,
     task: &Value,
     retries: i32,
     run_version: Option<String>,
-    carrier: &Value,
+    definition_version: Option<&str>,
+    run_carrier: Option<&Value>,
     tasks: &HashMap<String, Value>,
 ) -> Result<String, sqlx::Error> {
-    let old_try: i32 =
-        sqlx::query_scalar("select try_number from task_instance where id = $1::uuid")
-            .bind(old_id)
-            .fetch_one(&mut **tx)
-            .await?;
+    let old = sqlx::query(
+        "select try_number, dag_version_id::text as dag_version_id, executor_config \
+         from task_instance where id = $1::uuid",
+    )
+    .bind(old_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let old_try: i32 = old.try_get("try_number")?;
+    let old_version: Option<String> = old.try_get("dag_version_id")?;
+    let old_config: Option<Vec<u8>> = old.try_get("executor_config")?;
+    let has_config = crate::clear_api::task_has_executor_config(task);
+    if has_config && (old_version.as_deref() != definition_version || old_config.is_none()) {
+        return Err(sqlx::Error::Protocol(
+            "task executor_config version change requires the Python proxy".into(),
+        ));
+    }
+    let executor_config = if has_config {
+        old_config.expect("checked present")
+    } else {
+        vec![0x80_u8, 0x05, 0x7d, 0x94, 0x2e]
+    };
+    let carrier = crate::task_carrier::new_task_run_carrier(run_carrier);
     // `archive()`: an unfinished attempt ends failed with its duration closed out.
     sqlx::query(
         r#"
@@ -556,9 +574,9 @@ async fn next_attempt(
     .bind(string_field(task, "task_type", ""))
     .bind(string_field(task, "task_type", ""))
     .bind(task.get("executor").and_then(Value::as_str))
-    .bind(vec![0x80_u8, 0x05, 0x7d, 0x94, 0x2e])
+    .bind(executor_config)
     .bind(&run_version)
-    .bind(json!({ "__var": carrier, "__type": "dict" }))
+    .bind(crate::task_carrier::encode_carrier(&carrier))
     .bind(old_id)
     .execute(&mut **tx)
     .await?;
@@ -566,20 +584,34 @@ async fn next_attempt(
 }
 
 /// Clear a pending attempt in place: `try_number` stays, only its budget and task config refresh.
+#[allow(clippy::too_many_arguments)]
 async fn weight_into(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
     task: &Value,
     retries: i32,
     run_version: Option<String>,
-    carrier: &Value,
+    definition_version: Option<&str>,
+    run_carrier: Option<&Value>,
     tasks: &HashMap<String, Value>,
 ) -> Result<(), sqlx::Error> {
-    let old_try: i32 =
-        sqlx::query_scalar("select try_number from task_instance where id = $1::uuid")
-            .bind(id)
-            .fetch_one(&mut **tx)
-            .await?;
+    let old = sqlx::query(
+        "select try_number, dag_version_id::text as dag_version_id, executor_config \
+         from task_instance where id = $1::uuid",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let old_try: i32 = old.try_get("try_number")?;
+    let old_version: Option<String> = old.try_get("dag_version_id")?;
+    let old_config: Option<Vec<u8>> = old.try_get("executor_config")?;
+    let has_config = crate::clear_api::task_has_executor_config(task);
+    if has_config && (old_version.as_deref() != definition_version || old_config.is_none()) {
+        return Err(sqlx::Error::Protocol(
+            "task executor_config version change requires the Python proxy".into(),
+        ));
+    }
+    let carrier = crate::task_carrier::new_task_run_carrier(run_carrier);
     let by_id: HashMap<&str, &Value> = tasks.iter().map(|(id, task)| (id.as_str(), task)).collect();
     let weight = crate::dags_write::priority_weight(
         task,
@@ -609,7 +641,7 @@ async fn weight_into(
                pool_slots = $6,
                priority_weight = $7,
                executor = $8,
-               executor_config = $9,
+               executor_config = case when $13 then executor_config else $9 end,
                operator = $10,
                custom_operator_name = $11,
                is_stub = false,
@@ -629,7 +661,8 @@ async fn weight_into(
     .bind(vec![0x80_u8, 0x05, 0x7d, 0x94, 0x2e])
     .bind(string_field(task, "task_type", ""))
     .bind(string_field(task, "task_type", ""))
-    .bind(json!({ "__var": carrier, "__type": "dict" }))
+    .bind(crate::task_carrier::encode_carrier(&carrier))
+    .bind(has_config)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -690,8 +723,8 @@ pub async fn clear(
             "The Dag with ID: `{dag_id}` was not found"
         )));
     };
-    let tasks = serialized_tasks(&serialized);
-    let wants_latest = resolve_run_on_latest_version(body.run_on_latest_version, &serialized);
+    let tasks = serialized_tasks(&serialized.0, serialized.1.as_ref());
+    let wants_latest = resolve_run_on_latest_version(body.run_on_latest_version, &serialized.0);
     if wants_latest {
         return Err(ApiError::NotPorted(
             "run_on_latest_version is not ported".to_string(),
@@ -722,6 +755,12 @@ pub async fn clear(
     }
 
     let mut tx = pool.begin().await.map_err(internal)?;
+    let definition_version: Option<String> = match run_version_id.clone() {
+        Some(version) => Some(version),
+        None => task_version(&mut tx, dag_id, None)
+            .await
+            .map_err(internal)?,
+    };
     let ids = candidates(&mut tx, dag_id, &body, run_logical_date, markers.as_deref())
         .await
         .map_err(internal)?;
@@ -741,7 +780,7 @@ pub async fn clear(
     }
 
     let now = Utc::now();
-    let mut touched_runs: HashMap<String, Value> = HashMap::new();
+    let mut touched_runs: HashMap<String, Option<Value>> = HashMap::new();
     let mut successors: Vec<String> = Vec::new();
     for id in &ids {
         let row = sqlx::query(
@@ -802,11 +841,12 @@ pub async fn clear(
                     "AirflowClearRunningTaskException: Disable 'prevent_running_task' to proceed, or wait until the task is not running, queued, or scheduled state."
                 )));
             }
+            let ti_carrier = crate::task_carrier::new_task_run_carrier(carrier.as_ref());
             sqlx::query(
                 "update task_instance set state = 'restarting', context_carrier = $2, updated_at = now() where id = $1::uuid",
             )
             .bind(id)
-            .bind(json!({ "__var": carrier, "__type": "dict" }))
+            .bind(crate::task_carrier::encode_carrier(&ti_carrier))
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
@@ -824,7 +864,8 @@ pub async fn clear(
                 &task_value,
                 retries,
                 run_version,
-                &carrier,
+                definition_version.as_deref(),
+                carrier.as_ref(),
                 &tasks,
             )
             .await
@@ -839,7 +880,8 @@ pub async fn clear(
             &task_value,
             retries,
             run_version,
-            &carrier,
+            definition_version.as_deref(),
+            carrier.as_ref(),
             &tasks,
         )
         .await
@@ -927,26 +969,34 @@ pub async fn clear(
     Ok(collection.to_json())
 }
 
-/// The Dag's serialized body for the run's version, else the latest version.
+/// The Dag's serialized body for the run's version, else the latest version: `(dag, client_defaults)`.
 async fn serialized_for(
     pool: &PgPool,
     dag_id: &str,
     run_version: Option<&str>,
-) -> Result<Option<Value>, sqlx::Error> {
+) -> Result<Option<(Value, Option<Value>)>, sqlx::Error> {
+    let load = |row: Option<sqlx::postgres::PgRow>| -> Option<(Value, Option<Value>)> {
+        let row = row?;
+        let dag: Option<Value> = row.try_get("dag").ok().flatten();
+        let dag = dag?;
+        let client_defaults: Option<Value> = row.try_get("client_defaults").ok().flatten();
+        Some((dag, client_defaults.filter(|value| !value.is_null())))
+    };
     if let Some(version) = run_version {
-        let serialized = sqlx::query_scalar(
-            "select data->'dag' from serialized_dag s where s.dag_version_id = $1::uuid",
+        let row = sqlx::query(
+            "select data->'dag' as dag, data->'client_defaults' as client_defaults \
+             from serialized_dag s where s.dag_version_id = $1::uuid",
         )
         .bind(version)
         .fetch_optional(pool)
         .await?;
-        if serialized.is_some() {
-            return Ok(serialized);
+        if let Some(serialized) = load(row) {
+            return Ok(Some(serialized));
         }
     }
-    sqlx::query_scalar(
+    let row = sqlx::query(
         r#"
-        select s.data->'dag'
+        select s.data->'dag' as dag, s.data->'client_defaults' as client_defaults
         from dag_version v
         join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1
@@ -956,7 +1006,8 @@ async fn serialized_for(
     )
     .bind(dag_id)
     .fetch_optional(pool)
-    .await
+    .await?;
+    Ok(load(row))
 }
 
 /// `resolve_run_on_latest_version`: body → Dag setting → `[core] rerun_with_latest_version` → false.
@@ -982,19 +1033,31 @@ async fn touch_run(
     run_id: &str,
     reset_dag_runs: bool,
     now: DateTime<Utc>,
-) -> Result<Value, sqlx::Error> {
-    let carrier = new_carrier();
+) -> Result<Option<Value>, sqlx::Error> {
     if !reset_dag_runs {
-        return Ok(carrier);
-    }
-    let row = sqlx::query("select state from dag_run where dag_id = $1 and run_id = $2 for update")
+        let row = sqlx::query(
+            "select context_carrier from dag_run where dag_id = $1 and run_id = $2 for update",
+        )
         .bind(dag_id)
         .bind(run_id)
         .fetch_one(&mut **tx)
         .await?;
+        return row.try_get("context_carrier");
+    }
+    let row =
+        sqlx::query("select state, conf from dag_run where dag_id = $1 and run_id = $2 for update")
+            .bind(dag_id)
+            .bind(run_id)
+            .fetch_one(&mut **tx)
+            .await?;
     let run_state: Option<String> = row.try_get("state")?;
+    let conf: Value = row
+        .try_get::<Option<Value>, _>("conf")?
+        .unwrap_or_else(|| json!({}));
     let finished = matches!(run_state.as_deref(), Some("success") | Some("failed"));
-    sqlx::query(
+    let carrier = crate::task_carrier::new_dagrun_trace_carrier(&conf);
+    let encoded = crate::task_carrier::encode_carrier(&carrier);
+    let updated = sqlx::query(
         r#"
         update dag_run
            set clear_number = clear_number + 1,
@@ -1005,16 +1068,21 @@ async fn touch_run(
                end_date = case when $5 then null else end_date end,
                last_scheduling_decision = case when $5 then null else last_scheduling_decision end
          where dag_id = $1 and run_id = $2
+        returning id, logical_date
         "#,
     )
     .bind(dag_id)
     .bind(run_id)
     .bind(now)
-    .bind(json!({ "__var": carrier, "__type": "dict" }))
+    .bind(&encoded)
     .bind(finished)
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
-    Ok(carrier)
+    let run_pk: i32 = updated.try_get("id")?;
+    let logical_date: Option<DateTime<Utc>> = updated.try_get("logical_date")?;
+    crate::deadlines::recalculate_queued_at_deadlines(tx, run_pk, dag_id, now, logical_date, now)
+        .await?;
+    Ok(Some(encoded))
 }
 
 /// Refuse selections that belong to the loop/region machinery.
@@ -1042,471 +1110,119 @@ async fn unported_selection(
     })
 }
 
-fn new_carrier() -> Value {
-    let trace_id = uuid::Uuid::new_v4().simple().to_string();
-    let span_id = &uuid::Uuid::new_v4().simple().to_string()[..16];
-    json!({ "traceparent": format!("00-{trace_id}-{span_id}-01") })
-}
-
 fn internal(err: impl std::fmt::Display) -> ApiError {
     ApiError::Internal(err.to_string())
 }
 
-/// `POST /api/v2/dags/{dag_id}/clearTaskInstances` against the shared pool.
-/// Whether the single-run clear route may answer natively: the body is a clean
-/// `DAGRunClearBody` with `dry_run=false` and neither `only_new` nor `only_failed`, and the run's
-/// Dag has no mapped expansion (the whole-run clear of mapped tasks is not ported).
-pub async fn clear_run_supported(dag_id: &str, run_id: &str, bytes: &[u8]) -> bool {
-    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
-        return false;
-    };
-    let allowed = [
-        "dry_run",
-        "only_failed",
-        "only_new",
-        "run_on_latest_version",
-        "note",
-    ];
-    if body.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return false;
-    }
-    if body.get("dry_run").and_then(Value::as_bool) != Some(false) {
-        return false;
-    }
-    for flag in ["only_failed", "only_new"] {
-        match body.get(flag) {
-            None | Some(Value::Null) => {}
-            Some(Value::Bool(false)) => {}
-            _ => return false,
-        }
-    }
-    match body.get("run_on_latest_version") {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
-        _ => return false,
-    }
-    if !matches!(
-        body.get("note"),
-        None | Some(Value::Null) | Some(Value::String(_))
-    ) {
-        return false;
-    }
-    let Some(pool) = airflow_db::pool().await else {
-        return false;
-    };
-    let tasks: Option<Value> = sqlx::query_scalar(
-        r#"
-        select s.data->'dag'->'tasks'
-          from dag_run dr
-          left join serialized_dag s on s.dag_version_id = dr.created_dag_version_id
-         where dr.dag_id = $1 and dr.run_id = $2
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    match tasks {
-        None => true,
-        Some(tasks) => !tasks.as_array().is_some_and(|tasks| {
-            tasks.iter().any(|task| {
-                task.get("__var")
-                    .and_then(|var| var.get("_needs_expansion"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
-            })
-        }),
-    }
-}
+pub use crate::clear_api::{
+    BulkClear, bulk_clear, bulk_clear_body_parse_failed, bulk_clear_entities,
+    bulk_clear_needs_proxy, clear_partitions, clear_partitions_needs_proxy, clear_run,
+    clear_run_needs_proxy, parse_bulk_clear, validate_bulk_clear,
+};
 
-/// One `clearDagRuns` entry after the URL/entry rules, plus the bulk note.
-#[derive(Debug)]
-pub struct BulkClear {
-    pub entries: Vec<(String, String)>,
-    pub note: Option<String>,
-    pub dry_run: bool,
-    pub only_failed: bool,
-}
-
-/// The two 400s of the bulk body (`dag_run.py:411-431`).
-pub fn parse_bulk_clear(url_dag_id: &str, bytes: &[u8]) -> Result<BulkClear, ApiError> {
-    let body = match serde_json::from_slice::<Value>(bytes) {
-        Ok(Value::Object(body)) => body,
-        _ => {
-            return Err(ApiError::BadRequest(
-                "The request body must be a JSON object".to_string(),
-            ));
-        }
-    };
-    let note = body.get("note").and_then(Value::as_str).map(str::to_string);
-    let dry_run = body.get("dry_run").and_then(Value::as_bool).unwrap_or(true);
-    let only_failed = body
-        .get("only_failed")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let mut entries: Vec<(String, String)> = Vec::new();
-    let mut seen = HashSet::new();
-    let wildcard = url_dag_id == "~";
-    for item in body
-        .get("dag_runs")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(run_id) = item.get("dag_run_id").and_then(Value::as_str) else {
-            continue;
-        };
-        // Python truthiness: an empty `dag_id` counts as absent (`dag_run.py:421-422`).
-        let entry_dag = item
-            .get("dag_id")
-            .and_then(Value::as_str)
-            .filter(|dag_id| !dag_id.is_empty());
-        let dag_id = if wildcard {
-            match entry_dag.filter(|dag_id| *dag_id != "~") {
-                Some(dag_id) => dag_id.to_string(),
-                None => {
-                    return Err(ApiError::BadRequest(format!(
-                        "When the URL dag_id is '~', every entry must provide a concrete dag_id \
-                         (missing on dag_run_id: '{run_id}')."
-                    )));
-                }
-            }
-        } else {
-            if let Some(entry_dag) = entry_dag
-                && entry_dag != url_dag_id
-            {
-                return Err(ApiError::BadRequest(format!(
-                    "Entry dag_id '{entry_dag}' does not match the URL dag_id '{url_dag_id}'."
-                )));
-            }
-            url_dag_id.to_string()
-        };
-        if seen.insert((dag_id.clone(), run_id.to_string())) {
-            entries.push((dag_id, run_id.to_string()));
-        }
-    }
-    Ok(BulkClear {
-        entries,
-        note,
-        dry_run,
-        only_failed,
-    })
-}
-
-/// The run's serialized tasks contain a mapped task; `None` when the run/version is missing.
-async fn run_has_mapped_tasks(
-    pool: &PgPool,
+pub async fn clear_task_instances_needs_proxy(
     dag_id: &str,
-    run_id: &str,
-) -> Result<Option<bool>, sqlx::Error> {
-    let tasks: Option<Value> = sqlx::query_scalar(
-        r#"
-        select s.data->'dag'->'tasks'
-          from dag_run dr
-          left join serialized_dag s on s.dag_version_id = dr.created_dag_version_id
-         where dr.dag_id = $1 and dr.run_id = $2
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(tasks.map(|tasks| {
-        tasks.as_array().is_some_and(|tasks| {
-            tasks.iter().any(|task| {
-                task.get("__var")
-                    .and_then(|var| var.get("_needs_expansion"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
-            })
-        })
-    }))
-}
-
-/// Whether the bulk clear may answer natively: the full-clear body shape and no mapped task in
-/// any addressed run.
-pub async fn bulk_clear_supported(url_dag_id: &str, bytes: &[u8]) -> bool {
-    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
-        return false;
-    };
-    let allowed = [
-        "dag_runs",
-        "dry_run",
-        "only_failed",
-        "only_new",
-        "run_on_latest_version",
-        "note",
-        "partition_key",
-        "partition_date_start",
-        "partition_date_end",
-    ];
-    if body.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return false;
-    }
-    if [
-        "partition_key",
-        "partition_date_start",
-        "partition_date_end",
-    ]
-    .iter()
-    .any(|key| body.get(*key).is_some_and(|value| !value.is_null()))
-    {
-        return false;
-    }
-    match body.get("dry_run") {
-        None | Some(Value::Bool(_)) => {}
-        _ => return false,
-    }
-    match body.get("only_failed") {
-        None | Some(Value::Bool(_)) => {}
-        _ => return false,
-    }
-    match body.get("only_new") {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
-        _ => return false,
-    }
-    match body.get("run_on_latest_version") {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
-        _ => return false,
-    }
-    // `note: str | None = Field(None, max_length=1000)` (`datamodels/dag_run.py:135`).
-    if !matches!(
-        body.get("note"),
-        None | Some(Value::Null) | Some(Value::String(_))
-    ) || body
-        .get("note")
-        .and_then(Value::as_str)
-        .is_some_and(|note| note.chars().count() > 1000)
-    {
-        return false;
-    }
-    let Some(items) = body.get("dag_runs").and_then(Value::as_array) else {
-        return false;
-    };
-    if items.is_empty() {
-        return false;
-    }
-    for item in items {
-        let Some(Value::Object(item)) = Some(item) else {
-            return false;
-        };
-        if item
-            .keys()
-            .any(|key| !["dag_run_id", "dag_id", "state", "note"].contains(&key.as_str()))
-        {
-            return false;
-        }
-        if !matches!(item.get("dag_run_id"), Some(Value::String(_))) {
-            return false;
-        }
-        if !matches!(
-            item.get("dag_id"),
-            None | Some(Value::Null) | Some(Value::String(_))
-        ) {
-            return false;
-        }
-        // `state` is a `DagRunMutableStates | None` the clear ignores; anything else is a 422.
-        if !matches!(item.get("state"), None | Some(Value::Null)) {
-            return false;
-        }
-        if !matches!(
-            item.get("note"),
-            None | Some(Value::Null) | Some(Value::String(_))
-        ) || item
-            .get("note")
-            .and_then(Value::as_str)
-            .is_some_and(|note| note.chars().count() > 1000)
-        {
-            return false;
-        }
-    }
-    let Ok(bulk) = parse_bulk_clear(url_dag_id, bytes) else {
-        // The URL/entry rules are the handler's 400; keep it native.
-        return true;
-    };
-    let Some(pool) = airflow_db::pool().await else {
-        return false;
-    };
-    for (dag_id, run_id) in &bulk.entries {
-        match run_has_mapped_tasks(pool, dag_id, run_id).await {
-            Ok(Some(true)) => return false,
-            Ok(_) => {}
-            Err(_) => return false,
-        }
-    }
-    true
-}
-
-/// The Dags `requires_access_dag_run_clear_bulk` authorizes: each entry's `dag_id or URL dag`,
-/// skipping `None`/empty/`~` (`security.py:1147-1152`).
-pub fn bulk_clear_entities(url_dag_id: &str, bytes: &[u8]) -> Vec<String> {
-    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
-        return Vec::new();
-    };
-    body.get("dag_runs")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let entry_dag = item
-                .get("dag_id")
-                .and_then(Value::as_str)
-                .filter(|dag_id| !dag_id.is_empty())
-                .unwrap_or(url_dag_id);
-            (entry_dag != "~" && !entry_dag.is_empty()).then(|| entry_dag.to_string())
-        })
-        .collect()
-}
-
-/// `POST /dags/{dag_id}/clearDagRuns` for the shape `bulk_clear_supported` accepts: each entry is
-/// the proven single-run clear, the note applies to every run, and the answer is the run
-/// collection (`dag_run.py:432-475`).
-pub async fn bulk_clear(
-    url_dag_id: &str,
     bytes: &[u8],
-    user_id: Option<&str>,
-) -> Result<String, ApiError> {
-    let bulk = parse_bulk_clear(url_dag_id, bytes)?;
-    let pool = airflow_db::pool()
-        .await
-        .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
-    // The reference shares one session, so a later entry's 404 leaves no earlier run cleared:
-    // resolve every run and Dag before the first mutation.
-    for (dag_id, run_id) in &bulk.entries {
-        let run_exists: bool = sqlx::query_scalar(
-            "select exists (select 1 from dag_run where dag_id = $1 and run_id = $2)",
+) -> Result<bool, ApiError> {
+    let Ok(body) = parse_clear(bytes) else {
+        return Ok(false);
+    };
+    if body.loop_selection.is_some() || body.dry_run {
+        return Ok(false);
+    }
+    let mut run_version_id: Option<String> = None;
+    let mut run_logical_date: Option<DateTime<Utc>> = None;
+    if let Some(run_id) = &body.dag_run_id {
+        let pool = airflow_db::pool()
+            .await
+            .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
+        let row = sqlx::query(
+            "select logical_date, created_dag_version_id::text as version_id \
+             from dag_run where dag_id = $1 and run_id = $2",
         )
         .bind(dag_id)
         .bind(run_id)
-        .fetch_one(pool)
+        .fetch_optional(pool)
         .await
         .map_err(internal)?;
-        if !run_exists {
-            return Err(ApiError::NotFound(format!(
-                "The DagRun with dag_id: `{dag_id}` and run_id: `{run_id}` was not found"
-            )));
-        }
-        let dag_exists: bool =
-            sqlx::query_scalar("select exists (select 1 from dag where dag_id = $1)")
-                .bind(dag_id)
-                .fetch_one(pool)
-                .await
-                .map_err(internal)?;
-        if !dag_exists {
-            return Err(ApiError::NotFound(format!(
-                "Dag with id {dag_id} was not found"
-            )));
-        }
+        let Some(row) = row else { return Ok(false) };
+        run_logical_date = row.try_get("logical_date").map_err(internal)?;
+        run_version_id = row.try_get("version_id").map_err(internal)?;
     }
-    if bulk.dry_run {
-        let mut affected = Vec::new();
-        for (dag_id, run_id) in &bulk.entries {
-            let body = json!({
-                "dry_run": true,
-                "only_failed": bulk.only_failed,
-                "only_running": false,
-                "dag_run_id": run_id,
-                "reset_dag_runs": true,
-                "keep_task_state": true,
-            });
-            let response = clear(pool, dag_id, body.to_string().as_bytes(), user_id).await?;
-            let parsed: Value = serde_json::from_str(&response).map_err(internal)?;
-            if let Some(items) = parsed.get("task_instances").and_then(Value::as_array) {
-                affected.extend(items.iter().cloned());
-            }
-        }
-        let total_entries = affected.len() as i64;
-        return Ok(json!({
-            "task_instances": affected,
-            "total_entries": total_entries,
-        })
-        .to_string());
-    }
-    let mut runs = Vec::with_capacity(bulk.entries.len());
-    for (dag_id, run_id) in &bulk.entries {
-        let body = json!({
-            "dry_run": false,
-            "only_failed": bulk.only_failed,
-            "only_running": false,
-            "dag_run_id": run_id,
-            "reset_dag_runs": true,
-            "keep_task_state": true,
-        });
-        clear(pool, dag_id, body.to_string().as_bytes(), user_id).await?;
-        if let Some(note) = &bulk.note {
-            crate::dag_run_patch::set_run_note(dag_id, run_id, note, user_id).await?;
-        }
-        let run = crate::dag_runs::run(pool, dag_id, run_id)
-            .await
-            .map_err(internal)?
-            .ok_or_else(|| ApiError::NotFound("Dag run not found after clearing".to_string()))?;
-        runs.push(run);
-    }
-    Ok(crate::dag_runs::DagRunCollection {
-        dag_runs: runs,
-        total_entries: bulk.entries.len() as i64,
-        total_entries_limit: None,
-        next_cursor: None,
-        previous_cursor: None,
-    }
-    .to_json())
-}
-
-/// `POST …/dagRuns/{run}/clear` for the shape `clear_run_supported` accepts.
-pub async fn clear_run(
-    dag_id: &str,
-    run_id: &str,
-    note: Option<&str>,
-    user_id: Option<&str>,
-) -> Result<String, ApiError> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
-    let exists: bool = sqlx::query_scalar(
-        "select exists (select 1 from dag_run where dag_id = $1 and run_id = $2)",
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .fetch_one(pool)
-    .await
-    .map_err(internal)?;
-    if !exists {
-        return Err(ApiError::NotFound(format!(
-            "The DagRun with dag_id: `{dag_id}` and run_id: `{run_id}` was not found"
-        )));
+    let Some((dag_value, client_defaults)) =
+        serialized_for(pool, dag_id, run_version_id.as_deref())
+            .await
+            .map_err(internal)?
+    else {
+        return Ok(false);
+    };
+    let tasks = serialized_tasks(&dag_value, client_defaults.as_ref());
+    if resolve_run_on_latest_version(body.run_on_latest_version, &dag_value) {
+        return Ok(false);
     }
-    let has_dag: bool = sqlx::query_scalar("select exists (select 1 from dag where dag_id = $1)")
-        .bind(dag_id)
-        .fetch_one(pool)
-        .await
-        .map_err(internal)?;
-    if !has_dag {
-        return Err(ApiError::NotFound(format!(
-            "The Dag with ID: `{dag_id}` was not found"
-        )));
+    let mut markers = body.task_ids.clone();
+    if let Some(markers) = markers.as_mut()
+        && (body.include_upstream || body.include_downstream)
+    {
+        let requested: Vec<String> = markers
+            .iter()
+            .map(|marker| match marker {
+                TaskMarker::Plain(task_id) | TaskMarker::Mapped(task_id, _) => task_id.clone(),
+            })
+            .collect();
+        for task_id in relatives(
+            &tasks,
+            &requested,
+            body.include_upstream,
+            body.include_downstream,
+        ) {
+            if !requested.contains(&task_id) {
+                markers.push(TaskMarker::Plain(task_id));
+            }
+        }
     }
-    let body = json!({
-        "dry_run": false,
-        "only_failed": false,
-        "only_running": false,
-        "dag_run_id": run_id,
-        "reset_dag_runs": true,
-        "keep_task_state": true,
-    });
-    clear(pool, dag_id, body.to_string().as_bytes(), user_id).await?;
-    if let Some(note) = note {
-        crate::dag_run_patch::set_run_note(dag_id, run_id, note, user_id).await?;
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let result: Result<bool, sqlx::Error> = async {
+        let definition_version: Option<String> = match run_version_id.clone() {
+            Some(version) => Some(version),
+            None => task_version(&mut tx, dag_id, None).await?,
+        };
+        let ids = candidates(&mut tx, dag_id, &body, run_logical_date, markers.as_deref()).await?;
+        if unported_selection(&mut tx, &ids).await?.is_some() {
+            return Ok(false);
+        }
+        for id in &ids {
+            let row = sqlx::query(
+                "select task_id, state, dag_version_id::text as version_id, \
+                 (executor_config is not null) as config_present \
+                 from task_instance where id = $1::uuid",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            let task_id: String = row.try_get("task_id")?;
+            let state: Option<String> = row.try_get("state")?;
+            if matches!(state.as_deref(), Some("running" | "restarting")) {
+                continue;
+            }
+            let task = tasks.get(&task_id).cloned().unwrap_or_else(|| json!({}));
+            if !crate::clear_api::task_has_executor_config(&task) {
+                continue;
+            }
+            let old_version: Option<String> = row.try_get("version_id")?;
+            let config_present: bool = row.try_get("config_present")?;
+            if old_version.as_deref() != definition_version.as_deref() || !config_present {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
-    let run = crate::dag_runs::run(pool, dag_id, run_id)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| {
-            ApiError::NotFound(format!(
-                "The DagRun with dag_id: `{dag_id}` and run_id: `{run_id}` was not found"
-            ))
-        })?;
-    Ok(run.to_json())
+    .await;
+    let _ = tx.rollback().await;
+    result.map_err(internal)
 }
 
 pub async fn clear_task_instances(
@@ -1651,208 +1367,4 @@ mod tests {
             TaskMarker::Mapped("b".to_string(), 4_294_967_296)
         );
     }
-}
-
-/// One matched partition run: `(id, run_id, partition_key, partition_date)`.
-type PartitionRun = (i32, String, Option<String>, Option<DateTime<Utc>>);
-
-/// The `clearPartitions` shapes this port answers: exactly one of `run_id`, `partition_key` or a
-/// partition date window, with `clear_task_instances` and `dry_run` optional. Invalid shapes stay
-/// on the proxy, including their 422s (`datamodels/dag_run.py:332-354`).
-pub fn clear_partitions_supported(bytes: &[u8]) -> bool {
-    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
-        return false;
-    };
-    let allowed = [
-        "run_id",
-        "partition_key",
-        "partition_date_start",
-        "partition_date_end",
-        "clear_task_instances",
-        "dry_run",
-    ];
-    if body.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return false;
-    }
-    match body.get("clear_task_instances") {
-        None | Some(Value::Bool(_)) => {}
-        _ => return false,
-    }
-    match body.get("dry_run") {
-        None | Some(Value::Bool(_)) => {}
-        _ => return false,
-    }
-    let run_present = match body.get("run_id") {
-        None | Some(Value::Null) => false,
-        Some(Value::String(_)) => true,
-        Some(_) => return false,
-    };
-    let key_present = match body.get("partition_key") {
-        None | Some(Value::Null) => false,
-        Some(Value::String(_)) => true,
-        Some(_) => return false,
-    };
-    let mut window_present = false;
-    for key in ["partition_date_start", "partition_date_end"] {
-        match body.get(key) {
-            None | Some(Value::Null) => {}
-            Some(Value::String(text)) => {
-                if chrono::DateTime::parse_from_rfc3339(text).is_err() {
-                    return false;
-                }
-                window_present = true;
-            }
-            Some(_) => return false,
-        }
-    }
-    (run_present as u8 + key_present as u8 + window_present as u8) == 1
-}
-
-fn partition_bound(
-    body: &serde_json::Map<String, Value>,
-    key: &str,
-    timetable: &airflow_timetable::Timetable,
-) -> Option<DateTime<Utc>> {
-    let text = body.get(key)?.as_str()?;
-    chrono::DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|value| timetable.localize_partition_datetime(value.with_timezone(&Utc)))
-}
-
-/// `POST /dags/{dag_id}/clearPartitions` for the shapes `clear_partitions_supported` accepts:
-/// the partition fields of the selected runs are reset, the requested TaskInstances are cleared and
-/// the counts come back (`routes/public/dag_run.py:480-510`, `models/dagrun.py:2914-3060`).
-pub async fn clear_partitions(dag_id: &str, bytes: &[u8]) -> Result<String, ApiError> {
-    let body = match serde_json::from_slice::<Value>(bytes) {
-        Ok(Value::Object(body)) => body,
-        _ => {
-            return Err(ApiError::BadRequest(
-                "The request body must be a JSON object".to_string(),
-            ));
-        }
-    };
-    let dry_run = body.get("dry_run").and_then(Value::as_bool).unwrap_or(true);
-    let clear_tis = body
-        .get("clear_task_instances")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let run_id = body.get("run_id").and_then(Value::as_str);
-    let partition_key = body.get("partition_key").and_then(Value::as_str);
-    let pool = airflow_db::pool()
-        .await
-        .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
-    let some_data: Option<sqlx::types::Json<Value>> = sqlx::query_scalar(
-        "select s.data from serialized_dag s join dag_version v on v.id = s.dag_version_id \
-         where s.dag_id = $1 order by v.version_number desc limit 1",
-    )
-    .bind(dag_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(internal)?;
-    let Some(data) = some_data else {
-        return Err(ApiError::NotFound(format!(
-            "The Dag with ID: `{dag_id}` was not found"
-        )));
-    };
-    let timetable = data
-        .0
-        .get("dag")
-        .and_then(|dag| dag.get("timetable"))
-        .and_then(|timetable| airflow_timetable::from_serialized(timetable).ok())
-        .ok_or_else(|| {
-            ApiError::NotPorted("the partition date window needs the native timetable".to_string())
-        })?;
-    let start = partition_bound(&body, "partition_date_start", &timetable);
-    let end = partition_bound(&body, "partition_date_end", &timetable);
-
-    let runs: Vec<PartitionRun> = if let Some(run_id) = run_id {
-        sqlx::query_as(
-            "select id, run_id, partition_key, partition_date from dag_run \
-                 where dag_id = $1 and run_id = $2 order by partition_date, run_id",
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .fetch_all(pool)
-        .await
-        .map_err(internal)?
-    } else if let Some(partition_key) = partition_key {
-        sqlx::query_as(
-            "select id, run_id, partition_key, partition_date from dag_run \
-                 where dag_id = $1 and partition_key = $2 order by partition_date, run_id",
-        )
-        .bind(dag_id)
-        .bind(partition_key)
-        .fetch_all(pool)
-        .await
-        .map_err(internal)?
-    } else if start.is_some() || end.is_some() {
-        sqlx::query_as(
-            "select id, run_id, partition_key, partition_date from dag_run \
-                 where dag_id = $1 and (partition_key is not null or partition_date is not null) \
-                   and ($2::timestamptz is null or partition_date >= $2) \
-                   and ($3::timestamptz is null or partition_date <= $3) \
-                 order by partition_date, run_id",
-        )
-        .bind(dag_id)
-        .bind(start)
-        .bind(end)
-        .fetch_all(pool)
-        .await
-        .map_err(internal)?
-    } else {
-        return Err(ApiError::BadRequest(
-            "Exactly one selector must be provided".to_string(),
-        ));
-    };
-    // Runs already cleared (both fields none) are skipped without `clear_task_instances`.
-    let ids: Vec<i32> = runs
-        .iter()
-        .filter(|(_, _, key, date)| key.is_some() || date.is_some())
-        .map(|(id, _, _, _)| *id)
-        .collect();
-    if !dry_run && !ids.is_empty() {
-        sqlx::query(
-            "update dag_run set partition_key = null, partition_date = null where id = any($1)",
-        )
-        .bind(&ids)
-        .execute(pool)
-        .await
-        .map_err(internal)?;
-    }
-    let mut task_instances_cleared: i64 = 0;
-    if clear_tis {
-        let run_ids: Vec<String> = runs
-            .iter()
-            .map(|(_, run_id, _, _)| run_id.clone())
-            .collect();
-        if !run_ids.is_empty() {
-            task_instances_cleared = sqlx::query_scalar(
-                "select count(*) from task_instance where dag_id = $1 and run_id = any($2)",
-            )
-            .bind(dag_id)
-            .bind(&run_ids)
-            .fetch_one(pool)
-            .await
-            .map_err(internal)?;
-            if !dry_run {
-                for run_id in &run_ids {
-                    let clear_body = json!({
-                        "dry_run": false,
-                        "only_failed": false,
-                        "only_running": false,
-                        "dag_run_id": run_id,
-                        "reset_dag_runs": true,
-                        "keep_task_state": true,
-                    });
-                    clear(pool, dag_id, clear_body.to_string().as_bytes(), None).await?;
-                }
-            }
-        }
-    }
-    Ok(json!({
-        "dag_runs_cleared": ids.len() as i64,
-        "task_instances_cleared": task_instances_cleared,
-        "dry_run": dry_run,
-    })
-    .to_string())
 }
