@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use airflow_dags::dag_list::{DAG_SELECT, Dag, build_dag, signing_secret};
+use airflow_dags::dag_list::{DAG_SELECT_ALIASED, Dag, build_dag, signing_secret};
 use airflow_ui_api::dto::dags::{
     DagFolder, DagFolderCollection, DagRecentTaskStateCounts, DagRecentTaskStateCountsCollection,
     DagRunLight, DagRunStateCounts, DagRunStateCountsCollection, DagRunStateCountsResponse,
@@ -48,6 +48,21 @@ pub enum TagMatchMode {
     All,
 }
 
+/// One `RangeFilter` (`parameters/range.py`): independent lower and upper bounds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DateRange {
+    pub gte: Option<DateTime<Utc>>,
+    pub gt: Option<DateTime<Utc>>,
+    pub lte: Option<DateTime<Utc>>,
+    pub lt: Option<DateTime<Utc>>,
+}
+
+impl DateRange {
+    pub fn is_active(&self) -> bool {
+        self.gte.is_some() || self.gt.is_some() || self.lte.is_some() || self.lt.is_some()
+    }
+}
+
 /// Every filter the native BFF applies. Absent values keep the upstream default.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiDagFilters {
@@ -72,6 +87,13 @@ pub struct UiDagFilters {
     pub timetable_type: Vec<String>,
     pub is_favorite: Option<bool>,
     pub teams: Vec<String>,
+    /// REST `/api/v2/dags` filters (left at their defaults by the UI BFF).
+    pub has_asset_schedule: Option<bool>,
+    pub asset_dependency: Option<String>,
+    pub latest_dag_run_state: Vec<Option<String>>,
+    pub dag_run_start_date: DateRange,
+    pub dag_run_end_date: DateRange,
+    pub is_scheduled: Option<bool>,
 }
 
 impl Default for UiDagFilters {
@@ -99,6 +121,12 @@ impl Default for UiDagFilters {
             timetable_type: Vec::new(),
             is_favorite: None,
             teams: Vec::new(),
+            has_asset_schedule: None,
+            asset_dependency: None,
+            latest_dag_run_state: Vec::new(),
+            dag_run_start_date: DateRange::default(),
+            dag_run_end_date: DateRange::default(),
+            is_scheduled: None,
         }
     }
 }
@@ -286,8 +314,7 @@ impl UiDagQuery {
     /// direction of the first requested key (`parameters/sort.py:117-121`).
     pub fn resolved_order(&self) -> Vec<(String, bool)> {
         let mut order = self.order.clone();
-        let columns: Vec<&str> = order.iter().map(|(name, _)| resolve_order(name)).collect();
-        if !columns.contains(&"d.dag_id") {
+        if !order.iter().any(|(name, _)| name == "dag_id") {
             let descending = order
                 .first()
                 .map(|(_, descending)| *descending)
@@ -297,8 +324,11 @@ impl UiDagQuery {
         order
     }
 
-    fn needs_latest_run_join(&self) -> bool {
+    pub(crate) fn needs_latest_run_join(&self) -> bool {
         self.filters.last_dag_run_state.is_some()
+            || !self.filters.latest_dag_run_state.is_empty()
+            || self.filters.dag_run_start_date.is_active()
+            || self.filters.dag_run_end_date.is_active()
             || self
                 .order
                 .iter()
@@ -315,10 +345,10 @@ const ORDER_FIELDS: &[&str] = &[
     "last_run_run_after",
 ];
 
-fn resolve_order(name: &str) -> &'static str {
+pub(crate) fn resolve_order(name: &str) -> &'static str {
     match name {
         "dag_id" => "d.dag_id",
-        "dag_display_name" => "d.dag_display_name",
+        "dag_display_name" => "coalesce(d.dag_display_name, d.dag_id)",
         "next_dagrun" => "d.next_dagrun",
         "last_run_state" => "lr.state",
         "last_run_start_date" => "lr.start_date",
@@ -327,7 +357,7 @@ fn resolve_order(name: &str) -> &'static str {
     }
 }
 
-fn max_page_size() -> i64 {
+pub(crate) fn max_page_size() -> i64 {
     airflow_config::get("api", "maximum_page_limit")
         .and_then(|value| value.parse().ok())
         .unwrap_or(MAX_PAGE_SIZE)
@@ -370,43 +400,22 @@ fn parse_boolean(field: &str, value: &str) -> Result<bool, ApiError> {
     })
 }
 
+fn query_param_error(error: airflow_dags::query::QueryParamError) -> ApiError {
+    ApiError::Invalid {
+        field: error.field().to_string(),
+        input: error.input,
+        message: error.message,
+        kind: error.kind,
+    }
+}
+
 /// Python integers have no width: values beyond `i64::MAX` saturate, negative values fail `ge=0`.
 fn parse_non_negative(field: &'static str, value: &str) -> Result<i64, ApiError> {
-    let parsed = parse_integer(field, value)?;
-    if parsed < 0 {
-        return Err(ApiError::Invalid {
-            field: field.into(),
-            input: value.into(),
-            message: "Input should be greater than or equal to 0".into(),
-            kind: "greater_than_equal",
-        });
-    }
-    Ok(parsed)
+    airflow_dags::query::parse_non_negative(field, value).map_err(query_param_error)
 }
 
 fn parse_integer(field: &str, value: &str) -> Result<i64, ApiError> {
-    let cleaned: String = value.trim().chars().filter(|c| *c != '_').collect();
-    match cleaned.parse::<i128>() {
-        Ok(parsed) => Ok(parsed.clamp(i64::MIN as i128, i64::MAX as i128) as i64),
-        Err(_) => {
-            let digits = cleaned.strip_prefix(['+', '-']).unwrap_or(&cleaned);
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                // An out-of-range Python int: value, not a syntax error.
-                return Ok(if cleaned.starts_with('-') {
-                    i64::MIN
-                } else {
-                    i64::MAX
-                });
-            }
-            Err(ApiError::Invalid {
-                field: field.into(),
-                input: value.into(),
-                message: "Input should be a valid integer, unable to parse string as an integer"
-                    .into(),
-                kind: "int_parsing",
-            })
-        }
-    }
+    airflow_dags::query::parse_integer(field, value).map_err(query_param_error)
 }
 
 /// Run the native list.
@@ -456,7 +465,7 @@ pub async fn list_query(
         .collect::<Vec<_>>()
         .join(", ");
     let page_sql = format!(
-        "{DAG_SELECT} d{joins} {where_sql} order by {order_sql} limit ${} offset ${}",
+        "{DAG_SELECT_ALIASED}{joins} {where_sql} order by {order_sql} limit ${} offset ${}",
         binds.len() + 1,
         binds.len() + 2
     );
@@ -495,7 +504,7 @@ pub async fn list_query(
 }
 
 /// The filtered `WHERE` fragment and its binds.
-fn where_clause(
+pub(crate) fn where_clause(
     filters: &UiDagFilters,
     user_id: Option<&str>,
     readable_dags: Option<&HashSet<String>>,
@@ -599,15 +608,13 @@ fn where_clause(
         }
     }
     if !filters.owners.is_empty() {
-        let patterns: Vec<String> = filters
+        let clauses = vec![r#"d.owners ilike ? escape '\'"#; filters.owners.len()].join(" or ");
+        let binds = filters
             .owners
             .iter()
-            .map(|owner| format!("%{}%", escape_like(owner)))
+            .map(|owner| Bind::Text(format!("%{}%", escape_like(owner))))
             .collect();
-        push(
-            r#"d.owners ilike any(?) escape '\'"#.to_string(),
-            vec![Bind::Texts(patterns)],
-        );
+        push(format!("({clauses})"), binds);
     }
     if !filters.teams.is_empty() {
         push(
@@ -625,12 +632,13 @@ fn where_clause(
     }
     if let Some(pattern) = &filters.dag_display_name_pattern {
         push(
-            search_clause("d.dag_display_name", pattern),
+            search_clause("coalesce(d.dag_display_name, d.dag_id)", pattern),
             bind_pattern(pattern),
         );
     }
     if let Some(pattern) = &filters.dag_display_name_prefix_pattern {
-        let (clause, closure_binds) = prefix_clause("d.dag_display_name", pattern);
+        let (clause, closure_binds) =
+            prefix_clause("coalesce(d.dag_display_name, d.dag_id)", pattern);
         push(clause, closure_binds);
     }
     if let Some(state) = &filters.last_dag_run_state {
@@ -665,6 +673,67 @@ fn where_clause(
             );
         }
     }
+    if let Some(has_asset_schedule) = filters.has_asset_schedule {
+        let clause = if has_asset_schedule {
+            "exists (select 1 from dag_schedule_asset_reference r where r.dag_id = d.dag_id)"
+        } else {
+            "not exists (select 1 from dag_schedule_asset_reference r where r.dag_id = d.dag_id)"
+        };
+        push(clause.to_string(), vec![]);
+    }
+    if let Some(asset_dependency) = &filters.asset_dependency {
+        let pattern = format!("%{}%", escape_like(asset_dependency));
+        push(
+            "d.dag_id in (select r.dag_id from dag_schedule_asset_reference r \
+                          join asset a on a.id = r.asset_id \
+                          where a.name ilike ? escape '\\' or a.uri ilike ? escape '\\')"
+                .to_string(),
+            vec![Bind::Text(pattern.clone()), Bind::Text(pattern)],
+        );
+    }
+    if !filters.latest_dag_run_state.is_empty() {
+        let mut has_null = false;
+        let mut values = Vec::new();
+        for state in &filters.latest_dag_run_state {
+            match state {
+                Some(state) => values.push(state.clone()),
+                None => has_null = true,
+            }
+        }
+        match (has_null, values.is_empty()) {
+            (true, true) => push("lr.state is null".to_string(), vec![]),
+            (true, false) => push(
+                "(lr.state is null or lr.state = any(?))".to_string(),
+                vec![Bind::Texts(values)],
+            ),
+            (false, _) => push("lr.state = any(?)".to_string(), vec![Bind::Texts(values)]),
+        }
+    }
+    for (column, range) in [
+        ("lr.start_date", &filters.dag_run_start_date),
+        ("lr.end_date", &filters.dag_run_end_date),
+    ] {
+        if let Some(value) = range.gte {
+            push(format!("{column} >= ?"), vec![Bind::Timestamp(value)]);
+        }
+        if let Some(value) = range.gt {
+            push(format!("{column} > ?"), vec![Bind::Timestamp(value)]);
+        }
+        if let Some(value) = range.lte {
+            push(format!("{column} <= ?"), vec![Bind::Timestamp(value)]);
+        }
+        if let Some(value) = range.lt {
+            push(format!("{column} < ?"), vec![Bind::Timestamp(value)]);
+        }
+    }
+    if let Some(is_scheduled) = filters.is_scheduled {
+        let clause = if is_scheduled {
+            "d.timetable_type not in ('NullTimetable', 'PartitionedAtRuntime')"
+        } else {
+            "d.timetable_type in ('NullTimetable', 'PartitionedAtRuntime')"
+        };
+        push(clause.to_string(), vec![]);
+    }
 
     (sql, binds)
 }
@@ -685,9 +754,9 @@ fn search_clause(column: &str, pattern: &str) -> String {
 }
 
 fn bind_pattern(pattern: &str) -> Vec<Bind> {
-    let term = if pattern == "~" { "%" } else { pattern };
-    if pattern.contains('|') {
-        let terms: Vec<&str> = pattern
+    let value = if pattern == "~" { "%" } else { pattern };
+    if value.contains('|') {
+        let terms: Vec<&str> = value
             .split('|')
             .map(str::trim)
             .filter(|term| !term.is_empty())
@@ -699,7 +768,7 @@ fn bind_pattern(pattern: &str) -> Vec<Bind> {
                 .collect();
         }
     }
-    vec![Bind::Text(format!("%{term}%"))]
+    vec![Bind::Text(format!("%{value}%"))]
 }
 
 /// `_PrefixPatternParam`: pipe = OR, `~` = match all, trailing punctuation stripped, range
@@ -1141,6 +1210,7 @@ pub async fn timetable_types(
             Bind::Int(value) => statement.bind(value),
             Bind::Int32(value) => statement.bind(value),
             Bind::Bool(value) => statement.bind(value),
+            Bind::Timestamp(value) => statement.bind(value),
         };
     }
     let rows: Vec<String> = statement.bind(limit).bind(offset).fetch_all(pool).await?;
@@ -1410,15 +1480,16 @@ fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Bind {
+pub(crate) enum Bind {
     Text(String),
     Texts(Vec<String>),
     Int(i64),
     Int32(i32),
     Bool(bool),
+    Timestamp(DateTime<Utc>),
 }
 
-fn bind_one<'q>(
+pub(crate) fn bind_one<'q>(
     query: sqlx::query::Query<'q, Postgres, PgArguments>,
     bind: Bind,
 ) -> sqlx::query::Query<'q, Postgres, PgArguments> {
@@ -1428,10 +1499,11 @@ fn bind_one<'q>(
         Bind::Int(value) => query.bind(value),
         Bind::Int32(value) => query.bind(value),
         Bind::Bool(value) => query.bind(value),
+        Bind::Timestamp(value) => query.bind(value),
     }
 }
 
-fn bind_all<'q>(
+pub(crate) fn bind_all<'q>(
     mut query: sqlx::query::Query<'q, Postgres, PgArguments>,
     binds: &[Bind],
 ) -> sqlx::query::Query<'q, Postgres, PgArguments> {
@@ -1441,7 +1513,7 @@ fn bind_all<'q>(
     query
 }
 
-fn bind_all_scalar<'q>(
+pub(crate) fn bind_all_scalar<'q>(
     mut query: sqlx::query::QueryScalar<'q, Postgres, i64, PgArguments>,
     binds: &[Bind],
 ) -> sqlx::query::QueryScalar<'q, Postgres, i64, PgArguments> {
@@ -1452,6 +1524,7 @@ fn bind_all_scalar<'q>(
             Bind::Int(value) => query.bind(value),
             Bind::Int32(value) => query.bind(value),
             Bind::Bool(value) => query.bind(value),
+            Bind::Timestamp(value) => query.bind(value),
         };
     }
     query
@@ -1569,7 +1642,7 @@ mod tests {
                 Bind::Bool(true),
                 Bind::Text("a".into()),
                 Bind::Text("b".into()),
-                Bind::Texts(vec!["%ops%".into()]),
+                Bind::Text("%ops%".into()),
             ]
         );
     }

@@ -97,26 +97,48 @@ pub async fn tags_scoped(readable_dags: Option<&HashSet<String>>) -> Result<TagC
 
 /// Parse `GET /api/v2/dagTags`: pagination, `name` ordering and the two pattern filters.
 pub fn parse_tag_params(query: &str) -> Result<TagParams, crate::ApiError> {
+    let pairs = crate::query::pairs(query);
     let mut params = TagParams::default();
-    let mut orders: Vec<String> = Vec::new();
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = crate::query::percent_decode(raw_key);
-        let value = crate::query::percent_decode(raw_value);
-        match key.as_str() {
-            "limit" => params.limit = parse_tag_non_negative("limit", &value)?.min(100),
-            "offset" => params.offset = parse_tag_non_negative("offset", &value)?,
-            "order_by" => orders.push(value),
-            "tag_name_pattern" => {
-                params.tag_name_pattern = Some(if value == "~" { "%".to_string() } else { value });
-            }
-            "tag_name_prefix_pattern" => {
-                params.tag_name_prefix_pattern =
-                    Some(if value == "~" { String::new() } else { value });
-            }
-            _ => {}
+    let mut errors = Vec::new();
+    if let Some(raw) = crate::query::last(&pairs, "limit") {
+        match crate::query::parse_non_negative("limit", raw) {
+            Ok(value) => params.limit = value.min(100),
+            Err(error) => errors.push(error),
         }
     }
+    if let Some(raw) = crate::query::last(&pairs, "offset") {
+        match crate::query::parse_non_negative("offset", raw) {
+            Ok(value) => params.offset = value,
+            Err(error) => errors.push(error),
+        }
+    }
+    if let Some(value) = crate::query::last(&pairs, "tag_name_pattern") {
+        params.tag_name_pattern = Some(if value == "~" {
+            "%".to_string()
+        } else {
+            value.to_string()
+        });
+    }
+    if let Some(value) = crate::query::last(&pairs, "tag_name_prefix_pattern") {
+        params.tag_name_prefix_pattern = Some(if value == "~" {
+            String::new()
+        } else {
+            value.to_string()
+        });
+    }
+    if !errors.is_empty() {
+        return Err(crate::ApiError::Unprocessable(serde_json::Value::Array(
+            errors
+                .iter()
+                .map(crate::query::QueryParamError::to_json)
+                .collect(),
+        )));
+    }
+    let orders: Vec<String> = pairs
+        .iter()
+        .filter(|(key, _)| key == "order_by")
+        .map(|(_, value)| value.clone())
+        .collect();
     if orders.len() > 10 {
         return Err(crate::ApiError::BadRequest(
             crate::dag_list::ordering_too_many_detail(&orders),
@@ -132,37 +154,6 @@ pub fn parse_tag_params(query: &str) -> Result<TagParams, crate::ApiError> {
     }
     params.descending = orders.first().is_some_and(|raw| raw.starts_with('-'));
     Ok(params)
-}
-
-fn parse_tag_non_negative(field: &'static str, value: &str) -> Result<i64, crate::ApiError> {
-    let text = value.trim();
-    let digits = text
-        .strip_prefix('-')
-        .or_else(|| text.strip_prefix('+'))
-        .unwrap_or(text);
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(crate::ApiError::Unprocessable(serde_json::json!([{
-            "type": "int_parsing",
-            "loc": ["query", field],
-            "msg": "Input should be a valid integer, unable to parse string as an integer",
-            "input": value,
-        }])));
-    }
-    let parsed: i128 = text.parse().unwrap_or(if text.starts_with('-') {
-        i128::MIN
-    } else {
-        i128::MAX
-    });
-    if parsed < 0 {
-        return Err(crate::ApiError::Unprocessable(serde_json::json!([{
-            "type": "greater_than_equal",
-            "loc": ["query", field],
-            "msg": "Input should be greater than or equal to 0",
-            "input": value,
-            "ctx": { "ge": 0 },
-        }])));
-    }
-    Ok(parsed.min(i64::MAX as i128) as i64)
 }
 
 /// `GET /api/v2/dagTags` with the 3.4.1 filters, ordering and pagination.
@@ -426,5 +417,19 @@ mod tests {
         let err = parse_tag_params("limit=-1").expect_err("negative");
         assert_eq!(err.status(), 422);
         assert!(err.body().contains("greater_than_equal"));
+        let err = parse_tag_params("order_by=id&limit=-1&offset=x").expect_err("validation first");
+        assert_eq!(err.status(), 422);
+        let body: serde_json::Value = serde_json::from_str(&err.body()).unwrap();
+        assert_eq!(body["detail"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            parse_tag_params("limit=-1&limit=5")
+                .expect("last wins")
+                .limit,
+            5
+        );
+        assert_eq!(
+            parse_tag_params("limit=1_0").expect("pydantic int").limit,
+            10
+        );
     }
 }

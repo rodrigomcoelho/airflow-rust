@@ -27,7 +27,7 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 | Worker task child (`worker_bridge.py`) + supervisor/task-runner subprocess | One long-lived Python bridge per worker slot (lazily started, recycled after 100 workloads), housing the supervisor and its per-task runner child | **Yes per slot** | U Dag import/operator/callback (task-runner child); supervisor and task-runner glue I |
 | Triggerer child (`triggerer_child.py`) | One child per assigned trigger | **Yes per deferred trigger** | U trigger class/`run()`/callback; decrypt/event protocol/task-end/`CallbackTrigger` moved to Rust; minimal serde payload shim I |
 | Metadata child (`metadata_child.py`) | One snapshot process at API-server startup, plus a short-lived hook child per connection test | **Yes** (one startup snapshot; hook child only for connection tests) | U plugin/provider code and hooks; DTO/validation/masking/pagination/cache moved to Rust (F2) |
-| Extra-links child (`extra_links_child.py`) | One fresh process per `.../links` request | **Yes** when links are requested | U operator link methods/plugins; TI resolution/DagBag/JSON I |
+| Extra-links child (`extra_links_child.py`) | A fresh links child only when a visible plugin link exists (or a custom `[core] xcom_backend` routes operator XCom links through it) | **Yes** when plugin links are requested; default operator XCom links are native (0 child spawns per request; plugin registry comes from the F2 startup snapshot) | U plugin `get_link` methods; TI/scope/version/task resolution, XCom link read/rendering, team lookup/filtering, sort/null/count/JSON moved to Rust (F3) |
 | Scheduler executor callback child (`executor_callback_child.py`) | One fresh process per pending executor callback | **Yes per callback** | U callback/DAG-file module; outer envelope/context/timeout (C1), path/loader framing/signature predicates/result adaptation/error formatting (C2) moved to Rust; serde kwargs decode I |
 | Init config seed | Native `airflow config list` in `airflow-init` (moved to Rust in F1) | **Yes, one-shot** | moved to Rust |
 | `airflow` CLI fallback | Any invocation outside the 14 native command shapes | **No** for default compose commands; runs the image Python CLI in the packaged image (P0) | Mixed U/I; see §1.9 |
@@ -405,41 +405,38 @@ server functions (`airflow-ui/src/plugins/catalog.rs:58`,
 
 ### 1.6 Extra-links child — `scripts/extra_links_child.py`
 
-**Spawn and frequency.** `crates/airflow-dags/src/extra_links.rs:19-21` checks `RUST_API_CHILD`;
-`extra_links()` (`120-183`) spawns `sh -c <RUST_API_CHILD>` per request (`126-155`) with a 120 s
-timeout (`152`) and relays the response/error (`156-182`). Compose line 104:
-`python3.13 /opt/airflow/scripts/extra_links_child.py`. Rust callers: REST
-`GET .../taskInstances/{task_id}/links` via `route_101` (`units/mod.rs:2757-2769`, proxies if
-`!native()` at `2758`), and Dioxus task-instance links
-(`airflow-api-core/src/ui/detail.rs:338-358`, server fn
+**Moved in F3 (2026-12-21).** `crates/airflow-dags/src/extra_links.rs` now owns the route:
+`parse_query` validation, `resolve_scope` (`TaskScopeDep`), the `TaskInstance` query with
+`working_set` / `include_all_attempts` and `try_number` semantics, pinned/legacy Dag version and
+task lookup with the exact 404s, `multi_team` Dag team lookup, link precedence/visibility
+filtering, ordering, null coercion, count and JSON framing. Operator links serialized in
+`_operator_extra_links` resolve natively from the dual `xcom_v2`/`xcom_v1` store (the 3.4.1
+`XComModel.get_many` producer/try/region filters, `json.loads` + `stringify`). The plugin link
+registry (names, matching operator classes, class team sets) is part of the F2 startup metadata
+snapshot (`scripts/metadata_child.py` `extra_link_plugins`, read through `metadata.rs`); the
+extra-links child only handles a `links` call, invoked when a visible plugin link exists or a
+custom `[core] xcom_backend` delegates operator XCom links to Python, reconstructing the
+serialized task with `load_op_links=True` and running `get_extra_links` for the Rust-selected
+names. Default operator-XCom requests spawn no child. `RUST_API_CHILD` plus the metadata snapshot
+child remain the native gate (`!native()` proxies when either is unset; compose line 104:
+`python3.13 /opt/airflow/scripts/extra_links_child.py`); Rust callers are REST
+`GET .../taskInstances/{task_id}/links` via `route_101` (`units/mod.rs:2757-2769`) and Dioxus
+task-instance links (`airflow-api-core/src/ui/detail.rs:338-358`, server fn
 `airflow-ui/src/data/server_fns/task_instance.rs:452-497`).
-
-**What it does, line-referenced.**
-
-- `scripts/extra_links_child.py:18-105`: reads request JSON (`19`), imports FastAPI/SQLAlchemy/
-  Airflow (`21-31`), parses query identifiers (`33-39`), opens a DB session, constructs
-  `DBDagBag(load_op_links=True)` and `TaskCoordinateResolver` (`41-43`), resolves task scope
-  (`45-55`), queries the `TaskInstance` by dag/run/task/region/try (`57-70`), resolves the task
-  from the pinned Dag version or latest (`72-84`), optionally applies `multi_team` plugin
-  visibility (`87-101`), calls every link method (`103`), sorts/null-coalesces and returns
-  `{extra_links,total_entries}` (`104-105`); top-level error JSON is at `107-114`.
 
 **(U) User code.**
 
-- Operator/plugin link production: `task.extra_links` and `task.get_extra_links(ti, name)` (`86`,
-  `103`), including the user Dag/operator module imported through `DBDagBag(load_op_links=True)`
-  (`42`) and plugin global-extra-link visibility code (`87-101`).
+- Plugin link methods (`BaseOperatorLink.get_link`), including plugin global/operator links and
+  custom operator classes reached by plugin matching; plugin metadata discovery inside the child
+  when plugin links are registered.
 
 **(I) Airflow internals.**
 
-- JSON request/response/error framing (`19`, `107-114`), per-request process spawn and timeout
-  (`extra_links.rs:126-155`).
-- DB session, full `DBDagBag` load (which imports the user Dag file in Python), task scope and
-  `TaskCoordinateResolver` lookup (`41-55`), `TaskInstance` query with region/try/attempt
-  semantics (`57-70`), task resolution/404 mapping (`72-84`), `multi_team` team lookup and link
-  visibility filtering (`87-101`), sorting/null coercion/count (`103-105`). The TI/task/team
-  resolution already exists natively in Rust (`airflow-dags` task coordinate/scope crates); the
-  child should only run the user's `get_extra_links` methods against a minimal task object.
+- Everything else is Rust in `airflow-dags/src/extra_links.rs`: JSON/error framing, task scope,
+  `TaskInstance` lookup, Dag version/task resolution, `multi_team` team lookup and visibility
+  filtering, XCom operator-link read/render, sort/null/count and per-request spawn/timeout. The
+  pre-F3 child's per-request `DBDagBag(load_op_links=True)`, `TaskCoordinateResolver`,
+  `resolve_task_scope`, FastAPI/SQLAlchemy imports and full route logic are gone.
 
 ### 1.7 Scheduler executor callback child — `scripts/executor_callback_child.py`
 
@@ -570,16 +567,26 @@ script because `/home/airflow/.local/bin` comes first in `PATH` (`Dockerfile:76-
 | `airflow db migrate` | `403-416` |
 | `airflow config get-value <section> <key>` | `417-424` |
 
+**Admin families (F12, partial, 2026-12-22).** `crates/airflow-cli` (dispatched from `airflow.rs`
+before the fallback) handles `pools get/set/delete/import/export`, `variables
+get/set/delete/import/export`, `connections get/add/delete/import/export`, and the `variables
+list`/`connections list` `--show-values`/`--hide-sensitive`/`--output table` shapes natively, with
+JSON and `.env` import/export, `AIRFLOW_VAR_*`/`AIRFLOW_CONN_*` precedence, hidden-source warnings,
+and the existing rich table renderer. YAML import/export, `connections test` (provider hook),
+`connections create-default-connections`, `db` extras, `config` extras, `jobs` list/check edge
+flags, `users` list/delete, `info`, `tasks` admin operations, and argparse/help/uncaught-traceback
+shapes stay on the fallback.
+
 Everything else reaches the single fallback edge (`airflow.rs:428-441`): it logs
 `args.join(" ")` to `RUST_FALLBACK_LOG`, then runs `sh $ROOT/scripts/run-original-cli.sh <args>`
 when that host script exists, or `python3.13 -m airflow <args>` (overridable with `AIRFLOW_PYTHON`)
 when it does not, as in the packaged image (`ROOT` is the compile-time
 `concat!(env!("CARGO_MANIFEST_DIR"), "/../..")`, `airflow.rs:8`; a spawn failure reports the command
 and exits 127). That includes `plugins list`, `providers list`, `tasks *`, the `dags`
-write/test/reserialize subcommands, `db reset|init|clean|check|...`, `pools|variables|connections`
-write subcommands, `users list|delete|...`, `jobs list`, `info`, `api-server`, and edge invocations
-of the native guards (`jobs check --local`, unknown job type, `users create` with missing args or
-an invalid role).
+write/test/reserialize subcommands, `db reset|init|clean|check|...`, the unported pool/variable/
+connection shapes listed above, `users list|delete|...`, `jobs list`, `info`, `api-server`, and edge
+invocations of the native guards (`jobs check --local`, unknown job type, `users create` with
+missing args or an invalid role).
 
 **What it runs.**
 
@@ -604,10 +611,10 @@ the image's own `python3.13 -m airflow` output and exit code.
 `tasks test`, `dags reserialize` (imports user Dag files), `plugins list` and `providers list`
 (read installed plugins/providers). These must keep a Python path only for the user-code part.
 
-**(I) Airflow internals in the fallback.** All other commands: `db *`, `config *` extras,
-`pools`/`variables`/`connections` mutations, `users *`, `jobs *`, `info`, `api-server`, CLI
-argument parsing/error/help formatting, rich table rendering, and service commands. These must
-move to Rust (or be answered natively); none of them should depend on `run-original-cli.sh`.
+**(I) Airflow internals in the fallback.** All other commands: `db *`, `config *` extras, the
+unported `pools`/`variables`/`connections` shapes, `users *`, `jobs *`, `info`, `api-server`, CLI
+argument parsing/error/help formatting, and service commands. These must move to Rust (or be
+answered natively); none of them should depend on `run-original-cli.sh`.
 
 ### 1.10 Host-only adapters and non-product scripts
 
@@ -676,7 +683,7 @@ is a safety valve and not a production trigger.
 | Clear endpoints | `route_92` `2578-2613` (`2605`), `route_93` `2615-2645` (`2637`), `route_99` `2707-2735` (`2725`); `clear.rs:1059-1121,1229-1319,1662-1709` | Clear run: body keys outside allowed, `dry_run` absent or not `false`, `only_failed`/`only_new` true/non-bool, `run_on_latest_version` true, bad note, DB unavailable, `_needs_expansion` mapped tasks. Bulk clear: partition fields present, `dry_run`/flags shapes, unknown item keys, mapped expansion. Clear partitions: not exactly one of run/key/date-window, invalid RFC3339, unknown/typed fields | **Yes** for dry-run (`dry_run` not explicitly `false`) and valid flags/mapped tasks; native for common explicit `dry_run:false` clear; malformed shapes safety net |
 | Backfill create/dry-run | `route_102` `2793-2847` (`2811`,`2833`), `route_103` `2857-2890` (`2874`,`2882`) | Body not the common `parse_create_backfill` shape, unknown fields, unsupported timetable/partitioned/conf/drain/reprocess behavior, missing Dag/serialized data | Common body native; other valid shapes + malformed bodies proxy |
 | DagVersions diff | `route_100` `2737-2755` (`2752`); `dag_version_diff.rs:191-213,345+` | Query has a valid version pair and stored row has compressed data with null `data`, schema `__version==1`, or non-null `client_defaults` | No: legacy/unsupported payload; missing rows native 404, canonicalization unsupported native 501 |
-| Extra links | `route_101` `2757-2769` (`2758` combined kill switch + `!extra_links_native()`) | `RUST_API_CHILD` unset (`extra_links.rs:19-21`) | **No proxy in default** (child spawns instead); proxy when child env missing |
+| Extra links | `route_101` `2757-2769` (`2758` combined kill switch + `!extra_links_native()`) | `RUST_API_CHILD` or `RUST_API_METADATA_CHILD` unset (`extra_links.rs:19-21`) | **No proxy in default** (native resolution; child only for plugin links or custom XCom backend); proxy when either child env is missing |
 | Metadata routes | `metadata_route` `2979-3041` (`2986` kill switch + `!metadata_native()`, `2996` invalid `limit`/`offset`, `3012`/`3015` non-Simple claims on team plugins) | `RUST_API_METADATA_CHILD` unset, invalid query params, multi-team non-Simple claim fallback | **No proxy in default** (child spawns instead); proxy in dev without env / invalid query |
 | Config | `route_2` `1005-1010`, `route_3` `1012-1027` | Kill switch or `expose_config()` true/non-sensitive-only (`airflow_api_core::config::expose_config`) | No: default expose_config=false answers native 403; expose_config=true proxies |
 | FAB/UI pages | `airflow_ui.rs:255,296,534,549` | `ui_or_proxy_with`: rust+unsupported or react+no dist; `static_or_proxy`: no dist otherwise (i18n native in F4); `page_or_proxy_with` final fallback; `ui_api_or_react` react non-GET | **Yes**: FAB `/auth/*` unowned pages/assets via `page_or_proxy_with` final proxy (`534`); React mode opt-in |
@@ -720,11 +727,12 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
   `parsing_processes` `dagproc_child.py --pool` workers, 0 new spawns per steady idle loop, though
   user Dag parsing/timetables/callbacks remain Python; **D2 moved** discovery to a cached Rust walk
   and change detection to Rust stat/hash snapshots, so the idle path calls no `--discover` and
-  bundles are cached for `refresh_interval`), extra-links child per links request, worker
-  bridge per task, triggerer child per trigger, executor callback child per callback, init config
-  seed once. The worker healthcheck is native Rust (`airflow-worker --healthcheck`, C3). The
-  metadata child is one startup snapshot (then exits) plus a short-lived hook child only for
-  connection tests.
+  bundles are cached for `refresh_interval`), worker bridge per task, triggerer child per trigger,
+  executor callback child per callback, init config seed once. The worker healthcheck is native
+  Rust (`airflow-worker --healthcheck`, C3). The metadata child is one startup snapshot (then
+  exits, including the plugin extra-link registry) plus a short-lived hook child only for
+  connection tests; the extra-links child runs only for visible plugin links or a custom
+  `[core] xcom_backend` (operator XCom links are native, F3).
 - **`original::proxy` hits in normal default use:** FAB `/auth/*` pages/assets (`page_or_proxy`
   final proxy), restricted-reader
   prechecks for non-global FAB roles, list query keys outside allow-lists, dry-run clear bodies,
@@ -753,7 +761,7 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
 | Worker bridge (`worker_bridge.py`) + supervisor/task-runner | User Dag import/task objects, operator lifecycle/`execute()`, hooks, user callbacks, user Jinja filters/macros/callables, `next_method` resume | Workload validation/dispatch, supervisor `/run`/heartbeat/`/state`, XCom push/pull & serialization, variable/connection/secret fetch, log path/shipping, retries/defer, template rendering engine, Dag bundle loading/context, lifecycle glue, fresh interpreter/process protocol |
 | Triggerer child (`triggerer_child.py`) | Trigger class import/instantiation, `trigger.run()` and event production, user callback callable | Trigger kwargs decrypt + event protocol/task-end classification/state mapping + `CallbackTrigger` mechanics (moved to Rust in T1/T2); child keeps SDK serde payload inflation/encoding and legacy fallback as minimal shim |
 | Metadata child (`metadata_child.py`) | Installed plugin/provider metadata and code, provider hook metadata, `Connection.test_connection()` hook, custom secrets backend provider hook | **Moved in F2:** config assembly/masking/DTOs, plugin/provider/import-error validation/filtering/pagination/JSON, connection-test validation/config gate/stored-transient logic, snapshot cache; only one startup snapshot child and per-connection-test hook child remain |
-| Extra-links child (`extra_links_child.py`) | Operator `task.extra_links`/`get_extra_links()` and plugin link visibility code, user Dag/operator import | JSON/error framing, DBDagBag load, TI query/scope/task resolution, team visibility lookup/filter, sort/null/count, per-request spawn |
+| Extra-links child (`extra_links_child.py`) | Plugin `get_link`/`get_extra_links` methods (and user plugin/provider imports); operator link values are serialized to XCom (`_link_<Class>`) by task execution | Moved to Rust in F3: JSON/error framing, DBDagBag/DB session load, TI query/scope/task resolution, XCom operator-link read/render, team lookup/filter, sort/null/count, per-request spawn (plugin registry from the F2 snapshot; child only for visible plugin links or custom `[core] xcom_backend`) |
 | Executor callback child (`executor_callback_child.py`) | Callback callable body/import and Dag-file callback module; user kwargs objects needed by the callback | JSON protocol, outer ExtendedJSON decode/context framing/timeout (moved to Rust in C1), path/module resolution/`unusual_prefix_` loader framing/signature predicates/callable-result adaptation/error formatting (moved to Rust in C2), serde kwargs/legacy BaseSerialization decode, raw signature reporting, DB/process plumbing |
 | Init seed / healthcheck | None | Config seed file generation (`config list`); worker pidbox healthcheck (moved to Rust in C3) |
 | `airflow` CLI fallback | Commands that execute/import user code (`dags test`, `tasks test`, `dags reserialize`, `plugins/providers` listing) | All admin/service commands, argument parsing/help/errors, CLI fallback script wiring (and the packaged-image 127 bug) |
@@ -814,12 +822,12 @@ until its blocking conditions in this phase have landed.
 |---|---|---|---|
 | **F1** (moved) | `fix(compose): seed airflow.cfg with the Rust config writer` — **moved to Rust (2026-12-21):** `airflow-init` (`docker-compose.yaml:197`) runs native `airflow config list >/dev/null`; `airflow_config::seed_default_config()` writes the 3.4.1 default `airflow.cfg` from the generated `default_cfg.txt` template, honoring `AIRFLOW_HOME`/`AIRFLOW_CONFIG` expansion, env→cfg→default precedence for the fernet-key decision, generated sensitive keys, mode `0600`, missing-parent rules and existing-file/`[rust_ui]` preservation; `db migrate`/`users create` stay native. | `harness/stack/rust.sh` fresh volume init; `docs/research/config-precedence` config cases; A/B of generated `airflow.cfg` bytes vs reference (including env overrides, sensitive keys, `[rust_ui]` behavior). | Low/Medium: exact INI formatting/precedence/default file content; volume ownership/chown; init rerun idempotency. |
 | **F2** (moved) | `feat(metadata): cache plugin/provider metadata and shape responses in Rust` — **moved to Rust/bounded snapshot:** `crates/airflow-dags/src/metadata.rs` spawns one startup snapshot child (`scripts/metadata_child.py`, `mode: "snapshot"`) returning raw plugins/import errors/providers/config+sensitivity/hook metadata/`ui_translations` and caches it in Rust; shapes config masking, plugin/provider/import-error validation/team filtering/pagination/JSON and cached hook metadata in Rust. `crates/airflow-api-core/src/admin.rs` validates `ConnectionTestBody` and owns the `[core] test_connection` gate, stored-connection authorization/team and stored-vs-transient logic; the child only runs the provider/secret hooks (`Connection.get_connection_from_secrets`, `Connection.test_connection`, `HookMetaService.hook_meta_data`) in short-lived children. `RUST_API_METADATA_REFERENCE=1` selects the previous per-request child (`scripts/metadata_reference_child.py`) for A/B; `RUST_API_METADATA_CHILD` unset still proxies. | `harness/api/plugins.sh`, `connection-test.sh`, `teams-system.sh`, UI parity admin pages; `harness/api/metadata.sh` (freshness after plugin/provider install + restart, A/B latency and spawn counts for repeated `/plugins`, `/providers`, `/ui/connections/hook_meta` and stored connection-test); Rust unit tests for masking/validation/DTO shape. | Medium/High: snapshot invalidation/freshness, provider-installed config keys, team filtering, plugin validation/error ordering, hook metadata shape; keep fallback env for A/B. |
-| **F3** | `feat(extra-links): resolve TaskInstance and task scope in Rust, run only user link methods in Python` — move TI lookup, coordinate/scope resolution, version lookup, multi-team lookup, sorting and JSON framing (`extra_links_child.py:41-105`) to Rust; child only reconstructs the user operator/task (or uses a minimal task object) and calls `get_extra_links`/reads `extra_links`; remove per-request DBDagBag/full Airflow import where possible. | `harness/api/extra-links.sh`, `list-mapped.sh` (region/loop coordinates), UI task-instance links parity; A/B request latency/process count. | Medium/High: operator reconstruction for looped/mapped/regional tasks and pinned Dag versions, plugin global links/team visibility, custom operator link methods; keep child boundary for user code. |
+| **F3** (moved) | `feat(extra-links): resolve TaskInstance and task scope in Rust, run only user link methods in Python` — **moved to Rust (2026-12-21):** `crates/airflow-dags/src/extra_links.rs` resolves scope, `TaskInstance` (region/try/archived-attempt semantics), pinned/legacy Dag version and task existence, `multi_team` team lookup, link precedence/visibility, ordering/null coercion/count and JSON/error framing; operator `_operator_extra_links` values read natively from the `xcom_v2`/`xcom_v1` dual store with 3.4.1 `get_many`/`stringify` parity. The plugin link registry comes from the F2 startup metadata snapshot (`extra_link_plugins`); `scripts/extra_links_child.py` only runs a links call for visible plugin links (or custom `[core] xcom_backend`, which routes operator XCom links through the child), reconstructing the serialized task and calling `get_extra_links` only for Rust-selected names. | `harness/api/extra-links.sh` (original vs `--rust`, plus a plugin-link fixture), `list-mapped.sh` (region/loop coordinates), UI task-instance links parity; A/B request latency and child spawn count (default operator links: 0 child spawns per request; plugin registry from the startup snapshot). | Medium/High: plugin link precedence/team visibility, mapped/looped/regional tasks and pinned Dag versions, custom XCom backend boundary; keep child boundary for user plugin code. |
 | **F4** (moved) | `feat(ui): serve i18n languages and locale bundles natively` — **moved to Rust (2026-12-21):** `units/ui_i18n.rs` serves `/static/i18n/languages.json` and `/static/i18n/locales/*` from the embedded 3.4.1 bundles plus a plugin `ui_translations` read from the F2 startup snapshot deep-merged with Python `json.dumps` bytes, ETag/304 on locale files and `Cache-Control: no-cache` on the language list; `dynamic_translation_path` and its proxy are removed. | `harness/api/ui.sh`, `harness/ui-parity` English/RTL/locale cases, `harness/api/plugins.sh` plugin locale case; A/B language JSON and locale bundles bytes; assert no `/static/i18n` fallback lines. | Medium: plugin locale merge, exact JSON/bundle parity, cache headers, locale list completeness. |
 | **F5** | `feat(auth): serve FAB login/logout HTML and static assets natively` — replace the login/logout `/auth/*` unowned page and asset proxies (FAB login HTML/assets) with native pages/assets per ADR-106; remove reliance on `page_or_proxy` final proxy for the login flow (`airflow_ui.rs:534`). | `harness/api/auth.sh`, `session.sh`, `token.sh`, `harness/api/ui.sh`, `harness/ui-parity` login routes; A/B login flow bytes/cookies/redirects; fallback log empty for the login tour. | Medium/High: FAB HTML/asset fidelity, cookies/redirects/CSRF/session behavior, third-party assets, login/logout edge cases. |
 | **F5b** | `feat(auth): serve FAB security pages/iframe natively` — replace proxied FAB security pages/assets (`/auth/users/*`, `/auth/roles/*`, ... iframe entries) with a native security surface or native pages per ADR-106; remove the remaining `/auth/*` proxy hits after F5. | `harness/api/permissions.sh`, `simple-auth.sh` ui-roles, `harness/ui-parity` security/RT-32 routes; A/B security page content and deep links; fallback log empty for the security tour. | Medium/High: FAB security page/iframe fidelity, browser assets/deep links, permission rendering, legacy security URLs. |
 | **F6** | `feat(api): native readable-Dag filtering for restricted readers` — port the remaining restricted-reader filters that force `require_unfiltered`/wildcard proxies (`mod.rs:1092-1102,1135,1222,1246,2127,2496,2521,2535`; routes 8, 9, 14, 15, 30, 31, 33, 67, 88, 89, 90, 91) so non-global FAB/per-Dag readers get native filtered answers; remove the precheck proxies. | `harness/api/permissions.sh`, `token.sh` (0 fallback lines), `simple-auth.sh` roles, `teams-browse.sh`/`teams-graphs.sh`/`teams-system.sh`, Viewer probes; A/B row totals/redaction for restricted users. | High: data disclosure if filter misses a join/row; permission semantics per route, `All Import Errors`/`All Audit Logs`, wildcard `~`, 403/404 ordering. |
-| **F7** | `feat(api): native list filters for Dag lists and stats` — implement all valid query keys/validators natively on `/api/v2/dags`, `/dagTags`, `/dagStats`, `/dagWarnings` (and their by-id routes as required); remove `dags_or_proxy`/`needs_reference` fallback for those routes (`dag_list.rs:355-383`). | `harness/api/list-filters.sh`, `list-cursor.sh`, `dag-warnings.sh`, `dag-details.sh`, `permissions.sh`; A/B for every allow-listed filter plus previously rejected keys (e.g. `paused`, `tags`, `order_by` invalid 400/422); fallback log empty for the family. | Medium: SQL/order/filter semantics, pydantic validation 400/422 bodies, cursor/sort edge cases, restricted-reader composition with F6. |
+| **F7** (moved) | `feat(api): native list filters for Dag lists and stats` — **moved to Rust (2026-12-21):** `/api/v2/dags` parses every 3.4.1 query key natively (limit/offset, tags + tags_match_mode, owners, dag_id/display-name pattern and prefix, exclude_stale, paused, has_import_errors, last_dag_run_state, bundle_name/version, has_asset_schedule, asset_dependency, dag_run start/end date ranges, dag_run_state, order_by with aliases and PK tie-break, is_favorite scoped to the caller id, timetable_type, is_scheduled) with pydantic 400/422 bodies and latest-run join semantics; `/dagTags`, `/dagStats` and `/dagWarnings` validate and apply all keys natively, accepting importer `namespace:name` warning types and ignoring unknown keys like FastAPI. `dags_or_proxy`/`needs_reference` no longer cover the family; F6 restricted-reader prechecks/scopes stay unchanged. | `harness/api/list-filters.sh` (A/B for every allow-listed `/dags` filter, pattern escaping and invalid 400/422 bodies plus dagTags/dagStats), `list-cursor.sh`, `dag-warnings.sh`, `dag-details.sh`, `permissions.sh`; fallback log empty for the family. | Medium: SQL/order/filter semantics, pydantic validation 400/422 bodies, cursor/sort edge cases, restricted-reader composition with F6. |
 | **F8** | `feat(api): native list filters for DagRun and task-instance lists` — finish query key support on `.../dagRuns`, `.../taskInstances`, `.../listMapped` and nested wildcard variants; remove remaining `needs_reference`/wildcard `~` fallbacks for those routes. | `harness/api/list-filters.sh`, `list-cursor.sh`, `list-mapped.sh`, `task-group-patch.sh`, `teams-*` lists; A/B filters/order/cursors; fallback log empty. | Medium: filter matrix, region/loop/map-index coordinates, cursor shape hashes, sort tie-breakers, total_entries semantics. |
 | **F8b** | `feat(api): native filters for DagVersions and XCom lists` — finish query key support on `.../dagVersions` and `.../xcomEntries` (including nested wildcard variants and `deserialize`/`stringify` combinations already ported) and remove their `needs_reference` fallbacks. | `harness/api/list-filters.sh`, `xcom.sh`, `list-mapped.sh`, `dag-version-diff.sh`; A/B filters/order/pagination; fallback log empty. | Medium: XCom query/projection semantics, ordering/exclusions, DagVersion pagination. |
 | **F9** | `feat(api): native bulk Dag/DagRun/TI writes and deletes for all auth managers` — remove the `SimpleAuthManager + multi_team` gate so native handlers serve FAB/non-multi-team too for bulk Dag/run/TI writes (`PATCH /dags`, `/dags/bulk`, `/dags/{id}/dagRuns`, `.../taskInstances`) and deletes (`DELETE /dags/{id}`, delete TI). | `harness/api/writes.sh`, `run-delete.sh`, `bulk-clear.sh`, `teams-writes.sh`, `teams-writes-bulk.sh`, `harness/api/teams-writes-ui.sh`; A/B for FAB and Simple roles; fallback log empty. | High: authorization/team scoping for all managers, audit logging, 409/422 ordering, run/TI bulk semantics. |
@@ -831,7 +839,7 @@ until its blocking conditions in this phase have landed.
 | **F10d** | `feat(api): native validation and config/metadata edge responses` — port the remaining validation/safety-net responses instead of proxying: config expose/masking (`route_2`/`3`, `metadata_child` config mode), invalid metadata query params, plugin/provider/non-Simple claims fallbacks, `dagBundles` `Unsupported` query shapes (`system.rs:73,96,120`), SimpleAuth malformed login body error text (`simple_auth.rs:85`), and remaining metadata simple-auth/team decline paths. | `harness/api/simple-auth.sh`, `plugins.sh`, `dag-bundles.sh`, `token.sh`, `permissions.sh` plus targeted config-expose/malformed-body A/B; fallback log empty for those routes. | Medium: exact pydantic/FastAPI error bodies/status ordering, config masking, plugin/provider validation parity. |
 | **F10e** | `feat(logs): route remote/custom logging handlers through the provider boundary` — replace the `logs`/`externalLogUrl` proxy for remote logging, custom logging config classes/readers/timestamp parsers and custom templates with a bounded provider hook invocation (custom log handlers are user/provider Python code) while keeping local log reads, continuation tokens, worker/triggerer log servers and URL formatting native; remove `logs.rs:411-527,615-618` proxy conditions where native. | `harness/api/logs.sh`, `harness/api/dag-details.sh`, `harness/api/task-instance-dry-run.sh`, custom-logging fixture parity; A/B local vs remote/custom handler cases; fallback log empty. | High: provider hook API surface (read/serve/external URL), custom Jinja log templates, timestamp parser behavior, signatures/streaming headers. |
 | **F11** | `feat(api): retire method fallbacks and route `route_60`/`route_113` ownership` — after F5-F10e, replace the 103 `.fallback(original::proxy)` entries with native 405/`Allow` parity (keeping only deliberate unknown-GET `api_catch_all`), remove the 36-pattern `UI_API_PATTERNS` proxy path (`route_60:1871`) and `page_or_proxy` final proxy (`airflow_ui.rs:534`); ensure the React escape hatch is explicitly documented as out of packaged default or removed. | `harness/api` full corpus (including 405/404/`Allow` probes), `ui.sh`, `harness/ui-parity`, `token.sh`, `simple-auth.sh`; assert `RUST_FALLBACK_LOG` has zero lines for targeted routes and a new guard checks method parity. | Medium: 405/Allow/404 byte quirks, route shadowing, unowned paths, React mode expectations; lands alone after the behavior PRs above are already on `origin/main`. |
-| **F12** | `feat(cli): port core internal airflow CLI admin commands` — port `db` extras, `config` extras, `pools`/`variables`/`connections` mutations, `users` list/delete, `jobs` list/check edge flags, `info`, and `tasks` admin operations (non-executing) to Rust with reference output/exit parity. | Existing CLI replay corpus / `harness/cli` A/B for each command family, `harness/stack/rust.sh` init/healthchecks; assert `RUST_FALLBACK_LOG` has no CLI lines for ported commands. | Medium: byte-identical rich table/help/error/exit codes, config/env precedence, hidden aliases; keep P0 fallback for unported commands. |
+| **F12** (partial, moved 2026-12-22) | `feat(cli): port core internal airflow CLI admin commands` — **moved to Rust in `crates/airflow-cli` (called from `airflow.rs` before the fallback):** `pools get/set/delete/import/export`, `variables get/set/delete/import/export`, `connections get/add/delete/import/export`, `variables list`/`connections list` `--show-values`/`--hide-sensitive` and `--output table`, JSON and `.env` import/export, `AIRFLOW_VAR_*`/`AIRFLOW_CONN_*` precedence, hidden-source warnings and Python-compatible rich tables. **Remaining on the P0 fallback:** YAML import/export (no YAML crate in `Cargo.lock`), `connections test` (provider hook), `connections create-default-connections` (Airflow-internal, not user code), `db` extras, `config` extras, `jobs` list/check edge flags, `users` list/delete, `info`, `tasks` admin operations, and argparse help/error plus uncaught-traceback shapes. | `harness/cli/admin.sh` A/B (original vs rust stdout/stderr/exit/rows, zero `RUST_FALLBACK_LOG` lines for ported shapes), `harness/cli/fallback.sh`, `harness/stack/rust.sh`, `cargo test -p airflow-cli`; `harness/api/users.sh` unchanged. | Medium: byte-identical rich table/help/error/exit codes, config/env precedence, masking; keep P0 fallback for the listed unported commands. |
 | **F12b** | `feat(cli): port metadata listing and keep Python only for CLI user-code commands` — port `plugins list`/`providers list` via the F2 snapshot; route CLI user-code commands (`dags test`, `tasks test`, `dags reserialize`, plugin/provider user code) through the slim user-code helper; remove the `run-original-cli.sh` fallback and the P0 Python CLI fallback for internal commands. | CLI replay corpus for metadata and user-code commands, `harness/stack/rust.sh`, packaged-image smoke (no exit 127), `harness/api/plugins.sh`; `RUST_FALLBACK_LOG` no CLI fallback lines. | Medium: CLI output tables/errors, parser/reserialize helper parity, user-code CLI commands still need Python runtime. |
 | **F13** | `refactor(api): remove the fallback Python api-server child and proxy transport` — delete `Original::start` and `original::proxy` (`original.rs`), `RUST_ORIGINAL_COMMAND`, `RUST_ORIGINAL_UNIT_*` kill switches, `.fallback(original::proxy)` entries, `route_113` proxy fallback, `scripts/run-original-stack.sh`, `scripts/run-original-cli.sh`, compose fallback env lines, and the fallback api-server wiring from `docker-compose.yaml`/Dockerfile; keep the Airflow 3.4.1 Python runtime in the image for (U) user Dag/operator/trigger/plugin execution. Update `docs/MAP.md` only if its rows change scope. | Full `harness/all.sh` + `harness/stack/rust.sh` (7 healthchecks + canary) + `harness/ui-parity` + API/CLI/team suites with a new assertion that `RUST_FALLBACK_LOG` is absent/empty and no `python3.13 -m airflow api-server` process exists; `cargo test` for API server; grep proves zero `original::proxy` occurrences. | High: any missed route returns 404/500 instead of delegating; airtight coverage check required; do only after F1-F12b and Phase 2 blockers are merged and fallback log is zero across suites. |
 
@@ -855,8 +863,10 @@ until its blocking conditions in this phase have landed.
    model with a cached snapshot/warm hook runner while keeping user/provider code in Python; the
    HTTP/API schema, validation, masking and pagination stay Rust (I). Provider hooks and secrets
    backends remain an explicit extension boundary with freshness/restart semantics documented.
-   **Moved in F2 for metadata:** one startup snapshot child cached in Rust (fresh on restart) and
-   short-lived hook children only for connection tests; the extra-links child remains.
+   **Moved in F2/F3:** one startup snapshot child cached in Rust (fresh on restart, also carrying
+   the plugin extra-link registry), short-lived hook children only for connection tests, and the
+   extra-links child only for visible plugin links or a custom `[core] xcom_backend`; default
+   operator XCom links resolve natively.
 2. **Serialized schema ownership (D5).** **Moved to Rust (2026-12-21):** `airflow-serialized`
    builds the 3.4.1 document from the child's neutral IR; the old child path stays behind
    `RUST_DAGPROC_SERIALIZER=python` for A/B. Unknown IR constructs (for example a provider class

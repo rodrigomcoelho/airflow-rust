@@ -52,6 +52,7 @@ uuid = "1"
 airflow-assets = { path = "crates/airflow-assets" }
 airflow-auth = { path = "crates/airflow-auth" }
 airflow-bundle = { path = "crates/airflow-bundle" }
+airflow-cli = { path = "crates/airflow-cli" }
 airflow-cli-dags = { path = "crates/airflow-cli-dags" }
 airflow-config = { path = "crates/airflow-config" }
 airflow-conn = { path = "crates/airflow-conn" }
