@@ -97,8 +97,9 @@ pub async fn claims(token: Option<String>) -> Result<airflow_auth::Claims, Respo
     Ok(claims)
 }
 
-/// `POST /api/v2/auth/logout` and `/auth/logout`: persist the `jti` of every valid credential so
-/// the token stops working everywhere before its `exp` (`auth/tokens.py:355-376`).
+/// `GET /api/v2/auth/logout`: persist the `jti` of every valid credential so the token stops
+/// working everywhere before its `exp` (`auth/tokens.py:355-376`). The mounted FAB
+/// `/auth/logout` only clears `_token` and the Flask session, matching 3.4.1.
 pub async fn revoke_tokens(tokens: Vec<String>) {
     for token in tokens {
         let Ok(claims) = airflow_auth::verify(&token) else {

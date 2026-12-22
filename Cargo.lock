@@ -73,6 +73,7 @@ dependencies = [
  "airflow-version",
  "axum",
  "chrono",
+ "flate2",
  "form_urlencoded",
  "futures-core",
  "md-5",
@@ -290,13 +291,19 @@ dependencies = [
  "airflow-auth",
  "airflow-config",
  "airflow-db",
+ "base64 0.23.1",
+ "chrono",
+ "flate2",
  "getrandom 0.4.4",
  "hex",
  "hmac",
  "pbkdf2",
  "scrypt",
+ "serde_json",
+ "sha1 0.11.0",
  "sha2 0.11.3",
  "sqlx",
+ "uuid",
 ]
 
 [[package]]

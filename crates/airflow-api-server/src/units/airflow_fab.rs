@@ -21,6 +21,13 @@ pub(super) fn detail(message: &str) -> String {
 }
 
 pub async fn handle_login(req: Request) -> Response {
+    let client = super::fab_login::request_remote(&req);
+    if super::fab_login::api_login_limited(&client).await {
+        return json(
+            StatusCode::TOO_MANY_REQUESTS,
+            detail("Too many login attempts"),
+        );
+    }
     let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
         Ok(body) => body,
         Err(_) => return json(StatusCode::BAD_REQUEST, detail("Invalid request body")),
@@ -62,7 +69,10 @@ pub async fn handle_login(req: Request) -> Response {
                 Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, detail(&err.message())),
             }
         }
-        Ok(None) => json(StatusCode::UNAUTHORIZED, detail("Invalid credentials")),
+        Ok(None) => {
+            super::fab_login::count_failed_api_login(&client).await;
+            json(StatusCode::UNAUTHORIZED, detail("Invalid credentials"))
+        }
         Err(err) => json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
     }
 }
