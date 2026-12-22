@@ -747,12 +747,19 @@ fn path_int_error(name: &str, input: &str) -> Response {
 async fn get_xcom(
     State(app): State<std::sync::Arc<App>>,
     Path((dag_id, run_id, task_id, key)): Path<(String, String, String, String)>,
+    Extension(api_version): Extension<ApiVersion>,
     Query(query): Query<XcomQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let Some(sub) = claims.sub.as_deref() else {
+        return unauthorized();
+    };
+    // `IdentifyArchivedTaskStateUpdates` starts at the 2026-10-30 API version.
+    let identify_archived = api_version.0 >= "2026-10-30";
     // `{key:path}` swallows the static `/slice` and `/item/{offset}` suffixes, so the handler
     // dispatches on them, in the reference's route order.
     if let Some((key, offset)) = key.rsplit_once("/item/") {
@@ -805,6 +812,7 @@ async fn get_xcom(
     }
     match read_xcom(
         app.pool,
+        sub,
         &dag_id,
         &run_id,
         &task_id,
@@ -813,6 +821,7 @@ async fn get_xcom(
         query.include_prior_dates,
         query.offset,
         query.previous_iteration,
+        identify_archived,
     )
     .await
     {

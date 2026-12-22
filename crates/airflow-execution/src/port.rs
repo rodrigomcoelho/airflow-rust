@@ -1261,51 +1261,6 @@ pub(crate) fn reject_reserved_xcom_key(key: &str) -> Result<(), ExecutionError> 
     Ok(())
 }
 
-/// Python slice semantics for `start:stop:step`, used by the XCom sequence endpoint.
-pub(crate) fn py_slice(
-    values: &[Value],
-    start: Option<i64>,
-    stop: Option<i64>,
-    step: Option<i64>,
-) -> Vec<Value> {
-    let length = values.len() as i64;
-    let step = step.unwrap_or(1);
-    if step == 0 {
-        return Vec::new();
-    }
-    let normalize = |index: i64| {
-        if index < 0 {
-            length.saturating_add(index)
-        } else {
-            index
-        }
-    };
-    let (mut start, mut stop) = match step {
-        _ if step > 0 => (
-            start.map_or(0, normalize).max(0),
-            stop.map_or(length, normalize).min(length),
-        ),
-        _ => (
-            start.map_or(length - 1, normalize).min(length - 1),
-            stop.map_or(-1, normalize).max(-1),
-        ),
-    };
-    let mut out = Vec::new();
-    while (step > 0 && start < stop) || (step < 0 && start > stop) {
-        if let Some(value) = values.get(start as usize) {
-            out.push(value.clone());
-        }
-        start = start.saturating_add(step);
-        if step > 0 && start >= length {
-            break;
-        }
-        if step < 0 && start < 0 {
-            break;
-        }
-    }
-    let _ = (&mut start, &mut stop);
-    out
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1509,44 +1464,6 @@ mod tests {
         assert_eq!(
             python_json(&json!({"host_name": "worker"})),
             r#"{"host_name": "worker"}"#
-        );
-    }
-
-    #[test]
-    fn python_slice_does_not_overflow() {
-        let values = vec![json!(1), json!(2), json!(3)];
-        assert_eq!(
-            py_slice(&values, Some(1), None, Some(i64::MAX)),
-            vec![json!(2)]
-        );
-        assert_eq!(
-            py_slice(&values, Some(i64::MIN), None, None),
-            vec![json!(1), json!(2), json!(3)]
-        );
-    }
-
-    #[test]
-    fn python_slice_clamps_negative_bounds() {
-        let values = vec![json!(0), json!(1), json!(2)];
-        assert_eq!(
-            py_slice(&values, Some(-2), Some(10), None),
-            vec![json!(1), json!(2)]
-        );
-        assert_eq!(
-            py_slice(&values, Some(2), Some(-10), Some(-1)),
-            vec![json!(2), json!(1), json!(0)]
-        );
-        assert_eq!(
-            py_slice(&values, Some(1), Some(-10), Some(-1)),
-            vec![json!(1), json!(0)]
-        );
-        assert_eq!(
-            py_slice(&values, Some(-1), Some(-3), Some(-1)),
-            vec![json!(2), json!(1)]
-        );
-        assert_eq!(
-            py_slice(&values, Some(-100), None, Some(-1)),
-            Vec::<Value>::new()
         );
     }
 
