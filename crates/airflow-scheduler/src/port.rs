@@ -274,6 +274,9 @@ pub fn resolve_run_options(
 /// `(relative_fileloc, bundle_name, has_success_callback, has_failure_callback)`.
 type DagCallbackRow = (Option<String>, Option<String>, Option<bool>, Option<bool>);
 
+/// `(dag_version_id, dag_hash, effective tasks)` of one cached Dag.
+type EffectiveEntry = (String, String, Arc<DagTasks>);
+
 pub struct Scheduler {
     pool: &'static PgPool,
     pub job_id: i32,
@@ -281,9 +284,24 @@ pub struct Scheduler {
     last_adoption: std::sync::Mutex<Option<std::time::Instant>>,
     last_drain: std::sync::Mutex<Option<std::time::Instant>>,
     last_heartbeat_check: std::sync::Mutex<Option<std::time::Instant>>,
-    /// Effective tasks per Dag, keyed by `dag_version_id`, so scheduling a large Dag does not
-    /// re-fold every task on each loop.
-    effective: std::sync::Mutex<HashMap<String, (String, Arc<DagTasks>)>>,
+    /// Effective tasks per Dag, keyed by `dag_version_id` plus `dag_hash`: `write_dag` can rewrite
+    /// a version row in place, so the version id alone is not a safe key.
+    effective: std::sync::Mutex<HashMap<String, EffectiveEntry>>,
+}
+
+/// Cache lookup for the effective tasks of one Dag version (version id and hash must both match).
+fn effective_cached<'a>(
+    cache: &'a HashMap<String, EffectiveEntry>,
+    dag_id: &str,
+    version_id: &str,
+    dag_hash: &str,
+) -> Option<&'a Arc<DagTasks>> {
+    cache
+        .get(dag_id)
+        .filter(|(cached_version, cached_hash, _)| {
+            cached_version == version_id && cached_hash == dag_hash
+        })
+        .map(|(_, _, tasks)| tasks)
 }
 
 /// `dag.task_dict` order and edges from the serialized Dag (`tasks[*].__var`).
@@ -606,6 +624,13 @@ impl Scheduler {
         actions += self.start_queued_runs().await?;
 
         let runs = self.running_runs().await?;
+        {
+            let mut cache = self
+                .effective
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.retain(|dag_id, _| runs.iter().any(|(active, _)| active == dag_id));
+        }
         for (dag_id, run_id) in &runs {
             actions += self.update_run_state(dag_id, run_id).await?;
             actions += self.schedule_ready(dag_id, run_id).await?;
@@ -1555,9 +1580,9 @@ impl Scheduler {
 
     /// `_get_ready_tis`: the readiness crate decides, and the trigger-rule write lands here.
     async fn schedule_ready(&self, dag_id: &str, run_id: &str) -> Result<usize, SchedulerError> {
-        let version_id: Option<String> = sqlx::query_scalar(
+        let version: Option<(String, String)> = sqlx::query_as(
             r#"
-            select coalesce(s.dag_version_id::text, '')
+            select coalesce(s.dag_version_id::text, ''), coalesce(s.dag_hash, '')
               from serialized_dag s
               join dag_version v on v.id = s.dag_version_id
              where s.dag_id = $1
@@ -1568,7 +1593,7 @@ impl Scheduler {
         .bind(dag_id)
         .fetch_optional(self.pool)
         .await?;
-        let Some(version_id) = version_id else {
+        let Some((version_id, dag_hash)) = version else {
             return Ok(0);
         };
         let cached = {
@@ -1576,10 +1601,7 @@ impl Scheduler {
                 .effective
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cache
-                .get(dag_id)
-                .filter(|(cached_version, _)| cached_version == &version_id)
-                .map(|(_, tasks)| Arc::clone(tasks))
+            effective_cached(&cache, dag_id, &version_id, &dag_hash).map(Arc::clone)
         };
         let tasks = match cached {
             Some(tasks) => tasks,
@@ -1589,13 +1611,14 @@ impl Scheduler {
                     select s.data
                       from serialized_dag s
                       join dag_version v on v.id = s.dag_version_id
-                     where s.dag_id = $1 and s.dag_version_id::text = $2
+                     where s.dag_id = $1 and s.dag_version_id::text = $2 and s.dag_hash = $3
                      order by v.version_number desc
                      limit 1
                     "#,
                 )
                 .bind(dag_id)
                 .bind(&version_id)
+                .bind(&dag_hash)
                 .fetch_optional(self.pool)
                 .await?;
                 let Some(data) = data else {
@@ -1606,7 +1629,10 @@ impl Scheduler {
                     .effective
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                cache.insert(dag_id.to_string(), (version_id, Arc::clone(&built)));
+                cache.insert(
+                    dag_id.to_string(),
+                    (version_id, dag_hash, Arc::clone(&built)),
+                );
                 built
             }
         };
@@ -2310,5 +2336,21 @@ mod tests {
         assert_eq!(facts.order, ["a", "b", "c"]);
         assert_eq!(facts.upstream.get("b").unwrap(), &["a"]);
         assert!(!facts.upstream.contains_key("a"));
+    }
+
+    #[test]
+    fn effective_cache_misses_when_a_version_is_rewritten_in_place() {
+        let data = serde_json::json!({"dag": {"dag_id": "d", "tasks": []}});
+        let tasks = Arc::new(DagTasks::from_data(&data));
+        let mut cache = HashMap::new();
+        cache.insert(
+            "d".to_string(),
+            ("v1".to_string(), "hash-a".to_string(), Arc::clone(&tasks)),
+        );
+        assert!(effective_cached(&cache, "d", "v1", "hash-a").is_some());
+        assert!(
+            effective_cached(&cache, "d", "v1", "hash-b").is_none(),
+            "a rewritten version row must not reuse the old effective tasks"
+        );
     }
 }

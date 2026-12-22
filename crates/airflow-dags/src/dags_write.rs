@@ -511,9 +511,8 @@ impl From<UnsupportedExecutorConfig> for CreateTaskInstancesError {
 
 /// `TI.insert_mapping` (`taskinstance.py:1394-1417`) into `task_instance`, plus `verify_integrity`'s
 /// task filter. `data` is the full `serialized_dag.data` root (`dag` and `client_defaults`).
-/// Also used by the scheduler when it creates a scheduled run. Literal mapped inputs create their
-/// slots here like `_create_tasks(expand_literals=True)`; XCom-driven mapped tasks keep a single
-/// placeholder for the scheduler to expand later.
+/// Also used by the scheduler when it creates a scheduled run. Every task gets one placeholder row
+/// (`region_index` -1) with its effective settings; mapped expansion is row SC2.
 pub async fn create_task_instances(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
@@ -530,7 +529,7 @@ pub async fn create_task_instances(
     let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
 
     let mut clock = UuidClock::default();
-    for (task_id, task) in tasks.tasks() {
+    for (task_id, _task) in tasks.tasks() {
         let Some((start_date, end_date)) = tasks.date_range(task_id) else {
             continue;
         };
@@ -544,13 +543,8 @@ pub async fn create_task_instances(
             continue;
         };
         let settings = settings?;
-        let indexes: Vec<i32> = match crate::task_settings::literal_mapped_count(task) {
-            Some(count) if count > 0 => (0..count).map(|index| index as i32).collect(),
-            _ => vec![-1],
-        };
-        for region_index in indexes {
-            sqlx::query(
-                r#"
+        sqlx::query(
+            r#"
                 insert into task_instance (
                     id, task_id, dag_id, run_id, try_number, hostname, unixname, queue, pool,
                     pool_slots, priority_weight, max_tries, executor, executor_config, operator,
@@ -561,29 +555,28 @@ pub async fn create_task_instances(
                     $15, $16, '00000000-0000-0000-0000-000000000000'::uuid, $17, $18::uuid, $19
                 )
                 "#,
-            )
-            .bind(clock.next().to_string())
-            .bind(&settings.task_id)
-            .bind(dag_id)
-            .bind(run_id)
-            .bind(&unixname)
-            .bind(&settings.queue)
-            .bind(&settings.pool)
-            .bind(settings.pool_slots)
-            .bind(settings.priority_weight)
-            .bind(settings.max_tries)
-            .bind(settings.executor.as_deref())
-            .bind(settings.executor_config.as_deref())
-            .bind(&settings.operator)
-            .bind(settings.custom_operator_name.as_deref())
-            .bind(settings.is_stub)
-            .bind(region_index)
-            .bind(&settings.task_display_name)
-            .bind(dag_version_id)
-            .bind(json!({ "__var": carrier, "__type": "dict" }))
-            .execute(&mut **tx)
-            .await?;
-        }
+        )
+        .bind(clock.next().to_string())
+        .bind(&settings.task_id)
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(&unixname)
+        .bind(&settings.queue)
+        .bind(&settings.pool)
+        .bind(settings.pool_slots)
+        .bind(settings.priority_weight)
+        .bind(settings.max_tries)
+        .bind(settings.executor.as_deref())
+        .bind(settings.executor_config.as_deref())
+        .bind(&settings.operator)
+        .bind(settings.custom_operator_name.as_deref())
+        .bind(settings.is_stub)
+        .bind(-1_i32)
+        .bind(&settings.task_display_name)
+        .bind(dag_version_id)
+        .bind(json!({ "__var": carrier, "__type": "dict" }))
+        .execute(&mut **tx)
+        .await?;
     }
     Ok(())
 }

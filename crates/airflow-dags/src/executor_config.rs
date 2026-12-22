@@ -435,6 +435,48 @@ const MAX_PICKLE: usize = 1 << 20;
 const MAX_STACK: usize = 4096;
 const MAX_MARKS: usize = 64;
 const MAX_MEMO: usize = 4096;
+/// Total decoded nodes from memo lookups; nested tuples of memo gets can otherwise grow
+/// exponentially from a small pickle.
+const MAX_DECODED: usize = 1 << 16;
+
+/// Number of nodes in `value`, stopping once `MAX_DECODED` is exceeded.
+fn py_size(value: &PyValue) -> usize {
+    let mut total = 0usize;
+    let mut stack = vec![value];
+    while let Some(value) = stack.pop() {
+        total = total.saturating_add(1);
+        if total > MAX_DECODED {
+            return total;
+        }
+        match value {
+            PyValue::Tuple(items) | PyValue::List(items) | PyValue::Set(items) => {
+                stack.extend(items.iter());
+            }
+            PyValue::Dict(entries) => {
+                for (key, item) in entries {
+                    stack.push(key);
+                    stack.push(item);
+                }
+            }
+            _ => {}
+        }
+    }
+    total
+}
+
+/// Whether `value` holds a mutable container anywhere: a memoized list or dict can be filled
+/// after it was stored, so reading it back would return a stale (empty) copy.
+fn has_mutable(value: &PyValue) -> bool {
+    let mut stack = vec![value];
+    while let Some(value) = stack.pop() {
+        match value {
+            PyValue::List(_) | PyValue::Dict(_) | PyValue::Set(_) => return true,
+            PyValue::Tuple(items) => stack.extend(items.iter()),
+            _ => {}
+        }
+    }
+    false
+}
 
 struct Decoder<'a> {
     data: &'a [u8],
@@ -442,6 +484,7 @@ struct Decoder<'a> {
     stack: Vec<PyValue>,
     marks: Vec<usize>,
     memo: Vec<Option<PyValue>>,
+    decoded: usize,
 }
 
 impl<'a> Decoder<'a> {
@@ -514,8 +557,17 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    fn memo_get(&self, index: usize) -> Result<PyValue, ()> {
-        self.memo.get(index).and_then(Clone::clone).ok_or(())
+    fn memo_get(&mut self, index: usize) -> Result<PyValue, ()> {
+        let value = self.memo.get(index).and_then(Clone::clone).ok_or(())?;
+        // A memoized list/dict may have been filled after it was stored; the copy is stale.
+        if has_mutable(&value) {
+            return Err(());
+        }
+        self.decoded = self.decoded.saturating_add(py_size(&value));
+        if self.decoded > MAX_DECODED {
+            return Err(());
+        }
+        Ok(value)
     }
 
     fn step(&mut self) -> Result<bool, ()> {
@@ -684,12 +736,14 @@ impl<'a> Decoder<'a> {
             }
             b'h' => {
                 let index = usize::from(self.byte()?);
-                self.push(self.memo_get(index)?)?;
+                let value = self.memo_get(index)?;
+                self.push(value)?;
             }
             b'j' => {
                 let bytes = self.take(4)?;
                 let index = u32::from_le_bytes(bytes.try_into().map_err(|_| ())?) as usize;
-                self.push(self.memo_get(index)?)?;
+                let value = self.memo_get(index)?;
+                self.push(value)?;
             }
             _ => return Err(()),
         }
@@ -710,6 +764,7 @@ fn decode_pickled_inner(bytes: &[u8]) -> Result<PyValue, ()> {
         stack: Vec::new(),
         marks: Vec::new(),
         memo: Vec::new(),
+        decoded: 0,
     };
     let mut saw_stop = false;
     while decoder.pos < bytes.len() {
@@ -917,6 +972,23 @@ mod tests {
         assert_eq!(str_from_pickle(Some(&reference)), "{}");
         assert!(decode_pickled(&reference).is_err());
         assert_eq!(str_from_pickle(None), "None");
+    }
+
+    #[test]
+    fn stale_memo_containers_and_exponential_growth_fall_back() {
+        // ] q0 K1 a h0 .  A list memoized while empty, then filled: the memo copy is stale.
+        assert_eq!(
+            str_from_pickle(Some(&hex_bytes("80025d71004b016168002e"))),
+            "{}"
+        );
+        // ) q0 then h0 h0 TUPLE2 q0 repeated: each tuple doubles, so a tiny pickle would grow
+        // exponentially without the decoded-size bound.
+        let mut nested = String::from("8002297100");
+        for _ in 0..20 {
+            nested.push_str("68006800867100");
+        }
+        nested.push_str("2e");
+        assert_eq!(str_from_pickle(Some(&hex_bytes(&nested))), "{}");
     }
 
     fn hex_bytes(hex: &str) -> Vec<u8> {

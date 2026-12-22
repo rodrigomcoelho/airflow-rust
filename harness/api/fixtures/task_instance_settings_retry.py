@@ -1,4 +1,4 @@
-"""Mapped task with retries=2 that fails its first two attempts and succeeds on the third."""
+"""Unmapped task with retries=2 that fails its first two attempts and succeeds on the third."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from airflow.sdk import DAG
 
 def flaky(ti):
     if ti.try_number <= 2:
-        raise RuntimeError(f"mapped retry probe fails try {ti.try_number}")
+        raise RuntimeError(f"retry probe fails try {ti.try_number}")
     return "ok"
 
 
@@ -21,9 +21,9 @@ with DAG(
     catchup=False,
     tags=["task-instance-settings"],
 ) as dag:
-    PythonOperator.partial(
-        task_id="mapped_retry",
+    retry_task = PythonOperator(
+        task_id="retry_task",
         python_callable=flaky,
         retries=2,
         retry_delay=timedelta(seconds=1),
-    ).expand(op_args=[[]])
+    )

@@ -244,63 +244,6 @@ fn weight_rule(dag_id: &str, task_id: &str, task: &Value) -> WeightRule {
     }
 }
 
-fn encoded_dict(value: &Value) -> Option<&Map<String, Value>> {
-    if let Some(kind) = value.get("__type") {
-        if kind.as_str() != Some("dict") {
-            return None;
-        }
-        return value.get("__var").and_then(Value::as_object);
-    }
-    value.as_object()
-}
-
-fn plain_expand_sequence(value: &Value) -> Option<&Vec<Value>> {
-    match value {
-        Value::Array(items) => Some(items),
-        Value::Object(map) => match map.get("__type").and_then(Value::as_str) {
-            Some("list" | "tuple" | "set") => map.get("__var").and_then(Value::as_array),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// `TaskInstance.get_parse_time_mapped_ti_count`: number of mapped slots when every expanded
-/// argument is a literal, `None` when an upstream XCom is needed, and `None` for an unmapped task.
-pub fn literal_mapped_count(task: &Value) -> Option<usize> {
-    let mapped =
-        bool_field(task, "_is_mapped", false) || bool_field(task, "_needs_expansion", false);
-    if !mapped {
-        return None;
-    }
-    let attr = task
-        .get("_expand_input_attr")
-        .and_then(Value::as_str)
-        .unwrap_or("op_kwargs_expand_input");
-    let input = task
-        .get(attr)
-        .or_else(|| task.get("op_kwargs_expand_input"))
-        .or_else(|| task.get("expand_input"))?;
-    let kind = input.get("type").and_then(Value::as_str)?;
-    let value = input.get("value")?;
-    match kind {
-        "dict-of-lists" => {
-            let map = encoded_dict(value)?;
-            if map.is_empty() {
-                return Some(0);
-            }
-            let mut count = 1_usize;
-            for item in map.values() {
-                let items = plain_expand_sequence(item)?;
-                count = count.checked_mul(items.len())?;
-            }
-            Some(count)
-        }
-        "list-of-dicts" => plain_expand_sequence(value).map(Vec::len),
-        _ => None,
-    }
-}
-
 fn downstream_ids(task: &Value) -> Vec<String> {
     task.get("downstream_task_ids")
         .and_then(Value::as_array)
@@ -804,34 +747,6 @@ mod tests {
             executor_config::str_from_pickle(mapped.executor_config.as_deref()),
             "{'k': 'v'}"
         );
-    }
-
-    #[test]
-    fn literal_mapped_count_handles_literals_xcoms_and_plain_tasks() {
-        let literal = json!({
-            "_is_mapped": true,
-            "_expand_input_attr": "expand_input",
-            "expand_input": {"type": "dict-of-lists", "value": {
-                "__type": "dict", "__var": {"op_args": [[1], [2]]}
-            }}
-        });
-        assert_eq!(literal_mapped_count(&literal), Some(2));
-        let list_of_dicts = json!({
-            "_is_mapped": true,
-            "op_kwargs_expand_input": {"type": "list-of-dicts", "value": [
-                {"x": 1}, {"x": 2}, {"x": 3}
-            ]}
-        });
-        assert_eq!(literal_mapped_count(&list_of_dicts), Some(3));
-        let xcom = json!({
-            "_is_mapped": true,
-            "_expand_input_attr": "op_kwargs_expand_input",
-            "op_kwargs_expand_input": {"type": "dict-of-lists", "value": {
-                "__type": "dict", "__var": {"x": {"__type": "xcomref", "__var": {}}}
-            }}
-        });
-        assert_eq!(literal_mapped_count(&xcom), None);
-        assert_eq!(literal_mapped_count(&json!({"task_id": "plain"})), None);
     }
 
     #[test]

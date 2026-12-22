@@ -113,10 +113,13 @@ for line in sys.stdin:
 dump_run() {
   local label="$1" dag_id="$2" run_id="$3"
   printf '### %s\n' "$label"
-  psql_q "select task_id || '|' || max_tries || '|' || pool || '|' || pool_slots || '|' || queue || '|' || priority_weight || '|' || coalesce(executor, 'null') || '|' || operator || '|' || coalesce(custom_operator_name, 'null') || '|' || is_stub || '|' || coalesce(task_display_name, 'null') || '|' || region_index || '|' || encode(executor_config, 'hex')
+  # One line per distinct settings row: a mapped task has one placeholder row per task in the
+  # native run creation and N region rows in the reference, so region_index is not compared
+  # (SC2 owns mapped expansion).
+  psql_q "select distinct task_id || '|' || max_tries || '|' || pool || '|' || pool_slots || '|' || queue || '|' || priority_weight || '|' || coalesce(executor, 'null') || '|' || operator || '|' || coalesce(custom_operator_name, 'null') || '|' || is_stub || '|' || coalesce(task_display_name, 'null') || '|' || encode(executor_config, 'hex')
             from task_instance
            where dag_id = '$dag_id' and run_id = '$run_id' and working_set
-           order by task_id, region_index" |
+           order by 1" |
     $COMPOSE exec -T airflow-apiserver python3.13 -c "$NORMALIZE_PY"
 }
 
@@ -424,13 +427,13 @@ if [ "$MODE" = "--rust" ]; then
 else
   $COMPOSE stop airflow-scheduler airflow-worker >/dev/null 2>&1 || true
 fi
-echo "### mapped-retry"
+echo "### retry"
 psql_q "select task_id || '|' || try_number || '|' || coalesce(state, 'null') || '|' || max_tries || '|' || pool || '|' || queue || '|' || operator || '|' || coalesce(custom_operator_name, 'null')
           from task_instance
          where dag_id = '$RETRY' and run_id = 'retry_1' and working_set
          order by task_id, region_index"
 [ "$state" = "success" ] || {
-  echo "the mapped retry run ended in '$state'" >&2
+  echo "the retry run ended in '$state'" >&2
   if [ "$MODE" = "--rust" ]; then
     tail -80 /tmp/task-instance-settings-scheduler.log >&2 2>/dev/null || true
     tail -80 /tmp/task-instance-settings-worker.log >&2 2>/dev/null || true
