@@ -2,6 +2,7 @@
 
 #![deny(unsafe_code)]
 
+mod callback;
 pub mod deadlines;
 pub mod port;
 
