@@ -23,7 +23,7 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 | Python entry point | When | Default deployment? | Split |
 |---|---|---|---:|
 | Fallback Python api-server (`Original::start`) | Always at api-server startup, one long-lived process | **Yes, always** | I (U only if child env is unset) |
-| dag-processor child (`dagproc_child.py`) | Every dagproc loop: bundles, discovery; plus parse, next-runs for plugin timetables only and callbacks when due | **Yes** (5 fresh interpreters per idle loop on the seeded 4-bundle corpus) | U import/plugin timetables/callbacks; rest I (built-in `next_dagrun*` moved to Rust, D4) |
+| dag-processor child (`dagproc_child.py`) | Every dagproc loop: bundles, discovery; plus parse, next-runs for plugin timetables only and callbacks when due | **Yes** (pre-D1 baseline: 5 fresh interpreters per idle loop on the seeded 4-bundle corpus; **D1 moved** to a warm pool: 0 new interpreters per steady idle loop) | U import/plugin timetables/callbacks; rest I (built-in `next_dagrun*` moved to Rust, D4) |
 | Worker task child (`worker_bridge.py`) + supervisor/task-runner subprocess | One fresh Python process per task attempt | **Yes per task** | U Dag import/operator/callback; supervisor and task-runner glue I |
 | Triggerer child (`triggerer_child.py`) | One child per assigned trigger | **Yes per deferred trigger** | U trigger class/`run()`/callback; decrypt/event protocol/task-end/`CallbackTrigger` moved to Rust; minimal serde payload shim I |
 | Metadata child (`metadata_child.py`) | One fresh process per request | **Yes** (plugins, providers, config, hooks, connection test, plugin import errors) | U plugin/provider code; DTO/validation/masking/pagination I |
@@ -125,6 +125,17 @@ Airflow every idle loop (every ~5 s)** before any file is parsed. Parse batches 
 in `fork_batch` and fork sequentially per file (lines 200-223); priority parse requests
 (`port.rs:301-325`) use the same cold spawn path.
 
+**D1 update (2026-12-21) — moved to a warm pool.** `crates/airflow-dagproc` now keeps one
+long-lived `dagproc_child.py --pool` worker per `parsing_processes` slot (lazy start, recycled after
+`RUST_DAGPROC_POOL_RECYCLE` requests, default 1000). Bundles, discovery, priority/parse, next-runs
+and callbacks are line-delimited JSON requests to those warm workers instead of fresh `run_child`
+spawns; the workdir manifest/result-file protocol is unchanged. Worker parents import only Airflow
+internals; user Dag/callback/timetable code still runs in a per-file `fork()` child (PDEATHSIG on
+Linux; per-file `dag_file_processor_timeout` kills only the hung child and records an import
+error, with a larger batch-level guard as safety net). Crashed/timed-out slots are killed and
+respawned on the next request. A steady idle loop spawns **zero** new interpreters. The spawn
+table and line references in this section describe the pre-D1 baseline.
+
 **What it does, line-referenced.**
 
 - `parse()` 32-91: imports Airflow (`34-38`), sets `_AIRFLOW_PROCESS_CONTEXT=client` (`41`), runs
@@ -175,7 +186,8 @@ in `fork_batch` and fork sequentially per file (lines 200-223); priority parse r
 - Batch/fork protocol and file plumbing: JSON manifest read/write, `os.fork` loops, result-file
   enumeration, `traceback.format_exc` envelopes (`170-223`, `245-266`, `269-300`), repeated
   `import airflow` warm-up per spawned process (`178-179`, `202-204`, `233-235`), and child
-  startup cost per loop/mode.
+  startup cost per loop/mode (D1 moved the spawn/import warm-up into the pool; the fork/file
+  plumbing and serialization above remain).
 
 ### 1.3 Worker task child — `scripts/worker_bridge.py` + supervisor/task-runner
 
@@ -608,8 +620,10 @@ With the packaged `docker-compose.yaml` defaults (Rust UI, FAB auth, local logs,
 single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
 
 - **Always Python:** one full fallback Python api-server process (`main.rs:23`), plus the dagproc
-  child loop (one `--bundles` + one `--discover` per bundle per 5 s loop = 5 fresh interpreters per
-  idle loop on the seeded 4-bundle corpus), metadata child per metadata request, extra-links child per
+  child loop (pre-D1 baseline: one `--bundles` + one `--discover` per bundle per 5 s loop = 5 fresh
+  interpreters per idle loop on the seeded 4-bundle corpus; **D1 moved** these onto a warm pool of
+  `parsing_processes` `dagproc_child.py --pool` workers, 0 new spawns per steady idle loop, though
+  user Dag parsing/timetables/callbacks remain Python), metadata child per metadata request, extra-links child per
   links request, worker bridge per task, triggerer child per trigger, executor callback child per
   callback, init config seed once, worker `celery inspect ping` healthcheck every 30 s.
 - **`original::proxy` hits in normal default use:** FAB `/auth/*` pages/assets (`page_or_proxy`
@@ -669,7 +683,7 @@ every changed/priority file goes through cold imports or full scans. Do these fi
 
 | ID | PR / scope | Proof | Risk |
 |---|---|---|---|
-| **D1** | `feat(dagproc): persistent warm parse pool per parsing slot` — replace the cold `manifest_round`/parse spawn (`port.rs:437-460,596-637,681-715`) with a long-lived warm Python pool (one process per parsing slot, imports Airflow once, forks per file like `fork_batch` `dagproc_child.py:200-223`); keep per-file fork isolation, timeout kill and manifest protocol; support priority, parse, next-runs and callbacks modes; restart worker on crash/timeout. | `harness/dagproc/parse.sh` (122/122 documents), `daemon.sh` (hashes/versions), `priority.sh`, `callbacks.sh`, `errors.sh`; A/B latency before/after for a cold-start parse batch and a priority reparse (p50/p95, Python spawn count). | Medium: process pool lifecycle, orphans, fork safety, memory growth, timeout kill semantics, workdir permissions, harness workdir mounts. |
+| **D1 — moved (2026-12-21)** | `feat(dagproc): persistent warm parse pool per parsing slot` — **moved:** `port.rs` keeps one long-lived `dagproc_child.py --pool` worker per `parsing_processes` slot (lazy start, `RUST_DAGPROC_POOL_RECYCLE` request cap, restart on crash/timeout) and sends bundles, discover, priority/parse, next-runs and callbacks as JSON requests instead of cold spawns; per-file `fork()` isolation and the manifest workdir protocol stay, and a steady idle loop spawns no new interpreters. Original scope: replace the cold `manifest_round`/parse spawn (`port.rs:437-460,596-637,681-715`) with a long-lived warm Python pool (one process per parsing slot, imports Airflow once, forks per file like `fork_batch` `dagproc_child.py:200-223`); keep per-file fork isolation, timeout kill and manifest protocol; support priority, parse, next-runs and callbacks modes; restart worker on crash/timeout. | `harness/dagproc/parse.sh` (122/122 documents), `daemon.sh` (hashes/versions), `priority.sh`, `callbacks.sh`, `errors.sh`, `pool.sh` (warm reuse + module-state isolation); A/B latency before/after for a cold-start parse batch and a priority reparse (p50/p95, Python spawn count), idle spawn rate and RSS. | Medium: process pool lifecycle, orphans, fork safety, memory growth, timeout kill semantics, workdir permissions, harness workdir mounts. |
 | **D2** | `feat(dagproc): incremental mtime/hash reparse and fast change pickup` — stop rescanning/re-importing the world every loop: cache the per-bundle file inventory and stat metadata in Rust, reparse only files whose mtime/size (and content hash when mtime is ambiguous) changed, detect added/removed/renamed files cheaply, honor `min_file_process_interval`/`min_serialized_dag_update_interval`/stale marking, and wake the loop on priority requests instead of waiting for the next interval. Replace the Python `--discover` call on the idle path with cached/Rust walk (coordinate with D3; if D3 lands first, use its Rust discovery directly). | A/B change-pickup latency: add/modify/delete a Dag file and a `PUT /parseDagFile` priority request, measure time until `dag`/`serialized_dag`/stale rows update (p50/p95 vs current); `harness/dagproc/daemon.sh`, `priority.sh`, `errors.sh`, `write.sh`, `bundles.sh`. | Medium/High: host bind-mount mtime granularity (hash fallback), atomic writes/rename, `.airflowignore` and provider example-dag changes, stale threshold semantics, interval configs, no missed deletion; keep reference fallback behind an env for A/B until parity. |
 | **D3** | `feat(bundle): move bundle specs and file discovery from dagproc child to Rust` — port `bundles()` (`dagproc_child.py:128-149`: config bundles, `load_examples` core/provider example bundles, classpath/kwargs/path) and `discover()` (`152-167`: suffix pairing, `.airflowignore`, `.pyc`/`__pycache__`, safe-mode marker sniff) into `airflow-bundle`/dagproc; provider example-dag roots come from the metadata provider snapshot or a one-time provider query; remove `--bundles`/`--discover` from the child. | `harness/dagproc/bundles.sh` (4 specs/4 rows, 71/71 files, 7 plugins without Dag) and `daemon.sh`; assert zero Python children on an idle loop (child spawn counter / workdir trace) and measure idle loop time; `harness/dagproc/errors.sh` for file discovery edge cases. | Medium: marker/safe-mode heuristics and `.airflowignore`/`.pyc` parity; provider example-dag discovery depends on installed providers (snapshot freshness); symlink/encoding edge cases. |
 | **D4** (moved) | `feat(dagproc): compute built-in next_dagrun in Rust, keep Python only for plugin timetables` — port `next_run()` (`dagproc_child.py:94-125`) for built-in core timetables using `airflow-timetable` (reference-run mapping, field formatting, partition fields); detect custom/plugin timetable classpath and route only those Dags to a minimal Python timetable child; remove `LazyDeserializedDAG` deserialization/reference pendulum parsing for built-ins. | `harness/dagproc/next-run.sh` (29 exact, 9 within a period, 84 null) plus `daemon.sh`, `harness/timetable` fixtures, and a plugin-timetable Dag fallback case proving only it invokes the child. | Medium: timezone/DST/calendar/partition edge cases, `run_info_from_dag_run` kwargs contract, plugin timetable detection/fallback, reference_run changes. |
