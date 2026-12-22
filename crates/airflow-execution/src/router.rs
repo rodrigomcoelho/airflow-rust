@@ -1274,9 +1274,10 @@ async fn get_previous_ti(
     headers: HeaderMap,
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
     let mut logical_date = None;
     let mut map_index = -1;
     let mut state = None;
@@ -1301,6 +1302,10 @@ async fn get_previous_ti(
         logical_date,
         map_index,
         state.as_deref(),
+        claims
+            .sub
+            .as_deref()
+            .and_then(|sub| uuid::Uuid::parse_str(sub).ok()),
     )
     .await
     {
