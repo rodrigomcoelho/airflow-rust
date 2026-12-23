@@ -138,8 +138,9 @@ pub async fn initialize() -> Result<(), String> {
     }
     match HookClient::connect(ChildCommand::configured(), Limits::default()).await {
         Ok(Some(client)) => {
-            HOOK.store(ENABLED, Ordering::Release);
+            // The client first: a reader that sees ENABLED must find it.
             let _ = CLIENT.set(client);
+            HOOK.store(ENABLED, Ordering::Release);
             spawn_reaper();
             Ok(())
         }
@@ -574,6 +575,7 @@ impl State {
         self.sent.clear();
         self.batches = 0;
         self.next_id = 0;
+        self.last_used = Some(Instant::now());
         Ok(hook)
     }
 
