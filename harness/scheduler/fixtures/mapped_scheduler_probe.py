@@ -379,3 +379,27 @@ with DAG(dag_id="mapped_summary_runtime_probe", **DEFAULTS) as summary_runtime_d
         second(first(number), skipped)
 
     group.expand(number=source())
+
+# A short circuit inside a mapped group decides per index: index 1 skips its own tasks,
+# including the downstream one it does not directly precede.
+with DAG(dag_id="mapped_branch_probe", **DEFAULTS) as branch_dag:
+
+    @task_group
+    def group(number):
+        @task.short_circuit
+        def gate(number):
+            return number == 1
+
+        @task
+        def first(number):
+            return number
+
+        @task
+        def second(number):
+            return number
+
+        after_gate = first(number)
+        gate(number) >> after_gate
+        second(after_gate)
+
+    group.expand(number=[1, 2])
