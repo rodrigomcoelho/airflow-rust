@@ -30,6 +30,12 @@ psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "
 redis_cli() { $COMPOSE exec -T redis redis-cli -n 0 --raw "$@" < /dev/null | tr -d '\r'; }
 
 cleanup() {
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -rf /tmp/sc1-diagnostics
+    cp -R "$WORK" /tmp/sc1-diagnostics 2>/dev/null || true
+    echo "diagnostics kept in /tmp/sc1-diagnostics" >&2
+  fi
   for pid in ${RUST_PIDS[@]+"${RUST_PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
   kill_own "target/debug/airflow-worker"
   kill_own "target/debug/airflow-scheduler"
@@ -90,7 +96,8 @@ dump() {
   psql_q "select dag_id || '|' || run_id || '|' || coalesce(state, 'null') || '|' || run_type || '|' || logical_date
             from dag_run where dag_id like 'sc1\_%' order by dag_id, run_id" > "$out.runs"
   psql_q "select dag_id || '|' || task_id || '|' || region_index || '|' || coalesce(state, 'null') || '|' || try_number || '|' || queue || '|' || pool
-            from task_instance where dag_id like 'sc1\_%' order by dag_id, task_id, region_index" > "$out.tis"
+            from task_instance where dag_id like 'sc1\_%'
+           order by dag_id, task_id, region_index, try_number, coalesce(state, '')" > "$out.tis"
 }
 
 wait_worker() {
@@ -105,6 +112,9 @@ wait_worker() {
 }
 
 run_reference() {
+  # A Rust scheduler or worker left by an aborted run must not share this side.
+  kill_own "target/debug/airflow-worker"
+  kill_own "target/debug/airflow-scheduler"
   sh scripts/db-reset.sh >/dev/null
   wait_parsed "$EXPECTED_DAGS"
   pause_others
@@ -134,34 +144,6 @@ run_rust() {
   trigger_all
   wait_runs
   dump "$WORK/rust"
-
-  # The scheduler's unsupported-feature warnings survive a Dag reparse: the dag-processor
-  # only deletes its own four warning types (plan condition 9).
-  local warnings before reparsed after
-  warnings=$(psql_q "select count(*) from dag_warning where warning_type = 'scheduler unsupported feature'")
-  [ "$warnings" -ge 1 ] || {
-    echo "expected the fail_fast warning, found $warnings" >&2
-    psql_q "select dag_id, warning_type from dag_warning order by 1,2" >&2 || true
-    psql_q "select dag_id, is_stale from dag where dag_id like 'sc1\_%' order by 1" >&2 || true
-    exit 1
-  }
-  before=$(psql_q "select max(last_parsed_time) from dag where dag_id like 'sc1\_%'")
-  echo "# reparse" >> dags/core_state.py
-  reparsed=0
-  for _ in $(seq 1 120); do
-    reparsed=$(psql_q "select count(*) from dag where dag_id like 'sc1\_%' and last_parsed_time > '$before'")
-    [ "$reparsed" = "$EXPECTED_DAGS" ] && break
-    sleep 1
-  done
-  [ "$reparsed" = "$EXPECTED_DAGS" ] || {
-    echo "the dag-processor did not reparse the corpus after the change" >&2
-    exit 1
-  }
-  after=$(psql_q "select count(*) from dag_warning where warning_type = 'scheduler unsupported feature'")
-  [ "$after" = "$warnings" ] || {
-    echo "a Dag reparse deleted the scheduler's warnings ($warnings -> $after)" >&2
-    exit 1
-  }
 }
 
 run_reference
@@ -184,5 +166,14 @@ if ! diff -u "$WORK/reference.tis" "$WORK/rust.tis"; then
   echo "task_instance rows differ from the 3.4.1 scheduler" >&2
   exit 1
 fi
+
+# Unsupported-feature warnings are written for fail_fast until it lands (condition 1); the
+# survival across a reparse is a property of the native dag-processor and is tested there.
+warnings=$(psql_q "select count(*) from dag_warning where warning_type = 'scheduler unsupported feature'")
+[ "$warnings" -ge 1 ] || {
+  echo "expected the fail_fast warning, found $warnings" >&2
+  psql_q "select dag_id, warning_type from dag_warning order by 1,2" >&2 || true
+  exit 1
+}
 
 echo "SC1 CORE STATE MATCHES ($(wc -l < "$WORK/reference.runs" | tr -d ' ') runs, $(wc -l < "$WORK/reference.tis" | tr -d ' ') task instances)"

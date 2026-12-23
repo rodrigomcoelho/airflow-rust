@@ -62,9 +62,10 @@ O scheduler Rust grava um aviso durável quando roda uma feature sem suporte:
   `docs/FUNCTIONAL_GAPS_SCHEDULER.md#<feature>`.
 
 O dag-processor reconcilia só os quatro tipos que ele mesmo produz
-(`airflow-dagproc/src/store.rs::WARNING_TYPES`), então um reparse do Dag não apaga o aviso: há um
-teste de banco em `airflow-dagproc` (`AIRFLOW_DAGPROC_DSN`) e o `core-state.sh` confere que o aviso
-sobrevive a um reparse real.
+(`airflow-dagproc/src/store.rs::WARNING_TYPES`), então um reparse do Dag não apaga o aviso (teste de
+banco em `airflow-dagproc`, `AIRFLOW_DAGPROC_DSN`). O `core-state.sh` confere que o aviso é gravado.
+O dag-processor de referência (Python) apaga no reparse os tipos de aviso que não produz, então a
+sobrevivência vale para o dag-processor nativo, não para o stack de referência.
 
 ### Voltar ao scheduler de referência
 
