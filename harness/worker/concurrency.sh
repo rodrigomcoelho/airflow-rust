@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # W3: the worker runs tasks in parallel slots (`worker_prefetch_multiplier=1` per slot). Four
-# two-second tasks must finish in well under the serial time when the worker has four slots.
+# five-second tasks must overlap when the worker has four slots, and must not overlap with one.
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -40,6 +40,30 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
+# The peak number of task instances running at the same time, from their own start and end
+# timestamps: one event +1 at a start and -1 at an end, ends first at an equal instant.
+overlap() {
+  psql_q "select task_id, coalesce(extract(epoch from start_date)::text, ''), \
+                 coalesce(extract(epoch from end_date)::text, '') \
+          from task_instance where dag_id = 'concurrency' and run_id = '$1' order by task_id" |
+    python3 -c '
+import sys
+
+events, tasks = [], 0
+for line in sys.stdin:
+    _, start, end = line.rstrip("\n").split("|")
+    if not start or not end:
+        continue
+    tasks += 1
+    events += [(float(start), 1), (float(end), -1)]
+peak = running = 0
+for _, delta in sorted(events, key=lambda event: (event[0], event[1])):
+    running += delta
+    peak = max(peak, running)
+print(tasks, peak)
+'
+}
+
 run_once() {
   local slots="$1"
   pkill -f "target/debug/airflow-worker" 2>/dev/null || true
@@ -55,8 +79,6 @@ run_once() {
   local run_id="slots_$slots"
   psql_q "update dag set is_paused = false where dag_id = 'concurrency'" >/dev/null
   psql_q "delete from dag_run where dag_id = 'concurrency'" >/dev/null
-  local started
-  started=$(python3 -c 'import time; print(time.time())')
   curl -sS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d "{\"dag_run_id\":\"$run_id\",\"logical_date\":\"2026-11-19T00:00:00Z\"}" \
     "$BASE/api/v2/dags/concurrency/dagRuns"
@@ -66,27 +88,25 @@ run_once() {
     case "$state" in success|failed) break ;; esac
     sleep 0.5
   done
-  local elapsed
-  elapsed=$(python3 -c "print(f'{$(python3 -c 'import time; print(time.time())') - $started:.1f}')")
-  echo "slots=$slots state=$state elapsed=${elapsed}s"
   [ "$state" = "success" ] || { echo "run did not succeed with $slots slot(s)" >&2; exit 1; }
-  echo "$elapsed"
+  local tasks peak
+  read -r tasks peak <<<"$(overlap "$run_id")"
+  echo "slots=$slots tasks=$tasks peak=$peak"
+  echo "$peak"
 }
 
-parallel_time=$(run_once 4 | tail -1)
-serial_time=$(run_once 1 | tail -1)
+parallel_peak=$(run_once 4 | tail -1)
+serial_peak=$(run_once 1 | tail -1)
 pkill -f "target/debug/airflow-worker" 2>/dev/null || true
 
-python3 - "$parallel_time" "$serial_time" <<'PY'
+python3 - "$parallel_peak" "$serial_peak" <<'PY'
 import sys
 
-parallel, serial = float(sys.argv[1]), float(sys.argv[2])
-# Each task pays a fresh Python import on this host, so the assertion is relative: four slots must
-# fit the four tasks in one batch, one slot must take roughly four.
-assert parallel < serial * 0.6, f"4 slots {parallel}s is not clearly faster than 1 slot {serial}s"
-# Four tasks sleep 2 s each, so one slot takes at least 8 s; the old 20 s bound came from the
-# per-task Python import and fails on a fast host.
-assert serial >= 8.0, f"1 slot took {serial}s; the fixture did not run four tasks"
-print(f"concurrency: 4 slots {parallel}s, 1 slot {serial}s")
+parallel, serial = int(sys.argv[1]), int(sys.argv[2])
+# Four 5 s tasks: four slots run at least three at once (four if the host is fast enough to
+# start them together), one slot can only ever run one.
+assert parallel >= 3, f"4 slots peaked at {parallel} tasks at once"
+assert serial == 1, f"1 slot peaked at {serial} tasks at once"
+print(f"concurrency: 4 slots peak {parallel}, 1 slot peak {serial}")
 PY
 echo "CONCURRENCY MATCHES"
