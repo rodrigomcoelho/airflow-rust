@@ -378,6 +378,7 @@ dependencies = [
  "airflow-config",
  "airflow-dags",
  "airflow-db",
+ "airflow-execution",
  "airflow-executor",
  "airflow-fernet",
  "airflow-readiness",

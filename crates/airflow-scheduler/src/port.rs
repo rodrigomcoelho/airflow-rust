@@ -331,6 +331,7 @@ pub struct Scheduler {
     last_drain: std::sync::Mutex<Option<std::time::Instant>>,
     last_heartbeat_check: std::sync::Mutex<Option<std::time::Instant>>,
     last_orphanage: std::sync::Mutex<Option<std::time::Instant>>,
+    last_executor_events: std::sync::Mutex<Option<std::time::Instant>>,
     /// `(dag_id, dag_version_id)` of asset timetables already reported as not ported.
     pub(crate) warned_asset_timetables: std::sync::Mutex<HashSet<String>>,
     /// `(dag_id, name, uri)` of unreachable rollup assets already warned about
@@ -748,6 +749,7 @@ impl Scheduler {
             last_drain: std::sync::Mutex::new(None),
             last_heartbeat_check: std::sync::Mutex::new(None),
             last_orphanage: std::sync::Mutex::new(None),
+            last_executor_events: std::sync::Mutex::new(None),
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
             partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
             dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(
@@ -844,6 +846,7 @@ impl Scheduler {
         actions += self.create_scheduled_runs(&mut skipped).await?;
         actions += self.check_trigger_timeouts().await?;
         actions += self.check_awaiting_input_timeouts().await?;
+        actions += self.process_executor_events().await?;
         actions += self.check_stuck_queued().await?;
         actions += self.start_queued_runs().await?;
 
@@ -935,11 +938,54 @@ impl Scheduler {
             .unwrap_or(300.0)
     }
 
+    /// `process_executor_events` (`SJR:1471-1860`): a terminal Celery row for a live attempt
+    /// repairs the TI through `handle_failure`. Polled at most once per second; the two batch
+    /// queries and the per-event transaction live in `executor_events`.
+    async fn process_executor_events(&self) -> Result<usize, SchedulerError> {
+        let due = self
+            .last_executor_events
+            .lock()
+            .map(|last| last.is_none_or(|instant| instant.elapsed().as_secs_f64() >= 1.0))
+            .unwrap_or(false);
+        if !due {
+            return Ok(0);
+        }
+        if let Ok(mut last) = self.last_executor_events.lock() {
+            *last = Some(std::time::Instant::now());
+        }
+        let events = crate::executor_events::poll(self.pool).await?;
+        let executor = airflow_config::get("core", "executor")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "CeleryExecutor".to_string());
+        let mut actions = 0;
+        for event in events {
+            // 3.4.1 completes a cleared attempt's restart before any ownership check, whatever
+            // the executor event says.
+            if event.state == "restarting" {
+                actions +=
+                    crate::executor_events::complete_restart(self.pool, &event.id).await? as usize;
+                continue;
+            }
+            if !crate::executor_events::should_process(&event, self.job_id) {
+                continue;
+            }
+            let message = crate::executor_events::mismatch_message(&executor, &event);
+            if self
+                .handle_attempt_failure(&event.id, &["queued", "running"], &message, None)
+                .await?
+            {
+                insert_event_for(self.pool, &event.id, "state mismatch", &message).await?;
+                actions += 1;
+            }
+        }
+        Ok(actions)
+    }
+
     /// `handle_failure` for one attempt this scheduler owns (`SJR:1690-1830`): in one locked
     /// transaction, archive the attempt and open the next try (`up_for_retry`, so `retry_delay`
     /// applies) or fail it, then queue the dag-processor callback and write the log row.
     /// `expected` is the state set the caller read: a row that changed since is left alone.
-    async fn handle_attempt_failure(
+    pub(crate) async fn handle_attempt_failure(
         &self,
         id: &str,
         expected: &[&str],

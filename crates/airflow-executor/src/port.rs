@@ -326,6 +326,43 @@ pub async fn poll(pool: &sqlx::PgPool, task_id: &str) -> Result<Option<CelerySta
         .map(|status| CeleryStatus::from(status.as_str())))
 }
 
+/// One terminal result row, as the scheduler needs it. `result` is never read: Rust does not
+/// unpickle Python objects, so the message uses the traceback column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalStatus {
+    pub task_id: String,
+    pub status: String,
+    pub traceback: Option<String>,
+}
+
+/// Batch form of [`poll`]: one query for every live Celery task id, terminal states only
+/// (`READY_STATES`). The `task_id` unique index serves the array.
+pub async fn poll_many(
+    pool: &sqlx::PgPool,
+    task_ids: &[String],
+) -> Result<Vec<TerminalStatus>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"
+        select task_id, status, traceback
+          from celery_taskmeta
+         where task_id = any($1) and status in ('SUCCESS', 'FAILURE', 'REVOKED')
+         order by task_id
+        "#,
+    )
+    .bind(task_ids)
+    .fetch_all(pool)
+    .await?;
+    use sqlx::Row as _;
+    Ok(rows
+        .into_iter()
+        .map(|row| TerminalStatus {
+            task_id: row.get("task_id"),
+            status: row.get("status"),
+            traceback: row.get("traceback"),
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
