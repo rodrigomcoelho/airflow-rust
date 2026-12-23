@@ -107,6 +107,13 @@ fn liveness_body() -> Value {
     json!({"detail": {"reason": "not_found", "message": "Task Instance not found"}})
 }
 
+fn archived_body() -> Value {
+    json!({"detail": {
+        "reason": "not_found",
+        "message": "Task Instance not found in the working set; its attempt has been archived",
+    }})
+}
+
 #[tokio::test]
 #[ignore = "needs a PostgreSQL server in AIRFLOW_EXECUTION_DSN"]
 async fn the_access_rule_matches_3_4_1() {
@@ -350,4 +357,138 @@ async fn the_access_rule_matches_3_4_1() {
         serde_json::from_str::<Value>(&body).expect("json"),
         liveness_body()
     );
+
+    // /run and /rtif are not skip_auto in 3.4.1: the automatic admission runs before the body is
+    // validated, so an archived attempt is 410 even with an invalid payload.
+    let archived_run = format!("/execution/task-instances/{ARCHIVED}/run");
+    let archived_rtif = format!("/execution/task-instances/{ARCHIVED}/rtif");
+    let (status, body) = call(
+        &app,
+        json_body(
+            request(
+                "PUT",
+                &archived_rtif,
+                Some(&mint(ARCHIVED, None, AUDIENCE)),
+                Some(HEAD_VERSION),
+            ),
+            json!("not-a-dict"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).expect("json"),
+        archived_body()
+    );
+    let (status, _) = call(
+        &app,
+        json_body(
+            request(
+                "PATCH",
+                &archived_run,
+                Some(&mint(ARCHIVED, None, AUDIENCE)),
+                Some(HEAD_VERSION),
+            ),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE);
+    // Before 2026-10-30 the endpoint answers for itself: body validation comes first.
+    let (status, _) = call(
+        &app,
+        json_body(
+            request(
+                "PUT",
+                &archived_rtif,
+                Some(&mint(ARCHIVED, None, AUDIENCE)),
+                Some("2026-06-30"),
+            ),
+            json!("not-a-dict"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = call(
+        &app,
+        json_body(
+            request(
+                "PATCH",
+                &archived_run,
+                Some(&mint(ARCHIVED, None, AUDIENCE)),
+                Some("2026-06-30"),
+            ),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // state and heartbeat are skip_auto_ti_attempt_live: their handler validates the body first.
+    let archived_state = format!("/execution/task-instances/{ARCHIVED}/state");
+    let archived_heartbeat = format!("/execution/task-instances/{ARCHIVED}/heartbeat");
+    let (status, _) = call(
+        &app,
+        json_body(
+            request(
+                "PATCH",
+                &archived_state,
+                Some(&mint(ARCHIVED, None, AUDIENCE)),
+                Some(HEAD_VERSION),
+            ),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &app,
+        json_body(
+            request(
+                "PUT",
+                &archived_heartbeat,
+                Some(&mint(ARCHIVED, None, AUDIENCE)),
+                Some(HEAD_VERSION),
+            ),
+            json!({"hostname": "h"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // The task state store has its own scope query: the automatic admission is 410 on head, and
+    // the handler's 404 before it.
+    let store = format!("/execution/store/ti/{ARCHIVED}/key");
+    let (status, body) = call(
+        &app,
+        json_body(
+            request(
+                "PUT",
+                &store,
+                Some(&mint(ARCHIVED, None, AUDIENCE)),
+                Some(HEAD_VERSION),
+            ),
+            json!({"value": 1}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).expect("json"),
+        archived_body()
+    );
+    let (status, _) = call(
+        &app,
+        json_body(
+            request(
+                "PUT",
+                &store,
+                Some(&mint(ARCHIVED, None, AUDIENCE)),
+                Some("2026-06-30"),
+            ),
+            json!({"value": 1}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
