@@ -18,7 +18,9 @@ Two modes:
     dagproc_child.py --pool
         long-lived warm parent for the Rust dag-processor pool: imports Airflow once, then reads
         JSON request lines on stdin (`mode`: bundles, discover, parse, priority, next-runs,
-        callbacks, shutdown) and writes one JSON reply line per request. Every user Dag/plugin
+        callbacks, shutdown) and writes one JSON reply line per request. A `parse`/`priority`
+        request names one file and streams its payload back through a pipe without touching the
+        disk (a `manifest`/`out_dir` request still writes per-file JSON). Every user Dag/plugin
         path forks a child; the parent never imports user Dag code.
 
 The document is the inner `serialized_dag.data` object, not the `LazyDeserializedDAG` wrapper.
@@ -35,6 +37,7 @@ import inspect
 import json
 import math
 import os
+import select
 import signal
 import sys
 import time
@@ -86,6 +89,48 @@ def _wait_child(pid: int, timeout: float | None = None) -> tuple[int, bool]:
     finally:
         _active_pid = None
     return status, timed_out
+
+
+def _wait_child_payload(
+    pid: int, read_fd: int, timeout: float | None = None
+) -> tuple[bytes, int, bool]:
+    """Wait for a fork child while draining its result pipe (the payload can exceed the pipe
+    buffer, so waiting first would deadlock). Returns (payload, status, timed_out)."""
+    global _active_pid
+    _active_pid = pid
+    chunks: list[bytes] = []
+    timed_out = False
+    status = 0
+    deadline = None if not timeout or timeout <= 0 else time.monotonic() + timeout
+    try:
+        while True:
+            done, status = os.waitpid(pid, os.WNOHANG)
+            wait = 0.0 if done else 0.01
+            ready, _, _ = select.select([read_fd], [], [], wait)
+            if ready:
+                chunk = os.read(read_fd, 1 << 20)
+                if chunk:
+                    chunks.append(chunk)
+            if done:
+                # Drain only what is already there: a grandchild of the Dag could still hold
+                # the write end open, and waiting for EOF would hang on it.
+                while select.select([read_fd], [], [], 0)[0]:
+                    chunk = os.read(read_fd, 1 << 20)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                _, status = os.waitpid(pid, 0)
+                timed_out = True
+                break
+    finally:
+        _active_pid = None
+    return b"".join(chunks), status, timed_out
 
 
 def _timeout_result(entry: dict, timeout: float) -> dict:
@@ -1549,6 +1594,49 @@ def fork_batch(
     return failures
 
 
+def fork_parse_one_raw(entry: dict, timeout: float | None = None) -> str:
+    """One file in the pool: fork, parse, and return the complete reply line.
+
+    The result never touches the disk: the parent forwards the child's bytes to the Rust
+    manager without parsing them again, so a slow file only occupies its own slot.
+    """
+    file = entry.get("file", "")
+    bundle_path = entry.get("bundle_path", "")
+    bundle_name = entry.get("bundle_name", "")
+    serializer = entry.get("serializer") or os.environ.get("RUST_DAGPROC_SERIALIZER", "python")
+    parent = os.getpid()
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(read_fd)
+        _child_lifeline(parent)
+        try:
+            payload = parse(file, bundle_path, bundle_name, serializer)
+        except BaseException:
+            payload = {"fileloc": file, "error": traceback.format_exc()}
+        try:
+            data = json.dumps(payload).encode()
+            with os.fdopen(write_fd, "wb") as handle:
+                handle.write(data)
+        finally:
+            os._exit(0)
+    os.close(write_fd)
+    try:
+        data, status, timed_out = _wait_child_payload(pid, read_fd, timeout)
+    finally:
+        os.close(read_fd)
+    if timed_out:
+        payload = _timeout_result(entry, float(timeout))
+    elif status != 0 or not data:
+        payload = {
+            "fileloc": file,
+            "error": f"parse child for {file!r} exited with status {status} and no result",
+        }
+    else:
+        return '{"ok": true, "result": ' + data.decode() + "}\n"
+    return json.dumps({"ok": True, "result": payload}) + "\n"
+
+
 def _callback_env():
     import airflow  # noqa: F401  (warm the imports)
     import airflow.dag_processing.bundles.local  # noqa: F401
@@ -1705,11 +1793,12 @@ def run_pool() -> int:
     signal.signal(signal.SIGTERM, _terminate)
     signal.signal(signal.SIGINT, _terminate)
     _preload_pool()
-    for raw in sys.stdin:
-        line = raw.strip()
+    for line in sys.stdin:
+        line = line.strip()
         if not line:
             continue
         shutdown = False
+        reply = None
         try:
             request = json.loads(line)
             mode = request["mode"]
@@ -1752,12 +1841,16 @@ def run_pool() -> int:
                         ),
                     }
                 elif mode in ("parse", "priority"):
-                    response = {
-                        "ok": True,
-                        "failures": fork_batch(
-                            request["manifest"], request["out_dir"], file_timeout
-                        ),
-                    }
+                    if "manifest" in request:
+                        response = {
+                            "ok": True,
+                            "failures": fork_batch(
+                                request["manifest"], request["out_dir"], file_timeout
+                            ),
+                        }
+                    else:
+                        # The child's payload is forwarded verbatim: no second parse here.
+                        reply = fork_parse_one_raw(request, file_timeout)
                 elif mode == "next-runs":
                     response = {
                         "ok": True,
@@ -1780,7 +1873,10 @@ def run_pool() -> int:
             signal.setitimer(signal.ITIMER_REAL, 0)
         if shutdown:
             break
-        protocol.write(json.dumps(response) + "\n")
+        if reply is not None:
+            protocol.write(reply)
+        else:
+            protocol.write(json.dumps(response) + "\n")
         protocol.flush()
     return 0
 

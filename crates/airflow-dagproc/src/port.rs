@@ -13,9 +13,12 @@
 //! `RUST_DAGPROC_CHILD_WORK`).
 //!
 //! Each `[dag_processor] parsing_processes` slot owns one long-lived warm Python worker
-//! (`dagproc_child.py --pool`): Airflow is imported once per slot, every manifest/request is a
-//! line-delimited JSON message, and user DAGs still `fork()` per file. `RUST_DAGPROC_POOL_RECYCLE`
-//! sets how many requests a slot serves before it is replaced (default 1000, 0 disables).
+//! (`dagproc_child.py --pool`): Airflow is imported once per slot, every request is a
+//! line-delimited JSON message, and user DAGs still `fork()` per file. Parse files share one
+//! queue per round: a free slot takes the next file and returns its payload over the pipe, so a
+//! slow file only occupies its own slot and the manager can write a file while the rest parse.
+//! `RUST_DAGPROC_POOL_RECYCLE` sets how many requests a slot serves before it is replaced
+//! (default 1000, 0 disables).
 //!
 //! Discovery and change detection are native: every pass walks the bundle trees in Rust with a
 //! cached marker sniff, and only files whose stat (mtime/ctime/size/inode), content hash in the
@@ -524,13 +527,16 @@ impl WarmPool {
     }
 
     async fn after_request(&mut self, slot: usize) {
-        let due = match self.slots[slot].as_mut() {
-            Some(worker) => {
-                worker.served += 1;
-                self.recycle_requests > 0 && worker.served >= self.recycle_requests
-            }
-            None => false,
-        };
+        if let Some(worker) = self.slots[slot].as_mut() {
+            worker.served += 1;
+        }
+        self.maybe_recycle(slot).await;
+    }
+
+    async fn maybe_recycle(&mut self, slot: usize) {
+        let due = self.slots[slot].as_ref().is_some_and(|worker| {
+            self.recycle_requests > 0 && worker.served >= self.recycle_requests
+        });
         if due {
             self.recycle(slot).await;
         }
@@ -600,6 +606,232 @@ impl WarmPool {
                 stop_worker(worker).await;
             }
         }
+    }
+
+    /// Hand every warm worker to a task that pulls files from one shared queue. Each slot takes
+    /// the next file when it is free, so a slow file never idles the other slots, and a reply is
+    /// read as soon as its file is parsed instead of after the whole batch.
+    async fn start_round(
+        &mut self,
+        label: &str,
+        jobs: Vec<(usize, Value)>,
+        guard: Duration,
+    ) -> Result<ParseRound, Error> {
+        let (reply_tx, reply_rx) = tokio::sync::mpsc::channel(self.size.max(1));
+        let mut requests = Vec::with_capacity(self.size);
+        let mut returns = Vec::with_capacity(self.size);
+        for slot in 0..self.size {
+            self.ensure(slot)?;
+            let worker = self.slots[slot].take().expect("ensured worker");
+            let (request_tx, mut request_rx) = tokio::sync::mpsc::channel::<(usize, Value)>(1);
+            let (return_tx, return_rx) = tokio::sync::oneshot::channel();
+            let replies = reply_tx.clone();
+            let label = label.to_string();
+            tokio::spawn(async move {
+                let mut worker = worker;
+                let mut served = 0u64;
+                while let Some((index, request)) = request_rx.recv().await {
+                    let outcome = tokio::time::timeout(guard, async {
+                        worker.send(&request).await?;
+                        worker.receive().await
+                    })
+                    .await;
+                    served += 1;
+                    let reply = match outcome {
+                        Ok(reply) => reply,
+                        Err(_) => Err(format!("{label} killed after {:.0}s", guard.as_secs_f64())),
+                    };
+                    let failed = reply.is_err();
+                    if replies.send((slot, index, reply)).await.is_err() {
+                        break;
+                    }
+                    if failed {
+                        break;
+                    }
+                }
+                let _ = return_tx.send((worker, served));
+            });
+            requests.push(Some(request_tx));
+            returns.push(Some(return_rx));
+        }
+        let mut round = ParseRound {
+            requests,
+            returns,
+            replies: reply_rx,
+            pending: jobs.into(),
+            inflight: 0,
+            failed: vec![false; self.size],
+        };
+        round.prime().await;
+        Ok(round)
+    }
+}
+
+/// One parse round in flight. The worker tasks own the warm workers for its duration; the
+/// manager only reads replies and keeps the shared queue fed.
+struct ParseRound {
+    requests: Vec<Option<tokio::sync::mpsc::Sender<(usize, Value)>>>,
+    returns: Vec<Option<tokio::sync::oneshot::Receiver<(Worker, u64)>>>,
+    replies: tokio::sync::mpsc::Receiver<(usize, usize, Result<Value, String>)>,
+    pending: VecDeque<(usize, Value)>,
+    inflight: usize,
+    failed: Vec<bool>,
+}
+
+impl ParseRound {
+    /// Give every slot its first file.
+    async fn prime(&mut self) {
+        for slot in 0..self.requests.len() {
+            self.dispatch(slot).await;
+        }
+    }
+
+    async fn dispatch(&mut self, slot: usize) {
+        let Some(job) = self.pending.pop_front() else {
+            return;
+        };
+        let sent = match &self.requests[slot] {
+            Some(sender) => match sender.send(job).await {
+                Ok(()) => true,
+                Err(err) => {
+                    self.pending.push_front(err.0);
+                    false
+                }
+            },
+            None => {
+                self.pending.push_front(job);
+                false
+            }
+        };
+        if sent {
+            self.inflight += 1;
+        }
+    }
+
+    /// The next parsed file: its manifest index and the worker reply. A finished slot is fed the
+    /// next queued file before the reply is returned, so parsing overlaps the caller's writes.
+    async fn next(&mut self) -> Option<(usize, Result<Value, String>)> {
+        if self.inflight == 0 {
+            return None;
+        }
+        let (slot, index, reply) = self.replies.recv().await?;
+        self.inflight -= 1;
+        if reply.is_err() {
+            self.failed[slot] = true;
+            self.requests[slot] = None;
+        } else {
+            self.dispatch(slot).await;
+        }
+        Some((index, reply))
+    }
+
+    /// Collect the workers back into the pool and return the files no slot could take.
+    async fn finish(mut self, pool: &mut WarmPool) -> Vec<(usize, Value)> {
+        for sender in &mut self.requests {
+            sender.take();
+        }
+        for (slot, returned) in self.returns.iter_mut().enumerate() {
+            let Some(returned) = returned.take() else {
+                continue;
+            };
+            match returned.await {
+                Ok((worker, served)) => {
+                    pool.slots[slot] = Some(worker);
+                    if self.failed[slot] {
+                        pool.reset(slot).await;
+                    } else if let Some(worker) = pool.slots[slot].as_mut() {
+                        worker.served += served;
+                    }
+                    if !self.failed[slot] {
+                        pool.maybe_recycle(slot).await;
+                    }
+                }
+                Err(_) => pool.slots[slot] = None,
+            }
+        }
+        self.pending.into_iter().collect()
+    }
+}
+
+/// One parse reply: the child's per-file payload.
+fn child_file(reply: Value) -> Result<ParsedFile, Error> {
+    let result = reply.get("result").cloned().unwrap_or(Value::Null);
+    serde_json::from_value(result).map_err(|err| Error::Json(err.to_string()))
+}
+
+/// The Rust serializer owns the 3.4.1 document schema. Returns the Dags that need the Python
+/// serializer and why, so only those files wait for the fallback round.
+fn rust_serialize_dags(result: &mut ParsedFile) -> (Vec<String>, String) {
+    let mut failed = Vec::new();
+    let mut reasons = Vec::new();
+    for dag in &mut result.dags {
+        let Some(ir) = dag.ir.take() else {
+            continue;
+        };
+        match airflow_serialized::serialize_dag(&ir) {
+            Ok(data) => dag.data = data,
+            Err(err) => {
+                failed.push(dag.dag_id.clone());
+                reasons.push(err.to_string());
+            }
+        }
+    }
+    (failed, reasons.join("; "))
+}
+
+/// Merge one Python-serializer result back into its file. A Dag it cannot produce keeps an
+/// import error instead of only disappearing.
+fn apply_fallback(
+    result: &mut ParsedFile,
+    fallback: &ParsedFile,
+    failed_ids: &[String],
+    reason: &str,
+) {
+    for (name, trace) in &fallback.import_errors {
+        result
+            .import_errors
+            .entry(name.clone())
+            .or_insert_with(|| trace.clone());
+    }
+    for dag_id in failed_ids {
+        if let Some(fallback_dag) = fallback
+            .dags
+            .iter()
+            .find(|dag| &dag.dag_id == dag_id && !dag.data.is_null())
+        {
+            if let Some(dag) = result.dags.iter_mut().find(|dag| &dag.dag_id == dag_id) {
+                dag.data = fallback_dag.data.clone();
+            }
+        } else {
+            drop_failed_dag(result, dag_id, reason);
+        }
+    }
+}
+
+fn drop_failed_dag(result: &mut ParsedFile, dag_id: &str, reason: &str) {
+    let relative = result.relative.clone();
+    result.dags.retain(|dag| dag.dag_id != dag_id);
+    result.import_errors.entry(relative).or_insert_with(|| {
+        format!("Dag {dag_id} could not be serialized by the Python fallback: {reason}")
+    });
+}
+
+/// A file whose worker failed: keep an import error so it stays visible instead of vanishing.
+fn failed_file(files: &[(String, String, String)], index: usize, message: String) -> ParsedFile {
+    let (bundle_name, bundle_path, relative) = &files[index];
+    ParsedFile {
+        fileloc: format!("{bundle_path}/{relative}"),
+        relative: relative.clone(),
+        bundle_name: bundle_name.clone(),
+        source_code: None,
+        parsed_definitions: Vec::new(),
+        dags: Vec::new(),
+        import_errors: HashMap::from([(
+            relative.clone(),
+            format!("DagBag import failed: {message}"),
+        )]),
+        duration: None,
+        warnings: Vec::new(),
     }
 }
 
@@ -1355,6 +1587,9 @@ impl DagProcessor {
         Ok(actions)
     }
 
+    /// Parse a batch through the warm pool. Every file is written as soon as it is parsed, while
+    /// the other slots keep parsing; only a file whose Dag needs the Python serializer waits for
+    /// the fallback round.
     async fn parse_batch(
         &mut self,
         files: &[(String, String, String)],
@@ -1373,26 +1608,143 @@ impl DagProcessor {
                 );
             }
         }
-        let parsed = self.parse_files(files, mode).await?;
-        for result in &parsed {
-            self.persist(result).await?;
-            let legacy_skip =
-                !self.config.incremental && mode != "priority" && result.dags.is_empty();
-            if legacy_skip {
-                continue;
-            }
-            let key = (result.bundle_name.clone(), result.relative.clone());
-            let snapshot = snapshots.remove(&key).flatten();
-            self.parsed.insert(
-                key,
-                ParsedState {
-                    snapshot,
-                    parsed_at: std::time::Instant::now(),
-                    finished_at: chrono::Utc::now(),
+        let serializer = match std::env::var("RUST_DAGPROC_SERIALIZER").as_deref() {
+            Ok("python") => "python",
+            _ => "rust",
+        };
+        let job = |index: usize, serializer: &str, timeout: f64| {
+            let (bundle_name, bundle_path, relative) = &files[index];
+            (
+                index,
+                json!({
+                    "mode": mode,
+                    "file": format!("{bundle_path}/{relative}"),
+                    "bundle_path": bundle_path,
+                    "bundle_name": bundle_name,
+                    "serializer": serializer,
+                    "timeout": timeout,
+                }),
+            )
+        };
+        let timeout = self.config.child_timeout;
+        // The child enforces the per-file timeout itself; this is only the batch safety net.
+        let guard = Duration::from_secs_f64(timeout.max(1.0) + 30.0);
+        let jobs: Vec<(usize, Value)> = (0..files.len())
+            .map(|index| job(index, serializer, timeout))
+            .collect();
+        let mut results: Vec<Option<ParsedFile>> = files.iter().map(|_| None).collect();
+        let mut fallback: Vec<(usize, Vec<String>, String)> = Vec::new();
+        let mut round = self.workers.start_round(mode, jobs, guard).await?;
+        while let Some((index, reply)) = round.next().await {
+            let mut result = match reply {
+                Ok(value) => match child_file(value) {
+                    Ok(result) => result,
+                    Err(err) => failed_file(files, index, err.to_string()),
                 },
-            );
+                Err(message) => failed_file(files, index, message),
+            };
+            let (failed, reasons) = rust_serialize_dags(&mut result);
+            if failed.is_empty() {
+                self.settle(&mut snapshots, mode, &mut result).await?;
+            } else {
+                fallback.push((index, failed, reasons));
+            }
+            results[index] = Some(result);
         }
-        Ok(parsed)
+        for (index, _) in round.finish(&mut self.workers).await {
+            let mut result = failed_file(files, index, "no warm worker was free".to_string());
+            self.settle(&mut snapshots, mode, &mut result).await?;
+            results[index] = Some(result);
+        }
+        if fallback.is_empty() {
+            return Ok(results.into_iter().flatten().collect());
+        }
+        // The Rust serializer owns the 3.4.1 document schema. An IR construct it does not know
+        // falls back to the Python serializer for that Dag only, never failing the whole file.
+        let count: usize = fallback.iter().map(|(_, dags, _)| dags.len()).sum();
+        println!("airflow-dagproc: rust serializer fell back to Python for {count} dag(s)");
+        let jobs: Vec<(usize, Value)> = fallback
+            .iter()
+            .map(|(index, _, _)| job(*index, "python", timeout))
+            .collect();
+        let mut round = self.workers.start_round("fallback", jobs, guard).await?;
+        while let Some((index, reply)) = round.next().await {
+            let Some(position) = fallback.iter().position(|(file, _, _)| *file == index) else {
+                continue;
+            };
+            let (_, failed_ids, reason) = fallback[position].clone();
+            println!(
+                "airflow-dagproc: Python fallback for {}: {reason}",
+                failed_ids.join(", ")
+            );
+            let Some(result) = results[index].as_mut() else {
+                continue;
+            };
+            match reply {
+                Ok(value) => match child_file(value) {
+                    Ok(fallback_result) => {
+                        apply_fallback(result, &fallback_result, &failed_ids, &reason)
+                    }
+                    Err(err) => {
+                        for dag_id in &failed_ids {
+                            drop_failed_dag(result, dag_id, &err.to_string());
+                        }
+                    }
+                },
+                Err(message) => {
+                    for dag_id in &failed_ids {
+                        drop_failed_dag(result, dag_id, &message);
+                    }
+                }
+            }
+        }
+        for (index, _) in round.finish(&mut self.workers).await {
+            if let Some(result) = results[index].as_mut() {
+                let relative = result.relative.clone();
+                result.import_errors.entry(relative).or_insert_with(|| {
+                    "DagBag import failed: no warm worker was free for the fallback".to_string()
+                });
+                result.dags.retain(|dag| !dag.data.is_null());
+            }
+        }
+        for (index, _, _) in fallback {
+            let Some(mut result) = results[index].take() else {
+                continue;
+            };
+            self.settle(&mut snapshots, mode, &mut result).await?;
+            results[index] = Some(result);
+        }
+        Ok(results.into_iter().flatten().collect())
+    }
+
+    /// Persist one file, record its parse state, and drop the source code the next phases no
+    /// longer need so a long batch stays bounded.
+    async fn settle(
+        &mut self,
+        snapshots: &mut HashMap<(String, String), Option<FileSnapshot>>,
+        mode: &str,
+        result: &mut ParsedFile,
+    ) -> Result<(), Error> {
+        self.persist(result).await?;
+        result.source_code = None;
+        for dag in &mut result.dags {
+            dag.source_code = None;
+        }
+        let legacy_skip = !self.config.incremental && mode != "priority" && result.dags.is_empty();
+        if legacy_skip {
+            return Ok(());
+        }
+        let key = (result.bundle_name.clone(), result.relative.clone());
+        let snapshot = snapshots.remove(&key).flatten();
+        self.parsed.insert(
+            key,
+            ParsedState {
+                snapshot,
+                parsed_at: std::time::Instant::now(),
+                finished_at: chrono::Utc::now(),
+            },
+        );
+        Ok(())
     }
 
     async fn wait_for_priority(&mut self, wait: Duration) {
@@ -1436,110 +1788,6 @@ impl DagProcessor {
             .await?;
         serde_json::from_value(reply.get("result").cloned().unwrap_or(Value::Null))
             .map_err(|err| Error::Json(err.to_string()))
-    }
-
-    async fn parse_files(
-        &mut self,
-        due: &[(String, String, String)],
-        mode: &str,
-    ) -> Result<Vec<ParsedFile>, Error> {
-        let serializer = match std::env::var("RUST_DAGPROC_SERIALIZER").as_deref() {
-            Ok("python") => "python",
-            _ => "rust",
-        };
-        let manifest: Vec<Value> = due
-            .iter()
-            .map(|(bundle_name, bundle_path, relative)| {
-                json!({
-                    "file": format!("{bundle_path}/{relative}"),
-                    "bundle_path": bundle_path,
-                    "bundle_name": bundle_name,
-                    "serializer": serializer,
-                })
-            })
-            .collect();
-        let out = self.manifest_round(mode, mode, &manifest).await?;
-        let mut results = Vec::with_capacity(out.len());
-        for path in out {
-            let text = std::fs::read_to_string(&path)
-                .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
-            let result: ParsedFile =
-                serde_json::from_str(&text).map_err(|err| Error::Json(err.to_string()))?;
-            results.push(result);
-        }
-        // The Rust serializer owns the 3.4.1 document schema. An IR construct it does not know
-        // falls back to the Python serializer for that Dag only, never failing the whole file.
-        let mut fallback: Vec<(usize, Vec<String>, String)> = Vec::new();
-        for (index, result) in results.iter_mut().enumerate() {
-            let mut failed = Vec::new();
-            let mut reasons = Vec::new();
-            for dag in &mut result.dags {
-                let Some(ir) = dag.ir.take() else {
-                    continue;
-                };
-                match airflow_serialized::serialize_dag(&ir) {
-                    Ok(data) => dag.data = data,
-                    Err(err) => {
-                        failed.push(dag.dag_id.clone());
-                        reasons.push(err.to_string());
-                    }
-                }
-            }
-            if !failed.is_empty() {
-                fallback.push((index, failed, reasons.join("; ")));
-            }
-        }
-        if !fallback.is_empty() {
-            let count: usize = fallback.iter().map(|(_, dags, _)| dags.len()).sum();
-            println!("airflow-dagproc: rust serializer fell back to Python for {count} dag(s)");
-            let fallback_manifest: Vec<Value> = fallback
-                .iter()
-                .filter_map(|(index, _, _)| due.get(*index))
-                .map(|(bundle_name, bundle_path, relative)| {
-                    json!({
-                        "file": format!("{bundle_path}/{relative}"),
-                        "bundle_path": bundle_path,
-                        "bundle_name": bundle_name,
-                        "serializer": "python",
-                    })
-                })
-                .collect();
-            let fallback_out = self
-                .manifest_round("fallback", "parse", &fallback_manifest)
-                .await?;
-            for ((index, failed_ids, reason), path) in fallback.iter().zip(fallback_out) {
-                println!(
-                    "airflow-dagproc: Python fallback for {}: {reason}",
-                    failed_ids.join(", ")
-                );
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
-                let fallback_result: ParsedFile =
-                    serde_json::from_str(&text).map_err(|err| Error::Json(err.to_string()))?;
-                let result = &mut results[*index];
-                for dag_id in failed_ids {
-                    if let Some(fallback_dag) = fallback_result
-                        .dags
-                        .iter()
-                        .find(|dag| &dag.dag_id == dag_id && !dag.data.is_null())
-                    {
-                        if let Some(dag) = result.dags.iter_mut().find(|dag| &dag.dag_id == dag_id)
-                        {
-                            dag.data = fallback_dag.data.clone();
-                        }
-                    } else {
-                        result.dags.retain(|dag| &dag.dag_id != dag_id);
-                    }
-                }
-                for (name, trace) in &fallback_result.import_errors {
-                    result
-                        .import_errors
-                        .entry(name.clone())
-                        .or_insert_with(|| trace.clone());
-                }
-            }
-        }
-        Ok(results)
     }
 
     async fn persist(&mut self, result: &ParsedFile) -> Result<(), Error> {
@@ -1646,8 +1894,6 @@ impl DagProcessor {
         parsed: &[ParsedFile],
         live: &HashMap<String, Vec<String>>,
     ) -> Result<usize, Error> {
-        let references: HashMap<String, Option<Value>> =
-            store::next_run_rows(self.pool).await?.into_iter().collect();
         let mut live_dags: Vec<&ParsedDag> = Vec::new();
         for result in parsed {
             if live
@@ -1660,17 +1906,18 @@ impl DagProcessor {
         if live_dags.is_empty() {
             return Ok(0);
         }
+        let dag_ids: Vec<String> = live_dags.iter().map(|dag| dag.dag_id.clone()).collect();
+        let references: HashMap<String, Option<Value>> = store::next_run_rows(self.pool, &dag_ids)
+            .await?
+            .into_iter()
+            .collect();
         let now = chrono::Utc::now();
         let mut plugin_manifest = Vec::new();
-        let mut actions = 0;
+        let mut next_rows: Vec<(String, airflow_dagrow::NextRun)> = Vec::new();
         for dag in &live_dags {
             let reference = references.get(&dag.dag_id).and_then(Option::as_ref);
             match crate::next_run::compute_next_run(&dag.data, reference, now) {
-                Ok(next) => {
-                    let next = next.unwrap_or_default();
-                    store::upsert_next_run(self.pool, &dag.dag_id, &next).await?;
-                    actions += 1;
-                }
+                Ok(next) => next_rows.push((dag.dag_id.clone(), next.unwrap_or_default())),
                 Err(crate::next_run::NextRunError::Plugin(_)) => {
                     plugin_manifest.push(json!({
                         "dag_id": dag.dag_id,
@@ -1685,32 +1932,39 @@ impl DagProcessor {
                 }
             }
         }
-        if plugin_manifest.is_empty() {
-            return Ok(actions);
-        }
-        println!(
-            "airflow-dagproc: computing next runs for {} plugin timetable dag(s)",
-            plugin_manifest.len()
-        );
-        let out = self
-            .manifest_round("next", "next-runs", &plugin_manifest)
-            .await?;
-        for path in out {
-            let text = std::fs::read_to_string(&path)
-                .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
-            let payload: Value =
-                serde_json::from_str(&text).map_err(|err| Error::Json(err.to_string()))?;
-            let dag_id = payload
-                .get("dag_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Error::Json("next-run child result has no dag_id".into()))?;
-            if let Some(error) = payload.get("error").and_then(Value::as_str) {
-                return Err(Error::Child(format!("next run for {dag_id}: {error}")));
+        if !plugin_manifest.is_empty() {
+            println!(
+                "airflow-dagproc: computing next runs for {} plugin timetable dag(s)",
+                plugin_manifest.len()
+            );
+            let out = self
+                .manifest_round("next", "next-runs", &plugin_manifest)
+                .await?;
+            for path in out {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
+                let payload: Value =
+                    serde_json::from_str(&text).map_err(|err| Error::Json(err.to_string()))?;
+                let dag_id = payload
+                    .get("dag_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::Json("next-run child result has no dag_id".into()))?;
+                if let Some(error) = payload.get("error").and_then(Value::as_str) {
+                    return Err(Error::Child(format!("next run for {dag_id}: {error}")));
+                }
+                let next = next_run_from_child(payload.get("next"))?;
+                next_rows.push((dag_id.to_string(), next.unwrap_or_default()));
             }
-            let next = next_run_from_child(payload.get("next"))?;
-            store::upsert_next_run(self.pool, dag_id, &next.unwrap_or_default()).await?;
-            actions += 1;
         }
+        // A dag_id can appear in several files (the duplicate warning case): the last write wins,
+        // as it did when each row was upserted in turn.
+        let mut unique: HashMap<String, airflow_dagrow::NextRun> = HashMap::new();
+        for (dag_id, next) in next_rows {
+            unique.insert(dag_id, next);
+        }
+        let next_rows: Vec<(String, airflow_dagrow::NextRun)> = unique.into_iter().collect();
+        let actions = next_rows.len();
+        store::upsert_next_runs(self.pool, &next_rows).await?;
         Ok(actions)
     }
 
@@ -1998,6 +2252,171 @@ done
         std::fs::read_to_string(root.join("spawns"))
             .map(|text| text.lines().count())
             .unwrap_or(0)
+    }
+
+    /// One reply per request: the file path echoed back, a `slow` file sleeps and a `crash` file
+    /// exits the worker so a test can see the round survive it.
+    const STREAM_WORKER: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"mode":"shutdown"'*) exit 0 ;;
+    *'/crash.py'*) exit 7 ;;
+  esac
+  file=$(printf '%s\n' "$line" | sed -n 's/.*"file":"\([^"]*\)".*/\1/p')
+  relative=${file##*/}
+  case "$relative" in
+    slow.py) sleep 0.5 ;;
+  esac
+  printf '{"ok":true,"result":{"fileloc":"%s","relative":"%s","bundle_name":"b"}}\n' "$file" "$relative"
+done
+"#;
+
+    fn stream_config(root: &Path, slots: usize) -> Config {
+        let script = root.join("stream-worker.sh");
+        std::fs::write(&script, STREAM_WORKER).expect("fake stream worker");
+        let mut config = config(
+            vec!["sh".to_string(), script.to_string_lossy().to_string()],
+            5.0,
+        );
+        config.parsing_processes = slots;
+        config
+    }
+
+    fn parse_job(index: usize, relative: &str) -> (usize, Value) {
+        (
+            index,
+            json!({
+                "mode": "parse",
+                "file": format!("/b/{relative}"),
+                "bundle_path": "/b",
+                "bundle_name": "b",
+                "serializer": "rust",
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_parse_round_keeps_the_manifest_index_on_one_shared_queue() {
+        let root = scratch("parse-round");
+        let config = stream_config(&root, 2);
+        let mut pool = WarmPool::new(&config);
+        let jobs: Vec<(usize, Value)> = (0..12)
+            .map(|index| parse_job(index, if index == 3 { "slow.py" } else { "fast.py" }))
+            .collect();
+        let mut round = pool
+            .start_round("parse", jobs, Duration::from_secs(30))
+            .await
+            .expect("round");
+        let mut replies = Vec::new();
+        while let Some((index, reply)) = round.next().await {
+            replies.push((index, reply));
+        }
+        let leftovers = round.finish(&mut pool).await;
+        assert!(leftovers.is_empty());
+        let mut indexes: Vec<usize> = replies.iter().map(|(index, _)| *index).collect();
+        assert_eq!(replies.len(), 12);
+        indexes.sort_unstable();
+        assert_eq!(indexes, (0..12).collect::<Vec<_>>());
+        // The slow file only occupies its own slot: the other one finishes everything else.
+        assert_eq!(replies.last().map(|(index, _)| *index), Some(3));
+        assert!(replies.iter().all(|(_, reply)| reply.is_ok()));
+        pool.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_crashed_slot_does_not_stop_the_round() {
+        let root = scratch("parse-crash");
+        let config = stream_config(&root, 2);
+        let mut pool = WarmPool::new(&config);
+        let jobs: Vec<(usize, Value)> = (0..6)
+            .map(|index| parse_job(index, if index == 1 { "crash.py" } else { "fast.py" }))
+            .collect();
+        let mut round = pool
+            .start_round("parse", jobs, Duration::from_secs(30))
+            .await
+            .expect("round");
+        let mut replies = Vec::new();
+        while let Some((index, reply)) = round.next().await {
+            replies.push((index, reply));
+        }
+        let leftovers = round.finish(&mut pool).await;
+        assert!(leftovers.is_empty());
+        assert_eq!(replies.len(), 6);
+        assert_eq!(
+            replies.iter().filter(|(_, reply)| reply.is_err()).count(),
+            1
+        );
+        assert_eq!(pool.slots.iter().filter(|slot| slot.is_some()).count(), 1);
+        pool.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn parsed_file(relative: &str, dags: Vec<ParsedDag>) -> ParsedFile {
+        ParsedFile {
+            fileloc: format!("/b/{relative}"),
+            relative: relative.to_string(),
+            bundle_name: "b".to_string(),
+            source_code: None,
+            parsed_definitions: Vec::new(),
+            dags,
+            import_errors: HashMap::new(),
+            duration: None,
+            warnings: Vec::new(),
+        }
+    }
+
+    fn parsed_dag(dag_id: &str, data: Value, ir: Option<Value>) -> ParsedDag {
+        ParsedDag {
+            dag_id: dag_id.to_string(),
+            data,
+            ir,
+            source_code: None,
+            language: None,
+        }
+    }
+
+    #[test]
+    fn the_fallback_writes_the_dag_it_can_produce() {
+        let mut result = parsed_file(
+            "f10.py",
+            vec![parsed_dag(
+                "dag10",
+                Value::Null,
+                Some(json!({"k": "bogus"})),
+            )],
+        );
+        let (failed, _) = rust_serialize_dags(&mut result);
+        assert_eq!(failed, ["dag10"]);
+        let fallback = parsed_file(
+            "f10.py",
+            vec![parsed_dag("dag10", json!({"fallback": true}), None)],
+        );
+        apply_fallback(&mut result, &fallback, &failed, "expected dag IR");
+        assert_eq!(result.dags[0].data, json!({"fallback": true}));
+        assert!(result.import_errors.is_empty());
+    }
+
+    #[test]
+    fn a_dag_the_fallback_cannot_produce_leaves_an_import_error() {
+        let mut result = parsed_file(
+            "f10.py",
+            vec![parsed_dag(
+                "dag10",
+                Value::Null,
+                Some(json!({"k": "bogus"})),
+            )],
+        );
+        let (failed, _) = rust_serialize_dags(&mut result);
+        apply_fallback(
+            &mut result,
+            &parsed_file("f10.py", Vec::new()),
+            &failed,
+            "expected dag IR",
+        );
+        assert!(result.dags.is_empty());
+        let message = result.import_errors.get("f10.py").expect("import error");
+        assert!(message.contains("dag10"), "{message}");
     }
 
     /// `/tmp/airflow-dagproc` is shared: a planted symlink or a world-writable directory would let
