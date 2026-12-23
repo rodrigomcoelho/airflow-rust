@@ -390,6 +390,8 @@ pub async fn trigger(
         airflow_dags::CreateTaskInstancesError::ExecutorConfig(err) => {
             ExecutionError::NotPorted(err.to_string())
         }
+        // 3.4.1 lets the hook exception become a 500 and rolls the run back.
+        airflow_dags::CreateTaskInstancesError::Hook(message) => ExecutionError::Internal(message),
     })?;
     airflow_dags::deadlines::create_for_run(&mut tx, dag_id, run_pk, &version_id).await?;
     tx.commit().await?;

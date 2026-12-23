@@ -24,7 +24,7 @@ use crate::state::DagFacts;
 #[derive(Debug, Clone, Default)]
 pub struct MappedFacts {
     pub expand_input: Option<Value>,
-    pub group_inputs: Vec<Value>,
+    pub groups: Vec<airflow_dags::task_settings::MappedGroup>,
     /// Tasks inside a loop keep their sentinel placeholder (loop regions are SC5).
     pub in_loop: bool,
 }
@@ -39,8 +39,8 @@ pub fn map_length(
     if let Some(input) = &facts.expand_input {
         count = count.checked_mul(expand_len(input, &mut xcom_len)?)?;
     }
-    for input in &facts.group_inputs {
-        count = count.checked_mul(expand_len(input, &mut xcom_len)?)?;
+    for group in &facts.groups {
+        count = count.checked_mul(expand_len(&group.input, &mut xcom_len)?)?;
     }
     Some(count)
 }
@@ -134,6 +134,115 @@ pub fn mapped_producer_length(
     mapped_instance_count(rows)
 }
 
+/// The map indexes of a relative task that one task instance depends on: the reference's
+/// `int | range | None`, `None` meaning the whole expansion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RelevantIndexes {
+    One(i64),
+    Range { start: i64, end: i64 },
+}
+
+impl RelevantIndexes {
+    pub fn contains(&self, index: i64) -> bool {
+        match self {
+            Self::One(one) => *one == index,
+            Self::Range { start, end } => *start <= index && index < *end,
+        }
+    }
+}
+
+/// `_get_relevant_map_indexes` (`taskinstance.py:3558-3651`): the map indexes of `relative`
+/// that the instance at `map_index` of a task depends on.
+///
+/// `task_groups`/`relative_groups` are the mapped task groups enclosing each task, innermost
+/// first; `group_counts` is the resolved expansion count of one group (its own input only) and
+/// `ti_count` is the resolved total count of the current task (`get_mapped_ti_count`). `None`
+/// means the whole expansion, also when a length is not known yet (`NotFullyPopulated`).
+pub fn relevant_indexes(
+    task_groups: &[airflow_dags::task_settings::MappedGroup],
+    relative_groups: &[airflow_dags::task_settings::MappedGroup],
+    relative_is_mapped: bool,
+    ti_count: Option<usize>,
+    map_index: i32,
+    group_counts: &HashMap<String, Option<usize>>,
+) -> Option<RelevantIndexes> {
+    // `if not ti_count`: an empty expansion has no relevant index.
+    let ti_count = ti_count.filter(|count| *count > 0)?;
+
+    // The innermost mapped group of the relative that the current task is also in.
+    let common = relative_groups
+        .iter()
+        .find(|group| task_groups.iter().any(|own| own.group_id == group.group_id))?;
+    let position = task_groups
+        .iter()
+        .position(|group| group.group_id == common.group_id)?;
+
+    // `get_mapped_ti_count(common_ancestor)`: the group and every mapped group above it.
+    let ancestor_ti_count = task_groups[position..]
+        .iter()
+        .try_fold(1usize, |count, group| {
+            count.checked_mul((*group_counts.get(&group.group_id)?)?)
+        })?;
+    if ancestor_ti_count == 0 {
+        return None;
+    }
+
+    // Mixed radix: the outer groups are the high digits of the flat map index.
+    let ancestor_map_index =
+        (i64::from(map_index) * ancestor_ti_count as i64).div_euclid(ti_count as i64);
+
+    // `_is_further_mapped_inside`: the relative is mapped itself, or inside a mapped group
+    // below the common ancestor.
+    let further_inside = relative_is_mapped
+        || relative_groups
+            .iter()
+            .position(|group| group.group_id == common.group_id)
+            .is_some_and(|position| position > 0);
+    if !further_inside {
+        return Some(RelevantIndexes::One(ancestor_map_index));
+    }
+
+    // A partial aggregation: every index of the ancestor's expansion context.
+    let further_count = (ti_count / ancestor_ti_count) as i64;
+    let start = ancestor_map_index * further_count;
+    Some(RelevantIndexes::Range {
+        start,
+        end: start + further_count,
+    })
+}
+
+/// `_get_relevant_upstream_map_indexes` (`trigger_rule_dep.py:184-229`): the indexes of one
+/// upstream task that a TI depends on, `None` for all of them.
+#[allow(clippy::too_many_arguments)]
+pub fn upstream_relevant_indexes(
+    task: &MappedFacts,
+    upstream: Option<&MappedFacts>,
+    upstream_is_mapped: bool,
+    fast_triggered: bool,
+    upstream_id: &str,
+    ti_count: Option<usize>,
+    map_index: i32,
+    pass: &MappedPass,
+) -> Option<RelevantIndexes> {
+    if task.groups.is_empty() {
+        return None;
+    }
+    // The not-yet-expanded placeholder of a fast trigger rule only waits for the tasks that
+    // define its expansion; every other upstream is a whole-expansion dependency.
+    if map_index < 0 && fast_triggered && !referenced_tasks(task).iter().any(|id| id == upstream_id)
+    {
+        return None;
+    }
+    relevant_indexes(
+        &task.groups,
+        upstream.map(|upstream| &upstream.groups[..]).unwrap_or(&[]),
+        upstream_is_mapped,
+        ti_count,
+        map_index,
+        pass.group_counts(),
+    )
+}
+
 /// Every producer task a XCom reference of this task names, through map/zip/concat.
 pub fn referenced_tasks(facts: &MappedFacts) -> Vec<String> {
     fn walk(var: &Value, out: &mut Vec<String>) {
@@ -182,7 +291,11 @@ pub fn referenced_tasks(facts: &MappedFacts) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    for input in facts.expand_input.iter().chain(&facts.group_inputs) {
+    for input in facts
+        .expand_input
+        .iter()
+        .chain(facts.groups.iter().map(|group| &group.input))
+    {
         if let Some(value) = input.get("value") {
             walk_input(value, &mut out);
         }
@@ -239,7 +352,17 @@ async fn producer_lengths(
     facts: &MappedFacts,
     dag: &DagFacts,
 ) -> Result<HashMap<String, Option<usize>>, sqlx::Error> {
-    let tasks = referenced_tasks(facts);
+    read_lengths(tx, dag_id, run_id, &referenced_tasks(facts), dag).await
+}
+
+/// The lengths of the given producer tasks, in one query.
+async fn read_lengths(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    tasks: &[String],
+    dag: &DagFacts,
+) -> Result<HashMap<String, Option<usize>>, sqlx::Error> {
     let mut lengths = HashMap::new();
     if tasks.is_empty() {
         return Ok(lengths);
@@ -258,11 +381,11 @@ async fn producer_lengths(
     )
     .bind(dag_id)
     .bind(run_id)
-    .bind(&tasks)
+    .bind(tasks)
     .fetch_all(&mut **tx)
     .await?;
 
-    for task in &tasks {
+    for task in tasks {
         let task_rows: Vec<_> = rows
             .iter()
             .filter(|row| row.get::<String, _>("task_id") == *task)
@@ -277,7 +400,7 @@ async fn producer_lengths(
                 &rows,
                 dag.mapped
                     .get(task)
-                    .is_some_and(|context| !context.group_inputs.is_empty()),
+                    .is_some_and(|context| !context.groups.is_empty()),
             )
         } else if dag.mapped.contains_key(task) {
             // A member of a mapped group is not mapped itself: its XCom coordinate is per instance.
@@ -291,6 +414,51 @@ async fn producer_lengths(
         lengths.insert(task.clone(), length);
     }
     Ok(lengths)
+}
+
+/// The expansion lengths of one scheduler pass, resolved once for every mapped task: the
+/// producer lengths (one query for the whole pass), each mapped group's own count and each
+/// task's total count. A task's map index is then pure integer math, never a query.
+#[derive(Debug, Default)]
+pub struct MappedPass {
+    group_counts: HashMap<String, Option<usize>>,
+    ti_counts: HashMap<String, Option<usize>>,
+}
+
+impl MappedPass {
+    pub async fn load(
+        tx: &mut Transaction<'_, Postgres>,
+        dag_id: &str,
+        run_id: &str,
+        dag: &DagFacts,
+    ) -> Result<Self, sqlx::Error> {
+        let mut tasks: Vec<String> = dag.mapped.values().flat_map(referenced_tasks).collect();
+        tasks.sort();
+        tasks.dedup();
+        let lengths = read_lengths(tx, dag_id, run_id, &tasks, dag).await?;
+        let mut pass = Self::default();
+        for (task_id, facts) in &dag.mapped {
+            let count = map_length(facts, |var| xcom_length(var, &lengths));
+            pass.ti_counts.insert(task_id.clone(), count);
+            for group in &facts.groups {
+                pass.group_counts
+                    .entry(group.group_id.clone())
+                    .or_insert_with(|| {
+                        expand_len(&group.input, &mut |var| xcom_length(var, &lengths))
+                    });
+            }
+        }
+        Ok(pass)
+    }
+
+    /// `get_mapped_ti_count` of one task, resolved for this pass.
+    pub fn ti_count(&self, task_id: &str) -> Option<usize> {
+        self.ti_counts.get(task_id).copied().flatten()
+    }
+
+    pub fn group_counts(&self) -> &HashMap<String, Option<usize>> {
+        &self.group_counts
+    }
 }
 
 /// The dag_warning row of a loop region that cannot be expanded yet: one row per Dag, like the
@@ -327,7 +495,7 @@ pub enum Expanded {
 /// Why an expansion could not resolve its length, for the log line.
 fn unresolved_reason(facts: &MappedFacts, dag: &DagFacts) -> &'static str {
     let producers = referenced_tasks(facts);
-    if !facts.group_inputs.is_empty()
+    if !facts.groups.is_empty()
         && producers
             .iter()
             .any(|task| dag.tasks.get(task).is_some_and(|task| task.is_mapped))
@@ -588,9 +756,119 @@ pub async fn expand_placeholder(
 }
 
 #[cfg(test)]
+impl MappedPass {
+    pub(crate) fn with_counts(
+        group_counts: HashMap<String, Option<usize>>,
+        ti_counts: HashMap<String, Option<usize>>,
+    ) -> Self {
+        Self {
+            group_counts,
+            ti_counts,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn group(id: &str, input: Value) -> airflow_dags::task_settings::MappedGroup {
+        airflow_dags::task_settings::MappedGroup {
+            group_id: id.to_string(),
+            input,
+        }
+    }
+
+    fn counts(entries: &[(&str, usize)]) -> HashMap<String, Option<usize>> {
+        entries
+            .iter()
+            .map(|(id, count)| (id.to_string(), Some(*count)))
+            .collect()
+    }
+
+    #[test]
+    fn relevant_indexes_follow_the_ancestor_mixed_radix() {
+        let outer = group(
+            "outer",
+            json!({"type": "list-of-dicts", "value": [1, 2, 3]}),
+        );
+        let inner = group(
+            "inner",
+            json!({"type": "list-of-dicts", "value": [1, 2, 3, 4]}),
+        );
+        let counts = counts(&[("outer", 3), ("inner", 4)]);
+
+        // One group: b[1] depends on a[1] only.
+        let flat = [outer.clone()];
+        assert_eq!(
+            relevant_indexes(&flat, &flat, false, Some(3), 1, &counts),
+            Some(RelevantIndexes::One(1))
+        );
+        // Nested (3 x 4 = 12): b[5] is outer index 1.
+        let nested = [inner.clone(), outer.clone()];
+        assert_eq!(
+            relevant_indexes(
+                &nested,
+                std::slice::from_ref(&outer),
+                false,
+                Some(12),
+                5,
+                &counts
+            ),
+            Some(RelevantIndexes::One(1))
+        );
+        // The relative is further mapped below the common ancestor: a range of its instances.
+        assert_eq!(
+            relevant_indexes(
+                std::slice::from_ref(&outer),
+                &nested,
+                false,
+                Some(3),
+                1,
+                &counts
+            ),
+            Some(RelevantIndexes::Range { start: 1, end: 2 })
+        );
+        // A mapped relative is further mapped even at the same level.
+        assert_eq!(
+            relevant_indexes(&flat, &flat, true, Some(3), 1, &counts),
+            Some(RelevantIndexes::Range { start: 1, end: 2 })
+        );
+        // No common group: the whole expansion.
+        assert_eq!(
+            relevant_indexes(
+                &flat,
+                &[group("other", json!({}))],
+                false,
+                Some(3),
+                1,
+                &counts
+            ),
+            None
+        );
+        // Unknown or empty count: the whole expansion.
+        assert_eq!(
+            relevant_indexes(&flat, &flat, false, None, 1, &counts),
+            None
+        );
+        assert_eq!(
+            relevant_indexes(&flat, &flat, false, Some(0), 1, &counts),
+            None
+        );
+        // The placeholder index stays negative (Python floor division).
+        assert_eq!(
+            relevant_indexes(
+                &nested,
+                std::slice::from_ref(&outer),
+                false,
+                Some(12),
+                -1,
+                &counts
+            ),
+            Some(RelevantIndexes::One(-1))
+        );
+    }
 
     #[test]
     fn map_lengths_resolve_xcoms_and_keep_unknowns() {
@@ -604,9 +882,10 @@ mod tests {
                     "d": {"__type": "dict", "__var": {"x": 1, "y": 2, "z": 3}},
                 }}
             })),
-            group_inputs: vec![json!({
-                "type": "list-of-dicts", "value": [{"n": 1}, {"n": 2}]
-            })],
+            groups: vec![group(
+                "outer",
+                json!({"type": "list-of-dicts", "value": [{"n": 1}, {"n": 2}]}),
+            )],
             in_loop: false,
         };
         // 3 * 2 * len(source) * 3, times the group's 2.
@@ -616,7 +895,7 @@ mod tests {
         assert_eq!(map_length(&facts, source), Some(180));
         assert_eq!(map_length(&facts, |_| None), None);
         let no_groups = MappedFacts {
-            group_inputs: Vec::new(),
+            groups: Vec::new(),
             ..facts.clone()
         };
         assert_eq!(map_length(&no_groups, |_| Some(1)), Some(18));
@@ -689,10 +968,13 @@ mod tests {
                     }},
                 }}
             })),
-            group_inputs: vec![json!({
-                "type": "list-of-dicts",
-                "value": {"__type": "xcomref", "__var": {"task_id": "c", "key": "return_value"}}
-            })],
+            groups: vec![group(
+                "outer",
+                json!({
+                    "type": "list-of-dicts",
+                    "value": {"__type": "xcomref", "__var": {"task_id": "c", "key": "return_value"}}
+                }),
+            )],
             in_loop: false,
         };
         assert_eq!(referenced_tasks(&facts), vec!["a", "b", "c"]);
@@ -731,7 +1013,7 @@ mod tests {
                     "x": {"__type": "list", "__var": (0..count).collect::<Vec<_>>()}
                 }}
             })),
-            group_inputs: Vec::new(),
+            groups: Vec::new(),
             in_loop: false,
         }
     }
@@ -878,7 +1160,7 @@ mod tests {
                     "x": {"__type": "xcomref", "__var": {"task_id": task, "key": "return_value"}}
                 }}
             })),
-            group_inputs: Vec::new(),
+            groups: Vec::new(),
             in_loop: false,
         }
     }

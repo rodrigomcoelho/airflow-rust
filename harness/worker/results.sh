@@ -173,18 +173,21 @@ retry try=2 ti=success work=true celery=SUCCESS done=true tb=false"
 [ "$RUST_DUMP" = "$EXPECTED" ] || die "unexpected result rows:
 $RUST_DUMP"
 
-# 2. A workload that cannot call /run leaves a FAILURE row instead of silence.
+# 2. A workload that cannot call /run leaves a FAILURE row, and the scheduler repairs the
+# attempt from it: a real worker row, no injected one.
 submit worker_results_no_api no_api_rust 2026-11-19T00:00:00Z
 start_broken_worker "http://127.0.0.1:1/execution/"
 for _ in $(seq 1 180); do
-  case "$(no_api_row no_api_rust)" in FAILURE*) break ;; esac
+  case "$(no_api_row no_api_rust)" in "FAILURE done=true tb=true ti=failed") break ;; esac
   sleep 1
 done
 ROW="$(no_api_row no_api_rust)"
 case "$ROW" in
-  "FAILURE done=true tb=true ti=queued") ;;
-  *) die "the pre-/run failure row is '$ROW' (want FAILURE done=true tb=true ti=queued)" ;;
+  "FAILURE done=true tb=true ti=failed") ;;
+  *) die "the pre-/run failure row is '$ROW' (want FAILURE done=true tb=true ti=failed)" ;;
 esac
+[ "$(psql_q "select count(*) from log where event='state mismatch' and dag_id='worker_results_no_api' and run_id='no_api_rust'")" = "1" ] ||
+  die "the scheduler did not log the state mismatch of the pre-/run failure"
 stop_broken_worker
 
 # 2b. The database is unreachable while the slot waits: the task still ends, is acked, and

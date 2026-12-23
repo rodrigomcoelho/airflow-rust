@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from airflow.sdk import DAG, task, task_group
+from airflow.sdk.exceptions import AirflowSkipException
 
 DEFAULTS = {
     "schedule": timedelta(days=1),
@@ -113,3 +114,268 @@ with DAG(dag_id="mapped_runtime_probe", **DEFAULTS) as runtime_dag:
 
     # A mapped group whose input is a mapped task outside every group: no shared coordinate.
     group2.expand(number=expanded)
+
+# Per-index dependencies: inside one mapped task group, b[i] depends on a[i] only.
+with DAG(dag_id="mapped_index_fail_probe", **DEFAULTS) as index_fail_dag:
+
+    @task_group
+    def group(number):
+        @task
+        def first(number):
+            if number == 1:
+                raise ValueError(f"number {number} fails")
+            return number
+
+        @task
+        def second(number):
+            return number * 10
+
+        second(first(number))
+
+    group.expand(number=[1, 2, 3])
+
+# A skipped index skips only its own downstream instance under all_success.
+with DAG(dag_id="mapped_index_skip_probe", **DEFAULTS) as index_skip_dag:
+
+    @task_group
+    def group(number):
+        @task
+        def first(number):
+            if number == 2:
+                raise AirflowSkipException(f"number {number} skips")
+            return number
+
+        @task
+        def second(number):
+            return number * 10
+
+        second(first(number))
+
+    group.expand(number=[1, 2, 3])
+
+# Nested groups: the outer index is the high digit of the flat map index (2 x 2).
+with DAG(dag_id="mapped_nested_probe", **DEFAULTS) as nested_dag:
+
+    @task_group
+    def outer(number):
+        @task
+        def first(number):
+            if number == 2:
+                raise ValueError(f"number {number} fails")
+            return number
+
+        value = first(number)
+
+        @task_group
+        def inner(other):
+            @task
+            def second(left, right):
+                return left + right
+
+            second(other, value)
+
+        inner.expand(other=[10, 20])
+
+    outer.expand(number=[1, 2])
+
+# A rule that runs on every index whether its own upstream failed or not.
+with DAG(dag_id="mapped_all_done_probe", **DEFAULTS) as all_done_dag:
+
+    @task_group
+    def group(number):
+        @task
+        def first(number):
+            if number == 1:
+                raise ValueError(f"number {number} fails")
+            return number
+
+        @task(trigger_rule="all_done")
+        def second(number):
+            return number * 10
+
+        second(first(number))
+
+    group.expand(number=[1, 2, 3])
+
+# Every index fails: one_failed runs each of them.
+with DAG(dag_id="mapped_one_failed_probe", **DEFAULTS) as one_failed_dag:
+
+    @task_group
+    def group(number):
+        @task
+        def first(number):
+            raise ValueError(f"number {number} fails")
+
+        @task(trigger_rule="one_failed")
+        def second(number):
+            return number * 10
+
+        second(first(number))
+
+    group.expand(number=[1, 2, 3])
+
+# Per-index setup and teardown: setup index 0 fails, so only work[0] and teardown[0] fail;
+# work[1], work[2] and their teardowns run.
+with DAG(dag_id="mapped_setup_probe", **DEFAULTS) as setup_probe_dag:
+
+    @task_group
+    def group(number):
+        @task
+        def setup_task(number):
+            if number == 1:
+                raise ValueError(f"number {number} fails")
+            return number
+
+        @task
+        def work(number):
+            return number
+
+        @task
+        def after_work(number):
+            return number
+
+        @task
+        def teardown_task(number):
+            return number
+
+        setup = setup_task(number).as_setup()
+        first = work(number)
+        second = after_work(first)
+        setup >> first
+        second >> teardown_task(number).as_teardown(setups=setup)
+
+    group.expand(number=[1, 2, 3])
+
+# Summary instance after a branch: a skipped outside upstream next to an expanded in-group one.
+with DAG(dag_id="mapped_summary_probe", **DEFAULTS) as summary_probe_dag:
+
+    @task
+    def outside():
+        raise AirflowSkipException("outside skips")
+
+    skipped = outside()
+
+    @task_group
+    def group(number):
+        @task
+        def first(number):
+            return number
+
+        @task(trigger_rule="none_failed_min_one_success")
+        def second(number, extra):
+            return number + extra
+
+        second(first(number), skipped)
+
+    group.expand(number=[1, 2, 3])
+
+# Run-time versions: the group expands over an XCom, so a placeholder exists first.
+with DAG(dag_id="mapped_index_runtime_probe", **DEFAULTS) as index_runtime_dag:
+
+    @task
+    def source():
+        return [1, 2, 3]
+
+    @task_group
+    def group(number):
+        @task
+        def first(number):
+            if number == 1:
+                raise ValueError(f"number {number} fails")
+            return number
+
+        @task
+        def second(number):
+            return number * 10
+
+        second(first(number))
+
+    group.expand(number=source())
+
+with DAG(dag_id="mapped_setup_runtime_probe", **DEFAULTS) as setup_runtime_dag:
+
+    @task
+    def source():
+        return [1, 2, 3]
+
+    @task_group
+    def group(number):
+        @task
+        def setup_task(number):
+            if number == 1:
+                raise ValueError(f"number {number} fails")
+            return number
+
+        @task
+        def work(number):
+            return number
+
+        @task
+        def after_work(number):
+            return number
+
+        @task
+        def teardown_task(number):
+            return number
+
+        setup = setup_task(number).as_setup()
+        first = work(number)
+        second = after_work(first)
+        setup >> first
+        second >> teardown_task(number).as_teardown(setups=setup)
+
+    group.expand(number=source())
+
+with DAG(dag_id="mapped_nested_runtime_probe", **DEFAULTS) as nested_runtime_dag:
+
+    @task
+    def source():
+        return [1, 2]
+
+    @task_group
+    def outer(number):
+        @task
+        def first(number):
+            if number == 2:
+                raise ValueError(f"number {number} fails")
+            return number
+
+        value = first(number)
+
+        @task_group
+        def inner(other):
+            @task
+            def second(left, right):
+                return left + right
+
+            second(other, value)
+
+        inner.expand(other=[10, 20])
+
+    outer.expand(number=source())
+
+with DAG(dag_id="mapped_summary_runtime_probe", **DEFAULTS) as summary_runtime_dag:
+
+    @task
+    def source():
+        return [1, 2, 3]
+
+    @task
+    def outside():
+        raise AirflowSkipException("outside skips")
+
+    skipped = outside()
+
+    @task_group
+    def group(number):
+        @task
+        def first(number):
+            return number
+
+        @task(trigger_rule="none_failed_min_one_success")
+        def second(number, extra):
+            return number + extra
+
+        second(first(number), skipped)
+
+    group.expand(number=source())

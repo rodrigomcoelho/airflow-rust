@@ -5,7 +5,9 @@
 //! functions while it holds the run row lock. Only the run is locked, like the reference.
 //!
 //! Not ported here: the mapped-instance revision (`_return_unmapped_instance_to_sentinel`,
-//! `_revise_map_indexes_if_mapped`) and the `task_instance_mutation_hook` call.
+//! `_revise_map_indexes_if_mapped`) and the `task_instance_mutation_hook` call over each
+//! *existing* instance (`DR:2210`); instances this creates go through
+//! `create_missing_task_instances`, which is hooked.
 
 use std::collections::HashSet;
 

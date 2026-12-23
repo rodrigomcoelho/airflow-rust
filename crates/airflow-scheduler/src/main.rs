@@ -11,6 +11,10 @@ use airflow_scheduler::{
 
 #[tokio::main]
 async fn main() {
+    if let Err(err) = airflow_dags::ti_mutation::initialize().await {
+        eprintln!("airflow-scheduler: task_instance_mutation_hook: {err}");
+        exit(1);
+    }
     let options = match parse_run_options(std::env::args().skip(1)) {
         Ok(options) => options,
         Err(err) => {
