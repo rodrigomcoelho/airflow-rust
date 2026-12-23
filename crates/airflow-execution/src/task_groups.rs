@@ -811,7 +811,7 @@ async fn previous_candidates(
     region_index: Option<i32>,
     regional_only: bool,
     run_id: Option<&str>,
-    limit: i64,
+    limit: Option<i64>,
 ) -> Result<Vec<PreviousRow>, ExecutionError> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(
         "select ti.id, ti.dag_id, ti.run_id, ti.task_id, ti.state, ti.region_id, ti.region_index, \
@@ -924,7 +924,16 @@ pub async fn previous(
     let mut requester_row: Option<PreviousRow> = None;
     let found = loop {
         let mut candidates = previous_candidates(
-            pool, dag_id, task_id, map_index, state, before, None, false, None, 1,
+            pool,
+            dag_id,
+            task_id,
+            map_index,
+            state,
+            before,
+            None,
+            false,
+            None,
+            Some(1),
         )
         .await?;
         let Some(candidate) = candidates.pop() else {
@@ -969,7 +978,7 @@ pub async fn previous(
                 region_index,
                 narrowed,
                 None,
-                500,
+                Some(500),
             )
             .await?;
             let mut matched = None;
@@ -1005,7 +1014,7 @@ pub async fn previous(
             None,
             false,
             Some(&candidate.row.run_id),
-            500,
+            None,
         )
         .await?;
         match run_rows
