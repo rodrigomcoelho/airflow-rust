@@ -2377,6 +2377,7 @@ marca `true`/stale na linha do Dag que falhou (o bulk já a tinha gravado); no n
 desfaz a linha do Dag que falhou, então ela só é marcada se já existia - um Dag novo que falha não
 aparece, mas o import error do arquivo aparece. Um arquivo saudável não ganha nenhum statement
 (savepoint = 0, uma escrita por Dag, provado em teste com `ScratchDatabase`).
+
 ## ADR-127: Expansão em tempo de execução das tasks mapped no scheduler
 
 Status: accepted (2026-12-23)

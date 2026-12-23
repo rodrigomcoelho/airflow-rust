@@ -159,7 +159,9 @@ dump() {
   # Column by column: the promoted placeholder (index 0) and a created instance (index 1) of a
   # run-time expansion. Ids, dates and the random carrier are masked; a date column is kept as
   # set/not-set, and hostname/unixname as "same as index 0" so the scheduler's own environment
-  # does not leak into the comparison.
+  # does not leak into the comparison. The columns the run fills in later (duration, external id,
+  # owning job, pid, heartbeat) and executor_config (a pickled empty dict on both sides; only
+  # Python emits MEMOIZE) are masked too.
   if [ "$dag" = "$RUNTIME_DAG" ]; then
     local full
     full=$(P "
@@ -168,6 +170,7 @@ dump() {
            - 'id' - 'region_id' - 'dag_version_id' - 'context_carrier'
            - 'start_date' - 'end_date' - 'queued_dttm' - 'scheduled_dttm' - 'updated_at'
            - 'pid' - 'last_heartbeat_at' - 'hostname' - 'unixname'
+           - 'duration' - 'external_executor_id' - 'queued_by_job_id' - 'executor_config'
            || jsonb_build_object(
                 'start_set', ti.start_date is not null,
                 'queued_set', ti.queued_dttm is not null,
@@ -180,10 +183,6 @@ dump() {
       from task_instance ti
       where dag_id = '$dag' and run_id = '$run' and task_id = 'value' and region_index in (0, 1)")
     printf 'full=%s\n' "$full"
-    if [ "${SC2_RAW_FULL:-0}" = "1" ]; then
-      local mode="${MODE#--}"
-      P "select to_jsonb(ti)::text from task_instance ti where dag_id = '$dag' and run_id = '$run' and task_id = 'value' and region_index in (0, 1) order by region_index" > "/tmp/sc2-full-$mode-$dag-$run.txt"
-    fi
   fi
 }
 dump "$SUCCESS_DAG" "$SUCCESS_RUN"

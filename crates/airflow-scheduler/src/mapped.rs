@@ -324,9 +324,7 @@ pub enum Expanded {
     Deferred,
 }
 
-/// `TaskInstance.expand_mapped_task` (`taskinstance.py:3245-3446`) on the `-1` placeholder
-/// `ti_id` of `task_id`: resolve the mapped length, then skip it, fail it upstream, or promote it
-/// into index 0 and create the other indexes. Every write stays in the placeholder's region.
+/// Why an expansion could not resolve its length, for the log line.
 fn unresolved_reason(facts: &MappedFacts, dag: &DagFacts) -> &'static str {
     let producers = referenced_tasks(facts);
     if !facts.group_inputs.is_empty()
@@ -339,6 +337,10 @@ fn unresolved_reason(facts: &MappedFacts, dag: &DagFacts) -> &'static str {
         "missing upstream values"
     }
 }
+
+/// `TaskInstance.expand_mapped_task` (`taskinstance.py:3245-3446`) on the `-1` placeholder
+/// `ti_id` of `task_id`: resolve the mapped length, then skip it, fail it upstream, or promote it
+/// into index 0 and create the other indexes. Every write stays in the placeholder's region.
 pub async fn expand_placeholder(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
@@ -551,7 +553,8 @@ pub async fn expand_placeholder(
                old.unixname, old.queue, old.pool, old.pool_slots, old.priority_weight,
                slot.max_tries, old.executor, old.executor_config, old.operator,
                old.custom_operator_name, old.is_stub, slot.idx, old.region_id, $7, true,
-               old.task_display_name, old.dag_version_id, slot.carrier, now()
+               -- 3.4.1 creates these instances without a display name: only the creation path sets it.
+               null, old.dag_version_id, slot.carrier, now()
           from unnest($2::text[], $3::int[], $4::int[], $5::int[], $6::jsonb[])
                as slot(id, idx, try_number, max_tries, carrier)
          cross join task_instance old
