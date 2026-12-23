@@ -195,7 +195,7 @@ PINNED_VERSION=$(psql_q "select created_dag_version_id from dag_run where dag_id
 }
 # write_dag refreshes the row in place, so the id alone would not show it: read the row back.
 PINNED_ROW=$(psql_q "select coalesce(bundle_version, 'null') || '|' || (version_data is not null) from dag_version where id = '$VERSION_ID'::uuid")
-[ "$PINNED_ROW" = "pinned-v|t" ] || {
+[ "$PINNED_ROW" = "pinned-v|true" ] || {
   echo "the pinned version row was rewritten: '$PINNED_ROW'" >&2
   exit 1
 }
