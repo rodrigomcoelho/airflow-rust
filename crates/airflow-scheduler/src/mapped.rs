@@ -225,12 +225,13 @@ fn xcom_length(var: &Value, lengths: &HashMap<String, Option<usize>>) -> Option<
 }
 
 /// `get_task_map_length` of every producer this task references, read in one query for the run:
-/// a plain producer contributes its return value's stored `mapped_length`, a mapped one its
-/// mapped instance count once all of its instances are finished, and a task that only lives in a
-/// mapped group contributes nothing (it needs the per-coordinate resolution of `TaskCoordinateResolver`).
+/// a plain producer contributes its return value's stored `mapped_length`, a mapped one the
+/// number of its XCom rows once all of its instances are finished, and a producer that lives in
+/// a mapped group too is unresolved (it needs the per-coordinate resolution of
+/// `TaskCoordinateResolver`).
 ///
-/// shortcut: a mapped producer counts all of its instances; the reference narrows them to the
-/// relevant map indexes when the consumer shares a mapped ancestor with it.
+/// The XCom's map index is the producer row's `region_index` (`models/xcom.py:499` labels it
+/// `map_index`); `xcom_v2` has no column of its own.
 async fn producer_lengths(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
@@ -245,7 +246,9 @@ async fn producer_lengths(
     }
     let rows = sqlx::query(
         r#"
-        select ti.task_id, ti.state, x.map_index, x.mapped_length
+        select ti.task_id, ti.state,
+               case when x.id is not null then ti.region_index end as map_index,
+               x.mapped_length
           from task_instance ti
           left join xcom_v2 x
             on x.task_instance_id = ti.id and x.key = 'return_value'
@@ -784,8 +787,9 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn ti(
+    async fn ti_task(
         pool: &sqlx::PgPool,
+        task: &str,
         id: &str,
         region: &str,
         index: i32,
@@ -798,10 +802,11 @@ mod tests {
             insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
                                        pool_slots, state, working_set, hostname, region_id,
                                        region_index)
-            values ($1::uuid, 'm', $2, $3, $4, 2, 'default_pool', 1, $5, $6, 'test', $7::uuid, $8)
+            values ($1::uuid, $2, $3, $4, $5, 2, 'default_pool', 1, $6, $7, 'test', $8::uuid, $9)
             "#,
         )
         .bind(id)
+        .bind(task)
         .bind(DB_DAG)
         .bind(DB_RUN)
         .bind(try_number)
@@ -812,6 +817,210 @@ mod tests {
         .execute(pool)
         .await
         .expect("ti");
+    }
+
+    async fn ti(
+        pool: &sqlx::PgPool,
+        id: &str,
+        region: &str,
+        index: i32,
+        state: Option<&str>,
+        try_number: i32,
+        working_set: Option<bool>,
+    ) {
+        ti_task(pool, "m", id, region, index, state, try_number, working_set).await;
+    }
+
+    async fn xcom(pool: &sqlx::PgPool, ti_id: &str, mapped_length: Option<i32>) {
+        sqlx::query(
+            r#"
+            insert into xcom_v2 (id, task_instance_id, key, value, "timestamp", dag_result,
+                                 mapped_length)
+            values (gen_random_uuid(), $1::uuid, 'return_value', 'null'::jsonb, now(), null, $2)
+            "#,
+        )
+        .bind(ti_id)
+        .bind(mapped_length)
+        .execute(pool)
+        .await
+        .expect("xcom");
+    }
+
+    fn xcom_facts(task: &str) -> MappedFacts {
+        MappedFacts {
+            expand_input: Some(json!({
+                "type": "dict-of-lists",
+                "value": {"__type": "dict", "__var": {
+                    "x": {"__type": "xcomref", "__var": {"task_id": task, "key": "return_value"}}
+                }}
+            })),
+            group_inputs: Vec::new(),
+            in_loop: false,
+        }
+    }
+
+    fn producer(task_id: &str, is_mapped: bool) -> crate::state::TaskFacts {
+        crate::state::TaskFacts {
+            task_id: task_id.to_string(),
+            task_type: "EmptyOperator".to_string(),
+            upstream: Vec::new(),
+            downstream: Vec::new(),
+            is_setup: false,
+            is_teardown: false,
+            on_failure_fail_dagrun: false,
+            can_skip_downstream: false,
+            start_from_trigger: false,
+            is_empty: false,
+            has_execute_callback: false,
+            has_success_callback: false,
+            has_inlets: false,
+            has_outlets: false,
+            depends_on_past: false,
+            wait_for_downstream: false,
+            ignore_first_depends_on_past: false,
+            trigger_rule: airflow_readiness::TriggerRule::AllSuccess,
+            retry_delay_secs: 0.0,
+            max_active_tis_per_dag: None,
+            max_active_tis_per_dagrun: None,
+            start_date: None,
+            is_mapped,
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn xcom_producers_expand_or_fail_upstream() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // A plain producer whose value stored its length.
+        ti_task(
+            pool,
+            "p1",
+            "00000000-0000-0000-0000-000000000101",
+            DB_REGION,
+            -1,
+            Some("success"),
+            0,
+            Some(true),
+        )
+        .await;
+        xcom(pool, "00000000-0000-0000-0000-000000000101", Some(3)).await;
+        // A mapped producer: index 0 has an XCom, index 1 was skipped and index 2 returned None.
+        ti_task(
+            pool,
+            "p2",
+            "00000000-0000-0000-0000-000000000201",
+            DB_REGION,
+            0,
+            Some("success"),
+            0,
+            Some(true),
+        )
+        .await;
+        xcom(pool, "00000000-0000-0000-0000-000000000201", None).await;
+        ti_task(
+            pool,
+            "p2",
+            "00000000-0000-0000-0000-000000000202",
+            DB_REGION,
+            1,
+            Some("skipped"),
+            0,
+            Some(true),
+        )
+        .await;
+        ti_task(
+            pool,
+            "p2",
+            "00000000-0000-0000-0000-000000000203",
+            DB_REGION,
+            2,
+            Some("success"),
+            0,
+            Some(true),
+        )
+        .await;
+        // A producer still running, and a finished plain one without an XCom row.
+        ti_task(
+            pool,
+            "p3",
+            "00000000-0000-0000-0000-000000000301",
+            DB_REGION,
+            0,
+            Some("running"),
+            0,
+            Some(true),
+        )
+        .await;
+        ti_task(
+            pool,
+            "p4",
+            "00000000-0000-0000-0000-000000000401",
+            DB_REGION,
+            -1,
+            Some("success"),
+            0,
+            Some(true),
+        )
+        .await;
+        for (task, id) in [
+            ("m1", "00000000-0000-0000-0000-000000000011"),
+            ("m2", "00000000-0000-0000-0000-000000000012"),
+            ("m3", "00000000-0000-0000-0000-000000000013"),
+            ("m4", "00000000-0000-0000-0000-000000000014"),
+        ] {
+            ti_task(pool, task, id, DB_REGION, -1, None, 0, Some(true)).await;
+        }
+        let dag = {
+            let mut dag = empty_dag();
+            for (task, is_mapped) in [("p1", false), ("p2", true), ("p3", true), ("p4", false)] {
+                let facts = producer(task, is_mapped);
+                dag.tasks.insert(facts.task_id.clone(), facts);
+            }
+            dag
+        };
+
+        let mut tx = pool.begin().await.expect("transaction");
+        for (task, placeholder, producer) in [
+            ("m1", "00000000-0000-0000-0000-000000000011", "p1"),
+            ("m2", "00000000-0000-0000-0000-000000000012", "p2"),
+            ("m3", "00000000-0000-0000-0000-000000000013", "p3"),
+            ("m4", "00000000-0000-0000-0000-000000000014", "p4"),
+        ] {
+            let expanded = expand_placeholder(
+                &mut tx,
+                DB_DAG,
+                DB_RUN,
+                task,
+                placeholder,
+                &xcom_facts(producer),
+                &dag,
+            )
+            .await
+            .expect("expand");
+            assert_eq!(expanded, Expanded::Happened, "{task}");
+        }
+        let counts: Vec<(String, i64, Option<String>)> = sqlx::query_as(
+            "select task_id, count(*), max(state) from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id like 'm%' \
+              group by task_id order by task_id",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("read back");
+        // A plain XCom length of 3, a mapped producer with one XCom row, two upstream failures.
+        assert_eq!(
+            counts,
+            vec![
+                ("m1".to_string(), 3, None),
+                ("m2".to_string(), 1, None),
+                ("m3".to_string(), 1, Some("upstream_failed".to_string())),
+                ("m4".to_string(), 1, Some("upstream_failed".to_string())),
+            ]
+        );
     }
 
     #[tokio::test]
