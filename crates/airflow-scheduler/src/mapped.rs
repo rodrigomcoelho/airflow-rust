@@ -1,134 +1,39 @@
-//! Pure mapping math of the scheduler's dependency evaluation.
+//! Run-time expansion of mapped tasks: the scheduler half of SC2.
 //!
-//! Sources: `models/expandinput.py:112,155` (`get_parse_time_mapped_ti_count`,
-//! `get_total_map_length`), `serialization/definitions/mappedoperator.py:474-486,512-618`
-//! (`get_mapped_ti_count`), `models/taskinstance.py:3558-3651` (`_get_relevant_map_indexes`) and
-//! `sdk/definitions/_internal/expandinput.py` (`_find_index_for_this_field`: the map index is a
-//! mixed-radix number whose last mapped key varies fastest, i.e. `itertools.product` order).
+//! Sources: `models/dagrun.py:1767-1830` (`_expand_mapped_task_if_needed` inside `_get_ready_tis`),
+//! `models/taskinstance.py:3245-3446` (`expand_mapped_task`, `get_last_try_numbers`),
+//! `serialization/definitions/mappedoperator.py:512-618` (`get_mapped_ti_count`),
+//! `serialization/definitions/xcom_arg.py:150-260` (`get_task_map_length`: the length is the
+//! stored `xcom_v2.mapped_length`, never `len(value)`; a mapped producer contributes its mapped
+//! instance count, and map/zip/concat combine their arguments) and `models/xcom.py`
+//! (`mapped_length`).
+//!
+//! A placeholder that becomes ready is resolved before it could run as map index -1. Indexes
+//! created by one expansion are scheduled on the next pass of the scheduler loop, not in the
+//! same pass as 3.4.1 does; the loop repeats at once while the run has changed rows.
 
 use std::collections::HashMap;
 
+use serde_json::Value;
 use sqlx::{Postgres, Row, Transaction};
 
-/// Product of lengths, `1` for no inputs; `None` when any length is not known yet.
-pub fn product(lengths: impl IntoIterator<Item = Option<usize>>) -> Option<usize> {
-    lengths
-        .into_iter()
-        .try_fold(1usize, |count, length| count.checked_mul(length?))
-}
-
-/// The instance count of one expand input: the product of its mapped lengths, and 0 for an
-/// empty input (`expandinput.py:113,163`: an empty `dict-of-lists` maps to nothing).
-pub fn expand_input_length(lengths: impl IntoIterator<Item = Option<usize>>) -> Option<usize> {
-    let lengths: Vec<Option<usize>> = lengths.into_iter().collect();
-    if lengths.is_empty() {
-        return Some(0);
-    }
-    product(lengths)
-}
-
-/// The map index of a mapped ancestor within its own expansion:
-/// `map_index * ancestor_ti_count // ti_count` (`taskinstance.py:3638`). `None` when either
-/// count is zero; the multiplication saturates instead of overflowing.
-pub fn ancestor_map_index(
-    map_index: i64,
-    ancestor_ti_count: usize,
-    ti_count: usize,
-) -> Option<i64> {
-    if ti_count == 0 || ancestor_ti_count == 0 {
-        return None;
-    }
-    Some(map_index.saturating_mul(ancestor_ti_count as i64) / ti_count as i64)
-}
-
-/// The map indexes of an upstream task that one instance of a mapped task depends on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RelevantIndexes {
-    /// No common mapped ancestor: every instance of the upstream is a dependency.
-    All,
-    Index(i64),
-    /// Half-open, `range(start, stop)` with step 1.
-    Range(i64, i64),
-}
-
-/// `_get_relevant_map_indexes` (`taskinstance.py:3635-3651`): one index when the upstream is not
-/// further mapped inside the common ancestor, the whole partial aggregation when it is.
-/// `further_mapped_inside` is `_is_further_mapped_inside(relative, ancestor)`, which needs the Dag.
-pub fn relevant_map_indexes(
-    map_index: i64,
-    ti_count: usize,
-    ancestor_ti_count: usize,
-    further_mapped_inside: bool,
-) -> RelevantIndexes {
-    let Some(ancestor_map_index) = ancestor_map_index(map_index, ancestor_ti_count, ti_count)
-    else {
-        return RelevantIndexes::All;
-    };
-    if !further_mapped_inside {
-        return RelevantIndexes::Index(ancestor_map_index);
-    }
-    // further_count = ti_count // ancestor_ti_count (`taskinstance.py:3649-3651`).
-    let further_count = ti_count / ancestor_ti_count;
-    let start = ancestor_map_index * further_count as i64;
-    RelevantIndexes::Range(start, start + further_count as i64)
-}
-
-impl RelevantIndexes {
-    /// `relevant == upstream_map_index` or `upstream_map_index in relevant` (`:264-267`).
-    pub fn contains(&self, upstream_map_index: i64) -> bool {
-        match self {
-            Self::All => true,
-            Self::Index(index) => *index == upstream_map_index,
-            Self::Range(start, stop) => *start <= upstream_map_index && upstream_map_index < *stop,
-        }
-    }
-}
-
-/// Split a linear map index into one index per mapped input, the last input varying fastest
-/// (`_find_index_for_this_field`). `None` for a zero length or an index past the product.
-pub fn unmap_index(mut index: usize, lengths: &[usize]) -> Option<Vec<usize>> {
-    if lengths.contains(&0) {
-        return None;
-    }
-    let total = product(lengths.iter().map(|length| Some(*length)))?;
-    if index >= total {
-        return None;
-    }
-    let mut digits = vec![0; lengths.len()];
-    for (position, length) in lengths.iter().enumerate().rev() {
-        digits[position] = index % length;
-        index /= length;
-    }
-    Some(digits)
-}
-
-/// The inverse of [`unmap_index`].
-pub fn flat_index(indexes: &[usize], lengths: &[usize]) -> Option<usize> {
-    if indexes.len() != lengths.len() || indexes.iter().zip(lengths).any(|(i, l)| *i >= *l) {
-        return None;
-    }
-    let mut flat = 0usize;
-    for (index, length) in indexes.iter().zip(lengths) {
-        flat = flat.checked_mul(*length)?.checked_add(*index)?;
-    }
-    Some(flat)
-}
+use crate::state::DagFacts;
 
 /// One task's expansion inputs, carried by `DagFacts`: its own serialized expand input
 /// (`{"type", "value"}`) and those of the mapped task groups enclosing it, innermost first.
 #[derive(Debug, Clone, Default)]
 pub struct MappedFacts {
-    pub expand_input: Option<serde_json::Value>,
-    pub group_inputs: Vec<serde_json::Value>,
+    pub expand_input: Option<Value>,
+    pub group_inputs: Vec<Value>,
     /// Tasks inside a loop keep their sentinel placeholder (loop regions are SC5).
     pub in_loop: bool,
 }
 
 /// `get_mapped_ti_count` (`mappedoperator.py:512-618`): the instance count of a task, `None`
-/// while an input is unknown. `xcom_len` returns the length of a producer's XCom.
+/// while an input is unknown. `xcom_len` resolves one XCom reference to its producer length.
 pub fn map_length(
     facts: &MappedFacts,
-    mut xcom_len: impl FnMut(&str, &str) -> Option<usize>,
+    mut xcom_len: impl FnMut(&Value) -> Option<usize>,
 ) -> Option<usize> {
     let mut count = 1usize;
     if let Some(input) = &facts.expand_input {
@@ -141,10 +46,7 @@ pub fn map_length(
 }
 
 /// `SchedulerExpandInput.get_parse_time_mapped_ti_count` with the XCom references resolved.
-fn expand_len(
-    input: &serde_json::Value,
-    xcom_len: &mut impl FnMut(&str, &str) -> Option<usize>,
-) -> Option<usize> {
+fn expand_len(input: &Value, xcom_len: &mut impl FnMut(&Value) -> Option<usize>) -> Option<usize> {
     match input.get("type")?.as_str()? {
         "dict-of-lists" => {
             let map = encoded_dict(input.get("value")?)?;
@@ -155,151 +57,272 @@ fn expand_len(
                 count.checked_mul(argument_len(item, xcom_len)?)
             })
         }
-        "list-of-dicts" => match plain(input.get("value")?)? {
-            serde_json::Value::Array(items) => Some(items.len()),
-            _ => None,
-        },
+        // The number of dicts: an array's length, or the XCom's stored length.
+        "list-of-dicts" => argument_len(input.get("value")?, xcom_len),
         _ => None,
     }
 }
 
 /// `len()` of one expand argument: a XCom reference asks its producer's length, a mapped
-/// argument is only known when the task runs, everything else has a parse-time length.
+/// argument is only known when the task runs, everything else has a serialized length.
 fn argument_len(
-    value: &serde_json::Value,
-    xcom_len: &mut impl FnMut(&str, &str) -> Option<usize>,
+    value: &Value,
+    xcom_len: &mut impl FnMut(&Value) -> Option<usize>,
 ) -> Option<usize> {
     match value {
-        serde_json::Value::Object(map) => {
-            match map.get("__type").and_then(serde_json::Value::as_str) {
-                Some("xcomref") => {
-                    let var = map.get("__var")?;
-                    xcom_len(var.get("task_id")?.as_str()?, var.get("key")?.as_str()?)
-                }
-                Some("mapped_argument") => None,
-                Some("dict" | "list" | "tuple" | "set" | "str") => {
-                    sized_len(map.get("__var").unwrap_or(&serde_json::Value::Null))
-                }
-                Some(_) => None,
-                None => sized_len(value),
+        Value::Object(map) => match map.get("__type").and_then(Value::as_str) {
+            Some("xcomref") => xcom_len(map.get("__var")?),
+            Some("mapped_argument") => None,
+            Some("dict" | "list" | "tuple" | "set" | "str") => {
+                sized_len(map.get("__var").unwrap_or(&Value::Null))
             }
-        }
+            Some(_) => None,
+            None => sized_len(value),
+        },
         other => sized_len(other),
     }
 }
 
-fn encoded_dict(value: &serde_json::Value) -> Option<&serde_json::Map<String, serde_json::Value>> {
-    match value.get("__type").and_then(serde_json::Value::as_str) {
+fn encoded_dict(value: &Value) -> Option<&serde_json::Map<String, Value>> {
+    match value.get("__type").and_then(Value::as_str) {
         Some("dict") => value.get("__var")?.as_object(),
         Some(_) => None,
         None => value.as_object(),
     }
 }
 
-fn plain(value: &serde_json::Value) -> Option<&serde_json::Value> {
-    static NULL: serde_json::Value = serde_json::Value::Null;
+/// Python `len()` of a JSON value: arrays and objects count items, strings count characters,
+/// everything else has no length.
+fn sized_len(value: &Value) -> Option<usize> {
     match value {
-        serde_json::Value::Object(map) => {
-            match map.get("__type").and_then(serde_json::Value::as_str) {
-                Some("xcomref" | "mapped_argument") => None,
-                Some("dict" | "list" | "tuple" | "set" | "str") => {
-                    Some(map.get("__var").unwrap_or(&NULL))
-                }
-                Some(_) => None,
-                None => Some(value),
-            }
-        }
-        _ => Some(value),
+        Value::Array(items) => Some(items.len()),
+        Value::Object(map) => Some(map.len()),
+        Value::String(text) => Some(text.chars().count()),
+        _ => None,
     }
 }
 
-/// Python `len()` of a JSON value: arrays and objects count items, strings count characters,
-/// everything else has no length.
-pub fn sized_len(value: &serde_json::Value) -> Option<usize> {
-    match value {
-        serde_json::Value::Array(items) => Some(items.len()),
-        serde_json::Value::Object(map) => Some(map.len()),
-        serde_json::Value::String(text) => Some(text.chars().count()),
-        _ => None,
+/// Every producer task a XCom reference of this task names, through map/zip/concat.
+pub fn referenced_tasks(facts: &MappedFacts) -> Vec<String> {
+    fn walk(var: &Value, out: &mut Vec<String>) {
+        match var.get("type").and_then(Value::as_str) {
+            None => {
+                if let Some(task) = var.get("task_id").and_then(Value::as_str) {
+                    out.push(task.to_string());
+                }
+            }
+            Some("map") => {
+                if let Some(arg) = var.get("arg") {
+                    walk(arg, out);
+                }
+            }
+            Some("zip" | "concat") => {
+                for arg in var
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    walk(arg, out);
+                }
+            }
+            Some(_) => {}
+        }
     }
+    fn walk_input(value: &Value, out: &mut Vec<String>) {
+        match value.get("__type").and_then(Value::as_str) {
+            Some("dict") => {
+                for item in value
+                    .get("__var")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flat_map(|map| map.values())
+                {
+                    walk_input(item, out);
+                }
+            }
+            Some("xcomref") => {
+                if let Some(var) = value.get("__var") {
+                    walk(var, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for input in facts.expand_input.iter().chain(&facts.group_inputs) {
+        if let Some(value) = input.get("value") {
+            walk_input(value, &mut out);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// `get_task_map_length` for one XCom reference: the producers' lengths were read once.
+fn xcom_length(var: &Value, lengths: &HashMap<String, Option<usize>>) -> Option<usize> {
+    let plain = |var: &Value| {
+        let task = var.get("task_id")?.as_str()?;
+        lengths.get(task).copied().flatten()
+    };
+    match var.get("type").and_then(Value::as_str) {
+        None => plain(var),
+        Some("map") => xcom_length(var.get("arg")?, lengths),
+        Some("zip") => {
+            let args = var.get("args")?.as_array()?;
+            let ready: Option<Vec<usize>> =
+                args.iter().map(|arg| xcom_length(arg, lengths)).collect();
+            let ready = ready?;
+            let fill = var.get("fillvalue").is_some_and(|value| !value.is_null());
+            if fill {
+                ready.into_iter().max()
+            } else {
+                ready.into_iter().min()
+            }
+        }
+        Some("concat") => {
+            let args = var.get("args")?.as_array()?;
+            let ready: Option<Vec<usize>> =
+                args.iter().map(|arg| xcom_length(arg, lengths)).collect();
+            Some(ready?.into_iter().sum())
+        }
+        Some(_) => None,
+    }
+}
+
+/// `get_task_map_length` of every producer this task references, read in one query for the run:
+/// a plain producer contributes its return value's stored `mapped_length`, a mapped one its
+/// mapped instance count once all of its instances are finished, and a task that only lives in a
+/// mapped group contributes nothing (it needs the per-coordinate resolution of `TaskCoordinateResolver`).
+///
+/// shortcut: a mapped producer counts all of its instances; the reference narrows them to the
+/// relevant map indexes when the consumer shares a mapped ancestor with it.
+async fn producer_lengths(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    facts: &MappedFacts,
+    dag: &DagFacts,
+) -> Result<HashMap<String, Option<usize>>, sqlx::Error> {
+    let tasks = referenced_tasks(facts);
+    let mut lengths = HashMap::new();
+    if tasks.is_empty() {
+        return Ok(lengths);
+    }
+    let rows = sqlx::query(
+        r#"
+        select ti.task_id, ti.state, x.map_index, x.mapped_length
+          from task_instance ti
+          left join xcom_v2 x
+            on x.task_instance_id = ti.id and x.key = 'return_value'
+         where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = any($3)
+           and ti.working_set
+        "#,
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(&tasks)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    for task in &tasks {
+        let task_rows: Vec<_> = rows
+            .iter()
+            .filter(|row| row.get::<String, _>("task_id") == *task)
+            .collect();
+        let mapped = dag.tasks.get(task).is_some_and(|task| task.is_mapped);
+        let length = if mapped {
+            let unfinished = task_rows.iter().any(|row| {
+                let state: Option<String> = row.get("state");
+                !matches!(
+                    state.as_deref(),
+                    Some("success" | "failed" | "skipped" | "upstream_failed" | "removed")
+                )
+            });
+            if unfinished {
+                None
+            } else {
+                let instances = task_rows
+                    .iter()
+                    .filter(|row| {
+                        row.get::<Option<i32>, _>("map_index")
+                            .is_some_and(|index| index >= 0)
+                    })
+                    .count();
+                Some(instances)
+            }
+        } else if dag.mapped.contains_key(task) {
+            // A member of a mapped group is not mapped itself: its XCom coordinate is per instance.
+            None
+        } else {
+            task_rows
+                .iter()
+                .find_map(|row| row.get::<Option<i32>, _>("mapped_length"))
+                .map(|length| length.max(0) as usize)
+        };
+        lengths.insert(task.clone(), length);
+    }
+    Ok(lengths)
+}
+
+/// The dag_warning row of a loop region that cannot be expanded yet: one row per Dag, like the
+/// scheduler's other unsupported features.
+async fn warn_loop(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    task_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into dag_warning (dag_id, warning_type, message, timestamp)
+        values ($1, 'scheduler unsupported feature', $2, now())
+        on conflict (dag_id, warning_type) do update
+           set message = excluded.message, timestamp = excluded.timestamp
+         where dag_warning.message is distinct from excluded.message
+        "#,
+    )
+    .bind(dag_id)
+    .bind(format!(
+        "Rust scheduler: loop regions are not supported yet (task {task_id}); the task waits. \
+         See docs/FUNCTIONAL_GAPS_SCHEDULER.md"
+    ))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// What one expansion attempt did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Expanded {
-    /// The placeholder was resolved (skipped or promoted into its indexes).
+    /// The placeholder was resolved (skipped, promoted, or failed upstream).
     Happened,
-    /// The length is not resolvable yet; the placeholder is left for a later pass.
+    /// Nothing to resolve (a loop task, or no live placeholder); the run keeps waiting.
     Deferred,
 }
 
-/// The producer XCom lengths of a run, `(task_id, key) -> len(value)`. A key written by more
-/// than one instance (a mapped producer) is dropped: its length needs the per-coordinate
-/// resolution of `mapped.rs`'s index math, which this slice does not wire yet.
-pub async fn xcom_lengths(
-    tx: &mut Transaction<'_, Postgres>,
-    dag_id: &str,
-    run_id: &str,
-) -> Result<HashMap<(String, String), usize>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"
-        select ti.task_id, x.key, x.value
-          from xcom_v2 x
-          join task_instance ti on ti.id = x.task_instance_id
-         where ti.dag_id = $1 and ti.run_id = $2 and ti.working_set
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    let mut lengths = HashMap::new();
-    let mut ambiguous = Vec::new();
-    for row in rows {
-        let key: (String, String) = (row.get("task_id"), row.get("key"));
-        let value: Option<serde_json::Value> = row.get("value");
-        let Some(length) = value.as_ref().and_then(sized_len) else {
-            continue;
-        };
-        if lengths.insert(key.clone(), length).is_some() {
-            ambiguous.push(key);
-        }
-    }
-    for key in ambiguous {
-        lengths.remove(&key);
-    }
-    Ok(lengths)
-}
-
-/// `TaskInstance.expand_mapped_task` (`taskinstance.py:3245-3446`) on a `-1` placeholder:
-/// resolve the mapped length, then skip it, or promote it into index 0 and create the rest.
-///
-/// A region is already born with the placeholder (`dags_write::ensure_original_regions`), so the
-/// pre-region move into a freshly minted region is not repeated here; the creation-side
-/// `reconcile_legacy_expansions` covers those rows.
+/// `TaskInstance.expand_mapped_task` (`taskinstance.py:3245-3446`) on the `-1` placeholder
+/// `ti_id` of `task_id`: resolve the mapped length, then skip it, fail it upstream, or promote it
+/// into index 0 and create the other indexes. Every write stays in the placeholder's region.
 pub async fn expand_placeholder(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
     task_id: &str,
+    ti_id: &str,
     facts: &MappedFacts,
+    dag: &DagFacts,
 ) -> Result<Expanded, sqlx::Error> {
     if facts.in_loop {
         // Loop regions are SC5: keep today's placeholder instead of guessing.
+        warn_loop(tx, dag_id, task_id).await?;
         return Ok(Expanded::Deferred);
     }
-    let lengths = xcom_lengths(tx, dag_id, run_id).await?;
-    // shortcut: a length unknown yet defers; the reference marks the placeholder upstream_failed.
-    let Some(total) = map_length(facts, |task, key| {
-        lengths.get(&(task.to_string(), key.to_string())).copied()
-    }) else {
-        return Ok(Expanded::Deferred);
-    };
-    let row = sqlx::query(
+    let placeholder = sqlx::query(
         r#"
-        select id::text as id, state
+        select region_id::text as region_id, state, try_number, max_tries
           from task_instance
-         where dag_id = $1 and run_id = $2 and task_id = $3
+         where id = $1::uuid and dag_id = $2 and run_id = $3 and task_id = $4
            and region_index = -1 and working_set
            and (state is null or state in ('scheduled', 'queued', 'running', 'up_for_retry',
                                            'up_for_reschedule', 'restarting', 'deferred',
@@ -307,74 +330,143 @@ pub async fn expand_placeholder(
          for update
         "#,
     )
+    .bind(ti_id)
     .bind(dag_id)
     .bind(run_id)
     .bind(task_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some(row) = row else {
+    let Some(placeholder) = placeholder else {
         return Ok(Expanded::Deferred);
     };
-    let id: String = row.get("id");
-    let state: Option<String> = row.get("state");
+    let region_id: String = placeholder.get("region_id");
+    let state: Option<String> = placeholder.get("state");
+    let try_number: i32 = placeholder.get("try_number");
+    let max_tries: i32 = placeholder.get("max_tries");
 
-    if total < 1 {
-        // A zero-length expansion simply marks the placeholder skipped.
-        sqlx::query(
-            "update task_instance set state = 'skipped' \
+    let lengths = producer_lengths(tx, dag_id, run_id, facts, dag).await?;
+    let total = map_length(facts, |var| xcom_length(var, &lengths));
+    let Some(total) = total else {
+        // `expand_mapped_task`: an unresolvable length fails the placeholder upstream, once.
+        let changed = sqlx::query(
+            "update task_instance set state = 'upstream_failed', updated_at = now() \
              where id = $1::uuid and state is not distinct from $2",
         )
-        .bind(&id)
+        .bind(ti_id)
+        .bind(&state)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        if changed > 0 {
+            eprintln!(
+                "airflow-scheduler: cannot expand task {task_id} of {dag_id}/{run_id}; \
+                 missing upstream values"
+            );
+        }
+        return Ok(Expanded::Happened);
+    };
+
+    if total < 1 {
+        // A zero-length expansion marks the placeholder skipped.
+        sqlx::query(
+            "update task_instance set state = 'skipped', updated_at = now() \
+             where id = $1::uuid and state is not distinct from $2",
+        )
+        .bind(ti_id)
         .bind(&state)
         .execute(&mut **tx)
         .await?;
         return Ok(Expanded::Happened);
     }
 
-    // Promote the placeholder to index 0, then copy it for the other indexes.
-    // shortcut: try_number/max_tries are copied; a re-expansion after a clear needs
-    // `get_last_try_numbers` per index.
-    sqlx::query(
-        "update task_instance set region_index = 0 where id = $1::uuid and region_index = -1",
+    // `get_last_try_numbers` per index, then promote this placeholder to index 0.
+    let last: HashMap<i32, i32> = sqlx::query(
+        "select region_index, max(try_number) as last \
+           from task_instance \
+          where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
+          group by region_index",
     )
-    .bind(&id)
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(&region_id)
+    .fetch_all(&mut **tx)
+    .await?
+    .iter()
+    .map(|row| (row.get("region_index"), row.get("last")))
+    .collect();
+    let promoted = try_number.max(last.get(&0).map(|last| last + 1).unwrap_or(0));
+    sqlx::query(
+        "update task_instance set region_index = 0, \
+                max_tries = max_tries + ($3 - try_number), try_number = $3, updated_at = now() \
+         where id = $1::uuid and region_id = $2::uuid and region_index = -1",
+    )
+    .bind(ti_id)
+    .bind(&region_id)
+    .bind(promoted)
     .execute(&mut **tx)
     .await?;
-    let ids: Vec<String> = (1..total)
+
+    let run_carrier: Option<Value> =
+        sqlx::query_scalar("select context_carrier from dag_run where dag_id = $1 and run_id = $2")
+            .bind(dag_id)
+            .bind(run_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    let new_indexes: Vec<i32> = (1..total as i32).collect();
+    let ids: Vec<String> = new_indexes
+        .iter()
         .map(|_| uuid::Uuid::now_v7().to_string())
         .collect();
-    let indexes: Vec<i32> = (1..total as i32).collect();
+    let tries: Vec<i32> = new_indexes
+        .iter()
+        .map(|index| last.get(index).map(|last| last + 1).unwrap_or(0))
+        .collect();
+    let max_tries_each: Vec<i32> = tries
+        .iter()
+        .map(|try_number| max_tries + try_number)
+        .collect();
+    let carriers: Vec<Value> = new_indexes
+        .iter()
+        .map(|_| airflow_dags::task_carrier::new_task_run_carrier(run_carrier.as_ref()))
+        .collect();
     sqlx::query(
         r#"
         insert into task_instance (
             id, task_id, dag_id, run_id, try_number, hostname, unixname, queue, pool, pool_slots,
             priority_weight, max_tries, executor, executor_config, operator,
             custom_operator_name, is_stub, region_index, region_id, state, working_set,
-            task_display_name, dag_version_id, context_carrier)
-        select slot.id::uuid, old.task_id, old.dag_id, old.run_id, old.try_number, old.hostname,
+            task_display_name, dag_version_id, context_carrier, updated_at)
+        select slot.id::uuid, old.task_id, old.dag_id, old.run_id, slot.try_number, old.hostname,
                old.unixname, old.queue, old.pool, old.pool_slots, old.priority_weight,
-               old.max_tries, old.executor, old.executor_config, old.operator,
+               slot.max_tries, old.executor, old.executor_config, old.operator,
                old.custom_operator_name, old.is_stub, slot.idx, old.region_id, old.state, true,
-               old.task_display_name, old.dag_version_id, old.context_carrier
-          from unnest($2::text[], $3::int[]) as slot(id, idx)
+               old.task_display_name, old.dag_version_id, slot.carrier, now()
+          from unnest($2::text[], $3::int[], $4::int[], $5::int[], $6::jsonb[])
+               as slot(id, idx, try_number, max_tries, carrier)
          cross join task_instance old
          where old.id = $1::uuid
         "#,
     )
-    .bind(&id)
+    .bind(ti_id)
     .bind(&ids)
-    .bind(&indexes)
+    .bind(&new_indexes)
+    .bind(&tries)
+    .bind(&max_tries_each)
+    .bind(&carriers)
     .execute(&mut **tx)
     .await?;
 
-    // Indexes past the new length are not applicable.
+    // Indexes past the new length are not applicable, in this region only.
     sqlx::query(
-        "update task_instance set state = 'removed' \
-         where dag_id = $1 and run_id = $2 and task_id = $3 and region_index >= $4 and working_set",
+        "update task_instance set state = 'removed', updated_at = now() \
+         where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
+           and region_index >= $5 and working_set",
     )
     .bind(dag_id)
     .bind(run_id)
     .bind(task_id)
+    .bind(&region_id)
     .bind(total as i32)
     .execute(&mut **tx)
     .await?;
@@ -384,116 +476,111 @@ pub async fn expand_placeholder(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn products_keep_the_empty_input_apart() {
-        assert_eq!(product([Some(2), Some(3)]), Some(6));
-        assert_eq!(product([Some(2), None]), None);
-        assert_eq!(product([]), Some(1));
-        assert_eq!(expand_input_length([]), Some(0));
-        assert_eq!(expand_input_length([Some(2), Some(3)]), Some(6));
-        assert_eq!(expand_input_length([Some(2), None]), None);
-        assert_eq!(product([Some(usize::MAX), Some(2)]), None);
-    }
-
-    #[test]
-    fn map_indexes_follow_the_product_order() {
-        let lengths = [2, 3];
-        let expected = [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2]];
-        for (flat, digits) in expected.iter().enumerate() {
-            assert_eq!(
-                unmap_index(flat, &lengths).as_deref(),
-                Some(digits.as_slice())
-            );
-            assert_eq!(flat_index(digits, &lengths), Some(flat));
-        }
-        assert_eq!(unmap_index(6, &lengths), None);
-        assert_eq!(unmap_index(0, &[0, 3]), None);
-        assert_eq!(flat_index(&[2, 0], &lengths), None);
-    }
-
-    #[test]
-    fn ancestor_indexes_spread_the_inner_expansion() {
-        // tg1 expands 3, tg2 expands 2: each of the 6 outer instances owns 2 inner indexes.
-        assert_eq!(ancestor_map_index(0, 3, 6), Some(0));
-        assert_eq!(ancestor_map_index(3, 3, 6), Some(1));
-        assert_eq!(ancestor_map_index(5, 3, 6), Some(2));
-        assert_eq!(ancestor_map_index(0, 2, 6), Some(0));
-        assert_eq!(ancestor_map_index(1, 2, 6), Some(0));
-        assert_eq!(ancestor_map_index(2, 2, 6), Some(0));
-        assert_eq!(ancestor_map_index(0, 0, 6), None);
-        assert_eq!(ancestor_map_index(0, 2, 0), None);
-    }
-
-    #[test]
-    fn relevant_indexes_match_the_reference_examples() {
-        assert_eq!(
-            relevant_map_indexes(0, 6, 3, false),
-            RelevantIndexes::Index(0)
-        );
-        assert_eq!(
-            relevant_map_indexes(4, 6, 3, false),
-            RelevantIndexes::Index(2)
-        );
-        assert_eq!(
-            relevant_map_indexes(0, 6, 3, true),
-            RelevantIndexes::Range(0, 2)
-        );
-        assert_eq!(
-            relevant_map_indexes(1, 6, 3, true),
-            RelevantIndexes::Range(0, 2)
-        );
-        assert_eq!(
-            relevant_map_indexes(2, 6, 3, true),
-            RelevantIndexes::Range(2, 4)
-        );
-        assert_eq!(relevant_map_indexes(0, 0, 3, true), RelevantIndexes::All);
-        assert!(RelevantIndexes::All.contains(42));
-        assert!(RelevantIndexes::Index(2).contains(2));
-        assert!(!RelevantIndexes::Index(2).contains(3));
-        assert!(RelevantIndexes::Range(2, 4).contains(2));
-        assert!(RelevantIndexes::Range(2, 4).contains(3));
-        assert!(!RelevantIndexes::Range(2, 4).contains(4));
-    }
-
-    fn xcom(value: &str) -> serde_json::Value {
-        serde_json::json!({"__type": "xcomref", "__var": {"task_id": value, "key": "return_value"}})
-    }
+    use serde_json::json;
 
     #[test]
     fn map_lengths_resolve_xcoms_and_keep_unknowns() {
         let facts = MappedFacts {
-            expand_input: Some(serde_json::json!({
+            expand_input: Some(json!({
                 "type": "dict-of-lists",
                 "value": {"__type": "dict", "__var": {
                     "a": [1, 2, 3],
                     "b": {"__type": "tuple", "__var": [1, 2]},
-                    "c": xcom("source"),
+                    "c": {"__type": "xcomref", "__var": {"task_id": "source", "key": "return_value"}},
                     "d": {"__type": "dict", "__var": {"x": 1, "y": 2, "z": 3}},
                 }}
             })),
-            group_inputs: vec![serde_json::json!({
+            group_inputs: vec![json!({
                 "type": "list-of-dicts", "value": [{"n": 1}, {"n": 2}]
             })],
             in_loop: false,
         };
         // 3 * 2 * len(source) * 3, times the group's 2.
-        assert_eq!(
-            map_length(&facts, |task, _| (task == "source").then_some(5)),
-            Some(180)
-        );
-        assert_eq!(map_length(&facts, |_, _| None), None);
+        let source = |var: &Value| {
+            (var.get("task_id").and_then(Value::as_str) == Some("source")).then_some(5)
+        };
+        assert_eq!(map_length(&facts, source), Some(180));
+        assert_eq!(map_length(&facts, |_| None), None);
         let no_groups = MappedFacts {
             group_inputs: Vec::new(),
-            ..facts
+            ..facts.clone()
         };
-        assert_eq!(map_length(&no_groups, |_, _| Some(1)), Some(18));
+        assert_eq!(map_length(&no_groups, |_| Some(1)), Some(18));
         let empty = MappedFacts {
-            expand_input: Some(
-                serde_json::json!({"type": "dict-of-lists", "value": {"__type": "dict", "__var": {}}}),
-            ),
+            expand_input: Some(json!({
+                "type": "dict-of-lists", "value": {"__type": "dict", "__var": {}}
+            })),
             ..MappedFacts::default()
         };
-        assert_eq!(map_length(&empty, |_, _| None), Some(0));
+        assert_eq!(map_length(&empty, |_| None), Some(0));
+    }
+
+    #[test]
+    fn xcom_lengths_combine_map_zip_and_concat() {
+        let lengths: HashMap<String, Option<usize>> = [
+            ("a".to_string(), Some(3)),
+            ("b".to_string(), Some(5)),
+            ("waiting".to_string(), None),
+        ]
+        .into_iter()
+        .collect();
+        let plain = |task: &str| json!({"task_id": task, "key": "return_value"});
+        assert_eq!(xcom_length(&plain("a"), &lengths), Some(3));
+        assert_eq!(xcom_length(&plain("waiting"), &lengths), None);
+        assert_eq!(
+            xcom_length(&json!({"type": "map", "arg": plain("a")}), &lengths),
+            Some(3)
+        );
+        assert_eq!(
+            xcom_length(
+                &json!({"type": "zip", "args": [plain("a"), plain("b")]}),
+                &lengths
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            xcom_length(
+                &json!({"type": "zip", "args": [plain("a"), plain("b")], "fillvalue": 0}),
+                &lengths
+            ),
+            Some(5)
+        );
+        assert_eq!(
+            xcom_length(
+                &json!({"type": "concat", "args": [plain("a"), plain("b")]}),
+                &lengths
+            ),
+            Some(8)
+        );
+        assert_eq!(
+            xcom_length(
+                &json!({"type": "zip", "args": [plain("a"), plain("waiting")]}),
+                &lengths
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn referenced_tasks_walks_every_composed_input() {
+        let facts = MappedFacts {
+            expand_input: Some(json!({
+                "type": "dict-of-lists",
+                "value": {"__type": "dict", "__var": {
+                    "x": {"__type": "xcomref", "__var": {
+                        "type": "zip", "args": [
+                            {"task_id": "a", "key": "return_value"},
+                            {"task_id": "b", "key": "return_value"},
+                        ]
+                    }},
+                }}
+            })),
+            group_inputs: vec![json!({
+                "type": "list-of-dicts",
+                "value": {"__type": "xcomref", "__var": {"task_id": "c", "key": "return_value"}}
+            })],
+            in_loop: false,
+        };
+        assert_eq!(referenced_tasks(&facts), vec!["a", "b", "c"]);
     }
 }

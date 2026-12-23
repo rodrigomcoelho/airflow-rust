@@ -25,6 +25,8 @@ pub struct TaskFacts {
     /// `inherits_from_skipmixin`, serialized as `_can_skip_downstream`.
     pub can_skip_downstream: bool,
     pub start_from_trigger: bool,
+    /// `is_mapped(task)`: the operator itself is a mapped operator.
+    pub is_mapped: bool,
     pub is_empty: bool,
     pub has_execute_callback: bool,
     pub has_success_callback: bool,
@@ -76,6 +78,7 @@ impl TaskFacts {
             on_failure_fail_dagrun: flag("on_failure_fail_dagrun"),
             can_skip_downstream: flag("_can_skip_downstream"),
             start_from_trigger: flag("start_from_trigger"),
+            is_mapped: flag("_is_mapped"),
             is_empty: flag("_is_empty"),
             has_execute_callback: flag("has_on_execute_callback"),
             has_success_callback: flag("has_on_success_callback"),

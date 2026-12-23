@@ -202,7 +202,7 @@ pub(crate) fn new_dagrun_trace_carrier(conf: &Value) -> Value {
 
 /// `new_task_run_carrier`: with Airflow's default no-op tracer, a valid run carrier is propagated
 /// unchanged (same template/span/flags/tracestate); an absent or invalid one yields an empty dict.
-pub(crate) fn new_task_run_carrier(run_carrier: Option<&Value>) -> Value {
+pub fn new_task_run_carrier(run_carrier: Option<&Value>) -> Value {
     let carrier = decode_carrier(run_carrier);
     let Some(map) = carrier.as_object() else {
         return json!({});

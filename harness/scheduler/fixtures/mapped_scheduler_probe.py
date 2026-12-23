@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from airflow.sdk import DAG, task
+from airflow.sdk import DAG, task, task_group
 
 DEFAULTS = {
     "schedule": timedelta(days=1),
@@ -56,3 +56,49 @@ with DAG(dag_id="mapped_zero_probe", **DEFAULTS) as zero_dag:
         return value
 
     after_mid(mid.expand(value=empty_source()))
+
+with DAG(dag_id="mapped_runtime_probe", **DEFAULTS) as runtime_dag:
+
+    @task
+    def source():
+        return [10, 20, 30]
+
+    @task
+    def other():
+        return ["a", "b"]
+
+    @task
+    def value(value):
+        return value
+
+    @task
+    def pair(value, other):
+        return f"{value}{other}"
+
+    @task
+    def kwargs_task(value, other):
+        return f"{value}{other}"
+
+    @task
+    def pair_source():
+        return [{"value": 1, "other": "a"}, {"value": 2, "other": "b"}]
+
+    @task
+    def consume(values):
+        return sum(values)
+
+    expanded = value.expand(value=source())
+    consume(expanded)
+    pair.expand(value=source(), other=other())
+    kwargs_task.expand_kwargs(pair_source())
+    value.override(task_id="second").expand(value=expanded)
+
+    @task_group
+    def group(number):
+        @task
+        def inside(number):
+            return number
+
+        inside(number)
+
+    group.expand(number=source())

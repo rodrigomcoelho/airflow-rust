@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# SC2 scheduler half: three mapped probes, created and scheduled by the components under test,
+# SC2 scheduler half: four mapped probes, created and scheduled by the components under test,
 # A/B against 3.4.1.
 #
 #   - `mapped_scheduler_probe`: a literal expansion of 3, all instances succeed and the
 #     downstream of the whole expansion runs.
 #   - `mapped_fail_probe`: a literal expansion of 3 where the middle instance fails; the
 #     downstream of the whole expansion ends upstream_failed and the run fails.
-#   - `mapped_zero_probe`: a zero-length expansion in the middle of the Dag (an XCom upstream).
-#     3.4.1 drops the placeholder and skips the downstream; the Rust scheduler still needs the
-#     expansion (PR 2), so the placeholder is executed and fails instead.
+#   - `mapped_zero_probe`: a zero-length expansion in the middle of the Dag (an XCom upstream):
+#     3.4.1 drops the placeholder and skips the downstream.
+#   - `mapped_runtime_probe`: expansions whose length is only known at run time: a list XCom,
+#     a cross product of two XComs, expand_kwargs over an XCom, a mapped producer, and a
+#     mapped task group over an XCom.
 #
-# The three runs are triggered at once and waited for once. If a run does not finish, the script
+# The four runs are triggered at once and waited for once. If a run does not finish, the script
 # exits with an error instead of printing the rows.
 #
 #   harness/scheduler/mapped.sh            # reference API + reference scheduler
@@ -30,8 +32,10 @@ FAIL_DAG="mapped_fail_probe"
 FAIL_RUN="mapped_fail_manual_1"
 ZERO_DAG="mapped_zero_probe"
 ZERO_RUN="mapped_zero_manual_1"
-DAGS="('$SUCCESS_DAG', '$FAIL_DAG', '$ZERO_DAG')"
-RUNS="(('$SUCCESS_DAG', '$SUCCESS_RUN'), ('$FAIL_DAG', '$FAIL_RUN'), ('$ZERO_DAG', '$ZERO_RUN'))"
+RUNTIME_DAG="mapped_runtime_probe"
+RUNTIME_RUN="mapped_runtime_manual_1"
+DAGS="('$SUCCESS_DAG', '$FAIL_DAG', '$ZERO_DAG', '$RUNTIME_DAG')"
+RUNS="(('$SUCCESS_DAG', '$SUCCESS_RUN'), ('$FAIL_DAG', '$FAIL_RUN'), ('$ZERO_DAG', '$ZERO_RUN'), ('$RUNTIME_DAG', '$RUNTIME_RUN'))"
 BASE="http://localhost:8080"
 TOKEN="$(cat .dev-token)"
 SCHED=""
@@ -49,10 +53,10 @@ rm -f "dags/$PROBE_FILE.py"
 cp "harness/scheduler/fixtures/$PROBE_FILE.py" "dags/$PROBE_FILE.py"
 $COMPOSE restart airflow-dag-processor >/dev/null
 for _ in $(seq 1 90); do
-  [ "$(P "select count(*) from dag where dag_id in $DAGS")" = "3" ] && break
+  [ "$(P "select count(*) from dag where dag_id in $DAGS")" = "4" ] && break
   sleep 2
 done
-[ "$(P "select count(*) from dag where dag_id in $DAGS")" = "3" ] || {
+[ "$(P "select count(*) from dag where dag_id in $DAGS")" = "4" ] || {
   echo "$PROBE_FILE was not parsed" >&2
   P "select filename || '|' || coalesce(stacktrace, '') from import_error" >&2 || true
   exit 1
@@ -110,6 +114,7 @@ trigger() {
 trigger "$SUCCESS_DAG" "$SUCCESS_RUN"
 trigger "$FAIL_DAG" "$FAIL_RUN"
 trigger "$ZERO_DAG" "$ZERO_RUN"
+trigger "$RUNTIME_DAG" "$RUNTIME_RUN"
 
 if [ "$MODE" = "--rust" ]; then
   sh scripts/run-rust-scheduler.sh > /tmp/rust-scheduler.log 2>&1 &
@@ -144,3 +149,4 @@ dump() {
 dump "$SUCCESS_DAG" "$SUCCESS_RUN"
 dump "$FAIL_DAG" "$FAIL_RUN"
 dump "$ZERO_DAG" "$ZERO_RUN"
+dump "$RUNTIME_DAG" "$RUNTIME_RUN"

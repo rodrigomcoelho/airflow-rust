@@ -33,7 +33,7 @@ pub mod port;
 pub mod query;
 mod served_logs;
 pub mod stringify;
-mod task_carrier;
+pub mod task_carrier;
 pub mod task_coordinates;
 pub mod task_instance_history;
 pub mod task_instance_patch;

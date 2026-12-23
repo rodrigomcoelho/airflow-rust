@@ -806,8 +806,10 @@ impl Scheduler {
                     // resolved before it could be executed as map index -1.
                     let expansion = match facts.mapped.get(task_id) {
                         Some(mapped) if *region < 0 => Some(
-                            crate::mapped::expand_placeholder(tx, dag_id, run_id, task_id, mapped)
-                                .await?,
+                            crate::mapped::expand_placeholder(
+                                tx, dag_id, run_id, task_id, id, mapped, facts,
+                            )
+                            .await?,
                         ),
                         _ => None,
                     };
