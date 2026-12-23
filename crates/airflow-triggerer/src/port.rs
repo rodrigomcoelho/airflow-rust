@@ -1304,7 +1304,7 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
             if let Some(run) = state.lock().await.runs.get_mut(&id) {
                 run.events += 1;
             }
-            match payload {
+            let stored = match payload {
                 event::EventPayload::TaskEnd {
                     state: task_state,
                     xcoms,
@@ -1314,10 +1314,12 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
                     dispatch_event(pool, id, &payload, legacy.as_ref(), legacy_error.as_deref())
                         .await
                 }
-            }
-            if let Some(seq) = persist_seq {
-                // The event is handled (stored, or terminally failed after its retries): the
-                // reference confirms stored events so the shared stream can advance past them.
+            };
+            if let Some(seq) = persist_seq
+                && stored
+            {
+                // Only what is stored is confirmed (`triggerer_job_runner.py:843-847`): an
+                // unconfirmed sequence makes the shared advance fail and the broker redeliver.
                 if let Some(runner) = state.lock().await.runner.as_mut() {
                     let frame = json!({ "type": "persisted", "seqs": [seq] });
                     let _ = runner.outbox.send(format!("{frame}\n"));
@@ -1840,7 +1842,9 @@ const MAX_EVENT_ATTEMPTS: u32 = 3;
 /// run is not marked done here: the runner reports the trigger finished, the assignment loop sees
 /// the row again and creates the trigger anew, so the event is retried by re-running the trigger
 /// rather than leaving the task deferred forever. Nothing is committed on a failed attempt.
-async fn retry_operation<E, F, Fut>(what: &str, trigger_id: i32, mut operation: F)
+/// Whether the operation was done, after the retries: a lost event is not confirmed to the
+/// shared stream, so the broker can redeliver it.
+async fn retry_operation<E, F, Fut>(what: &str, trigger_id: i32, mut operation: F) -> bool
 where
     E: std::fmt::Display,
     F: FnMut() -> Fut,
@@ -1848,7 +1852,7 @@ where
 {
     for attempt in 1..=MAX_EVENT_ATTEMPTS {
         match operation().await {
-            Ok(()) => return,
+            Ok(()) => return true,
             Err(err) if attempt < MAX_EVENT_ATTEMPTS => {
                 eprintln!(
                     "airflow-triggerer: {what} for trigger {trigger_id} failed, retrying: {err}"
@@ -1860,6 +1864,7 @@ where
             }
         }
     }
+    false
 }
 
 /// `Trigger.submit_event` (`models/trigger.py:303-350`) for a normal event: resume every
@@ -1876,11 +1881,11 @@ async fn dispatch_event(
     payload: &Value,
     legacy: Option<&Value>,
     legacy_error: Option<&str>,
-) {
+) -> bool {
     retry_operation("the event", trigger_id, || async {
         dispatch_event_once(pool, trigger_id, payload, legacy, legacy_error).await
     })
-    .await;
+    .await
 }
 
 async fn dispatch_event_once(
@@ -2233,11 +2238,11 @@ async fn finish_task(
     task_state: &str,
     xcoms: &Value,
     xcoms_error: Option<&str>,
-) {
+) -> bool {
     retry_operation("the task end", trigger_id, || async {
         finish_task_once(pool, trigger_id, task_state, xcoms, xcoms_error).await
     })
-    .await;
+    .await
 }
 
 async fn finish_task_once(
@@ -3318,15 +3323,58 @@ mod tests {
         use std::sync::atomic::{AtomicU32, Ordering};
 
         let attempts = Arc::new(AtomicU32::new(0));
-        retry_operation::<&str, _, _>("probe", 1, || {
-            let attempts = attempts.clone();
-            async move {
-                attempts.fetch_add(1, Ordering::SeqCst);
-                Err("always fails")
-            }
-        })
-        .await;
+        assert!(
+            !retry_operation::<&str, _, _>("probe", 1, || {
+                let attempts = attempts.clone();
+                async move {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    Err("always fails")
+                }
+            })
+            .await
+        );
         assert_eq!(attempts.load(Ordering::SeqCst), MAX_EVENT_ATTEMPTS);
+    }
+
+    #[tokio::test]
+    async fn a_store_that_failed_is_not_confirmed_to_the_shared_stream() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://user:pass@localhost:1/none")
+            .expect("lazy pool");
+        let (outbox, mut commands) = mpsc::unbounded_channel();
+        let state = Arc::new(Mutex::new(State {
+            runner: Some(RunnerHandle {
+                outbox,
+                kill: None,
+                last_message: Instant::now(),
+                handled: 0,
+                planned: false,
+                planned_at: None,
+            }),
+            runs: HashMap::from([(
+                7,
+                TriggerRun {
+                    status: RunStatus::Running,
+                    timeout_at: None,
+                    events: 0,
+                    failed: false,
+                },
+            )]),
+            suppressed: HashSet::new(),
+            finished: FinishedSince::default(),
+            last_heartbeat: None,
+        }));
+        handle_runner_line(
+            &pool,
+            1,
+            &state,
+            r#"{"type":"event","id":7,"mro":["x.Event"],"payload":{"n":1},"persist_seq":3}"#,
+        )
+        .await;
+        // The event was lost after its retries: the sequence stays unconfirmed, so the shared
+        // stream advance fails and the broker redelivers.
+        assert!(commands.try_recv().is_err());
     }
 
     #[tokio::test]
