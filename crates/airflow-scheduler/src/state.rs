@@ -183,9 +183,8 @@ impl DagFacts {
                 task_id.clone(),
                 crate::mapped::MappedFacts {
                     expand_input: tasks.effective(task_id).and_then(|task| {
-                        airflow_dags::task_settings::expand_input(task).map(|(kind, value)| {
-                            serde_json::json!({"type": kind, "value": value})
-                        })
+                        airflow_dags::task_settings::expand_input(task)
+                            .map(|(kind, value)| serde_json::json!({"type": kind, "value": value}))
                     }),
                     group_inputs: context.group_inputs.clone(),
                     in_loop: context.in_loop,

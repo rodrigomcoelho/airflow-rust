@@ -2330,7 +2330,8 @@ cada grupo mapeado ancestral; `None` quando qualquer entrada é xcomref ou mappe
 passa a ser `pub` e `supersede_restarting_attempt` (reexportado) arquiva o attempt como
 `superseded` e reconcilia; o 501 do EX-26 virou essa chamada no `airflow-execution`.
 Tasks dentro de loop mantêm o placeholder de hoje (nenhuma região), e um comprimento vazio vira
-`skipped` só quando não há upstream, `depends_on_past` nem `wait_for_downstream`.
+`skipped` só quando não há upstream, `depends_on_past` nem `wait_for_downstream`. Supersede o
+ADR-031 na parte que deixava as tasks mapeadas sem expansão na criação.
 Consequences: `harness/api/mapped-creation.sh` compara, via API e backfill, as rows de
 `dynamic_region`/`task_instance` de todos os formatos de expansão (literal, produto, zero no root e
 abaixo de upstream, XCom, `expand_kwargs`, mapped group aninhado, segunda ordem, consumidor) contra a

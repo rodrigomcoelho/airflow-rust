@@ -170,21 +170,20 @@ fn argument_len(
     xcom_len: &mut impl FnMut(&str, &str) -> Option<usize>,
 ) -> Option<usize> {
     match value {
-        serde_json::Value::Object(map) => match map.get("__type").and_then(serde_json::Value::as_str) {
-            Some("xcomref") => {
-                let var = map.get("__var")?;
-                xcom_len(
-                    var.get("task_id")?.as_str()?,
-                    var.get("key")?.as_str()?,
-                )
+        serde_json::Value::Object(map) => {
+            match map.get("__type").and_then(serde_json::Value::as_str) {
+                Some("xcomref") => {
+                    let var = map.get("__var")?;
+                    xcom_len(var.get("task_id")?.as_str()?, var.get("key")?.as_str()?)
+                }
+                Some("mapped_argument") => None,
+                Some("dict" | "list" | "tuple" | "set" | "str") => {
+                    sized_len(map.get("__var").unwrap_or(&serde_json::Value::Null))
+                }
+                Some(_) => None,
+                None => sized_len(value),
             }
-            Some("mapped_argument") => None,
-            Some("dict" | "list" | "tuple" | "set" | "str") => {
-                sized_len(map.get("__var").unwrap_or(&serde_json::Value::Null))
-            }
-            Some(_) => None,
-            None => sized_len(value),
-        },
+        }
         other => sized_len(other),
     }
 }
@@ -341,7 +340,9 @@ pub async fn expand_placeholder(
     .bind(&id)
     .execute(&mut **tx)
     .await?;
-    let ids: Vec<String> = (1..total).map(|_| uuid::Uuid::now_v7().to_string()).collect();
+    let ids: Vec<String> = (1..total)
+        .map(|_| uuid::Uuid::now_v7().to_string())
+        .collect();
     let indexes: Vec<i32> = (1..total as i32).collect();
     sqlx::query(
         r#"
@@ -400,7 +401,10 @@ mod tests {
         let lengths = [2, 3];
         let expected = [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2]];
         for (flat, digits) in expected.iter().enumerate() {
-            assert_eq!(unmap_index(flat, &lengths).as_deref(), Some(digits.as_slice()));
+            assert_eq!(
+                unmap_index(flat, &lengths).as_deref(),
+                Some(digits.as_slice())
+            );
             assert_eq!(flat_index(digits, &lengths), Some(flat));
         }
         assert_eq!(unmap_index(6, &lengths), None);
@@ -423,8 +427,14 @@ mod tests {
 
     #[test]
     fn relevant_indexes_match_the_reference_examples() {
-        assert_eq!(relevant_map_indexes(0, 6, 3, false), RelevantIndexes::Index(0));
-        assert_eq!(relevant_map_indexes(4, 6, 3, false), RelevantIndexes::Index(2));
+        assert_eq!(
+            relevant_map_indexes(0, 6, 3, false),
+            RelevantIndexes::Index(0)
+        );
+        assert_eq!(
+            relevant_map_indexes(4, 6, 3, false),
+            RelevantIndexes::Index(2)
+        );
         assert_eq!(
             relevant_map_indexes(0, 6, 3, true),
             RelevantIndexes::Range(0, 2)
@@ -468,9 +478,15 @@ mod tests {
             in_loop: false,
         };
         // 3 * 2 * len(source) * 3, times the group's 2.
-        assert_eq!(map_length(&facts, |task, _| (task == "source").then_some(5)), Some(180));
+        assert_eq!(
+            map_length(&facts, |task, _| (task == "source").then_some(5)),
+            Some(180)
+        );
         assert_eq!(map_length(&facts, |_, _| None), None);
-        let no_groups = MappedFacts { group_inputs: Vec::new(), ..facts };
+        let no_groups = MappedFacts {
+            group_inputs: Vec::new(),
+            ..facts
+        };
         assert_eq!(map_length(&no_groups, |_, _| Some(1)), Some(18));
         let empty = MappedFacts {
             expand_input: Some(
