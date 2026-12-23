@@ -285,6 +285,14 @@ run_side() {
   # unique in asset_active, so the earlier undefined winner is removed first.
   psql_q "delete from asset_active where name = 's3://sc4/conflict'" >/dev/null
   psql_q "insert into asset_active (name, uri) values ('s3://sc4/conflict', 's3://sc4/conflict/1')" >/dev/null
+  if [ "$(psql_q "select uri from asset_active where name = 's3://sc4/conflict'")" != "s3://sc4/conflict/1" ]; then
+    echo "the conflicting asset is not pinned to s3://sc4/conflict/1" >&2
+    return 1
+  fi
+  # The scheduler must write the warning for the losing Dag itself.
+  psql_q "delete from dag_warning
+           where warning_type = 'asset conflict'
+             and dag_id in ('sc4_conflict_a', 'sc4_conflict_b')" >/dev/null
 
   post_phase_events
   # Paused after its event was queued: the pending row must wait for the unpause.
