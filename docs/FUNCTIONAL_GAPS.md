@@ -85,7 +85,7 @@ Counts from the 3.4.1 `config.yml` sections relevant to this component (`executi
 
 | ID | Resolved | Change |
 |---|---|---|
-| WK-02 | 2026-12-22 | Kombu-compatible late ack (`crates/airflow-worker/src/broker.rs`): every popped message is tracked in kombu's `unacked` hash and `unacked_index` sorted set (the message's own delivery tag, `[message, exchange, routing_key]` payload), acked after the task ends, and restored after `[celery_broker_transport_options] visibility_timeout` under kombu's `unacked_mutex`, on graceful shutdown and when a workload fails before starting. A redelivery for a running or finished task instance is discarded like Celery's `Ignore`. The per-slot round-robin over queues is unchanged. |
+| WK-02 | 2026-12-22 | Kombu-compatible late ack (`crates/airflow-worker/src/broker.rs`): every popped message is tracked in kombu's `unacked` hash and `unacked_index` sorted set (the message's own delivery tag, `[message, exchange, routing_key]` payload), acked after the task ends, and restored after `[celery_broker_transport_options] visibility_timeout` under kombu's `unacked_mutex`, on graceful shutdown and when a workload fails before starting. A redelivery for a running or finished task instance is discarded like Celery's `Ignore`. The per-slot round-robin over queues is unchanged. **Known limit (like kombu):** a crash between `BRPOP` and the unacked write loses the message from Redis; the scheduler's queued timeout then recovers the TI. |
 
 ## 3. Triggerer (`jobs/triggerer_job_runner.py`, `models/trigger.py`, `triggers/**` vs `crates/airflow-triggerer`)
 

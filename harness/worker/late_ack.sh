@@ -192,6 +192,19 @@ for _ in $(seq 1 60); do
 done
 [ "$(grep -c kill "$SIDE_EFFECT" || true)" = "1" ] || { echo "the in-flight task did not end exactly once" >&2; exit 1; }
 
+# 2b. The worker's Redis connections die during a long task: the ack reconnects instead of
+# leaving the message unacked for the visibility timeout.
+stop_worker
+start_worker 5 1
+submit late_ack_kill kill_2 2026-11-21T00:00:00Z
+for _ in $(seq 1 120); do
+  [ "$(redis_cli HLEN unacked)" = "1" ] && break
+  sleep 0.5
+done
+[ "$(redis_cli HLEN unacked)" = "1" ] || { echo "the running task was not tracked in unacked" >&2; exit 1; }
+redis_cli CLIENT KILL TYPE normal >/dev/null || true
+wait_unacked_empty
+
 # 3. A redelivery for a finished task instance is discarded, not run again.
 stop_worker
 frame=$(park_unacked late_ack_duplicate duplicate_1 2026-11-19T00:00:00Z)
@@ -201,6 +214,12 @@ count=$(grep -c duplicate "$SIDE_EFFECT" || true)
 redis_cli RPUSH default "$frame" >/dev/null
 wait_unacked_empty
 [ "$(grep -c duplicate "$SIDE_EFFECT" || true)" = "$count" ] || { echo "a redelivery ran the task twice" >&2; exit 1; }
+# A publish timeout can mean the message WAS delivered: the late duplicate of a failed TI is
+# refused by /run and acked, never run.
+psql_q "update task_instance set state='failed' where dag_id='late_ack_duplicate' and run_id='duplicate_1'" >/dev/null
+redis_cli RPUSH default "$frame" >/dev/null
+wait_unacked_empty
+[ "$(grep -c duplicate "$SIDE_EFFECT" || true)" = "$count" ] || { echo "a failed TI ran from a late duplicate" >&2; exit 1; }
 
 # 4. A broker that refuses publishes is retried and the TI is failed, not left queued, and the
 # scheduler loop survives.

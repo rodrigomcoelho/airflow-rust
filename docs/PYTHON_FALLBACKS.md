@@ -347,7 +347,9 @@ per task (`handle_frame`). Every popped frame is tracked in kombu's `unacked` ha
 runs and acked after it ends (`crates/airflow-worker/src/broker.rs`): a worker crash, a workload
 that fails before starting or a broker redelivery restores the message instead of losing it, and
 `[celery_broker_transport_options] visibility_timeout` (Airflow's 86400 s default) bounds the
-restore. A redelivery for a running or finished attempt is discarded like Celery's `Ignore`. In the native W2 path (`WorkerRuntime`), a slot creates its per-task
+restore. A redelivery for a running or finished attempt is discarded like Celery's `Ignore`.
+Like kombu, a crash between `BRPOP` and the unacked write still loses the message from Redis;
+the scheduler's queued timeout recovers the task instance. In the native W2 path (`WorkerRuntime`), a slot creates its per-task
 Unix/TCP channel directory and asks the current zygote generation to fork; generations are created
 lazily and retired/replaced as described above. In the legacy bridge path (`Bridge`, still used for
 the fallback configurations listed above), each slot lazily starts one `worker_bridge.py`:

@@ -105,7 +105,7 @@ fn consume(
             };
             rotate_to_end(&mut order, &delivery.queue);
             if runtime.is_shutting_down() {
-                let _ = broker::restore_by_tag(&mut connection, &delivery.tag, true);
+                requeue(url, &mut connection, &delivery, None, slot);
                 return;
             }
             match handle_frame(&mut bridge, &runtime, &delivery.raw) {
@@ -113,17 +113,29 @@ fn consume(
                     if let Some(reason) = reason {
                         eprintln!("airflow-worker: slot {slot} discarding the delivery: {reason}");
                     }
-                    if let Err(err) = broker::ack(&mut connection, &delivery) {
-                        eprintln!("airflow-worker: slot {slot} cannot ack the delivery: {err}");
-                    }
+                    ack(url, &mut connection, &delivery, slot);
                 }
                 DeliveryOutcome::Requeue(reason) => {
-                    eprintln!("airflow-worker: slot {slot} requeueing the delivery: {reason}");
-                    if let Err(err) = broker::restore_by_tag(&mut connection, &delivery.tag, true) {
-                        eprintln!("airflow-worker: slot {slot} cannot requeue the delivery: {err}");
+                    if delivery.requeues >= broker::MAX_REQUEUES {
+                        // Celery acks a task that failed `acks_on_failure` times; the scheduler's
+                        // queued timeout then retries or fails the TI.
+                        eprintln!(
+                            "airflow-worker: slot {slot} giving up after {} requeues: {reason}",
+                            delivery.requeues
+                        );
+                        ack(url, &mut connection, &delivery, slot);
+                    } else {
+                        eprintln!("airflow-worker: slot {slot} requeueing the delivery: {reason}");
+                        requeue(
+                            url,
+                            &mut connection,
+                            &delivery,
+                            Some(delivery.requeues + 1),
+                            slot,
+                        );
+                        // Do not hot-loop a message that fails before it can start.
+                        std::thread::sleep(Duration::from_secs(1));
                     }
-                    // Do not hot-loop a message that fails before it can start.
-                    std::thread::sleep(Duration::from_secs(1));
                 }
             }
             if runtime.is_shutting_down() {
@@ -140,6 +152,52 @@ fn rotate_to_end(order: &mut Vec<String>, popped: &str) {
     if let Some(index) = order.iter().position(|queue| queue == popped) {
         let queue = order.remove(index);
         order.push(queue);
+    }
+}
+
+/// Settle a delivery on a connection that may have been idle for the whole task: reconnect and
+/// retry a few times instead of leaving the message unacked for the visibility timeout.
+fn settle(
+    url: &str,
+    con: &mut redis::Connection,
+    delivery: &broker::Delivery,
+    requeues: Option<u32>,
+) -> Result<(), redis::RedisError> {
+    let mut last = None;
+    for _ in 0..3 {
+        let result = match requeues {
+            None => broker::ack(con, delivery),
+            Some(count) => broker::restore_by_tag(con, &delivery.tag, true, Some(count)),
+        };
+        match result {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last = Some(err);
+                match connection(url) {
+                    Ok(fresh) => *con = fresh,
+                    Err(_) => std::thread::sleep(Duration::from_secs(1)),
+                }
+            }
+        }
+    }
+    Err(last.expect("a failed attempt leaves an error"))
+}
+
+fn ack(url: &str, con: &mut redis::Connection, delivery: &broker::Delivery, slot: usize) {
+    if let Err(err) = settle(url, con, delivery, None) {
+        eprintln!("airflow-worker: slot {slot} cannot ack the delivery: {err}");
+    }
+}
+
+fn requeue(
+    url: &str,
+    con: &mut redis::Connection,
+    delivery: &broker::Delivery,
+    requeues: Option<u32>,
+    slot: usize,
+) {
+    if let Err(err) = settle(url, con, delivery, requeues) {
+        eprintln!("airflow-worker: slot {slot} cannot requeue the delivery: {err}");
     }
 }
 
