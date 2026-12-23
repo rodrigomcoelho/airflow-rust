@@ -430,9 +430,11 @@ with `RUST_WORKER_PYTHON` set (compose line 51: `python3.13`) it runs `python -c
 The triggerer keeps **one long-lived runner** hosting every trigger it owns on one asyncio loop;
 the script is embedded with `include_str!`, and `spawn_runner()` runs `python -c <RUNNER>`. Commands
 are JSON lines on the runner stdin (`start` with the job id and `on_kill_timeout`, `create` with the
-decrypted kwargs and the `trigger_timeout` deadline, `cancel` with reason `user`/`release`/
-`timeout`/`shutdown`, `shutdown`); records are JSON lines on stdout (`heartbeat`, `event` with the
-yielded MRO/payload/state, `callback`, `failed` with the traceback, `finished`). `kwargs` is the
+decrypted kwargs, the `trigger_timeout` deadline, the `TaskInstance` model and, for a
+`start_from_trigger` task, the serialized Dag/DagRun, `cancel` with reason `user`/`release`/
+`timeout`/`shutdown`, `response` to an SDK request, `shutdown`); records are JSON lines on stdout
+(`heartbeat`, `event` with the yielded MRO/payload/state, `callback`, `failed` with the traceback,
+`finished`, `request` with an id and the SDK message body). `kwargs` is the
 plaintext JSON object decrypted/JSON-decoded in Rust; the stored row never reaches the runner. No
 Python process runs when there are no triggers. The runner exits on stdin EOF, is killed when its
 loop goes silent past `[triggerer] runner_health_check_threshold`, and is recycled after
@@ -456,6 +458,15 @@ trigger rows (`triggerer_id = NULL`) so any triggerer, itself included, reassign
   skips it, and `release`/`shutdown` drop the trigger silently. The Rust side owns assignment,
   `trigger_timeout` deadlines (proactive cancel), event/state writes, the runner health check and
   the job heartbeat.
+- **Moved in TR2 (trigger context and SDK bridge):** the runner builds the runtime task instance
+  from the `TaskInstance` model (and the serialized Dag/DagRun for `start_from_trigger`), renders
+  the trigger's template fields from that context, and installs `SUPERVISOR_COMMS`. Each SDK call
+  is an id-tagged `request` frame; `crates/airflow-triggerer/src/requests.rs` answers it from the
+  metadata database in its own Tokio task (Variable/Connection through the execution secrets
+  chain, XCom/task-state/dag-run through the execution port, asset state through the asset state
+  store). Sync calls yield through greenback when they run on the loop, async calls await a
+  future. `MaskSecret` is handled in the runner where logs are printed, and returned secrets are
+  masked there too.
 - **Moved in TR2 (event handling):** a `BaseTaskEndEvent` is routed in Rust: retry eligibility
   from the serialized task, the shared retry successor, one `TaskCallbackRequest` callback row,
   XCom push and `set_state` (start/end/duration) on the locked current attempt. A generic event
