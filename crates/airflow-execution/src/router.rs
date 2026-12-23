@@ -521,6 +521,17 @@ fn subject(claims: &airflow_auth::Claims) -> Result<&str, Response> {
     claims.sub.as_deref().ok_or_else(unauthorized)
 }
 
+/// `get_team_name_dep` (`execution_api/security.py:363-374`): the team of the token's task or
+/// callback, resolved only in multi-team.
+async fn caller_team(app: &App, claims: &airflow_auth::Claims) -> Result<Option<String>, Response> {
+    let Some(subject) = claims.sub.as_deref() else {
+        return Ok(None);
+    };
+    crate::team::team_name(app.pool, subject)
+        .await
+        .map_err(|err| execution_error(ExecutionError::Database(err)))
+}
+
 /// `require_auth` token-type gate (`execution_api/security.py:214-237`): every endpoint except
 /// `/run` accepts `execution` tokens only, and a missing `scope` means `execution`.
 fn execution_only(claims: &airflow_auth::Claims) -> Option<Response> {
@@ -950,9 +961,14 @@ async fn get_variable_keys(
     Query(query): Query<VariableKeysQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let team = match caller_team(&app, &claims).await {
+        Ok(team) => team,
+        Err(response) => return response,
+    };
     let limit = query.limit.unwrap_or(1000);
     let offset = query.offset.unwrap_or(0);
     if !(1..=10_000).contains(&limit) || offset < 0 {
@@ -963,7 +979,15 @@ async fn get_variable_keys(
         )
             .into_response();
     }
-    match read_variable_keys(app.pool, query.prefix.as_deref(), limit, offset).await {
+    match read_variable_keys(
+        app.pool,
+        team.as_deref(),
+        query.prefix.as_deref(),
+        limit,
+        offset,
+    )
+    .await
+    {
         Ok(keys) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
@@ -982,10 +1006,15 @@ async fn get_variable(
     Path(key): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
-    match read_variable(app.pool, &key).await {
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let team = match caller_team(&app, &claims).await {
+        Ok(team) => team,
+        Err(response) => return response,
+    };
+    match read_variable(app.pool, team.as_deref(), &key).await {
         Ok(variable) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
@@ -1011,9 +1040,14 @@ async fn put_variable(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let team = match caller_team(&app, &claims).await {
+        Ok(team) => team,
+        Err(response) => return response,
+    };
     let body: VariableBody = match serde_json::from_slice(&body) {
         Ok(body) => body,
         Err(err) => {
@@ -1027,6 +1061,7 @@ async fn put_variable(
     };
     match write_variable(
         app.pool,
+        team.as_deref(),
         &key,
         body.val.as_deref(),
         body.description.as_deref(),
@@ -1048,10 +1083,15 @@ async fn delete_variable(
     Path(key): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
-    match remove_variable(app.pool, &key).await {
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let team = match caller_team(&app, &claims).await {
+        Ok(team) => team,
+        Err(response) => return response,
+    };
+    match remove_variable(app.pool, team.as_deref(), &key).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => execution_error(err),
     }
@@ -2023,10 +2063,15 @@ async fn get_connection(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
-    match read_connection(app.pool, &id).await {
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let team = match caller_team(&app, &claims).await {
+        Ok(team) => team,
+        Err(response) => return response,
+    };
+    match read_connection(app.pool, team.as_deref(), &id).await {
         Ok(connection) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
@@ -2067,6 +2112,13 @@ mod tests {
     fn database_errors_do_not_reach_the_response() {
         let body = ExecutionError::Database(sqlx::Error::RowNotFound).body();
         assert_eq!(body, r#"{"detail":"Internal Server Error"}"#);
+    }
+
+    #[test]
+    fn a_backend_deny_is_the_api_servers_generic_500() {
+        let error = ExecutionError::UnhandledError;
+        assert_eq!(error.status(), 500);
+        assert_eq!(error.body(), r#"{"message":"Internal server error"}"#);
     }
 
     fn version_headers(name: &str, value: &str) -> HeaderMap {
