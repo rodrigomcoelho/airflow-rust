@@ -33,4 +33,3 @@ uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 airflow-db = { workspace = true, features = ["test-support"] }
-airflow-assets = { workspace = true }

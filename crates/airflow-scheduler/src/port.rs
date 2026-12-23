@@ -665,13 +665,24 @@ pub(crate) fn resolved_bundle_version(
     }
 }
 
-/// `Timetable.generate_run_id`: `scheduled__<run_after>` for every non-partitioned timetable (the
-/// random suffix belongs to `CronPartitionTimetable`, which is not ported).
-fn scheduled_run_id(_timetable: &airflow_timetable::Timetable, run_after: DateTime<Utc>) -> String {
-    format!(
-        "scheduled__{}",
-        airflow_dags::dags_write::python_isoformat(run_after)
-    )
+/// `Timetable.generate_run_id`: `scheduled__<run_after>` by default, and
+/// `scheduled__<run_after>__<partition_key>__<random>` for `CronPartitionTimetable`
+/// (`timetables/trigger.py:588-600`), so two partitions of one instant stay apart.
+fn scheduled_run_id(
+    timetable: &airflow_timetable::Timetable,
+    run_after: DateTime<Utc>,
+    partition_key: Option<&str>,
+) -> String {
+    let mut suffix = airflow_dags::dags_write::python_isoformat(run_after);
+    if timetable.partitioned() {
+        if let Some(key) = partition_key {
+            suffix.push_str("__");
+            suffix.push_str(key);
+        }
+        suffix.push_str("__");
+        suffix.push_str(&crate::assets::random_suffix());
+    }
+    format!("scheduled__{suffix}")
 }
 
 impl Scheduler {
@@ -1191,11 +1202,18 @@ impl Scheduler {
             return Ok(0);
         }
 
+        let run_id = scheduled_run_id(
+            &timetable,
+            run_after,
+            row.next_dagrun_partition_key.as_deref(),
+        );
+        // A run already holding this slot or this run id is advanced past, never retried.
         let existing: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
-            "select run_id, run_after from dag_run where dag_id = $1 and logical_date = $2",
+            "select run_id, run_after from dag_run where dag_id = $1 and (logical_date = $2 or run_id = $3)",
         )
         .bind(dag_id)
         .bind(row.next_dagrun)
+        .bind(&run_id)
         .fetch_optional(&mut **tx)
         .await?;
         if let Some((_run_id, previous_run_after)) = existing {
@@ -1263,7 +1281,6 @@ impl Scheduler {
             None
         };
 
-        let run_id = scheduled_run_id(&timetable, run_after);
         let bundle_version = resolved_bundle_version(&serialized, row.bundle_version.as_deref());
         let Some(run_pk) = create_queued_run(
             self,
@@ -1285,6 +1302,9 @@ impl Scheduler {
         )
         .await?
         else {
+            // The insert returns a row unless it collided; say it instead of retrying the slot
+            // forever in silence.
+            eprintln!("airflow-scheduler: {dag_id}: no run was created for {run_id}");
             return Ok(0);
         };
         if let Some((locked_ids, consumed_events)) = gated {
@@ -1360,7 +1380,9 @@ impl Scheduler {
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
         };
-        let next = match timetable.next_run_info(Some(&previous), Utc::now(), &restriction) {
+        // `next_dagrun_info_v2`, like `calculate_dagrun_date_fields`: only CronPartition differs
+        // from the classic call, and it is the one that carries the partition key and date.
+        let next = match timetable.next_dagrun_info(Some(&previous), Utc::now(), &restriction) {
             Ok(next) => next,
             Err(err) => {
                 // An invalid schedule value is one Dag's problem: keep its slot and retry next

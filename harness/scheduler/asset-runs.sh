@@ -16,7 +16,7 @@ TOKEN="$(cat .dev-token)"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 WORK="$(mktemp -d)"
 PASSES="${PASSES:-6}"
-CORPUS_DAGS=16
+CORPUS_DAGS=17
 RUST_PIDS=()
 
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
@@ -83,6 +83,14 @@ fixed_slots() {
                  next_dagrun_data_interval_end = '2027-06-01T00:00:00Z',
                  next_dagrun_create_after = '2027-06-01T00:00:00Z'
            where dag_id = 'sc4_or_time'" >/dev/null
+  # A partition-aware time Dag: the scheduled run gets this partition key and date.
+  psql_q "update dag set next_dagrun = '2026-01-02T00:00:00Z',
+                 next_dagrun_data_interval_start = '2026-01-01T00:00:00Z',
+                 next_dagrun_data_interval_end = '2026-01-02T00:00:00Z',
+                 next_dagrun_create_after = '2026-01-02T00:00:00Z',
+                 next_dagrun_partition_key = '2026-01-01T00:00:00',
+                 next_dagrun_partition_date = '2026-01-01T00:00:00Z'
+           where dag_id = 'sc4_partition_time'" >/dev/null
 }
 
 run_scheduler() {
@@ -129,6 +137,8 @@ dump() {
              || '|' || coalesce(dr.partition_key, 'null')
              || '|' || coalesce(dr.partition_date::text, 'null')
              || '|' || coalesce(dr.conf::text, 'null')
+             || '|' || case when dr.partition_key is null then '-'
+                            else left(dr.run_id, length(dr.run_id) - 8) || 'RANDOM' end
              || '|' || coalesce(dr.state, 'null')
         from (select id, dag_id, run_type, triggered_by, logical_date, data_interval_start,
                      data_interval_end, run_after, partition_key, partition_date, conf, state,

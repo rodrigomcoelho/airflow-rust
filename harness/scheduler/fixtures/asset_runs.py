@@ -16,6 +16,7 @@ from airflow.sdk import (
     Asset,
     AssetAlias,
     AssetOrTimeSchedule,
+    CronPartitionTimetable,
     CronTriggerTimetable,
     PartitionedAssetTimetable,
     StartOfDayMapper,
@@ -72,6 +73,10 @@ sc4_partitioned = make(
         assets=part,
         partition_mapper_config={part: StartOfDayMapper()},
     ),
+)
+# A partition-aware time Dag: its scheduled run carries a partition key and date.
+sc4_partition_time = make(
+    "sc4_partition_time", CronPartitionTimetable("0 0 * * *", timezone="UTC")
 )
 sc4_conflict_a = make("sc4_conflict_a", [conflict_1])
 sc4_conflict_b = make("sc4_conflict_b", [conflict_2])

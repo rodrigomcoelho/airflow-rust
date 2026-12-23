@@ -2,70 +2,9 @@ mod common;
 
 use airflow_scheduler::Scheduler;
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
-use sqlx::PgPool;
+use serde_json::json;
 
 use common::*;
-
-fn partitioned_timetable(condition: Value) -> Value {
-    json!({"__type": "airflow.timetables.simple.PartitionedAssetTimetable",
-           "__var": {"asset_condition": condition,
-                     "partition_mapper_config": [],
-                     "default_partition_mapper": {
-                         "__type": "airflow.partition_mappers.identity.IdentityMapper",
-                         "__var": {}},
-                     "batch_asset_events": true}})
-}
-
-async fn add_apdr(
-    pool: &PgPool,
-    dag_id: &str,
-    partition_key: &str,
-    partition_date: Option<DateTime<Utc>>,
-    fingerprint: Option<&Value>,
-) -> i32 {
-    sqlx::query_scalar(
-        r#"
-        insert into asset_partition_dag_run
-            (target_dag_id, created_dag_run_id, partition_key, pending_partition_key,
-             partition_date, rollup_fingerprint, created_at, updated_at)
-        values ($1, null, $2, null, $3, $4, now(), now()) returning id
-        "#,
-    )
-    .bind(dag_id)
-    .bind(partition_key)
-    .bind(partition_date)
-    .bind(fingerprint)
-    .fetch_one(pool)
-    .await
-    .expect("apdr")
-}
-
-async fn add_key_log(
-    pool: &PgPool,
-    apdr_id: i32,
-    asset_id: i32,
-    event_id: i32,
-    key: &str,
-    dag_id: &str,
-) {
-    sqlx::query(
-        r#"
-        insert into partitioned_asset_key_log
-            (asset_id, asset_event_id, asset_partition_dag_run_id, source_partition_key,
-             target_dag_id, target_partition_key, created_at)
-        values ($1, $2, $3, $4, $5, $4, now())
-        "#,
-    )
-    .bind(asset_id)
-    .bind(event_id)
-    .bind(apdr_id)
-    .bind(key)
-    .bind(dag_id)
-    .execute(pool)
-    .await
-    .expect("key log");
-}
 
 #[tokio::test]
 #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
@@ -127,10 +66,28 @@ async fn partitioned_apdrs_fire_once_and_clear_stale_rows() {
         Some(&fingerprint),
     )
     .await;
-    add_key_log(&pool, first, source, event, "2024-01-01", "partitioned").await;
+    add_key_log(
+        &pool,
+        first,
+        source,
+        event,
+        "2024-01-01",
+        "2024-01-01",
+        "partitioned",
+    )
+    .await;
     // A legacy row without a fingerprint is stale: it and its key log are dropped.
     let stale = add_apdr(&pool, "partitioned", "2024-01-02", None, None).await;
-    add_key_log(&pool, stale, source, event, "2024-01-02", "partitioned").await;
+    add_key_log(
+        &pool,
+        stale,
+        source,
+        event,
+        "2024-01-02",
+        "2024-01-02",
+        "partitioned",
+    )
+    .await;
 
     let scheduler = Scheduler::start(config()).await.expect("scheduler");
     scheduler.run_once().await.expect("pass 1");
@@ -186,6 +143,7 @@ async fn partitioned_apdrs_fire_once_and_clear_stale_rows() {
         second_apdr,
         source,
         event2,
+        "2024-01-03",
         "2024-01-03",
         "partitioned",
     )

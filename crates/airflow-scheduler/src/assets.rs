@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use crate::port::{
@@ -30,7 +30,7 @@ fn asset_run_id(run_after: DateTime<Utc>) -> String {
 }
 
 /// `get_random_string()` (`utils/strings.py`): 8 characters from letters and digits.
-fn random_suffix() -> String {
+pub(crate) fn random_suffix() -> String {
     const CHOICES: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     uuid::Uuid::new_v4()
         .as_bytes()
@@ -1541,14 +1541,17 @@ impl Scheduler {
         // nor hold forever on keys the new mapper never produces: it and its key log are
         // dropped. A Dag whose fingerprint cannot be computed keeps its rows (a broken
         // serialized Dag must not wipe pending progress), and NULL legacy stamps are stale.
+        // `compute_rollup_fingerprint` is `{}` for a timetable that is not partitioned: a Dag
+        // that switched away from the partitioned timetable still has a stale APDR to drop.
         let fingerprints: HashMap<String, Value> = facts_by_dag
             .iter()
-            .filter_map(|(dag_id, facts)| {
-                facts
+            .map(|(dag_id, facts)| {
+                let fingerprint = facts
                     .assets
                     .partition
                     .as_ref()
-                    .map(|partition| (dag_id.clone(), partition.fingerprint()))
+                    .map_or_else(|| json!({}), |partition| partition.fingerprint());
+                (dag_id.clone(), fingerprint)
             })
             .collect();
         let stale: Vec<i32> = pending
@@ -1598,6 +1601,8 @@ impl Scheduler {
 
         let mut created_dag_ids = HashSet::new();
         let mut documents: HashMap<String, Option<Value>> = HashMap::new();
+        // One warning row per Dag and tick: 500 locked rows must not mean 500 writes.
+        let mut warnings: HashMap<String, String> = HashMap::new();
         for apdr in pending {
             let Some(facts) = facts_by_dag.get(&apdr.target_dag_id) else {
                 eprintln!(
@@ -1621,6 +1626,7 @@ impl Scheduler {
                     &events,
                     &resolution,
                     &mut documents,
+                    &mut warnings,
                 )
                 .await;
             match outcome {
@@ -1644,6 +1650,9 @@ impl Scheduler {
                 }
             }
         }
+        for (dag_id, message) in warnings {
+            write_partition_warning(tx, &dag_id, &message).await?;
+        }
         Ok(created_dag_ids)
     }
 
@@ -1660,6 +1669,7 @@ impl Scheduler {
         events: &HashMap<i32, Vec<i32>>,
         resolution: &AssetResolution,
         documents: &mut HashMap<String, Option<Value>>,
+        warnings: &mut HashMap<String, String>,
     ) -> Result<Option<String>, SchedulerError> {
         let dag_id = apdr.target_dag_id.as_str();
         if facts.assets.condition.is_none() {
@@ -1674,12 +1684,12 @@ impl Scheduler {
             let satisfied = match &facts.assets.partition {
                 Some(partition) => {
                     self.resolve_partition_status(
-                        tx,
                         apdr,
                         name,
                         uri,
                         partition,
                         keys_by_asset.and_then(|keys| keys.get(asset_id)),
+                        warnings,
                     )
                     .await?
                 }
@@ -1759,12 +1769,12 @@ impl Scheduler {
     #[allow(clippy::too_many_arguments)]
     async fn resolve_partition_status(
         &self,
-        tx: &mut Transaction<'_, Postgres>,
         apdr: &PendingApdr,
         name: &str,
         uri: &str,
         partition: &PartitionSchedule,
         actual: Option<&std::collections::BTreeSet<String>>,
+        warnings: &mut HashMap<String, String>,
     ) -> Result<bool, SchedulerError> {
         let mapper_json = partition.mapper(name, uri);
         let mapper_type = mapper_json
@@ -1778,11 +1788,10 @@ impl Scheduler {
                 if err.is_unsupported() {
                     // Stuck only on our side (the reference runs any Python mapper): say it
                     // once per Dag with a stable warning row.
-                    let message = format!(
+                    warnings.entry(apdr.target_dag_id.clone()).or_insert_with(|| format!(
                         "Partition mapper for asset (name='{name}', uri='{uri}') in Dag '{}' cannot run in the Rust stack: {mapper_type}: {err}. Its pending partitioned Dag runs cannot be evaluated.",
                         apdr.target_dag_id
-                    );
-                    write_partition_warning(tx, &apdr.target_dag_id, &message).await?;
+                    ));
                 }
                 return Ok(false);
             }

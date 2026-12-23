@@ -197,3 +197,78 @@ pub async fn queued(pool: &PgPool, dag_id: &str) -> i64 {
         .await
         .expect("queue count")
 }
+
+pub fn identity_mapper() -> Value {
+    json!({"__type": "airflow.partition_mappers.identity.IdentityMapper", "__var": {}})
+}
+
+pub fn partitioned_timetable_with(condition: Value, mappers: Value, default: Value) -> Value {
+    json!({"__type": "airflow.timetables.simple.PartitionedAssetTimetable",
+           "__var": {"asset_condition": condition,
+                     "partition_mapper_config": mappers,
+                     "default_partition_mapper": default,
+                     "batch_asset_events": true}})
+}
+
+pub fn partitioned_timetable(condition: Value) -> Value {
+    partitioned_timetable_with(condition, json!([]), identity_mapper())
+}
+
+/// `compute_rollup_fingerprint` of a serialized timetable.
+pub fn partition_fingerprint(timetable: &Value) -> Value {
+    airflow_assets::events::rollup_fingerprint(
+        timetable["__var"].as_object().expect("timetable var"),
+    )
+}
+
+pub async fn add_apdr(
+    pool: &PgPool,
+    dag_id: &str,
+    partition_key: &str,
+    partition_date: Option<DateTime<Utc>>,
+    fingerprint: Option<&Value>,
+) -> i32 {
+    sqlx::query_scalar(
+        r#"
+        insert into asset_partition_dag_run
+            (target_dag_id, created_dag_run_id, partition_key, pending_partition_key,
+             partition_date, rollup_fingerprint, created_at, updated_at)
+        values ($1, null, $2, null, $3, $4, now(), now()) returning id
+        "#,
+    )
+    .bind(dag_id)
+    .bind(partition_key)
+    .bind(partition_date)
+    .bind(fingerprint)
+    .fetch_one(pool)
+    .await
+    .expect("apdr")
+}
+
+pub async fn add_key_log(
+    pool: &PgPool,
+    apdr_id: i32,
+    asset_id: i32,
+    event_id: i32,
+    source_key: &str,
+    target_key: &str,
+    dag_id: &str,
+) {
+    sqlx::query(
+        r#"
+        insert into partitioned_asset_key_log
+            (asset_id, asset_event_id, asset_partition_dag_run_id, source_partition_key,
+             target_dag_id, target_partition_key, created_at)
+        values ($1, $2, $3, $4, $5, $6, now())
+        "#,
+    )
+    .bind(asset_id)
+    .bind(event_id)
+    .bind(apdr_id)
+    .bind(source_key)
+    .bind(target_key)
+    .bind(dag_id)
+    .execute(pool)
+    .await
+    .expect("key log");
+}
