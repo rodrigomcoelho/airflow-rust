@@ -2,6 +2,8 @@
 
 pub mod compressed;
 pub mod port;
+#[cfg(any(test, feature = "test-support"))]
+pub mod scratch;
 pub mod upgrade;
 
 pub use compressed::{

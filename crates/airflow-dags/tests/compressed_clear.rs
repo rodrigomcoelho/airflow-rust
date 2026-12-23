@@ -1,11 +1,12 @@
 //! Clear requests never treat an unreadable compressed `serialized_dag` row as an empty Dag.
-//! Needs a migrated scratch database in `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN`.
+//! Needs a PostgreSQL server in `AIRFLOW_DAGS_DSN`; the test creates and drops its own scratch
+//! database, so the configured installation is never touched.
 
 use std::io::Write;
 
+use airflow_db::scratch::ScratchDatabase;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use sqlx::PgPool;
 
 fn compress(bytes: &[u8]) -> Vec<u8> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
@@ -13,16 +14,15 @@ fn compress(bytes: &[u8]) -> Vec<u8> {
     encoder.finish().expect("finish")
 }
 
-async fn connect() -> PgPool {
-    PgPool::connect(&airflow_db::database_url())
-        .await
-        .expect("connect")
-}
-
 #[tokio::test]
-#[ignore = "needs a migrated scratch database in AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_DAGS_DSN"]
 async fn unreadable_serialized_dag_proxies_and_errors_without_touching_tis() {
-    let pool = connect().await;
+    let server = std::env::var("AIRFLOW_DAGS_DSN")
+        .expect("AIRFLOW_DAGS_DSN (a PostgreSQL server, never the Airflow installation DSN)");
+    let scratch = ScratchDatabase::migrated(&server).await;
+    // The code under test connects through `airflow_db::pool()`, which reads this setting.
+    unsafe { std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn()) };
+    let pool = scratch.pool().clone();
     sqlx::query("truncate dag cascade")
         .execute(&pool)
         .await
