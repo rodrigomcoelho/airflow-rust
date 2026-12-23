@@ -14,7 +14,9 @@ import inspect
 import itertools
 import json
 import os
+import queue
 import signal
+import socket
 import sys
 import threading
 import traceback
@@ -25,6 +27,191 @@ _protocol_lock = threading.Lock()
 # The trigger whose code is running, attached to each SDK request so the Rust parent can
 # resolve its task instance and team. asyncio tasks inherit the value set in run_trigger.
 _current_trigger_id = contextvars.ContextVar("trigger_id", default=None)
+
+# A busy triggerer may log far faster than its disk writes: lines wait in this queue
+# (thread, not the event loop) and are dropped with a count once the bounds are reached.
+# The per-trigger bound keeps one noisy trigger from pushing out the lines of the others.
+LOG_QUEUE_LIMIT = int(os.environ.get("RUST_TRIGGERER_LOG_QUEUE_LIMIT", "8192"))
+LOG_PER_TRIGGER_LIMIT = int(os.environ.get("RUST_TRIGGERER_LOG_PER_TRIGGER_LIMIT", "256"))
+
+
+class TriggerLogRouter:
+    """Render trigger logs and hand each line to the Rust parent over a Unix socket.
+
+    The reference supervisor owns this routing: its trigger runner sends JSON log lines and
+    the parent writes each one to the file of the trigger that logged it
+    (``triggerer_job_runner.py:1183-1227``). Here the runner renders the line with the same
+    processors (so the file format and the secret masking are the reference ones) and the
+    Rust parent owns the files. Rendering happens on a writer thread: a slow disk or a full
+    queue never blocks the asyncio loop.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.send_lock = threading.Lock()
+        self.local = threading.local()
+        self.queue = queue.Queue()
+        self.queued = 0
+        self.pending = {}
+        self.dropped = {}
+        self.sock = None
+        self.writer = None
+        self.render_trigger = None
+        if path:
+            try:
+                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.sock.connect(path)
+            except OSError as error:
+                self.sock = None
+                self._fallback(error)
+        if self.sock is None:
+            return
+        self.writer = threading.Thread(target=self._drain, name="trigger-logs", daemon=True)
+        self.writer.start()
+        try:
+            self._configure()
+        except Exception:
+            traceback.print_exc()
+            self.sock = None
+
+    def _fallback(self, error):
+        print(
+            f"trigger logs: {error}; log lines go to stderr instead",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    def _configure(self):
+        from airflow.sdk.log import configure_logging
+
+        # The supervisor's own configuration: masking included, output rendered by us.
+        configure_logging(json_output=True, output=self)
+
+    # The logging pipeline renders into this binary stream.
+    def write(self, data):
+        if isinstance(data, str):
+            data = data.encode()
+        # A record may arrive in several writes (the final writer adds its newline
+        # separately): buffer per thread until the line is complete.
+        buffer = getattr(self.local, "buffer", b"") + data
+        while b"\n" in buffer:
+            line, buffer = buffer.split(b"\n", 1)
+            if line:
+                self._enqueue(line)
+        self.local.buffer = buffer
+
+    def flush(self):
+        pass
+
+    def _enqueue(self, line):
+        trigger_id = _current_trigger_id.get()
+        if trigger_id is None:
+            # No trigger context (import time, a thread without the context variable): the
+            # triggerer's own log, never the file of some other trigger.
+            sys.stderr.write(line.decode("utf-8", "replace") + "\n")
+            return
+        with self.lock:
+            if (
+                self.queued >= LOG_QUEUE_LIMIT
+                or self.pending.get(trigger_id, 0) >= LOG_PER_TRIGGER_LIMIT
+            ):
+                self.dropped[trigger_id] = self.dropped.get(trigger_id, 0) + 1
+                return
+            self.queued += 1
+            self.pending[trigger_id] = self.pending.get(trigger_id, 0) + 1
+        self.queue.put((trigger_id, line))
+
+    def close(self, trigger_id):
+        """The trigger is over: every line before this marker is written, then the file."""
+        if self.writer is None:
+            return
+        with self.lock:
+            self.queued += 1
+        self.queue.put((trigger_id, None))
+
+    def _drain(self):
+        while True:
+            item = self.queue.get()
+            if item is None:
+                return
+            trigger_id, line = item
+            try:
+                if line is None:
+                    self._close(trigger_id)
+                else:
+                    self._send({"id": trigger_id, "line": line.decode("utf-8", "replace")})
+            finally:
+                with self.lock:
+                    self.queued -= 1
+                    if line is not None:
+                        left = self.pending.get(trigger_id, 1) - 1
+                        if left > 0:
+                            self.pending[trigger_id] = left
+                        else:
+                            self.pending.pop(trigger_id, None)
+
+    def _close(self, trigger_id):
+        with self.lock:
+            dropped = self.dropped.pop(trigger_id, 0)
+            self.pending.pop(trigger_id, None)
+        if dropped:
+            self._render_dropped(trigger_id, dropped)
+        self._send({"id": trigger_id, "close": True})
+
+    def _render_dropped(self, trigger_id, count):
+        import structlog
+        from airflow.sdk.log import logging_processors
+
+        self.render_trigger = trigger_id
+        try:
+            logger = structlog.wrap_logger(
+                structlog.BytesLogger(_DroppedSink(self)),
+                processors=logging_processors(json_output=True),
+            ).bind()
+            logger.warning("%d trigger log lines were dropped", count)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self.render_trigger = None
+
+    def _send(self, record):
+        data = (json.dumps(record, separators=(",", ":")) + "\n").encode()
+        with self.send_lock:
+            sock = self.sock
+            if sock is None:
+                if "line" in record:
+                    sys.stderr.write(record["line"] + "\n")
+                return
+            try:
+                sock.sendall(data)
+            except OSError as error:
+                self.sock = None
+                self._fallback(error)
+
+    def stop(self):
+        """Best effort: flush what is queued before the process exits."""
+        if self.writer is None:
+            return
+        self.queue.put(None)
+        self.writer.join(timeout=5)
+
+
+class _DroppedSink:
+    """Final writer of the dropped-lines warning: sends it as the trigger's last line."""
+
+    def __init__(self, router):
+        self.router = router
+
+    def write(self, data):
+        if isinstance(data, bytes):
+            data = data.decode("utf-8", "replace")
+        for line in data.splitlines():
+            if line:
+                self.router._send({"id": self.router.render_trigger, "line": line})
+
+    def flush(self):
+        pass
 
 
 class InvalidCallbackPathError(TypeError):
@@ -335,14 +522,51 @@ class TriggerComms:
 
 
 class Runner:
-    def __init__(self, job_id, on_kill_timeout, comms):
+    def __init__(self, job_id, on_kill_timeout, comms, logs):
         self.job_id = job_id
         self.on_kill_timeout = on_kill_timeout
         self.comms = comms
+        self.logs = logs
         self.triggers = {}
         self.trigger_cache = {}
         self.legacy = {}
         self.stopping = False
+
+    @staticmethod
+    def bind_log_context(trigger_id, ti=None):
+        """`run_trigger`'s context fields, which the reference merges into every log line.
+
+        The trigger id itself is not bound: the parent routes with it and 3.4.1 pops it
+        before writing the file. Callers that are not a long-lived task (the constructor)
+        clear the context again once the task has copied it.
+        """
+        import structlog
+
+        fields = {"ti_id": None, "dag_id": None, "task_id": None, "run_id": None,
+                  "try_number": None, "map_index": None}
+        if ti is not None:
+            fields = {
+                "ti_id": str(ti.get("id")),
+                "dag_id": ti.get("dag_id"),
+                "task_id": ti.get("task_id"),
+                "run_id": ti.get("run_id"),
+                "try_number": ti.get("try_number"),
+                "map_index": ti.get("map_index"),
+            }
+        structlog.contextvars.bind_contextvars(**fields)
+        return _current_trigger_id.set(trigger_id)
+
+    @staticmethod
+    def clear_log_context(token):
+        import structlog
+
+        _current_trigger_id.reset(token)
+        structlog.contextvars.clear_contextvars()
+
+    def finish(self, trigger_id):
+        """Close the trigger's log file before the parent may resume its task."""
+        self.logs.close(trigger_id)
+        emit({"type": "finished", "id": trigger_id})
 
     def emit_event(self, trigger_id, event):
         from airflow.sdk.serde import serialize
@@ -484,7 +708,7 @@ class Runner:
         if self.triggers.get(trigger_id) is task:
             del self.triggers[trigger_id]
         self.legacy.pop(trigger_id, None)
-        emit({"type": "finished", "id": trigger_id})
+        self.finish(trigger_id)
 
     async def create(self, command):
         trigger_id = command["id"]
@@ -492,8 +716,9 @@ class Runner:
             print(f"trigger {trigger_id} had insertion attempted twice", file=sys.stderr, flush=True)
             return
         # The constructor, the runtime TI and its template context run here, before the trigger
-        # task starts: they may already make SDK calls, so bind the trigger id for all of them.
-        token = _current_trigger_id.set(trigger_id)
+        # task starts: they may already make SDK calls or log, so bind the trigger id and its
+        # context for all of them. The task copies the context on creation.
+        token = self.bind_log_context(trigger_id, command.get("ti"))
         try:
             try:
                 import greenback
@@ -549,11 +774,11 @@ class Runner:
                 # only its own trigger, never end the shared runner. A template that cannot render
                 # fails only this trigger too, with its traceback.
                 emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
-                emit({"type": "finished", "id": trigger_id})
+                self.finish(trigger_id)
                 return
             self.track(trigger_id, task)
         finally:
-            _current_trigger_id.reset(token)
+            self.clear_log_context(token)
 
     async def handle(self, command):
         kind = command.get("type")
@@ -609,10 +834,12 @@ async def main():
     if command.get("type") != "start":
         print(f"expected a start command, got {command!r}", file=sys.stderr, flush=True)
         return 1
+    logs = TriggerLogRouter(command.get("log_socket"))
     runner = Runner(
         job_id=command.get("job_id"),
         on_kill_timeout=float(command.get("on_kill_timeout", 30.0)),
         comms=comms,
+        logs=logs,
     )
 
     from airflow.sdk.execution_time import task_runner
@@ -641,6 +868,7 @@ async def main():
     finally:
         heartbeat.cancel()
         await runner.shutdown()
+        logs.stop()
     return 0
 
 

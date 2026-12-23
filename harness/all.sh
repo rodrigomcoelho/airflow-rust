@@ -61,11 +61,14 @@ triggerer_ab() {
     # in a trigger's constructor works only on the native side.
     grep -qx 'two-triggerers: a-runs=1 b-runs=1' /tmp/suite-triggerer-rust.txt &&
     grep -qx 'sdk: .* init=yes .*' /tmp/suite-triggerer-rust.txt &&
+    # 3.4.1 never drops a trigger log line; the native triggerer has a per-trigger bound.
+    grep -q '^flood-dropped: [1-9]' /tmp/suite-triggerer-rust.txt &&
     diff <(comparable_triggerer /tmp/suite-triggerer-original.txt) \
       <(comparable_triggerer /tmp/suite-triggerer-rust.txt)
 }
 comparable_triggerer() {
-  sed -e '/^two-triggerers: /d' -e '/^sdk: /s/ init=[a-z]*//' "$1"
+  sed -e '/^two-triggerers: /d' -e '/^sdk: /s/ init=[a-z]*//' \
+    -e '/^flood-lines: /d' -e '/^flood-dropped: /d' "$1"
 }
 scheduler_canary() {
   sh harness/scheduler/run.sh http://localhost:8080 > /tmp/suite-scheduler-canary.txt &&

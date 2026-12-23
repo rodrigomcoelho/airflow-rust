@@ -8,6 +8,9 @@ cd "$(dirname "$0")/../.."
 MODE="${1:-original}"
 TRIGGERER_PID="${2:-}"
 BASE="${BASE:-http://localhost:8080}"
+# The base log folder of the triggerer under test: the reference stack's mounted ./logs, or
+# the native triggerer's isolated folder (run.sh exports both).
+LOG_BASE="${TRIGGERER_LOG_BASE:-$PWD/logs}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 TOKEN="$(cat .dev-token)"
 MARKERS="$PWD/logs/trigger_fixture/markers.log"
@@ -23,6 +26,26 @@ yes_no() { if "$@" >/dev/null 2>&1; then echo yes; else echo no; fi; }
 dag_warning() {
   $COMPOSE logs airflow-dag-processor 2>/dev/null \
     | grep "Task callback requested but is not a failure callback" | grep -c "$1" || true
+}
+# The trigger log file of a task: <rendered task log path>.trigger.<job id>.log
+log_file() {
+  find "$LOG_BASE" -type f -name "*.trigger.*.log" -path "*task_id=$1*" 2>/dev/null | head -1
+}
+# The structured lines of that file whose event starts with a prefix, normalized to the fields
+# that must match the reference (the timestamp and ids are per run).
+log_lines() {
+  [ -n "$1" ] && .venv/bin/python - "$1" "$2" <<'PY'
+import json, sys
+path, prefix = sys.argv[1], sys.argv[2]
+for line in open(path, errors="replace"):
+    try:
+        event = json.loads(line)
+    except ValueError:
+        continue
+    name = str(event.get("event", ""))
+    if name.startswith(prefix):
+        print("log-line:", name, "level=" + str(event.get("level")))
+PY
 }
 
 for _ in $(seq 1 90); do
@@ -251,6 +274,21 @@ for _ in $(seq 1 60); do has callback-fail-cb && has callback-retry-cb && break;
 printf 'callbacks: failure=%s retry=%s\n' "$(count callback-fail-cb)" "$(count callback-retry-cb)"
 [ "$(count callback-fail-cb)" = "1" ]
 [ "$(count callback-retry-cb)" = "1" ]
+
+# Trigger logs: every line lands in the file of its own trigger, in the reference format, with
+# secrets masked and prints kept out; a flood from one trigger still lets another event through.
+trigger_run logging
+wait_ti_state timely success 120
+wait_ti_state logging success 120
+wait_ti_state flood success 240
+printf 'flood-timely: %s\n' "$(yes_no has timely-event)"
+logging_file=$(log_file logging)
+flood_file=$(log_file flood)
+printf 'log-path: %s\n' "$(printf '%s' "$logging_file" | sed -E "s|^$LOG_BASE/||; s|run_id=[^/]+|run_id=<run>|; s|trigger\.[0-9]+\.log|trigger.<job>.log|")"
+log_lines "$logging_file" logging-trigger
+printf 'print-in-file: %s\n' "$(grep -c logging-trigger-print "$logging_file" || true)"
+printf 'flood-lines: %s\n' "$(wc -l < "$flood_file" | tr -d ' ')"
+printf 'flood-dropped: %s\n' "$(grep -c 'were dropped' "$flood_file" || true)"
 
 # Two triggerers at once: each trigger runs in exactly one of them.
 if [ "$MODE" = "--rust" ]; then

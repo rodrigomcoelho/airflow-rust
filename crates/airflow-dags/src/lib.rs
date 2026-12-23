@@ -38,6 +38,7 @@ pub mod task_coordinates;
 pub mod task_instance_history;
 pub mod task_instance_patch;
 pub mod task_instances;
+pub mod task_log_path;
 pub mod task_scope;
 pub mod task_settings;
 pub mod task_state_store;

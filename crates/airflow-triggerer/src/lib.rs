@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 
 pub mod event;
+pub mod logs;
 pub mod port;
 pub mod requests;
 

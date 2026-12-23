@@ -20,6 +20,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::event;
+use crate::logs::TriggerLogs;
 use crate::requests;
 
 const RUNNER: &str = include_str!("../../../scripts/triggerer_runner.py");
@@ -261,6 +262,8 @@ struct RunnerHandle {
     /// Commands are queued and written by a dedicated task: a blocked runner must never block
     /// the triggerer loop holding the state lock on a full pipe.
     outbox: mpsc::UnboundedSender<String>,
+    /// The task reading the runner's log socket; aborted with the runner.
+    log_task: tokio::task::JoinHandle<()>,
     /// Taken when a kill has been requested.
     kill: Option<oneshot::Sender<()>>,
     last_message: Instant,
@@ -304,6 +307,9 @@ struct Assigned {
     /// trigger. A list, not an object: two assets can share a name and differ in uri. The runner
     /// builds the `asset_state_store` accessors from them.
     watched_assets: Value,
+    /// The trigger log file, relative to the base log folder; None when the trigger has none
+    /// (no task, or an unrenderable path) and its lines go to the triggerer log.
+    log_path: Option<String>,
 }
 
 pub struct Triggerer {
@@ -312,6 +318,7 @@ pub struct Triggerer {
     config: TriggererConfig,
     state: Arc<Mutex<State>>,
     sender: mpsc::UnboundedSender<RunnerEvent>,
+    logs: TriggerLogs,
 }
 
 impl Triggerer {
@@ -371,10 +378,12 @@ impl Triggerer {
             last_heartbeat: Some(Instant::now()),
         }));
         let dispatcher_state = state.clone();
+        let logs = TriggerLogs::start();
+        let dispatcher_logs = logs.clone();
         tokio::spawn(async move {
             let mut receiver = receiver;
             while let Some(event) = receiver.recv().await {
-                handle_runner_event(pool, job_id, &dispatcher_state, event).await;
+                handle_runner_event(pool, job_id, &dispatcher_state, &dispatcher_logs, event).await;
             }
         });
         Ok(Triggerer {
@@ -383,6 +392,7 @@ impl Triggerer {
             config,
             state,
             sender,
+            logs,
         })
     }
 
@@ -556,16 +566,42 @@ impl Triggerer {
                 }
             }
         });
+        // Trigger logs travel on their own socket, never mixed with events or heartbeats: a
+        // chatty trigger cannot delay an event or make the watchdog kill a healthy runner.
+        let log_socket = std::env::temp_dir().join(format!(
+            "aft-{}-{}.sock",
+            self.job_id,
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::remove_file(&log_socket);
+        let log_task = match tokio::net::UnixListener::bind(&log_socket) {
+            Ok(listener) => {
+                let logs = self.logs.clone();
+                let path = log_socket.clone();
+                tokio::spawn(async move {
+                    if let Ok((stream, _)) = listener.accept().await {
+                        crate::logs::read_socket(stream, logs).await;
+                    }
+                    let _ = std::fs::remove_file(&path);
+                })
+            }
+            Err(err) => {
+                eprintln!("airflow-triggerer: cannot start the trigger log channel: {err}");
+                tokio::spawn(async {})
+            }
+        };
         let start = json!({
             "type": "start",
             "job_id": self.job_id,
             "on_kill_timeout": self.config.on_kill_timeout_secs,
+            "log_socket": log_socket.to_string_lossy(),
         });
         let _ = outbox.send(format!("{start}\n"));
         let (kill_tx, kill_rx) = oneshot::channel();
         spawn_reader(child, stdout, stderr, kill_rx, self.sender.clone());
         state.runner = Some(RunnerHandle {
             outbox,
+            log_task,
             kill: Some(kill_tx),
             last_message: Instant::now(),
             handled: 0,
@@ -672,6 +708,7 @@ impl Triggerer {
                     start_from_trigger: false,
                     context_error: None,
                     watched_assets,
+                    log_path: None,
                 });
                 continue;
             }
@@ -753,6 +790,7 @@ impl Triggerer {
                     eprintln!("airflow-triggerer: cannot encrypt kwargs of trigger {id}: {err:?}")
                 }
             }
+            let log_path = Self::trigger_log_path(self.pool, self.job_id, row).await;
             assigned.push(Assigned {
                 id,
                 classpath,
@@ -764,9 +802,79 @@ impl Triggerer {
                 start_from_trigger,
                 context_error,
                 watched_assets,
+                log_path,
             });
         }
         Ok(assigned)
+    }
+
+    /// The trigger log file of one assigned row, relative to the base log folder:
+    /// `<rendered task log path>.trigger.<job id>.log` (`FileTaskHandler.add_triggerer_suffix`).
+    /// The filename template is the run's pinned `LogTemplate` row, the same one the API reader
+    /// renders, never the current configuration.
+    async fn trigger_log_path(
+        pool: &PgPool,
+        job_id: i32,
+        row: &sqlx::postgres::PgRow,
+    ) -> Option<String> {
+        let ti_id: Option<String> = row.try_get("ti_id").ok().flatten();
+        ti_id.as_ref()?;
+        let template_id: Option<i32> = row.try_get("log_template_id").ok().flatten();
+        let template = airflow_dags::task_log_path::template(pool, template_id)
+            .await
+            .ok()??;
+        if !airflow_dags::task_log_path::supported(&template) {
+            return None;
+        }
+        let (dag_id, run_id, task_id) = (
+            row.try_get::<Option<String>, _>("ti_dag_id").ok().flatten(),
+            row.try_get::<Option<String>, _>("ti_run_id").ok().flatten(),
+            row.try_get::<Option<String>, _>("ti_task_id")
+                .ok()
+                .flatten(),
+        );
+        let (Some(dag_id), Some(run_id), Some(task_id)) = (dag_id, run_id, task_id) else {
+            return None;
+        };
+        let region_id = row
+            .try_get::<Option<String>, _>("region_id")
+            .ok()
+            .flatten()
+            .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+            .unwrap_or_else(|| {
+                uuid::Uuid::parse_str(NO_REGION).expect("the no-region sentinel is a uuid")
+            });
+        let address = airflow_dags::task_log_path::TaskLogAddress {
+            dag_id: &dag_id,
+            run_id: &run_id,
+            task_id: &task_id,
+            try_number: row.try_get("try_number").unwrap_or(1),
+            ti_id: ti_id.as_deref(),
+            logical_date: row.try_get("logical_date").ok().flatten(),
+            run_after: row.try_get("run_after").ok().flatten(),
+            data_interval_start: row.try_get("data_interval_start").ok().flatten(),
+            data_interval_end: row.try_get("data_interval_end").ok().flatten(),
+            version: row
+                .try_get::<Option<String>, _>("log_version")
+                .ok()
+                .flatten()
+                .and_then(|version| uuid::Uuid::parse_str(&version).ok()),
+            region_id,
+            region_index: row
+                .try_get::<Option<i32>, _>("region_index")
+                .ok()
+                .flatten()
+                .unwrap_or(-1),
+        };
+        match airflow_dags::task_log_path::render(pool, &template, &address).await {
+            Ok(path) => Some(format!("{path}.trigger.{job_id}.log")),
+            Err(err) => {
+                eprintln!(
+                    "airflow-triggerer: cannot render the log path of trigger {dag_id}/{run_id}/{task_id}: {err}"
+                );
+                None
+            }
+        }
     }
 
     /// Current `triggerer_id` of each row that still exists.
@@ -943,6 +1051,9 @@ impl Triggerer {
                     }
                     command
                 };
+                if let Some(path) = &item.log_path {
+                    self.logs.register(item.id, path.clone());
+                }
                 state.runs.insert(
                     item.id,
                     TriggerRun {
@@ -1090,6 +1201,8 @@ async fn assigned_rows(
                ti.dag_version_id::text as dag_version_id,
                ti.run_dag_version_id, ti.queue as ti_queue, ti.region_index,
                ti.region_id::text as region_id,
+               ti.log_template_id, ti.logical_date, ti.run_after,
+               ti.data_interval_start, ti.data_interval_end, ti.log_version,
                {PUBLIC_MAP_INDEX} as public_map_index,
                (select extract(epoch from min(ti2.trigger_timeout))::double precision
                   from task_instance ti2
@@ -1102,6 +1215,9 @@ async fn assigned_rows(
           left join lateral (
               select * from (
                   select ti.*,
+                         dr.log_template_id, dr.logical_date, dr.run_after,
+                         dr.data_interval_start, dr.data_interval_end,
+                         coalesce(ti.dag_version_id, dr.created_dag_version_id)::text as log_version,
                          case when dr.bundle_version is not null
                                    and dr.created_dag_version_id is not null
                               then dr.created_dag_version_id
@@ -1274,17 +1390,24 @@ async fn handle_runner_event(
     pool: &PgPool,
     job_id: i32,
     state: &Arc<Mutex<State>>,
+    logs: &TriggerLogs,
     event: RunnerEvent,
 ) {
     match event {
-        RunnerEvent::Line(line) => handle_runner_line(pool, job_id, state, &line).await,
+        RunnerEvent::Line(line) => handle_runner_line(pool, job_id, state, logs, &line).await,
         RunnerEvent::Exit { status, stderr } => {
-            handle_runner_exit(pool, job_id, state, status, &stderr).await
+            handle_runner_exit(pool, job_id, state, logs, status, &stderr).await
         }
     }
 }
 
-async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>>, line: &str) {
+async fn handle_runner_line(
+    pool: &PgPool,
+    job_id: i32,
+    state: &Arc<Mutex<State>>,
+    logs: &TriggerLogs,
+    line: &str,
+) {
     let Some(frame) = event::parse_runner_frame(line) else {
         return;
     };
@@ -1365,6 +1488,11 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
             event_error(pool, id, &reason, &error).await;
         }
         event::RunnerFrame::Finished { id } => {
+            // 3.4.1 uploads and closes the trigger log before it submits the event that
+            // resumes the task (the supervisor closes it while handling the message, then
+            // dispatches its events), so a worker that resumes at once finds the file.
+            let ack = logs.close(id);
+            let _ = tokio::time::timeout(Duration::from_secs(60), ack).await;
             let fail = {
                 let mut state = state.lock().await;
                 let mut fail = false;
@@ -1404,6 +1532,7 @@ async fn handle_runner_exit(
     pool: &PgPool,
     job_id: i32,
     state: &Arc<Mutex<State>>,
+    logs: &TriggerLogs,
     status: Option<i32>,
     stderr: &str,
 ) {
@@ -1413,6 +1542,9 @@ async fn handle_runner_exit(
     let Some(runner) = state.runner.take() else {
         return;
     };
+    runner.log_task.abort();
+    // Whatever the runner wrote before exiting is queued ahead of this; files close after it.
+    logs.reset();
     if runner.planned {
         return;
     }
@@ -2840,6 +2972,54 @@ mod tests {
         scratch.drop().await;
     }
 
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
+    async fn the_trigger_log_path_uses_the_pinned_template_and_the_job_suffix() {
+        let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&dsn).await;
+        let pool = scratch.pool();
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name, active) values ('b', true);
+            insert into dag (dag_id, is_paused, is_stale, timetable_type, partition_mapper_info,
+                             max_active_tasks, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, bundle_name)
+                 values ('d', false, false, 't', '{}'::json, 16, 0, false, 'b');
+            insert into log_template (id, filename, elasticsearch_id, created_at)
+                 values (7, 'dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/attempt={{ try_number }}.log', '', now());
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date,
+                                 log_template_id, data_interval_start, data_interval_end)
+                 values (1, 'd', 'r', 'manual', now(), 'running', '2026-01-02T03:04:05+00:00'::timestamptz, 7,
+                         '2026-01-01T00:00:00+00:00'::timestamptz, '2026-01-02T00:00:00+00:00'::timestamptz);
+            insert into trigger (id, classpath, kwargs, triggerer_id, created_date)
+                 values (5, 't.T', '{}', 9, now());
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, pool, pool_slots,
+                                       queue, state, trigger_id, working_set, region_id, region_index)
+                 values ('00000000-0000-0000-0000-000000000021'::uuid, 't', 'd', 'r', 2, 'default',
+                         1, 'default', 'deferred', 5, true,
+                         '00000000-0000-0000-0000-000000000000'::uuid, -1);
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+        let mut config = TriggererConfig::from_config();
+        config.multi_team = false;
+        config.queues = None;
+        config.team_name = None;
+        let rows = assigned_rows(pool, 9, &config)
+            .await
+            .expect("assigned rows");
+        assert_eq!(rows.len(), 1);
+        let path = Triggerer::trigger_log_path(pool, 42, &rows[0])
+            .await
+            .expect("log path");
+        assert_eq!(
+            path,
+            "dag_id=d/run_id=r/task_id=t/attempt=2.log.trigger.42.log"
+        );
+    }
+
     const TASK_END_SETTINGS: &str = include_str!("../tests/fixtures/task_end_settings.json");
 
     #[test]
@@ -3341,14 +3521,16 @@ mod tests {
         }));
         // A crash after an event is logged but fails nothing (the reference) and the
         // trigger is not suppressed, so the next reconcile starts it again.
+        let logs = TriggerLogs::start();
         handle_runner_line(
             &pool,
             1,
             &state,
+            &logs,
             r#"{"type":"failed","id":7,"traceback":"boom"}"#,
         )
         .await;
-        handle_runner_line(&pool, 1, &state, r#"{"type":"finished","id":7}"#).await;
+        handle_runner_line(&pool, 1, &state, &logs, r#"{"type":"finished","id":7}"#).await;
         let state = state.lock().await;
         assert!(state.runs.is_empty());
         assert!(!state.suppressed.contains(&7));
