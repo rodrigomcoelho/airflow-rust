@@ -447,6 +447,7 @@ step "worker/hardening" sh harness/worker/hardening.sh
 step "worker/queues" sh harness/worker/queues.sh
 step "worker/late_ack" sh harness/worker/late_ack.sh
 step "worker/results" sh harness/worker/results.sh
+step "worker/executor_events" sh harness/worker/executor_events.sh
 step "worker/warm_shutdown" sh harness/worker/warm_shutdown.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
