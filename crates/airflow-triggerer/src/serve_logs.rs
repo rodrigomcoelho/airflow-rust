@@ -137,7 +137,8 @@ fn authorized(state: &Logs, request: &Request) -> Option<Claims> {
 }
 
 /// `FileTaskHandler._read_from_local` through StaticFiles: a path inside the base folder only.
-async fn read(base: &Path, relative: &str) -> Option<Vec<u8>> {
+/// The file is streamed: a trigger log can be long and must not be loaded whole per request.
+async fn read(base: &Path, relative: &str) -> Option<axum::body::Body> {
     let path = Path::new(relative);
     let mut clean = PathBuf::new();
     for component in path.components() {
@@ -152,7 +153,44 @@ async fn read(base: &Path, relative: &str) -> Option<Vec<u8>> {
     if !full.starts_with(&base) || !full.is_file() {
         return None;
     }
-    tokio::fs::read(full).await.ok()
+    let file = tokio::fs::File::open(full).await.ok()?;
+    Some(axum::body::Body::from_stream(FileChunks {
+        file,
+        buffer: vec![0; 64 * 1024].into_boxed_slice(),
+    }))
+}
+
+/// The file read in chunks, one chunk per poll.
+struct FileChunks {
+    file: tokio::fs::File,
+    buffer: Box<[u8]>,
+}
+
+impl futures_core::Stream for FileChunks {
+    type Item = std::io::Result<Vec<u8>>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::task::Poll;
+        use tokio::io::AsyncRead;
+
+        let this = self.get_mut();
+        let mut read = tokio::io::ReadBuf::new(&mut this.buffer);
+        match std::pin::Pin::new(&mut this.file).poll_read(cx, &mut read) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(err)) => Poll::Ready(Some(Err(err))),
+            Poll::Ready(Ok(())) => {
+                let filled = read.filled();
+                if filled.is_empty() {
+                    Poll::Ready(None)
+                } else {
+                    Poll::Ready(Some(Ok(filled.to_vec())))
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +267,15 @@ mod tests {
         assert!(authorized(&logs, &bare).is_none());
     }
 
+    /// The streamed body, collected: the test compares bytes, the server sends chunks.
+    async fn body(read: Option<axum::body::Body>) -> Option<Vec<u8>> {
+        let body = read?;
+        axum::body::to_bytes(body, usize::MAX)
+            .await
+            .ok()
+            .map(|bytes| bytes.to_vec())
+    }
+
     #[tokio::test]
     async fn only_files_inside_the_base_folder_are_served() {
         let dir = std::env::temp_dir().join(format!("aft-serve-{}", uuid::Uuid::new_v4()));
@@ -236,13 +283,17 @@ mod tests {
         std::fs::create_dir_all(&nested).expect("folders");
         std::fs::write(nested.join("x.log"), b"line\n").expect("file");
         assert_eq!(
-            read(&dir, "dag_id=d/x.log").await.as_deref(),
+            body(read(&dir, "dag_id=d/x.log").await).await.as_deref(),
             Some(b"line\n".as_slice())
         );
-        assert!(read(&dir, "dag_id=d/missing.log").await.is_none());
-        assert!(read(&dir, "../x").await.is_none());
-        assert!(read(&dir, "/etc/passwd").await.is_none());
-        assert!(read(&dir, "dag_id=d").await.is_none());
+        assert!(
+            body(read(&dir, "dag_id=d/missing.log").await)
+                .await
+                .is_none()
+        );
+        assert!(body(read(&dir, "../x").await).await.is_none());
+        assert!(body(read(&dir, "/etc/passwd").await).await.is_none());
+        assert!(body(read(&dir, "dag_id=d").await).await.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

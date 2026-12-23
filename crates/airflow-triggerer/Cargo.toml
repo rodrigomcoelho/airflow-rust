@@ -25,6 +25,7 @@ airflow-execution = { workspace = true }
 airflow-fernet = { workspace = true }
 axum = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
+futures-core = { workspace = true }
 jsonwebtoken = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }

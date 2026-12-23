@@ -428,6 +428,7 @@ dependencies = [
  "axum",
  "chrono",
  "flate2",
+ "futures-core",
  "jsonwebtoken",
  "serde",
  "serde_json",
