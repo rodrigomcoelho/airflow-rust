@@ -125,10 +125,15 @@ for _ in $(seq 1 300); do
   pass2_rows=$(psql_q "select count(*) from task_instance ti join dynamic_region r on r.id = ti.region_id
                         where ti.dag_id = 'mapped_task_loop' and ti.task_id = 'process_batch.process' and r.parent_region_index = 2")
   canary_rows=$(psql_q "select count(*) from task_instance where dag_id = 'canary' and run_id = 'mp1read_canary' and working_set")
-  if [ "$group_rows" -ge 2 ] && [ "$loop_rows" -ge 1 ] && [ "$pass2_rows" -ge 1 ] && [ "$canary_rows" -ge 1 ]; then break; fi
+  archived_rows=$(psql_q "select count(*) from task_instance where dag_id = 'canary' and run_id = 'mp1read_canary' and working_set is null")
+  if [ "$group_rows" -ge 2 ] && [ "$loop_rows" -ge 1 ] && [ "$pass2_rows" -ge 1 ] && [ "$canary_rows" -ge 1 ] && [ "$archived_rows" -ge 1 ]; then break; fi
   sleep 2
 done
 $COMPOSE stop airflow-scheduler airflow-worker >/dev/null
+
+# A cleared task leaves its old attempt archived next to the new one: count and states must hide it.
+api -o /dev/null -X POST -d '{"dry_run":false,"only_failed":false,"only_running":false,"task_ids":["bash"],"dag_run_id":"mp1read_canary"}' \
+  "$BASE/api/v2/dags/canary/clearTaskInstances" || true
 
 start_native
 
@@ -151,6 +156,9 @@ read_case "count group states" "$canary_ti" "/execution/task-instances/count?dag
 read_case "states group" "$canary_ti" "/execution/task-instances/states?dag_id=example_task_group_mapping&run_ids=$group_run&task_group_id=op"
 read_case "states group and task ids" "$canary_ti" "/execution/task-instances/states?dag_id=example_task_group_mapping&run_ids=$group_run&task_group_id=op&task_ids=op.add_1"
 read_case "states unknown group" "$canary_ti" "/execution/task-instances/states?dag_id=example_task_group_mapping&run_ids=$group_run&task_group_id=no_such_group"
+read_case "count canary run" "$canary_ti" "/execution/task-instances/count?dag_id=canary&run_ids=$canary_run"
+read_case "count canary cleared task" "$canary_ti" "/execution/task-instances/count?dag_id=canary&run_ids=$canary_run&task_ids=bash"
+read_case "states canary run" "$canary_ti" "/execution/task-instances/states?dag_id=canary&run_ids=$canary_run"
 read_case "count superseded loop passes" "$canary_ti" "/execution/task-instances/count?dag_id=mapped_task_loop&run_ids=$loop_run&task_ids=process_batch.process"
 read_case "states superseded loop passes" "$canary_ti" "/execution/task-instances/states?dag_id=mapped_task_loop&run_ids=$loop_run&task_ids=process_batch.process"
 read_case "count mapped public index" "$canary_ti" "/execution/task-instances/count?dag_id=mapped_task_loop&run_ids=$loop_run&task_ids=process_batch.process&map_index=0"

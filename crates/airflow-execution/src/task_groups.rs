@@ -399,12 +399,14 @@ impl<'a> Resolver<'a> {
             return Ok(Vec::new());
         };
         let regions = self.ancestry(dag_id, &row.run_id, row.region_id).await?;
-        Ok(
-            loop_position(regions, row.region_id, row.region_index, &loop_node_id)
-                .map_err(internal)?
-                .map(|(_, iteration)| vec![(loop_node_id, iteration)])
-                .unwrap_or_default(),
-        )
+        match loop_position(regions, row.region_id, row.region_index, &loop_node_id)
+            .map_err(internal)?
+        {
+            Some((_, iteration)) => Ok(vec![(loop_node_id, iteration)]),
+            None => Err(internal(
+                "Task coordinates do not belong to the pinned loop",
+            )),
+        }
     }
 
     /// `_find_superseded_ids` (`routes/task_instances.py:1470-1521`).
@@ -532,7 +534,7 @@ async fn group_tasks(
                 ti.dag_version_id, {{PUBLIC}} as slot \
            from task_instance ti \
            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id \
-          where ti.dag_id = $1 and ti.task_id = any($6::text[])
+          where ti.dag_id = $1 and ti.working_set and ti.task_id = any($6::text[])
           {COORDINATES}"
         )
         .replace("{PUBLIC}", PUBLIC_INDEX),
@@ -594,7 +596,8 @@ pub async fn count(
         format!(
             "select distinct ti.run_id, ti.task_id from task_instance ti \
            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id \
-          where ti.dag_id = $1 and ($6::text is null or (ti.task_id = $6 and {{PUBLIC}} = -1)) \
+          where ti.dag_id = $1 and ti.working_set \
+            and ($6::text is null or (ti.task_id = $6 and {{PUBLIC}} = -1)) \
             and ($7::uuid[] is null or ti.id = any($7)) \
             and ti.region_id <> '00000000-0000-0000-0000-000000000000' \
           {COORDINATES}"
@@ -620,7 +623,8 @@ pub async fn count(
         format!(
             "select count(*) from task_instance ti \
            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id \
-          where ti.dag_id = $1 and ($6::text is null or (ti.task_id = $6 and {{PUBLIC}} = -1)) \
+          where ti.dag_id = $1 and ti.working_set \
+            and ($6::text is null or (ti.task_id = $6 and {{PUBLIC}} = -1)) \
             and ($7::uuid[] is null or ti.id = any($7)) \
             and ($8::uuid[] is null or ti.id <> all($8)) \
             and (case when $9::bool \
@@ -657,7 +661,7 @@ pub async fn states(
                 ti.dag_version_id, {{PUBLIC}} as slot \
            from task_instance ti \
            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id \
-          where ti.dag_id = $1 {COORDINATES}"
+          where ti.dag_id = $1 and ti.working_set {COORDINATES}"
         )
         .replace("{PUBLIC}", PUBLIC_INDEX),
     ))
@@ -682,9 +686,9 @@ pub async fn states(
         let ids: Vec<Uuid> = tasks.iter().map(|row| row.id).collect();
         let group_rows = sqlx::query(sqlx::AssertSqlSafe(
             "select ti.id, ti.run_id, ti.task_id, ti.state, ti.region_id, ti.region_index, \
-                    {PUBLIC} as slot \
+                    ti.dag_version_id, {PUBLIC} as slot \
                from task_instance ti \
-              where ti.id = any($1::uuid[]) \
+              where ti.working_set and ti.id = any($1::uuid[]) \
                 and ($2::int is null or {PUBLIC} = $2)"
                 .replace("{PUBLIC}", PUBLIC_INDEX),
         ))
@@ -895,7 +899,7 @@ async fn load_previous_row(pool: &PgPool, id: Uuid) -> Result<Option<PreviousRow
                 ti.try_number, ti.duration \
            from task_instance ti \
            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id \
-          where ti.id = $1"
+          where ti.id = $1 and ti.working_set is true"
             .replace("{PUBLIC}", PUBLIC_INDEX),
     ))
     .bind(id)
