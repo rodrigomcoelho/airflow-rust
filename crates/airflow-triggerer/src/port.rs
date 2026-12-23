@@ -1073,7 +1073,8 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
                 event::EventPayload::TaskEnd {
                     state: task_state,
                     xcoms,
-                } => finish_task(pool, id, &task_state, &xcoms).await,
+                    xcoms_error,
+                } => finish_task(pool, id, &task_state, &xcoms, xcoms_error.as_deref()).await,
                 event::EventPayload::Payload(payload) => {
                     dispatch_event(pool, id, &payload, legacy.as_ref(), legacy_error.as_deref())
                         .await
@@ -1103,6 +1104,9 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
             } else if let Some(traceback) = traceback {
                 eprintln!("airflow-triggerer: trigger {id} failed after an event: {traceback}");
             }
+        }
+        event::RunnerFrame::EventError { id, reason, error } => {
+            event_error(pool, id, &reason, &error).await;
         }
         event::RunnerFrame::Finished { id } => {
             let fail = {
@@ -1315,15 +1319,21 @@ struct EventTi {
     try_number: i32,
     max_tries: i32,
     dag_version_id: Option<String>,
+    run_dag_version_id: Option<String>,
     region_index: i32,
+    region_id: Option<String>,
     hostname: Option<String>,
     context_carrier: Option<Value>,
     queue: String,
 }
 
 impl EventTi {
-    /// The SDK `TaskInstance` model the callback request and the runner carry.
+    /// The SDK `TaskInstance` model the callback request carries.
     fn dto(&self) -> Value {
+        let regional = self
+            .region_id
+            .as_deref()
+            .is_some_and(|region| region != NO_REGION);
         json!({
             "id": self.id,
             "task_id": self.task_id,
@@ -1331,11 +1341,10 @@ impl EventTi {
             "run_id": self.run_id,
             "try_number": self.try_number,
             "dag_version_id": self.dag_version_id,
-            "map_index": self.region_index,
-            // shortcut: regional/loop rows report their plain index; the callback path does
-            // not expand regions yet.
-            "region_id": Value::Null,
-            "region_index": Value::Null,
+            // `get_public_region`: a row outside a dynamic region reports no region.
+            "map_index": if regional { -1 } else { self.region_index },
+            "region_id": if regional { json!(self.region_id) } else { Value::Null },
+            "region_index": if regional { json!(self.region_index) } else { Value::Null },
             "hostname": self.hostname,
             "context_carrier": self.context_carrier,
             "queue": self.queue,
@@ -1343,8 +1352,13 @@ impl EventTi {
     }
 }
 
-const TI_COLUMNS: &str = "id, dag_id, run_id, task_id, try_number, max_tries, \
-     dag_version_id::text as dag_version_id, region_index, hostname, context_carrier, queue";
+/// A task instance outside any dynamic region (`models/dynamic_region.py:55`).
+const NO_REGION: &str = "00000000-0000-0000-0000-000000000000";
+
+const TI_COLUMNS: &str = "ti.id, ti.dag_id, ti.run_id, ti.task_id, ti.try_number, ti.max_tries, \
+     ti.dag_version_id::text as dag_version_id, \
+     dr.created_dag_version_id::text as run_dag_version_id, \
+     ti.region_index, ti.region_id::text as region_id, ti.hostname, ti.context_carrier, ti.queue";
 
 fn event_ti(row: &sqlx::postgres::PgRow) -> Result<EventTi, sqlx::Error> {
     Ok(EventTi {
@@ -1355,7 +1369,9 @@ fn event_ti(row: &sqlx::postgres::PgRow) -> Result<EventTi, sqlx::Error> {
         try_number: row.try_get("try_number")?,
         max_tries: row.try_get("max_tries")?,
         dag_version_id: row.try_get("dag_version_id")?,
+        run_dag_version_id: row.try_get("run_dag_version_id")?,
         region_index: row.try_get("region_index")?,
+        region_id: row.try_get("region_id")?,
         hostname: row.try_get("hostname")?,
         context_carrier: row.try_get("context_carrier")?,
         queue: row.try_get("queue")?,
@@ -1373,12 +1389,33 @@ fn json_type(value: &Value) -> &'static str {
     }
 }
 
+/// Why an event could not be handed to its task: the stored mapping or the payload encoding.
+#[derive(Debug)]
+enum Unresumable {
+    Stored(String),
+    Payload(String),
+}
+
+impl Unresumable {
+    fn reason(&self) -> String {
+        match self {
+            Unresumable::Stored(detail) => format!(
+                "Could not resume the task: its stored next_kwargs could not be decoded ({detail})"
+            ),
+            Unresumable::Payload(detail) => format!(
+                "Could not resume the task: the event payload could not be serialized ({detail})"
+            ),
+        }
+    }
+}
+
 /// `_split_stored_next_kwargs` (`models/trigger.py:569-607`): the stored mapping (values still
-/// encoded) and whether it is the legacy `{"__type": "dict", "__var": {...}}` form.
+/// encoded) and whether it is the legacy `{"__type": "dict", "__var": {...}}` form. Null, empty
+/// and missing all mean `{}`.
 fn split_stored_next_kwargs(
     stored: Option<&Value>,
 ) -> Result<(serde_json::Map<String, Value>, bool), String> {
-    let Some(stored) = stored else {
+    let Some(stored) = stored.filter(|stored| !stored.is_null()) else {
         return Ok((serde_json::Map::new(), false));
     };
     let Value::Object(object) = stored else {
@@ -1388,17 +1425,12 @@ fn split_stored_next_kwargs(
         ));
     };
     if let (Some(kind), Some(var)) = (object.get("__type"), object.get("__var")) {
-        let Some(var) = var.as_object() else {
-            return Err(format!(
-                "next_kwargs is stored as a legacy {kind}, expected a dict"
-            ));
-        };
-        if kind != "dict" {
+        if kind != "dict" || !var.is_object() {
             return Err(format!(
                 "next_kwargs is stored as a legacy {kind}, expected a dict"
             ));
         }
-        return Ok((var.clone(), true));
+        return Ok((var.as_object().cloned().unwrap_or_default(), true));
     }
     if object.contains_key("__classname__") || object.contains_key("__version__") {
         return Err(format!(
@@ -1416,16 +1448,17 @@ fn merge_event(
     payload: &Value,
     legacy: Option<&Value>,
     legacy_error: Option<&str>,
-) -> Result<Value, String> {
-    let (mut map, is_legacy) = split_stored_next_kwargs(stored)?;
+) -> Result<Value, Unresumable> {
+    let (mut map, is_legacy) = split_stored_next_kwargs(stored)
+        .map_err(|err| Unresumable::Stored(format!("ValueError: {err}")))?;
     let event = if is_legacy {
-        legacy
-            .ok_or_else(|| {
+        legacy.cloned().ok_or_else(|| {
+            Unresumable::Payload(
                 legacy_error
-                    .unwrap_or("the event payload could not be encoded for legacy next_kwargs")
-                    .to_string()
-            })?
-            .clone()
+                    .unwrap_or("the event payload could not be serialized")
+                    .to_string(),
+            )
+        })?
     } else {
         payload.clone()
     };
@@ -1440,10 +1473,48 @@ fn merge_event(
 async fn fail_unresumable(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: uuid::Uuid,
-    reason: &str,
-    detail: &str,
+    unresumable: &Unresumable,
 ) {
-    let traceback = json!([format!("{reason}\n{detail}")]);
+    let reason = unresumable.reason();
+    let detail = match unresumable {
+        Unresumable::Stored(detail) | Unresumable::Payload(detail) => detail,
+    };
+    let traceback = json!([format!("{reason}\n"), format!("{detail}\n")]);
+    fail_with(tx, id, &reason, traceback).await;
+}
+
+/// The runner could not encode an event: fail its task through `__fail__` with its reason.
+async fn event_error(pool: &PgPool, trigger_id: i32, reason: &str, error: &str) {
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(err) => {
+            eprintln!("airflow-triggerer: cannot fail trigger {trigger_id}: {err}");
+            return;
+        }
+    };
+    let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "select id from task_instance
+          where trigger_id = $1 and state = 'deferred' and working_set",
+    )
+    .bind(trigger_id)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap_or_default();
+    for id in ids {
+        let traceback = json!([format!("{reason} ({error})\n")]);
+        fail_with(&mut tx, id, reason, traceback).await;
+    }
+    if let Err(err) = tx.commit().await {
+        eprintln!("airflow-triggerer: cannot fail trigger {trigger_id}: {err}");
+    }
+}
+
+async fn fail_with(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: uuid::Uuid,
+    reason: &str,
+    traceback: Value,
+) {
     if let Err(err) = sqlx::query(
         r#"
         update task_instance
@@ -1465,9 +1536,12 @@ async fn fail_unresumable(
     }
 }
 
+const MAX_EVENT_ATTEMPTS: u32 = 3;
+
 /// `Trigger.submit_event` (`models/trigger.py:303-350`) for a normal event: resume every
-/// deferred TI with the payload in `next_kwargs["event"]`. A stored `next_kwargs` that cannot be
-/// decoded or re-encoded fails that task through `__fail__` instead of being left deferred.
+/// deferred TI with the payload in `next_kwargs["event"]`. Each task instance is its own
+/// transaction, retried a bounded number of times; a stored `next_kwargs` that cannot be decoded
+/// or re-encoded fails that task through `__fail__` instead of being left deferred.
 async fn dispatch_event(
     pool: &PgPool,
     trigger_id: i32,
@@ -1475,132 +1549,245 @@ async fn dispatch_event(
     legacy: Option<&Value>,
     legacy_error: Option<&str>,
 ) {
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(err) => {
-            eprintln!("airflow-triggerer: cannot submit event for trigger {trigger_id}: {err}");
-            return;
-        }
-    };
-    let rows = sqlx::query(
-        "select id, next_kwargs from task_instance
-          where trigger_id = $1 and state = 'deferred' and working_set
-          order by id for update",
+    let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "select id from task_instance
+          where trigger_id = $1 and state = 'deferred' and working_set",
     )
     .bind(trigger_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(pool)
     .await
     .unwrap_or_default();
-    for row in rows {
-        let id: uuid::Uuid = row.get("id");
-        let next_kwargs: Option<Value> = row.get("next_kwargs");
-        match merge_event(next_kwargs.as_ref(), payload, legacy, legacy_error) {
-            Ok(merged) => {
-                let result = sqlx::query(
-                    r#"
-                    update task_instance
-                       set state = 'scheduled',
-                           next_kwargs = $2,
-                           trigger_id = null,
-                           scheduled_dttm = now()
-                     where id = $1
-                    "#,
-                )
-                .bind(id)
-                .bind(merged)
-                .execute(&mut *tx)
-                .await;
-                if let Err(err) = result {
-                    eprintln!("airflow-triggerer: cannot submit event to {id}: {err}");
+    for id in ids {
+        for attempt in 1..=MAX_EVENT_ATTEMPTS {
+            match resume_one(pool, id, payload, legacy, legacy_error).await {
+                Ok(()) => break,
+                Err(err) if attempt < MAX_EVENT_ATTEMPTS => {
+                    eprintln!("airflow-triggerer: event to {id} failed, retrying: {err}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-            }
-            Err(reason) => {
-                fail_unresumable(&mut tx, id, "Could not resume the task", &reason).await;
+                Err(err) => eprintln!("airflow-triggerer: lost the event for {id}: {err}"),
             }
         }
-    }
-    if let Err(err) = tx.commit().await {
-        eprintln!("airflow-triggerer: cannot submit event for trigger {trigger_id}: {err}");
     }
 }
 
-/// The serialized task of this Dag version, or `None` when the version is unknown.
-async fn serialized_task(
+async fn resume_one(
+    pool: &PgPool,
+    id: uuid::Uuid,
+    payload: &Value,
+    legacy: Option<&Value>,
+    legacy_error: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "select next_kwargs from task_instance
+          where id = $1 and state = 'deferred' and working_set for update",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        tx.rollback().await?;
+        return Ok(());
+    };
+    let next_kwargs: Option<Value> = row.try_get("next_kwargs")?;
+    match merge_event(next_kwargs.as_ref(), payload, legacy, legacy_error) {
+        Ok(merged) => {
+            sqlx::query(
+                r#"
+                update task_instance
+                   set state = 'scheduled',
+                       next_kwargs = $2,
+                       trigger_id = null,
+                       scheduled_dttm = now()
+                 where id = $1
+                "#,
+            )
+            .bind(id)
+            .bind(merged)
+            .execute(&mut *tx)
+            .await?;
+        }
+        Err(unresumable) => fail_unresumable(&mut tx, id, &unresumable).await,
+    }
+    tx.commit().await
+}
+
+/// The serialized Dag document of this version, or `None` when the version is unknown. A row
+/// Airflow stored compressed has JSON null in `data`.
+async fn serialized_dag_data(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     dag_version_id: Option<&str>,
-    task_id: &str,
 ) -> Result<Option<Value>, sqlx::Error> {
     let Some(version) = dag_version_id else {
         return Ok(None);
     };
-    let data: Option<Value> = sqlx::query_scalar(
-        "select data from serialized_dag where dag_version_id = $1::uuid limit 1",
+    let row = sqlx::query(
+        "select data, data_compressed from serialized_dag where dag_version_id = $1::uuid limit 1",
     )
     .bind(version)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(data.and_then(|data| {
-        data.pointer("/dag/tasks")?
-            .as_array()?
-            .iter()
-            .find(|task| task.get("task_id").and_then(Value::as_str) == Some(task_id))
-            .cloned()
-    }))
-}
-
-fn task_retries(task: Option<&Value>) -> Option<i64> {
-    task?.get("retries")?.as_i64()
-}
-
-/// `TaskInstance.is_eligible_to_retry` (`models/taskinstance.py:2884-2897`): without a loaded
-/// task, guess from `max_tries`; otherwise the task needs retries and tries left.
-async fn eligible_to_retry(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, ti: &EventTi) -> bool {
-    match serialized_task(tx, ti.dag_version_id.as_deref(), &ti.task_id).await {
-        Ok(task) => match task_retries(task.as_ref()) {
-            Some(retries) => retries > 0 && ti.try_number <= ti.max_tries,
-            None => ti.try_number <= ti.max_tries,
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let data = match row.try_get::<Option<Value>, _>("data")? {
+        Some(Value::Null) | None => match row.try_get::<Option<Vec<u8>>, _>("data_compressed")? {
+            Some(blob) => match airflow_db::decode_compressed_payload(&blob) {
+                Ok(data) => Some(data),
+                Err(err) => {
+                    eprintln!("airflow-triggerer: cannot decode Dag version {version}: {err}");
+                    return Ok(None);
+                }
+            },
+            None => None,
         },
-        Err(_) => ti.try_number <= ti.max_tries,
+        Some(data) => Some(data),
+    };
+    Ok(data)
+}
+
+/// `task.retries` with the serialized defaults: the task's own value, else the client default,
+/// else `default_args`, else 0.
+fn task_retries(data: &Value, task_id: &str) -> Option<i64> {
+    let task = data
+        .pointer("/dag/tasks")?
+        .as_array()?
+        .iter()
+        .find(|task| task.get("task_id").and_then(Value::as_str) == Some(task_id))?;
+    if let Some(retries) = task.get("retries").and_then(Value::as_i64) {
+        return Some(retries);
+    }
+    if let Some(retries) = data
+        .pointer("/client_defaults/tasks/retries")
+        .and_then(Value::as_i64)
+    {
+        return Some(retries);
+    }
+    data.pointer("/dag/default_args/retries")
+        .and_then(Value::as_i64)
+        .or(Some(0))
+}
+
+fn task_has_success_callback(data: &Value, task_id: &str) -> Option<bool> {
+    let task = data
+        .pointer("/dag/tasks")?
+        .as_array()?
+        .iter()
+        .find(|task| task.get("task_id").and_then(Value::as_str) == Some(task_id))?;
+    Some(
+        task.get("has_on_success_callback")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    )
+}
+
+/// `TaskInstance.is_eligible_to_retry` (`models/taskinstance.py:2884-2897`): needs a loaded task,
+/// retries left and tries left. A task that cannot be loaded fails terminally, as the reference.
+async fn eligible_to_retry(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, ti: &EventTi) -> bool {
+    let version = ti
+        .run_dag_version_id
+        .as_deref()
+        .or(ti.dag_version_id.as_deref());
+    match serialized_dag_data(tx, version).await {
+        Ok(Some(dag_data)) => match task_retries(&dag_data, &ti.task_id) {
+            Some(retries) => retries > 0 && ti.try_number <= ti.max_tries,
+            None => false,
+        },
+        Ok(None) => {
+            eprintln!(
+                "airflow-triggerer: could not load task {} of {}; failing terminally",
+                ti.task_id, ti.dag_id
+            );
+            false
+        }
+        Err(err) => {
+            eprintln!(
+                "airflow-triggerer: could not load task {} of {}: {err}; failing terminally",
+                ti.task_id, ti.dag_id
+            );
+            false
+        }
     }
 }
 
-/// `_submit_callback_if_necessary`: one `TaskCallbackRequest` row for a finished or retried task.
+/// `_submit_callback_if_necessary`: one `TaskCallbackRequest` row for a finished or retried task,
+/// inside a savepoint so a bad callback insert never blocks the state write.
 async fn submit_callback(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ti: &EventTi,
     callback_type: &str,
-) {
-    let info: Result<(String, Option<String>, Option<String>), sqlx::Error> = sqlx::query_as(
+) -> Result<(), sqlx::Error> {
+    sqlx::query("savepoint callback").execute(&mut **tx).await?;
+    let result = insert_callback(tx, ti, callback_type).await;
+    if result.is_ok() {
+        sqlx::query("release savepoint callback")
+            .execute(&mut **tx)
+            .await?;
+    } else {
+        sqlx::query("rollback to savepoint callback")
+            .execute(&mut **tx)
+            .await?;
+    }
+    result
+}
+
+/// fileloc pair, bundle name, Dag-version bundle version, run bundle version, version data.
+type CallbackInfo = (
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<Value>,
+);
+
+async fn insert_callback(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ti: &EventTi,
+    callback_type: &str,
+) -> Result<(), sqlx::Error> {
+    let info: Option<CallbackInfo> = sqlx::query_as(
         r#"
-        select coalesce(d.relative_fileloc, ''), coalesce(dv.bundle_name, d.bundle_name),
-               dr.bundle_version
-          from dag d
-          join dag_run dr on dr.dag_id = d.dag_id
-          left join dag_version dv on dv.id = $3::uuid
-         where d.dag_id = $1 and dr.run_id = $2
-         limit 1
-        "#,
+            select d.relative_fileloc, d.fileloc, coalesce(dv.bundle_name, d.bundle_name),
+                   dv.bundle_version, dr.bundle_version, dv.version_data
+              from dag d
+              join dag_run dr on dr.dag_id = d.dag_id
+              left join dag_version dv on dv.id = $3::uuid
+             where d.dag_id = $1 and dr.run_id = $2
+             limit 1
+            "#,
     )
     .bind(&ti.dag_id)
     .bind(&ti.run_id)
     .bind(&ti.dag_version_id)
-    .fetch_one(&mut **tx)
-    .await;
-    let (filepath, bundle_name, bundle_version) = match info {
-        Ok(info) => info,
-        Err(err) => {
-            eprintln!(
-                "airflow-triggerer: cannot resolve callback bundle for {}: {err}",
-                ti.id
-            );
-            (String::new(), None, None)
-        }
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((relative, fileloc, bundle_name, dag_version_bundle, run_bundle, version_data)) = info
+    else {
+        eprintln!(
+            "airflow-triggerer: no Dag/dag run for callback of {}; skipping it",
+            ti.id
+        );
+        return Ok(());
+    };
+    let Some(filepath) = relative.or(fileloc) else {
+        eprintln!(
+            "airflow-triggerer: relative_fileloc is null for {}; skipping its callback",
+            ti.id
+        );
+        return Ok(());
+    };
+    // `_resolve_version_data`: only a run pinned to the Dag version's bundle gets the manifest.
+    let version_data = match (&run_bundle, &dag_version_bundle) {
+        (Some(run), Some(version)) if run == version => version_data,
+        _ => None,
     };
     let request = json!({
         "filepath": filepath,
-        "bundle_name": bundle_name.clone().unwrap_or_default(),
-        "bundle_version": bundle_version,
-        "version_data": Value::Null,
+        "bundle_name": bundle_name,
+        "bundle_version": run_bundle,
+        "version_data": version_data,
         "ti": ti.dto(),
         "task_callback_type": callback_type,
         "context_from_server": Value::Null,
@@ -1610,7 +1797,7 @@ async fn submit_callback(
         "__var": {"req_class": "TaskCallbackRequest", "req_data": request.to_string()},
         "__type": "dict",
     });
-    if let Err(err) = sqlx::query(
+    sqlx::query(
         r#"
         insert into callback (id, type, fetch_method, data, bundle_name, priority_weight, created_at)
         values ($1::uuid, 'dag_processor', 'dag_attribute', $2, $3, 1, now())
@@ -1620,18 +1807,20 @@ async fn submit_callback(
     .bind(data)
     .bind(bundle_name)
     .execute(&mut **tx)
-    .await
-    {
-        eprintln!("airflow-triggerer: cannot submit callback for {}: {err}", ti.id);
-    }
+    .await?;
+    Ok(())
 }
 
-async fn push_xcoms(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: uuid::Uuid, xcoms: &Value) {
+async fn push_xcoms(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: uuid::Uuid,
+    xcoms: &Value,
+) -> Result<(), sqlx::Error> {
     let Some(xcoms) = xcoms.as_object() else {
-        return;
+        return Ok(());
     };
     for (key, value) in xcoms {
-        if let Err(err) = sqlx::query(
+        sqlx::query(
             r#"
             insert into xcom_v2 (id, task_instance_id, key, value, "timestamp", dag_result, mapped_length)
             values ($1, $2, $3, $4, now(), false, null)
@@ -1644,131 +1833,147 @@ async fn push_xcoms(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: uuid::Uu
         .bind(key)
         .bind(value)
         .execute(&mut **tx)
-        .await
-        {
-            eprintln!("airflow-triggerer: cannot push xcom {key} of {id}: {err}");
+        .await?;
+    }
+    Ok(())
+}
+
+/// `handle_event_submit` for a `BaseTaskEndEvent` (`models/trigger.py:711-822`): retry routing,
+/// callback request, XCom push and `set_state` (start/end/duration), on the locked row id of the
+/// current attempt.
+async fn finish_task(
+    pool: &PgPool,
+    trigger_id: i32,
+    task_state: &str,
+    xcoms: &Value,
+    xcoms_error: Option<&str>,
+) {
+    let state = event::task_end_state(task_state);
+    let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "select id from task_instance
+          where trigger_id = $1 and state = 'deferred' and working_set",
+    )
+    .bind(trigger_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    for id in ids {
+        for attempt in 1..=MAX_EVENT_ATTEMPTS {
+            match end_task(pool, id, state, xcoms, xcoms_error).await {
+                Ok(()) => break,
+                Err(err) if attempt < MAX_EVENT_ATTEMPTS => {
+                    eprintln!("airflow-triggerer: task end of {id} failed, retrying: {err}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(err) => eprintln!("airflow-triggerer: lost the task end of {id}: {err}"),
+            }
         }
     }
 }
 
-/// `handle_event_submit` for a `BaseTaskEndEvent` (`models/trigger.py:711-822`): retry routing,
-/// callback request, XCom push and `set_state` (start/end/duration), on the locked row id.
-async fn finish_task(pool: &PgPool, trigger_id: i32, task_state: &str, xcoms: &Value) {
-    let state = event::task_end_state(task_state);
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(err) => {
-            eprintln!("airflow-triggerer: cannot end task for trigger {trigger_id}: {err}");
-            return;
-        }
-    };
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "select {TI_COLUMNS} from task_instance
-          where trigger_id = $1 and state = 'deferred' and working_set
-          order by id for update"
+async fn end_task(
+    pool: &PgPool,
+    id: uuid::Uuid,
+    state: &str,
+    xcoms: &Value,
+    xcoms_error: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "select {TI_COLUMNS} from task_instance ti
+           left join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+          where ti.id = $1 and ti.state = 'deferred' and ti.working_set
+          for update of ti"
     )))
-    .bind(trigger_id)
-    .fetch_all(&mut *tx)
-    .await
-    .unwrap_or_default();
-    for row in rows {
-        let ti = match event_ti(&row) {
-            Ok(ti) => ti,
-            Err(err) => {
-                eprintln!("airflow-triggerer: cannot read trigger {trigger_id} task: {err}");
-                continue;
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        tx.rollback().await?;
+        return Ok(());
+    };
+    let ti = event_ti(&row)?;
+    let should_retry = state == "failed" && eligible_to_retry(&mut tx, &ti).await;
+    let callback_type = if should_retry { "up_for_retry" } else { state };
+    // A success callback is only requested when the task has one; a Dag that cannot be loaded
+    // keeps the request (`models/trigger.py:756-775`).
+    let needs_callback = if callback_type == "success" {
+        match serialized_dag_data(
+            &mut tx,
+            ti.run_dag_version_id
+                .as_deref()
+                .or(ti.dag_version_id.as_deref()),
+        )
+        .await
+        {
+            Ok(Some(dag_data)) => {
+                task_has_success_callback(&dag_data, &ti.task_id).unwrap_or(false)
             }
-        };
-        let should_retry = state == "failed" && eligible_to_retry(&mut tx, &ti).await;
-        let callback_type = if should_retry { "up_for_retry" } else { state };
-        // A success callback is only requested when the task has one; a Dag that cannot be
-        // loaded keeps the request (`models/trigger.py:756-775`).
-        let needs_callback = if callback_type == "success" {
-            match serialized_task(&mut tx, ti.dag_version_id.as_deref(), &ti.task_id).await {
-                Ok(Some(task)) => task
-                    .get("has_on_success_callback")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                _ => true,
-            }
-        } else {
-            true
-        };
-        if needs_callback && matches!(callback_type, "success" | "failed" | "up_for_retry") {
-            submit_callback(&mut tx, &ti, callback_type).await;
+            _ => true,
         }
-        if should_retry {
-            let ended = sqlx::query(
-                r#"
-                update task_instance
-                   set end_date = now(),
-                       duration = case when start_date is not null
-                                       then extract(epoch from (now() - start_date)) end,
-                       next_method = null,
-                       next_kwargs = null
-                 where id = $1
-                "#,
-            )
-            .bind(ti.id)
+    } else {
+        true
+    };
+    if needs_callback
+        && matches!(callback_type, "success" | "failed" | "up_for_retry")
+        && let Err(err) = submit_callback(&mut tx, &ti, callback_type).await
+    {
+        eprintln!(
+            "airflow-triggerer: cannot submit callback for {}: {err}",
+            ti.id
+        );
+    }
+    if should_retry {
+        sqlx::query(
+            r#"
+            update task_instance
+               set end_date = now(),
+                   duration = case when start_date is not null
+                                   then extract(epoch from (now() - start_date)) end,
+                   next_method = null,
+                   next_kwargs = null
+             where id = $1
+            "#,
+        )
+        .bind(ti.id)
+        .execute(&mut *tx)
+        .await?;
+        let successor = airflow_execution::successor(&mut tx, ti.id).await?;
+        sqlx::query("update task_instance set state = 'up_for_retry' where id = $1::uuid")
+            .bind(&successor)
             .execute(&mut *tx)
-            .await;
-            match ended {
-                Ok(_) => match airflow_execution::successor(&mut tx, ti.id).await {
-                    Ok(successor) => {
-                        if let Err(err) = sqlx::query(
-                            "update task_instance set state = 'up_for_retry' where id = $1::uuid",
-                        )
-                        .bind(&successor)
-                        .execute(&mut *tx)
-                        .await
-                        {
-                            eprintln!(
-                                "airflow-triggerer: cannot mark retry successor {successor}: {err}"
-                            );
-                        }
-                    }
-                    Err(err) => {
-                        eprintln!(
-                            "airflow-triggerer: cannot prepare retry of {}: {err}",
-                            ti.id
-                        )
-                    }
-                },
-                Err(err) => eprintln!("airflow-triggerer: cannot end {}: {err}", ti.id),
-            }
+            .await?;
+    } else {
+        sqlx::query(
+            r#"
+            update task_instance
+               set state = $2,
+                   start_date = coalesce(start_date, now()),
+                   end_date = case when $2 = any(array['success','failed','skipped','removed','upstream_failed','up_for_retry'])
+                                   then coalesce(end_date, now()) else end_date end,
+                   duration = case when $2 = any(array['success','failed','skipped','removed','upstream_failed','up_for_retry'])
+                                   then extract(epoch from (coalesce(end_date, now()) - coalesce(start_date, now())))
+                                   else duration end,
+                   retry_reason = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_reason end,
+                   retry_delay_override = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_delay_override end,
+                   retry_at = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_at end,
+                   trigger_id = null
+             where id = $1
+            "#,
+        )
+        .bind(ti.id)
+        .bind(state)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if !should_retry {
+        if let Some(err) = xcoms_error {
+            eprintln!("airflow-triggerer: cannot push xcoms of {}: {err}", ti.id);
         } else {
-            let result = sqlx::query(
-                r#"
-                update task_instance
-                   set state = $2,
-                       start_date = coalesce(start_date, now()),
-                       end_date = case when $2 = any(array['success','failed','skipped','removed','upstream_failed','up_for_retry'])
-                                       then coalesce(end_date, now()) else end_date end,
-                       duration = case when $2 = any(array['success','failed','skipped','removed','upstream_failed','up_for_retry'])
-                                       then extract(epoch from (coalesce(end_date, now()) - coalesce(start_date, now())))
-                                       else duration end,
-                       retry_reason = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_reason end,
-                       retry_delay_override = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_delay_override end,
-                       retry_at = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_at end,
-                       trigger_id = null
-                 where id = $1
-                "#,
-            )
-            .bind(ti.id)
-            .bind(state)
-            .execute(&mut *tx)
-            .await;
-            if let Err(err) = result {
-                eprintln!("airflow-triggerer: cannot end {}: {err}", ti.id);
-            }
-        }
-        if !should_retry {
-            push_xcoms(&mut tx, ti.id, xcoms).await;
+            push_xcoms(&mut tx, ti.id, xcoms).await?;
         }
     }
-    if let Err(err) = tx.commit().await {
-        eprintln!("airflow-triggerer: cannot end task for trigger {trigger_id}: {err}");
-    }
+    tx.commit().await
 }
 
 /// `Trigger.submit_failure` (`models/trigger.py:353-390`): the worker fails the task through the
@@ -2040,6 +2245,11 @@ mod tests {
             merge_event(None, &payload, None, None).unwrap(),
             json!({"event": payload})
         );
+        // JSON null is Some(Value::Null) in Rust but means {} in the reference.
+        assert_eq!(
+            merge_event(Some(&Value::Null), &payload, None, None).unwrap(),
+            json!({"event": payload})
+        );
         assert_eq!(
             merge_event(
                 Some(&json!({"__type": "dict", "__var": {"a": 1}})),
@@ -2096,6 +2306,119 @@ mod tests {
         assert!(finished.finished_after(7, read_at));
         finished.retain(&HashSet::new());
         assert!(!finished.finished_after(7, read_at));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
+    async fn task_end_events_retry_push_xcoms_and_queue_callbacks_on_the_real_schema() {
+        let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
+        let pool = sqlx::PgPool::connect(&dsn).await.expect("connect");
+        sqlx::raw_sql("drop schema if exists public cascade; create schema public;")
+            .execute(&pool)
+            .await
+            .expect("clean");
+        let schema = format!(
+            "{}\nset search_path to public;\n",
+            include_str!("../../airflow-db/assets/schema.sql")
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
+            .execute(&pool)
+            .await
+            .expect("schema");
+
+        let version = "00000000-0000-0000-0000-000000000002";
+        let ti_id = "00000000-0000-0000-0000-000000000001";
+        let dag = json!({
+            "__version": 3,
+            "dag": {"tasks": [{"task_id": "t", "retries": 1, "has_on_success_callback": false}]},
+            "client_defaults": {"tasks": {}},
+        });
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into dag_bundle (name, active) values ('b', true);
+            insert into dag (dag_id, is_paused, is_stale, timetable_type, partition_mapper_info,
+                             max_active_tasks, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, bundle_name, relative_fileloc)
+                 values ('d', false, false, 't', '{{}}'::json, 16, 0, false, 'b', 'd.py');
+            insert into dag_version (id, version_number, dag_id, created_at, last_updated)
+                 values ('{version}'::uuid, 1, 'd', now(), now());
+            insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash,
+                                        dag_version_id)
+                 values (gen_random_uuid(), 'd', '{dag}'::jsonb, now(), now(), 'hash', '{version}'::uuid);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state,
+                                 created_dag_version_id, logical_date)
+                 values (1, 'd', 'r', 'manual', now(), 'running', '{version}'::uuid, now());
+            insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
+                 values (7, 't.T', '{{}}', now(), 1);
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, dag_version_id, state, trigger_id,
+                                       working_set)
+                 values ('{ti_id}'::uuid, 't', 'd', 'r', 1, 1, 'default', 1, 'default',
+                         '{version}'::uuid, 'deferred', 7, true);
+            "#
+        )))
+        .execute(&pool)
+        .await
+        .expect("fixture");
+
+        // A failed task with retries left: archive the attempt and make an up_for_retry successor.
+        finish_task(&pool, 7, "failed", &json!({"pushed_on_retry": 1}), None).await;
+        let archived: (Option<bool>, Option<String>) = sqlx::query_as(
+            "select working_set, archived_reason from task_instance where id = $1::uuid",
+        )
+        .bind(ti_id)
+        .fetch_one(&pool)
+        .await
+        .expect("archived");
+        assert_eq!(archived.0, None);
+        assert_eq!(archived.1.as_deref(), Some("retry"));
+        let successor: (String, String, i32) = sqlx::query_as(
+            "select id::text, state, try_number from task_instance
+              where dag_id = 'd' and working_set order by try_number desc limit 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("successor");
+        assert_eq!(successor.1, "up_for_retry");
+        assert_eq!(successor.2, 2);
+        let xcoms: i64 = sqlx::query_scalar("select count(*) from xcom_v2")
+            .fetch_one(&pool)
+            .await
+            .expect("xcoms");
+        assert_eq!(xcoms, 0, "a retried attempt must not push its XComs");
+        let callbacks: i64 = sqlx::query_scalar("select count(*) from callback")
+            .fetch_one(&pool)
+            .await
+            .expect("callbacks");
+        assert_eq!(callbacks, 1);
+
+        // The successor runs again and succeeds: state success and the XComs land.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
+                 values (8, 't.T', '{{}}', now(), 1);
+             update task_instance set state = 'deferred', trigger_id = 8
+              where id = '{}'::uuid;",
+            successor.0
+        )))
+        .execute(&pool)
+        .await
+        .expect("second attempt");
+        finish_task(&pool, 8, "success", &json!({"return_value": 42}), None).await;
+        let state: String =
+            sqlx::query_scalar("select state from task_instance where id = $1::uuid")
+                .bind(&successor.0)
+                .fetch_one(&pool)
+                .await
+                .expect("state");
+        assert_eq!(state, "success");
+        let value: Value = sqlx::query_scalar(
+            "select value from xcom_v2 where task_instance_id = $1::uuid and key = 'return_value'",
+        )
+        .bind(&successor.0)
+        .fetch_one(&pool)
+        .await
+        .expect("xcom");
+        assert_eq!(value, json!(42));
     }
 
     #[test]

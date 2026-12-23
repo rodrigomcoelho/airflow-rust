@@ -111,6 +111,7 @@ class Runner:
         self.on_kill_timeout = on_kill_timeout
         self.triggers = {}
         self.trigger_cache = {}
+        self.legacy = {}
         self.stopping = False
 
     def emit_event(self, trigger_id, event):
@@ -118,18 +119,37 @@ class Runner:
 
         state = getattr(event, "task_instance_state", None)
         payload = getattr(event, "payload", None)
+        try:
+            encoded = serialize(payload)
+        except Exception as error:
+            # The parent fails the task through __fail__ with this reason.
+            emit(
+                {
+                    "type": "event_error",
+                    "id": trigger_id,
+                    "reason": "Could not resume the task: the event payload could not be serialized",
+                    "error": f"{type(error).__name__}: {error}",
+                }
+            )
+            return
         record = {
             "type": "event",
             "id": trigger_id,
             "mro": [qualname(cls) for cls in type(event).__mro__],
-            "payload": serialize(payload),
+            "payload": encoded,
         }
         if state is not None:
             record["state"] = getattr(state, "value", str(state))
-            record["xcoms"] = getattr(event, "xcoms", None)
-        else:
-            # Rows written before the serde switch keep the legacy encoding: the parent
-            # needs the same payload in it to resume those task instances.
+            xcoms = getattr(event, "xcoms", None)
+            if xcoms is not None:
+                try:
+                    json.dumps(xcoms)
+                    record["xcoms"] = xcoms
+                except (TypeError, ValueError) as error:
+                    # Keep the end event: the task still ends, only the XComs are dropped.
+                    record["xcoms_error"] = f"{type(error).__name__}: {error}"
+        elif self.legacy.get(trigger_id):
+            # Only a task whose stored next_kwargs uses the legacy encoding needs it.
             try:
                 from airflow.serialization.serialized_objects import BaseSerialization
 
@@ -218,6 +238,7 @@ class Runner:
     def on_done(self, trigger_id, task):
         if self.triggers.get(trigger_id) is task:
             del self.triggers[trigger_id]
+        self.legacy.pop(trigger_id, None)
         emit({"type": "finished", "id": trigger_id})
 
     async def create(self, command):
@@ -227,6 +248,7 @@ class Runner:
             return
         try:
             kwargs = load_kwargs(command["kwargs"])
+            self.legacy[trigger_id] = bool(command.get("legacy_event"))
             if command.get("mode") == "callback":
                 task = asyncio.create_task(
                     self.run_callback(trigger_id, command["callback_path"], kwargs)
