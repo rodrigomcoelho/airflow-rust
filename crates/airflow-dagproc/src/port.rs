@@ -91,6 +91,8 @@ pub struct Config {
     /// Host-harness adapter (`RUST_DAGPROC_BUNDLE_ROOT_MAP`, JSON `{container: host}`): maps
     /// bundle roots for native discovery while the child stays inside the reference container.
     pub bundle_root_map: Vec<(String, String)>,
+    /// `--bundle-name`: parse only these bundles and do not deactivate the others.
+    pub bundle_names: Vec<String>,
 }
 
 impl Config {
@@ -153,6 +155,7 @@ impl Config {
             ),
             stale_dag_threshold: number("dag_processor", "stale_dag_threshold", 50.0),
             parsing_cleanup_interval: number("scheduler", "parsing_cleanup_interval", 60.0),
+            bundle_names: Vec::new(),
             bundle_root_map: {
                 let mut map: Vec<(String, String)> = std::env::var("RUST_DAGPROC_BUNDLE_ROOT_MAP")
                     .ok()
@@ -1458,7 +1461,7 @@ impl DagProcessor {
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| Error::Database(sqlx::Error::PoolClosed))?;
-        let stale_after = number("scheduler", "scheduler_health_check_threshold", 30.0);
+        let stale_after = number("dag_processor", "health_check_threshold", 30.0);
         sqlx::query(
             "update job set state = 'failed', end_date = now() where job_type = 'DagProcessorJob' and state = 'running' and latest_heartbeat < now() - make_interval(secs => $1)",
         )
@@ -1569,7 +1572,9 @@ impl DagProcessor {
 
         let (specs, specs_refreshed) = self.current_specs().await?;
         if !self.config.incremental || specs_refreshed {
-            airflow_bundle::sync(self.pool, &specs).await?;
+            // `sync_bundles_to_db(deactivate_missing=not bundle_names_to_parse)`
+            // (`manager.py:334`).
+            airflow_bundle::sync(self.pool, &specs, self.config.bundle_names.is_empty()).await?;
         }
         let mut actions = 0;
 
@@ -2025,14 +2030,25 @@ impl DagProcessor {
             }
         };
         self.specs_checked = Some(std::time::Instant::now());
+        // `get_all_bundles` filtered by `bundle_names_to_parse` (`manager.py:418-421`).
+        let specs: Vec<BundleSpec> = if self.config.bundle_names.is_empty() {
+            specs
+        } else {
+            specs
+                .into_iter()
+                .filter(|spec| {
+                    self.config
+                        .bundle_names
+                        .iter()
+                        .any(|name| name == &spec.name)
+                })
+                .collect()
+        };
         self.specs = Some(specs.clone());
         Ok((specs, true))
     }
 
     async fn cleanup_stale(&mut self, specs: &[BundleSpec]) -> Result<usize, Error> {
-        if !self.config.incremental {
-            return Ok(0);
-        }
         let due = self
             .last_cleanup
             .is_none_or(|at| at.elapsed().as_secs_f64() >= self.config.parsing_cleanup_interval);
@@ -2040,7 +2056,15 @@ impl DagProcessor {
             return Ok(0);
         }
         self.last_cleanup = Some(std::time::Instant::now());
-        let active: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
+        // A bundle-scoped processor must not stale the Dags of the bundles it does not parse:
+        // their bundles stay active in the DB (`deactivate_missing=False`).
+        let active: Vec<String> = if self.config.bundle_names.is_empty() {
+            specs.iter().map(|spec| spec.name.clone()).collect()
+        } else {
+            sqlx::query_scalar("select name from dag_bundle where active")
+                .fetch_all(self.pool)
+                .await?
+        };
         let finished: HashMap<(String, String), chrono::DateTime<chrono::Utc>> = self
             .parsed
             .iter()
@@ -2760,6 +2784,20 @@ impl DagProcessor {
             .map(str::to_string)
             .unwrap_or_else(|| result.fileloc.clone());
         let dag_relative_loc = dag_relative(dag, result);
+        // `_RunInfo.calculate` + `dm.exceeds_max_non_backfill = num_active_runs >=
+        // dm.max_active_runs` (`collection.py:172-206,834`); a Dag whose timetable cannot be
+        // scheduled counts no active runs.
+        let active_runs: i64 = if row.timetable_periodic || row.timetable_asset_gated {
+            sqlx::query_scalar(
+                "select count(*) from dag_run where dag_id = $1 and state in ('running', 'queued') \
+                 and run_type <> 'backfill'",
+            )
+            .bind(&dag.dag_id)
+            .fetch_one(&mut **tx)
+            .await?
+        } else {
+            0
+        };
         let facts = airflow_dagrow::Facts {
             bundle_name: result.bundle_name.clone(),
             bundle_version: None,
@@ -2767,7 +2805,7 @@ impl DagProcessor {
             relative_fileloc: Some(dag_relative_loc),
             last_parse_duration: result.duration,
             has_import_errors,
-            exceeds_max_non_backfill: false,
+            exceeds_max_non_backfill: active_runs >= row.max_active_runs,
             is_paused_at_creation: config.dags_are_paused_at_creation,
             is_paused_upon_creation: dag.data["dag"]
                 .get("is_paused_upon_creation")
@@ -2775,6 +2813,17 @@ impl DagProcessor {
             next: None,
         };
         airflow_dagrow::upsert_dag(tx, &dag.dag_id, &row, &facts).await?;
+        let owner_links: Vec<(String, String)> = dag.data["dag"]
+            .get("owner_links")
+            .and_then(Value::as_object)
+            .map(|links| {
+                links
+                    .iter()
+                    .filter_map(|(owner, link)| Some((owner.clone(), link.as_str()?.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        airflow_dagrow::sync_owner_links(tx, &dag.dag_id, &owner_links).await?;
         let tags: Vec<String> = dag.data["dag"]["tags"]
             .as_array()
             .map(|tags| {
@@ -3033,9 +3082,10 @@ fn parse_child_date(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         .or_else(|| text.parse().ok())
 }
 
-pub async fn run(max_runs: Option<u32>) -> Result<(), Error> {
+pub async fn run(max_runs: Option<u32>, bundle_names: Vec<String>) -> Result<(), Error> {
     let mut config = Config::from_env();
     config.max_runs = max_runs;
+    config.bundle_names = bundle_names;
     let mut processor = DagProcessor::start(config).await?;
     processor.run(max_runs).await
 }
@@ -3090,6 +3140,7 @@ done
             stale_dag_threshold: 50.0,
             parsing_cleanup_interval: 60.0,
             bundle_root_map: Vec::new(),
+            bundle_names: Vec::new(),
         }
     }
 

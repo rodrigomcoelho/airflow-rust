@@ -19,6 +19,13 @@ const DEFAULT_MAX_CONSECUTIVE_FAILED_DAG_RUNS: i64 = 0;
 /// `[operators] default_owner` (`config_templates/config.yml`).
 const DEFAULT_OWNER: &str = "airflow";
 
+/// A `[core]`/`[operators]` integer default, read at projection time so airflow.cfg applies.
+fn configured_int(section: &str, key: &str, fallback: i64) -> i64 {
+    airflow_config::get(section, key)
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(fallback)
+}
+
 /// Columns that are not a function of `serialized_dag.data`, or that need another table.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Gaps {
@@ -126,12 +133,32 @@ pub fn project(data: &Value) -> Result<DagRow, ProjectError> {
     let has_task_concurrency_limits = tasks.iter().any(task_has_concurrency_limits);
     let fail_fast = bool_or(dag, "fail_fast", false)?;
 
-    let max_active_tasks = int_or(dag, "max_active_tasks", DEFAULT_MAX_ACTIVE_TASKS_PER_DAG)?;
-    let max_active_runs = int_or(dag, "max_active_runs", DEFAULT_MAX_ACTIVE_RUNS_PER_DAG)?;
+    let max_active_tasks = int_or(
+        dag,
+        "max_active_tasks",
+        configured_int(
+            "core",
+            "max_active_tasks_per_dag",
+            DEFAULT_MAX_ACTIVE_TASKS_PER_DAG,
+        ),
+    )?;
+    let max_active_runs = int_or(
+        dag,
+        "max_active_runs",
+        configured_int(
+            "core",
+            "max_active_runs_per_dag",
+            DEFAULT_MAX_ACTIVE_RUNS_PER_DAG,
+        ),
+    )?;
     let max_consecutive_failed_dag_runs = int_or(
         dag,
         "max_consecutive_failed_dag_runs",
-        DEFAULT_MAX_CONSECUTIVE_FAILED_DAG_RUNS,
+        configured_int(
+            "core",
+            "max_consecutive_failed_dag_runs_per_dag",
+            DEFAULT_MAX_CONSECUTIVE_FAILED_DAG_RUNS,
+        ),
     )?;
 
     let allowed_run_types = allowed_run_types(dag)?;

@@ -242,3 +242,25 @@ pub async fn sync_tags_many(
     .await?;
     Ok(())
 }
+
+/// `_update_dag_owner_links` (`collection.py:239-253`): `dag_owner_attributes` mirrors the DAG's
+/// `owner_links` dict (a removal deletes the row, a change updates the link).
+pub async fn sync_owner_links(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    links: &[(String, String)],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("delete from dag_owner_attributes where dag_id = $1")
+        .bind(dag_id)
+        .execute(&mut **tx)
+        .await?;
+    for (owner, link) in links {
+        sqlx::query("insert into dag_owner_attributes (dag_id, owner, link) values ($1, $2, $3)")
+            .bind(dag_id)
+            .bind(owner)
+            .bind(link)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
