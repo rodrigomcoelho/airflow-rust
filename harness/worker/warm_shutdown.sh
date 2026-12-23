@@ -75,9 +75,9 @@ start_worker() {
 }
 
 trigger_run() {
-  local dag="$1" run="$2"
+  local dag="$1" run="$2" logical="${3:-2026-11-19T00:00:00Z}"
   curl -sS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d "{\"dag_run_id\":\"$run\",\"logical_date\":\"2026-11-19T00:00:00Z\"}" \
+    -d "{\"dag_run_id\":\"$run\",\"logical_date\":\"$logical\"}" \
     "$BASE/api/v2/dags/$dag/dagRuns"
 }
 
@@ -120,7 +120,7 @@ grep -q "warm shutdown" "$WORKER_LOG" || { echo "no warm shutdown was logged" >&
 # its runtime (the bridges and the zygote, which runs in its own process group) and the running
 # task survive, so the task still succeeds.
 start_worker
-trigger_run warm_shutdown_finish int_1
+trigger_run warm_shutdown_finish int_1 2026-11-18T00:00:00Z
 wait_state warm_shutdown_finish int_1 running
 children=$(pgrep -P "$WORKER_PID" || true)
 [ -n "$children" ] || { echo "the worker has no bridge children" >&2; exit 1; }
@@ -154,7 +154,7 @@ for repeat in $(seq 1 "${WARM_SHUTDOWN_COLD_REPEAT:-1}"); do
   # 4. Second signal: cold shutdown signals the task (on_kill), cleans up and exits 143.
   rm -f "$ON_KILL"
   start_worker
-  trigger_run warm_shutdown_kill "kill_term_${repeat}"
+  trigger_run warm_shutdown_kill "kill_term_${repeat}" "2026-12-01T00:$(printf %02d "$repeat"):00Z"
   wait_state warm_shutdown_kill "kill_term_${repeat}" running
   started=$(date +%s)
   kill -TERM "$WORKER_PID"
@@ -170,7 +170,7 @@ for repeat in $(seq 1 "${WARM_SHUTDOWN_COLD_REPEAT:-1}"); do
   # 5. SIGQUIT is the cold shutdown directly.
   rm -f "$ON_KILL"
   start_worker
-  trigger_run warm_shutdown_kill "kill_quit_${repeat}"
+  trigger_run warm_shutdown_kill "kill_quit_${repeat}" "2026-12-01T01:$(printf %02d "$repeat"):00Z"
   wait_state warm_shutdown_kill "kill_quit_${repeat}" running
   kill -QUIT "$WORKER_PID"
   wait_exit 30
