@@ -11,6 +11,10 @@ def short() -> None:
 
 
 def wait_long() -> None:
+    # The harness waits for this marker: before it, the task runner may not have installed the
+    # SIGTERM handler that calls on_kill yet.
+    with open(os.environ["WARM_SHUTDOWN_STARTED"], "w", encoding="utf-8") as handle:
+        handle.write("started\n")
     time.sleep(60)
 
 

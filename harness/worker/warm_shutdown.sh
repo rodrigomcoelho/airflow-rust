@@ -14,6 +14,7 @@ HOME_DIR="$(mktemp -d)"
 WORK="$HOME_DIR/work"
 mkdir -p "$WORK" "$HOME_DIR/logs" "$HOME_DIR/home"
 ON_KILL="$WORK/on-kill.txt"
+STARTED="$WORK/started.txt"
 WORKER_LOG="$WORK/worker.log"
 WORKER_PID=""
 
@@ -67,7 +68,7 @@ start_worker() {
     RUST_WORKER_PYTHON="$PWD/.venv/bin/python" \
     RUST_WORKER_EXECUTION_URL="http://localhost:18093/execution/" \
     RUST_WORKER_CONCURRENCY=2 \
-    WARM_SHUTDOWN_ON_KILL="$ON_KILL" \
+    WARM_SHUTDOWN_ON_KILL="$ON_KILL" WARM_SHUTDOWN_STARTED="$STARTED" \
     target/debug/airflow-worker > "$WORKER_LOG" 2>&1 &
   WORKER_PID=$!
   set +m
@@ -89,6 +90,16 @@ wait_state() {
     sleep 0.5
   done
   echo "$dag/$run did not reach $expected (state=${state:-missing})" >&2
+  tail -40 "$WORKER_LOG" >&2 || true
+  return 1
+}
+
+wait_started() {
+  for _ in $(seq 1 60); do
+    [ -s "$STARTED" ] && return 0
+    sleep 0.5
+  done
+  echo "the task never started" >&2
   tail -40 "$WORKER_LOG" >&2 || true
   return 1
 }
@@ -152,10 +163,11 @@ code=0; wait "$WORKER_PID" || code=$?
 # thread finished stopping the zygotes.
 for repeat in $(seq 1 "${WARM_SHUTDOWN_COLD_REPEAT:-1}"); do
   # 4. Second signal: cold shutdown signals the task (on_kill), cleans up and exits 143.
-  rm -f "$ON_KILL"
+  rm -f "$ON_KILL" "$STARTED"
   start_worker
   trigger_run warm_shutdown_kill "kill_term_${repeat}" "2026-12-01T00:$(printf %02d "$repeat"):00Z"
   wait_state warm_shutdown_kill "kill_term_${repeat}" running
+  wait_started
   started=$(date +%s)
   kill -TERM "$WORKER_PID"
   sleep 0.5
@@ -168,10 +180,11 @@ for repeat in $(seq 1 "${WARM_SHUTDOWN_COLD_REPEAT:-1}"); do
   [ "$elapsed" -lt 20 ] || { echo "cold shutdown took ${elapsed}s with a 5s cleanup budget" >&2; exit 1; }
 
   # 5. SIGQUIT is the cold shutdown directly.
-  rm -f "$ON_KILL"
+  rm -f "$ON_KILL" "$STARTED"
   start_worker
   trigger_run warm_shutdown_kill "kill_quit_${repeat}" "2026-12-01T01:$(printf %02d "$repeat"):00Z"
   wait_state warm_shutdown_kill "kill_quit_${repeat}" running
+  wait_started
   kill -QUIT "$WORKER_PID"
   wait_exit 30
   code=0; wait "$WORKER_PID" || code=$?
