@@ -277,6 +277,12 @@ heartbeat_ab() {
     sh harness/scheduler/heartbeat.sh --rust >/dev/null 2>&1 &&
     diff -q /tmp/heartbeat-original.txt /tmp/heartbeat---rust.txt
 }
+executors_ab() {
+  sh harness/scheduler/executors.sh original > /tmp/suite-executors-original.txt &&
+    sh harness/scheduler/executors.sh --rust > /tmp/suite-executors-rust.txt &&
+    diff -q /tmp/suite-executors-original.txt /tmp/suite-executors-rust.txt &&
+    sh harness/scheduler/executor-refusal.sh
+}
 task_instance_dry_run_ab() {
   sh harness/api/task-instance-dry-run.sh original > /tmp/suite-task-instance-dry-run-original.txt &&
     sh harness/api/task-instance-dry-run.sh --rust > /tmp/suite-task-instance-dry-run-rust.txt &&
@@ -457,6 +463,7 @@ step "scheduler/core-state" sh harness/scheduler/core-state.sh
 step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab
+step "scheduler/executors" executors_ab
 step "scheduler/reschedule" reschedule_ab
 step "scheduler/asset-runs" sh harness/scheduler/asset-runs.sh
 step "triggerer/deadline-callback" sh scripts/deadline_trigger_probe.sh

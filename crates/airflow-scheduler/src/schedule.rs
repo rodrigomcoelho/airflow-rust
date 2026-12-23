@@ -2002,6 +2002,7 @@ mod tests {
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
+            executors: Vec::new(),
         };
         let first = scheduler
             .dag_facts(&mut tx, "d", None)
@@ -2177,6 +2178,7 @@ mod tests {
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
+            executors: Vec::new(),
         };
         let facts = scheduler
             .dag_facts(&mut tx, "d", None)

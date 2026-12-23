@@ -526,60 +526,17 @@ pub async fn supported(
         .is_ok()
 }
 
-const LOCAL_EXECUTOR_PATH: &str = "airflow.executors.local_executor.LocalExecutor";
-const CELERY_EXECUTOR_PATH: &str =
-    "airflow.providers.celery.executors.celery_executor.CeleryExecutor";
-const KUBERNETES_EXECUTOR_PATH: &str =
-    "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor";
-
-fn core_executor_path(name: &str) -> Option<&'static str> {
-    match name {
-        "LocalExecutor" => Some(LOCAL_EXECUTOR_PATH),
-        "CeleryExecutor" => Some(CELERY_EXECUTOR_PATH),
-        "KubernetesExecutor" => Some(KUBERNETES_EXECUTOR_PATH),
-        _ => None,
-    }
-}
-
 /// `ExecutorLoader.lookup_executor_name_by_str` over the global `[core] executor` list: the class
 /// path a try loads (`None` means the first configured executor). A malformed config or an
 /// executor that is not configured returns `None`; the reference raises there.
 fn resolve_executor(executor: Option<&str>, configured: &str) -> Option<String> {
-    let global = configured.split(';').next().unwrap_or_default();
-    if global.contains('=') && !global.starts_with('=') {
-        return None;
-    }
-    let mut entries: Vec<(Option<String>, String)> = Vec::new();
-    for entry in global.trim_matches('=').split(',').map(str::trim) {
-        let parts: Vec<&str> = entry.split(':').collect();
-        let (alias, path) = match parts.as_slice() {
-            [name] => match core_executor_path(name) {
-                Some(path) => (Some(name.to_string()), path.to_string()),
-                None if name.contains('.') => (None, name.to_string()),
-                None => return None,
-            },
-            [alias, name] => match core_executor_path(name) {
-                Some(path) => (Some(alias.to_string()), path.to_string()),
-                None if name.contains('.') => (Some(alias.to_string()), name.to_string()),
-                None => return None,
-            },
-            _ => return None,
-        };
-        entries.push((alias, path));
-    }
-    let (_, path) = match executor.filter(|name| !name.is_empty() && *name != "_default_executor") {
-        None => entries.first()?,
-        Some(name) => entries
-            .iter()
-            .find(|(alias, _)| alias.as_deref() == Some(name))
-            .or_else(|| entries.iter().find(|(_, path)| path == name))
-            .or_else(|| {
-                entries
-                    .iter()
-                    .find(|(_, path)| path.rsplit('.').next() == Some(name))
-            })?,
-    };
-    Some(path.clone())
+    let names =
+        airflow_config::executor::parse_executor_names(configured, airflow_config::multi_team())
+            .ok()?;
+    let executor = executor.filter(|name| !name.is_empty() && *name != "_default_executor");
+    airflow_config::executor::resolve_executor_name(executor, None, &names)
+        .ok()
+        .map(|name| name.module_path)
 }
 
 /// Executors whose `get_task_log` is the base class's empty answer, so 3.4.0 reads the worker's
@@ -588,10 +545,11 @@ fn executor_without_logs(executor: Option<&str>) -> bool {
     if airflow_config::multi_team() {
         return false;
     }
-    let configured =
-        airflow_config::get("core", "executor").unwrap_or_else(|| "LocalExecutor".into());
-    resolve_executor(executor, &configured)
-        .is_some_and(|path| path == LOCAL_EXECUTOR_PATH || path == CELERY_EXECUTOR_PATH)
+    let configured = airflow_config::executor::configured();
+    resolve_executor(executor, &configured).is_some_and(|path| {
+        path == airflow_config::executor::LOCAL_EXECUTOR_PATH
+            || path == airflow_config::executor::CELERY_EXECUTOR_PATH
+    })
 }
 
 /// The local matches of a try's log, as `(shown sources, contents)` (`_read_from_local`).
@@ -1117,6 +1075,9 @@ mod tests {
 
     #[test]
     fn running_executor_resolution_follows_executor_loader() {
+        use airflow_config::executor::{
+            CELERY_EXECUTOR_PATH, KUBERNETES_EXECUTOR_PATH, LOCAL_EXECUTOR_PATH,
+        };
         let local = Some(LOCAL_EXECUTOR_PATH.to_string());
         assert_eq!(resolve_executor(None, "LocalExecutor"), local);
         assert_eq!(
@@ -1155,6 +1116,7 @@ mod tests {
             local
         );
         assert_eq!(resolve_executor(None, "team=KubernetesExecutor"), None);
+        // An explicitly empty value is the reference's mandatory-value error.
         assert_eq!(resolve_executor(None, ""), None);
     }
 
