@@ -218,19 +218,39 @@ struct ReadyOutcome {
 }
 
 impl Scheduler {
-    /// The parsed facts of a Dag: from the bounded cache when the stored version and hash
-    /// match, otherwise read once and cached. Only [`DagFacts`] is kept, never the raw document.
-    /// The metadata row is always read (one small query); the document is transferred only on a
-    /// cache miss.
+    /// The parsed facts of a Dag version: from the bounded cache when the stored version and
+    /// hash match, otherwise read once and cached. Only [`DagFacts`] is kept, never the raw
+    /// document. `version` picks the run's version (`None` = latest); the metadata row is always
+    /// read (one small query), the document is transferred only on a cache miss.
     pub(super) async fn dag_facts(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         dag_id: &str,
-    ) -> Result<Option<std::sync::Arc<crate::state::DagFacts>>, SchedulerError> {
-        let Some((version, hash)) = super::latest_dag_version(&mut **tx, dag_id).await? else {
+        version: Option<&str>,
+    ) -> Result<Option<(std::sync::Arc<crate::state::DagFacts>, String)>, SchedulerError> {
+        let (version, hash) = match version {
+            Some(version) => {
+                let row = sqlx::query(
+                    "select dag_version_id::text as version, dag_hash from serialized_dag \
+                     where dag_version_id = $1::uuid",
+                )
+                .bind(version)
+                .fetch_optional(&mut **tx)
+                .await?;
+                match row {
+                    Some(row) => (row.get("version"), row.get("dag_hash")),
+                    None => return Ok(None),
+                }
+            }
+            None => match super::latest_dag_version(&mut **tx, dag_id).await? {
+                Some(found) => found,
+                None => return Ok(None),
+            },
+        };
+        let Some(facts) = self.dag_facts_for(tx, dag_id, &version, &hash).await? else {
             return Ok(None);
         };
-        self.dag_facts_for(tx, dag_id, &version, &hash).await
+        Ok(Some((facts, version)))
     }
 
     /// The facts of one known Dag version: from the cache when the version and hash match,
@@ -323,32 +343,65 @@ impl Scheduler {
         Ok(())
     }
 
-    /// `_schedule_dag_run` for one run: lock the row, then timeout, dependencies, run state and
-    /// `schedule_tis` in one transaction. Errors roll back and put the run in backoff.
+    /// `_schedule_dag_run` for one run: lock the row, then timeout, integrity, dependencies, run
+    /// state and `schedule_tis` in one transaction. Errors roll back and put the run in backoff.
+    /// `needs_verify` and `batch_version` are the batch decision of `running_runs`
+    /// (`_verify_integrity_if_dag_changed`), repeated here when the version moved in between.
     pub(super) async fn schedule_run(
         &self,
         dag_id: &str,
         run_id: &str,
+        needs_verify: bool,
+        batch_version: Option<&str>,
     ) -> Result<usize, SchedulerError> {
         let key = format!("{dag_id}.{run_id}");
         if self.in_backoff(&key) {
             return Ok(0);
         }
         let mut tx = self.pool.begin().await?;
-        let locked: Option<i32> = sqlx::query_scalar(
-            "select id from dag_run where dag_id = $1 and run_id = $2 and state = 'running' \
-             for update skip locked",
+        let locked = sqlx::query(
+            "select id, bundle_version, created_dag_version_id::text as created_dag_version_id, \
+                    logical_date, context_carrier \
+               from dag_run where dag_id = $1 and run_id = $2 and state = 'running' \
+              for update skip locked",
         )
         .bind(dag_id)
         .bind(run_id)
         .fetch_optional(&mut *tx)
         .await?;
-        if locked.is_none() {
+        let Some(locked) = locked else {
             tx.rollback().await?;
             return Ok(0);
-        }
+        };
+        let bundle_version: Option<String> = locked.try_get("bundle_version")?;
+        let run_version = super::dag_changed::RunVersion::from_run(
+            bundle_version.as_deref(),
+            locked
+                .try_get::<Option<String>, _>("created_dag_version_id")?
+                .as_deref(),
+        );
+        let logical_date: Option<DateTime<Utc>> = locked.get("logical_date");
+        let carrier: Option<Value> = locked.try_get("context_carrier")?;
+        let carrier = carrier
+            .and_then(|value| value.get("__var").cloned())
+            .unwrap_or(Value::Null);
         let outcome: Result<usize, SchedulerError> = async {
-            let Some(facts) = self.dag_facts(&mut tx, dag_id).await? else {
+            let requested_version = match &run_version {
+                super::dag_changed::RunVersion::Pinned(version) => Some(version.as_str()),
+                super::dag_changed::RunVersion::Latest => None,
+            };
+            let Some((facts, version)) = self
+                .dag_facts(&mut tx, dag_id, requested_version)
+                .await?
+            else {
+                // `get_dag_for_run` returns None for a pinned version that no longer exists:
+                // the reference logs and skips the run instead of failing the pass.
+                if requested_version.is_some() {
+                    println!(
+                        "airflow-scheduler: run {run_id} of {dag_id} is pinned to a missing Dag version; skipping"
+                    );
+                    return Ok(0);
+                }
                 return Err(super::dag_data_error(
                     dag_id,
                     None,
@@ -362,14 +415,54 @@ impl Scheduler {
                     .await?;
             }
             if self
-                .handle_run_timeout(&mut tx, dag_id, run_id, &facts)
+                .handle_run_timeout(&mut tx, dag_id, run_id, &facts, &version)
                 .await?
             {
                 return Ok(1);
             }
+            // `SJR:3404-3406`: a logical date in the future stops the run before anything else.
+            if logical_date.is_some_and(|date| date > Utc::now()) {
+                println!(
+                    "airflow-scheduler: logical date is in the future: {dag_id}/{run_id}"
+                );
+                return Ok(0);
+            }
+            // `_verify_integrity_if_dag_changed` (`SJR:3441-3477`) runs after the timeout and
+            // before `update_state`; a run with a bundle version never verifies (`SJR:3408`).
+            // The batch decided before the lock: repeat it when the version moved in between.
+            let verify_eligible = bundle_version.as_deref().is_none_or(str::is_empty);
+            let needs_verify = verify_eligible
+                && super::dag_changed::needs_verify(
+                    &mut tx,
+                    dag_id,
+                    run_id,
+                    &version,
+                    batch_version,
+                    needs_verify,
+                )
+                .await?;
+            if needs_verify {
+                let Some(data) = super::dag_document(&mut *tx, dag_id, &version).await? else {
+                    return Err(super::dag_data_error(
+                        dag_id,
+                        Some(&version),
+                        "serialized DAG data is missing",
+                    ));
+                };
+                super::dag_changed::verify_if_dag_changed(
+                    &mut tx,
+                    dag_id,
+                    run_id,
+                    &version,
+                    &data,
+                    logical_date,
+                    &carrier,
+                )
+                .await?;
+            }
             let ready = self.get_ready(&mut tx, dag_id, run_id, &facts).await?;
             let actions = self
-                .update_run_state(&mut tx, dag_id, run_id, &ready, &facts)
+                .update_run_state(&mut tx, dag_id, run_id, &ready, &facts, &version)
                 .await?;
             if actions == 0 {
                 return self.schedule_tis(&mut tx, dag_id, &facts, &ready).await;
@@ -420,6 +513,7 @@ impl Scheduler {
         dag_id: &str,
         run_id: &str,
         facts: &crate::state::DagFacts,
+        version: &str,
     ) -> Result<bool, SchedulerError> {
         let Some(timeout) = facts.dagrun_timeout_secs else {
             return Ok(false);
@@ -471,7 +565,7 @@ impl Scheduler {
             self.refresh_exceeds_max_active_runs(tx, dag_id).await?;
         }
         println!("airflow-scheduler: run {run_id} of {dag_id} timed out");
-        self.produce_dag_callback(tx, dag_id, run_id, true, "timed_out")
+        self.produce_dag_callback(tx, dag_id, run_id, true, "timed_out", version)
             .await?;
         Ok(true)
     }
@@ -485,7 +579,7 @@ impl Scheduler {
         facts: &crate::state::DagFacts,
     ) -> Result<ReadyOutcome, SchedulerError> {
         let mut outcome = ReadyOutcome::default();
-        let mut rows = load_ti_rows(tx, dag_id, run_id).await?;
+        let rows = load_ti_rows(tx, dag_id, run_id).await?;
 
         // `_filter_tis_and_exclude_removed`: a TI whose task left the Dag becomes removed.
         let known: Vec<String> = facts.tasks.keys().cloned().collect();
@@ -502,79 +596,7 @@ impl Scheduler {
         .rows_affected()
             > 0;
 
-        let (mut by_task, mut ids) = grouped_rows(&rows, facts);
-
-        // Plain version reconcile: a task added to the Dag after the run started has no TI row,
-        // and without one its downstream would wait forever. The document is re-read only in
-        // this rare case and filtered to the missing tasks, so the cache keeps parsed facts
-        // only; `create_task_instances` itself is reused untouched.
-        let missing: Vec<&str> = facts
-            .order
-            .iter()
-            .filter(|task_id| !by_task.contains_key(*task_id))
-            .map(String::as_str)
-            .collect();
-        if !missing.is_empty() {
-            let latest = super::latest_dag_version(&mut **tx, dag_id).await?;
-            let data = match &latest {
-                Some((version, _)) => super::dag_document(&mut **tx, dag_id, version).await?,
-                None => None,
-            };
-            if let (Some((version, _)), Some(mut data)) = (latest, data) {
-                if let Some(tasks) = data
-                    .get_mut("dag")
-                    .and_then(|dag| dag.get_mut("tasks"))
-                    .and_then(Value::as_array_mut)
-                {
-                    tasks.retain(|item| {
-                        item.get("__var")
-                            .and_then(|task| task.get("task_id"))
-                            .and_then(Value::as_str)
-                            .is_some_and(|task_id| missing.contains(&task_id))
-                    });
-                }
-                let run = sqlx::query(
-                    "select logical_date, context_carrier from dag_run where dag_id = $1 and run_id = $2",
-                )
-                .bind(dag_id)
-                .bind(run_id)
-                .fetch_one(&mut **tx)
-                .await?;
-                let logical_date: Option<DateTime<Utc>> = run.get("logical_date");
-                let carrier: Option<Value> = run.try_get("context_carrier")?;
-                let carrier = carrier
-                    .and_then(|value| value.get("__var").cloned())
-                    .unwrap_or(Value::Null);
-                match airflow_dags::dags_write::create_task_instances(
-                    tx,
-                    dag_id,
-                    run_id,
-                    &version,
-                    &data,
-                    logical_date,
-                    &carrier,
-                )
-                .await
-                {
-                    Ok(()) => {}
-                    Err(airflow_dags::CreateTaskInstancesError::Database(err)) => {
-                        return Err(err.into());
-                    }
-                    Err(airflow_dags::CreateTaskInstancesError::ExecutorConfig(err)) => {
-                        // The run cannot be decided with a task whose TI was not created;
-                        // skip this Dag for the pass instead of finishing without that task.
-                        return Err(super::dag_data_error(
-                            dag_id,
-                            Some(&version),
-                            err.to_string(),
-                        ));
-                    }
-                }
-                // The new rows take part in this pass's decision, not the next one.
-                rows = load_ti_rows(tx, dag_id, run_id).await?;
-                (by_task, ids) = grouped_rows(&rows, facts);
-            }
-        }
+        let (by_task, ids) = grouped_rows(&rows, facts);
 
         // `ReadyToRescheduleDep`: one grouped read for the whole run.
         let reschedule: HashMap<(String, i32), DateTime<Utc>> = sqlx::query(
@@ -960,6 +982,7 @@ impl Scheduler {
         run_id: &str,
         outcome: &ReadyOutcome,
         facts: &crate::state::DagFacts,
+        version: &str,
     ) -> Result<usize, SchedulerError> {
         // `update_state` stamps the decision before evaluating dependencies; the reference
         // also records which scheduler job is responsible for the run.
@@ -1004,8 +1027,15 @@ impl Scheduler {
                     "airflow-scheduler: task deadlock (no runnable tasks); marking {dag_id}/{run_id} failed"
                 );
             }
-            self.produce_dag_callback(tx, dag_id, run_id, verdict != RunVerdict::Success, reason)
-                .await?;
+            self.produce_dag_callback(
+                tx,
+                dag_id,
+                run_id,
+                verdict != RunVerdict::Success,
+                reason,
+                version,
+            )
+            .await?;
             // `_check_last_n_dagruns_failed` is called only from the task-failure branch in
             // 3.4.1, never for a deadlock, a timeout or an API-set state. The run row above is
             // already failed in this transaction, so the last-N query counts it.
@@ -1033,6 +1063,7 @@ impl Scheduler {
         run_id: &str,
         failed: bool,
         reason: &str,
+        version: &str,
     ) -> Result<usize, SchedulerError> {
         let dag: Option<(Option<String>, Option<String>)> =
             sqlx::query_as("select relative_fileloc, bundle_name from dag where dag_id = $1")
@@ -1042,10 +1073,8 @@ impl Scheduler {
         let Some((filepath, bundle_name)) = dag else {
             return Ok(0);
         };
-        let Some((version, _)) = super::latest_dag_version(&mut **tx, dag_id).await? else {
-            return Ok(0);
-        };
-        let Some(data) = super::dag_document(&mut **tx, dag_id, &version).await? else {
+        // `get_dag_for_run`: the run's own version, never another Dag version.
+        let Some(data) = super::dag_document(&mut **tx, dag_id, version).await? else {
             return Ok(0);
         };
         let dag = data.get("dag").unwrap_or(&Value::Null);
@@ -1460,20 +1489,22 @@ mod tests {
             effective: Mutex::new(HashMap::new()),
         };
         let first = scheduler
-            .dag_facts(&mut tx, "d")
+            .dag_facts(&mut tx, "d", None)
             .await
             .expect("first read")
-            .expect("facts");
+            .expect("facts")
+            .0;
         // Same version and hash, unreadable document: a hit answers from the cache.
         sqlx::query("update serialized_dag set data = null")
             .execute(&mut *tx)
             .await
             .expect("update");
         let second = scheduler
-            .dag_facts(&mut tx, "d")
+            .dag_facts(&mut tx, "d", None)
             .await
             .expect("second read")
-            .expect("cached facts");
+            .expect("cached facts")
+            .0;
         assert_eq!(first.order, second.order);
 
         // The unsupported-feature warning is a real dag_warning row.
@@ -1629,10 +1660,11 @@ mod tests {
             effective: Mutex::new(HashMap::new()),
         };
         let facts = scheduler
-            .dag_facts(&mut tx, "d")
+            .dag_facts(&mut tx, "d", None)
             .await
             .expect("facts")
-            .expect("a serialized Dag");
+            .expect("a serialized Dag")
+            .0;
         assert_eq!(facts.order, ["v3"]);
         // The cache entry is keyed by the newest version, not by whichever row was read first.
         let current = crate::port::latest_dag_versions(&mut *tx, &["d".to_string()])

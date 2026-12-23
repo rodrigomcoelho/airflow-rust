@@ -23,6 +23,9 @@ use airflow_timetable::RunInfo;
 #[path = "schedule.rs"]
 mod schedule;
 
+#[path = "dag_changed.rs"]
+mod dag_changed;
+
 /// `DBLocks.SCHEDULER_CRITICAL_SECTION` (`utils/db.py`).
 const SCHEDULER_LOCK: i64 = 2;
 
@@ -926,13 +929,16 @@ impl Scheduler {
                 .effective
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cache.retain(|dag_id, _| runs.iter().any(|(active, _)| active == dag_id));
+            cache.retain(|dag_id, _| runs.iter().any(|(active, _, _, _)| active == dag_id));
         }
-        for (dag_id, run_id) in &runs {
+        for (dag_id, run_id, needs_verify, latest_version) in &runs {
             if skipped.contains(dag_id) {
                 continue;
             }
-            match self.schedule_run(dag_id, run_id).await {
+            match self
+                .schedule_run(dag_id, run_id, *needs_verify, latest_version.as_deref())
+                .await
+            {
                 Ok(done) => actions += done,
                 Err(SchedulerError::DagData(err)) => {
                     eprintln!("airflow-scheduler: skipping {err}");
@@ -1881,12 +1887,28 @@ impl Scheduler {
         Ok(updated as usize)
     }
 
-    async fn running_runs(&self) -> Result<Vec<(String, String)>, SchedulerError> {
+    /// The running runs this pass examines, each with `_verify_integrity_if_dag_changed`'s cheap
+    /// decision (`check_version_id_exists_in_dr`): a run with no instance at its Dag's latest
+    /// version needs the integrity check. One statement for the whole batch, with no extra
+    /// round trip per run; a run pinned to a bundle version never verifies (`SJR:3408`).
+    async fn running_runs(
+        &self,
+    ) -> Result<Vec<(String, String, bool, Option<String>)>, SchedulerError> {
         let rows = sqlx::query(
             r#"
-            select dr.dag_id, dr.run_id
+            select dr.dag_id, dr.run_id,
+                   latest.id::text as latest_version,
+                   (coalesce(dr.bundle_version, '') = '' and not exists (
+                       select 1 from task_instance ti
+                        where ti.dag_id = dr.dag_id and ti.run_id = dr.run_id
+                          and ti.dag_version_id = latest.id)) as needs_verify
               from dag_run dr
               join dag d on d.dag_id = dr.dag_id
+              left join lateral (
+                  select v.id from dag_version v
+                   where v.dag_id = dr.dag_id
+                   order by v.version_number desc
+                   limit 1) latest on true
              where dr.state = 'running'
                and dr.run_after <= now()
                and not d.is_paused and not d.is_stale
@@ -1899,7 +1921,14 @@ impl Scheduler {
         .await?;
         Ok(rows
             .iter()
-            .map(|row| (row.get("dag_id"), row.get("run_id")))
+            .map(|row| {
+                (
+                    row.get("dag_id"),
+                    row.get("run_id"),
+                    row.get("needs_verify"),
+                    row.get("latest_version"),
+                )
+            })
             .collect())
     }
 

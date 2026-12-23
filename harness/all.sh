@@ -444,6 +444,7 @@ step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
 step "scheduler/config-options" sh harness/scheduler/config-options.sh
 step "scheduler/auto-pause" sh harness/scheduler/auto-pause.sh
+step "scheduler/dag-changed" sh harness/scheduler/dag-changed.sh
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
 step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
