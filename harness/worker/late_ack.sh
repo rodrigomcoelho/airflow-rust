@@ -15,7 +15,7 @@ HOME_DIR="$(mktemp -d)"
 WORK="$HOME_DIR/work"
 mkdir -p "$WORK" "$HOME_DIR/logs" "$HOME_DIR/home"
 SIDE_EFFECT="$PWD/logs/late_ack_side_effects.txt"
-WORKER_LOG="$WORK/worker.log"
+WORKER_LOG="$WORK/worker-1.log"
 VISIBILITY=2
 WORKER_PIDS=()
 
@@ -34,8 +34,11 @@ cleanup() {
   if [ "$status" = 0 ]; then
     rm -rf "$HOME_DIR"
   else
-    # The workflow uploads every /tmp/*.log, so the worker log travels with the artifact.
-    cp "$WORKER_LOG" /tmp/late-ack-worker.log 2>/dev/null || true
+    # The workflow uploads every /tmp/*.log and *.txt, so all of them travel with the artifact.
+    for log in "$WORK"/worker-*.log; do
+      [ -f "$log" ] && cp "$log" "/tmp/late-ack-$(basename "$log")" 2>/dev/null || true
+    done
+    cp "$SIDE_EFFECT" /tmp/late-ack-side-effects.txt 2>/dev/null || true
     echo "a case failed: the worker and task logs are kept in $HOME_DIR" >&2
   fi
 }
@@ -89,8 +92,11 @@ wait_run() {
   return 1
 }
 
+STARTED=0
 start_worker() {
   local sleep_for="${1:-0}" concurrency="${2:-2}"
+  STARTED=$((STARTED + 1))
+  WORKER_LOG="$WORK/worker-$STARTED.log"
   env AIRFLOW_HOME="$HOME_DIR/home" \
     AIRFLOW__CORE__DAGS_FOLDER="$PWD/dags" \
     AIRFLOW__LOGGING__BASE_LOG_FOLDER="$HOME_DIR/logs" \
@@ -121,6 +127,9 @@ stop_worker() {
   tail -20 "$WORKER_LOG" >&2 || true
   return 1
 }
+
+# How many times the task of a given run wrote its line (the fixture writes tag:run_id).
+ran() { grep -c "^$1:$2$" "$SIDE_EFFECT" || true; }
 
 wait_unacked_empty() {
   for _ in $(seq 1 120); do
@@ -164,7 +173,7 @@ park_unacked() {
 park_unacked late_ack_restore restore_1 2026-11-19T00:00:00Z >/dev/null
 start_worker
 wait_run late_ack_restore restore_1 success
-[ "$(grep -c restore "$SIDE_EFFECT" || true)" = "1" ] || { echo "restored task did not run exactly once" >&2; exit 1; }
+[ "$(ran restore restore_1)" = "1" ] || { echo "restored task did not run exactly once" >&2; cat "$SIDE_EFFECT" >&2 || true; exit 1; }
 wait_unacked_empty
 
 # 1b. The same parked entry restored by kombu's own restore path (a Python worker's code).
@@ -180,7 +189,7 @@ PY
 [ "$(redis_cli LLEN default)" = "1" ] || { echo "kombu did not restore the parked message" >&2; exit 1; }
 start_worker
 wait_run late_ack_restore restore_2 success
-[ "$(grep -c restore "$SIDE_EFFECT" || true)" = "2" ] || { echo "kombu-restored task did not run exactly once" >&2; exit 1; }
+[ "$(ran restore restore_2)" = "1" ] || { echo "kombu-restored task did not run exactly once" >&2; cat "$SIDE_EFFECT" >&2 || true; exit 1; }
 wait_unacked_empty
 
 # 2. SIGKILL with a task in flight: the unacked entry survives the process and is restored after
@@ -210,10 +219,10 @@ sleep 1
 start_worker
 wait_unacked_empty
 for _ in $(seq 1 60); do
-  [ "$(grep -c kill "$SIDE_EFFECT" || true)" = "1" ] && break
+  [ "$(ran kill kill_1)" = "1" ] && break
   sleep 1
 done
-[ "$(grep -c kill "$SIDE_EFFECT" || true)" = "1" ] || { echo "the in-flight task did not end exactly once" >&2; exit 1; }
+[ "$(ran kill kill_1)" = "1" ] || { echo "the in-flight task did not end exactly once" >&2; cat "$SIDE_EFFECT" >&2 || true; exit 1; }
 
 # 2b. The worker's Redis connections die during a long task: the ack reconnects instead of
 # leaving the message unacked for the visibility timeout.
@@ -227,6 +236,7 @@ done
 [ "$(redis_cli HLEN unacked)" = "1" ] || { echo "the running task was not tracked in unacked" >&2; exit 1; }
 redis_cli CLIENT KILL TYPE normal >/dev/null || true
 wait_unacked_empty
+[ "$(ran kill kill_2)" = "1" ] || { echo "the task did not end exactly once after the reconnect" >&2; cat "$SIDE_EFFECT" >&2 || true; exit 1; }
 
 # 3. A redelivery for a finished task instance is discarded, not run again.
 stop_worker
@@ -247,7 +257,6 @@ wait_unacked_empty
 # 4. SIGTERM with a message arriving: the popped message is put back (a restore, not an ack), so
 # it runs exactly once after the restart and unacked ends empty.
 stop_worker
-before=$(grep -c kill "$SIDE_EFFECT" || true)
 submit late_ack_kill shutdown_late 2026-11-23T00:00:00Z
 for _ in $(seq 1 60); do
   [ "$(redis_cli LLEN default)" = "1" ] && break
@@ -297,7 +306,11 @@ done
 [ "$restored" = true ] || { echo "the shutdown pop was never exercised" >&2; exit 1; }
 start_worker
 wait_run late_ack_kill shutdown_late success
-[ "$(grep -c kill "$SIDE_EFFECT" || true)" = "$((before + 1))" ] || { echo "the shutdown task did not run exactly once" >&2; exit 1; }
+# The warm shutdown lets each slow task finish, so every started attempt ran exactly once.
+for n in $(seq 1 "$attempt"); do
+  [ "$(ran kill "shutdown_slow_$n")" = "1" ] || { echo "the slow task of attempt $n did not run exactly once" >&2; cat "$SIDE_EFFECT" >&2 || true; exit 1; }
+done
+[ "$(ran kill shutdown_late)" = "1" ] || { echo "the shutdown task did not run exactly once" >&2; cat "$SIDE_EFFECT" >&2 || true; exit 1; }
 wait_unacked_empty
 
 # 5. A broker that refuses publishes follows handle_failure: a retries=0 task is failed, a
