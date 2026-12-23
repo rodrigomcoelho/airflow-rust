@@ -233,7 +233,8 @@ run_side() { # reference | rust
   prepare
   if [ "$mode" = "rust" ]; then
     kill_own "target/debug/airflow-scheduler"
-    (sh scripts/run-rust-scheduler.sh > "$WORK/scheduler-$mode.log" 2>&1 &)
+    # No subshell: `$!` is the scheduler's own pid for the cleanup.
+    sh scripts/run-rust-scheduler.sh > "$WORK/scheduler-$mode.log" 2>&1 &
     RUST_PIDS+=("$!")
   else
     $COMPOSE start airflow-scheduler >/dev/null
