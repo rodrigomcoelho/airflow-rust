@@ -17,6 +17,7 @@ airflow-config = { workspace = true }
 airflow-daghash = { workspace = true }
 airflow-db = { workspace = true }
 chrono = { workspace = true }
+airflow-timetable = { workspace = true }
 chrono-tz = { workspace = true }
 serde = { workspace = true }
 # `preserve_order`: `extra` is re-serialised from the JSON document and keeps its key order.

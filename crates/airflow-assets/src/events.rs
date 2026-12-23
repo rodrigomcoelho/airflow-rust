@@ -307,6 +307,71 @@ pub fn mapper_for(var: &Map<String, Value>, name: &str, uri: &str) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
+/// Why a partitioned asset timetable cannot decode a partition key.
+#[derive(Debug)]
+pub enum PartitionDateError {
+    /// A mapper rejected the key (`InvalidPartitionKeyError`).
+    InvalidKey(String),
+    /// A custom mapper or key format this stack cannot run: 3.4.1 would have decoded it.
+    Unsupported(String),
+}
+
+/// `PartitionedAssetTimetable._decode_partition_date` (`timetables/simple.py:402-440`): every
+/// asset and ref of the condition asks its mapper for the key's temporal anchor. One common
+/// instant is the partition date; no temporal mapper, or mappers that disagree, give `None`.
+pub fn partition_date(
+    timetable: &Value,
+    partition_key: &str,
+) -> Result<Option<DateTime<Utc>>, PartitionDateError> {
+    let Some(var) = timetable.get("__var").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let Some(condition) = var.get("asset_condition") else {
+        return Ok(None);
+    };
+    let mut targets: Vec<(String, String)> = Vec::new();
+    let mut assets = Vec::new();
+    condition_assets(condition, &mut assets);
+    targets.extend(assets);
+    let mut refs = Vec::new();
+    condition_refs(condition, &mut refs);
+    targets.extend(refs.into_iter().map(|reference| match reference {
+        ConditionRef::Name(name) => (name, String::new()),
+        ConditionRef::Uri(uri) => (String::new(), uri),
+    }));
+    let mut anchors: BTreeSet<DateTime<Utc>> = BTreeSet::new();
+    for (name, uri) in targets {
+        let serialized = mapper_for(var, &name, &uri);
+        let mapper = PartitionMapper::parse(&serialized).map_err(|err| {
+            if err.is_unsupported() {
+                PartitionDateError::Unsupported(err.message().to_string())
+            } else {
+                PartitionDateError::InvalidKey(err.message().to_string())
+            }
+        })?;
+        match mapper.to_partition_date(partition_key) {
+            Ok(Some(anchor)) => {
+                anchors.insert(anchor);
+            }
+            Ok(None) => {}
+            Err(err) if err.is_unsupported() => {
+                return Err(PartitionDateError::Unsupported(err.message().to_string()));
+            }
+            Err(err) => {
+                return Err(PartitionDateError::InvalidKey(format!(
+                    "Partition key '{partition_key}' is invalid for this timetable's mappers: {}",
+                    err.message()
+                )));
+            }
+        }
+    }
+    Ok(anchors
+        .iter()
+        .next()
+        .copied()
+        .filter(|_| anchors.len() == 1))
+}
+
 /// `compute_rollup_fingerprint` (`timetables/base.py:553-600`): `"{name}|{uri}"` → encoded
 /// mapper, keys sorted.
 pub fn rollup_fingerprint(var: &Map<String, Value>) -> Value {

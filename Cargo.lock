@@ -93,6 +93,7 @@ dependencies = [
  "airflow-config",
  "airflow-daghash",
  "airflow-db",
+ "airflow-timetable",
  "chrono",
  "chrono-tz",
  "serde",
