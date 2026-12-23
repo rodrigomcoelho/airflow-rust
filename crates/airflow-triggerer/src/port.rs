@@ -2751,12 +2751,17 @@ mod tests {
     impl ScratchDatabase {
         /// A new empty database: the DSN's own database is never touched.
         async fn empty(dsn: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            // The clock is coarse: parallel tests can read the same timestamp.
+            static NEXT: AtomicU64 = AtomicU64::new(0);
             let admin = sqlx::PgPool::connect(dsn).await.expect("connect");
             let unique = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .expect("clock")
                 .as_nanos();
-            let name = format!("tr2_{}_{unique}", std::process::id());
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("tr2_{}_{unique}_{sequence}", std::process::id());
             sqlx::raw_sql(sqlx::AssertSqlSafe(format!("create database {name}")))
                 .execute(&admin)
                 .await
