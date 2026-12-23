@@ -949,6 +949,8 @@ impl Scheduler {
         ready: &ReadyOutcome,
     ) -> Result<usize, SchedulerError> {
         let mut count = 0;
+        // The team is a property of the Dag's bundle: read it once per Dag, not once per TI.
+        let mut team: Option<Option<String>> = None;
         for item in &ready.ready {
             let task = facts.tasks.get(&item.task_id);
             if item.action == ReadyAction::Schedule
@@ -956,20 +958,27 @@ impl Scheduler {
                 && task.start_from_trigger
                 && !task.runs_inline()
             {
-                if crate::start_from_trigger::defer(
+                if team.is_none() {
+                    team = Some(crate::start_from_trigger::dag_team(tx, dag_id).await?);
+                }
+                match crate::start_from_trigger::defer(
                     tx,
                     &item.id,
                     item.old_state.as_deref(),
-                    dag_id,
+                    team.as_ref().and_then(Option::as_deref),
                     task,
                 )
                 .await?
                 {
-                    // The TI is deferred, not scheduled: the triggerer starts it.
-                    continue;
+                    // Deferred: the triggerer starts it. Superseded: the row changed, so the
+                    // stale ready item is not scheduled either (and is no unsupported task).
+                    crate::start_from_trigger::Outcome::Deferred
+                    | crate::start_from_trigger::Outcome::Superseded => continue,
+                    crate::start_from_trigger::Outcome::NoArgs => {
+                        self.warn_unsupported(tx, dag_id, &item.task_id, "start_from_trigger")
+                            .await?;
+                    }
                 }
-                self.warn_unsupported(tx, dag_id, &item.task_id, "start_from_trigger")
-                    .await?;
             }
             count += write_ready(tx, item, task).await? as usize;
         }
