@@ -263,6 +263,7 @@ async fn authorize(
     let claims = match airflow_auth::verify_execution(&token) {
         Ok(claims) => claims,
         Err(err) => {
+            // Only the reason is logged (`AuthError::message`), never the token itself.
             eprintln!("airflow-execution: rejected token: {}", err.message());
             return invalid_auth_token().response();
         }
@@ -2565,6 +2566,72 @@ mod tests {
             assert_eq!(policy.token_types, *token_types, "{path} {method}");
             assert_eq!(policy.self_scope, *self_scope, "{path} {method}");
             assert_eq!(policy.liveness, *liveness, "{path} {method}");
+        }
+    }
+
+    /// Every route template registered by `router()`, read from the source so a new route
+    /// cannot be missed here.
+    fn registered_routes() -> Vec<String> {
+        let source = include_str!("router.rs");
+        let mut routes = Vec::new();
+        let mut rest = source;
+        while let Some(at) = rest.find(".route(") {
+            rest = &rest[at + ".route(".len()..];
+            let Some(start) = rest.find('"') else { break };
+            let Some(end) = rest[start + 1..].find('"') else {
+                break;
+            };
+            routes.push(rest[start + 1..start + 1 + end].to_string());
+            rest = &rest[start + 1 + end + 1..];
+        }
+        routes.sort();
+        routes.dedup();
+        routes
+    }
+
+    /// A route that addresses one task instance by id must declare ti:self, so a new one cannot
+    /// silently fall back to "execution, no self check".
+    #[test]
+    fn every_native_route_that_addresses_a_task_instance_has_its_self_scope() {
+        use axum::http::Method;
+        let routes = registered_routes();
+        assert!(
+            routes.len() > 30,
+            "the route scan found {} routes",
+            routes.len()
+        );
+        for path in &routes {
+            let addresses_a_ti = [
+                "/execution/task-instances/",
+                "/execution/store/ti/",
+                "/execution/hitlDetails/",
+                "/execution/task-reschedules/",
+            ]
+            .iter()
+            .any(|prefix| {
+                path.strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('{'))
+            });
+            for method in [
+                Method::GET,
+                Method::PATCH,
+                Method::POST,
+                Method::PUT,
+                Method::DELETE,
+            ] {
+                let policy = policy(path, &method);
+                assert_eq!(
+                    policy.self_scope == SelfScope::TaskInstance,
+                    addresses_a_ti,
+                    "{method} {path}"
+                );
+                // /run is the only native route that takes a workload token.
+                assert_eq!(
+                    policy.token_types == TokenTypes::ExecutionOrWorkload,
+                    path == "/execution/task-instances/{id}/run",
+                    "{path}"
+                );
+            }
         }
     }
 

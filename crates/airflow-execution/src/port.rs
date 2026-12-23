@@ -1886,8 +1886,10 @@ async fn prune_rtif(
         )
         delete from rtif_v2
          where task_instance_id in (
+             -- Every attempt, archived included: the reference's DELETE runs with
+             -- include_all_attempts=True (`renderedtifields.py:378-382`).
              select ti.id from task_instance ti
-              where ti.dag_id = $1 and ti.task_id = $3 and ti.working_set
+              where ti.dag_id = $1 and ti.task_id = $3
                 and ti.run_id in (select run_id from recent)
          )
         "#,

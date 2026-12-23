@@ -152,11 +152,16 @@ compare "no-scope" PUT "$HEARTBEAT" "$NO_SCOPE" '{"hostname":"test","pid":42}'
 # Token types: workload only on /run; callback only on the callback route.
 compare "workload-refused" PUT "$HEARTBEAT" "$WORKLOAD" '{"hostname":"h","pid":1}'
 compare "callback-refused" PATCH "/execution/task-instances/$LIVE_TI/run" "$CALLBACK" '{}'
-# One queued attempt per side: /run mutates the row it starts.
-compare_status "workload-accepted" PATCH "/execution/task-instances/$QUEUED_REF_TI/run" "$(mint "$QUEUED_REF_TI" workload)" \
-  "{\"state\":\"running\",\"hostname\":\"h\",\"unixname\":\"u\",\"pid\":1,\"start_date\":\"2026-11-19T00:00:00Z\"}"
-compare_status "workload-accepted-native" PATCH "/execution/task-instances/$QUEUED_NATIVE_TI/run" "$(mint "$QUEUED_NATIVE_TI" workload)" \
-  "{\"state\":\"running\",\"hostname\":\"h\",\"unixname\":\"u\",\"pid\":1,\"start_date\":\"2026-11-19T00:00:00Z\"}"
+# /run mutates the attempt it starts, so each side gets its own queued one.
+RUN_BODY="{\"state\":\"running\",\"hostname\":\"h\",\"unixname\":\"u\",\"pid\":1,\"start_date\":\"2026-11-19T00:00:00Z\"}"
+run_ref=$(call "$BASE" PATCH "/execution/task-instances/$QUEUED_REF_TI/run" "$(mint "$QUEUED_REF_TI" workload)" "$RUN_BODY" | grep -o '<<[0-9]*>>')
+run_native=$(call "$NATIVE" PATCH "/execution/task-instances/$QUEUED_NATIVE_TI/run" "$(mint "$QUEUED_NATIVE_TI" workload)" "$RUN_BODY" | grep -o '<<[0-9]*>>')
+if [ "$run_ref" != "$run_native" ] || [ "$run_ref" != "<<200>>" ]; then
+  echo "workload-accepted: reference $run_ref != native $run_native" >&2
+  FAILURES=$((FAILURES + 1))
+else
+  echo "workload-accepted: $run_ref"
+fi
 
 # Self scope: the subject must be the id in the path.
 compare "self-mismatch" GET "$HITL" "$(mint "$UNKNOWN_ID" execution)"
