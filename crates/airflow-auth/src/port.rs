@@ -316,6 +316,45 @@ mod tests {
     // The tests that configure the JWT through the environment must not interleave.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// Holds the environment lock and restores every named variable on drop, so a test never
+    /// leaks its configuration into another one (also when an assertion fails).
+    struct EnvGuard {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        // Declared last so the variables are restored while the lock is still held.
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl EnvGuard {
+        fn new(names: &[&'static str]) -> Self {
+            let lock = ENV_LOCK.lock().expect("env lock");
+            let saved = names
+                .iter()
+                .map(|name| (*name, std::env::var_os(name)))
+                .collect();
+            Self { saved, _lock: lock }
+        }
+
+        fn set(&self, name: &str, value: &str) {
+            // The tests hold ENV_LOCK, and the process has no other threads reading these.
+            unsafe {
+                std::env::set_var(name, value);
+            }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (name, value) in &self.saved {
+                unsafe {
+                    match value {
+                        Some(value) => std::env::set_var(name, value),
+                        None => std::env::remove_var(name),
+                    }
+                }
+            }
+        }
+    }
+
     fn claims(iat: i64, nbf: Option<i64>) -> Claims {
         Claims {
             sub: None,
@@ -352,10 +391,8 @@ mod tests {
 
     #[test]
     fn a_placeholder_secret_is_missing() {
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        unsafe {
-            std::env::set_var("AIRFLOW__API_AUTH__JWT_SECRET", "{JWT_SECRET_KEY}");
-        }
+        let guard = EnvGuard::new(&["AIRFLOW__API_AUTH__JWT_SECRET"]);
+        guard.set("AIRFLOW__API_AUTH__JWT_SECRET", "{JWT_SECRET_KEY}");
         assert_eq!(
             verify("not.a.token"),
             Err(AuthError::MissingSecret),
@@ -369,14 +406,15 @@ mod tests {
 
     #[test]
     fn execution_accepts_every_configured_audience() {
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        unsafe {
-            std::env::set_var("AIRFLOW__API_AUTH__JWT_SECRET", "unit-test-jwt-secret");
-            std::env::set_var(
-                "AIRFLOW__EXECUTION_API__JWT_AUDIENCE",
-                "first-audience, second-audience",
-            );
-        }
+        let guard = EnvGuard::new(&[
+            "AIRFLOW__API_AUTH__JWT_SECRET",
+            "AIRFLOW__EXECUTION_API__JWT_AUDIENCE",
+        ]);
+        guard.set("AIRFLOW__API_AUTH__JWT_SECRET", "unit-test-jwt-secret");
+        guard.set(
+            "AIRFLOW__EXECUTION_API__JWT_AUDIENCE",
+            "first-audience, second-audience",
+        );
         assert_eq!(
             audiences("execution_api", "default"),
             ["first-audience", "second-audience"]
@@ -405,12 +443,14 @@ mod tests {
     fn rest_requires_nbf_and_mints_the_configured_audience() {
         // The environment is the only configuration input available to this crate's tests; the
         // other tests here do not read these options.
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        unsafe {
-            std::env::set_var("AIRFLOW__API_AUTH__JWT_SECRET", "unit-test-jwt-secret");
-            std::env::set_var("AIRFLOW__API_AUTH__JWT_AUDIENCE", "unit-test-audience");
-            std::env::set_var("AIRFLOW__API_AUTH__JWT_ISSUER", "unit-test-issuer");
-        }
+        let guard = EnvGuard::new(&[
+            "AIRFLOW__API_AUTH__JWT_SECRET",
+            "AIRFLOW__API_AUTH__JWT_AUDIENCE",
+            "AIRFLOW__API_AUTH__JWT_ISSUER",
+        ]);
+        guard.set("AIRFLOW__API_AUTH__JWT_SECRET", "unit-test-jwt-secret");
+        guard.set("AIRFLOW__API_AUTH__JWT_AUDIENCE", "unit-test-audience");
+        guard.set("AIRFLOW__API_AUTH__JWT_ISSUER", "unit-test-issuer");
         let now = jsonwebtoken::get_current_timestamp() as i64;
         let minted = login_token_with_ttl("1", 0, now, 600).expect("mints");
         let decoded = jsonwebtoken::dangerous::insecure_decode::<serde_json::Value>(&minted)
