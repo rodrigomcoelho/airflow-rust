@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use airflow_readiness::TriggerRule;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 /// One task of the serialized Dag, reduced to the facts the scheduler reads.
@@ -36,6 +37,8 @@ pub struct TaskFacts {
     pub retry_delay_secs: f64,
     pub max_active_tis_per_dag: Option<i64>,
     pub max_active_tis_per_dagrun: Option<i64>,
+    /// Effective task start date (Dag fallback included), used by `PrevDagrunDep`.
+    pub start_date: Option<DateTime<Utc>>,
 }
 
 impl TaskFacts {
@@ -102,6 +105,7 @@ impl TaskFacts {
             max_active_tis_per_dagrun: task
                 .get("max_active_tis_per_dagrun")
                 .and_then(Value::as_i64),
+            start_date: None,
         })
     }
 
@@ -147,7 +151,8 @@ impl DagFacts {
                 continue;
             };
             let settings = tasks.settings(task_id).and_then(Result::ok);
-            if let Some(facts) = TaskFacts::from_effective(task_id, task, settings.as_ref()) {
+            if let Some(mut facts) = TaskFacts::from_effective(task_id, task, settings.as_ref()) {
+                facts.start_date = tasks.date_range(task_id).and_then(|range| range.0);
                 order.push(task_id.clone());
                 facts_by_id.insert(task_id.clone(), facts);
             }
@@ -437,36 +442,40 @@ impl SkipDecision {
     }
 }
 
+/// `_task_id_list`: a plain JSON list of task ids, or the serde wrapper of a collection.
 fn task_id_list(value: &Value) -> Option<Vec<String>> {
     let value = match value {
-        Value::Object(map) if map.contains_key("__classname__") => map.get("__data__")?,
+        Value::Object(map) => {
+            let classname = map.get("__classname__")?.as_str()?;
+            if !matches!(
+                classname,
+                "builtins.list" | "builtins.tuple" | "builtins.set" | "builtins.frozenset"
+            ) {
+                return None;
+            }
+            map.get("__data__")?
+        }
         value => value,
     };
-    let items = value.as_array()?;
-    items
+    value
+        .as_array()?
         .iter()
         .map(|item| item.as_str().map(str::to_string))
         .collect()
 }
 
-/// `_skip_decision`: parse a stored `skipmixin_key` value, `None` when malformed.
+/// `_skip_decision`: parse a stored `skipmixin_key` value, `None` when malformed (callers then
+/// treat the decision as absent, never as "waiting").
 pub fn skip_decision(value: &Value) -> Option<SkipDecision> {
-    let value = match value {
-        Value::Object(map)
-            if map.contains_key("__classname__")
-                && map.get("__classname").and_then(Value::as_str) == Some("dict") =>
-        {
-            map.get("__data__")?
-        }
-        value => value,
-    };
     let object = value.as_object()?;
-    let skipped = object
-        .get("skipped")
-        .and_then(task_id_list)
-        .unwrap_or_default();
-    let followed = object.get("followed").and_then(task_id_list);
-    Some(SkipDecision { skipped, followed })
+    let mut decision = SkipDecision::default();
+    if let Some(skipped) = object.get("skipped") {
+        decision.skipped = task_id_list(skipped)?;
+    }
+    if let Some(followed) = object.get("followed") {
+        decision.followed = Some(task_id_list(followed)?);
+    }
+    Some(decision)
 }
 
 /// Aggregate several attempts of one task (mapped instances) into the state the
@@ -635,6 +644,14 @@ mod tests {
             "__version__": 1, "__data__": ["x"]}});
         assert!(skip_decision(&wrapped).unwrap().skips("x"));
         assert!(skip_decision(&json!("nope")).is_none());
+        // A present but malformed field makes the whole decision absent.
+        assert!(skip_decision(&json!({"skipped": 3})).is_none());
+        assert!(
+            skip_decision(&json!({"skipped": {"__classname__": "custom.X",
+            "__data__": ["x"]}}))
+            .is_none()
+        );
+        assert!(skip_decision(&json!({"skipped": [], "followed": "nope"})).is_none());
     }
 
     #[test]

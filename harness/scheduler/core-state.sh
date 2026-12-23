@@ -95,7 +95,12 @@ dump() {
   local out="$1"
   psql_q "select dag_id || '|' || run_id || '|' || coalesce(state, 'null') || '|' || run_type || '|' || logical_date
             from dag_run where dag_id like 'sc1\_%' order by dag_id, run_id" > "$out.runs"
-  psql_q "select dag_id || '|' || task_id || '|' || region_index || '|' || coalesce(state, 'null') || '|' || try_number || '|' || queue || '|' || pool
+  # The attempt's state and the null-ness of its dates/duration (set_state fills them).
+  psql_q "select dag_id || '|' || task_id || '|' || region_index || '|' || coalesce(state, 'null')
+                 || '|' || try_number || '|' || queue || '|' || pool
+                 || '|' || case when start_date is null then 'start-null' else 'start-set' end
+                 || '|' || case when end_date is null then 'end-null' else 'end-set' end
+                 || '|' || case when duration is null then 'dur-null' else 'dur-set' end
             from task_instance where dag_id like 'sc1\_%'
            order by dag_id, task_id, region_index, try_number, coalesce(state, '')" > "$out.tis"
 }

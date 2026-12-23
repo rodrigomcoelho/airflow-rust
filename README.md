@@ -23,7 +23,7 @@ decisions and accepted gaps are in [`docs/MAP.md`](docs/MAP.md) and [`docs/DECIS
 | Part | Implementation |
 | --- | --- |
 | api-server (API v2, UI, `/execution/`, auth) | Rust front door; the Python api-server runs in the container as the fallback for routes outside the recorded corpus |
-| scheduler | Rust (SC1: core state; gaps em `docs/FUNCTIONAL_GAPS_SCHEDULER.md`) |
+| scheduler | Rust (SC1: core state; gaps in `docs/FUNCTIONAL_GAPS_SCHEDULER.md`) |
 | dag-processor | Rust manager; a CPython child imports and parses DAG files |
 | worker | Rust worker; a CPython child runs each task |
 | triggerer | Rust manager; a CPython child runs each trigger |

@@ -517,6 +517,13 @@ impl Scheduler {
         if let Err(err) = self.reconcile_dag_cache().await {
             eprintln!("airflow-scheduler: dag cache reconcile: {err}");
         }
+        // A run that finished or was deleted elsewhere never clears its own backoff.
+        self.run_failures
+            .lock()
+            .expect("run failures")
+            .retain(|_, (_, until)| {
+                *until + std::time::Duration::from_secs(60) > std::time::Instant::now()
+            });
         let runs = self.running_runs().await?;
         {
             let mut cache = self

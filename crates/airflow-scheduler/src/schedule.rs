@@ -9,7 +9,7 @@
 //! state-checked updates, so two schedulers (or a worker through the Execution API) can never
 //! double-apply a decision.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -35,6 +35,104 @@ fn is_finished(state: Option<&str>) -> bool {
 
 /// `(state, deadlock check allowed, max_active_tis_per_dag, max_active_tis_per_dagrun)`.
 type UnfinishedTi = (Option<String>, bool, Option<i64>, Option<i64>);
+
+/// The run's current task instances, one row per `(task_id, region)`.
+async fn load_ti_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+) -> Result<Vec<sqlx::postgres::PgRow>, SchedulerError> {
+    Ok(sqlx::query(
+        r#"
+        select id::text as id, task_id, region_index, state, retry_at
+          from task_instance
+         where dag_id = $1 and run_id = $2 and working_set
+         order by task_id, region_index
+        "#,
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// Group a run's TI rows by task (for the upstream aggregation) and by `(task_id, region)`.
+fn grouped_rows(
+    rows: &[sqlx::postgres::PgRow],
+    facts: &crate::state::DagFacts,
+) -> (
+    HashMap<String, Vec<Option<String>>>,
+    HashMap<(String, i32), TiRow>,
+) {
+    let mut by_task: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    let mut ids: HashMap<(String, i32), TiRow> = HashMap::new();
+    for row in rows {
+        let task_id: String = row.get("task_id");
+        if !facts.tasks.contains_key(&task_id) {
+            continue;
+        }
+        let region: i32 = row.get("region_index");
+        let state: Option<String> = row.get("state");
+        by_task
+            .entry(task_id.clone())
+            .or_default()
+            .push(state.clone());
+        ids.insert(
+            (task_id, region),
+            (row.get("id"), state, row.get("retry_at")),
+        );
+    }
+    (by_task, ids)
+}
+
+/// The previous run's logical date and its task states (one entry per task and attempt).
+type PreviousStates = (DateTime<Utc>, HashMap<String, Vec<Option<String>>>);
+
+/// The previous run `PrevDagrunDep` selects and its task states, or `None` for the first run.
+/// A row with a NULL `task_id` means the previous run exists but has no instance of that task.
+async fn previous_run_states(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    catchup: bool,
+) -> Result<Option<PreviousStates>, SchedulerError> {
+    let rows = sqlx::query(
+        r#"
+        with prev as (
+            select run_id, logical_date from dag_run
+             where dag_id = $1
+               and logical_date < (select logical_date from dag_run
+                                    where dag_id = $1 and run_id = $2)
+               and (not $3::boolean or run_type <> 'manual')
+             order by logical_date desc
+             limit 1
+        )
+        select prev.logical_date, ti.task_id, ti.state
+          from prev left join task_instance ti
+            on ti.dag_id = $1 and ti.run_id = prev.run_id and ti.working_set
+        "#,
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(catchup)
+    .fetch_all(&mut **tx)
+    .await?;
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let logical_date: Option<DateTime<Utc>> = first.get("logical_date");
+    let Some(logical_date) = logical_date else {
+        return Ok(None);
+    };
+    let mut states: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    for row in &rows {
+        let task_id: Option<String> = row.get("task_id");
+        if let Some(task_id) = task_id {
+            states.entry(task_id).or_default().push(row.get("state"));
+        }
+    }
+    Ok(Some((logical_date, states)))
+}
 
 /// `(task_instance.id, state, retry_at)` of one `(task_id, region_index)`.
 type TiRow = (String, Option<String>, Option<DateTime<Utc>>);
@@ -68,29 +166,57 @@ struct ReadyOutcome {
 impl Scheduler {
     /// The parsed facts of a Dag: from the bounded cache when the stored version and hash
     /// match, otherwise read once and cached. Only [`DagFacts`] is kept, never the raw document.
+    /// The metadata row is always read (one small query); the document is transferred only on a
+    /// cache miss.
     pub(super) async fn dag_facts(
         &self,
+        tx: &mut Transaction<'_, Postgres>,
         dag_id: &str,
     ) -> Result<Option<std::sync::Arc<crate::state::DagFacts>>, SchedulerError> {
         let row = sqlx::query(
-            "select dag_version_id::text as version, dag_hash, data \
-             from serialized_dag where dag_id = $1",
+            "select dag_version_id::text as version, dag_hash from serialized_dag where dag_id = $1",
         )
         .bind(dag_id)
-        .fetch_optional(self.pool)
+        .fetch_optional(&mut **tx)
         .await?;
         let Some(row) = row else {
             return Ok(None);
         };
-        // A compressed row stays JSON null here: treat it as missing, never as an empty Dag.
-        let data: Option<Value> = row.try_get("data")?;
-        let Some(data) = data.filter(|value| {
-            !value.is_null() && !value.get("dag").unwrap_or(&Value::Null).is_null()
-        }) else {
-            return Ok(None);
-        };
         let version: String = row.get("version");
         let hash: String = row.get("dag_hash");
+        if let Some(facts) = self
+            .dag_cache
+            .lock()
+            .expect("dag cache")
+            .get(dag_id, &version, &hash)
+        {
+            return Ok(Some(facts));
+        }
+
+        let row = sqlx::query("select data, data_compressed from serialized_dag where dag_id = $1")
+            .bind(dag_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        // A compressed row has JSON null in `data`: decode `data_compressed` like the rest of
+        // the stack does (`airflow_db::decode_compressed_payload`), never treat it as an empty Dag.
+        let stored: Option<Value> = row.try_get("data")?;
+        let data = match stored.filter(|value| !value.is_null()) {
+            Some(data) => data,
+            None => {
+                let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
+                let Some(blob) = compressed else {
+                    return Ok(None);
+                };
+                airflow_db::decode_compressed_payload(&blob)
+                    .map_err(|err| SchedulerError::Database(sqlx::Error::Protocol(err)))?
+            }
+        };
+        if data.get("dag").unwrap_or(&Value::Null).is_null() {
+            return Ok(None);
+        }
 
         // Effective task settings, shared with the rest of the scheduler and keyed like the
         // facts; retries, trigger rules and past-dependency flags come from it, never from a
@@ -117,14 +243,6 @@ impl Scheduler {
             }
         };
 
-        if let Some(facts) = self
-            .dag_cache
-            .lock()
-            .expect("dag cache")
-            .get(dag_id, &version, &hash)
-        {
-            return Ok(Some(facts));
-        }
         let facts = std::sync::Arc::new(crate::state::DagFacts::from_tasks(
             &tasks,
             data.get("dag").unwrap_or(&Value::Null),
@@ -190,7 +308,7 @@ impl Scheduler {
             return Ok(0);
         }
         let outcome: Result<usize, SchedulerError> = async {
-            let Some(facts) = self.dag_facts(dag_id).await? else {
+            let Some(facts) = self.dag_facts(&mut tx, dag_id).await? else {
                 return Err(SchedulerError::MissingDag(dag_id.to_string()));
             };
             if facts.fail_fast {
@@ -288,9 +406,15 @@ impl Scheduler {
         sqlx::query(
             r#"
             update task_instance
-               set state = 'skipped', end_date = now(),
-                   duration = case when start_date is not null
-                                   then extract(epoch from (now() - start_date)) end
+               set state = 'skipped',
+                   start_date = coalesce(start_date, now()),
+                   end_date = coalesce(end_date, now()),
+                   duration = extract(epoch from (coalesce(end_date, now())
+                                                 - coalesce(start_date, now()))),
+                   retry_reason = case when state = 'up_for_retry' then null else retry_reason end,
+                   retry_delay_override = case when state = 'up_for_retry' then null
+                                               else retry_delay_override end,
+                   retry_at = case when state = 'up_for_retry' then null else retry_at end
              where dag_id = $1 and run_id = $2 and working_set
                and (state is null or state not in
                     ('success', 'failed', 'skipped', 'removed', 'upstream_failed'))
@@ -315,18 +439,7 @@ impl Scheduler {
         facts: &crate::state::DagFacts,
     ) -> Result<ReadyOutcome, SchedulerError> {
         let mut outcome = ReadyOutcome::default();
-        let rows = sqlx::query(
-            r#"
-            select id::text as id, task_id, region_index, state, retry_at
-              from task_instance
-             where dag_id = $1 and run_id = $2 and working_set
-             order by task_id, region_index
-            "#,
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .fetch_all(&mut **tx)
-        .await?;
+        let mut rows = load_ti_rows(tx, dag_id, run_id).await?;
 
         // `_filter_tis_and_exclude_removed`: a TI whose task left the Dag becomes removed.
         let known: Vec<String> = facts.tasks.keys().cloned().collect();
@@ -343,24 +456,7 @@ impl Scheduler {
         .rows_affected()
             > 0;
 
-        let mut by_task: HashMap<String, Vec<Option<String>>> = HashMap::new();
-        let mut ids: HashMap<(String, i32), TiRow> = HashMap::new();
-        for row in &rows {
-            let task_id: String = row.get("task_id");
-            if !facts.tasks.contains_key(&task_id) {
-                continue;
-            }
-            let region: i32 = row.get("region_index");
-            let state: Option<String> = row.get("state");
-            by_task
-                .entry(task_id.clone())
-                .or_default()
-                .push(state.clone());
-            ids.insert(
-                (task_id, region),
-                (row.get("id"), state, row.get("retry_at")),
-            );
-        }
+        let (mut by_task, mut ids) = grouped_rows(&rows, facts);
 
         // Plain version reconcile: a task added to the Dag after the run started has no TI row,
         // and without one its downstream would wait forever. The document is re-read only in
@@ -428,9 +524,16 @@ impl Scheduler {
                         return Err(err.into());
                     }
                     Err(airflow_dags::CreateTaskInstancesError::ExecutorConfig(err)) => {
-                        eprintln!("airflow-scheduler: error: dag {dag_id}: {err}");
+                        // The run cannot be decided with a task whose TI was not created;
+                        // fail it into backoff instead of finishing without that task.
+                        return Err(SchedulerError::Database(sqlx::Error::Protocol(format!(
+                            "dag {dag_id}: {err}"
+                        ))));
                     }
                 }
+                // The new rows take part in this pass's decision, not the next one.
+                rows = load_ti_rows(tx, dag_id, run_id).await?;
+                (by_task, ids) = grouped_rows(&rows, facts);
             }
         }
 
@@ -459,41 +562,53 @@ impl Scheduler {
         // Previous run states (`PrevDagrunDep`), one query for the whole run and only when a
         // task needs them: catchup Dags use the previous scheduled run, others the previous run.
         let previous = if facts.tasks.values().any(|task| task.depends_on_past) {
-            let rows = sqlx::query(
+            // The first run of a backfill has no past to look at (`sort_ordinal == 1`).
+            let first_in_backfill: bool = sqlx::query_scalar(
                 r#"
-                with prev as (
-                    select run_id from dag_run
-                     where dag_id = $1
-                       and logical_date < (select logical_date from dag_run
-                                            where dag_id = $1 and run_id = $2)
-                       and (not $3::boolean or run_type <> 'manual')
-                     order by logical_date desc
-                     limit 1
-                )
-                select ti.task_id, ti.state
-                  from prev left join task_instance ti
-                    on ti.dag_id = $1 and ti.run_id = prev.run_id and ti.working_set
+                select exists (
+                    select 1 from dag_run r
+                      join backfill_dag_run b on b.dag_run_id = r.id
+                     where r.dag_id = $1 and r.run_id = $2 and b.sort_ordinal = 1)
                 "#,
             )
             .bind(dag_id)
             .bind(run_id)
-            .bind(facts.catchup)
-            .fetch_all(&mut **tx)
+            .fetch_one(&mut **tx)
             .await?;
-            if rows.is_empty() {
+            if first_in_backfill {
                 None
             } else {
-                let mut states: HashMap<String, Vec<Option<String>>> = HashMap::new();
-                for row in &rows {
-                    let task_id: String = row.get("task_id");
-                    if !task_id.is_empty() {
-                        states.entry(task_id).or_default().push(row.get("state"));
-                    }
-                }
-                Some(states)
+                previous_run_states(tx, dag_id, run_id, facts.catchup).await?
             }
         } else {
             None
+        };
+
+        // `_has_any_prior_tis` for `ignore_first_depends_on_past`, one query when it matters.
+        let prior_tis: HashSet<String> = if facts
+            .tasks
+            .values()
+            .any(|task| task.ignore_first_depends_on_past)
+        {
+            sqlx::query(
+                r#"
+                    select distinct ti.task_id
+                      from task_instance ti
+                      join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+                     where ti.dag_id = $1 and ti.working_set
+                       and dr.logical_date < (select logical_date from dag_run
+                                               where dag_id = $1 and run_id = $2)
+                    "#,
+            )
+            .bind(dag_id)
+            .bind(run_id)
+            .fetch_all(&mut **tx)
+            .await?
+            .iter()
+            .map(|row| row.get::<String, _>("task_id"))
+            .collect()
+        } else {
+            HashSet::new()
         };
 
         // `skipmixin_key` XComs of the run, one query.
@@ -502,7 +617,8 @@ impl Scheduler {
             select ti.task_id, ti.region_index, x.value
               from xcom_v2 x
               join task_instance ti on ti.id = x.task_instance_id
-             where ti.dag_id = $1 and ti.run_id = $2 and x.key = 'skipmixin_key'
+             where ti.dag_id = $1 and ti.run_id = $2 and ti.working_set
+               and x.key = 'skipmixin_key'
             "#,
         )
         .bind(dag_id)
@@ -598,10 +714,8 @@ impl Scheduler {
                             break;
                         }
                         Some(_) => {}
-                        None => {
-                            skip_decision = airflow_readiness::SkipDecision::Unknown;
-                            break;
-                        }
+                        // Malformed is absent: the reference logs and ignores it.
+                        None => {}
                     },
                 }
             }
@@ -617,7 +731,7 @@ impl Scheduler {
                     });
 
             let downstream_state: Option<String> = if task.wait_for_downstream {
-                previous.as_ref().and_then(|states| {
+                previous.as_ref().and_then(|(_, states)| {
                     let attempts: Vec<Option<String>> = task
                         .downstream
                         .iter()
@@ -634,11 +748,24 @@ impl Scheduler {
             let previous_run = if task.depends_on_past {
                 previous
                     .as_ref()
-                    .map(|states| airflow_readiness::PreviousRun {
+                    .filter(|(logical_date, _)| {
+                        // With catchup, a previous run older than the task's start date is the
+                        // first one for the task (`PrevDagrunDep`).
+                        !(facts.catchup
+                            && task.start_date.is_some_and(|start| *logical_date < start))
+                    })
+                    .map(|(_, states)| airflow_readiness::PreviousRun {
                         task_state: states.get(task_id).and_then(|attempts| {
                             state::aggregate_state(attempts.iter().map(|state| state.as_deref()))
                         }),
                         downstream_state: downstream_state.as_deref(),
+                    })
+                    .filter(|run| {
+                        // `ignore_first_depends_on_past`: no instance in the previous run and
+                        // none ever before passes as the first instance of the task.
+                        !(run.task_state.is_none()
+                            && task.ignore_first_depends_on_past
+                            && !prior_tis.contains(task_id))
                     })
             } else {
                 None
@@ -825,12 +952,8 @@ impl Scheduler {
                     "airflow-scheduler: task deadlock (no runnable tasks); marking {dag_id}/{run_id} failed"
                 );
             }
-            if let Err(err) = self
-                .produce_dag_callback(tx, dag_id, run_id, verdict != RunVerdict::Success, reason)
-                .await
-            {
-                println!("airflow-scheduler: callback for {dag_id}.{run_id}: {err}");
-            }
+            self.produce_dag_callback(tx, dag_id, run_id, verdict != RunVerdict::Success, reason)
+                .await?;
         }
         Ok(updated as usize)
     }
@@ -1024,9 +1147,22 @@ async fn write_ready(
             } else {
                 "upstream_failed"
             };
+            // `TaskInstance.set_state`: stamp the attempt's dates and leave the retry fields
+            // behind when the pending attempt never runs.
             sqlx::query(
-                "update task_instance set state = $2 \
-                 where id = $1::uuid and state is not distinct from $3",
+                r#"
+                update task_instance
+                   set state = $2,
+                       start_date = coalesce(start_date, now()),
+                       end_date = coalesce(end_date, now()),
+                       duration = extract(epoch from (coalesce(end_date, now())
+                                                     - coalesce(start_date, now()))),
+                       retry_reason = case when $3 = 'up_for_retry' then null else retry_reason end,
+                       retry_delay_override = case when $3 = 'up_for_retry' then null
+                                                   else retry_delay_override end,
+                       retry_at = case when $3 = 'up_for_retry' then null else retry_at end
+                 where id = $1::uuid and state is not distinct from $3
+                "#,
             )
             .bind(&item.id)
             .bind(next)
@@ -1077,11 +1213,15 @@ mod tests {
                 try_number integer not null default 0,
                 retry_at timestamptz,
                 retry_delay_override integer,
-                retry_reason varchar(100)
+                retry_reason varchar(100),
+                start_date timestamptz,
+                end_date timestamptz,
+                duration double precision
             );
             insert into task_instance (id, state) values
                 ('00000000-0000-0000-0000-000000000001', 'success'),
-                ('00000000-0000-0000-0000-000000000002', 'up_for_retry');
+                ('00000000-0000-0000-0000-000000000002', 'up_for_retry'),
+                ('00000000-0000-0000-0000-000000000003', null);
             "#,
         )
         .execute(&mut *tx)
@@ -1111,6 +1251,77 @@ mod tests {
             Some("scheduled"),
             "the up_for_retry row is scheduled"
         );
+
+        // `TaskInstance.set_state` stamps the attempt: dates and duration are filled.
+        let skipped = ReadyTi {
+            id: "00000000-0000-0000-0000-000000000003".to_string(),
+            task_id: "mapped".to_string(),
+            old_state: None,
+            action: ReadyAction::Skipped,
+        };
+        assert_eq!(
+            write_ready(&mut tx, &skipped, None).await.expect("write"),
+            1
+        );
+        let (state, start, end, duration): (Option<String>, bool, bool, bool) = sqlx::query_as(
+            "select state, start_date is not null, end_date is not null, duration is not null
+               from task_instance where id = '00000000-0000-0000-0000-000000000003'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .expect("read the skipped row");
+        assert_eq!(state.as_deref(), Some("skipped"));
+        assert!(
+            start && end && duration,
+            "set_state fills the attempt fields"
+        );
+        tx.rollback().await.expect("rollback");
+    }
+
+    /// A previous run that exists but has no instance of the task: the row comes back with a
+    /// NULL task_id and must be skipped, not unwrapped into a panic.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn previous_run_rows_without_a_task_instance_are_skipped() {
+        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let pool = sqlx::PgPool::connect(&dsn).await.expect("connect");
+        let mut tx = pool.begin().await.expect("transaction");
+        sqlx::raw_sql(
+            r#"
+            create temp table dag_run (
+                dag_id varchar(250), run_id varchar(250), logical_date timestamptz,
+                run_type varchar(20)
+            );
+            create temp table task_instance (
+                dag_id varchar(250), run_id varchar(250), task_id varchar(250),
+                state varchar(20), working_set boolean
+            );
+            insert into dag_run values
+                ('d', 'prev', '2026-01-01T00:00:00Z', 'scheduled'),
+                ('d', 'current', '2026-01-02T00:00:00Z', 'manual');
+            insert into task_instance values
+                ('d', 'prev', 'present', 'success', true);
+            "#,
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("fixture");
+
+        let (logical, states) = previous_run_states(&mut tx, "d", "current", false)
+            .await
+            .expect("a missing task instance must not panic")
+            .expect("there is a previous run");
+        assert_eq!(
+            logical,
+            DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc)
+        );
+        assert_eq!(
+            states.get("present").unwrap(),
+            &[Some("success".to_string())]
+        );
+        assert!(states.get("absent").is_none());
         tx.rollback().await.expect("rollback");
     }
 }
