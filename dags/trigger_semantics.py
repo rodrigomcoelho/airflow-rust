@@ -122,6 +122,23 @@ with DAG(
         trigger_name="SuccessTrigger",
         trigger_kwargs={"name": "cb-no"},
     )
+    fail_cb = DeferOperator(
+        task_id="fail_cb",
+        scenario="callbacks",
+        trigger_name="RetryTrigger",
+        trigger_kwargs={"name": "fail-cb"},
+        retries=0,
+        on_failure_callback=_callback_marker("fail-cb"),
+    )
+    retry_cb = DeferOperator(
+        task_id="retry_cb",
+        scenario="callbacks",
+        trigger_name="RetryTrigger",
+        trigger_kwargs={"name": "retry-cb"},
+        retries=1,
+        retry_delay=timedelta(seconds=5),
+        on_retry_callback=_callback_marker("retry-cb"),
+    )
     retry = DeferOperator(
         task_id="retry",
         scenario="retry",

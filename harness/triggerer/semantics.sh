@@ -18,6 +18,12 @@ api() { curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicatio
 has() { [ -f "$MARKERS" ] && grep -qx "$1" "$MARKERS"; }
 count() { [ -f "$MARKERS" ] && grep -c "^$1" "$MARKERS" || true; }
 yes_no() { if "$@" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+# 3.4.1 never runs a success callback requested by a triggerer: the dag processor logs one
+# "not a failure callback" warning per request instead.
+dag_warning() {
+  $COMPOSE logs airflow-dag-processor 2>/dev/null \
+    | grep "Task callback requested but is not a failure callback" | grep -c "$1" || true
+}
 
 for _ in $(seq 1 90); do
   [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$BASE/api/v2/dags/trigger_semantics")" = "200" ] && break
@@ -129,13 +135,29 @@ wait_marker no-retry-run-1 90
 wait_ti_state no_retry failed 150
 printf 'no-retry: runs=%s task=failed\n' "$(count no-retry-run-)"
 
-# Success callback: requested only when the task has one; the callback itself is the proof.
+# Success callback: 3.4.1 writes the TaskCallbackRequest, but the dag processor refuses to run
+# a success callback requested by a triggerer ("not a failure callback"), so prove the request:
+# one warning for cb_yes, none for cb_no, and the user callback never runs.
 trigger_run callback
 wait_ti_state cb_yes success 120
 wait_ti_state cb_no success 120
-for _ in $(seq 1 60); do has callback-cb-yes && break; sleep 1; done
-printf 'callback: with=%s without=%s\n' "$(count callback-cb-yes)" "$(count callback-cb-no)"
-[ "$(count callback-cb-yes)" = "1" ] && [ "$(count callback-cb-no)" = "0" ]
+for _ in $(seq 1 60); do [ "$(dag_warning cb_yes)" -ge 1 ] && break; sleep 1; done
+printf 'callback: yes-request=%s no-request=%s marker=%s\n' \
+  "$(dag_warning cb_yes)" "$(dag_warning cb_no)" "$(count callback-cb-yes)"
+[ "$(dag_warning cb_yes)" = "1" ]
+[ "$(dag_warning cb_no)" = "0" ]
+[ "$(count callback-cb-yes)" = "0" ]
+
+# Real callbacks: a failure event with no retries left runs on_failure_callback; a failure with
+# a retry left runs on_retry_callback once and the task succeeds on the second attempt.
+rm -f "$PWD/logs/trigger_fixture/fail-cb-attempts" "$PWD/logs/trigger_fixture/retry-cb-attempts"
+trigger_run callbacks
+wait_ti_state fail_cb failed 150
+wait_ti_state retry_cb success 180
+for _ in $(seq 1 60); do has callback-fail-cb && has callback-retry-cb && break; sleep 1; done
+printf 'callbacks: failure=%s retry=%s\n' "$(count callback-fail-cb)" "$(count callback-retry-cb)"
+[ "$(count callback-fail-cb)" = "1" ]
+[ "$(count callback-retry-cb)" = "1" ]
 
 # Two triggerers at once: each trigger runs in exactly one of them.
 if [ "$MODE" = "--rust" ]; then
