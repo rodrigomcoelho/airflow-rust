@@ -97,13 +97,15 @@ update dag_run set bundle_version = 'harness', created_dag_version_id = '$SYNTH_
  where dag_id = 'canary' and run_id = '$RUN';
 SQL
 
-# Two extra instances of `consume`, one per map index, to compare the log's map_index.
+# Two extra instances of `consume`, one per map index, to compare the log's map_index, and an
+# archived one (outside the working set) the reference's joined DagRun filters out.
 psql_stdin <<SQL
 insert into task_instance
 select (jsonb_populate_record(null::task_instance,
           to_jsonb(t) || jsonb_build_object('id', gen_random_uuid(), 'region_index', n,
-                                           'state', 'queued'))).*
-  from task_instance t cross join (values (0), (1)) as v(n)
+                                           'state', 'queued',
+                                           'working_set', case when n = 2 then null else true end))).*
+  from task_instance t cross join (values (0), (1), (2)) as v(n)
  where t.dag_id = 'canary' and t.run_id = '$RUN' and t.task_id = 'consume';
 SQL
 KEEP_IDS=$(psql_q "select string_agg(id::text, ',') from task_instance where dag_id = 'canary' and run_id = '$RUN'" | tr -d '\r\n')
@@ -133,7 +135,10 @@ reset_fixture() {
                  retry_at = '2026-11-19T10:01:00Z'
            where dag_id = 'canary' and run_id = '$RUN' and task_id = 'flaky';
           update task_instance set state = 'queued', end_date = null, duration = null
-           where dag_id = 'canary' and run_id = '$RUN' and task_id = 'deferrable'" >/dev/null
+           where dag_id = 'canary' and run_id = '$RUN' and task_id = 'deferrable';
+          update task_instance set working_set = null
+           where dag_id = 'canary' and run_id = '$RUN' and task_id = 'consume'
+             and region_index = 2" >/dev/null
 }
 
 dump() {

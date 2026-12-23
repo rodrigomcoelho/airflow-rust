@@ -275,7 +275,8 @@ async fn failed_terminal_state_stops_the_remaining_tasks() {
     assert_eq!(state(pool, TEARDOWN).await.as_deref(), Some("queued"));
     assert_eq!(state(pool, OUTSIDE).await.as_deref(), Some("queued"));
     assert_eq!(state(pool, FINISHED).await.as_deref(), Some("success"));
-    // An archived attempt outside the working set keeps its state but still gets the log row.
+    // The reference's `fetch_task_instances` inner-joins the working-set DagRun, so an archived
+    // attempt is not in the stopped set at all.
     assert_eq!(state(pool, ARCHIVED).await.as_deref(), Some("queued"));
     // `updated_at` is set on every written row (its 3.4.1 onupdate), and only on those.
     for (id, changed) in [
@@ -310,7 +311,6 @@ async fn failed_terminal_state_stops_the_remaining_tasks() {
     assert_eq!(
         logs,
         vec![
-            ("archived".to_string(), "skip task".to_string()),
             ("deferred_one".to_string(), "skip task".to_string()),
             ("mapped".to_string(), "fail task".to_string()),
             ("mapped".to_string(), "skip task".to_string()),

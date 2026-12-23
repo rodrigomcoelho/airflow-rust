@@ -1124,8 +1124,7 @@ async fn stop_remaining_tasks(
         .map(|(task_id, _)| task_id.clone())
         .collect();
 
-    // The Log rows the reference adds before `set_state`, even when it then changes nothing
-    // (a non-running task outside the working set).
+    // The Log rows the reference adds before `set_state`: one per stopped attempt.
     sqlx::query(
         r#"
         insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
@@ -1143,6 +1142,7 @@ async fn stop_remaining_tasks(
            and ti.task_id <> $3
            and ti.task_id = any($4::text[])
            and (ti.state is null or ti.state = any($5::text[]))
+           and ti.working_set is not null
         "#,
     )
     .bind(&dag_id)
@@ -1181,7 +1181,7 @@ async fn stop_remaining_tasks(
            and ti.task_id <> $3
            and ti.task_id = any($4::text[])
            and (ti.state is null or ti.state = any($5::text[]))
-           and (ti.state = 'running' or ti.working_set is not null)
+           and ti.working_set is not null
         "#,
     )
     .bind(&dag_id)
