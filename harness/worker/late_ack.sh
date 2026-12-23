@@ -29,7 +29,6 @@ cleanup() {
   kill_own "target/debug/airflow-worker"
   kill_own "target/debug/airflow-scheduler"
   kill_own "target/debug/airflow-execution"
-  rm -f dags/late_ack.py "$SIDE_EFFECT"
   $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
   if [ "$status" = 0 ]; then
     rm -rf "$HOME_DIR"
@@ -41,6 +40,7 @@ cleanup() {
     cp "$SIDE_EFFECT" /tmp/late-ack-side-effects.txt 2>/dev/null || true
     echo "a case failed: the worker and task logs are kept in $HOME_DIR" >&2
   fi
+  rm -f dags/late_ack.py "$SIDE_EFFECT"
 }
 trap cleanup EXIT
 
