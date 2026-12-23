@@ -914,6 +914,58 @@ mod tests {
         assert!(cached < uncached);
     }
 
+    #[tokio::test]
+    #[ignore = "latency measurement against a live metadata database"]
+    async fn a_cached_dag_load_beats_a_fresh_load() {
+        let dsn = std::env::var("AIRFLOW_DB_DSN")
+            .unwrap_or_else(|_| "postgres://airflow:airflow@localhost:15432/airflow".into());
+        let Ok(pool) = sqlx::PgPool::connect(&dsn).await else {
+            eprintln!("no metadata database, skipping");
+            return;
+        };
+        let (version, dag_id): (Uuid, String) = sqlx::query_as(
+            "select dag_version_id, dag_id from serialized_dag \
+             order by jsonb_array_length(data->'dag'->'tasks') desc nulls last limit 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("a serialized Dag");
+        let coordinates = Coordinates {
+            dag_id,
+            run_id: "latency".into(),
+            task_id: "latency".into(),
+            dag_version_id: Some(version),
+            region_id: Uuid::from_u128(1),
+            region_index: 0,
+            is_stub: false,
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        let _ = load_pinned_dag(&mut conn, &coordinates).await.unwrap();
+        let start = std::time::Instant::now();
+        for _ in 0..500 {
+            let mut conn = pool.acquire().await.unwrap();
+            std::hint::black_box(load_pinned_dag(&mut conn, &coordinates).await.unwrap());
+        }
+        let cached = start.elapsed();
+        let start = std::time::Instant::now();
+        for _ in 0..500 {
+            let mut conn = pool.acquire().await.unwrap();
+            let row = sqlx::query("select data from serialized_dag where dag_version_id = $1")
+                .bind(version)
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+            let document: Value = row.try_get("data").unwrap();
+            let dag = PinnedDag {
+                root: document.get("dag").unwrap().clone(),
+            };
+            std::hint::black_box(dag.task("latency"));
+        }
+        let fresh = start.elapsed();
+        println!("500 Dag loads against postgres: fresh {fresh:?}, cached {cached:?}");
+        assert!(cached < fresh);
+    }
+
     #[test]
     fn a_loop_context_walks_nested_regions_to_its_pass() {
         let loop_region = Uuid::from_u128(1);
