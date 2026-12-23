@@ -907,7 +907,7 @@ impl Triggerer {
                     }
                 };
                 let command = if item.classpath == event::CALLBACK_TRIGGER_CLASSPATH {
-                    match event::callback_command(kwargs) {
+                    match event::callback_command(item.id, kwargs) {
                         Ok(command) => {
                             running_callbacks.push(item.id);
                             command
