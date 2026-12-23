@@ -839,7 +839,17 @@ mod tests {
     ) where
         E: sqlx::Executor<'e, Database = sqlx::Postgres>,
     {
-        ti_task(executor, "m", id, region, index, state, try_number, working_set).await;
+        ti_task(
+            executor,
+            "m",
+            id,
+            region,
+            index,
+            state,
+            try_number,
+            working_set,
+        )
+        .await;
     }
 
     async fn xcom(pool: &sqlx::PgPool, ti_id: &str, mapped_length: Option<i32>) {
