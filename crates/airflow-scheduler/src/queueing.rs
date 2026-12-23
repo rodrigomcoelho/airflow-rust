@@ -62,6 +62,23 @@ fn pool_verdict(need: i64, capacity: Option<&PoolCapacity>) -> PoolVerdict {
     PoolVerdict::Fits
 }
 
+/// The sum of the open slots (`_acquire_pool_capacity`, `SJR:700-745`). An unlimited pool
+/// (`slots = -1`, `float("inf")` there) with room makes it effectively infinite, so `max_tis`
+/// stays what it was and the integer sum never overflows.
+fn total_free_slots(pools: &HashMap<String, PoolCapacity>) -> i64 {
+    let mut sum = 0i64;
+    for slots in pools.values() {
+        if slots.total == i64::MAX {
+            if slots.free > 0 {
+                return i64::MAX;
+            }
+        } else {
+            sum = sum.saturating_add(slots.free.max(0));
+        }
+    }
+    sum
+}
+
 /// The instances 3.4.1 keeps out of the next query after examining them: `starved_pools`,
 /// `starved_dags`, `starved_tasks` and `starved_tasks_task_dagrun_concurrency`.
 #[derive(Debug, Default)]
@@ -548,7 +565,8 @@ impl Scheduler {
         };
         let external_ids = mark_queued(&mut tx, &selected, self.job_id).await?;
         tx.commit().await?;
-        self.publish_queued(&selected, &external_ids).await
+        self.publish_queued(&selected, &external_ids).await?;
+        Ok(external_ids.len())
     }
 
     /// The selection half of the critical section (`_select_task_instances_to_queue`): pool
@@ -571,16 +589,8 @@ impl Scheduler {
         if max_tis <= 0 {
             return Ok(Some(Vec::new()));
         }
-        // If the pools are full there is no point doing anything. An unlimited pool
-        // contributes at most the parallelism, so the sum stays finite.
-        let pool_slots_free: i64 = pools.values().fold(0i64, |sum, slots| {
-            let open = if slots.total == i64::MAX {
-                self.config.parallel_slots.max(0)
-            } else {
-                slots.free.max(0)
-            };
-            sum.saturating_add(open)
-        });
+        // If the pools are full there is no point doing anything.
+        let pool_slots_free = total_free_slots(&pools);
         if pool_slots_free == 0 {
             return Ok(Some(Vec::new()));
         }
@@ -792,7 +802,7 @@ impl Scheduler {
         &self,
         selected: &[Candidate],
         external_ids: &HashMap<String, String>,
-    ) -> Result<usize, SchedulerError> {
+    ) -> Result<(), SchedulerError> {
         let default_queue = airflow_config::get("operators", "default_queue")
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -859,7 +869,6 @@ impl Scheduler {
             queues.push(queue);
             ids.push(candidate.id.clone());
         }
-        let mut published = 0;
         let mut broker_down = false;
         let mut last_heartbeat = std::time::Instant::now();
         for (((value, label), queue), id) in frames.iter().zip(labels).zip(queues).zip(ids) {
@@ -873,7 +882,6 @@ impl Scheduler {
             match publish_with_retries(&self.config.redis_url, &queue, value, retries).await {
                 Ok(()) => {
                     broker_down = false;
-                    published += 1;
                     println!("airflow-scheduler: queued {label}");
                 }
                 Err(err) => {
@@ -909,7 +917,7 @@ impl Scheduler {
                 last_heartbeat = std::time::Instant::now();
             }
         }
-        Ok(published)
+        Ok(())
     }
 }
 
@@ -950,6 +958,20 @@ mod tests {
             pool_verdict(4, Some(&capacity(i64::MAX, i64::MAX))),
             PoolVerdict::Fits
         );
+    }
+
+    #[test]
+    fn an_unlimited_pool_keeps_max_tis_finite() {
+        let mut pools = HashMap::new();
+        pools.insert("unlimited".to_string(), capacity(i64::MAX, i64::MAX));
+        pools.insert("small".to_string(), capacity(2, 2));
+        assert_eq!(total_free_slots(&pools), i64::MAX);
+        // max_tis stays finite: the query limit is not an overflowed sum.
+        assert_eq!(16i64.min(total_free_slots(&pools)), 16);
+        pools.insert("full".to_string(), capacity(4, 0));
+        assert_eq!(total_free_slots(&pools), i64::MAX);
+        pools.remove("unlimited");
+        assert_eq!(total_free_slots(&pools), 2);
     }
 
     #[test]
