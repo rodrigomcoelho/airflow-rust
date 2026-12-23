@@ -450,6 +450,13 @@ trigger rows (`triggerer_id = NULL`) so any triggerer, itself included, reassign
   store). Sync calls yield through greenback when they run on the loop, async calls await a
   future. `MaskSecret` is handled in the runner where logs are printed, and returned secrets are
   masked there too.
+- **Moved in TR2 (event handling):** a `BaseTaskEndEvent` is routed in Rust: retry eligibility
+  from the serialized task, the shared retry successor, one `TaskCallbackRequest` callback row,
+  XCom push and `set_state` (start/end/duration) on the locked current attempt. A generic event
+  keeps the stored `next_kwargs` encoding (serde or legacy `{"__type": "dict"}`), and an
+  undecodable, encrypted or non-object payload fails the task through `__fail__` with a
+  traceback instead of leaving it deferred. The runner only reports the event's state, XComs and
+  legacy-encoded payload.
 
 **(U) User code.**
 

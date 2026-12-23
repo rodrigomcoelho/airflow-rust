@@ -8,7 +8,9 @@ serializable arguments, like a real deferrable operator.
 from __future__ import annotations
 
 import importlib
+import os
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from airflow.sdk import DAG
 from airflow.sdk.bases.operator import BaseOperator
@@ -95,6 +97,80 @@ with DAG(
         scenario="sdk",
         trigger_name="ThreadSdkTrigger",
         trigger_kwargs={"name": "thread-sdk"},
+    )
+    two_a = DeferOperator(
+        task_id="two_a",
+        scenario="two",
+        trigger_name="CountingTrigger",
+        trigger_kwargs={"name": "two-a"},
+    )
+    two_b = DeferOperator(
+        task_id="two_b",
+        scenario="two",
+        trigger_name="CountingTrigger",
+        trigger_kwargs={"name": "two-b"},
+    )
+    gate = DeferOperator(
+        task_id="gate",
+        scenario="gate",
+        trigger_name="GateTrigger",
+        trigger_kwargs={"name": "gate"},
+    )
+    def _callback_marker(name):
+        def _callback(context):
+            directory = Path(
+                os.environ.get("TRIGGER_FIXTURE_DIR", "/opt/airflow/logs/trigger_fixture")
+            )
+            directory.mkdir(parents=True, exist_ok=True)
+            with (directory / "markers.log").open("a") as handle:
+                handle.write(f"callback-{name}\n")
+
+        return _callback
+
+    cb_yes = DeferOperator(
+        task_id="cb_yes",
+        scenario="callback",
+        trigger_name="SuccessTrigger",
+        trigger_kwargs={"name": "cb-yes"},
+        on_success_callback=_callback_marker("cb-yes"),
+    )
+    cb_no = DeferOperator(
+        task_id="cb_no",
+        scenario="callback",
+        trigger_name="SuccessTrigger",
+        trigger_kwargs={"name": "cb-no"},
+    )
+    fail_cb = DeferOperator(
+        task_id="fail_cb",
+        scenario="callbacks",
+        trigger_name="RetryTrigger",
+        trigger_kwargs={"name": "fail-cb"},
+        retries=0,
+        on_failure_callback=_callback_marker("fail-cb"),
+    )
+    retry_cb = DeferOperator(
+        task_id="retry_cb",
+        scenario="callbacks",
+        trigger_name="RetryTrigger",
+        trigger_kwargs={"name": "retry-cb"},
+        retries=1,
+        retry_delay=timedelta(seconds=5),
+        on_retry_callback=_callback_marker("retry-cb"),
+    )
+    retry = DeferOperator(
+        task_id="retry",
+        scenario="retry",
+        trigger_name="RetryTrigger",
+        trigger_kwargs={"name": "retry"},
+        retries=1,
+        retry_delay=timedelta(seconds=5),
+    )
+    no_retry = DeferOperator(
+        task_id="no_retry",
+        scenario="no-retry",
+        trigger_name="RetryTrigger",
+        trigger_kwargs={"name": "no-retry"},
+        retries=0,
     )
     bad_import = DeferOperator(
         task_id="bad_import", scenario="bad-import", trigger_name="BadImportTrigger"

@@ -1006,7 +1006,7 @@ pub async fn update_state(
 }
 
 /// `prepare_db_for_next_try`: archive the attempt and insert its successor as `up_for_retry`.
-async fn successor(
+pub async fn successor(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     old_id: uuid::Uuid,
 ) -> Result<String, sqlx::Error> {
