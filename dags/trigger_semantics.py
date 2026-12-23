@@ -80,6 +80,24 @@ with DAG(
     no_event = DeferOperator(
         task_id="no_event", scenario="no-event", trigger_name="NoEventTrigger"
     )
+    sdk = DeferOperator(
+        task_id="sdk",
+        scenario="sdk",
+        trigger_name="SdkCallsTrigger",
+        trigger_kwargs={"name": "sdk"},
+    )
+    init_sdk = DeferOperator(
+        task_id="init_sdk",
+        scenario="sdk",
+        trigger_name="InitSdkTrigger",
+        trigger_kwargs={"name": "init-sdk"},
+    )
+    thread_sdk = DeferOperator(
+        task_id="thread_sdk",
+        scenario="sdk",
+        trigger_name="ThreadSdkTrigger",
+        trigger_kwargs={"name": "thread-sdk"},
+    )
     two_a = DeferOperator(
         task_id="two_a",
         scenario="two",

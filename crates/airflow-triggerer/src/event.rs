@@ -49,6 +49,14 @@ pub enum RunnerFrame {
     Finished {
         id: i32,
     },
+    /// An SDK call made by a trigger (`airflow.sdk` through `SUPERVISOR_COMMS`): the parent answers
+    /// it from the metadata database and the runner resolves the waiting sync or async call.
+    Request {
+        id: u64,
+        /// None when the call runs outside a trigger (an executor thread, or before one starts).
+        trigger_id: Option<i32>,
+        body: Value,
+    },
     /// The runner could not encode the event payload: the parent fails the task through
     /// `__fail__` with `reason` and `error`.
     EventError {
@@ -135,6 +143,14 @@ pub fn parse_runner_frame(line: &str) -> Option<RunnerFrame> {
                 .map(str::to_string),
         }),
         "finished" => Some(RunnerFrame::Finished { id: id()? }),
+        "request" => Some(RunnerFrame::Request {
+            id: value.get("id").and_then(Value::as_u64)?,
+            trigger_id: value
+                .get("trigger_id")
+                .and_then(Value::as_i64)
+                .and_then(|id| i32::try_from(id).ok()),
+            body: value.get("body").cloned().unwrap_or(Value::Null),
+        }),
         "event_error" => Some(RunnerFrame::EventError {
             id: id()?,
             reason: value
@@ -427,6 +443,39 @@ mod tests {
         );
         assert_eq!(parse_runner_frame(r#"{"type":"unknown","id":4}"#), None);
         assert_eq!(parse_runner_frame("not json"), None);
+    }
+
+    #[test]
+    fn sdk_requests_carry_their_id_trigger_and_body() {
+        let line = json!({
+            "type": "request",
+            "id": 9,
+            "trigger_id": 4,
+            "body": {"type": "GetVariable", "key": "k"},
+        })
+        .to_string();
+        assert_eq!(
+            parse_runner_frame(&line),
+            Some(RunnerFrame::Request {
+                id: 9,
+                trigger_id: Some(4),
+                body: json!({"type": "GetVariable", "key": "k"}),
+            })
+        );
+        // A request without an id cannot be answered: drop it instead of guessing.
+        assert_eq!(
+            parse_runner_frame(r#"{"type":"request","trigger_id":4,"body":{}}"#),
+            None
+        );
+        // Without a trigger id it is still answered (no TI scoping), and a malformed body too.
+        assert_eq!(
+            parse_runner_frame(r#"{"type":"request","id":10,"body":{"type":"GetVariable"}}"#),
+            Some(RunnerFrame::Request {
+                id: 10,
+                trigger_id: None,
+                body: json!({"type": "GetVariable"}),
+            })
+        );
     }
 
     #[test]
