@@ -1,6 +1,6 @@
 //! The `dag`/`import_error`/staleness writes the manager owns besides the per-document writes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use airflow_dagrow::NextRun;
@@ -487,13 +487,17 @@ mod tests {
         .await
         .expect("fixture");
 
+        let mut tx = pool.begin().await.expect("transaction");
         replace_warnings(
-            &pool,
-            "d1",
-            &[("non-existent pool".to_string(), "new warning".to_string())],
+            &mut tx,
+            &[(
+                "d1".to_string(),
+                vec![("non-existent pool".to_string(), "new warning".to_string())],
+            )],
         )
         .await
         .expect("replace warnings");
+        tx.commit().await.expect("commit");
 
         let types: Vec<String> = sqlx::query_scalar(
             "select warning_type from dag_warning where dag_id = 'd1' order by 1",
