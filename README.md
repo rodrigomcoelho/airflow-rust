@@ -281,6 +281,21 @@ docker compose run --rm airflow-cli airflow dags list
 development checkout, unported subcommands are routed to the Python CLI of the reference stack; the
 packaged stack implements the commands above.
 
+## Scheduler
+
+The native scheduler covers the subset inventoried in
+[`docs/FUNCTIONAL_GAPS_SCHEDULER.md`](docs/FUNCTIONAL_GAPS_SCHEDULER.md); a Dag feature it cannot
+run yet leaves a `scheduler unsupported feature` row in `dag_warning` instead of failing silently.
+To run the reference 3.4.1 scheduler instead, stop the native one and start the reference service
+of the stack (development checkout):
+
+```bash
+docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml up -d airflow-scheduler
+```
+
+`scripts/run-original-stack.sh` starts the whole reference stack the same way; delete the
+`scheduler unsupported feature` warnings first (see `docs/FUNCTIONAL_GAPS_SCHEDULER.md`).
+
 ## Troubleshooting
 
 - **Port 8080 busy** — it is the reference stack; stop it first (project `airflow-original`).
