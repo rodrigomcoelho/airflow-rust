@@ -88,6 +88,10 @@ pub(crate) async fn verify_if_dag_changed(
         Err(airflow_dags::CreateTaskInstancesError::ExecutorConfig(err)) => Err(
             super::dag_data_error(dag_id, Some(version), err.to_string()),
         ),
+        // A hook that raised or timed out skips this Dag for the pass, as 3.4.1 logs it.
+        Err(airflow_dags::CreateTaskInstancesError::Hook(message)) => {
+            Err(super::dag_data_error(dag_id, Some(version), message))
+        }
     }
 }
 

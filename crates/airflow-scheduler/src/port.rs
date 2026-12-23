@@ -661,6 +661,14 @@ pub(crate) async fn create_queued_run(
                 run.dag_id
             )));
         }
+        // 3.4.1 logs the run and moves on: the Dag is skipped for the rest of the pass only.
+        Err(airflow_dags::CreateTaskInstancesError::Hook(message)) => {
+            return Err(SchedulerError::DagData(DagDataError {
+                dag_id: run.dag_id.to_string(),
+                version: Some(run.dag_version_id.to_string()),
+                reason: message,
+            }));
+        }
     }
     airflow_dags::deadlines::create_for_run(tx, run.dag_id, run_pk, run.dag_version_id).await?;
     println!("airflow-scheduler: created {} {}", run.dag_id, run.run_id);
