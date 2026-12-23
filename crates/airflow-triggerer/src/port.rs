@@ -210,6 +210,11 @@ struct Assigned {
     dag_data: Option<Value>,
     dag_run_data: Option<Value>,
     start_from_trigger: bool,
+    /// The Dag/DagRun of a `start_from_trigger` task could not be loaded: fail only this trigger.
+    context_error: Option<String>,
+    /// The stored `next_kwargs` uses the legacy encoding, so the runner must encode the event in
+    /// it too.
+    legacy_event: bool,
 }
 
 pub struct Triggerer {
@@ -505,32 +510,14 @@ impl Triggerer {
     }
 
     /// `Trigger.ids_for_triggerer` rows. `running` triggers keep the kwargs they were created
-    /// with: Fernet-decrypting every assigned trigger every loop is wasted work.
+    /// with: Fernet-decrypting every assigned trigger every loop is wasted work. The serialized
+    /// Dag of a `start_from_trigger` task is loaded once per Dag version per batch, not once per
+    /// trigger.
     async fn assigned(&self, running: &HashSet<i32>) -> Result<Vec<Assigned>, TriggererError> {
-        let rows = sqlx::query(
-            r#"
-            select t.id, t.classpath, t.kwargs,
-                   ti.id::text as ti_id, ti.dag_id as ti_dag_id, ti.run_id as ti_run_id,
-                   ti.task_id as ti_task_id, ti.try_number, ti.dag_version_id::text as dag_version_id,
-                   ti.map_index, ti.queue as ti_queue,
-                   (select extract(epoch from min(ti2.trigger_timeout))::double precision
-                      from task_instance ti2
-                     where ti2.trigger_id = t.id and ti2.state = 'deferred') as timeout_at
-              from trigger t
-              left join lateral (
-                  select * from task_instance ti
-                   where ti.trigger_id = t.id and ti.state = 'deferred'
-                   order by ti.id
-                   limit 1
-              ) ti on true
-             where t.triggerer_id = $1 and t.queue is null
-             order by t.id
-            "#,
-        )
-        .bind(self.job_id)
-        .fetch_all(self.pool)
-        .await?;
+        let rows = assigned_rows(self.pool, self.job_id).await?;
         let keys = fernet_keys();
+        // One parse per Dag version for the whole batch.
+        let mut dag_cache: HashMap<String, Option<Value>> = HashMap::new();
         let mut assigned = Vec::with_capacity(rows.len());
         for row in &rows {
             let id: i32 = row.get("id");
@@ -538,20 +525,33 @@ impl Triggerer {
             let timeout_at = row.get("timeout_at");
             let ti_id: Option<String> = row.get("ti_id");
             let task_id: Option<String> = row.get("ti_task_id");
+            let dag_id: Option<String> = ti_id.as_ref().map(|_| row.get("ti_dag_id"));
+            let run_id: Option<String> = ti_id.as_ref().map(|_| row.get("ti_run_id"));
+            let dag_version_id: Option<String> = row.get("dag_version_id");
+            let region_index: i32 = row.get::<Option<i32>, _>("region_index").unwrap_or(-1);
+            let region_id: Option<String> = row.get("region_id");
+            let regional = region_id
+                .as_deref()
+                .is_some_and(|region| region != NO_REGION);
             let ti = ti_id.as_ref().map(|ti_id| {
+                // `get_public_region` (`models/task_coordinates.py`): a row outside a dynamic
+                // region reports no region and its plain index; a regional row keeps both.
                 // A 2-to-3 upgrade TI may have no dag_version_id; the runner then fails that
                 // trigger with a validation error instead of running it without a DAG.
                 json!({
                     "id": ti_id,
                     "task_id": task_id,
-                    "dag_id": row.get::<String, _>("ti_dag_id"),
-                    "run_id": row.get::<String, _>("ti_run_id"),
+                    "dag_id": dag_id,
+                    "run_id": run_id,
                     "try_number": row.get::<i32, _>("try_number"),
-                    "dag_version_id": row.get::<Option<String>, _>("dag_version_id"),
-                    "map_index": row.get::<i32, _>("map_index"),
+                    "dag_version_id": dag_version_id,
+                    "map_index": if regional { -1 } else { region_index },
+                    "region_id": if regional { json!(region_id) } else { Value::Null },
+                    "region_index": if regional { json!(region_index) } else { Value::Null },
                     "queue": row.get::<Option<String>, _>("ti_queue").unwrap_or_else(|| "default".to_string()),
                 })
             });
+            let legacy_event = is_legacy_next_kwargs(&row.get::<Option<Value>, _>("next_kwargs"));
             if running.contains(&id) {
                 assigned.push(Assigned {
                     id,
@@ -562,35 +562,58 @@ impl Triggerer {
                     dag_data: None,
                     dag_run_data: None,
                     start_from_trigger: false,
+                    context_error: None,
+                    legacy_event,
                 });
                 continue;
             }
             // Only a `start_from_trigger` task is rendered from a template context, so only it
             // needs the serialized DAG (`triggerer_job_runner.py:1013-1044`).
-            let (start_from_trigger, dag_data, dag_run_data) = match (&ti, task_id.as_deref()) {
-                (Some(ti), Some(task_id)) => {
-                    let version = ti.get("dag_version_id").and_then(Value::as_str);
-                    let dag_id = ti.get("dag_id").and_then(Value::as_str);
-                    let run_id = ti.get("run_id").and_then(Value::as_str);
-                    let data = match version {
-                        Some(version) => serialized_dag(self.pool, version).await?,
-                        None => None,
-                    };
-                    let starts = data
-                        .as_ref()
-                        .is_some_and(|data| task_starts_from_trigger(data, task_id));
-                    let run = match (starts, dag_id, run_id) {
-                        (true, Some(dag_id), Some(run_id)) => Some(
-                            airflow_execution::dag_run(self.pool, dag_id, run_id)
-                                .await
-                                .unwrap_or(Value::Null),
-                        ),
-                        _ => None,
-                    };
-                    (starts, data.filter(|_| starts), run)
-                }
-                _ => (false, None, None),
-            };
+            let (start_from_trigger, dag_data, dag_run_data, context_error) =
+                match (ti_id.as_ref(), task_id.as_deref()) {
+                    (Some(_), Some(task_id)) => {
+                        // The reference resolves the Dag for the run first, then the TI version
+                        // (`triggerer_job_runner.py:1000-1006`).
+                        let version = row
+                            .get::<Option<String>, _>("run_dag_version_id")
+                            .or_else(|| dag_version_id.clone());
+                        let data = match version {
+                            Some(version) => {
+                                if let Some(cached) = dag_cache.get(&version) {
+                                    cached.clone()
+                                } else {
+                                    let loaded = serialized_dag(self.pool, &version).await?;
+                                    dag_cache.insert(version, loaded.clone());
+                                    loaded
+                                }
+                            }
+                            None => None,
+                        };
+                        let starts = data
+                            .as_ref()
+                            .is_some_and(|data| task_starts_from_trigger(data, task_id));
+                        match (starts, dag_id.as_deref(), run_id.as_deref()) {
+                            (true, Some(dag_id), Some(run_id)) => {
+                                match airflow_execution::dag_run(self.pool, dag_id, run_id).await {
+                                    Ok(run) => (true, data, Some(run), None),
+                                    // One bad row fails only its trigger, never the batch.
+                                    Err(err) => (
+                                        true,
+                                        None,
+                                        None,
+                                        Some(format!(
+                                            "cannot load DagRun {dag_id}/{run_id}: {}",
+                                            err.body()
+                                        )),
+                                    ),
+                                }
+                            }
+                            (true, _, _) => (true, data, None, None),
+                            _ => (false, None, None, None),
+                        }
+                    }
+                    _ => (false, None, None, None),
+                };
             let mut kwargs: String = row.get("kwargs");
             // Persist legacy plaintext rows encrypted at rest when picked up, then decrypt the
             // stored value for the runner.
@@ -622,6 +645,8 @@ impl Triggerer {
                 dag_data,
                 dag_run_data,
                 start_from_trigger,
+                context_error,
+                legacy_event,
             });
         }
         Ok(assigned)
@@ -747,6 +772,11 @@ impl Triggerer {
                 {
                     continue;
                 }
+                if let Some(err) = &item.context_error {
+                    failures.push((item.id, Some(err.clone())));
+                    state.suppressed.insert(item.id);
+                    continue;
+                }
                 let Some(kwargs) = &item.kwargs else {
                     // Already running: its kwargs were decrypted when it was created.
                     continue;
@@ -786,6 +816,9 @@ impl Triggerer {
                         command["start_from_trigger"] = json!(true);
                         command["dag_data"] = item.dag_data.clone().unwrap_or(Value::Null);
                         command["dag_run_data"] = item.dag_run_data.clone().unwrap_or(Value::Null);
+                    }
+                    if item.legacy_event {
+                        command["legacy_event"] = json!(true);
                     }
                     command
                 };
@@ -846,14 +879,46 @@ impl Triggerer {
     }
 }
 
-/// `SerializedDagModel.data` of one Dag version (`serialized_dag.dag_version_id`).
+/// A task instance outside any dynamic region (`models/dynamic_region.py:55`).
+const NO_REGION: &str = "00000000-0000-0000-0000-000000000000";
+
+/// `SerializedDagModel.data` of one Dag version (`serialized_dag.dag_version_id`), decoding a
+/// row Airflow stored compressed (`data` is JSON null, the document is in `data_compressed`).
 async fn serialized_dag(pool: &PgPool, version: &str) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar::<_, Value>(
-        "select data from serialized_dag where dag_version_id = $1::uuid limit 1",
+    let row = sqlx::query(
+        "select data, data_compressed from serialized_dag
+          where dag_version_id = $1::uuid limit 1",
     )
     .bind(version)
     .fetch_optional(pool)
-    .await
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    // A compressed row stores JSON null, which is `Some(Value::Null)`, not SQL NULL.
+    match row.try_get::<Option<Value>, _>("data")? {
+        Some(Value::Null) | None => {}
+        Some(data) => return Ok(Some(data)),
+    }
+    let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
+    let Some(blob) = compressed else {
+        return Ok(None);
+    };
+    match airflow_db::decode_compressed_payload(&blob) {
+        Ok(data) => Ok(Some(data)),
+        Err(err) => {
+            eprintln!("airflow-triggerer: cannot decode a compressed Dag version {version}: {err}");
+            Ok(None)
+        }
+    }
+}
+
+/// Whether a stored `next_kwargs` is the legacy `{"__type": "dict", "__var": {...}}` form.
+fn is_legacy_next_kwargs(next_kwargs: &Option<Value>) -> bool {
+    next_kwargs
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|object| object.contains_key("__type") && object.contains_key("__var"))
 }
 
 /// Whether the serialized task has `start_from_trigger` set (`serialization/serialized_objects.py`:
@@ -869,6 +934,42 @@ fn task_starts_from_trigger(data: &Value, task_id: &str) -> bool {
         .and_then(|task| task.get("start_from_trigger"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+/// The trigger rows this job owns, with their first deferred task instance (`ids_for_triggerer`).
+async fn assigned_rows(
+    pool: &PgPool,
+    job_id: i32,
+) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+    sqlx::query(
+        r#"
+        select t.id, t.classpath, t.kwargs,
+               ti.id::text as ti_id, ti.dag_id as ti_dag_id, ti.run_id as ti_run_id,
+               ti.task_id as ti_task_id, ti.try_number,
+               ti.dag_version_id::text as dag_version_id,
+               ti.run_dag_version_id, ti.queue as ti_queue, ti.region_index,
+               ti.region_id::text as region_id, ti.next_kwargs,
+               (select extract(epoch from min(ti2.trigger_timeout))::double precision
+                  from task_instance ti2
+                 where ti2.trigger_id = t.id and ti2.state = 'deferred') as timeout_at
+          from trigger t
+          left join lateral (
+              select * from (
+                  select ti.*, dr.created_dag_version_id::text as run_dag_version_id
+                    from task_instance ti
+                    left join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+                   where ti.trigger_id = t.id and ti.state = 'deferred'
+                   order by ti.id
+                   limit 1
+              ) row
+          ) ti on true
+         where t.triggerer_id = $1 and t.queue is null
+         order by t.id
+        "#,
+    )
+    .bind(job_id)
+    .fetch_all(pool)
+    .await
 }
 
 fn epoch_now() -> f64 {
@@ -1421,6 +1522,123 @@ mod tests {
         );
         assert_eq!(encrypt_plaintext("{not json", Some(KEY)).unwrap(), None);
         assert!(encrypt_plaintext(plaintext, Some("not-a-fernet-key")).is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
+    async fn assigned_sql_and_compressed_dag_reads_match_the_real_schema() {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
+        let pool = sqlx::PgPool::connect(&dsn).await.expect("connect");
+        sqlx::raw_sql("drop schema if exists public cascade; create schema public;")
+            .execute(&pool)
+            .await
+            .expect("clean");
+        // The dump sets an empty search_path for its session; the pool reuses that connection,
+        // so restore it in the same batch.
+        let schema = format!(
+            "{}\nset search_path to public;\n",
+            include_str!("../../airflow-db/assets/schema.sql")
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
+            .execute(&pool)
+            .await
+            .expect("schema");
+
+        let version = "00000000-0000-0000-0000-000000000002";
+        let ti_id = "00000000-0000-0000-0000-000000000001";
+        let dag = json!({
+            "__version": 3,
+            "dag": {"tasks": [
+                {"task_id": "plain", "start_from_trigger": false},
+                {"task_id": "from_trigger", "start_from_trigger": true},
+            ]}
+        });
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(serde_json::to_string(&dag).unwrap().as_bytes())
+            .unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        sqlx::query("insert into dag_bundle (name, active) values ('b', true)")
+            .execute(&pool)
+            .await
+            .expect("bundle");
+        sqlx::query(
+            "insert into dag (dag_id, is_paused, is_stale, timetable_type, partition_mapper_info,
+                              max_active_tasks, max_consecutive_failed_dag_runs,
+                              has_task_concurrency_limits, bundle_name)
+             values ('d', false, false, 't', '{}'::json, 16, 0, false, 'b')",
+        )
+        .execute(&pool)
+        .await
+        .expect("dag");
+        sqlx::query(
+            "insert into dag_version (id, version_number, dag_id, created_at, last_updated)
+             values ($1::uuid, 1, 'd', now(), now())",
+        )
+        .bind(version)
+        .execute(&pool)
+        .await
+        .expect("dag version");
+        // Airflow compressed the row: data is JSON null and the document is in data_compressed.
+        sqlx::query(
+            "insert into serialized_dag (id, dag_id, data, data_compressed, created_at,
+                                         last_updated, dag_hash, dag_version_id)
+             values (gen_random_uuid(), 'd', 'null'::jsonb, $2, now(), now(), 'hash', $1::uuid)",
+        )
+        .bind(version)
+        .bind(&compressed)
+        .execute(&pool)
+        .await
+        .expect("serialized dag");
+        sqlx::query(
+            "insert into dag_run (id, dag_id, run_id, run_type, run_after, state,
+                                  created_dag_version_id, logical_date)
+             values (1, 'd', 'r', 'manual', now(), 'running', $1::uuid, now())",
+        )
+        .bind(version)
+        .execute(&pool)
+        .await
+        .expect("dag run");
+        sqlx::query(
+            "insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
+             values (7, 't.T', '{}', now(), 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect("trigger");
+        sqlx::query(
+            "insert into task_instance (id, task_id, dag_id, run_id, try_number, pool,
+                                        pool_slots, queue, dag_version_id, state, trigger_id)
+             values ($1::uuid, 'from_trigger', 'd', 'r', 1, 'default', 1, 'default',
+                     $2::uuid, 'deferred', 7)",
+        )
+        .bind(ti_id)
+        .bind(version)
+        .execute(&pool)
+        .await
+        .expect("task instance");
+
+        let rows = assigned_rows(&pool, 1).await.expect("assigned");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get::<String, _>("ti_id"), ti_id);
+        assert_eq!(rows[0].get::<i32, _>("region_index"), -1);
+        assert_eq!(
+            rows[0]
+                .get::<Option<String>, _>("run_dag_version_id")
+                .as_deref(),
+            Some(version)
+        );
+        let data = serialized_dag(&pool, version)
+            .await
+            .expect("read")
+            .expect("data");
+        assert!(task_starts_from_trigger(&data, "from_trigger"));
+        assert!(!task_starts_from_trigger(&data, "plain"));
     }
 
     #[test]

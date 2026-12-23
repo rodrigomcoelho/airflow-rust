@@ -167,6 +167,43 @@ class SdkCallsTrigger(BaseTrigger):
         marker(f"{self.name}-on-kill-{Variable.get('tr2_var')}")
 
 
+class InitSdkTrigger(BaseTrigger):
+    """Calls the SDK from __init__, before the trigger task starts."""
+
+    def __init__(self, name: str = "init-sdk"):
+        super().__init__()
+        from airflow.sdk import Variable
+
+        self.name = name
+        self.value = Variable.get("tr2_var")
+
+    def serialize(self):
+        return ("trigger_fixtures.InitSdkTrigger", {"name": self.name})
+
+    async def run(self):
+        marker(f"{self.name}-init-{self.value}")
+        yield TriggerEvent({"value": self.value})
+
+
+class ThreadSdkTrigger(BaseTrigger):
+    """Calls the SDK from an executor thread, which does not inherit the trigger context."""
+
+    def __init__(self, name: str = "thread-sdk"):
+        super().__init__()
+        self.name = name
+
+    def serialize(self):
+        return ("trigger_fixtures.ThreadSdkTrigger", {"name": self.name})
+
+    async def run(self):
+        from airflow.sdk import Variable
+
+        loop = asyncio.get_running_loop()
+        value = await loop.run_in_executor(None, Variable.get, "tr2_var")
+        marker(f"{self.name}-thread-{value}")
+        yield TriggerEvent({"value": value})
+
+
 class TemplatedTrigger(BaseTrigger):
     """Its template field renders from the runtime task context of a start_from_trigger task."""
 

@@ -84,6 +84,18 @@ with DAG(
         trigger_name="SdkCallsTrigger",
         trigger_kwargs={"name": "sdk"},
     )
+    init_sdk = DeferOperator(
+        task_id="init_sdk",
+        scenario="sdk",
+        trigger_name="InitSdkTrigger",
+        trigger_kwargs={"name": "init-sdk"},
+    )
+    thread_sdk = DeferOperator(
+        task_id="thread_sdk",
+        scenario="sdk",
+        trigger_name="ThreadSdkTrigger",
+        trigger_kwargs={"name": "thread-sdk"},
+    )
     bad_import = DeferOperator(
         task_id="bad_import", scenario="bad-import", trigger_name="BadImportTrigger"
     )

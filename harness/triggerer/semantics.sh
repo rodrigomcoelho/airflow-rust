@@ -110,11 +110,17 @@ trigger_run sdk
 wait_marker sdk-variable-hello 90
 wait_marker sdk-variable-async-hello 90
 wait_marker sdk-connection-db.example.com 90
+wait_marker init-sdk-init-hello 90
+wait_marker thread-sdk-thread-hello 90
 wait_ti_state sdk success 120
-printf 'sdk: variable=%s async=%s connection=%s\n' \
+wait_ti_state init_sdk success 120
+wait_ti_state thread_sdk success 120
+printf 'sdk: variable=%s async=%s connection=%s init=%s thread=%s\n' \
   "$(yes_no has sdk-variable-hello)" \
   "$(yes_no has sdk-variable-async-hello)" \
-  "$(yes_no has sdk-connection-db.example.com)"
+  "$(yes_no has sdk-connection-db.example.com)" \
+  "$(yes_no has init-sdk-init-hello)" \
+  "$(yes_no has thread-sdk-thread-hello)"
 
 # SIGTERM: graceful stop cancels with cleanup and without on_kill.
 trigger_run sigterm

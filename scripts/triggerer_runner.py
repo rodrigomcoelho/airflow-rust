@@ -177,6 +177,10 @@ class TriggerComms:
             union = getattr(comms, "ToTriggerRunner", None) or comms.ToTask
             self.decoder = TypeAdapter(union)
         result = self.decoder.validate_python(body)
+        if getattr(result, "type", None) == "ErrorResponse":
+            from airflow.sdk.exceptions import AirflowRuntimeError
+
+            raise AirflowRuntimeError(error=result)
         self._mask(result)
         return result
 
@@ -226,13 +230,25 @@ class TriggerComms:
         except RuntimeError:
             on_loop = False
         if on_loop:
-            # Keep the loop serving other triggers while this sync call waits.
+            # Never block the loop: a sync call on it needs a greenback portal.
             try:
                 import greenback
 
                 return greenback.await_(self.asend(msg))
-            except ImportError:
-                pass
+            except ImportError as error:
+                raise RuntimeError(
+                    "You are trying to make a synchronous SDK call from a trigger on the "
+                    "triggerer's asyncio event loop, and greenback is not available; use the "
+                    "async API instead."
+                ) from error
+            except RuntimeError as error:
+                if "portal" in str(error).lower():
+                    raise RuntimeError(
+                        "You are trying to make a synchronous SDK call from a trigger on the "
+                        "triggerer's asyncio event loop without a greenback portal; use the "
+                        "async API instead."
+                    ) from error
+                raise
         future = concurrent.futures.Future()
         self._request(msg, future)
         return self._decode(future.result())
@@ -241,9 +257,34 @@ class TriggerComms:
         if getattr(msg, "type", None) == "MaskSecret":
             self._mask_secret(msg)
             return None
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is not None and current is not self.loop:
+            # A foreign loop (async_to_sync and friends): bridge to the runner's loop.
+            relay = asyncio.run_coroutine_threadsafe(self.asend(msg), self.loop)
+            return await asyncio.wrap_future(relay)
         future = self.loop.create_future()
-        self._request(msg, future)
-        return self._decode(await future)
+        request_id = self._request(msg, future)
+        try:
+            return self._decode(await future)
+        except asyncio.CancelledError:
+            # A cancelled wait must not leave an entry the response would resolve into.
+            with self.lock:
+                self.pending.pop(request_id, None)
+            raise
+
+    @staticmethod
+    def _resolve_async(future, body):
+        # The future may have been cancelled meanwhile: setting it would raise.
+        if not future.done():
+            future.set_result(body)
+
+    @staticmethod
+    def _reject_async(future, error):
+        if not future.done():
+            future.set_exception(error)
 
     def resolve(self, record):
         """Called by the stdin reader thread for one response record."""
@@ -253,13 +294,21 @@ class TriggerComms:
             return
         error = record.get("error")
         if isinstance(future, asyncio.Future):
-            if error is not None:
-                self.loop.call_soon_threadsafe(future.set_exception, RuntimeError(error))
-            else:
-                self.loop.call_soon_threadsafe(future.set_result, record.get("body"))
+            try:
+                if error is not None:
+                    self.loop.call_soon_threadsafe(
+                        self._reject_async, future, RuntimeError(str(error))
+                    )
+                else:
+                    self.loop.call_soon_threadsafe(
+                        self._resolve_async, future, record.get("body")
+                    )
+            except RuntimeError:
+                # The loop is already closed: nothing can be waiting any more.
+                pass
             return
         if error is not None:
-            future.set_exception(RuntimeError(error))
+            future.set_exception(RuntimeError(str(error)))
         else:
             future.set_result(record.get("body"))
 
@@ -268,8 +317,13 @@ class TriggerComms:
             pending, self.pending = self.pending, {}
         for future in pending.values():
             if isinstance(future, asyncio.Future):
-                self.loop.call_soon_threadsafe(future.set_exception, RuntimeError(reason))
-            else:
+                try:
+                    self.loop.call_soon_threadsafe(
+                        self._reject_async, future, RuntimeError(reason)
+                    )
+                except RuntimeError:
+                    pass
+            elif not future.done():
                 future.set_exception(RuntimeError(reason))
 
 
@@ -398,43 +452,55 @@ class Runner:
         if trigger_id in self.triggers:
             print(f"trigger {trigger_id} had insertion attempted twice", file=sys.stderr, flush=True)
             return
+        # The constructor, the runtime TI and its template context run here, before the trigger
+        # task starts: they may already make SDK calls, so bind the trigger id for all of them.
+        token = _current_trigger_id.set(trigger_id)
         try:
-            kwargs = load_kwargs(command["kwargs"])
-            if command.get("mode") == "callback":
-                task = asyncio.create_task(
-                    self.run_callback(trigger_id, command["callback_path"], kwargs)
-                )
-            else:
-                # Loading the class can be expensive; let the other triggers run.
-                await asyncio.sleep(0)
-                trigger_class = self.get_trigger_by_classpath(command["classpath"])
-                await asyncio.sleep(0)
-                trigger = trigger_class(**kwargs)
-                context = None
-                raw_ti = command.get("ti")
-                if raw_ti:
-                    if command.get("start_from_trigger") and command.get("dag_data"):
-                        trigger.task_instance = build_runtime_ti(
-                            raw_ti, command["dag_data"], command.get("dag_run_data") or {}
-                        )
-                        context = trigger.task_instance.get_template_context()
-                    else:
-                        trigger.task_instance = build_task_instance(raw_ti)
-                trigger.trigger_id = trigger_id
-                trigger.triggerer_job_id = self.job_id
-                timeout_after = parse_timeout(command.get("timeout_after"))
-                trigger.timeout_after = timeout_after
-                task = asyncio.create_task(
-                    self.run_trigger(trigger_id, trigger, timeout_after, context)
-                )
-        except BaseException:
-            # A trigger module that raises SystemExit (or anything else) at import must fail
-            # only its own trigger, never end the shared runner. A template that cannot render
-            # fails only this trigger too, with its traceback.
-            emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
-            emit({"type": "finished", "id": trigger_id})
-            return
-        self.track(trigger_id, task)
+            try:
+                import greenback
+
+                await greenback.ensure_portal()
+            except ImportError:
+                pass
+            try:
+                kwargs = load_kwargs(command["kwargs"])
+                if command.get("mode") == "callback":
+                    task = asyncio.create_task(
+                        self.run_callback(trigger_id, command["callback_path"], kwargs)
+                    )
+                else:
+                    # Loading the class can be expensive; let the other triggers run.
+                    await asyncio.sleep(0)
+                    trigger_class = self.get_trigger_by_classpath(command["classpath"])
+                    await asyncio.sleep(0)
+                    trigger = trigger_class(**kwargs)
+                    context = None
+                    raw_ti = command.get("ti")
+                    if raw_ti:
+                        if command.get("start_from_trigger") and command.get("dag_data"):
+                            trigger.task_instance = build_runtime_ti(
+                                raw_ti, command["dag_data"], command.get("dag_run_data") or {}
+                            )
+                            context = trigger.task_instance.get_template_context()
+                        else:
+                            trigger.task_instance = build_task_instance(raw_ti)
+                    trigger.trigger_id = trigger_id
+                    trigger.triggerer_job_id = self.job_id
+                    timeout_after = parse_timeout(command.get("timeout_after"))
+                    trigger.timeout_after = timeout_after
+                    task = asyncio.create_task(
+                        self.run_trigger(trigger_id, trigger, timeout_after, context)
+                    )
+            except BaseException:
+                # A trigger module that raises SystemExit (or anything else) at import must fail
+                # only its own trigger, never end the shared runner. A template that cannot render
+                # fails only this trigger too, with its traceback.
+                emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
+                emit({"type": "finished", "id": trigger_id})
+                return
+            self.track(trigger_id, task)
+        finally:
+            _current_trigger_id.reset(token)
 
     async def handle(self, command):
         kind = command.get("type")

@@ -410,6 +410,7 @@ dependencies = [
  "airflow-execution",
  "airflow-fernet",
  "chrono",
+ "flate2",
  "serde_json",
  "sqlx",
  "tokio",

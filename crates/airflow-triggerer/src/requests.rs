@@ -24,16 +24,18 @@ use airflow_execution::{dag_run_state, dag_runs_count, get_xcom, set_xcom};
 struct Ti {
     id: String,
     region_index: i32,
-    team_name: Option<String>,
 }
 
 /// No task instance behind the request: the archived-attempt check then finds no caller row.
 const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
-async fn task_instance(pool: &PgPool, trigger_id: i32) -> Result<Option<Ti>, sqlx::Error> {
+async fn task_instance(pool: &PgPool, trigger_id: Option<i32>) -> Result<Option<Ti>, sqlx::Error> {
+    let Some(trigger_id) = trigger_id else {
+        return Ok(None);
+    };
     let row = sqlx::query(
         r#"
-        select ti.id::text as id, ti.region_index, ti.team_name
+        select ti.id::text as id, ti.region_index
           from task_instance ti
          where ti.trigger_id = $1 and ti.state = 'deferred'
          order by ti.id
@@ -46,11 +48,21 @@ async fn task_instance(pool: &PgPool, trigger_id: i32) -> Result<Option<Ti>, sql
     Ok(row.map(|row| Ti {
         id: row.get("id"),
         region_index: row.get("region_index"),
-        team_name: row.get("team_name"),
     }))
 }
 
-async fn trigger_team(pool: &PgPool, trigger_id: i32) -> Option<String> {
+/// The team of the task, resolved like the Execution API does (the Dag's bundle); an asset or
+/// callback trigger has no task and falls back to its trigger row.
+async fn team(pool: &PgPool, ti: Option<&Ti>, trigger_id: Option<i32>) -> Option<String> {
+    if let Some(ti) = ti
+        && let Ok(Some(team)) = airflow_execution::team::team_name(pool, &ti.id).await
+    {
+        return Some(team);
+    }
+    if !airflow_config::multi_team() {
+        return None;
+    }
+    let trigger_id = trigger_id?;
     sqlx::query_scalar("select team_name from trigger where id = $1")
         .bind(trigger_id)
         .fetch_optional(pool)
@@ -140,7 +152,7 @@ fn error(kind: &str, err: &ExecutionError) -> Value {
 
 /// Answer one runner request. Never fails: an unsupported type or a lookup error becomes an
 /// `ErrorResponse` body, so the waiting trigger always resumes.
-pub async fn handle(pool: &PgPool, trigger_id: i32, body: &Value) -> Value {
+pub async fn handle(pool: &PgPool, trigger_id: Option<i32>, body: &Value) -> Value {
     let kind = body.get("type").and_then(Value::as_str).unwrap_or("");
     match dispatch(pool, trigger_id, kind, body).await {
         Ok(response) => response,
@@ -148,17 +160,55 @@ pub async fn handle(pool: &PgPool, trigger_id: i32, body: &Value) -> Value {
     }
 }
 
+/// The `ToTriggerSupervisor` types this triggerer answers.
+const SUPPORTED: &[&str] = &[
+    "GetVariable",
+    "GetVariableKeys",
+    "PutVariable",
+    "DeleteVariable",
+    "GetConnection",
+    "GetXCom",
+    "SetXCom",
+    "DeleteXCom",
+    "GetTaskStates",
+    "GetTICount",
+    "GetDagRunState",
+    "GetDRCount",
+    "GetAssetStateStoreByName",
+    "GetAssetStateStoreByUri",
+    "SetAssetStateStoreByName",
+    "SetAssetStateStoreByUri",
+    "DeleteAssetStateStoreByName",
+    "DeleteAssetStateStoreByUri",
+    "ClearAssetStateStoreByName",
+    "ClearAssetStateStoreByUri",
+];
+
+/// What an unported message gets: a named error the trigger raises, never a hang.
+fn unsupported(kind: &str) -> Value {
+    json!({
+        "type": "ErrorResponse",
+        "error": "GENERIC_ERROR",
+        "detail": {
+            "reason": "not_supported",
+            "message": format!(
+                "{kind} is not supported by the native triggerer; only Variable, Connection,                  XCom, task-state, dag-run and asset-state calls are"
+            ),
+        },
+    })
+}
+
 async fn dispatch(
     pool: &PgPool,
-    trigger_id: i32,
+    trigger_id: Option<i32>,
     kind: &str,
     body: &Value,
 ) -> Result<Value, ExecutionError> {
+    if !SUPPORTED.contains(&kind) {
+        return Ok(unsupported(kind));
+    }
     let ti = task_instance(pool, trigger_id).await?;
-    let team = match &ti {
-        Some(ti) => ti.team_name.clone(),
-        None => trigger_team(pool, trigger_id).await,
-    };
+    let team = team(pool, ti.as_ref(), trigger_id).await;
     let team = team.as_deref();
     match kind {
         "GetVariable" => {
@@ -354,17 +404,7 @@ async fn dispatch(
             asset_state_store::clear(pool, column, value).await?;
             Ok(ok())
         }
-        other => Ok(json!({
-            "type": "ErrorResponse",
-            "error": "GENERIC_ERROR",
-            "detail": {
-                "reason": "not_supported",
-                "message": format!(
-                    "{other} is not supported by the native triggerer; only Variable, Connection, \
-                     XCom, task-state, dag-run and asset-state calls are"
-                ),
-            },
-        })),
+        other => Ok(unsupported(other)),
     }
 }
 
@@ -386,24 +426,27 @@ fn asset_key<'a>(body: &'a Value, kind: &str) -> Result<(&'static str, &'a str),
 mod tests {
     use super::*;
 
-    #[test]
-    fn unported_types_answer_with_a_named_error_instead_of_hanging() {
+    #[tokio::test]
+    async fn unported_types_answer_with_a_named_error_instead_of_hanging() {
+        // A lazy pool: the unported types must answer before any database access.
+        let pool =
+            sqlx::PgPool::connect_lazy("postgres://user:pass@localhost:1/none").expect("lazy pool");
         for kind in ["GetPreviousTI", "GetHITLDetailResponse", "UpdateHITLDetail"] {
-            let body = json!({ "type": kind });
-            let kind = body["type"].as_str().unwrap();
-            let response = json!({
-                "type": "ErrorResponse",
-                "error": "GENERIC_ERROR",
-                "detail": {
-                    "reason": "not_supported",
-                    "message": format!(
-                        "{kind} is not supported by the native triggerer; only Variable, Connection, \
-                         XCom, task-state, dag-run and asset-state calls are"
-                    ),
-                },
-            });
-            assert_eq!(response["detail"]["reason"], "not_supported");
+            let response = handle(&pool, None, &json!({ "type": kind })).await;
+            assert_eq!(response["type"], "ErrorResponse", "{kind}");
+            assert_eq!(response["error"], "GENERIC_ERROR", "{kind}");
+            assert_eq!(response["detail"]["reason"], "not_supported", "{kind}");
+            assert!(
+                response["detail"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(kind),
+                "{kind}"
+            );
         }
+        // A malformed body is answered the same way.
+        let response = handle(&pool, Some(4), &json!({"no": "type"})).await;
+        assert_eq!(response["detail"]["reason"], "not_supported");
     }
 
     #[test]

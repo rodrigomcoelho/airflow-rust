@@ -44,7 +44,8 @@ pub enum RunnerFrame {
     /// it from the metadata database and the runner resolves the waiting sync or async call.
     Request {
         id: u64,
-        trigger_id: i32,
+        /// None when the call runs outside a trigger (an executor thread, or before one starts).
+        trigger_id: Option<i32>,
         body: Value,
     },
 }
@@ -118,7 +119,7 @@ pub fn parse_runner_frame(line: &str) -> Option<RunnerFrame> {
             trigger_id: value
                 .get("trigger_id")
                 .and_then(Value::as_i64)
-                .and_then(|id| i32::try_from(id).ok())?,
+                .and_then(|id| i32::try_from(id).ok()),
             body: value.get("body").cloned().unwrap_or(Value::Null),
         }),
         _ => None,
@@ -327,7 +328,7 @@ mod tests {
             parse_runner_frame(&line),
             Some(RunnerFrame::Request {
                 id: 9,
-                trigger_id: 4,
+                trigger_id: Some(4),
                 body: json!({"type": "GetVariable", "key": "k"}),
             })
         );
@@ -335,6 +336,15 @@ mod tests {
         assert_eq!(
             parse_runner_frame(r#"{"type":"request","trigger_id":4,"body":{}}"#),
             None
+        );
+        // Without a trigger id it is still answered (no TI scoping), and a malformed body too.
+        assert_eq!(
+            parse_runner_frame(r#"{"type":"request","id":10,"body":{"type":"GetVariable"}}"#),
+            Some(RunnerFrame::Request {
+                id: 10,
+                trigger_id: None,
+                body: json!({"type": "GetVariable"}),
+            })
         );
     }
 
