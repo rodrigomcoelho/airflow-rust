@@ -442,6 +442,7 @@ step "worker/late_ack" sh harness/worker/late_ack.sh
 step "worker/warm_shutdown" sh harness/worker/warm_shutdown.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
+step "scheduler/config-options" sh harness/scheduler/config-options.sh
 step "scheduler/auto-pause" sh harness/scheduler/auto-pause.sh
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
 step "scheduler/scheduled-run" scheduled_run

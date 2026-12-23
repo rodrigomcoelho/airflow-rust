@@ -113,12 +113,26 @@ fn workload_log_path(row: &sqlx::postgres::PgRow) -> String {
         Ok(path) if !path.is_empty() => path,
         Ok(_) => built_in(),
         Err(err) => {
-            eprintln!(
-                "airflow-scheduler: cannot render [logging] log_filename_template: {err}; \
-                 using the built-in task log path"
-            );
+            warn_unrenderable_template(&template, &err);
             built_in()
         }
+    }
+}
+
+/// One warning per distinct template, not one per task.
+fn warn_unrenderable_template(template: &str, err: &str) {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static WARNED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let mut warned = WARNED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if warned.insert(template.to_string()) {
+        eprintln!(
+            "airflow-scheduler: cannot render [logging] log_filename_template {template:?}: \
+             {err}; using the built-in task log path"
+        );
     }
 }
 
@@ -254,30 +268,24 @@ pub struct SchedulerConfig {
 }
 
 impl SchedulerConfig {
-    pub fn from_config() -> Self {
+    pub fn from_config() -> Result<Self, String> {
         let number = |section: &str, key: &str, fallback: f64| {
             airflow_config::get(section, key)
                 .and_then(|value| value.trim().parse::<f64>().ok())
                 .filter(|value| *value > 0.0)
                 .unwrap_or(fallback)
         };
-        SchedulerConfig {
+        Ok(SchedulerConfig {
             num_runs: airflow_config::get("scheduler", "num_runs")
                 .and_then(|value| value.trim().parse::<i64>().ok())
                 .unwrap_or(-1),
             only_idle: airflow_config::get("scheduler", "only_idle")
                 .and_then(|value| airflow_config::parse_bool(&value))
                 .unwrap_or(false),
-            redis_url: match airflow_config::celery_broker_url(
+            redis_url: airflow_config::celery_broker_url(
                 "RUST_SCHEDULER_REDIS_URL",
                 "redis://localhost:16379/0",
-            ) {
-                Ok(url) => url,
-                Err(err) => {
-                    eprintln!("airflow-scheduler: {err}");
-                    std::process::exit(2);
-                }
-            },
+            )?,
             heartbeat_secs: number("scheduler", "scheduler_heartbeat_sec", 5.0),
             idle_sleep_secs: number("scheduler", "scheduler_idle_sleep_time", 1.0),
             parallel_slots: number("core", "parallelism", 32.0) as i64,
@@ -304,7 +312,7 @@ impl SchedulerConfig {
             )
             .and_then(|value| value.trim().parse().ok())
             .unwrap_or(0),
-        }
+        })
     }
 }
 
@@ -2324,7 +2332,7 @@ mod tests {
         let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
         // The scheduler connects through `airflow_db::pool()`, which reads this setting.
         unsafe { std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn()) };
-        let mut config = SchedulerConfig::from_config();
+        let mut config = SchedulerConfig::from_config().unwrap();
         config.redis_url = String::new();
         let scheduler = Scheduler::start(config).await.expect("scheduler start");
         let pool = scheduler.pool;

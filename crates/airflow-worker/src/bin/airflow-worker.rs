@@ -315,7 +315,6 @@ fn main() {
             std::process::exit(2);
         }
     };
-    airflow_config::warn_unsupported_broker_options();
     let node = std::env::var("RUST_WORKER_NODENAME").unwrap_or_else(|_| {
         format!(
             "celery@{}",

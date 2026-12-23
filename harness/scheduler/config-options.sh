@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Configuration A/B: the same airflow.cfg values change the same workload fields under the
+# 3.4.1 scheduler and the native one. The workload published to Redis carries the rendered log
+# path, the token lifetime (`[scheduler] task_queued_timeout`) and the task queue
+# (`[operators] default_queue`); decode both messages and compare them.
+set -euo pipefail
+exec < /dev/null
+cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
+
+BASE="http://localhost:8080"
+TOKEN="$(cat .dev-token)"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
+WORK="$(mktemp -d)"
+RUST_PIDS=()
+ONE_OFF="cfg-original-scheduler"
+QUEUE="cfg_queue_probe"
+LOG_TEMPLATE="{dag_id}/{task_id}/{try_number}.log"
+
+psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
+redis_cli() { $COMPOSE exec -T redis redis-cli -n 0 --raw "$@" < /dev/null | tr -d '\r'; }
+
+cleanup() {
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "--- scheduler log ---" >&2
+    tail -40 /tmp/config-options-scheduler.log >&2 || true
+  fi
+  [ -f "$WORK/airflow.cfg" ] && cp "$WORK/airflow.cfg" config/airflow.cfg
+  for pid in ${RUST_PIDS[@]+"${RUST_PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
+  kill_own "target/debug/airflow-scheduler"
+  docker rm -f "$ONE_OFF" >/dev/null 2>&1 || true
+  $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
+  rm -f dags/config_options.py
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+cp harness/scheduler/fixtures/config_options.py dags/config_options.py
+# The run's pinned log_template is seeded from airflow.cfg, and the reader uses the pinned
+# row: change the file so the seed and both schedulers see one template.
+cp config/airflow.cfg "$WORK/airflow.cfg"
+sed -i.orig "s|^log_filename_template = .*|log_filename_template = $LOG_TEMPLATE|" config/airflow.cfg
+rm -f config/airflow.cfg.orig
+sh scripts/db-reset.sh >/dev/null
+for _ in $(seq 1 90); do
+  [ "$(psql_q "select count(*) from dag where dag_id = 'config_options'")" = "1" ] && break
+  sleep 2
+done
+[ "$(psql_q "select count(*) from dag where dag_id = 'config_options'")" = "1" ] || {
+  echo "the dag-processor did not parse config_options" >&2
+  exit 1
+}
+psql_q "update dag set is_paused = true where dag_id <> 'config_options'" >/dev/null
+psql_q "update dag set is_paused = false where dag_id = 'config_options'" >/dev/null
+
+submit() {
+  curl -sS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"dag_run_id\":\"$1\",\"logical_date\":\"2026-11-19T00:00:00Z\"}" \
+    "$BASE/api/v2/dags/config_options/dagRuns"
+}
+
+wait_queued() {
+  local run="$1" count="" log="${2:-/tmp/config-options-scheduler.log}"
+  for _ in $(seq 1 180); do
+    count=$(psql_q "select count(*) from task_instance where dag_id = 'config_options' and run_id = '$run' and state = 'queued'")
+    [ "$count" = "1" ] && return 0
+    sleep 1
+  done
+  echo "config_options/$run was not queued (count=${count:-missing})" >&2
+  tail -30 "$log" >&2 || true
+  return 1
+}
+
+# The workload frame of one task, as the published message carries it.
+capture() {
+  local run="$1" log="$2"
+  local message="$WORK/$run.json"
+  wait_queued "$run" "$log"
+  for _ in $(seq 1 60); do
+    redis_cli LINDEX "$QUEUE" 0 > "$message"
+    [ -s "$message" ] && break
+    sleep 1
+  done
+  [ -s "$message" ] || { echo "no workload was published to $QUEUE" >&2; return 1; }
+  redis_cli DEL "$QUEUE" >/dev/null
+  .venv/bin/python - "$message" <<'PY'
+import base64, json, sys
+
+frame = json.load(open(sys.argv[1], encoding="utf-8"))
+body = json.loads(base64.b64decode(frame["body"]))
+workload = json.loads(body[0][0])
+token = workload["token"].split(".")
+claims = json.loads(base64.urlsafe_b64decode(token[1] + "=" * (-len(token[1]) % 4)))
+print(f"log_path={workload['log_path']}")
+print(f"token_lifetime={claims['exp'] - claims['iat']}")
+print(f"queue={workload['ti']['queue']}")
+PY
+}
+
+# 1. The 3.4.1 scheduler, one-off with the changed options.
+$COMPOSE stop airflow-scheduler >/dev/null
+docker rm -f "$ONE_OFF" >/dev/null 2>&1 || true
+$COMPOSE run --rm -d --no-deps --name "$ONE_OFF" \
+  -e AIRFLOW__SCHEDULER__TASK_QUEUED_TIMEOUT=123 \
+  -e "AIRFLOW__OPERATORS__DEFAULT_QUEUE=$QUEUE" \
+  airflow-scheduler >/dev/null
+submit cfg_run_original
+capture cfg_run_original /dev/null > "$WORK/original.txt"
+docker rm -f "$ONE_OFF" >/dev/null
+
+# 2. The native scheduler with the same environment.
+AIRFLOW__SCHEDULER__TASK_QUEUED_TIMEOUT=123 \
+AIRFLOW__OPERATORS__DEFAULT_QUEUE="$QUEUE" \
+  sh scripts/run-rust-scheduler.sh > /tmp/config-options-scheduler.log 2>&1 &
+RUST_PIDS+=("$!")
+sleep 2
+submit cfg_run_rust
+capture cfg_run_rust /tmp/config-options-scheduler.log > "$WORK/rust.txt"
+
+echo "original:"; cat "$WORK/original.txt"
+echo "rust:"; cat "$WORK/rust.txt"
+diff -u "$WORK/original.txt" "$WORK/rust.txt"
+grep -qx "log_path=config_options/probe/1.log" "$WORK/rust.txt"
+grep -qx "token_lifetime=123" "$WORK/rust.txt"
+grep -qx "queue=$QUEUE" "$WORK/rust.txt"
+echo "CONFIG OPTIONS MATCH"
