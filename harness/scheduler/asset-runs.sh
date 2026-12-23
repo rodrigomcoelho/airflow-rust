@@ -343,6 +343,14 @@ if [ "${runs:-0}" -lt 8 ]; then
   exit 1
 fi
 
+# The partition cases must really be in the dumps: an empty new case would match trivially.
+partition_rows=$(cat "$WORK"/reference-pass*.txt | grep -c '^sc4_partition' || true)
+if [ "${partition_rows:-0}" -lt 3 ]; then
+  echo "the partition cases are missing from the comparison: only $partition_rows rows" >&2
+  exit 1
+fi
+echo "partition rows compared: $partition_rows"
+
 # The native runtime end to end runs on the Rust side's database after the A/B matched.
 run_end_to_end
 echo "SC4 ASSET RUNS MATCH ($runs normalized rows in pass 1)"
