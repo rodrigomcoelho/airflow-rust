@@ -10,6 +10,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use airflow_dags::task_settings::DagTasks;
+use airflow_execution::mapped::PUBLIC_MAP_INDEX;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -17,6 +19,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::event;
+use crate::requests;
 
 const RUNNER: &str = include_str!("../../../scripts/triggerer_runner.py");
 
@@ -34,6 +37,7 @@ fn runner_max_triggers() -> usize {
 pub enum TriggererError {
     Database(sqlx::Error),
     Child(std::io::Error),
+    Config(String),
 }
 
 impl std::fmt::Display for TriggererError {
@@ -41,6 +45,7 @@ impl std::fmt::Display for TriggererError {
         match self {
             TriggererError::Database(err) => write!(f, "database: {err}"),
             TriggererError::Child(err) => write!(f, "child: {err}"),
+            TriggererError::Config(message) => write!(f, "config: {message}"),
         }
     }
 }
@@ -67,10 +72,82 @@ pub struct TriggererConfig {
     pub runner_health_check_threshold_secs: f64,
     pub on_kill_timeout_secs: f64,
     pub idle_sleep_secs: f64,
+    /// `[triggerer] max_trigger_to_select_per_loop`: never take more than this per loop.
+    pub max_trigger_to_select_per_loop: i64,
+    /// `--queues`: None keeps the reference default of serving only unqueued triggers.
+    pub queues: Option<Vec<String>>,
+    /// `--team-name`, only valid with `[core] multi_team`.
+    pub team_name: Option<String>,
+    pub multi_team: bool,
+    pub queues_enabled: bool,
     pub python: String,
 }
 
+pub const TRIGGERER_USAGE: &str = "usage: airflow triggerer [-h] [--capacity CAPACITY] [--queues QUEUES] \
+[--team-name TEAM_NAME] [--skip-serve-logs]";
+
 impl TriggererConfig {
+    /// Parse the `airflow triggerer` flags. `Ok(None)` means `--help` was asked. Every flag this
+    /// triggerer does not implement is refused instead of silently ignored.
+    pub fn from_cli(args: &[String]) -> Result<Option<Self>, String> {
+        let mut config = Self::from_config();
+        let mut index = 0;
+        while index < args.len() {
+            let (flag, inline) = match args[index].split_once('=') {
+                Some((flag, value)) => (flag.to_string(), Some(value.to_string())),
+                None => (args[index].clone(), None),
+            };
+            match flag.as_str() {
+                "-h" | "--help" => return Ok(None),
+                "--capacity" => {
+                    let value = cli_value(args, &mut index, inline, &flag)?;
+                    let capacity: i64 = value
+                        .parse()
+                        .map_err(|_| format!("argument --capacity: invalid value: {value:?}"))?;
+                    if capacity <= 0 {
+                        return Err(format!(
+                            "argument --capacity: must be greater than 0, got {capacity}"
+                        ));
+                    }
+                    config.capacity = capacity;
+                }
+                "--queues" => {
+                    let value = cli_value(args, &mut index, inline, &flag)?;
+                    config.queues = Some(
+                        value
+                            .split(',')
+                            .filter(|queue| !queue.is_empty())
+                            .map(str::to_string)
+                            .collect(),
+                    );
+                }
+                "--team-name" => {
+                    config.team_name = Some(cli_value(args, &mut index, inline, &flag)?);
+                }
+                // The native triggerer never serves trigger logs, which is what the flag skips.
+                "--skip-serve-logs" => index += 1,
+                other => return Err(format!("unrecognized arguments: {other}")),
+            }
+        }
+        if config
+            .queues
+            .as_ref()
+            .is_some_and(|queues| !queues.is_empty())
+            && !config.queues_enabled
+        {
+            return Err(
+                "--queues option may only be used when triggerer.queues_enabled is `True`."
+                    .to_string(),
+            );
+        }
+        if config.team_name.is_some() && !config.multi_team {
+            return Err(
+                "--team-name option may only be used when core.multi_team is enabled.".to_string(),
+            );
+        }
+        Ok(Some(config))
+    }
+
     pub fn from_config() -> Self {
         let number = |section: &str, key: &str, fallback: f64| {
             airflow_config::get(section, key)
@@ -93,6 +170,17 @@ impl TriggererConfig {
             ),
             on_kill_timeout_secs: number("triggerer", "on_kill_timeout", 30.0),
             idle_sleep_secs: number("triggerer", "triggerer_idle_sleep_time", 1.0),
+            max_trigger_to_select_per_loop: number(
+                "triggerer",
+                "max_trigger_to_select_per_loop",
+                50.0,
+            ) as i64,
+            queues: None,
+            team_name: None,
+            multi_team: airflow_config::get("core", "multi_team")
+                .is_some_and(|value| value.eq_ignore_ascii_case("true")),
+            queues_enabled: airflow_config::get("triggerer", "queues_enabled")
+                .is_some_and(|value| value.eq_ignore_ascii_case("true")),
             python: std::env::var("RUST_TRIGGERER_PYTHON")
                 .or_else(|_| std::env::var("RUST_WORKER_PYTHON"))
                 .unwrap_or_else(|_| "python3".to_string()),
@@ -202,6 +290,15 @@ struct Assigned {
     /// `None` when the trigger is already running (its kwargs were decrypted on creation).
     kwargs: Option<Result<Value, String>>,
     timeout_at: Option<f64>,
+    /// The task instance the trigger runs for, as the SDK `TaskInstance` model.
+    ti: Option<Value>,
+    /// Set for a `start_from_trigger` task: the serialized DAG and its DagRun, which the runner
+    /// needs to build the runtime TI and its template context.
+    dag_data: Option<Value>,
+    dag_run_data: Option<Value>,
+    start_from_trigger: bool,
+    /// The Dag/DagRun of a `start_from_trigger` task could not be loaded: fail only this trigger.
+    context_error: Option<String>,
 }
 
 pub struct Triggerer {
@@ -217,6 +314,18 @@ impl Triggerer {
         let pool = airflow_db::pool()
             .await
             .ok_or(TriggererError::Database(sqlx::Error::PoolClosed))?;
+        if let Some(team) = &config.team_name {
+            let exists: Option<String> =
+                sqlx::query_scalar("select name from team where name = $1")
+                    .bind(team)
+                    .fetch_optional(pool)
+                    .await?;
+            if exists.is_none() {
+                return Err(TriggererError::Config(format!(
+                    "Team {team:?} does not exist."
+                )));
+            }
+        }
         let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
         // A previous triggerer whose heartbeat stopped is failed, as `Trigger.assign_unassigned`
@@ -460,74 +569,161 @@ impl Triggerer {
         });
     }
 
-    /// `Trigger.assign_unassigned` (`models/trigger.py:433-487`): fill the free capacity with
-    /// triggers no alive triggerer owns.
+    /// `Trigger.assign_unassigned` (`models/trigger.py:432-487`): fill the free capacity with
+    /// triggers no alive triggerer owns, callbacks first (by their priority), then task triggers
+    /// (by the task's priority), then asset triggers, each batch row-locked with `SKIP LOCKED`.
     async fn assign_unassigned(&self) -> Result<(), TriggererError> {
         let count: i64 = sqlx::query_scalar("select count(*) from trigger where triggerer_id = $1")
             .bind(self.job_id)
             .fetch_one(self.pool)
             .await?;
-        let remaining = self.config.capacity - count;
-        if remaining <= 0 {
+        let capacity = self.config.capacity - count;
+        if capacity <= 0 {
             return Ok(());
         }
-        sqlx::query(
-            r#"
-            with alive as (
-                select id from job
-                 where job_type = 'TriggererJob' and end_date is null
-                   and latest_heartbeat > now() - make_interval(secs => $2)
-            ),
-            free as (
-                select t.id from trigger t
-                 where (t.triggerer_id is null or t.triggerer_id not in (select id from alive))
-                   and t.queue is null
-                 order by t.id
-                 limit $3
-            )
-            update trigger set triggerer_id = $1 where id in (select id from free)
-            "#,
-        )
-        .bind(self.job_id)
-        .bind(self.config.health_check_threshold_secs)
-        .bind(remaining)
-        .execute(self.pool)
-        .await?;
+        let mut assigned_total = 0;
+        for source in [Assignment::Callback, Assignment::Task, Assignment::Asset] {
+            // Each pass is capped so one triggerer cannot drain every trigger and starve the
+            // others; the capacity left shrinks with what earlier passes took.
+            let remaining = capacity - assigned_total;
+            if remaining <= 0 {
+                break;
+            }
+            let limit = remaining.min(self.config.max_trigger_to_select_per_loop);
+            let assigned = sqlx::query(sqlx::AssertSqlSafe(source.sql()))
+                .bind(self.job_id)
+                .bind(self.config.health_check_threshold_secs)
+                .bind(limit)
+                .bind(
+                    self.config
+                        .queues
+                        .as_deref()
+                        .filter(|queues| !queues.is_empty()),
+                )
+                .bind(self.config.multi_team)
+                .bind(self.config.team_name.as_deref())
+                .execute(self.pool)
+                .await?
+                .rows_affected() as i64;
+            assigned_total += assigned;
+        }
         Ok(())
     }
 
     /// `Trigger.ids_for_triggerer` rows. `running` triggers keep the kwargs they were created
-    /// with: Fernet-decrypting every assigned trigger every loop is wasted work.
+    /// with: Fernet-decrypting every assigned trigger every loop is wasted work. The serialized
+    /// Dag of a `start_from_trigger` task is loaded once per Dag version per batch, not once per
+    /// trigger.
     async fn assigned(&self, running: &HashSet<i32>) -> Result<Vec<Assigned>, TriggererError> {
-        let rows = sqlx::query(
-            r#"
-            select t.id, t.classpath, t.kwargs,
-                   (select extract(epoch from min(ti.trigger_timeout))::double precision
-                      from task_instance ti
-                     where ti.trigger_id = t.id and ti.state = 'deferred') as timeout_at
-              from trigger t
-             where t.triggerer_id = $1 and t.queue is null
-             order by t.id
-            "#,
-        )
-        .bind(self.job_id)
-        .fetch_all(self.pool)
-        .await?;
+        let rows = assigned_rows(self.pool, self.job_id, &self.config).await?;
         let keys = fernet_keys();
+        // One parse per Dag version for the whole batch, shared: the document is copied only
+        // for a task that actually starts from its trigger, and a normal trigger is one set
+        // lookup.
+        let mut dag_cache: HashMap<String, Option<CachedDag>> = HashMap::new();
         let mut assigned = Vec::with_capacity(rows.len());
         for row in &rows {
             let id: i32 = row.get("id");
             let classpath: String = row.get("classpath");
             let timeout_at = row.get("timeout_at");
+            let ti_id: Option<String> = row.get("ti_id");
+            let task_id: Option<String> = row.get("ti_task_id");
+            let dag_id: Option<String> = ti_id.as_ref().map(|_| row.get("ti_dag_id"));
+            let run_id: Option<String> = ti_id.as_ref().map(|_| row.get("ti_run_id"));
+            let dag_version_id: Option<String> = row.get("dag_version_id");
+            let region_index: i32 = row.get::<Option<i32>, _>("region_index").unwrap_or(-1);
+            let region_id: Option<String> = row.get("region_id");
+            let regional = region_id
+                .as_deref()
+                .is_some_and(|region| region != NO_REGION);
+            let ti = ti_id.as_ref().map(|ti_id| {
+                // `get_public_region` (`models/task_coordinates.py`): a row outside a dynamic
+                // region reports no region and its plain index; a regional row keeps both.
+                // A 2-to-3 upgrade TI may have no dag_version_id; the runner then fails that
+                // trigger with a validation error instead of running it without a DAG.
+                json!({
+                    "id": ti_id,
+                    "task_id": task_id,
+                    "dag_id": dag_id,
+                    "run_id": run_id,
+                    "try_number": row.get::<i32, _>("try_number"),
+                    "dag_version_id": dag_version_id,
+                    "map_index": row.get::<Option<i32>, _>("public_map_index").unwrap_or(-1),
+                    "region_id": if regional { json!(region_id) } else { Value::Null },
+                    "region_index": if regional { json!(region_index) } else { Value::Null },
+                    "queue": row.get::<Option<String>, _>("ti_queue").unwrap_or_else(|| "default".to_string()),
+                })
+            });
             if running.contains(&id) {
                 assigned.push(Assigned {
                     id,
                     classpath,
                     kwargs: None,
                     timeout_at,
+                    ti,
+                    dag_data: None,
+                    dag_run_data: None,
+                    start_from_trigger: false,
+                    context_error: None,
                 });
                 continue;
             }
+            // Only a `start_from_trigger` task is rendered from a template context, so only it
+            // needs the serialized DAG (`triggerer_job_runner.py:1013-1044`).
+            let (start_from_trigger, dag_data, dag_run_data, context_error) =
+                match (ti_id.as_ref(), task_id.as_deref()) {
+                    (Some(_), Some(task_id)) => {
+                        // The reference resolves the Dag for the run first, then the TI version
+                        // (`triggerer_job_runner.py:1000-1006`).
+                        let version = row
+                            .get::<Option<String>, _>("run_dag_version_id")
+                            .or_else(|| dag_version_id.clone());
+                        let data = match version {
+                            Some(version) => {
+                                if let Some(cached) = dag_cache.get(&version) {
+                                    cached.clone()
+                                } else {
+                                    let loaded =
+                                        serialized_dag(self.pool, &version).await?.map(|data| {
+                                            let starts = start_from_trigger_tasks(&data);
+                                            (Arc::new(data), starts)
+                                        });
+                                    dag_cache.insert(version, loaded.clone());
+                                    loaded
+                                }
+                            }
+                            None => None,
+                        };
+                        let starts = data.as_ref().is_some_and(|(_, ids)| ids.contains(task_id));
+                        match (starts, dag_id.as_deref(), run_id.as_deref()) {
+                            (true, Some(dag_id), Some(run_id)) => {
+                                match airflow_execution::dag_run(self.pool, dag_id, run_id).await {
+                                    Ok(run) => (
+                                        true,
+                                        data.map(|(data, _)| (*data).clone()),
+                                        Some(run),
+                                        None,
+                                    ),
+                                    // One bad row fails only its trigger, never the batch.
+                                    Err(err) => (
+                                        true,
+                                        None,
+                                        None,
+                                        Some(format!(
+                                            "cannot load DagRun {dag_id}/{run_id}: {}",
+                                            err.body()
+                                        )),
+                                    ),
+                                }
+                            }
+                            (true, _, _) => {
+                                (true, data.map(|(data, _)| (*data).clone()), None, None)
+                            }
+                            _ => (false, None, None, None),
+                        }
+                    }
+                    _ => (false, None, None, None),
+                };
             let mut kwargs: String = row.get("kwargs");
             // Persist legacy plaintext rows encrypted at rest when picked up, then decrypt the
             // stored value for the runner.
@@ -555,6 +751,11 @@ impl Triggerer {
                 classpath,
                 kwargs: Some(decrypt_kwargs(&kwargs, keys.as_deref())),
                 timeout_at,
+                ti,
+                dag_data,
+                dag_run_data,
+                start_from_trigger,
+                context_error,
             });
         }
         Ok(assigned)
@@ -680,6 +881,11 @@ impl Triggerer {
                 {
                     continue;
                 }
+                if let Some(err) = &item.context_error {
+                    failures.push((item.id, Some(err.clone())));
+                    state.suppressed.insert(item.id);
+                    continue;
+                }
                 let Some(kwargs) = &item.kwargs else {
                     // Already running: its kwargs were decrypted when it was created.
                     continue;
@@ -705,13 +911,22 @@ impl Triggerer {
                         }
                     }
                 } else {
-                    json!({
+                    let mut command = json!({
                         "type": "create",
                         "id": item.id,
                         "classpath": item.classpath,
                         "kwargs": kwargs,
                         "timeout_after": item.timeout_at,
-                    })
+                    });
+                    if let Some(ti) = &item.ti {
+                        command["ti"] = ti.clone();
+                    }
+                    if item.start_from_trigger {
+                        command["start_from_trigger"] = json!(true);
+                        command["dag_data"] = item.dag_data.clone().unwrap_or(Value::Null);
+                        command["dag_run_data"] = item.dag_run_data.clone().unwrap_or(Value::Null);
+                    }
+                    command
                 };
                 state.runs.insert(
                     item.id,
@@ -767,6 +982,190 @@ impl Triggerer {
             .bind(self.job_id)
             .execute(self.pool)
             .await;
+    }
+}
+
+/// A task instance outside any dynamic region (`models/dynamic_region.py:55`).
+const NO_REGION: &str = "00000000-0000-0000-0000-000000000000";
+
+/// `SerializedDagModel.data` of one Dag version (`serialized_dag.dag_version_id`), decoding a
+/// row Airflow stored compressed (`data` is JSON null, the document is in `data_compressed`).
+async fn serialized_dag(pool: &PgPool, version: &str) -> Result<Option<Value>, sqlx::Error> {
+    let row = sqlx::query(
+        "select data, data_compressed from serialized_dag
+          where dag_version_id = $1::uuid limit 1",
+    )
+    .bind(version)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    // A compressed row stores JSON null, which is `Some(Value::Null)`, not SQL NULL.
+    match row.try_get::<Option<Value>, _>("data")? {
+        Some(Value::Null) | None => {}
+        Some(data) => return Ok(Some(data)),
+    }
+    let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
+    let Some(blob) = compressed else {
+        return Ok(None);
+    };
+    match airflow_db::decode_compressed_payload(&blob) {
+        Ok(data) => Ok(Some(data)),
+        Err(err) => {
+            eprintln!("airflow-triggerer: cannot decode a compressed Dag version {version}: {err}");
+            Ok(None)
+        }
+    }
+}
+
+fn cli_value(
+    args: &[String],
+    index: &mut usize,
+    inline: Option<String>,
+    flag: &str,
+) -> Result<String, String> {
+    match inline {
+        Some(value) => {
+            *index += 1;
+            Ok(value)
+        }
+        None => {
+            let value = args
+                .get(*index + 1)
+                .cloned()
+                .ok_or_else(|| format!("argument {flag}: expected one argument"))?;
+            *index += 2;
+            Ok(value)
+        }
+    }
+}
+
+/// Task ids whose effective settings start from their trigger. The serialized task is wrapped
+/// as `{"__var": ..., "__type": "operator"}`, so read it through [`DagTasks`], the same fold the
+/// scheduler uses (wrapper removed, client defaults and mapped partial kwargs applied). Computed
+/// once per Dag version: folding every task per trigger would be quadratic.
+fn start_from_trigger_tasks(data: &Value) -> HashSet<String> {
+    DagTasks::from_data(data)
+        .tasks()
+        .iter()
+        .filter(|(_, task)| {
+            task.get("start_from_trigger")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+        .map(|(task_id, _)| task_id.clone())
+        .collect()
+}
+
+/// The one parsed Dag document of a version and the task ids that start from their trigger.
+type CachedDag = (Arc<Value>, HashSet<String>);
+
+/// The trigger rows this job owns, with their first deferred task instance (`ids_for_triggerer`).
+async fn assigned_rows(
+    pool: &PgPool,
+    job_id: i32,
+    config: &TriggererConfig,
+) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+    let sql = format!(
+        r#"
+        select t.id, t.classpath, t.kwargs,
+               ti.id::text as ti_id, ti.dag_id as ti_dag_id, ti.run_id as ti_run_id,
+               ti.task_id as ti_task_id, ti.try_number,
+               ti.dag_version_id::text as dag_version_id,
+               ti.run_dag_version_id, ti.queue as ti_queue, ti.region_index,
+               ti.region_id::text as region_id,
+               {PUBLIC_MAP_INDEX} as public_map_index,
+               (select extract(epoch from min(ti2.trigger_timeout))::double precision
+                  from task_instance ti2
+                 where ti2.trigger_id = t.id and ti2.state = 'deferred' and ti2.working_set) as timeout_at
+          from trigger t
+          left join lateral (
+              select * from (
+                  select ti.*,
+                         case when dr.bundle_version is not null
+                                   and dr.created_dag_version_id is not null
+                              then dr.created_dag_version_id
+                              else coalesce(
+                                  (select dv.id from dag_version dv
+                                    where dv.dag_id = dr.dag_id
+                                    order by dv.version_number desc limit 1),
+                                  dr.created_dag_version_id)
+                         end::text as run_dag_version_id
+                    from task_instance ti
+                    left join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+                   where ti.trigger_id = t.id and ti.state = 'deferred' and ti.working_set
+                   order by ti.id
+                   limit 1
+              ) row
+          ) ti on true
+         where t.triggerer_id = $1
+           and (($2::text[] is null and t.queue is null) or t.queue = any($2::text[]))
+           and (not $3::bool or (($4::text is null and t.team_name is null) or t.team_name = $4::text))
+         order by t.id
+        "#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(job_id)
+        .bind(config.queues.as_deref().filter(|queues| !queues.is_empty()))
+        .bind(config.multi_team)
+        .bind(config.team_name.as_deref())
+        .fetch_all(pool)
+        .await
+}
+
+/// The three assignment passes of `Trigger.get_sorted_triggers` (`models/trigger.py:489-568`),
+/// in the reference's priority order.
+enum Assignment {
+    Callback,
+    Task,
+    Asset,
+}
+
+impl Assignment {
+    fn sql(&self) -> String {
+        // `$2` health threshold, `$3` per-pass limit, `$4` queues, `$5` multi_team, `$6` team.
+        // Locking only the trigger row (`of t`) keeps the joined callback/task_instance rows
+        // writable by the scheduler, and SKIP LOCKED stops two triggerers taking one trigger.
+        let (join, order) = match self {
+            Assignment::Callback => (
+                "join callback c on c.trigger_id = t.id",
+                "c.priority_weight desc, t.created_date",
+            ),
+            Assignment::Task => (
+                "join task_instance ti on ti.trigger_id = t.id",
+                "coalesce(ti.priority_weight, 0) desc, t.created_date",
+            ),
+            Assignment::Asset => (
+                "where exists (select 1 from asset_watcher aw where aw.trigger_id = t.id)",
+                "t.created_date",
+            ),
+        };
+        let where_clause = if matches!(self, Assignment::Asset) {
+            "and (t.triggerer_id is null or t.triggerer_id not in (select id from alive))
+             and (($4::text[] is null and t.queue is null) or t.queue = any($4::text[]))
+             and (not $5::bool or (($6::text is null and t.team_name is null) or t.team_name = $6::text))"
+        } else {
+            "where (t.triggerer_id is null or t.triggerer_id not in (select id from alive))
+               and (($4::text[] is null and t.queue is null) or t.queue = any($4::text[]))
+               and (not $5::bool or (($6::text is null and t.team_name is null) or t.team_name = $6::text))"
+        };
+        format!(
+            r#"
+            with alive as (
+                select id from job
+                 where job_type = 'TriggererJob' and end_date is null
+                   and latest_heartbeat > now() - make_interval(secs => $2)
+            )
+            update trigger set triggerer_id = $1
+             where id in (
+                 select t.id from trigger t {join}
+                  {where_clause}
+                  order by {order}
+                  limit $3
+                  for update of t skip locked)
+            "#
+        )
     }
 }
 
@@ -876,15 +1275,25 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
     }
     match frame {
         event::RunnerFrame::Heartbeat => {}
-        event::RunnerFrame::Event { id, payload } => {
+        event::RunnerFrame::Event {
+            id,
+            payload,
+            legacy,
+            legacy_error,
+        } => {
             if let Some(run) = state.lock().await.runs.get_mut(&id) {
                 run.events += 1;
             }
             match payload {
-                event::EventPayload::TaskEnd { state: task_state } => {
-                    finish_task(pool, id, &task_state).await
+                event::EventPayload::TaskEnd {
+                    state: task_state,
+                    xcoms,
+                    xcoms_error,
+                } => finish_task(pool, id, &task_state, &xcoms, xcoms_error.as_deref()).await,
+                event::EventPayload::Payload(payload) => {
+                    dispatch_event(pool, id, &payload, legacy.as_ref(), legacy_error.as_deref())
+                        .await
                 }
-                event::EventPayload::Payload(payload) => dispatch_event(pool, id, &payload).await,
             }
         }
         event::RunnerFrame::Callback { id, result } => {
@@ -910,6 +1319,31 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
             } else if let Some(traceback) = traceback {
                 eprintln!("airflow-triggerer: trigger {id} failed after an event: {traceback}");
             }
+        }
+        event::RunnerFrame::Request {
+            id,
+            trigger_id,
+            body,
+        } => {
+            // One task per request: a slow lookup must never delay another trigger's event or
+            // request on the shared pipe.
+            let pool = pool.clone();
+            let state = state.clone();
+            tokio::spawn(async move {
+                let response = requests::handle(&pool, trigger_id, &body).await;
+                let frame = json!({ "type": "response", "id": id, "body": response });
+                if let Some(runner) = state.lock().await.runner.as_mut() {
+                    let _ = runner.outbox.send(format!("{frame}\n"));
+                }
+            });
+        }
+        event::RunnerFrame::EventError { id, reason, error } => {
+            if let Some(run) = state.lock().await.runs.get_mut(&id) {
+                // The task is failed through __fail__ here; the finished frame must not fail it
+                // a second time.
+                run.failed = true;
+            }
+            event_error(pool, id, &reason, &error).await;
         }
         event::RunnerFrame::Finished { id } => {
             let fail = {
@@ -1033,7 +1467,15 @@ fn decrypt_kwargs(stored: &str, keys: Option<&str>) -> Result<Value, String> {
 
 /// `Trigger.clean_unused` (`models/trigger.py:260-300`): detach task instances whose state is not
 /// `deferred` (a NULL state never satisfies `!=` in SQL) and delete unreferenced triggers.
-pub async fn clean_unused(pool: &PgPool) -> Result<(), sqlx::Error> {
+pub async fn clean_unused(pool: &PgPool) -> Result<(), TriggererError> {
+    let batch: i64 = airflow_config::get("triggerer", "unreferenced_triggers_cleanup_batch_size")
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(500);
+    if batch <= 0 {
+        return Err(TriggererError::Config(
+            "[triggerer] unreferenced_triggers_cleanup_batch_size must be at least 1".to_string(),
+        ));
+    }
     sqlx::query(
         "update task_instance set trigger_id = null
           where trigger_id is not null and (state is null or state != 'deferred')",
@@ -1049,9 +1491,11 @@ pub async fn clean_unused(pool: &PgPool) -> Result<(), sqlx::Error> {
                 and not exists (select 1 from asset_watcher aw where aw.trigger_id = t.id)
                 and not exists (select 1 from callback c where c.trigger_id = t.id)
               order by t.id
-              limit 500)
+              limit $1
+              for update of t skip locked)
         "#,
     )
+    .bind(batch)
     .execute(pool)
     .await?;
     Ok(())
@@ -1103,51 +1547,731 @@ async fn callback_event(pool: &PgPool, trigger_id: i32, payload: &Value) -> Opti
     Some(terminal)
 }
 
-/// `Trigger.submit_event` (`models/trigger.py:303-350`) for a normal event: resume every
-/// deferred TI with the payload in `next_kwargs["event"]`. The `trigger_id`/state guard makes a
-/// replayed event a no-op.
-async fn dispatch_event(pool: &PgPool, trigger_id: i32, payload: &Value) {
-    if let Err(err) = sqlx::query(
-        r#"
-        update task_instance
-           set state = 'scheduled',
-               next_kwargs = jsonb_set(coalesce(next_kwargs, '{}'::jsonb), '{event}', $2, true),
-               trigger_id = null,
-               scheduled_dttm = now()
-         where trigger_id = $1 and state = 'deferred'
-        "#,
-    )
-    .bind(trigger_id)
-    .bind(payload)
-    .execute(pool)
-    .await
-    {
-        eprintln!("airflow-triggerer: cannot submit event for trigger {trigger_id}: {err}");
+/// One deferred task instance a trigger event applies to, locked for the write.
+struct EventTi {
+    id: uuid::Uuid,
+    dag_id: String,
+    run_id: String,
+    task_id: String,
+    try_number: i32,
+    max_tries: i32,
+    dag_version_id: Option<String>,
+    run_dag_version_id: Option<String>,
+    region_index: i32,
+    /// `public_map_index_expression`: the client-visible index of this attempt.
+    map_index: i32,
+    region_id: Option<String>,
+    hostname: Option<String>,
+    context_carrier: Option<Value>,
+    queue: String,
+}
+
+impl EventTi {
+    /// The SDK `TaskInstance` model the callback request carries.
+    fn dto(&self) -> Value {
+        let regional = self
+            .region_id
+            .as_deref()
+            .is_some_and(|region| region != NO_REGION);
+        json!({
+            "id": self.id,
+            "task_id": self.task_id,
+            "dag_id": self.dag_id,
+            "run_id": self.run_id,
+            "try_number": self.try_number,
+            "dag_version_id": self.dag_version_id,
+            // `get_public_region`: a row outside a dynamic region reports no region.
+            "map_index": self.map_index,
+            "region_id": if regional { json!(self.region_id) } else { Value::Null },
+            "region_index": if regional { json!(self.region_index) } else { Value::Null },
+            "hostname": self.hostname,
+            "context_carrier": self.context_carrier,
+            "queue": self.queue,
+        })
     }
 }
 
-/// `handle_event_submit` for a `BaseTaskEndEvent` (`models/trigger.py:711-770`): the task ends
-/// without a worker resume.
-async fn finish_task(pool: &PgPool, trigger_id: i32, task_state: &str) {
-    let state = event::task_end_state(task_state);
-    if let Err(err) = sqlx::query(
-        r#"
-        update task_instance
-           set state = $2,
-               start_date = coalesce(start_date, now()),
-               end_date = coalesce(end_date, now()),
-               duration = extract(epoch from (coalesce(end_date, now()) - coalesce(start_date, now()))),
-               trigger_id = null
-         where trigger_id = $1 and state = 'deferred'
-        "#,
+fn ti_columns() -> String {
+    format!(
+        "ti.id, ti.dag_id, ti.run_id, ti.task_id, ti.try_number, ti.max_tries, \
+         ti.dag_version_id::text as dag_version_id, \
+         (case when dr.bundle_version is not null and dr.created_dag_version_id is not null \
+               then dr.created_dag_version_id \
+               else coalesce((select dv.id from dag_version dv where dv.dag_id = dr.dag_id \
+                               order by dv.version_number desc limit 1), \
+                             dr.created_dag_version_id) end)::text as run_dag_version_id, \
+         {} as public_map_index, \
+         ti.region_index, ti.region_id::text as region_id, ti.hostname, ti.context_carrier, \
+         ti.queue",
+        airflow_execution::mapped::PUBLIC_MAP_INDEX
+    )
+}
+
+fn event_ti(row: &sqlx::postgres::PgRow) -> Result<EventTi, sqlx::Error> {
+    Ok(EventTi {
+        id: row.try_get("id")?,
+        dag_id: row.try_get("dag_id")?,
+        run_id: row.try_get("run_id")?,
+        task_id: row.try_get("task_id")?,
+        try_number: row.try_get("try_number")?,
+        max_tries: row.try_get("max_tries")?,
+        dag_version_id: row.try_get("dag_version_id")?,
+        run_dag_version_id: row.try_get("run_dag_version_id")?,
+        region_index: row.try_get("region_index")?,
+        map_index: row.try_get("public_map_index")?,
+        region_id: row.try_get("region_id")?,
+        hostname: row.try_get("hostname")?,
+        context_carrier: row.try_get("context_carrier")?,
+        queue: row.try_get("queue")?,
+    })
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
+/// Why an event could not be handed to its task: the stored mapping or the payload encoding.
+#[derive(Debug)]
+enum Unresumable {
+    Stored(String),
+    Payload(String),
+}
+
+impl Unresumable {
+    fn reason(&self) -> String {
+        match self {
+            Unresumable::Stored(detail) => format!(
+                "Could not resume the task: its stored next_kwargs could not be decoded ({detail})"
+            ),
+            Unresumable::Payload(detail) => format!(
+                "Could not resume the task: the event payload could not be serialized ({detail})"
+            ),
+        }
+    }
+}
+
+/// `_split_stored_next_kwargs` (`models/trigger.py:569-607`): the stored mapping (values still
+/// encoded) and whether it is the legacy `{"__type": "dict", "__var": {...}}` form. Null, empty
+/// and missing all mean `{}`.
+fn split_stored_next_kwargs(
+    stored: Option<&Value>,
+) -> Result<(serde_json::Map<String, Value>, bool), String> {
+    let Some(stored) = stored.filter(|stored| !stored.is_null()) else {
+        return Ok((serde_json::Map::new(), false));
+    };
+    let Value::Object(object) = stored else {
+        return Err(format!(
+            "next_kwargs is stored as {}, expected a dict",
+            json_type(stored)
+        ));
+    };
+    if let (Some(kind), Some(var)) = (object.get("__type"), object.get("__var")) {
+        if kind != "dict" || !var.is_object() {
+            return Err(format!(
+                "next_kwargs is stored as a legacy {kind}, expected a dict"
+            ));
+        }
+        return Ok((var.as_object().cloned().unwrap_or_default(), true));
+    }
+    if object.contains_key("__classname__") || object.contains_key("__version__") {
+        return Err(format!(
+            "next_kwargs is stored as an encoded {}, expected a dict",
+            object.get("__classname__").unwrap_or(&Value::Null)
+        ));
+    }
+    Ok((object.clone(), false))
+}
+
+/// `handle_event_submit`'s encoding step: add only the event to the stored mapping, keeping the
+/// stored encoding (serde or legacy).
+fn merge_event(
+    stored: Option<&Value>,
+    payload: &Value,
+    legacy: Option<&Value>,
+    legacy_error: Option<&str>,
+) -> Result<Value, Unresumable> {
+    let (mut map, is_legacy) = split_stored_next_kwargs(stored)
+        .map_err(|err| Unresumable::Stored(format!("ValueError: {err}")))?;
+    let event = if is_legacy {
+        legacy.cloned().ok_or_else(|| {
+            Unresumable::Payload(
+                legacy_error
+                    .unwrap_or("the event payload could not be serialized")
+                    .to_string(),
+            )
+        })?
+    } else {
+        payload.clone()
+    };
+    map.insert("event".to_string(), event);
+    if is_legacy {
+        return Ok(json!({ "__type": "dict", "__var": map }));
+    }
+    Ok(Value::Object(map))
+}
+
+/// `_fail_unresumable_task_instance`: route through `__fail__` instead of stranding the task.
+async fn fail_unresumable(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: uuid::Uuid,
+    trigger_id: i32,
+    unresumable: &Unresumable,
+) -> Result<(), sqlx::Error> {
+    let reason = unresumable.reason();
+    let detail = match unresumable {
+        Unresumable::Stored(detail) | Unresumable::Payload(detail) => detail,
+    };
+    let traceback = json!([format!("{reason}\n"), format!("{detail}\n")]);
+    // The caller holds the row lock, so its trigger is still the one read.
+    fail_with(tx, id, trigger_id, &reason, traceback).await
+}
+
+/// The runner could not encode an event: fail its task through `__fail__` with its reason.
+async fn event_error(pool: &PgPool, trigger_id: i32, reason: &str, error: &str) {
+    retry_operation("the event error", trigger_id, || async {
+        event_error_once(pool, trigger_id, reason, error).await
+    })
+    .await;
+}
+
+async fn event_error_once(
+    pool: &PgPool,
+    trigger_id: i32,
+    reason: &str,
+    error: &str,
+) -> Result<(), sqlx::Error> {
+    let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "select id from task_instance
+          where trigger_id = $1 and state = 'deferred' and working_set",
     )
     .bind(trigger_id)
-    .bind(state)
-    .execute(pool)
-    .await
-    {
-        eprintln!("airflow-triggerer: cannot end task for trigger {trigger_id}: {err}");
+    .fetch_all(pool)
+    .await?;
+    let traceback = json!([format!("{reason} ({error})\n")]);
+    let mut first_error = None;
+    for id in ids {
+        // One transaction per row: a row that fails must not roll back the others.
+        let result = async {
+            let mut tx = pool.begin().await?;
+            fail_with(&mut tx, id, trigger_id, reason, traceback.clone()).await?;
+            tx.commit().await
+        }
+        .await;
+        if let Err(err) = result {
+            eprintln!("airflow-triggerer: cannot fail task instance {id}: {err}");
+            first_error.get_or_insert(err);
+        }
     }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+/// Fail one task through `__fail__`, only while it is still the deferred live attempt of this
+/// trigger: a user clear or a success between the read and the write leaves the row alone
+/// (0 rows is not an error).
+async fn fail_with(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: uuid::Uuid,
+    trigger_id: i32,
+    reason: &str,
+    traceback: Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update task_instance
+           set next_method = '__fail__',
+               next_kwargs = jsonb_build_object('error', $3::text, 'traceback', $4::jsonb),
+               trigger_id = null,
+               state = 'scheduled',
+               scheduled_dttm = now()
+         where id = $1 and state = 'deferred' and working_set and trigger_id = $2
+        "#,
+    )
+    .bind(id)
+    .bind(trigger_id)
+    .bind(reason)
+    .bind(traceback)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+const MAX_EVENT_ATTEMPTS: u32 = 3;
+
+/// Run one database operation for a trigger, retrying a bounded number of times, and report the
+/// outcome. When every attempt fails the trigger row stays assigned to this triggerer and the
+/// run is not marked done here: the runner reports the trigger finished, the assignment loop sees
+/// the row again and creates the trigger anew, so the event is retried by re-running the trigger
+/// rather than leaving the task deferred forever. Nothing is committed on a failed attempt.
+async fn retry_operation<E, F, Fut>(what: &str, trigger_id: i32, mut operation: F)
+where
+    E: std::fmt::Display,
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), E>>,
+{
+    for attempt in 1..=MAX_EVENT_ATTEMPTS {
+        match operation().await {
+            Ok(()) => return,
+            Err(err) if attempt < MAX_EVENT_ATTEMPTS => {
+                eprintln!(
+                    "airflow-triggerer: {what} for trigger {trigger_id} failed, retrying: {err}"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(err) => {
+                eprintln!("airflow-triggerer: lost {what} for trigger {trigger_id}: {err}")
+            }
+        }
+    }
+}
+
+/// `Trigger.submit_event` (`models/trigger.py:303-350`) for a normal event: resume every
+/// deferred TI with the payload in `next_kwargs["event"]`. Each task instance is its own
+/// transaction, retried a bounded number of times; a stored `next_kwargs` that cannot be decoded
+/// or re-encoded fails that task through `__fail__` instead of being left deferred.
+async fn dispatch_event(
+    pool: &PgPool,
+    trigger_id: i32,
+    payload: &Value,
+    legacy: Option<&Value>,
+    legacy_error: Option<&str>,
+) {
+    retry_operation("the event", trigger_id, || async {
+        dispatch_event_once(pool, trigger_id, payload, legacy, legacy_error).await
+    })
+    .await;
+}
+
+async fn dispatch_event_once(
+    pool: &PgPool,
+    trigger_id: i32,
+    payload: &Value,
+    legacy: Option<&Value>,
+    legacy_error: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "select id from task_instance
+          where trigger_id = $1 and state = 'deferred' and working_set",
+    )
+    .bind(trigger_id)
+    .fetch_all(pool)
+    .await?;
+    let mut first_error = None;
+    for id in ids {
+        // A resumed row no longer matches the state guard, so the batch is safe to retry; a
+        // failing row must not keep the others from being resumed.
+        if let Err(err) = resume_one(pool, id, trigger_id, payload, legacy, legacy_error).await {
+            eprintln!("airflow-triggerer: cannot resume {id}: {err}");
+            first_error.get_or_insert(err);
+        }
+    }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+async fn resume_one(
+    pool: &PgPool,
+    id: uuid::Uuid,
+    trigger_id: i32,
+    payload: &Value,
+    legacy: Option<&Value>,
+    legacy_error: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "select next_kwargs from task_instance
+          where id = $1 and state = 'deferred' and working_set for update",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        tx.rollback().await?;
+        return Ok(());
+    };
+    let next_kwargs: Option<Value> = row.try_get("next_kwargs")?;
+    match merge_event(next_kwargs.as_ref(), payload, legacy, legacy_error) {
+        Ok(merged) => {
+            sqlx::query(
+                r#"
+                update task_instance
+                   set state = 'scheduled',
+                       next_kwargs = $2,
+                       trigger_id = null,
+                       scheduled_dttm = now()
+                 where id = $1
+                "#,
+            )
+            .bind(id)
+            .bind(merged)
+            .execute(&mut *tx)
+            .await?;
+        }
+        Err(unresumable) => fail_unresumable(&mut tx, id, trigger_id, &unresumable).await?,
+    }
+    tx.commit().await
+}
+
+/// The serialized Dag document of this version, or `None` when the version is unknown. A row
+/// Airflow stored compressed has JSON null in `data`.
+async fn serialized_dag_data(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    dag_version_id: Option<&str>,
+) -> Result<Option<Value>, sqlx::Error> {
+    let Some(version) = dag_version_id else {
+        return Ok(None);
+    };
+    let row = sqlx::query(
+        "select data, data_compressed from serialized_dag where dag_version_id = $1::uuid limit 1",
+    )
+    .bind(version)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let data = match row.try_get::<Option<Value>, _>("data")? {
+        Some(Value::Null) | None => match row.try_get::<Option<Vec<u8>>, _>("data_compressed")? {
+            Some(blob) => match airflow_db::decode_compressed_payload(&blob) {
+                Ok(data) => Some(data),
+                Err(err) => {
+                    eprintln!("airflow-triggerer: cannot decode Dag version {version}: {err}");
+                    return Ok(None);
+                }
+            },
+            None => None,
+        },
+        Some(data) => Some(data),
+    };
+    Ok(data)
+}
+
+/// `task.retries` of the effective task. Stored tasks are wrapped in `{"__var": ...}`, so the
+/// fold must be [`DagTasks`] (wrapper removed, client defaults and mapped partial kwargs
+/// applied), exactly what the scheduler reads. `0` when the field is absent, like the operator
+/// default; `None` when the task itself is missing (the reference's `TaskNotFound`).
+fn task_retries(data: &Value, task_id: &str) -> Option<i64> {
+    let tasks = DagTasks::from_data(data);
+    let task = tasks.effective(task_id)?;
+    Some(task.get("retries").and_then(Value::as_i64).unwrap_or(0))
+}
+
+fn task_has_success_callback(data: &Value, task_id: &str) -> Option<bool> {
+    let tasks = DagTasks::from_data(data);
+    let task = tasks.effective(task_id)?;
+    Some(
+        task.get("has_on_success_callback")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    )
+}
+
+/// `TaskInstance.is_eligible_to_retry` (`models/taskinstance.py:2884-2897`): needs a loaded task,
+/// retries left and tries left. A task that cannot be loaded fails terminally, as the reference.
+async fn eligible_to_retry(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, ti: &EventTi) -> bool {
+    // `get_dag_for_run`: the run's resolved version, never the TI's own.
+    let version = ti.run_dag_version_id.as_deref();
+    match serialized_dag_data(tx, version).await {
+        Ok(Some(dag_data)) => match task_retries(&dag_data, &ti.task_id) {
+            Some(retries) => retries > 0 && ti.try_number <= ti.max_tries,
+            None => false,
+        },
+        Ok(None) => {
+            eprintln!(
+                "airflow-triggerer: could not load task {} of {}; failing terminally",
+                ti.task_id, ti.dag_id
+            );
+            false
+        }
+        Err(err) => {
+            eprintln!(
+                "airflow-triggerer: could not load task {} of {}: {err}; failing terminally",
+                ti.task_id, ti.dag_id
+            );
+            false
+        }
+    }
+}
+
+/// `_submit_callback_if_necessary`: one `TaskCallbackRequest` row for a finished or retried task,
+/// inside a savepoint so a bad callback insert never blocks the state write.
+async fn submit_callback(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ti: &EventTi,
+    callback_type: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("savepoint callback").execute(&mut **tx).await?;
+    let result = insert_callback(tx, ti, callback_type).await;
+    if result.is_ok() {
+        sqlx::query("release savepoint callback")
+            .execute(&mut **tx)
+            .await?;
+    } else {
+        sqlx::query("rollback to savepoint callback")
+            .execute(&mut **tx)
+            .await?;
+    }
+    result
+}
+
+/// fileloc pair, bundle name, Dag-version bundle version, run bundle version, version data.
+type CallbackInfo = (
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<Value>,
+);
+
+async fn insert_callback(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ti: &EventTi,
+    callback_type: &str,
+) -> Result<(), sqlx::Error> {
+    let info: Option<CallbackInfo> = sqlx::query_as(
+        r#"
+            select d.relative_fileloc, d.fileloc, coalesce(dv.bundle_name, d.bundle_name),
+                   dv.bundle_version, dr.bundle_version, dv.version_data
+              from dag d
+              join dag_run dr on dr.dag_id = d.dag_id
+              left join dag_version dv on dv.id = $3::uuid
+             where d.dag_id = $1 and dr.run_id = $2
+             limit 1
+            "#,
+    )
+    .bind(&ti.dag_id)
+    .bind(&ti.run_id)
+    .bind(&ti.dag_version_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((relative, fileloc, bundle_name, dag_version_bundle, run_bundle, version_data)) = info
+    else {
+        eprintln!(
+            "airflow-triggerer: no Dag/dag run for callback of {}; skipping it",
+            ti.id
+        );
+        return Ok(());
+    };
+    let Some(filepath) = relative.or(fileloc) else {
+        eprintln!(
+            "airflow-triggerer: relative_fileloc is null for {}; skipping its callback",
+            ti.id
+        );
+        return Ok(());
+    };
+    // `_resolve_version_data`: only a run pinned to the Dag version's bundle gets the manifest.
+    let version_data = match (&run_bundle, &dag_version_bundle) {
+        (Some(run), Some(version)) if run == version => version_data,
+        _ => None,
+    };
+    let request = json!({
+        "filepath": filepath,
+        "bundle_name": bundle_name,
+        "bundle_version": run_bundle,
+        "version_data": version_data,
+        "ti": ti.dto(),
+        "task_callback_type": callback_type,
+        "context_from_server": Value::Null,
+        "type": "TaskCallbackRequest",
+    });
+    let data = json!({
+        "__var": {"req_class": "TaskCallbackRequest", "req_data": request.to_string()},
+        "__type": "dict",
+    });
+    sqlx::query(
+        r#"
+        insert into callback (id, type, fetch_method, data, bundle_name, priority_weight, created_at)
+        values ($1::uuid, 'dag_processor', 'dag_attribute', $2, $3, 1, now())
+        "#,
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(data)
+    .bind(bundle_name)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn push_xcoms(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: uuid::Uuid,
+    xcoms: &Value,
+) -> Result<(), sqlx::Error> {
+    let Some(xcoms) = xcoms.as_object() else {
+        return Ok(());
+    };
+    for (key, value) in xcoms {
+        sqlx::query(
+            r#"
+            insert into xcom_v2 (id, task_instance_id, key, value, "timestamp", dag_result, mapped_length)
+            values ($1, $2, $3, $4, now(), false, null)
+            on conflict (task_instance_id, key) do update
+               set value = excluded.value, "timestamp" = excluded."timestamp"
+            "#,
+        )
+        .bind(uuid::Uuid::now_v7())
+        .bind(id)
+        .bind(key)
+        .bind(value)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// `handle_event_submit` for a `BaseTaskEndEvent` (`models/trigger.py:711-822`): retry routing,
+/// callback request, XCom push and `set_state` (start/end/duration), on the locked row id of the
+/// current attempt.
+async fn finish_task(
+    pool: &PgPool,
+    trigger_id: i32,
+    task_state: &str,
+    xcoms: &Value,
+    xcoms_error: Option<&str>,
+) {
+    retry_operation("the task end", trigger_id, || async {
+        finish_task_once(pool, trigger_id, task_state, xcoms, xcoms_error).await
+    })
+    .await;
+}
+
+async fn finish_task_once(
+    pool: &PgPool,
+    trigger_id: i32,
+    task_state: &str,
+    xcoms: &Value,
+    xcoms_error: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let state = event::task_end_state(task_state);
+    let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "select id from task_instance
+          where trigger_id = $1 and state = 'deferred' and working_set",
+    )
+    .bind(trigger_id)
+    .fetch_all(pool)
+    .await?;
+    let mut first_error = None;
+    for id in ids {
+        // The end is one transaction per row: a failed attempt is rolled back, the other rows
+        // still end, and the retry finds only the row that failed.
+        if let Err(err) = end_task(pool, id, state, xcoms, xcoms_error).await {
+            eprintln!("airflow-triggerer: cannot end {id}: {err}");
+            first_error.get_or_insert(err);
+        }
+    }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+async fn end_task(
+    pool: &PgPool,
+    id: uuid::Uuid,
+    state: &str,
+    xcoms: &Value,
+    xcoms_error: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "select {} from task_instance ti
+           left join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+          where ti.id = $1 and ti.state = 'deferred' and ti.working_set
+          for update of ti",
+        ti_columns()
+    )))
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        tx.rollback().await?;
+        return Ok(());
+    };
+    let ti = event_ti(&row)?;
+    let should_retry = state == "failed" && eligible_to_retry(&mut tx, &ti).await;
+    let callback_type = if should_retry { "up_for_retry" } else { state };
+    // A success callback is only requested when the task has one; a Dag that cannot be loaded
+    // keeps the request (`models/trigger.py:756-775`).
+    let needs_callback = if callback_type == "success" {
+        match serialized_dag_data(&mut tx, ti.run_dag_version_id.as_deref()).await {
+            Ok(Some(dag_data)) => task_has_success_callback(&dag_data, &ti.task_id).unwrap_or(true),
+            _ => true,
+        }
+    } else {
+        true
+    };
+    if needs_callback
+        && matches!(callback_type, "success" | "failed" | "up_for_retry")
+        && let Err(err) = submit_callback(&mut tx, &ti, callback_type).await
+    {
+        eprintln!(
+            "airflow-triggerer: cannot submit callback for {}: {err}",
+            ti.id
+        );
+    }
+    if should_retry {
+        sqlx::query(
+            r#"
+            update task_instance
+               set end_date = now(),
+                   duration = case when start_date is not null
+                                   then extract(epoch from (now() - start_date)) end,
+                   next_method = null,
+                   next_kwargs = null
+             where id = $1
+            "#,
+        )
+        .bind(ti.id)
+        .execute(&mut *tx)
+        .await?;
+        let successor = airflow_execution::successor(&mut tx, ti.id).await?;
+        sqlx::query("update task_instance set state = 'up_for_retry' where id = $1::uuid")
+            .bind(&successor)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query(
+            r#"
+            update task_instance
+               set state = $2,
+                   start_date = coalesce(start_date, now()),
+                   end_date = case when $2 = any(array['success','failed','skipped','removed','upstream_failed','up_for_retry'])
+                                   then coalesce(end_date, now()) else end_date end,
+                   duration = case when $2 = any(array['success','failed','skipped','removed','upstream_failed','up_for_retry'])
+                                   then extract(epoch from (coalesce(end_date, now()) - coalesce(start_date, now())))
+                                   else duration end,
+                   retry_reason = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_reason end,
+                   retry_delay_override = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_delay_override end,
+                   retry_at = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_at end,
+                   trigger_id = null
+             where id = $1
+            "#,
+        )
+        .bind(ti.id)
+        .bind(state)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if !should_retry {
+        if let Some(err) = xcoms_error {
+            eprintln!("airflow-triggerer: cannot push xcoms of {}: {err}", ti.id);
+        } else {
+            push_xcoms(&mut tx, ti.id, xcoms).await?;
+        }
+    }
+    tx.commit().await
 }
 
 /// `Trigger.submit_failure` (`models/trigger.py:353-390`): the worker fails the task through the
@@ -1173,10 +2297,11 @@ async fn submit_failure(pool: &PgPool, job_id: i32, trigger_id: i32, traceback: 
         update task_instance
            set state = 'scheduled',
                next_method = '__fail__',
-               next_kwargs = jsonb_build_object('error', 'Trigger failure', 'traceback', $2::text),
+               next_kwargs = jsonb_build_object('error', 'Trigger failure', 'traceback',
+                                              case when $2::text is null then null else jsonb_build_array($2::text) end),
                trigger_id = null,
                scheduled_dttm = now()
-         where trigger_id = $1 and state = 'deferred'
+         where trigger_id = $1 and state = 'deferred' and working_set
            and exists (select 1 from trigger t where t.id = $1 and t.triggerer_id = $3)
         "#,
     )
@@ -1305,6 +2430,417 @@ mod tests {
         assert!(encrypt_plaintext(plaintext, Some("not-a-fernet-key")).is_err());
     }
 
+    /// A throwaway database for the ignored schema tests: the DSN's own database is never
+    /// touched, so a wrong variable cannot delete somebody's Airflow data.
+    struct ScratchDatabase {
+        admin: sqlx::PgPool,
+        name: String,
+        pool: sqlx::PgPool,
+    }
+
+    impl ScratchDatabase {
+        /// A new empty database: the DSN's own database is never touched.
+        async fn empty(dsn: &str) -> Self {
+            let admin = sqlx::PgPool::connect(dsn).await.expect("connect");
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let name = format!("tr2_{}_{unique}", std::process::id());
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("create database {name}")))
+                .execute(&admin)
+                .await
+                .expect("create scratch database");
+            let options: sqlx::postgres::PgConnectOptions = dsn.parse().expect("dsn");
+            let pool = sqlx::PgPool::connect_with(options.database(&name))
+                .await
+                .expect("connect scratch database");
+            Self { admin, name, pool }
+        }
+
+        async fn new(dsn: &str) -> Self {
+            let scratch = Self::empty(dsn).await;
+            let schema = format!(
+                "{}\nset search_path to public;\n",
+                include_str!("../../airflow-db/assets/schema.sql")
+            );
+            sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
+                .execute(&scratch.pool)
+                .await
+                .expect("schema");
+            scratch
+        }
+
+        async fn drop(self) {
+            self.pool.close().await;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "drop database if exists {} with (force)",
+                self.name
+            )))
+            .execute(&self.admin)
+            .await
+            .expect("drop scratch database");
+        }
+    }
+
+    const TRIGGER_SEMANTICS: &str = include_str!("../tests/fixtures/trigger_semantics.json");
+    const TRIGGER_START: &str = include_str!("../tests/fixtures/trigger_start.json");
+    const MAPPED_FIXTURE: &str = include_str!("../tests/fixtures/mapped_fixture.json");
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
+    async fn assigned_sql_reads_the_live_attempt_and_the_run_version_rule() {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
+        let scratch = ScratchDatabase::new(&dsn).await;
+        let pool = &scratch.pool;
+
+        let old_version = "00000000-0000-0000-0000-000000000001";
+        let new_version = "00000000-0000-0000-0000-000000000002";
+        let live_ti = "00000000-0000-0000-0000-000000000011";
+        let archived_ti = "00000000-0000-0000-0000-000000000012";
+        let pinned_ti = "00000000-0000-0000-0000-000000000013";
+        let mapped_ti = "00000000-0000-0000-0000-000000000014";
+        let group_ti = "00000000-0000-0000-0000-000000000015";
+        let mapped_region = "00000000-0000-0000-0000-0000000000a1";
+        let group_region = "00000000-0000-0000-0000-0000000000a2";
+        // The latest Dag version is stored compressed: data is JSON null and the document is in
+        // data_compressed, which is what a real Airflow-written row looks like.
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(TRIGGER_SEMANTICS.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let hex: String = compressed
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into dag_bundle (name, active) values ('b', true);
+            insert into dag (dag_id, is_paused, is_stale, timetable_type, partition_mapper_info,
+                             max_active_tasks, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, bundle_name)
+                 values ('trigger_semantics', false, false, 't', '{{}}'::json, 16, 0, false, 'b');
+            insert into dag_version (id, version_number, dag_id, created_at, last_updated)
+                 values ('{old_version}'::uuid, 1, 'trigger_semantics', now(), now()),
+                        ('{new_version}'::uuid, 2, 'trigger_semantics', now(), now());
+            insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash,
+                                        dag_version_id)
+                 values (gen_random_uuid(), 'trigger_semantics', '{mapped}'::jsonb, now(), now(),
+                         'hash1', '{old_version}'::uuid);
+            insert into serialized_dag (id, dag_id, data, data_compressed, created_at, last_updated,
+                                        dag_hash, dag_version_id)
+                 values (gen_random_uuid(), 'trigger_semantics', 'null'::jsonb,
+                         decode('{hex}', 'hex'), now(), now(), 'hash2', '{new_version}'::uuid);
+            -- r1 is not pinned to a bundle version: the latest Dag version wins even though the
+            -- run was created on the old one. r2 is pinned: its created version wins.
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, bundle_version,
+                                 created_dag_version_id, logical_date)
+                 values (1, 'trigger_semantics', 'r1', 'manual', now(), 'running', null,
+                         '{old_version}'::uuid, now()),
+                        (2, 'trigger_semantics', 'r2', 'manual', now(), 'running', 'v1',
+                         '{old_version}'::uuid, now() - interval '1 minute');
+            insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
+                 values (7, 't.T', '{{}}', now(), 1), (8, 't.T', '{{}}', now(), 1),
+                        (9, 't.T', '{{}}', now(), 1), (10, 't.T', '{{}}', now(), 1);
+            -- A mapped task's own top-level region keeps its index; a task inside another
+            -- mapped group does not.
+            insert into dynamic_region (id, dag_id, run_id, node_id, family_root_id, path,
+                                        created_at)
+                 values ('{mapped_region}'::uuid, 'trigger_semantics', 'r1', 'template',
+                         '{mapped_region}'::uuid, '\x00'::bytea, now()),
+                        ('{group_region}'::uuid, 'trigger_semantics', 'r1', 'group',
+                         '{group_region}'::uuid, '\x00'::bytea, now());
+            -- The archived attempt kept a deferred state and the trigger id: only the live
+            -- attempt owns the trigger, like the ORM relationship.
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, pool, pool_slots,
+                                       queue, dag_version_id, state, trigger_id, working_set,
+                                       region_id, region_index)
+                 values ('{archived_ti}'::uuid, 'template', 'trigger_semantics', 'r1', 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 7, null,
+                         '00000000-0000-0000-0000-000000000000'::uuid, -1),
+                        ('{live_ti}'::uuid, 'template', 'trigger_semantics', 'r1', 2,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 7, true,
+                         '00000000-0000-0000-0000-000000000000'::uuid, -1),
+                        ('{pinned_ti}'::uuid, 'template', 'trigger_semantics', 'r2', 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 8, true,
+                         '00000000-0000-0000-0000-000000000000'::uuid, -1),
+                        ('{mapped_ti}'::uuid, 'template', 'trigger_semantics', 'r1', 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 9, true,
+                         '{mapped_region}'::uuid, 3),
+                        ('{group_ti}'::uuid, 'group.inner', 'trigger_semantics', 'r1', 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 10, true,
+                         '{group_region}'::uuid, 5);
+            "#,
+            mapped = MAPPED_FIXTURE,
+        )))
+        .execute(pool)
+        .await
+        .expect("fixtures");
+
+        let config = TriggererConfig {
+            capacity: 1,
+            heartbeat_secs: 1.0,
+            health_check_threshold_secs: 1.0,
+            runner_health_check_threshold_secs: 1.0,
+            on_kill_timeout_secs: 1.0,
+            idle_sleep_secs: 1.0,
+            max_trigger_to_select_per_loop: 1,
+            queues: None,
+            team_name: None,
+            multi_team: false,
+            queues_enabled: false,
+            python: String::new(),
+        };
+        let rows = assigned_rows(pool, 1, &config).await.expect("assigned");
+        // One row per trigger: the lateral takes the first live attempt, never the archived one.
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].get::<String, _>("ti_id"), live_ti);
+        assert_eq!(rows[0].get::<i32, _>("region_index"), -1);
+        assert_eq!(
+            rows[0]
+                .get::<Option<String>, _>("run_dag_version_id")
+                .as_deref(),
+            Some(new_version),
+            "an unpinned run resolves to the latest Dag version"
+        );
+        assert_eq!(rows[1].get::<String, _>("ti_id"), pinned_ti);
+        assert_eq!(
+            rows[1]
+                .get::<Option<String>, _>("run_dag_version_id")
+                .as_deref(),
+            Some(old_version),
+            "a run pinned to a bundle version keeps its created version"
+        );
+        // `public_map_index_expression`: the task's own top-level expansion keeps its index,
+        // a task inside another mapped group collapses to -1, like every non-regional row.
+        assert_eq!(rows[0].get::<Option<i32>, _>("public_map_index"), Some(-1));
+        assert_eq!(rows[2].get::<Option<i32>, _>("public_map_index"), Some(3));
+        assert_eq!(rows[3].get::<Option<i32>, _>("public_map_index"), Some(-1));
+
+        let data = serialized_dag(pool, new_version)
+            .await
+            .expect("read")
+            .expect("data");
+        assert_eq!(data["dag"]["dag_id"], json!("trigger_semantics"));
+        assert!(!start_from_trigger_tasks(&data).contains("multi"));
+
+        scratch.drop().await;
+    }
+
+    #[test]
+    fn start_from_trigger_is_read_from_a_real_serialized_dag() {
+        let data: Value = serde_json::from_str(TRIGGER_START).expect("fixture");
+        // Stored tasks are wrapped: no task_id at the top level.
+        assert!(data["dag"]["tasks"][0].get("task_id").is_none());
+        assert!(start_from_trigger_tasks(&data).contains("template"));
+        let plain: Value = serde_json::from_str(TRIGGER_SEMANTICS).expect("fixture");
+        assert!(!start_from_trigger_tasks(&plain).contains("multi"));
+        assert!(!start_from_trigger_tasks(&data).contains("missing"));
+        assert!(!start_from_trigger_tasks(&json!({})).contains("template"));
+    }
+
+    #[test]
+    fn start_from_trigger_follows_a_mapped_task_partial_kwargs() {
+        let data: Value = serde_json::from_str(MAPPED_FIXTURE).expect("fixture");
+        let tasks = DagTasks::from_data(&data);
+        // A mapped task keeps its own values in partial_kwargs; effective() folds them in over
+        // the outer payload (here queue: partial-q wins over the task's default).
+        let task = tasks.effective("mapped").expect("mapped task");
+        assert_eq!(task.get("queue").and_then(Value::as_str), Some("partial-q"));
+        assert!(!start_from_trigger_tasks(&data).contains("mapped"));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
+    async fn assignment_orders_sources_filters_queues_and_skips_locked_rows() {
+        let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
+        let scratch = ScratchDatabase::empty(&dsn).await;
+        let pool = &scratch.pool;
+        sqlx::raw_sql(
+            r#"
+            create table job (
+                id serial primary key, job_type text, end_date timestamptz,
+                latest_heartbeat timestamptz);
+            create table trigger (
+                id serial primary key, classpath text not null default '',
+                kwargs text not null default '', queue text, triggerer_id integer,
+                team_name text, created_date timestamptz not null default now());
+            create table callback (
+                id serial primary key, trigger_id integer, priority_weight integer not null default 1);
+            create table task_instance (
+                id serial primary key, trigger_id integer, priority_weight integer not null default 0);
+            create table asset_watcher (id serial primary key, trigger_id integer);
+            insert into job (job_type, end_date, latest_heartbeat)
+                values ('TriggererJob', null, now());
+            insert into trigger (id, team_name) values (1, null), (2, null), (3, null), (4, 't'), (5, null);
+            update trigger set queue = 'high' where id = 4;
+            insert into callback (trigger_id, priority_weight) values (1, 10);
+            insert into task_instance (trigger_id, priority_weight) values (2, 5), (4, 1);
+            insert into asset_watcher (trigger_id) values (3);
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+
+        // One pass of each source in reference order, with the default filters.
+        let mut owners = Vec::new();
+        for source in [Assignment::Callback, Assignment::Task, Assignment::Asset] {
+            let assigned = sqlx::query(sqlx::AssertSqlSafe(source.sql()))
+                .bind(1)
+                .bind(30.0)
+                .bind(50)
+                .bind(None::<Vec<String>>)
+                .bind(false)
+                .bind(None::<String>)
+                .execute(pool)
+                .await
+                .expect("assignment")
+                .rows_affected();
+            owners.push(assigned);
+        }
+        assert_eq!(owners, [1, 1, 1]);
+        let assigned: Vec<Option<i32>> =
+            sqlx::query_scalar("select triggerer_id from trigger order by id")
+                .fetch_all(pool)
+                .await
+                .expect("owners");
+        // The queued and team-scoped rows stay unassigned without their flags.
+        assert_eq!(assigned, [Some(1), Some(1), Some(1), None, None]);
+
+        // --queues names the queued trigger, and multi-team with a team takes the team row.
+        sqlx::query(sqlx::AssertSqlSafe(Assignment::Task.sql()))
+            .bind(1)
+            .bind(30.0)
+            .bind(50)
+            .bind(Some(vec!["high".to_string()]))
+            .bind(true)
+            .bind(Some("t"))
+            .execute(pool)
+            .await
+            .expect("filtered assignment");
+        let queued: Option<i32> =
+            sqlx::query_scalar("select triggerer_id from trigger where id = 4")
+                .fetch_one(pool)
+                .await
+                .expect("queued");
+        assert_eq!(queued, Some(1));
+
+        // A row locked by another transaction is skipped, never double-assigned.
+        let mut tx = pool.begin().await.expect("tx");
+        sqlx::query("select id from trigger where id = 3 for update")
+            .execute(&mut *tx)
+            .await
+            .expect("lock");
+        sqlx::query("update trigger set triggerer_id = null where id = 3")
+            .execute(&mut *tx)
+            .await
+            .expect("reset");
+        let assigned = sqlx::query(sqlx::AssertSqlSafe(Assignment::Asset.sql()))
+            .bind(1)
+            .bind(30.0)
+            .bind(50)
+            .bind(None::<Vec<String>>)
+            .bind(false)
+            .bind(None::<String>)
+            .execute(pool)
+            .await
+            .expect("locked assignment")
+            .rows_affected();
+        assert_eq!(assigned, 0);
+        tx.rollback().await.expect("rollback");
+        scratch.drop().await;
+    }
+
+    const TASK_END_SETTINGS: &str = include_str!("../tests/fixtures/task_end_settings.json");
+
+    #[test]
+    fn task_settings_are_read_from_real_serialized_tasks() {
+        let settings: Value = serde_json::from_str(TASK_END_SETTINGS).expect("fixture");
+        // Every stored task is wrapped: no task_id at the top level.
+        assert!(settings["dag"]["tasks"][0].get("task_id").is_none());
+        assert_eq!(task_retries(&settings, "with_retries"), Some(2));
+        assert_eq!(task_retries(&settings, "with_callback"), Some(1));
+        // A task without the key runs with the operator default, never a guess.
+        assert_eq!(task_retries(&settings, "plain"), Some(0));
+        assert_eq!(task_retries(&settings, "missing"), None);
+        assert_eq!(
+            task_has_success_callback(&settings, "with_callback"),
+            Some(true)
+        );
+        assert_eq!(task_has_success_callback(&settings, "plain"), Some(false));
+        assert_eq!(task_has_success_callback(&settings, "missing"), None);
+
+        let semantics: Value = serde_json::from_str(TRIGGER_SEMANTICS).expect("fixture");
+        assert_eq!(task_retries(&semantics, "multi"), Some(0));
+        assert_eq!(task_retries(&json!({}), "multi"), None);
+    }
+
+    #[test]
+    fn mapped_task_settings_fold_their_partial_kwargs() {
+        let mapped: Value = serde_json::from_str(MAPPED_FIXTURE).expect("fixture");
+        let tasks = DagTasks::from_data(&mapped);
+        let task = tasks.effective("mapped").expect("mapped task");
+        // The expanded value lives in partial_kwargs and wins over the outer payload.
+        assert_eq!(task.get("queue").and_then(Value::as_str), Some("partial-q"));
+        assert_eq!(task_retries(&mapped, "mapped"), Some(0));
+    }
+
+    #[test]
+    fn next_kwargs_keep_their_encoding_and_only_the_event_is_added() {
+        let payload = json!({"__classname__": "X", "__version__": 2, "__data__": 1});
+        let legacy_event = json!({"__type": "dict", "__var": {}});
+        assert_eq!(
+            merge_event(Some(&json!({"a": 1})), &payload, None, None).unwrap(),
+            json!({"a": 1, "event": payload})
+        );
+        assert_eq!(
+            merge_event(None, &payload, None, None).unwrap(),
+            json!({"event": payload})
+        );
+        // JSON null is Some(Value::Null) in Rust but means {} in the reference.
+        assert_eq!(
+            merge_event(Some(&Value::Null), &payload, None, None).unwrap(),
+            json!({"event": payload})
+        );
+        assert_eq!(
+            merge_event(
+                Some(&json!({"__type": "dict", "__var": {"a": 1}})),
+                &payload,
+                Some(&legacy_event),
+                None
+            )
+            .unwrap(),
+            json!({"__type": "dict", "__var": {"a": 1, "event": legacy_event}})
+        );
+        // A legacy row whose event cannot be encoded in the legacy form is not resumed.
+        assert!(
+            merge_event(
+                Some(&json!({"__type": "dict", "__var": {}})),
+                &payload,
+                None,
+                Some("boom")
+            )
+            .is_err()
+        );
+        // Non-object, legacy non-dict and already-encoded non-dict payloads all fail.
+        for stored in [
+            json!("text"),
+            json!([1]),
+            json!({"__type": "set", "__var": [1]}),
+            json!({"__classname__": "X", "__version__": 2}),
+        ] {
+            assert!(
+                merge_event(Some(&stored), &payload, None, None).is_err(),
+                "{stored}"
+            );
+        }
+    }
+
     #[test]
     fn cancel_reasons_are_named_for_the_runner_protocol() {
         assert_eq!(CancelReason::User.as_str(), "user");
@@ -1327,6 +2863,377 @@ mod tests {
         assert!(finished.finished_after(7, read_at));
         finished.retain(&HashSet::new());
         assert!(!finished.finished_after(7, read_at));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
+    async fn task_end_events_follow_the_run_version_and_recover_from_failures() {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
+        let scratch = ScratchDatabase::new(&dsn).await;
+        let pool = &scratch.pool;
+
+        let old_version = "00000000-0000-0000-0000-000000000001";
+        let new_version = "00000000-0000-0000-0000-000000000002";
+        // The latest Dag version is stored compressed, like a real Airflow row.
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(TRIGGER_SEMANTICS.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let hex: String = compressed
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into dag_bundle (name, active) values ('b', true);
+            insert into dag (dag_id, is_paused, is_stale, timetable_type, partition_mapper_info,
+                             max_active_tasks, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, bundle_name, relative_fileloc)
+                 values ('task_end_settings', false, false, 't', '{{}}'::json, 16, 0, false,
+                         'b', 'd.py');
+            insert into dag_version (id, version_number, dag_id, created_at, last_updated)
+                 values ('{old_version}'::uuid, 1, 'task_end_settings', now(), now()),
+                        ('{new_version}'::uuid, 2, 'task_end_settings', now(), now());
+            insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash,
+                                        dag_version_id)
+                 values (gen_random_uuid(), 'task_end_settings', '{settings}'::jsonb, now(), now(),
+                         'hash1', '{old_version}'::uuid);
+            insert into serialized_dag (id, dag_id, data, data_compressed, created_at, last_updated,
+                                        dag_hash, dag_version_id)
+                 values (gen_random_uuid(), 'task_end_settings', 'null'::jsonb,
+                         decode('{hex}', 'hex'), now(), now(), 'hash2', '{new_version}'::uuid);
+            -- r1 is not pinned to a bundle version: the latest Dag version wins. r2 is pinned:
+            -- its created version wins even though a newer one exists.
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, bundle_version,
+                                 created_dag_version_id, logical_date)
+                 values (1, 'task_end_settings', 'r1', 'manual', now(), 'running', null,
+                         '{old_version}'::uuid, now()),
+                        (2, 'task_end_settings', 'r2', 'manual', now(), 'running', 'v1',
+                         '{old_version}'::uuid, now() - interval '1 minute'),
+                        (3, 'task_end_settings', 'r3', 'manual', now(), 'running', 'v1',
+                         '{old_version}'::uuid, now() - interval '2 minutes');
+            "#,
+            settings = TASK_END_SETTINGS,
+        )))
+        .execute(pool)
+        .await
+        .expect("fixtures");
+
+        // The run version rule of `_version_from_dag_run` through the real column expression.
+        let ti_id = "00000000-0000-0000-0000-000000000011";
+        let ti2_id = "00000000-0000-0000-0000-000000000012";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, dag_version_id, state, working_set)
+                 values ('{ti_id}'::uuid, 'with_callback', 'task_end_settings', 'r1', 1, 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', true),
+                        ('{ti2_id}'::uuid, 'with_callback', 'task_end_settings', 'r2', 1, 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', true);
+            "#
+        )))
+        .execute(pool)
+        .await
+        .expect("version task instances");
+        async fn run_version(pool: &sqlx::PgPool, id: &str) -> Option<String> {
+            let sql = format!(
+                "select {} from task_instance ti
+                   left join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+                  where ti.id = $1::uuid",
+                ti_columns()
+            );
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .expect("columns");
+            row.get("run_dag_version_id")
+        }
+        assert_eq!(
+            run_version(pool, ti_id).await.as_deref(),
+            Some(new_version),
+            "an unpinned run resolves to the latest Dag version"
+        );
+        assert_eq!(
+            run_version(pool, ti2_id).await.as_deref(),
+            Some(old_version),
+            "a pinned run keeps its created Dag version"
+        );
+
+        // `public_map_index_expression`: a mapped task's own top-level expansion keeps its
+        // index, a task inside another mapped group collapses to -1.
+        let mapped_ti = "00000000-0000-0000-0000-000000000013";
+        let group_ti = "00000000-0000-0000-0000-000000000014";
+        let mapped_region = "00000000-0000-0000-0000-0000000000a1";
+        let group_region = "00000000-0000-0000-0000-0000000000a2";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into dynamic_region (id, dag_id, run_id, node_id, family_root_id, path,
+                                        created_at)
+                 values ('{mapped_region}'::uuid, 'task_end_settings', 'r1', 'with_callback',
+                         '{mapped_region}'::uuid, '\x00'::bytea, now()),
+                        ('{group_region}'::uuid, 'task_end_settings', 'r1', 'group',
+                         '{group_region}'::uuid, '\x00'::bytea, now());
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, dag_version_id, state, working_set,
+                                       region_id, region_index)
+                 values ('{mapped_ti}'::uuid, 'with_callback', 'task_end_settings', 'r1', 1, 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', true,
+                         '{mapped_region}'::uuid, 3),
+                        ('{group_ti}'::uuid, 'group.inner', 'task_end_settings', 'r1', 1, 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', true,
+                         '{group_region}'::uuid, 5);
+            "#
+        )))
+        .execute(pool)
+        .await
+        .expect("regions");
+        async fn public_index(pool: &sqlx::PgPool, id: &str) -> i64 {
+            let sql = format!(
+                "select {} from task_instance ti
+                   left join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+                  where ti.id = $1::uuid",
+                ti_columns()
+            );
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .expect("columns");
+            event_ti(&row).expect("ti").dto()["map_index"]
+                .as_i64()
+                .expect("map index")
+        }
+        assert_eq!(public_index(pool, mapped_ti).await, 3);
+        assert_eq!(public_index(pool, group_ti).await, -1);
+        sqlx::raw_sql("delete from task_instance")
+            .execute(pool)
+            .await
+            .expect("reset");
+
+        // A failed task with retries left: archive the attempt and make an up_for_retry successor.
+        let retry_ti = "00000000-0000-0000-0000-000000000021";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
+                 values (7, 't.T', '{{}}', now(), 1);
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, dag_version_id, state, trigger_id,
+                                       working_set)
+                 values ('{retry_ti}'::uuid, 'with_callback', 'task_end_settings', 'r2', 1, 2,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 7, true);
+            "#
+        )))
+        .execute(pool)
+        .await
+        .expect("retry task instance");
+        finish_task(pool, 7, "failed", &json!({"pushed_on_retry": 1}), None).await;
+        let archived: (Option<bool>, Option<String>, Option<i32>) = sqlx::query_as(
+            "select working_set, archived_reason, trigger_id from task_instance where id = $1::uuid",
+        )
+        .bind(retry_ti)
+        .fetch_one(pool)
+        .await
+        .expect("archived");
+        assert_eq!(archived.0, None);
+        assert_eq!(archived.1.as_deref(), Some("retry"));
+        assert_eq!(
+            archived.2, None,
+            "the archived attempt releases its trigger"
+        );
+        let successor: (String, String, i32, Option<i32>) = sqlx::query_as(
+            "select id::text, state, try_number, trigger_id from task_instance
+              where dag_id = 'task_end_settings' and working_set order by try_number desc limit 1",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("successor");
+        assert_eq!(successor.1, "up_for_retry");
+        assert_eq!(successor.2, 2);
+        assert_eq!(successor.3, None);
+        let xcoms: i64 = sqlx::query_scalar("select count(*) from xcom_v2")
+            .fetch_one(pool)
+            .await
+            .expect("xcoms");
+        assert_eq!(xcoms, 0, "a retried attempt must not push its XComs");
+        let callbacks: i64 = sqlx::query_scalar("select count(*) from callback")
+            .fetch_one(pool)
+            .await
+            .expect("callbacks");
+        assert_eq!(callbacks, 1, "one up_for_retry callback request");
+
+        // The successor runs again; its first update fails (the XCom table is briefly gone) and
+        // the retry loop recovers on the next attempt.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
+                 values (8, 't.T', '{{}}', now(), 1);
+             update task_instance set state = 'deferred', trigger_id = 8
+              where id = '{}'::uuid;",
+            successor.0
+        )))
+        .execute(pool)
+        .await
+        .expect("second attempt");
+        sqlx::raw_sql("alter table xcom_v2 rename to xcom_v2_offline")
+            .execute(pool)
+            .await
+            .expect("hide xcoms");
+        let restore = {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                sqlx::raw_sql("alter table xcom_v2_offline rename to xcom_v2")
+                    .execute(&pool)
+                    .await
+                    .expect("restore xcoms");
+            })
+        };
+        finish_task(pool, 8, "success", &json!({"return_value": 42}), None).await;
+        restore.await.expect("restore task");
+        let state: String =
+            sqlx::query_scalar("select state from task_instance where id = $1::uuid")
+                .bind(&successor.0)
+                .fetch_one(pool)
+                .await
+                .expect("state");
+        assert_eq!(state, "success");
+        let value: Value = sqlx::query_scalar(
+            "select value from xcom_v2 where task_instance_id = $1::uuid and key = 'return_value'",
+        )
+        .bind(&successor.0)
+        .fetch_one(pool)
+        .await
+        .expect("xcom");
+        assert_eq!(value, json!(42));
+
+        // A success callback is requested only when the task has one.
+        let plain_ti = "00000000-0000-0000-0000-000000000031";
+        let callback_ti = "00000000-0000-0000-0000-000000000032";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
+                 values (9, 't.T', '{{}}', now(), 1), (10, 't.T', '{{}}', now(), 1);
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, dag_version_id, state, trigger_id,
+                                       working_set)
+                 values ('{plain_ti}'::uuid, 'plain', 'task_end_settings', 'r3', 1, 0,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 9, true),
+                        ('{callback_ti}'::uuid, 'with_callback', 'task_end_settings', 'r3', 1, 0,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 10, true);
+            "#
+        )))
+        .execute(pool)
+        .await
+        .expect("callback task instances");
+        let before: i64 = sqlx::query_scalar("select count(*) from callback")
+            .fetch_one(pool)
+            .await
+            .expect("callbacks");
+        finish_task(pool, 9, "success", &json!({}), None).await;
+        let after_plain: i64 = sqlx::query_scalar("select count(*) from callback")
+            .fetch_one(pool)
+            .await
+            .expect("callbacks");
+        assert_eq!(after_plain, before, "no success callback without one");
+        finish_task(pool, 10, "success", &json!({}), None).await;
+        let after_callback: i64 = sqlx::query_scalar("select count(*) from callback")
+            .fetch_one(pool)
+            .await
+            .expect("callbacks");
+        assert_eq!(
+            after_callback,
+            before + 1,
+            "the success callback is requested"
+        );
+
+        // A task somebody else already finished (here: a success that still carries the
+        // trigger id) is not put back to scheduled by a late failure write.
+        let done_ti = "00000000-0000-0000-0000-000000000041";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
+                 values (11, 't.T', '{{}}', now(), 1);
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, dag_version_id, state, trigger_id,
+                                       working_set)
+                 values ('{done_ti}'::uuid, 'done', 'task_end_settings', 'r3', 1, 0,
+                         'default', 1, 'default', '{old_version}'::uuid, 'success', 11, true);
+            "#
+        )))
+        .execute(pool)
+        .await
+        .expect("finished task instance");
+        let mut tx = pool.begin().await.expect("tx");
+        fail_with(
+            &mut tx,
+            uuid::Uuid::parse_str(done_ti).expect("uuid"),
+            11,
+            "Trigger failure",
+            json!(["traceback"]),
+        )
+        .await
+        .expect("guarded fail");
+        tx.commit().await.expect("commit");
+        let finished: (String, Option<String>) =
+            sqlx::query_as("select state, next_method from task_instance where id = $1::uuid")
+                .bind(done_ti)
+                .fetch_one(pool)
+                .await
+                .expect("finished");
+        assert_eq!(finished.0, "success");
+        assert_eq!(finished.1, None);
+
+        // No task instance references the retried triggers any more, so cleanup can delete them.
+        clean_unused(pool).await.expect("clean");
+        let left: Vec<i32> = sqlx::query_scalar("select id from trigger where id in (7, 8)")
+            .fetch_all(pool)
+            .await
+            .expect("triggers");
+        assert!(left.is_empty(), "the retried trigger rows are deletable");
+
+        scratch.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_event_operation_is_retried_until_it_works() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let attempts = Arc::new(AtomicU32::new(0));
+        retry_operation::<&str, _, _>("probe", 1, || {
+            let attempts = attempts.clone();
+            async move {
+                let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                if attempt == 1 {
+                    Err("first attempt fails")
+                } else {
+                    Ok(())
+                }
+            }
+        })
+        .await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_lost_event_stops_after_the_last_attempt() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let attempts = Arc::new(AtomicU32::new(0));
+        retry_operation::<&str, _, _>("probe", 1, || {
+            let attempts = attempts.clone();
+            async move {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                Err("always fails")
+            }
+        })
+        .await;
+        assert_eq!(attempts.load(Ordering::SeqCst), MAX_EVENT_ATTEMPTS);
     }
 
     #[test]

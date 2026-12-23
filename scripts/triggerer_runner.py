@@ -1,13 +1,17 @@
 """Long-lived trigger runner for the native triggerer.
 
 One process hosts many triggers on a single asyncio loop. The Rust parent frames JSON commands
-on stdin (start, create, cancel, shutdown) and reads JSON records on stdout (heartbeat, event,
-callback, failed, finished). User and provider code is imported only here, never in the parent.
+on stdin (start, create, cancel, response, shutdown) and reads JSON records on stdout (heartbeat,
+event, callback, failed, finished, request). User and provider code is imported only here, never in
+the parent.
 """
 
 import asyncio
+import concurrent.futures
+import contextvars
 import importlib
 import inspect
+import itertools
 import json
 import os
 import signal
@@ -15,6 +19,12 @@ import sys
 import threading
 import traceback
 from datetime import datetime, timezone
+
+_protocol_lock = threading.Lock()
+
+# The trigger whose code is running, attached to each SDK request so the Rust parent can
+# resolve its task instance and team. asyncio tasks inherit the value set in run_trigger.
+_current_trigger_id = contextvars.ContextVar("trigger_id", default=None)
 
 
 class InvalidCallbackPathError(TypeError):
@@ -53,12 +63,14 @@ def qualname(cls):
 
 
 def emit(record):
-    try:
-        _protocol_out.write(json.dumps(record, separators=(",", ":")) + "\n")
-        _protocol_out.flush()
-    except (BrokenPipeError, ValueError):
-        # The parent is gone (SIGKILL): stdin EOF is already ending the runner.
-        pass
+    text = json.dumps(record, separators=(",", ":")) + "\n"
+    with _protocol_lock:
+        try:
+            _protocol_out.write(text)
+            _protocol_out.flush()
+        except (BrokenPipeError, ValueError):
+            # The parent is gone (SIGKILL): stdin EOF is already ending the runner.
+            pass
 
 
 # The parent reads records from fd 1; user code must never write there.
@@ -105,26 +117,268 @@ def parse_timeout(value):
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
+def build_task_instance(raw):
+    """The generated `TaskInstance` model the supervisor sends for a deferred task."""
+    from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+        TaskInstance as TaskInstanceDTO,
+    )
+
+    return TaskInstanceDTO.model_validate(raw)
+
+
+def build_runtime_ti(raw, dag_data, dag_run_data):
+    """`TriggerRunnerSupervisor.create_runtime_ti` (`triggerer_job_runner.py:1516-1532`)."""
+    from airflow.api_fastapi.execution_api.datamodels.taskinstance import DagRun as DRDataModel
+    from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+        TaskInstance as TaskInstanceDTO,
+    )
+    from airflow.sdk.api.datamodels._generated import TIRunContext
+    from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
+    from airflow.serialization.serialized_objects import DagSerialization
+
+    ti = TaskInstanceDTO.model_validate(raw)
+    task = DagSerialization.from_dict(dag_data).get_task(ti.task_id)
+    return RuntimeTaskInstance.model_construct(
+        **ti.model_dump(exclude_unset=True),
+        task=task,
+        _ti_context_from_server=TIRunContext.model_construct(
+            dag_run=DRDataModel(**dag_run_data),
+            max_tries=task.retries,
+        ),
+    )
+
+
+class TriggerComms:
+    """`SUPERVISOR_COMMS` for trigger code: every SDK call is one id-tagged request on the pipe.
+
+    The Rust parent answers requests from the metadata database. Sync calls block only the
+    calling thread (the response is resolved by the stdin reader thread, never by the event
+    loop), async calls await a future, and requests are independent so a slow lookup never
+    blocks the event loop or another trigger.
+    """
+
+    def __init__(self, loop):
+        self.loop = loop
+        self.ids = itertools.count()
+        self.pending = {}
+        self.lock = threading.Lock()
+        self.decoder = None
+
+    def _decode(self, body):
+        if body is None:
+            return None
+        if self.decoder is None:
+            # 3.4.1 names the runner-bound union ToTriggerRunner; the 3.4.0 SDK the packaged
+            # harness runs has ToTask for the same result models.
+            from airflow.sdk.execution_time import comms
+
+            from pydantic import TypeAdapter
+
+            union = getattr(comms, "ToTriggerRunner", None) or comms.ToTask
+            self.decoder = TypeAdapter(union)
+        result = self.decoder.validate_python(body)
+        if getattr(result, "type", None) == "ErrorResponse":
+            from airflow.sdk.exceptions import AirflowRuntimeError
+
+            raise AirflowRuntimeError(error=result)
+        self._mask(result)
+        return result
+
+    @staticmethod
+    def _mask(result):
+        """Secrets in logs: the reference supervisor masks results before handing them over."""
+        from airflow.sdk.log import mask_secret
+
+        kind = getattr(result, "type", None)
+        if kind == "VariableResult" and getattr(result, "value", None):
+            mask_secret(result.value, result.key)
+        elif kind == "ConnectionResult":
+            if getattr(result, "password", None):
+                mask_secret(result.password)
+            if getattr(result, "extra", None):
+                mask_secret(result.extra)
+
+    def _mask_secret(self, msg):
+        from airflow.sdk.log import mask_secret
+
+        mask_secret(msg.value, msg.name)
+
+    def _request(self, msg, future):
+        request_id = next(self.ids)
+        with self.lock:
+            self.pending[request_id] = future
+        try:
+            body = msg.model_dump(mode="json")
+        except AttributeError:
+            body = dict(msg)
+        emit(
+            {
+                "type": "request",
+                "id": request_id,
+                "trigger_id": _current_trigger_id.get(),
+                "body": body,
+            }
+        )
+        return request_id
+
+    def send(self, msg):
+        if getattr(msg, "type", None) == "MaskSecret":
+            self._mask_secret(msg)
+            return None
+        try:
+            on_loop = asyncio.get_running_loop() is self.loop
+        except RuntimeError:
+            on_loop = False
+        if on_loop:
+            # Never block the loop: a sync call on it needs a greenback portal.
+            try:
+                import greenback
+
+                return greenback.await_(self.asend(msg))
+            except ImportError as error:
+                raise RuntimeError(
+                    "You are trying to make a synchronous SDK call from a trigger on the "
+                    "triggerer's asyncio event loop, and greenback is not available; use the "
+                    "async API instead."
+                ) from error
+            except RuntimeError as error:
+                if "portal" in str(error).lower():
+                    raise RuntimeError(
+                        "You are trying to make a synchronous SDK call from a trigger on the "
+                        "triggerer's asyncio event loop without a greenback portal; use the "
+                        "async API instead."
+                    ) from error
+                raise
+        future = concurrent.futures.Future()
+        self._request(msg, future)
+        return self._decode(future.result())
+
+    async def asend(self, msg):
+        if getattr(msg, "type", None) == "MaskSecret":
+            self._mask_secret(msg)
+            return None
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is not None and current is not self.loop:
+            # A foreign loop (async_to_sync and friends): bridge to the runner's loop.
+            relay = asyncio.run_coroutine_threadsafe(self.asend(msg), self.loop)
+            return await asyncio.wrap_future(relay)
+        future = self.loop.create_future()
+        request_id = self._request(msg, future)
+        try:
+            return self._decode(await future)
+        except asyncio.CancelledError:
+            # A cancelled wait must not leave an entry the response would resolve into.
+            with self.lock:
+                self.pending.pop(request_id, None)
+            raise
+
+    @staticmethod
+    def _resolve_async(future, body):
+        # The future may have been cancelled meanwhile: setting it would raise.
+        if not future.done():
+            future.set_result(body)
+
+    @staticmethod
+    def _reject_async(future, error):
+        if not future.done():
+            future.set_exception(error)
+
+    def resolve(self, record):
+        """Called by the stdin reader thread for one response record."""
+        with self.lock:
+            future = self.pending.pop(record.get("id"), None)
+        if future is None:
+            return
+        error = record.get("error")
+        if isinstance(future, asyncio.Future):
+            try:
+                if error is not None:
+                    self.loop.call_soon_threadsafe(
+                        self._reject_async, future, RuntimeError(str(error))
+                    )
+                else:
+                    self.loop.call_soon_threadsafe(
+                        self._resolve_async, future, record.get("body")
+                    )
+            except RuntimeError:
+                # The loop is already closed: nothing can be waiting any more.
+                pass
+            return
+        if error is not None:
+            future.set_exception(RuntimeError(str(error)))
+        else:
+            future.set_result(record.get("body"))
+
+    def fail_all(self, reason):
+        with self.lock:
+            pending, self.pending = self.pending, {}
+        for future in pending.values():
+            if isinstance(future, asyncio.Future):
+                try:
+                    self.loop.call_soon_threadsafe(
+                        self._reject_async, future, RuntimeError(reason)
+                    )
+                except RuntimeError:
+                    pass
+            elif not future.done():
+                future.set_exception(RuntimeError(reason))
+
+
 class Runner:
-    def __init__(self, job_id, on_kill_timeout):
+    def __init__(self, job_id, on_kill_timeout, comms):
         self.job_id = job_id
         self.on_kill_timeout = on_kill_timeout
+        self.comms = comms
         self.triggers = {}
         self.trigger_cache = {}
+        self.legacy = {}
         self.stopping = False
 
     def emit_event(self, trigger_id, event):
         from airflow.sdk.serde import serialize
 
         state = getattr(event, "task_instance_state", None)
+        payload = getattr(event, "payload", None)
+        try:
+            encoded = serialize(payload)
+        except Exception as error:
+            # The parent fails the task through __fail__ with this reason.
+            emit(
+                {
+                    "type": "event_error",
+                    "id": trigger_id,
+                    "reason": "Could not resume the task: the event payload could not be serialized",
+                    "error": f"{type(error).__name__}: {error}",
+                }
+            )
+            return
         record = {
             "type": "event",
             "id": trigger_id,
             "mro": [qualname(cls) for cls in type(event).__mro__],
-            "payload": serialize(getattr(event, "payload", None)),
+            "payload": encoded,
         }
         if state is not None:
             record["state"] = getattr(state, "value", str(state))
+            xcoms = getattr(event, "xcoms", None)
+            if xcoms is not None:
+                try:
+                    json.dumps(xcoms)
+                    record["xcoms"] = xcoms
+                except (TypeError, ValueError) as error:
+                    # Keep the end event: the task still ends, only the XComs are dropped.
+                    record["xcoms_error"] = f"{type(error).__name__}: {error}"
+        elif self.legacy.get(trigger_id):
+            # Only a task whose stored next_kwargs uses the legacy encoding needs it.
+            try:
+                from airflow.serialization.serialized_objects import BaseSerialization
+
+                record["legacy_payload"] = BaseSerialization.serialize(payload, strict=True)
+            except Exception as error:
+                record["legacy_error"] = f"{type(error).__name__}: {error}"
         emit(record)
 
     def get_trigger_by_classpath(self, classpath):
@@ -143,8 +397,18 @@ class Runner:
             self.trigger_cache[classpath] = trigger_class
         return self.trigger_cache[classpath]
 
-    async def run_trigger(self, trigger_id, trigger, timeout_after):
+    async def run_trigger(self, trigger_id, trigger, timeout_after, context=None):
+        token = _current_trigger_id.set(trigger_id)
         try:
+            # A portal lets the SDK's sync calls yield to the loop while they wait.
+            try:
+                import greenback
+
+                await greenback.ensure_portal()
+            except ImportError:
+                pass
+            if context is not None:
+                trigger.render_template_fields(context=context)
             async for event in trigger.run():
                 self.emit_event(trigger_id, event)
         except asyncio.CancelledError as error:
@@ -167,12 +431,15 @@ class Runner:
         except Exception:
             emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
         finally:
+            # cleanup() may still make SDK calls: keep the trigger id until it ends.
             try:
                 await trigger.cleanup()
             except Exception:
                 traceback.print_exc()
+            _current_trigger_id.reset(token)
 
     async def run_callback(self, trigger_id, callback_path, kwargs):
+        token = _current_trigger_id.set(trigger_id)
         try:
             from airflow.sdk.serde import serialize
 
@@ -197,6 +464,8 @@ class Runner:
                     },
                 }
             )
+        finally:
+            _current_trigger_id.reset(token)
 
     def track(self, trigger_id, task):
         """Own a task and report its end exactly once, even when it is cancelled before its
@@ -207,6 +476,7 @@ class Runner:
     def on_done(self, trigger_id, task):
         if self.triggers.get(trigger_id) is task:
             del self.triggers[trigger_id]
+        self.legacy.pop(trigger_id, None)
         emit({"type": "finished", "id": trigger_id})
 
     async def create(self, command):
@@ -214,30 +484,56 @@ class Runner:
         if trigger_id in self.triggers:
             print(f"trigger {trigger_id} had insertion attempted twice", file=sys.stderr, flush=True)
             return
+        # The constructor, the runtime TI and its template context run here, before the trigger
+        # task starts: they may already make SDK calls, so bind the trigger id for all of them.
+        token = _current_trigger_id.set(trigger_id)
         try:
-            kwargs = load_kwargs(command["kwargs"])
-            if command.get("mode") == "callback":
-                task = asyncio.create_task(
-                    self.run_callback(trigger_id, command["callback_path"], kwargs)
-                )
-            else:
-                # Loading the class can be expensive; let the other triggers run.
-                await asyncio.sleep(0)
-                trigger_class = self.get_trigger_by_classpath(command["classpath"])
-                await asyncio.sleep(0)
-                trigger = trigger_class(**kwargs)
-                trigger.trigger_id = trigger_id
-                trigger.triggerer_job_id = self.job_id
-                timeout_after = parse_timeout(command.get("timeout_after"))
-                trigger.timeout_after = timeout_after
-                task = asyncio.create_task(self.run_trigger(trigger_id, trigger, timeout_after))
-        except BaseException:
-            # A trigger module that raises SystemExit (or anything else) at import must fail
-            # only its own trigger, never end the shared runner.
-            emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
-            emit({"type": "finished", "id": trigger_id})
-            return
-        self.track(trigger_id, task)
+            try:
+                import greenback
+
+                await greenback.ensure_portal()
+            except ImportError:
+                pass
+            try:
+                kwargs = load_kwargs(command["kwargs"])
+                self.legacy[trigger_id] = bool(command.get("legacy_event"))
+                if command.get("mode") == "callback":
+                    task = asyncio.create_task(
+                        self.run_callback(trigger_id, command["callback_path"], kwargs)
+                    )
+                else:
+                    # Loading the class can be expensive; let the other triggers run.
+                    await asyncio.sleep(0)
+                    trigger_class = self.get_trigger_by_classpath(command["classpath"])
+                    await asyncio.sleep(0)
+                    trigger = trigger_class(**kwargs)
+                    context = None
+                    raw_ti = command.get("ti")
+                    if raw_ti:
+                        if command.get("start_from_trigger") and command.get("dag_data"):
+                            trigger.task_instance = build_runtime_ti(
+                                raw_ti, command["dag_data"], command.get("dag_run_data") or {}
+                            )
+                            context = trigger.task_instance.get_template_context()
+                        else:
+                            trigger.task_instance = build_task_instance(raw_ti)
+                    trigger.trigger_id = trigger_id
+                    trigger.triggerer_job_id = self.job_id
+                    timeout_after = parse_timeout(command.get("timeout_after"))
+                    trigger.timeout_after = timeout_after
+                    task = asyncio.create_task(
+                        self.run_trigger(trigger_id, trigger, timeout_after, context)
+                    )
+            except BaseException:
+                # A trigger module that raises SystemExit (or anything else) at import must fail
+                # only its own trigger, never end the shared runner. A template that cannot render
+                # fails only this trigger too, with its traceback.
+                emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
+                emit({"type": "finished", "id": trigger_id})
+                return
+            self.track(trigger_id, task)
+        finally:
+            _current_trigger_id.reset(token)
 
     async def handle(self, command):
         kind = command.get("type")
@@ -263,10 +559,18 @@ class Runner:
             await asyncio.wait(tasks, timeout=self.on_kill_timeout)
 
 
-def start_stdin_reader(loop, commands):
+def start_stdin_reader(loop, commands, comms):
     def read():
         for line in sys.stdin:
-            loop.call_soon_threadsafe(commands.put_nowait, line)
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            if isinstance(record, dict) and record.get("type") == "response":
+                comms.resolve(record)
+            else:
+                loop.call_soon_threadsafe(commands.put_nowait, line)
+        comms.fail_all("the trigger runner lost its parent")
         loop.call_soon_threadsafe(commands.put_nowait, None)
 
     threading.Thread(target=read, daemon=True).start()
@@ -276,7 +580,8 @@ async def main():
     protect_stdout()
     loop = asyncio.get_running_loop()
     commands = asyncio.Queue()
-    start_stdin_reader(loop, commands)
+    comms = TriggerComms(loop)
+    start_stdin_reader(loop, commands, comms)
     first = await commands.get()
     if first is None:
         return 0
@@ -287,7 +592,13 @@ async def main():
     runner = Runner(
         job_id=command.get("job_id"),
         on_kill_timeout=float(command.get("on_kill_timeout", 30.0)),
+        comms=comms,
     )
+
+    from airflow.sdk.execution_time import task_runner
+
+    task_runner.SUPERVISOR_COMMS = comms
+
     def stop(*_):
         runner.stopping = True
         commands.put_nowait(None)

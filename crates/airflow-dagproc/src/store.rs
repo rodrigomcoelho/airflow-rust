@@ -157,34 +157,94 @@ pub async fn import_errors(
     Ok(())
 }
 
-/// `collection.py:833-835`: the columns `calculate_dagrun_date_fields` writes.
-pub async fn upsert_next_run(pool: &PgPool, dag_id: &str, next: &NextRun) -> sqlx::Result<()> {
+/// `collection.py:833-835`: the columns `calculate_dagrun_date_fields` writes, for every Dag of
+/// one batch in a single statement.
+pub async fn upsert_next_runs(pool: &PgPool, rows: &[(String, NextRun)]) -> sqlx::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    // The scheduler updates `dag` rows too: lock them in one order (dag_id) so the two can
+    // never deadlock on a batch.
+    let mut rows: Vec<&(String, NextRun)> = rows.iter().collect();
+    rows.sort_by(|left, right| left.0.cmp(&right.0));
+    rows.dedup_by(|left, right| left.0 == right.0);
+    let dag_ids: Vec<String> = rows.iter().map(|(dag_id, _)| dag_id.clone()).collect();
+    let next: Vec<&NextRun> = rows.iter().map(|(_, next)| next).collect();
+    let mut tx = pool.begin().await?;
+    sqlx::query("select dag_id from dag where dag_id = any($1) order by dag_id for update")
+        .bind(&dag_ids)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         r#"
-        update dag
-           set next_dagrun = $2, next_dagrun_data_interval_start = $3,
-               next_dagrun_data_interval_end = $4, next_dagrun_create_after = $5,
-               next_dagrun_partition_key = $6, next_dagrun_partition_date = $7
-         where dag_id = $1
+        update dag d
+           set next_dagrun = v.next_dagrun,
+               next_dagrun_data_interval_start = v.next_dagrun_data_interval_start,
+               next_dagrun_data_interval_end = v.next_dagrun_data_interval_end,
+               next_dagrun_create_after = v.next_dagrun_create_after,
+               next_dagrun_partition_key = v.next_dagrun_partition_key,
+               next_dagrun_partition_date = v.next_dagrun_partition_date
+          from unnest(
+                 $1::text[], $2::timestamptz[], $3::timestamptz[], $4::timestamptz[],
+                 $5::timestamptz[], $6::text[], $7::timestamptz[]
+               ) as v(
+                 dag_id, next_dagrun, next_dagrun_data_interval_start,
+                 next_dagrun_data_interval_end, next_dagrun_create_after,
+                 next_dagrun_partition_key, next_dagrun_partition_date
+               )
+         where d.dag_id = v.dag_id
         "#,
     )
-    .bind(dag_id)
-    .bind(next.logical_date)
-    .bind(next.data_interval_start)
-    .bind(next.data_interval_end)
-    .bind(next.create_after)
-    .bind(&next.partition_key)
-    .bind(next.partition_date)
-    .execute(pool)
+    .bind(&dag_ids)
+    .bind(
+        next.iter()
+            .map(|next| next.logical_date)
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        next.iter()
+            .map(|next| next.data_interval_start)
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        next.iter()
+            .map(|next| next.data_interval_end)
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        next.iter()
+            .map(|next| next.create_after)
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        next.iter()
+            .map(|next| next.partition_key.clone())
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        next.iter()
+            .map(|next| next.partition_date)
+            .collect::<Vec<_>>(),
+    )
+    // Same connection as the locks above: a second connection would wait on them forever.
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
-/// `_RunInfo.calculate` (`collection.py:130-206`) for one dag: the latest automated run, as the
-/// native/child timetable computation expects it. Partitioned timetables pick the latest
+/// `_RunInfo.calculate` (`collection.py:130-206`) for the given Dags: the latest automated run, as
+/// the native/child timetable computation expects it. Partitioned timetables pick the latest
 /// `partition_key is not null` run ordered by `partition_date`/`run_after`; non-schedulable
-/// Null timetables have no reference run.
-pub async fn next_run_rows(pool: &PgPool) -> sqlx::Result<Vec<(String, Option<Value>)>> {
+/// Null timetables have no reference run. Read per file, when it is written, so a run the
+/// scheduler created meanwhile is never missed.
+pub async fn next_run_rows(
+    pool: &PgPool,
+    dag_ids: &[String],
+) -> sqlx::Result<Vec<(String, Option<Value>)>> {
+    if dag_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let rows = sqlx::query(
         r#"
         select d.dag_id,
@@ -215,9 +275,11 @@ pub async fn next_run_rows(pool: &PgPool) -> sqlx::Result<Vec<(String, Option<Va
                     limit 1)
                end as reference_run
           from dag d
+         where d.dag_id = any($1)
          order by d.dag_id
         "#,
     )
+    .bind(dag_ids)
     .fetch_all(pool)
     .await?;
     use sqlx::Row;
