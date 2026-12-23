@@ -280,11 +280,11 @@ run_side() {
           select al.id, a.id from asset_alias al, asset a
            where al.name = 'sc4-alias' and a.name = 's3://sc4/alias-asset'
           on conflict do nothing" >/dev/null
-  # The failing asset's active row is fixed in advance, so the conflict winner is not decided by
-  # the (unordered) activation query: the active one stays, the other Dag gets the warning.
-  psql_q "insert into asset_active (name, uri)
-          values ('s3://sc4/conflict', 's3://sc4/conflict/1')
-          on conflict do nothing" >/dev/null
+  # The conflicting asset's active row is fixed in advance, so the winner is not decided by the
+  # (unordered) activation query: the active one stays, the other Dag gets the warning. A name is
+  # unique in asset_active, so the earlier undefined winner is removed first.
+  psql_q "delete from asset_active where name = 's3://sc4/conflict'" >/dev/null
+  psql_q "insert into asset_active (name, uri) values ('s3://sc4/conflict', 's3://sc4/conflict/1')" >/dev/null
 
   post_phase_events
   # Paused after its event was queued: the pending row must wait for the unpause.
