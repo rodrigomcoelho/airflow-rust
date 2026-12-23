@@ -2260,6 +2260,7 @@ impl DagProcessor {
             .collect();
         let duplicates = store::duplicate_warnings(self.pool, &result.bundle_name, &parsed).await?;
         let mut tx = self.pool.begin().await?;
+        let mut tag_rows: Vec<(String, Vec<String>)> = Vec::with_capacity(result.dags.len());
         for dag in &result.dags {
             let row = airflow_dagrow::project(&dag.data).map_err(Error::DagRow)?;
             let dag_fileloc = dag.data["dag"]["fileloc"]
@@ -2291,7 +2292,7 @@ impl DagProcessor {
                         .collect()
                 })
                 .unwrap_or_default();
-            airflow_dagrow::sync_tags(&mut tx, &dag.dag_id, &tags).await?;
+            tag_rows.push((dag.dag_id.clone(), tags));
             let write = airflow_serialized::DagWrite {
                 dag_id: &dag.dag_id,
                 bundle_name: &result.bundle_name,
@@ -2317,6 +2318,8 @@ impl DagProcessor {
                 Err(err) => return Err(Error::Write(err)),
             }
         }
+        // Two statements for every tag of the file instead of two per Dag.
+        airflow_dagrow::sync_tags_many(&mut tx, &tag_rows).await?;
         // `AssetModelOperation` and `update_dag_asset_expression` run after every Dag row of the
         // file, in the same transaction (`serialization/definitions/dag.py:257-276`).
         let documents: Vec<(&str, &Value)> = result
@@ -2325,13 +2328,12 @@ impl DagProcessor {
             .map(|dag| (dag.dag_id.as_str(), &dag.data))
             .collect();
         let collected = airflow_dagrow::assets::collect(&documents).map_err(Error::DagRow)?;
-        let ids = airflow_dagrow::assets::sync(&mut tx, &collected)
+        let ids = airflow_dagrow::assets::sync(&mut tx, &collected, &result.bundle_name)
             .await
             .map_err(Error::DagWrite)?;
         airflow_dagrow::assets::update_expressions(&mut tx, &documents, &ids)
             .await
             .map_err(Error::DagWrite)?;
-        tx.commit().await?;
         let errors: Vec<(String, String)> = result
             .import_errors
             .iter()
@@ -2340,7 +2342,9 @@ impl DagProcessor {
         let mut files_parsed = vec![relative];
         files_parsed.extend(result.parsed_definitions.iter().cloned());
         files_parsed.extend(result.import_errors.keys().cloned());
-        store::import_errors(self.pool, &result.bundle_name, &files_parsed, &errors).await?;
+        store::import_errors(&mut tx, &result.bundle_name, &files_parsed, &errors).await?;
+        let mut warning_rows: Vec<(String, Vec<(String, String)>)> =
+            Vec::with_capacity(result.dags.len());
         for dag in &result.dags {
             let mut warnings: Vec<(String, String)> = result
                 .warnings
@@ -2354,8 +2358,12 @@ impl DagProcessor {
                     .filter(|(dag_id, _)| dag_id == &dag.dag_id)
                     .map(|(_, message)| ("duplicate dag id".to_string(), message.clone())),
             );
-            store::replace_warnings(self.pool, &dag.dag_id, &warnings).await?;
+            warning_rows.push((dag.dag_id.clone(), warnings));
         }
+        // Errors and warnings join the file's transaction: one commit per file, no implicit
+        // transactions on the pool after it.
+        store::replace_warnings(&mut tx, &warning_rows).await?;
+        tx.commit().await?;
         Ok(())
     }
 

@@ -273,6 +273,8 @@ pub async fn run_task_instance(
                (select bt.team_name from dag d2
                   left join dag_bundle_team bt on bt.dag_bundle_name = d2.bundle_name
                  where d2.dag_id = ti.dag_id) as team_name,
+               exists (select 1 from dagrun_asset_event dae where dae.dag_run_id = dr.id)
+                 as has_consumed_asset_events,
                d.owners
         from task_instance ti
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
@@ -404,7 +406,9 @@ pub async fn run_task_instance(
             .await?;
 
     let mut dag_run = dag_run_json(&row)?;
-    if let Some(object) = dag_run.as_object_mut() {
+    if row.try_get::<bool, _>("has_consumed_asset_events")?
+        && let Some(object) = dag_run.as_object_mut()
+    {
         object.insert(
             "consumed_asset_events".to_string(),
             crate::asset_changes::consumed_asset_events(&mut tx, row.try_get("dag_run_id")?)
@@ -700,10 +704,17 @@ pub async fn update_state(
             "message": "Task Instance not found",
         })));
     };
-    if !row
-        .try_get::<Option<bool>, _>("working_set")?
-        .unwrap_or(false)
-    {
+    let working_set: Option<bool> = row.try_get("working_set")?;
+    if working_set != Some(true) {
+        // The route checks liveness itself (`skip_auto_ti_attempt_live`) and the row is already
+        // locked here, so no earlier query is added: archived is 410 from the 2026-10-30 API
+        // version on, else 404.
+        if working_set.is_none() && api_version >= "2026-10-30" {
+            return Err(ExecutionError::Gone(json!({
+                "reason": "not_found",
+                "message": "Task Instance not found, it may have been moved to the Task Instance History table",
+            })));
+        }
         return Err(ExecutionError::NotFound(json!({
             "reason": "not_found",
             "message": "Task Instance not found",
@@ -1733,8 +1744,9 @@ pub async fn heartbeat(
             json!({ "reason": "not_found", "message": "Task Instance not found" }),
         )
     })?;
+    // The reference's fast path is an ORM update, so the attempt filter applies to it too.
     let updated = sqlx::query(
-        "update task_instance set last_heartbeat_at = now() where id = $1 and state = 'running' and hostname = $2 and pid = $3",
+        "update task_instance set last_heartbeat_at = now() where id = $1 and working_set and state = 'running' and hostname = $2 and pid = $3",
     )
     .bind(ti_id)
     .bind(hostname)
@@ -1762,7 +1774,7 @@ pub async fn heartbeat(
     {
         return Err(ExecutionError::Gone(json!({
             "reason": "not_found",
-            "message": "Task Instance not found in the working set; its attempt has been archived",
+            "message": "Task Instance not found, it may have been moved to the Task Instance History table",
         })));
     }
     let current_hostname: Option<String> = row.try_get("hostname")?;
@@ -1784,12 +1796,55 @@ pub async fn heartbeat(
 }
 
 /// `PUT /execution/task-instances/{id}/rtif`: upsert the rendered fields (`rtif_v2`).
-pub async fn rtif(pool: &PgPool, id: &str, rendered_fields: &Value) -> Result<(), ExecutionError> {
+/// `ti_put_rtif` (`routes/task_instances.py:1346-1378`) and `update_rtif`
+/// (`models/taskinstance.py:2670-2676`): store the rendered fields for a live attempt and keep the
+/// RTIF history of the task bounded.
+pub async fn rtif(
+    pool: &PgPool,
+    id: &str,
+    rendered_fields: &Value,
+    api_version: &str,
+) -> Result<(), ExecutionError> {
     let ti_id = uuid::Uuid::parse_str(id).map_err(|_| {
         ExecutionError::NotFound(
             json!({ "reason": "not_found", "message": "Task Instance not found" }),
         )
     })?;
+    if !rendered_fields.is_object() {
+        return Err(ExecutionError::InvalidPayload(json!([{
+            "type": "dict_type",
+            "loc": ["body"],
+            "msg": "Input should be a valid dictionary",
+            "input": rendered_fields,
+        }])));
+    }
+    let row = sqlx::query("select dag_id, task_id, working_set from task_instance where id = $1")
+        .bind(ti_id)
+        .fetch_optional(pool)
+        .await?;
+    let Some(row) = row else {
+        return Err(ExecutionError::NotFound(
+            json!({ "reason": "not_found", "message": "Task Instance not found" }),
+        ));
+    };
+    if row.try_get::<Option<bool>, _>("working_set")? != Some(true) {
+        // The automatic admission answers 410 for an archived attempt on the current API
+        // versions; the handler's own message is the history one on the older ones.
+        return Err(ExecutionError::Gone(if api_version >= "2026-10-30" {
+            json!({
+                "reason": "not_found",
+                "message": "Task Instance not found in the working set; its attempt has been archived",
+            })
+        } else {
+            json!({
+                "reason": "not_found",
+                "message": "Task Instance not found, it may have been moved to the Task Instance History table",
+            })
+        }));
+    }
+    let dag_id: String = row.try_get("dag_id")?;
+    let task_id: String = row.try_get("task_id")?;
+    let mut tx = pool.begin().await?;
     sqlx::query(
         r#"
         insert into rtif_v2 (id, task_instance_id, rendered_fields, k8s_pod_yaml)
@@ -1800,7 +1855,64 @@ pub async fn rtif(pool: &PgPool, id: &str, rendered_fields: &Value) -> Result<()
     .bind(uuid::Uuid::now_v7())
     .bind(ti_id)
     .bind(rendered_fields)
-    .execute(pool)
+    .execute(&mut *tx)
+    .await?;
+    prune_rtif(&mut tx, &dag_id, &task_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `RenderedTaskInstanceFields.delete_old_records` (`models/renderedtifields.py:294-372`): keep the
+/// RTIF of the `[core] num_dag_runs_to_retain_rendered_fields` most recent runs of the Dag and
+/// clear the next batch past them (older leftovers are `airflow db clean`'s).
+async fn prune_rtif(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    dag_id: &str,
+    task_id: &str,
+) -> Result<(), sqlx::Error> {
+    let num_to_keep: i64 = airflow_config::get("core", "num_dag_runs_to_retain_rendered_fields")
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(30);
+    if num_to_keep <= 0 {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"
+        with recent as (
+            select run_id from dag_run
+             where dag_id = $1
+             order by run_after desc, id desc
+             offset $2 limit $2
+        )
+        delete from rtif_v2
+         where task_instance_id in (
+             -- Every attempt, archived included: the reference's DELETE runs with
+             -- include_all_attempts=True (`renderedtifields.py:378-382`).
+             select ti.id from task_instance ti
+              where ti.dag_id = $1 and ti.task_id = $3
+                and ti.run_id in (select run_id from recent)
+         )
+        "#,
+    )
+    .bind(dag_id)
+    .bind(num_to_keep)
+    .bind(task_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        r#"
+        delete from rtif_v1
+         where dag_id = $1 and task_id = $2
+           and run_id not in (
+               select run_id from dag_run
+                where dag_id = $1 order by run_after desc, id desc limit $3
+           )
+        "#,
+    )
+    .bind(dag_id)
+    .bind(task_id)
+    .bind(num_to_keep)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }

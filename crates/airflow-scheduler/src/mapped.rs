@@ -745,6 +745,8 @@ mod tests {
             catchup: false,
             fail_fast: false,
             mapped: std::collections::HashMap::new(),
+            max_consecutive_failed_dag_runs: 0,
+            assets: crate::assets::AssetSchedule::default(),
         }
     }
 

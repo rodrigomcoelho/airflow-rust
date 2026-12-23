@@ -230,21 +230,33 @@ impl Scheduler {
         let Some((version, hash)) = super::latest_dag_version(&mut **tx, dag_id).await? else {
             return Ok(None);
         };
+        self.dag_facts_for(tx, dag_id, &version, &hash).await
+    }
+
+    /// The facts of one known Dag version: from the cache when the version and hash match,
+    /// otherwise read once and cached.
+    pub(crate) async fn dag_facts_for(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        dag_id: &str,
+        version: &str,
+        hash: &str,
+    ) -> Result<Option<std::sync::Arc<crate::state::DagFacts>>, SchedulerError> {
         if let Some(facts) = self
             .dag_cache
             .lock()
             .expect("dag cache")
-            .get(dag_id, &version, &hash)
+            .get(dag_id, version, hash)
         {
             return Ok(Some(facts));
         }
 
         // The document is read by the version id just found, never by `dag_id` alone: a Dag
         // edited after it has runs stores several versions and the cache key must match.
-        let Some(data) = super::dag_document(&mut **tx, dag_id, &version).await? else {
+        let Some(data) = super::dag_document(&mut **tx, dag_id, version).await? else {
             return Err(super::dag_data_error(
                 dag_id,
-                Some(&version),
+                Some(version),
                 "serialized DAG data is missing",
             ));
         };
@@ -257,8 +269,7 @@ impl Scheduler {
                 .effective
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match super::effective_cached(&cache, dag_id, &version, &hash)
-                .map(std::sync::Arc::clone)
+            match super::effective_cached(&cache, dag_id, version, hash).map(std::sync::Arc::clone)
             {
                 Some(tasks) => tasks,
                 None => {
@@ -267,21 +278,26 @@ impl Scheduler {
                     );
                     cache.insert(
                         dag_id.to_string(),
-                        (version.clone(), hash.clone(), tasks.clone()),
+                        (version.to_string(), hash.to_string(), tasks.clone()),
                     );
                     tasks
                 }
             }
         };
 
-        let facts = std::sync::Arc::new(crate::state::DagFacts::from_tasks(
-            &tasks,
-            data.get("dag").unwrap_or(&Value::Null),
-        ));
-        self.dag_cache
-            .lock()
-            .expect("dag cache")
-            .insert(dag_id, version, hash, facts.clone());
+        let dag = data.get("dag").unwrap_or(&Value::Null);
+        let mut facts = crate::state::DagFacts::from_tasks(&tasks, dag);
+        // A document without the key takes `[core] max_consecutive_failed_dag_runs_per_dag`, the
+        // value 3.4.1 folds in at parse time (`Dag.__init__`, `fill_config_defaults`).
+        facts.max_consecutive_failed_dag_runs =
+            crate::state::auto_pause_limit(dag, self.config.max_consecutive_failed_dag_runs);
+        let facts = std::sync::Arc::new(facts);
+        self.dag_cache.lock().expect("dag cache").insert(
+            dag_id,
+            version.to_string(),
+            hash.to_string(),
+            facts.clone(),
+        );
         Ok(Some(facts))
     }
 
@@ -296,6 +312,14 @@ impl Scheduler {
             .lock()
             .expect("dag cache")
             .reconcile(&current);
+        let current_keys: HashSet<String> = current
+            .iter()
+            .map(|(dag_id, version, _)| format!("{dag_id}@{version}"))
+            .collect();
+        self.warned_asset_timetables
+            .lock()
+            .expect("warned asset timetables")
+            .retain(|key| current_keys.contains(key));
         Ok(())
     }
 
@@ -345,7 +369,7 @@ impl Scheduler {
             }
             let ready = self.get_ready(&mut tx, dag_id, run_id, &facts).await?;
             let actions = self
-                .update_run_state(&mut tx, dag_id, run_id, &ready)
+                .update_run_state(&mut tx, dag_id, run_id, &ready, &facts)
                 .await?;
             if actions == 0 {
                 return self.schedule_tis(&mut tx, dag_id, &facts, &ready).await;
@@ -411,18 +435,17 @@ impl Scheduler {
         if deadline >= Utc::now() {
             return Ok(false);
         }
-        let updated = sqlx::query(
+        let finished: Option<String> = sqlx::query_scalar(
             "update dag_run set state = 'failed', end_date = now() \
-             where dag_id = $1 and run_id = $2 and state = 'running'",
+             where dag_id = $1 and run_id = $2 and state = 'running' returning run_type",
         )
         .bind(dag_id)
         .bind(run_id)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected();
-        if updated == 0 {
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some(run_type) = finished else {
             return Ok(false);
-        }
+        };
         sqlx::query(
             r#"
             update task_instance
@@ -444,6 +467,9 @@ impl Scheduler {
         .bind(run_id)
         .execute(&mut **tx)
         .await?;
+        if run_type != "backfill" {
+            self.refresh_exceeds_max_active_runs(tx, dag_id).await?;
+        }
         println!("airflow-scheduler: run {run_id} of {dag_id} timed out");
         self.produce_dag_callback(tx, dag_id, run_id, true, "timed_out")
             .await?;
@@ -917,12 +943,40 @@ impl Scheduler {
 
     /// `DagRun.update_state`: the run's terminal state from its effective leaves, plus the
     /// deadlock branch, producing the Dag callback on a transition.
+    /// `_set_exceeds_max_active_runs` from the database (`SJR:3355-3356,3419-3420`): a finished
+    /// non-backfill run frees the Dag, so a `max_active_runs` Dag is selected again without a
+    /// parse. 3.4.1 does not do this when a run is finished outside the scheduler (API mark,
+    /// delete, clear); the flag then clears on the next Dag parse.
+    async fn refresh_exceeds_max_active_runs(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        dag_id: &str,
+    ) -> Result<(), SchedulerError> {
+        sqlx::query(
+            r#"
+            update dag d
+               set exceeds_max_non_backfill = (
+                   select count(*) from dag_run r
+                    where r.dag_id = d.dag_id
+                      and r.state in ('queued', 'running')
+                      and r.run_type != 'backfill'
+               ) >= coalesce(d.max_active_runs, 0)
+             where d.dag_id = $1
+            "#,
+        )
+        .bind(dag_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
     async fn update_run_state(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         dag_id: &str,
         run_id: &str,
         outcome: &ReadyOutcome,
+        facts: &crate::state::DagFacts,
     ) -> Result<usize, SchedulerError> {
         // `update_state` stamps the decision before evaluating dependencies; the reference
         // also records which scheduler job is responsible for the run.
@@ -949,17 +1003,19 @@ impl Scheduler {
             RunVerdict::Failed => ("failed", "task_failure"),
             RunVerdict::Deadlocked => ("failed", "all_tasks_deadlocked"),
         };
-        let updated = sqlx::query(
+        let finished: Option<String> = sqlx::query_scalar(
             "update dag_run set state = $3, end_date = now() \
-             where dag_id = $1 and run_id = $2 and state = 'running'",
+             where dag_id = $1 and run_id = $2 and state = 'running' returning run_type",
         )
         .bind(dag_id)
         .bind(run_id)
         .bind(next)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected();
-        if updated > 0 {
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(run_type) = finished {
+            if run_type != "backfill" {
+                self.refresh_exceeds_max_active_runs(tx, dag_id).await?;
+            }
             if verdict == RunVerdict::Deadlocked {
                 println!(
                     "airflow-scheduler: task deadlock (no runnable tasks); marking {dag_id}/{run_id} failed"
@@ -967,8 +1023,20 @@ impl Scheduler {
             }
             self.produce_dag_callback(tx, dag_id, run_id, verdict != RunVerdict::Success, reason)
                 .await?;
+            // `_check_last_n_dagruns_failed` is called only from the task-failure branch in
+            // 3.4.1, never for a deadlock, a timeout or an API-set state. The run row above is
+            // already failed in this transaction, so the last-N query counts it.
+            if verdict == RunVerdict::Failed {
+                crate::auto_pause::check_last_n_dagruns_failed(
+                    tx,
+                    dag_id,
+                    facts.max_consecutive_failed_dag_runs,
+                )
+                .await?;
+            }
+            return Ok(1);
         }
-        Ok(updated as usize)
+        Ok(0)
     }
 
     /// `DagRun.produce_dag_callback` (`models/dagrun.py:1607-1650`): the `DagCallbackRequest`
@@ -1397,10 +1465,13 @@ mod tests {
                 stuck_retries: 2,
                 num_runs: 1,
                 only_idle: false,
+                max_consecutive_failed_dag_runs: 0,
             },
             last_adoption: Mutex::new(None),
             last_drain: Mutex::new(None),
             last_heartbeat_check: Mutex::new(None),
+            last_orphanage: Mutex::new(None),
+            warned_asset_timetables: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
@@ -1563,10 +1634,13 @@ mod tests {
                 stuck_retries: 2,
                 num_runs: 1,
                 only_idle: false,
+                max_consecutive_failed_dag_runs: 0,
             },
             last_adoption: Mutex::new(None),
             last_drain: Mutex::new(None),
             last_heartbeat_check: Mutex::new(None),
+            last_orphanage: Mutex::new(None),
+            warned_asset_timetables: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),

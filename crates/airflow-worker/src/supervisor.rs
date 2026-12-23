@@ -38,6 +38,37 @@ pub struct SupervisorConfig {
     pub killed_task_cleanup_time_secs: f64,
 }
 
+/// Why a delivered workload did not complete, and whether the broker may run it again.
+#[derive(Debug)]
+pub enum TaskRunError {
+    /// The task never reached the server: restore the message so it can run again.
+    Requeue(String),
+    /// The attempt is owned by the server (or already ran): acknowledge and discard.
+    Ack(String),
+}
+
+impl TaskRunError {
+    fn requeue(message: impl Into<String>) -> Self {
+        Self::Requeue(message.into())
+    }
+
+    fn ack(message: impl Into<String>) -> Self {
+        Self::Ack(message.into())
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Requeue(message) | Self::Ack(message) => message,
+        }
+    }
+}
+
+impl std::fmt::Display for TaskRunError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
 fn number(section: &str, key: &str, fallback: f64) -> f64 {
     airflow_config::get(section, key)
         .and_then(|value| value.trim().parse::<f64>().ok())
@@ -163,20 +194,26 @@ impl WorkerRuntime {
         self.shutting_down.load(Ordering::Acquire)
     }
 
-    pub fn shutdown(&self) {
+    /// Warm shutdown: stop taking work, keep running tasks and their zygote alive.
+    pub fn begin_shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
+    }
+
+    /// Cold shutdown: also stop the zygotes and kill their running tasks.
+    pub fn shutdown(&self) {
+        self.begin_shutdown();
         self.zygote.shutdown();
     }
 
-    pub fn run_task(&self, workload: &Value) -> Result<i32, String> {
+    pub fn run_task(&self, workload: &Value) -> Result<i32, TaskRunError> {
         let ti = workload
             .get("ti")
             .cloned()
-            .ok_or_else(|| "workload has no ti".to_string())?;
+            .ok_or_else(|| TaskRunError::ack("workload has no ti"))?;
         let ti_id = ti
             .get("id")
             .and_then(Value::as_str)
-            .ok_or_else(|| "workload ti has no id".to_string())?
+            .ok_or_else(|| TaskRunError::ack("workload ti has no id"))?
             .to_string();
         let token = workload
             .get("token")
@@ -203,9 +240,12 @@ impl WorkerRuntime {
         let masker = Arc::new(Mutex::new(Masker::from_config()));
         let log = Arc::new(
             TaskLog::open(ti_id.clone(), log_path.as_deref(), Arc::clone(&masker))
-                .map_err(|err| format!("cannot open the task log: {err}"))?,
+                .map_err(|err| TaskRunError::requeue(format!("cannot open the task log: {err}")))?,
         );
-        let api = Arc::new(ApiClient::from_env(token, self.config.container_mode)?);
+        let api = Arc::new(
+            ApiClient::from_env(token, self.config.container_mode)
+                .map_err(TaskRunError::requeue)?,
+        );
         let mut fork_pair = None;
         let mut last_error = String::new();
         for attempt in 0..2 {
@@ -214,7 +254,8 @@ impl WorkerRuntime {
                 self.zygote.socket_root(),
                 sequence,
                 self.zygote.container_mode(),
-            )?;
+            )
+            .map_err(TaskRunError::requeue)?;
             let (transport, endpoints) = channels.endpoints();
             match self.zygote.fork_task(transport, &endpoints) {
                 Ok(fork) => {
@@ -234,7 +275,7 @@ impl WorkerRuntime {
                                 .wait_exit_event(pid, Some(Duration::from_secs(1)));
                             fork.generation.mark_task_finished(pid);
                             drop(channels);
-                            return Err(err);
+                            return Err(TaskRunError::requeue(err));
                         }
                     }
                 }
@@ -249,7 +290,7 @@ impl WorkerRuntime {
             }
         }
         let Some((fork, streams)) = fork_pair else {
-            return Err(last_error);
+            return Err(TaskRunError::requeue(last_error));
         };
         let TaskFork {
             pid,
@@ -368,18 +409,30 @@ impl WorkerRuntime {
                         if monitor.exit_code.is_some() {
                             guard.disarm();
                         }
-                        return Err(format!("Task instance {} is already running", shared.ti_id));
+                        // Celery's `Ignore`: the attempt is already owned elsewhere.
+                        return Err(TaskRunError::ack(format!(
+                            "Task instance {} is already running",
+                            shared.ti_id
+                        )));
                     } else {
                         if monitor.exit_code.is_some() {
                             guard.disarm();
                         }
-                        return Err(format!("task start rejected with HTTP {}", response.status));
+                        return Err(TaskRunError::ack(format!(
+                            "task start rejected with HTTP {}",
+                            response.status
+                        )));
                     }
                 } else {
                     if monitor.exit_code.is_some() {
                         guard.disarm();
                     }
-                    return Err(format!("task start failed with HTTP {}", response.status));
+                    let message = format!("task start failed with HTTP {}", response.status);
+                    return Err(if response.status >= 500 {
+                        TaskRunError::Requeue(message)
+                    } else {
+                        TaskRunError::Ack(message)
+                    });
                 }
             }
             Err(err) => {
@@ -387,7 +440,9 @@ impl WorkerRuntime {
                 if monitor.exit_code.is_some() {
                     guard.disarm();
                 }
-                return Err(format!("cannot register task start: {err}"));
+                return Err(TaskRunError::requeue(format!(
+                    "cannot register task start: {err}"
+                )));
             }
         }
         if monitor.exit_code.is_some() {
@@ -417,7 +472,9 @@ impl WorkerRuntime {
         }
         let result = shared.update_task_state_if_needed();
         if let Err(err) = result {
-            return Err(format!("cannot report task terminal state: {err}"));
+            return Err(TaskRunError::ack(format!(
+                "cannot report task terminal state: {err}"
+            )));
         }
         Ok(monitor.exit_code.unwrap_or(1))
     }

@@ -4,9 +4,14 @@
 //! guard creates one uniquely named database and drops it when it goes away, on success and on
 //! panic, so a failing test does not leak a database either.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sqlx::PgPool;
+
+/// Disambiguates databases created in the same process: the system clock is only
+/// microsecond-granular on some platforms, so parallel tests can read the same timestamp.
+static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A database created for one test and dropped when the guard is dropped.
 pub struct ScratchDatabase {
@@ -25,7 +30,8 @@ impl ScratchDatabase {
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let name = format!("scratch_{}_{unique}", std::process::id());
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("scratch_{}_{unique}_{sequence}", std::process::id());
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("create database {name}")))
             .execute(&admin)
             .await

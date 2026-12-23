@@ -20,13 +20,48 @@ use chrono::{
 use chrono_tz::Tz;
 use serde_json::Value;
 
-/// A mapper the Rust stack cannot run (a custom class, or a built-in not ported yet).
+/// A mapper failure: either the mapper ran and rejected the key, or it needs a Python feature
+/// this stack does not implement ([`MapperError::is_unsupported`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MapperError(pub String);
+pub struct MapperError {
+    message: String,
+    unsupported: bool,
+}
+
+impl MapperError {
+    fn failed(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            unsupported: false,
+        }
+    }
+
+    fn unsupported(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            unsupported: true,
+        }
+    }
+
+    /// The mapper needs something this stack cannot run (a custom class, an unported
+    /// directive); it never mapped the key, so this is not a key the mapper rejected.
+    pub fn is_unsupported(&self) -> bool {
+        self.unsupported
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    fn mark_unsupported(mut self) -> Self {
+        self.unsupported = true;
+        self
+    }
+}
 
 impl fmt::Display for MapperError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -35,7 +70,11 @@ impl std::error::Error for MapperError {}
 pub type MapperResult<T> = Result<T, MapperError>;
 
 fn error<T>(message: impl Into<String>) -> MapperResult<T> {
-    Err(MapperError(message.into()))
+    Err(MapperError::failed(message))
+}
+
+fn unsupported<T>(message: impl Into<String>) -> MapperResult<T> {
+    Err(MapperError::unsupported(message))
 }
 
 /// One built-in partition mapper.
@@ -76,7 +115,14 @@ pub enum MapperKind {
 
 impl PartitionMapper {
     /// Decode a serialized `{"__type": ..., "__var": ...}` mapper.
+    ///
+    /// A mapper this stack cannot build is *unsupported*, never a bad key: the caller must
+    /// not report a mapping failure for a mapper 3.4.1 would have run.
     pub fn parse(value: &Value) -> MapperResult<Self> {
+        Self::parse_inner(value).map_err(MapperError::mark_unsupported)
+    }
+
+    fn parse_inner(value: &Value) -> MapperResult<Self> {
         let type_name = value
             .get("__type")
             .and_then(Value::as_str)
@@ -339,9 +385,9 @@ fn string_list(body: &Value, field: &str) -> MapperResult<Vec<String>> {
         Some(items) => items
             .iter()
             .map(|item| {
-                item.as_str()
-                    .map(str::to_string)
-                    .ok_or_else(|| MapperError(format!("{field} entries must be str; got {item}")))
+                item.as_str().map(str::to_string).ok_or_else(|| {
+                    MapperError::failed(format!("{field} entries must be str; got {item}"))
+                })
             })
             .collect(),
         None => error(format!("missing {field}")),
@@ -417,7 +463,7 @@ impl TemporalMapper {
 
     /// `to_downstream`: parse the upstream key, normalize, format.
     pub fn to_downstream(&self, key: &str) -> MapperResult<String> {
-        let naive = match parse_key(key, &self.input_format) {
+        let naive = match parse_key(key, &self.input_format)? {
             Some(value) => value,
             None => {
                 return error(format!(
@@ -473,7 +519,7 @@ impl TemporalMapper {
 
     /// `decode_downstream`: recover the period start from a formatted key.
     pub fn decode_downstream(&self, downstream_key: &str) -> MapperResult<NaiveDateTime> {
-        let fields = match parse_fields(downstream_key, &self.output_format) {
+        let fields = match parse_fields(downstream_key, &self.output_format)? {
             Some(fields) => fields,
             None => {
                 return error(format!(
@@ -483,7 +529,7 @@ impl TemporalMapper {
             }
         };
         let year = fields.year.ok_or_else(|| {
-            MapperError(format!(
+            MapperError::failed(format!(
                 "could not parse {downstream_key:?} with output_format {:?}; %Y is required",
                 self.output_format
             ))
@@ -494,33 +540,37 @@ impl TemporalMapper {
                     .quarter
                     .filter(|quarter| (1..=4).contains(quarter))
                     .ok_or_else(|| {
-                        MapperError(format!(
+                        MapperError::failed(format!(
                             "could not parse {downstream_key:?} with output_format {:?}; {{quarter}} is required",
                             self.output_format
                         ))
                     })?;
                 NaiveDate::from_ymd_opt(year, (quarter - 1) * 3 + 1, 1)
                     .and_then(|date| date.and_hms_opt(0, 0, 0))
-                    .ok_or_else(|| MapperError(format!("invalid quarter key {downstream_key:?}")))
+                    .ok_or_else(|| {
+                        MapperError::failed(format!("invalid quarter key {downstream_key:?}"))
+                    })
             }
             TemporalUnit::Year => NaiveDate::from_ymd_opt(year, 1, 1)
                 .and_then(|date| date.and_hms_opt(0, 0, 0))
-                .ok_or_else(|| MapperError(format!("invalid year key {downstream_key:?}"))),
+                .ok_or_else(|| MapperError::failed(format!("invalid year key {downstream_key:?}"))),
             TemporalUnit::Month => {
                 let month = fields.month.unwrap_or(1);
                 NaiveDate::from_ymd_opt(year, month, 1)
                     .and_then(|date| date.and_hms_opt(0, 0, 0))
-                    .ok_or_else(|| MapperError(format!("invalid month key {downstream_key:?}")))
+                    .ok_or_else(|| {
+                        MapperError::failed(format!("invalid month key {downstream_key:?}"))
+                    })
             }
             _ => {
                 let month = fields.month.ok_or_else(|| {
-                    MapperError(format!(
+                    MapperError::failed(format!(
                         "could not parse {downstream_key:?} with output_format {:?}; %m is required",
                         self.output_format
                     ))
                 })?;
                 let day = fields.day.ok_or_else(|| {
-                    MapperError(format!(
+                    MapperError::failed(format!(
                         "could not parse {downstream_key:?} with output_format {:?}; %d is required",
                         self.output_format
                     ))
@@ -530,7 +580,7 @@ impl TemporalMapper {
                 let second = fields.second.unwrap_or(0);
                 NaiveDate::from_ymd_opt(year, month, day)
                     .and_then(|date| date.and_hms_opt(hour, minute, second))
-                    .ok_or_else(|| MapperError(format!("invalid key {downstream_key:?}")))
+                    .ok_or_else(|| MapperError::failed(format!("invalid key {downstream_key:?}")))
             }
         }
     }
@@ -566,15 +616,17 @@ impl MapperTimezone {
             Some(Value::String(name)) => name
                 .parse::<Tz>()
                 .map(Self::Named)
-                .map_err(|_| MapperError(format!("unknown timezone {name:?}"))),
+                .map_err(|_| MapperError::failed(format!("unknown timezone {name:?}"))),
             Some(Value::Number(number)) => {
-                let seconds = number
-                    .as_i64()
-                    .ok_or_else(|| MapperError(format!("unknown timezone offset {number}")))?;
+                let seconds = number.as_i64().ok_or_else(|| {
+                    MapperError::failed(format!("unknown timezone offset {number}"))
+                })?;
                 let seconds = i32::try_from(seconds)
                     .ok()
                     .and_then(chrono::FixedOffset::east_opt)
-                    .ok_or_else(|| MapperError(format!("unknown timezone offset {seconds}")))?;
+                    .ok_or_else(|| {
+                        MapperError::failed(format!("unknown timezone offset {seconds}"))
+                    })?;
                 Ok(Self::Fixed(seconds))
             }
             Some(other) => error(format!("unknown timezone {other}")),
@@ -623,29 +675,39 @@ struct Fields {
 }
 
 /// A small `strptime`: the directives the built-in formats use.
-fn parse_key(key: &str, format: &str) -> Option<NaiveDateTime> {
-    let fields = parse_fields(key, format)?;
+fn parse_key(key: &str, format: &str) -> MapperResult<Option<NaiveDateTime>> {
+    let Some(fields) = parse_fields(key, format)? else {
+        return Ok(None);
+    };
     let year = fields.year.unwrap_or(1900);
     let month = fields.month.unwrap_or(1);
     let day = fields.day.unwrap_or(1);
     let hour = fields.hour.unwrap_or(0);
     let minute = fields.minute.unwrap_or(0);
     let second = fields.second.unwrap_or(0);
-    NaiveDate::from_ymd_opt(year, month, day)?.and_hms_opt(hour, minute, second)
+    Ok(NaiveDate::from_ymd_opt(year, month, day)
+        .and_then(|date| date.and_hms_opt(hour, minute, second)))
 }
 
-fn parse_fields(key: &str, format: &str) -> Option<Fields> {
+/// `Ok(None)` is a key that does not match the format; an unsupported directive is an
+/// [`MapperError::is_unsupported`] error, because 3.4.1 (which uses the full strptime) would
+/// have parsed it.
+fn parse_fields(key: &str, format: &str) -> MapperResult<Option<Fields>> {
     let mut fields = Fields::default();
     let mut rest = key;
     let mut chars = format.char_indices().peekable();
     while let Some((_, character)) = chars.next() {
         if character == '%' {
-            let directive = chars.next()?.1;
+            let Some((_, directive)) = chars.next() else {
+                return Ok(None);
+            };
             let (min_width, max_width) = match directive {
                 'Y' => (4, 4),
                 'm' | 'd' | 'H' | 'M' | 'S' => (1, 2),
                 'V' | 'U' | 'W' => (2, 2),
-                _ => return None,
+                other => {
+                    return unsupported(format!("unsupported strptime directive %{other}"));
+                }
             };
             let width = rest
                 .char_indices()
@@ -653,10 +715,12 @@ fn parse_fields(key: &str, format: &str) -> Option<Fields> {
                 .count()
                 .min(max_width);
             if width < min_width || !rest.is_char_boundary(width) {
-                return None;
+                return Ok(None);
             }
             let (value, tail) = rest.split_at(width);
-            let value: u32 = value.parse().ok()?;
+            let Ok(value) = value.parse::<u32>() else {
+                return Ok(None);
+            };
             match directive {
                 'Y' => fields.year = Some(value as i32),
                 'm' => fields.month = Some(value),
@@ -678,21 +742,23 @@ fn parse_fields(key: &str, format: &str) -> Option<Fields> {
                 name.push(next);
             }
             if name != "quarter" {
-                return None;
+                return unsupported(format!("unsupported format placeholder {{{name}}}"));
             }
             let end = rest
                 .find(|c: char| !c.is_ascii_digit())
                 .unwrap_or(rest.len());
             if end == 0 {
-                return None;
+                return Ok(None);
             }
             fields.quarter = rest[..end].parse().ok();
             rest = &rest[end..];
+        } else if let Some(tail) = rest.strip_prefix(character) {
+            rest = tail;
         } else {
-            rest = rest.strip_prefix(character)?;
+            return Ok(None);
         }
     }
-    rest.is_empty().then_some(fields)
+    Ok(rest.is_empty().then_some(fields))
 }
 
 /// A small `strftime`: the directives the built-in formats use.
@@ -715,7 +781,7 @@ fn render(value: NaiveDateTime, format: &str) -> MapperResult<String> {
             Some('M') => out.push_str(&format!("{:02}", value.minute())),
             Some('S') => out.push_str(&format!("{:02}", value.second())),
             Some('V') => out.push_str(&format!("{:02}", value.iso_week().week())),
-            Some(other) => return error(format!("unsupported strftime directive %{other}")),
+            Some(other) => return unsupported(format!("unsupported strftime directive %{other}")),
             None => return error("trailing % in the format"),
         }
     }
@@ -764,7 +830,7 @@ impl Window {
                 let segments = body
                     .get("segments")
                     .and_then(Value::as_array)
-                    .ok_or_else(|| MapperError("missing segments".to_string()))?;
+                    .ok_or_else(|| MapperError::failed("missing segments".to_string()))?;
                 let mut keys = BTreeSet::new();
                 for segment in segments {
                     match segment.as_str() {
@@ -999,7 +1065,7 @@ mod tests {
         );
         assert_eq!(mapper.to_downstream("a").unwrap(), vec!["a"]);
         assert_eq!(
-            mapper.to_downstream("c").unwrap_err().0,
+            mapper.to_downstream("c").unwrap_err().message(),
             "Key \"c\" not in allowed keys [\"a\", \"b\"]"
         );
     }
@@ -1147,7 +1213,7 @@ mod tests {
                     }
                 }
                 (Err(error), None) if case.get("downstream_error").is_some() => {
-                    if error.0.is_empty() {
+                    if error.message().is_empty() {
                         failures.push(format!("{type_name} {key:?}: empty error"));
                     }
                 }
@@ -1233,6 +1299,55 @@ mod tests {
             "the fixture has success fields: {expected_ok}"
         );
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn unsupported_features_are_not_key_failures() {
+        let custom = PartitionMapper::parse(&json!({
+            "__type": "plugins.custom.MyMapper", "__var": {}
+        }))
+        .unwrap_err();
+        assert!(custom.is_unsupported());
+
+        let output_directive = parse(
+            "airflow.partition_mappers.temporal.StartOfDayMapper",
+            json!({"timezone": "UTC", "input_format": "%Y-%m-%dT%H:%M:%S",
+                   "output_format": "%Y-%b-%d"}),
+        );
+        assert!(
+            output_directive
+                .to_downstream("2024-03-13T10:42:15")
+                .unwrap_err()
+                .is_unsupported()
+        );
+
+        let input_directive = parse(
+            "airflow.partition_mappers.temporal.StartOfDayMapper",
+            json!({"timezone": "UTC", "input_format": "%Y-%m-%dT%H:%M:%S%z"}),
+        );
+        assert!(
+            input_directive
+                .to_downstream("2024-03-13T10:42:15+00:00")
+                .unwrap_err()
+                .is_unsupported()
+        );
+
+        let bad_key = parse(
+            "airflow.partition_mappers.temporal.StartOfDayMapper",
+            json!({"timezone": "UTC"}),
+        );
+        assert!(
+            !bad_key
+                .to_downstream("not-a-date")
+                .unwrap_err()
+                .is_unsupported()
+        );
+
+        let allowed = parse(
+            "airflow.partition_mappers.allowed_key.AllowedKeyMapper",
+            json!({"allowed_keys": ["a"]}),
+        );
+        assert!(!allowed.to_downstream("b").unwrap_err().is_unsupported());
     }
 
     #[test]

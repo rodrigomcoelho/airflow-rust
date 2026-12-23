@@ -212,10 +212,16 @@ its file once (only a second failure leaves an import error, and a worker that c
 writes nothing), while one file's write error is logged and never stops the others. Next runs are
 computed when the file is written (the document is then dropped, so memory follows the slots, and
 a duplicate dag_id keeps the next run of the file written last) and written in one set-based
-statement with the rows locked in `dag_id` order. Each file still runs in its own `fork()` child
-with its own `dag_file_processor_timeout` (a timed-out child is killed and its file keeps the
-reference `DagBag import timeout` import error), one transaction per file, warm-pool recycling,
-and the manifest `--out-dir` mode remains for standalone callers.
+statement with the rows locked in `dag_id` order. A file's tags, import errors and DAG warnings
+are written inside that same transaction with set-based statements (`sync_tags_many`,
+`import_errors`, `replace_warnings`) instead of two implicit transactions per DAG on the pool
+after the commit. A failure in those side writes is a known difference from 3.4.1: the reference
+runs `_update_import_errors` and `_update_dag_warnings` after its retry block, each with its own
+try/except and a log line, so the file keeps its Dags when only the warnings fail; here the whole
+file is rolled back, logged as `writing <file> failed`, and parsed again in the next round. Each file still runs in its own `fork()` child with its own
+`dag_file_processor_timeout` (a timed-out child is killed and its file keeps the reference
+`DagBag import timeout` import error), one transaction per file, warm-pool recycling, and the
+manifest `--out-dir` mode remains for standalone callers.
 
 **What it does, line-referenced.**
 
@@ -320,11 +326,12 @@ and reaper thread collect orphaned task exits with `waitpid`) when their generat
 dead, so a dead zygote cannot leave a task "running" forever or busy-spin the monitor. Retired
 generations stop when their last task finishes, repeated generation failures back off and log the
 retired count, and a busy generation that reaches the fork cap is retired as planned recycling
-without failure backoff. On SIGTERM the self-pipe handler stops slots from taking new messages and
-refuses new forks, SIGTERMs every active task process group across all generations (including
-groups whose zygote is already dead), waits up to `[core] killed_task_cleanup_time` (default 60s)
-for tasks to finish `on_kill`, then SIGKILLs survivors and stops all zygotes in parallel; W5
-will replace this stop-and-kill exit with Celery-style warm shutdown. Every fork attempt gets a fresh
+without failure backoff. Signals follow Celery's table: the first SIGTERM/SIGINT is a warm
+shutdown (slots stop taking messages, running tasks finish and report, then the worker exits 0);
+a second signal or SIGQUIT is the cold shutdown, where the self-pipe handler SIGTERMs every active
+task process group across all generations (including groups whose zygote is already dead), waits
+up to `[core] killed_task_cleanup_time` (default 60s) for tasks to finish `on_kill`, then SIGKILLs
+survivors and stops all zygotes in parallel. Every fork attempt gets a fresh
 task socket directory removed before retry, so a late fork from a retired/stopped zygote cannot run
 a task twice (its child cannot connect and exits before user code).
 
@@ -365,7 +372,13 @@ and `max_tries = try + task.retries` (or `max(max_tries, try)` without the task)
 acknowledgement of the archived attempt is a 204 no-op; regional attempts stay 501.
 
 **Spawn and frequency.** `crates/airflow-worker/src/bin/airflow-worker.rs` consumes a Redis frame
-per task (`handle_frame`). In the native W2 path (`WorkerRuntime`), a slot creates its per-task
+per task (`handle_frame`). Every popped frame is tracked in kombu's `unacked` hash/index before it
+runs and acked after it ends (`crates/airflow-worker/src/broker.rs`): a worker crash, a workload
+that fails before starting or a broker redelivery restores the message instead of losing it, and
+`[celery_broker_transport_options] visibility_timeout` (Airflow's 86400 s default) bounds the
+restore. A redelivery for a running or finished attempt is discarded like Celery's `Ignore`.
+Like kombu, a crash between `BRPOP` and the unacked write still loses the message from Redis;
+the scheduler's queued timeout recovers the task instance. In the native W2 path (`WorkerRuntime`), a slot creates its per-task
 Unix/TCP channel directory and asks the current zygote generation to fork; generations are created
 lazily and retired/replaced as described above. In the legacy bridge path (`Bridge`, still used for
 the fallback configurations listed above), each slot lazily starts one `worker_bridge.py`:
@@ -947,6 +960,8 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
 | Init seed / healthcheck | None | Config seed file generation (`config list`); worker pidbox healthcheck (moved to Rust in C3) |
 | `airflow` CLI fallback | Commands that execute/import user code (`dags test`, `tasks test`, `dags reserialize`, `plugins/providers` listing) | All admin/service commands, argument parsing/help/errors, CLI fallback script wiring (and the packaged-image 127 bug) |
 
+**Partition mapper subclasses (U).** A Dag's custom `PartitionMapper` class is user code and stays Python. The native event path runs every built-in mapper (`crates/airflow-assets/src/mappers.rs`); a custom class, or a `strftime`/`strptime` directive it does not implement, is never guessed: the asset event is recorded, the other consumers are queued, and that Dag gets one `unsupported partition mapper` log row (`crates/airflow-assets/src/events.rs`; gap row EX-27 in `docs/FUNCTIONAL_GAPS.md`).
+
 ---
 
 ## 4. Prioritized porting plan
@@ -989,7 +1004,7 @@ every changed/priority file goes through cold imports or full scans. Do these fi
 | **W3** | `feat(worker): render Airflow template fields in Rust` — port the Airflow template rendering engine for built-in filters/tests/macros and context assembly (`render_template_fields`, `templates_dict`, rendered fields/RTIF) to Rust; keep a Python helper only for custom user/plugin Jinja callables (user code boundary). | Templated-Dag A/B corpus (rendered fields / RTIF values, Jinja built-ins, dates, macros), `harness/canary/run.sh`, `harness/worker/run.sh`; targeted custom-filter fallback case. | High: Jinja semantics/edge cases, built-in filters/macros, custom filters/extensions fallback, context fidelity; scope strictly to Airflow-internal rendering, do not try to port user filters. |
 | **W4** | `feat(worker): encode and push XCom and terminal result state natively` — move XCom serialization/push and `SucceedTask`/`RetryTask`/`DeferTask` result/state mapping out of the Python task-runner/supervisor path into Rust, preserving the Execution API and XCom contracts; the Python child returns a minimal result/interrupt message. | `harness/execution/run.sh`, `state-store.sh`, `version-kwargs.sh`, `harness/worker/run.sh`, `concurrency.sh`, `harness/canary/run.sh` (retry/deferrable/XCom); A/B XCom values and state transitions. | High: SDK task-runner result protocol, XCom serializer/stringifier parity, defer/retry/state edge cases, provider task objects. |
 | **W4b** | `feat(worker): thin task-runner child to user Dag/operator execution` — move Dag bundle/version loading, serialized-Dag-to-task context construction and lifecycle invocation glue to Rust; the Python child only imports the user Dag, constructs user task objects, calls operator hooks/`execute()`/callbacks and returns the user result; keep any custom Jinja helper boundary from W3. | `harness/worker/run.sh`, `concurrency.sh`, `local.sh`, `harness/canary/run.sh` (Bash/Python/templated/retry/deferrable), `harness/execution/routes.sh`; A/B Dag bundle/version loading and operator lifecycle across the canary corpus. | High: task-runner SDK protocol, Dag version loading/serialized inputs, operator/provider lifecycle semantics, deferred resume/next_method, user callback timing. |
-| **W5** | `feat(worker): warm shutdown on SIGTERM` — the Celery worker stops taking work on SIGTERM and lets running tasks finish before exiting; the Rust worker currently SIGTERMs running task groups, runs `on_kill`, waits up to `[core] killed_task_cleanup_time` (default 60s), then SIGKILLs remaining tasks and exits. | `harness/worker/hardening.sh` (`on_kill` cleanup window), warm-shutdown parity case. | Medium: running task completion/state reporting, retry/redelivery and broker message semantics. |
+| **W5** | **Moved (2026-12-22):** `feat(worker): warm shutdown on SIGTERM` — the worker follows Celery's signal table: the first SIGTERM/SIGINT stops taking work and lets running tasks finish (warm shutdown, exit 0); a second signal or SIGQUIT keeps the previous cold path (signal task groups, `on_kill`, `[core] killed_task_cleanup_time`, SIGKILL, exit 128+signal). The zygote runs in its own process group and the bridge ignores SIGINT, so a terminal Ctrl-C reaches only the worker's handler, and `docker-compose.yaml` sets the worker `stop_grace_period: 5m` (raise it above the longest task). | `harness/worker/warm_shutdown.sh` (idle, group SIGINT with a running task, in-flight drain, second-signal cold, SIGQUIT cold), `harness/worker/hardening.sh` (`on_kill` cleanup window after SIGQUIT). | Done: Celery's `worker_soft_shutdown_timeout` (default 0) is not implemented; the warm drain has no time limit, like Celery. A task that ends during the warm drain still acks and reports its final state; that combined check waits for the late-ack PR to reach main. |
 | **T1** (moved) | `feat(triggerer): decrypt trigger kwargs in Rust` — **moved to Rust:** `crates/airflow-triggerer/src/port.rs` decrypts legacy plaintext/Fernet-stored kwargs (MultiFernet key list, JSON parse) in `decrypt_kwargs` and sends the plaintext JSON object to the child; `scripts/triggerer_child.py` drops the `airflow.models.trigger` import and `Trigger._decrypt_kwargs` call, keeping only serde/legacy `BaseSerialization` kwargs inflation. Legacy plaintext/serde/Fernet formats and encryption-at-rest behavior (`triggerer/port.rs` assigned/encrypt paths) are preserved. | `harness/triggerer/run.sh`, `harness/execution/trigger.sh`, `harness/execution/version-kwargs.sh`; targeted encrypted/legacy/plaintext kwargs parity tests. | Medium: Fernet key rotation/format, legacy plaintext invalid JSON handling, kwargs serde envelope fidelity. |
 | **T2** (moved) | `feat(triggerer): move trigger event serde/task-end protocol to Rust` — **moved to Rust/minimal payload shim:** `crates/airflow-triggerer/src/event.rs` classifies yielded events by MRO (`BaseTaskEndEvent` task-end state mapping), parses the callback result/error records and builds `CallbackTrigger` commands/messages; `port.rs` owns the child protocol framing, infers `done`/`error` from exit status plus captured stderr, and runs `CallbackTrigger` states natively (`running`/`success`/`failed`). `scripts/triggerer_child.py` keeps only a local `import_string`, SDK serde payload inflation/encoding (plus legacy `BaseSerialization` fallback) and runs user `run()`/callback code; Airflow trigger-model/callback imports are gone. `RUST_TRIGGERER_REFERENCE=1` selects `scripts/triggerer_reference_child.py` for A/B. | `harness/triggerer/run.sh` (deferrable success/try=1), `harness/execution/trigger.sh`, `harness/execution/hitl.sh`, `scripts/deadline_trigger_probe.sh` (CallbackTrigger), `harness/scheduler/deadlines.sh`; A/B event payloads and task-end states; Rust unit tests for MRO classification/state mapping/callback errors. | High: SDK serde envelope for arbitrary event payloads, BaseTaskEndEvent subclasses, callback trigger behavior and deadline resumption; keep reference fallback via env until parity. |
 | **T3** | `feat(triggerer): share one long-lived runner across triggers` — the triggerer keeps one asyncio runner process hosting many triggers: cached trigger classes, multi-event async generators, `cleanup()` on every exit, `on_kill()` only for a user cancel and bounded by `[triggerer] on_kill_timeout`, timeout cancels without `on_kill`, graceful shutdown on SIGTERM (cleanup, no `on_kill`) and on stdin EOF (SIGKILL of the parent), recycle after `RUST_TRIGGERER_RUNNER_MAX_TRIGGERS`, and a silence kill at `[triggerer] runner_health_check_threshold` that releases the job's trigger rows for reassignment. Rust owns the framed protocol, the assignment diff, `trigger_timeout` deadlines and event/state writes; `RUST_TRIGGERER_REFERENCE` and `scripts/triggerer_child.py`/`triggerer_reference_child.py` are gone. | `harness/triggerer/run.sh` + `semantics.sh` (multi-event, timeout, user cancel and SIGTERM A/B against the reference triggerer), the runner self-check (multi-event, timeout, on_kill, cleanup, release, immediate cancel, shutdown), canary unchanged. | Medium: long-lived interpreter state/leaks, blocking triggers, exactly-once event application, kill/reassign races. |
@@ -1104,7 +1119,7 @@ until its blocking conditions in this phase have landed.
 | `DagRun.update_state` com folhas efetivas, deadlock e `dagrun_timeout` | Rust (`crates/airflow-scheduler/src/{schedule,state}.rs`) |
 | `PrevDagrunDep` / `NotPreviouslySkippedDep` / setup constraint / teardown scope | Rust, uma query por run para os estados do run anterior e para os XComs de skip |
 | `start_from_trigger` | Rust parcial: a task fica no worker e um aviso é gravado; ver `docs/FUNCTIONAL_GAPS_SCHEDULER.md#start_from_trigger` |
-| `fail_fast` / `max_consecutive_failed_dag_runs` | pendente (PR3) |
+| `fail_fast` / `max_consecutive_failed_dag_runs` | `max_consecutive` em Rust (pausa o Dag depois de N runs falhos); `fail_fast` pendente (PR3) |
 | Expansão de mapped tasks, `_revise_map_indexes_if_mapped` | pendente (SC2+); instâncias já expandidas são lidas |
 | `_set_exceeds_max_active_runs` no timeout | pendente; o run falha e as TIs não terminadas viram `skipped` |
 

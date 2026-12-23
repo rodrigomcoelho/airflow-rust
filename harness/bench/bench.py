@@ -850,7 +850,7 @@ def run_stack(
         if not converged:
             im_errors = psql(
                 project,
-                "select coalesce(string_agg(dag_id || ':' || left(stacktrace, 300), E'\\n'), '') "
+                "select coalesce(string_agg(filename || ':' || left(stacktrace, 300), E'\\n'), '') "
                 "from import_error",
             )
             stack_result["cold_parse"]["import_errors"] = im_errors[:3000]
