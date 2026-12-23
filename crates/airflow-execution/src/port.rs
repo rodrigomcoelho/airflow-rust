@@ -5,8 +5,8 @@
 //! `execution_api/datamodels/taskinstance.py:262-570` (payload and context field order), and
 //! `execution_api/security.py:145-360` (audience, scopes, `ti:self`).
 //!
-//! Scope: the payload/context of a queued, unmapped Python task. Regions/loops, mapped expansion,
-//! stub tasks and HITL are refused (501) instead of guessed.
+//! Scope: the payload/context of a task instance, including mapped/regional coordinates
+//! (`expanded_ti_count`, `loop`) and stub arg bindings. HITL states are handled by the state route.
 
 use chrono::{DateTime, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -53,6 +53,8 @@ pub enum ExecutionError {
     /// A 400 whose `detail` is a `{reason, message}` object (the executing routes' shape).
     Refused(Value),
     Unprocessable(String),
+    /// A 500 the route raises itself, with a JSON `detail` object.
+    ServerError(Value),
     NotPorted(String),
     /// A 500 with the api-server's unhandled-exception body.
     UnhandledError,
@@ -69,6 +71,7 @@ impl ExecutionError {
             ExecutionError::Gone(_) => 410,
             ExecutionError::BadRequest(_) | ExecutionError::Refused(_) => 400,
             ExecutionError::Unprocessable(_) | ExecutionError::InvalidPayload(_) => 422,
+            ExecutionError::ServerError(_) => 500,
             ExecutionError::NotPorted(_) => 501,
             ExecutionError::UnhandledError => 500,
             ExecutionError::Internal(_) => 500,
@@ -83,6 +86,7 @@ impl ExecutionError {
             | ExecutionError::Gone(detail)
             | ExecutionError::Refused(detail)
             | ExecutionError::InvalidPayload(detail) => json!({ "detail": detail }).to_string(),
+            ExecutionError::ServerError(detail) => json!({ "detail": detail }).to_string(),
             // The api-server's unhandled-exception handler (`{"message": "Internal server error"}`).
             ExecutionError::UnhandledError => {
                 json!({ "message": "Internal server error" }).to_string()
@@ -232,6 +236,7 @@ pub async fn run_task_instance(
     scope: &str,
     payload: &RunPayload,
     refresh: Option<&Refresh>,
+    api_version: &str,
 ) -> Result<RunContext, ExecutionError> {
     if scope != "workload" && scope != "execution" {
         return Err(ExecutionError::Forbidden(format!(
@@ -279,16 +284,9 @@ pub async fn run_task_instance(
         })));
     };
     let region_id: uuid::Uuid = row.try_get("region_id")?;
-    if region_id != uuid::Uuid::nil() {
-        return Err(ExecutionError::NotPorted(
-            "regional task instances are not ported".to_string(),
-        ));
-    }
-    if row.try_get::<Option<bool>, _>("is_stub")?.unwrap_or(false) {
-        return Err(ExecutionError::NotPorted(
-            "stub tasks are not ported".to_string(),
-        ));
-    }
+    let region_index: i32 = row.try_get("region_index")?;
+    let dag_version_id: Option<uuid::Uuid> = row.try_get("dag_version_id")?;
+    let is_stub: bool = row.try_get::<Option<bool>, _>("is_stub")?.unwrap_or(false);
 
     let previous_state: Option<String> = row.try_get("state")?;
     let hostname: Option<String> = row.try_get("hostname")?;
@@ -399,6 +397,22 @@ pub async fn run_task_instance(
             .await?;
 
     let dag_run = dag_run_json(&row)?;
+    // Region/loop context and stub arg bindings: only a regional or stub task pays for the
+    // pinned Dag load (`routes/task_instances.py:378-421`).
+    let extras = crate::mapped::run_extras(
+        &mut tx,
+        &crate::mapped::Coordinates {
+            dag_id: dag_id.clone(),
+            run_id: run_id.clone(),
+            task_id: row.try_get("task_id")?,
+            dag_version_id,
+            region_id,
+            region_index,
+            is_stub,
+        },
+        api_version,
+    )
+    .await?;
     let try_number: i32 = row.try_get("try_number")?;
     let max_tries: i32 = row.try_get("max_tries")?;
     let should_retry = previous_state.as_deref() == Some("restarting")
@@ -406,6 +420,17 @@ pub async fn run_task_instance(
 
     let mut context = Map::new();
     context.insert("dag_run".into(), dag_run);
+    // The 2026-10-30 version bundle added these fields; older clients never see them
+    // (`execution_api/versions/v2026_10_30.py`).
+    let context_fields = crate::mapped::has_context_fields(api_version);
+    if context_fields {
+        if let Some(loop_context) = extras.loop_context {
+            context.insert("loop".into(), loop_context);
+        }
+        if let Some(expanded) = extras.expanded_ti_count {
+            context.insert("expanded_ti_count".into(), json!(expanded));
+        }
+    }
     context.insert("task_reschedule_count".into(), json!(reschedule_count));
     if first_reschedule.is_some() {
         context.insert(
@@ -432,7 +457,12 @@ pub async fn run_task_instance(
             isoformat_utc(row.try_get("ti_start_date")?),
         );
     }
-    context.insert("multi_team".into(), json!(false));
+    if let Some(arg_bindings) = extras.arg_bindings {
+        context.insert("arg_bindings".into(), arg_bindings);
+    }
+    if context_fields {
+        context.insert("multi_team".into(), json!(false));
+    }
 
     tx.commit().await?;
 
