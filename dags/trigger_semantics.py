@@ -102,6 +102,7 @@ with DAG(
         trigger_name="RetryTrigger",
         trigger_kwargs={"name": "retry"},
         retries=1,
+        retry_delay=timedelta(seconds=5),
     )
     no_retry = DeferOperator(
         task_id="no_retry",
