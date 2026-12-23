@@ -299,7 +299,14 @@ pub fn pop(connection: &mut Connection, order: &[String]) -> redis::RedisResult<
         return Ok(None);
     };
     let delivery = Delivery::from_message(&queue, raw);
-    track(connection, &delivery)?;
+    if let Err(err) = track(connection, &delivery) {
+        // The message is already off the queue; put it back rather than lose it with the error.
+        let _: redis::RedisResult<i64> = redis::cmd("RPUSH")
+            .arg(&queue)
+            .arg(&delivery.raw)
+            .query(connection);
+        return Err(err);
+    }
     Ok(Some(delivery))
 }
 

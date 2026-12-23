@@ -365,9 +365,9 @@ async fn reset_attempt(
 }
 
 /// `Log(event=…, task_instance=…, extra=…)`: the coordinates come from the TI row.
-async fn insert_event(
+async fn insert_event_for(
     pool: &PgPool,
-    row: &sqlx::postgres::PgRow,
+    id: &str,
     event: &str,
     extra: &str,
 ) -> Result<(), sqlx::Error> {
@@ -383,7 +383,7 @@ async fn insert_event(
         where ti.id = $1::uuid
         "#,
     )
-    .bind(row.get::<String, _>("id"))
+    .bind(id)
     .bind(event)
     .bind(extra)
     .execute(pool)
@@ -1162,57 +1162,74 @@ impl Scheduler {
         let mut actions = 0;
         for row in &rows {
             let id: String = row.get("id");
-            let stuck: i64 = sqlx::query_scalar(
-                "select count(*) from log where task_instance_id = $1::uuid and event = 'stuck in queued reschedule'",
+            self.requeue_or_fail_stuck(
+                &id,
+                &format!(
+                    "Task was in queued state for longer than {:?} seconds; task state will be set back to scheduled.",
+                    self.config.task_queued_timeout_secs
+                ),
+                &format!(
+                    "Task was requeued more than {} times and will be failed.",
+                    self.config.stuck_retries
+                ),
             )
-            .bind(&id)
-            .fetch_one(self.pool)
             .await?;
-            if stuck < self.config.stuck_retries {
-                sqlx::query(
-                    "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now() where id = $1::uuid",
-                )
-                .bind(&id)
-                .execute(self.pool)
-                .await?;
-                insert_event(
-                    self.pool,
-                    row,
-                    "stuck in queued reschedule",
-                    &format!(
-                        "Task was in queued state for longer than {:?} seconds; task state will be set back to scheduled.",
-                        self.config.task_queued_timeout_secs
-                    ),
-                )
-                .await?;
-            } else {
-                sqlx::query(
-                    r#"
-                    update task_instance
-                       set state = 'failed', end_date = now(),
-                           duration = case when start_date is not null
-                                           then extract(epoch from (now() - start_date))
-                                           else duration end
-                     where id = $1::uuid
-                    "#,
-                )
-                .bind(&id)
-                .execute(self.pool)
-                .await?;
-                insert_event(
-                    self.pool,
-                    row,
-                    "stuck in queued tries exceeded",
-                    &format!(
-                        "Task was requeued more than {} times and will be failed.",
-                        self.config.stuck_retries
-                    ),
-                )
-                .await?;
-            }
             actions += 1;
         }
         Ok(actions)
+    }
+
+    /// One queued attempt that will not run: requeue it `stuck_retries` times, then fail it. The
+    /// same path serves a task whose workload could not be published.
+    async fn requeue_or_fail_stuck(
+        &self,
+        id: &str,
+        reschedule_extra: &str,
+        failed_extra: &str,
+    ) -> Result<(), SchedulerError> {
+        let stuck: i64 = sqlx::query_scalar(
+            "select count(*) from log where task_instance_id = $1::uuid and event = 'stuck in queued reschedule'",
+        )
+        .bind(id)
+        .fetch_one(self.pool)
+        .await?;
+        if stuck < self.config.stuck_retries {
+            sqlx::query(
+                "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now() where id = $1::uuid and state = 'queued' and working_set",
+            )
+            .bind(id)
+            .execute(self.pool)
+            .await?;
+            insert_event_for(
+                self.pool,
+                id,
+                "stuck in queued reschedule",
+                reschedule_extra,
+            )
+            .await?;
+        } else {
+            sqlx::query(
+                r#"
+                update task_instance
+                   set state = 'failed', end_date = now(),
+                       duration = case when start_date is not null
+                                       then extract(epoch from (now() - start_date))
+                                       else duration end
+                 where id = $1::uuid and state = 'queued' and working_set
+                "#,
+            )
+            .bind(id)
+            .execute(self.pool)
+            .await?;
+            insert_event_for(
+                self.pool,
+                id,
+                "stuck in queued tries exceeded",
+                failed_extra,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// `check_trigger_timeouts` (`SJR:3859-3884`): resume the worker with the failure sentinel.
@@ -2004,6 +2021,7 @@ impl Scheduler {
         let mut frames = Vec::new();
         let mut labels = Vec::new();
         let mut queues = Vec::new();
+        let mut ids = Vec::new();
         let mut dag_active: HashMap<String, i64> = HashMap::new();
         let default_queue = airflow_config::get("operators", "default_queue")
             .map(|value| value.trim().to_string())
@@ -2094,14 +2112,43 @@ impl Scheduler {
             frames.push(frame(&workload, &external_id));
             labels.push(format!("{dag_id}.{task_id} try={try_number}"));
             queues.push(queue);
+            ids.push(row.get::<String, _>("id"));
         }
         tx.commit().await?;
 
-        for ((value, label), queue) in frames.iter().zip(labels).zip(queues) {
-            publish(&self.config.redis_url, &queue, value)
-                .await
-                .map_err(SchedulerError::Publish)?;
-            println!("airflow-scheduler: queued {label}");
+        let mut broker_down = false;
+        for (((value, label), queue), id) in frames.iter().zip(labels).zip(queues).zip(ids) {
+            // Once one publish has used up its retries, do not pay the full cost for the rest of
+            // the batch: one cheap attempt each, and a success closes the breaker again.
+            let retries = if broker_down {
+                0
+            } else {
+                publish_max_retries()
+            };
+            match publish_with_retries(&self.config.redis_url, &queue, value, retries).await {
+                Ok(()) => {
+                    broker_down = false;
+                    println!("airflow-scheduler: queued {label}");
+                }
+                Err(err) => {
+                    broker_down = true;
+                    eprintln!("airflow-scheduler: cannot publish {label}: {err}");
+                    // 3.4.1 turns the executor's FAILED event into a retry or a failure; reuse
+                    // the stuck-in-queued path instead of dropping the TI.
+                    self.requeue_or_fail_stuck(
+                        &id,
+                        &format!(
+                            "Task could not be published to the broker ({err}); task state will be set back to scheduled."
+                        ),
+                        &format!(
+                            "Task could not be published to the broker after retries ({err}) and will be failed."
+                        ),
+                    )
+                    .await?;
+                }
+            }
+            // The publish attempts can take seconds; keep the scheduler job alive meanwhile.
+            self.heartbeat().await?;
         }
         Ok(frames.len())
     }
@@ -2113,6 +2160,42 @@ impl Scheduler {
     pub fn heartbeat_secs(&self) -> f64 {
         self.config.heartbeat_secs
     }
+}
+
+/// `[celery] operation_timeout` bounds one publish and `task_publish_max_retries` retries it
+/// (`celery_executor_utils.py:98,489-492`; `celery_executor.py:159,211-225`), so a broker hiccup
+/// does not abort the scheduler loop.
+async fn publish_with_retries(
+    url: &str,
+    queue: &str,
+    frame: &Value,
+    max_retries: u32,
+) -> Result<(), String> {
+    let timeout = std::time::Duration::from_secs_f64(
+        airflow_config::get("celery", "operation_timeout")
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .filter(|value| *value > 0.0)
+            .unwrap_or(1.0),
+    );
+    let mut last = String::new();
+    for attempt in 0..=max_retries {
+        match tokio::time::timeout(timeout, publish(url, queue, frame)).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(err)) => last = err.to_string(),
+            Err(_) => last = format!("publish timed out after {timeout:?}"),
+        }
+        if attempt < max_retries {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+    Err(last)
+}
+
+/// `[celery] task_publish_max_retries` (3 by default, `celery_executor.py:159`).
+fn publish_max_retries() -> u32 {
+    airflow_config::get("celery", "task_publish_max_retries")
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(3)
 }
 
 /// One loop pass: total row writes and the task instances queued by the critical section.
@@ -2227,6 +2310,15 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_refused_publish_is_retried_then_errors() {
+        let started = std::time::Instant::now();
+        let result = publish_with_retries("redis://127.0.0.1:1/0", "default", &json!({}), 3).await;
+        assert!(result.is_err());
+        // Four attempts (default max retries 3) with a pause between them.
+        assert!(started.elapsed() >= std::time::Duration::from_millis(400));
     }
 
     #[test]
