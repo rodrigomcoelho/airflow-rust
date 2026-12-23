@@ -53,15 +53,17 @@ async fn load_ti_rows(
     .await?)
 }
 
-/// Per-task attempt states and the same rows keyed by `(task_id, region)`.
+/// Per-task attempt states (with their region index, sorted) and the same rows keyed by
+/// `(task_id, region)`.
 type GroupedTis = (
-    HashMap<String, Vec<Option<String>>>,
+    HashMap<String, Vec<(i32, Option<String>)>>,
     HashMap<(String, i32), TiRow>,
 );
 
-/// Group a run's TI rows by task (for the upstream aggregation) and by `(task_id, region)`.
+/// Group a run's TI rows by task (for the upstream aggregation, with the region index) and by
+/// `(task_id, region)`. The rows come ordered by `(task_id, region_index)`.
 fn grouped_rows(rows: &[sqlx::postgres::PgRow], facts: &crate::state::DagFacts) -> GroupedTis {
-    let mut by_task: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    let mut by_task: HashMap<String, Vec<(i32, Option<String>)>> = HashMap::new();
     let mut ids: HashMap<(String, i32), TiRow> = HashMap::new();
     for row in rows {
         let task_id: String = row.get("task_id");
@@ -73,13 +75,88 @@ fn grouped_rows(rows: &[sqlx::postgres::PgRow], facts: &crate::state::DagFacts) 
         by_task
             .entry(task_id.clone())
             .or_default()
-            .push(state.clone());
+            .push((region, state.clone()));
         ids.insert(
             (task_id, region),
             (row.get("id"), state, row.get("retry_at")),
         );
     }
     (by_task, ids)
+}
+
+/// The `(task_id, state)` pairs the trigger rule of one TI sees: every upstream instance, or
+/// only the relevant map indexes when the upstream lives in a shared mapped task group
+/// (`trigger_rule_dep._iter_upstream_conditions`).
+fn upstream_states<'a>(
+    facts: &crate::state::DagFacts,
+    by_task: &'a HashMap<String, Vec<(i32, Option<String>)>>,
+    task_id: &str,
+    map_index: i32,
+    mapped_pass: Option<&crate::mapped::MappedPass>,
+) -> Vec<(String, Option<&'a str>)> {
+    let mut out = Vec::new();
+    let task_mapped = facts.mapped.get(task_id);
+    let fast_triggered = facts.tasks.get(task_id).is_some_and(|task| {
+        matches!(
+            task.trigger_rule,
+            airflow_readiness::TriggerRule::OneSuccess
+                | airflow_readiness::TriggerRule::OneFailed
+                | airflow_readiness::TriggerRule::OneDone
+        )
+    });
+    for parent in facts.upstream.get(task_id).into_iter().flatten() {
+        let Some(states) = by_task.get(parent).filter(|states| !states.is_empty()) else {
+            out.push((parent.clone(), None));
+            continue;
+        };
+        let relevant = task_mapped.zip(mapped_pass).and_then(|(task, pass)| {
+            crate::mapped::upstream_relevant_indexes(
+                task,
+                facts.mapped.get(parent),
+                facts.tasks.get(parent).is_some_and(|task| task.is_mapped),
+                fast_triggered,
+                parent,
+                pass.ti_count(task_id),
+                map_index,
+                pass,
+            )
+        });
+        match relevant {
+            None => out.extend(
+                states
+                    .iter()
+                    .map(|(_, state)| (parent.clone(), state.as_deref())),
+            ),
+            Some(relevant) => out.extend(
+                selected_indexes(states, &relevant)
+                    .map(|(_, state)| (parent.clone(), state.as_deref())),
+            ),
+        }
+    }
+    out
+}
+
+/// The rows of one upstream task a relevant-index set selects: the unexpanded rows (index < 0)
+/// always, plus the matching indexes. The rows are sorted by index.
+fn selected_indexes<'a>(
+    states: &'a [(i32, Option<String>)],
+    relevant: &crate::mapped::RelevantIndexes,
+) -> impl Iterator<Item = &'a (i32, Option<String>)> {
+    use crate::mapped::RelevantIndexes;
+    let unexpanded = states.partition_point(|(index, _)| *index < 0);
+    let (start, end) = match relevant {
+        RelevantIndexes::One(one) => (
+            states.partition_point(|(index, _)| i64::from(*index) < *one),
+            states.partition_point(|(index, _)| i64::from(*index) <= *one),
+        ),
+        RelevantIndexes::Range { start, end } => (
+            states.partition_point(|(index, _)| i64::from(*index) < *start),
+            states.partition_point(|(index, _)| i64::from(*index) < *end),
+        ),
+    };
+    let start = start.max(unexpanded);
+    let end = end.max(start);
+    states[..unexpanded].iter().chain(states[start..end].iter())
 }
 
 /// The previous run's logical date and its task states (one entry per task and attempt).
@@ -676,6 +753,14 @@ impl Scheduler {
         })
         .collect();
 
+        // The map-index math of the trigger rules: the lengths are resolved once for the whole
+        // pass, only when a task can be inside a mapped task group.
+        let mapped_pass = if facts.mapped.values().any(|facts| !facts.groups.is_empty()) {
+            Some(crate::mapped::MappedPass::load(tx, dag_id, run_id, facts).await?)
+        } else {
+            None
+        };
+
         let now = Utc::now();
         for ((task_id, region), (id, old_state, retry_at)) in &ids {
             let Some(task) = facts.tasks.get(task_id) else {
@@ -746,7 +831,7 @@ impl Scheduler {
                     .get(parent)
                     .into_iter()
                     .flatten()
-                    .all(|state| is_finished(state.as_deref()));
+                    .all(|(_, state)| is_finished(state.as_deref()));
                 if !can_skip || !finished {
                     continue;
                 }
@@ -770,7 +855,9 @@ impl Scheduler {
                     .teardown_scope(task_id)
                     .iter()
                     .any(|in_scope| match by_task.get(in_scope) {
-                        Some(states) => states.iter().any(|state| !is_finished(state.as_deref())),
+                        Some(states) => states
+                            .iter()
+                            .any(|(_, state)| !is_finished(state.as_deref())),
                         None => true,
                     });
 
@@ -815,22 +902,7 @@ impl Scheduler {
                 None
             };
 
-            let upstream: Vec<(String, Option<&str>)> = facts
-                .upstream
-                .get(task_id)
-                .into_iter()
-                .flatten()
-                .flat_map(|parent| {
-                    let states = by_task.get(parent);
-                    match states {
-                        Some(states) if !states.is_empty() => states
-                            .iter()
-                            .map(|state| (parent.clone(), state.as_deref()))
-                            .collect::<Vec<_>>(),
-                        _ => vec![(parent.clone(), None)],
-                    }
-                })
-                .collect();
+            let upstream = upstream_states(facts, &by_task, task_id, *region, mapped_pass.as_ref());
             let upstream_setups: Vec<&str> = direct_setups.iter().map(String::as_str).collect();
             let ti = airflow_readiness::TiState {
                 state: old_state.as_deref(),
@@ -915,7 +987,7 @@ impl Scheduler {
         outcome.runnable = outcome.runnable || outcome.changed || !outcome.ready.is_empty();
         for (task_id, states) in &by_task {
             let task = &facts.tasks[task_id];
-            for state in states {
+            for (_, state) in states {
                 if is_finished(state.as_deref()) {
                     continue;
                 }
@@ -931,6 +1003,7 @@ impl Scheduler {
             .leaves
             .iter()
             .flat_map(|task| by_task.get(task).into_iter().flatten())
+            .map(|(_, state)| state)
             .filter(|state| state.as_deref() != Some("removed"))
             .cloned()
             .collect();
@@ -1290,6 +1363,150 @@ async fn write_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mapped_group(id: &str) -> crate::mapped::MappedFacts {
+        crate::mapped::MappedFacts {
+            groups: vec![airflow_dags::task_settings::MappedGroup {
+                group_id: id.to_string(),
+                input: json!({"type": "list-of-dicts", "value": [1, 2, 3]}),
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn pass(group: usize, instances: &[(&str, usize)]) -> crate::mapped::MappedPass {
+        crate::mapped::MappedPass::with_counts(
+            HashMap::from([("g".to_string(), Some(group))]),
+            instances
+                .iter()
+                .map(|(task, count)| (task.to_string(), Some(*count)))
+                .collect(),
+        )
+    }
+
+    /// A Dag `a -> b -> c` where `a` and `b` are in the mapped group `g`; `d` is a mapped
+    /// operator outside it.
+    fn mapped_dag() -> crate::state::DagFacts {
+        let task = |task_id: &str| TaskFacts::from_effective(task_id, &json!({}), None).unwrap();
+        let mut facts = crate::state::DagFacts::default();
+        for task_id in ["a", "b", "c", "d"] {
+            facts.tasks.insert(task_id.to_string(), task(task_id));
+        }
+        facts.tasks.get_mut("d").unwrap().is_mapped = true;
+        facts
+            .upstream
+            .insert("b".to_string(), vec!["a".to_string()]);
+        facts
+            .upstream
+            .insert("c".to_string(), vec!["a".to_string()]);
+        facts
+            .upstream
+            .insert("d".to_string(), vec!["a".to_string()]);
+        facts.mapped.insert("a".to_string(), mapped_group("g"));
+        facts.mapped.insert("b".to_string(), mapped_group("g"));
+        facts.mapped.insert("d".to_string(), Default::default());
+        facts
+    }
+
+    fn group_states() -> HashMap<String, Vec<(i32, Option<String>)>> {
+        HashMap::from([(
+            "a".to_string(),
+            vec![
+                (-1, None),
+                (0, Some("failed".to_string())),
+                (1, Some("success".to_string())),
+                (2, Some("success".to_string())),
+            ],
+        )])
+    }
+
+    #[test]
+    fn a_failed_index_only_fails_the_dependent_instances() {
+        let facts = mapped_dag();
+        let states = group_states();
+        let pass = pass(3, &[("a", 3), ("b", 3)]);
+        // b[1] depends on a[1] alone: a[0]'s failure does not reach it.
+        // The unexpanded upstream row is always kept next to the matching index.
+        assert_eq!(
+            upstream_states(&facts, &states, "b", 1, Some(&pass)),
+            vec![("a".to_string(), None), ("a".to_string(), Some("success"))]
+        );
+        assert_eq!(
+            upstream_states(&facts, &states, "b", 0, Some(&pass)),
+            vec![("a".to_string(), None), ("a".to_string(), Some("failed"))]
+        );
+        // The placeholder of an all_success task only waits for the upstream placeholder.
+        assert_eq!(
+            upstream_states(&facts, &states, "b", -1, Some(&pass)),
+            vec![("a".to_string(), None)]
+        );
+        // A fast trigger rule (one_failed) of the placeholder depends on every instance.
+        let mut facts = facts;
+        facts.tasks.get_mut("b").unwrap().trigger_rule = airflow_readiness::TriggerRule::OneFailed;
+        assert_eq!(
+            upstream_states(&facts, &states, "b", -1, Some(&pass)).len(),
+            4
+        );
+    }
+
+    #[test]
+    fn tasks_outside_the_group_keep_every_upstream_instance() {
+        let facts = mapped_dag();
+        let states = group_states();
+        let pass = pass(3, &[("a", 3), ("b", 3)]);
+        // A plain downstream task sees every upstream row.
+        assert_eq!(
+            upstream_states(&facts, &states, "c", 0, Some(&pass)).len(),
+            4
+        );
+        // A mapped task whose own expansion is not in the group: no common mapped group.
+        assert_eq!(
+            upstream_states(&facts, &states, "d", 1, Some(&pass)).len(),
+            4
+        );
+    }
+
+    /// The old shape scanned every upstream row for every instance (5000 x 5000); the pass
+    /// must stay linear in the group size.
+    #[test]
+    fn a_five_thousand_instance_group_stays_linear() {
+        let facts = mapped_dag();
+        let states: Vec<(i32, Option<String>)> = (0..5000)
+            .map(|index| (index, Some("success".to_string())))
+            .collect();
+        let by_task = HashMap::from([("a".to_string(), states)]);
+        let pass = pass(5000, &[("a", 5000), ("b", 5000)]);
+
+        // The minimum of a few runs keeps a loaded runner from turning the ratio around.
+        let mut per_index = std::time::Duration::MAX;
+        let mut full_scan = std::time::Duration::MAX;
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            for index in 0..5000 {
+                assert_eq!(
+                    upstream_states(&facts, &by_task, "b", index, Some(&pass)).len(),
+                    1
+                );
+            }
+            per_index = per_index.min(start.elapsed());
+
+            let start = std::time::Instant::now();
+            for index in 0..5000 {
+                let selected: Vec<_> = by_task["a"]
+                    .iter()
+                    .filter(|(row, _)| *row == index)
+                    .map(|(_, state)| ("a", state.as_deref()))
+                    .collect();
+                assert_eq!(selected.len(), 1);
+            }
+            full_scan = full_scan.min(start.elapsed());
+        }
+        println!("5000 instances: per-index pass {per_index:?}, full scan {full_scan:?}");
+        assert!(
+            per_index * 3 < full_scan,
+            "the pass must not scan every upstream row per instance: {per_index:?} vs {full_scan:?}"
+        );
+    }
 
     #[test]
     fn finished_states_match_the_reference() {
