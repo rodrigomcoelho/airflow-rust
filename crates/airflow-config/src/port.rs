@@ -284,6 +284,21 @@ fn file_value(section: &str, key: &str) -> Option<String> {
         .map(|value| expand(value))
 }
 
+/// Where [`get`] reads `[section] key` from: `"environment"`, `"airflow.cfg"` or `"default"`.
+/// `None` when the option is unknown. For an error that must say why a value is what it is.
+pub fn source(section: &str, key: &str) -> Option<&'static str> {
+    let section = section.to_lowercase();
+    let key = key.to_lowercase();
+    if std::env::var(env_name(&section, &key)).is_ok() {
+        return Some("environment");
+    }
+    if file_value(&section, &key).is_some() {
+        return Some("airflow.cfg");
+    }
+    defaults().get(&section)?.get(&key)?;
+    Some("default")
+}
+
 /// `conf.getboolean` (`airflow_shared/configuration/parser.py`): `t`/`true`/`1` and
 /// `f`/`false`/`0`, in any case and with an inline `#` comment. Any other value is `None`; the
 /// reference raises for it.
