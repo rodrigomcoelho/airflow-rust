@@ -17,6 +17,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::event;
+use crate::requests;
 
 const RUNNER: &str = include_str!("../../../scripts/triggerer_runner.py");
 
@@ -202,6 +203,13 @@ struct Assigned {
     /// `None` when the trigger is already running (its kwargs were decrypted on creation).
     kwargs: Option<Result<Value, String>>,
     timeout_at: Option<f64>,
+    /// The task instance the trigger runs for, as the SDK `TaskInstance` model.
+    ti: Option<Value>,
+    /// Set for a `start_from_trigger` task: the serialized DAG and its DagRun, which the runner
+    /// needs to build the runtime TI and its template context.
+    dag_data: Option<Value>,
+    dag_run_data: Option<Value>,
+    start_from_trigger: bool,
 }
 
 pub struct Triggerer {
@@ -502,10 +510,19 @@ impl Triggerer {
         let rows = sqlx::query(
             r#"
             select t.id, t.classpath, t.kwargs,
-                   (select extract(epoch from min(ti.trigger_timeout))::double precision
-                      from task_instance ti
-                     where ti.trigger_id = t.id and ti.state = 'deferred') as timeout_at
+                   ti.id::text as ti_id, ti.dag_id as ti_dag_id, ti.run_id as ti_run_id,
+                   ti.task_id as ti_task_id, ti.try_number, ti.dag_version_id::text as dag_version_id,
+                   ti.map_index, ti.queue as ti_queue,
+                   (select extract(epoch from min(ti2.trigger_timeout))::double precision
+                      from task_instance ti2
+                     where ti2.trigger_id = t.id and ti2.state = 'deferred') as timeout_at
               from trigger t
+              left join lateral (
+                  select * from task_instance ti
+                   where ti.trigger_id = t.id and ti.state = 'deferred'
+                   order by ti.id
+                   limit 1
+              ) ti on true
              where t.triggerer_id = $1 and t.queue is null
              order by t.id
             "#,
@@ -519,15 +536,61 @@ impl Triggerer {
             let id: i32 = row.get("id");
             let classpath: String = row.get("classpath");
             let timeout_at = row.get("timeout_at");
+            let ti_id: Option<String> = row.get("ti_id");
+            let task_id: Option<String> = row.get("ti_task_id");
+            let ti = ti_id.as_ref().map(|ti_id| {
+                // A 2-to-3 upgrade TI may have no dag_version_id; the runner then fails that
+                // trigger with a validation error instead of running it without a DAG.
+                json!({
+                    "id": ti_id,
+                    "task_id": task_id,
+                    "dag_id": row.get::<String, _>("ti_dag_id"),
+                    "run_id": row.get::<String, _>("ti_run_id"),
+                    "try_number": row.get::<i32, _>("try_number"),
+                    "dag_version_id": row.get::<Option<String>, _>("dag_version_id"),
+                    "map_index": row.get::<i32, _>("map_index"),
+                    "queue": row.get::<Option<String>, _>("ti_queue").unwrap_or_else(|| "default".to_string()),
+                })
+            });
             if running.contains(&id) {
                 assigned.push(Assigned {
                     id,
                     classpath,
                     kwargs: None,
                     timeout_at,
+                    ti,
+                    dag_data: None,
+                    dag_run_data: None,
+                    start_from_trigger: false,
                 });
                 continue;
             }
+            // Only a `start_from_trigger` task is rendered from a template context, so only it
+            // needs the serialized DAG (`triggerer_job_runner.py:1013-1044`).
+            let (start_from_trigger, dag_data, dag_run_data) = match (&ti, task_id.as_deref()) {
+                (Some(ti), Some(task_id)) => {
+                    let version = ti.get("dag_version_id").and_then(Value::as_str);
+                    let dag_id = ti.get("dag_id").and_then(Value::as_str);
+                    let run_id = ti.get("run_id").and_then(Value::as_str);
+                    let data = match version {
+                        Some(version) => serialized_dag(self.pool, version).await?,
+                        None => None,
+                    };
+                    let starts = data
+                        .as_ref()
+                        .is_some_and(|data| task_starts_from_trigger(data, task_id));
+                    let run = match (starts, dag_id, run_id) {
+                        (true, Some(dag_id), Some(run_id)) => Some(
+                            airflow_execution::dag_run(self.pool, dag_id, run_id)
+                                .await
+                                .unwrap_or(Value::Null),
+                        ),
+                        _ => None,
+                    };
+                    (starts, data.filter(|_| starts), run)
+                }
+                _ => (false, None, None),
+            };
             let mut kwargs: String = row.get("kwargs");
             // Persist legacy plaintext rows encrypted at rest when picked up, then decrypt the
             // stored value for the runner.
@@ -555,6 +618,10 @@ impl Triggerer {
                 classpath,
                 kwargs: Some(decrypt_kwargs(&kwargs, keys.as_deref())),
                 timeout_at,
+                ti,
+                dag_data,
+                dag_run_data,
+                start_from_trigger,
             });
         }
         Ok(assigned)
@@ -705,13 +772,22 @@ impl Triggerer {
                         }
                     }
                 } else {
-                    json!({
+                    let mut command = json!({
                         "type": "create",
                         "id": item.id,
                         "classpath": item.classpath,
                         "kwargs": kwargs,
                         "timeout_after": item.timeout_at,
-                    })
+                    });
+                    if let Some(ti) = &item.ti {
+                        command["ti"] = ti.clone();
+                    }
+                    if item.start_from_trigger {
+                        command["start_from_trigger"] = json!(true);
+                        command["dag_data"] = item.dag_data.clone().unwrap_or(Value::Null);
+                        command["dag_run_data"] = item.dag_run_data.clone().unwrap_or(Value::Null);
+                    }
+                    command
                 };
                 state.runs.insert(
                     item.id,
@@ -768,6 +844,31 @@ impl Triggerer {
             .execute(self.pool)
             .await;
     }
+}
+
+/// `SerializedDagModel.data` of one Dag version (`serialized_dag.dag_version_id`).
+async fn serialized_dag(pool: &PgPool, version: &str) -> Result<Option<Value>, sqlx::Error> {
+    sqlx::query_scalar::<_, Value>(
+        "select data from serialized_dag where dag_version_id = $1::uuid limit 1",
+    )
+    .bind(version)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Whether the serialized task has `start_from_trigger` set (`serialization/serialized_objects.py`:
+/// the flag is a plain task field of `{"__version", "dag": {"tasks": [...]}}`).
+fn task_starts_from_trigger(data: &Value, task_id: &str) -> bool {
+    data.pointer("/dag/tasks")
+        .and_then(Value::as_array)
+        .and_then(|tasks| {
+            tasks
+                .iter()
+                .find(|task| task.get("task_id").and_then(Value::as_str) == Some(task_id))
+        })
+        .and_then(|task| task.get("start_from_trigger"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 fn epoch_now() -> f64 {
@@ -910,6 +1011,23 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
             } else if let Some(traceback) = traceback {
                 eprintln!("airflow-triggerer: trigger {id} failed after an event: {traceback}");
             }
+        }
+        event::RunnerFrame::Request {
+            id,
+            trigger_id,
+            body,
+        } => {
+            // One task per request: a slow lookup must never delay another trigger's event or
+            // request on the shared pipe.
+            let pool = pool.clone();
+            let state = state.clone();
+            tokio::spawn(async move {
+                let response = requests::handle(&pool, trigger_id, &body).await;
+                let frame = json!({ "type": "response", "id": id, "body": response });
+                if let Some(runner) = state.lock().await.runner.as_mut() {
+                    let _ = runner.outbox.send(format!("{frame}\n"));
+                }
+            });
         }
         event::RunnerFrame::Finished { id } => {
             let fail = {
@@ -1303,6 +1421,23 @@ mod tests {
         );
         assert_eq!(encrypt_plaintext("{not json", Some(KEY)).unwrap(), None);
         assert!(encrypt_plaintext(plaintext, Some("not-a-fernet-key")).is_err());
+    }
+
+    #[test]
+    fn start_from_trigger_is_read_from_the_serialized_task() {
+        let data = json!({
+            "__version": 3,
+            "dag": {"tasks": [
+                {"task_id": "plain", "start_from_trigger": false},
+                {"task_id": "from_trigger", "start_from_trigger": true},
+                {"task_id": "default"},
+            ]}
+        });
+        assert!(task_starts_from_trigger(&data, "from_trigger"));
+        assert!(!task_starts_from_trigger(&data, "plain"));
+        assert!(!task_starts_from_trigger(&data, "default"));
+        assert!(!task_starts_from_trigger(&data, "missing"));
+        assert!(!task_starts_from_trigger(&json!({}), "from_trigger"));
     }
 
     #[test]

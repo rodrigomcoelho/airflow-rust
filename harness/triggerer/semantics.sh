@@ -100,6 +100,22 @@ wait_ti_state blocking success 180
 wait_ti_state healthy_blocking success 180
 printf 'blocking: task=success healthy=success\n'
 
+# SDK calls from trigger code: Variable and Connection, sync and async, answered by the parent.
+psql_q "insert into variable (key, val, is_encrypted, team_name) values ('tr2_var', 'hello', false, null)
+         on conflict (key) do update set val = excluded.val" > /dev/null
+psql_q "insert into connection (conn_id, conn_type, host, is_encrypted, is_extra_encrypted)
+         values ('tr2_conn', 'http', 'db.example.com', false, false)
+         on conflict (conn_id) do update set host = excluded.host" > /dev/null
+trigger_run sdk
+wait_marker sdk-variable-hello 90
+wait_marker sdk-variable-async-hello 90
+wait_marker sdk-connection-db.example.com 90
+wait_ti_state sdk success 120
+printf 'sdk: variable=%s async=%s connection=%s\n' \
+  "$(yes_no has sdk-variable-hello)" \
+  "$(yes_no has sdk-variable-async-hello)" \
+  "$(yes_no has sdk-connection-db.example.com)"
+
 # SIGTERM: graceful stop cancels with cleanup and without on_kill.
 trigger_run sigterm
 wait_marker sigterm-start 60

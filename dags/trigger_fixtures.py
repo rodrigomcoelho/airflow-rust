@@ -133,6 +133,59 @@ class PrintingTrigger(BaseTrigger):
         yield TriggerEvent({"printed": True})
 
 
+class SdkCallsTrigger(BaseTrigger):
+    """Uses the SDK from run(), cleanup() and on_kill(), both sync and async."""
+
+    def __init__(self, name: str = "sdk", fail: bool = False):
+        super().__init__()
+        self.name = name
+        self.fail = fail
+
+    def serialize(self):
+        return ("trigger_fixtures.SdkCallsTrigger", {"name": self.name, "fail": self.fail})
+
+    async def run(self):
+        from airflow.sdk import Variable
+        from airflow.sdk.execution_time.context import _async_get_variable, _get_connection
+
+        marker(f"{self.name}-variable-{Variable.get('tr2_var')}")
+        marker(f"{self.name}-variable-async-{await _async_get_variable('tr2_var', False)}")
+        connection = _get_connection("tr2_conn")
+        marker(f"{self.name}-connection-{connection.host}")
+        if self.fail:
+            raise RuntimeError("sdk trigger failed")
+        yield TriggerEvent({"sdk": True})
+
+    async def cleanup(self):
+        from airflow.sdk import Variable
+
+        marker(f"{self.name}-cleanup-{Variable.get('tr2_var')}")
+
+    async def on_kill(self):
+        from airflow.sdk import Variable
+
+        marker(f"{self.name}-on-kill-{Variable.get('tr2_var')}")
+
+
+class TemplatedTrigger(BaseTrigger):
+    """Its template field renders from the runtime task context of a start_from_trigger task."""
+
+    def __init__(self, value: str = "unrendered", name: str = "templated"):
+        super().__init__()
+        self.value = value
+        self.name = name
+
+    def serialize(self):
+        return ("trigger_fixtures.TemplatedTrigger", {"value": self.value, "name": self.name})
+
+    async def run(self):
+        marker(f"{self.name}-rendered-{self.value}")
+        yield TriggerEvent({"value": self.value})
+
+    async def cleanup(self):
+        marker(f"{self.name}-cleanup")
+
+
 class BadImportTrigger(BaseTrigger):
     """Defers onto a module that calls sys.exit() when imported."""
 

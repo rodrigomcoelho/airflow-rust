@@ -78,6 +78,12 @@ with DAG(
     no_event = DeferOperator(
         task_id="no_event", scenario="no-event", trigger_name="NoEventTrigger"
     )
+    sdk = DeferOperator(
+        task_id="sdk",
+        scenario="sdk",
+        trigger_name="SdkCallsTrigger",
+        trigger_kwargs={"name": "sdk"},
+    )
     bad_import = DeferOperator(
         task_id="bad_import", scenario="bad-import", trigger_name="BadImportTrigger"
     )
