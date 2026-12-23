@@ -163,8 +163,18 @@ pub async fn upsert_next_runs(pool: &PgPool, rows: &[(String, NextRun)]) -> sqlx
     if rows.is_empty() {
         return Ok(());
     }
+    // The scheduler updates `dag` rows too: lock them in one order (dag_id) so the two can
+    // never deadlock on a batch.
+    let mut rows: Vec<&(String, NextRun)> = rows.iter().collect();
+    rows.sort_by(|left, right| left.0.cmp(&right.0));
+    rows.dedup_by(|left, right| left.0 == right.0);
     let dag_ids: Vec<String> = rows.iter().map(|(dag_id, _)| dag_id.clone()).collect();
     let next: Vec<&NextRun> = rows.iter().map(|(_, next)| next).collect();
+    let mut tx = pool.begin().await?;
+    sqlx::query("select dag_id from dag where dag_id = any($1) order by dag_id for update")
+        .bind(&dag_ids)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         r#"
         update dag d
@@ -225,13 +235,7 @@ pub async fn upsert_next_runs(pool: &PgPool, rows: &[(String, NextRun)]) -> sqlx
 /// native/child timetable computation expects it. Partitioned timetables pick the latest
 /// `partition_key is not null` run ordered by `partition_date`/`run_after`; non-schedulable
 /// Null timetables have no reference run.
-pub async fn next_run_rows(
-    pool: &PgPool,
-    dag_ids: &[String],
-) -> sqlx::Result<Vec<(String, Option<Value>)>> {
-    if dag_ids.is_empty() {
-        return Ok(Vec::new());
-    }
+pub async fn next_run_rows(pool: &PgPool) -> sqlx::Result<Vec<(String, Option<Value>)>> {
     let rows = sqlx::query(
         r#"
         select d.dag_id,
@@ -262,11 +266,9 @@ pub async fn next_run_rows(
                     limit 1)
                end as reference_run
           from dag d
-         where d.dag_id = any($1)
          order by d.dag_id
         "#,
     )
-    .bind(dag_ids)
     .fetch_all(pool)
     .await?;
     use sqlx::Row;
