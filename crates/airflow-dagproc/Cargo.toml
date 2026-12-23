@@ -28,4 +28,4 @@ md-5 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json", "uuid"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "process", "io-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "process", "io-util", "sync"] }

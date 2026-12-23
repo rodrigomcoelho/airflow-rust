@@ -16,7 +16,7 @@ mod secrets_child;
 pub mod state_store;
 pub mod task_groups;
 pub mod task_reads;
-mod team;
+pub mod team;
 mod token_refresh;
 pub mod trigger;
 pub mod xcom;
